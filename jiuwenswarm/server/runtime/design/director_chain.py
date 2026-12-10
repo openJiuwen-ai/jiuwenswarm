@@ -162,6 +162,10 @@ async def run_director_chain(
         )
         if not isinstance(analysis, dict) or str(analysis.get("source") or "") != "llm":
             raise DirectorChainError("模型未返回可用的角色/镜头分析")
+        if "source_requirements" in analysis:
+            from ..designer.pipeline.source_requirements import reconcile_source_analysis
+
+            await reconcile_source_analysis(prompt, analysis)
         if image_refs:
             reads = await classify_reference_images(prompt, image_refs, analysis)
             if not reads:

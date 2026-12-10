@@ -763,8 +763,7 @@ class DesignerGraphToolkit:
         self.raise_media_error()
         _ = first_frame
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
-            attachable_slots,
-            collect_clip_reference_slots,
+            clip_reference_request,
             connected_payload_clause,
             edge_text_inputs,
             edge_video_inputs,
@@ -776,7 +775,6 @@ class DesignerGraphToolkit:
         from jiuwenswarm.common.schema.designer_graph import node_clip_index
         from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
             ClipReferenceError,
-            reindex_slots,
         )
         from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
             scrub_restated_speech,
@@ -787,7 +785,7 @@ class DesignerGraphToolkit:
         node = _node_from_ctx(self.ctx)
         graph = self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
         cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        cfg = scrub_restated_speech(dict(cfg))
+        cfg = scrub_restated_speech(dict(cfg), graph)
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
                 ensure_prior_clip_story_on_cfg,
@@ -801,11 +799,13 @@ class DesignerGraphToolkit:
         # Collect references before composing so image bindings follow attach order.
         clip_index = node_clip_index(node)
         try:
-            slots = attachable_slots(collect_clip_reference_slots(self.ctx, clip_index, node=node))
+            from .pipeline.shot_revision import begin_attempt, finish_attempt
+
+            begin_attempt(graph, node, cfg)
+            slots, overrides = clip_reference_request(self.ctx, node)
         except ClipReferenceError as exc:
             self.fail_media(exc)
             raise
-        ref_files = [str(slot.path) for slot in slots]
 
         from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
             resolve_user_origin_prompt,
@@ -853,7 +853,7 @@ class DesignerGraphToolkit:
         except Exception:  # noqa: BLE001
             pass
         cfg = node.get("config") if isinstance(node.get("config"), dict) else cfg
-        cfg = scrub_restated_speech(dict(cfg))
+        cfg = scrub_restated_speech(dict(cfg), graph)
         node["config"] = cfg
         cfg["prompt"] = text
         from jiuwenswarm.server.runtime.designer.audio_locks import (
@@ -864,33 +864,12 @@ class DesignerGraphToolkit:
         )
 
         meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        # Preserve the authored body; the call contract binds actual attachments.
-        from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
-            apply_regenerate_packet,
-        )
-
-        # Toolbar user edits win over leaf narration before the WAN gate.
-        user_surface = resolve_user_origin_prompt(cfg, "")
-        if user_surface:
-            text = user_surface
-        text, ref_files = apply_regenerate_packet(
-            cfg,
-            graph,
-            self.ctx.run if isinstance(self.ctx.run, dict) else {},
-            prompt=text,
-            reference_paths=ref_files,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            video_generation_overrides,
-        )
-
-        overrides = video_generation_overrides(cfg, graph, ref_files)
         text = apply_wan_call_locks(
             text,
             cfg=cfg,
             graph=graph,
             clip_index=clip_index,
-            slots=reindex_slots(slots, overrides["reference_images"] or []),
+            slots=slots,
         )
         cfg["prompt"] = text
         want_audio, _model_override = resolve_video_audio_request(cfg, meta)
@@ -954,7 +933,11 @@ class DesignerGraphToolkit:
             error = RuntimeError("call_video_model returned no video file")
             self.fail_media(error)
             raise error
+        from .pipeline.render_observation import observe_clip
+
         path = Path(video_path)
+        cfg["submitted_request"] = result.get("submitted_request")
+        cfg["render_observation"] = await observe_clip(path, cfg, dur, overrides["reference_images"] or [])
         cfg["last_wan_prompt"] = str(text)
         cfg["last_approved_prompt"] = str(text)
         cfg["clip_prompt_preview"] = str(text)
@@ -969,7 +952,7 @@ class DesignerGraphToolkit:
                 graph,
                 self.ctx.run if isinstance(self.ctx.run, dict) else {},
                 prompt=str(text),
-                reference_images=list(ref_files),
+                reference_images=overrides["reference_images"] or [],
             )
         except Exception:  # noqa: BLE001
             logger.debug("regenerate packet stamp failed", exc_info=True)
@@ -999,6 +982,7 @@ class DesignerGraphToolkit:
             )
         except Exception:  # noqa: BLE001
             logger.debug("call_video_model speech handoff stamp failed", exc_info=True)
+        finish_attempt(graph, node, cfg, file_output_ref(path, kind="video", mime_type="video/mp4"))
         self.completed = NodeResult(
             output_ref=file_output_ref(path, kind="video", mime_type="video/mp4"),
             output_refs=[file_output_ref(path, kind="video", mime_type="video/mp4")],

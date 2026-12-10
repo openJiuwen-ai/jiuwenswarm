@@ -569,6 +569,29 @@ class RunCoordinator:
     ) -> None:
         """Persist node output refs onto the graph (canvas display)."""
         states = run.get("node_states") or {}
+        guarded = {n["id"]: (n.get("config") or {})["selected_media_attempt"]
+                   for n in graph.get("nodes") or [] if (n.get("config") or {}).get("selected_media_attempt")}
+        if guarded:
+            from ..designer.pipeline.shot_revision import current_attempt
+
+            def merge(stored):
+                changed = False
+                for n in stored.get("nodes") or []:
+                    nid = n["id"]
+                    output = (states.get(nid) or {}).get("output_ref")
+                    attempt = guarded.get(nid)
+                    if not output or n.get("output_ref") == output:
+                        continue
+                    if (n.get("config") or {}).get("selected_media_attempt") and (
+                        not attempt or not current_attempt(stored, nid, attempt)
+                    ):
+                        continue
+                    n["output_ref"] = output
+                    changed = True
+                return changed
+
+            self._store.update_existing(graph["graph_id"], merge)
+            return
         changed = False
         for node in graph.get("nodes") or []:
             node_id = str(node.get("id") or "")

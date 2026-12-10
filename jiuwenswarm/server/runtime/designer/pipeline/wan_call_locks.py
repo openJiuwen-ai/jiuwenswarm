@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
@@ -46,7 +47,6 @@ def apply_image_call_locks(
     LLM-authored ``prompt`` argument is sent as-is. Structured locks stay on
     cfg for the leaf agent — they are not appended or rewritten here.
     """
-    del graph  # locks remain structured on cfg; not stamped into the API body
     cfg_map = cfg if isinstance(cfg, dict) else {}
     from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
         resolve_user_origin_prompt,
@@ -54,6 +54,17 @@ def apply_image_call_locks(
 
     user_text = resolve_user_origin_prompt(cfg_map, "")
     text = user_text or str(prompt or "").strip()
+    if text and not user_text:
+        analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
+        record = analysis.get("source_requirements") or {}
+        ids = set(cfg_map.get("character_ids") or [])
+        names = {str(ch.get("name") or "").casefold() for ch in analysis.get("characters") or []
+                 if isinstance(ch, dict) and ch.get("id") in ids}
+        for fact in record.get("facts") or []:
+            if (fact.get("property") in {"identity", "wardrobe"} and not fact.get("first_shot")
+                    and not fact.get("last_shot") and fact.get("subject", "").casefold() in names
+                    and fact["value"] not in text):
+                text += f"\n{fact['subject']}: {fact['value']}."
     if text:
         # Stamp last_* with what we send; keep durable user surfaces intact.
         _stamp_sent_prompt(
@@ -120,7 +131,6 @@ def apply_wan_call_locks(
     without regex scanning of the prose. Explicit user toolbar edits are kept
     verbatim so user intent is never overridden behind the scenes.
     """
-    del clip_index
     from jiuwenswarm.server.runtime.designer.pipeline.video_call_contract import (
         append_clip_audio_clause,
         prepare_video_prompt,
@@ -140,7 +150,37 @@ def apply_wan_call_locks(
     candidate = strip_reference_binding(candidate, cfg_map)
     if not user_text:
         candidate = strip_clip_audio_clause(candidate, cfg_map)
+    from .source_requirements import shot_facts
+
+    analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
+    record = analysis.get("source_requirements") or {}
+    effective = shot_facts(record, clip_index) if clip_index else []
+    cfg_map["continuity_source_revision"] = record.get("revision")
+    cfg_map["continuity_requirements"] = effective
     prepared = prepare_video_prompt(candidate, cfg=cfg_map, graph=graph)
+    if effective and not user_text:
+        from .video_prompt_practice import _partial_names, on_screen_names
+
+        visible = {n.casefold() for n in on_screen_names(cfg_map, graph) + _partial_names(cfg_map, graph)}
+        # The leaf may describe just the first timed beat of a continuous shot.
+        # Preserve the entire authored action window before binding any images.
+        action = str(cfg_map.get("clip_action") or "").strip()
+        intervals = r"\d+(?:\.\d+)?\s*[s秒]?\s*[-–—~至到]\s*\d+(?:\.\d+)?\s*[s秒]"
+        beats = re.findall(intervals, action, flags=re.I)
+        if len(beats) > 1 and action not in prepared and not all(b in prepared for b in beats):
+            prepared += "\n" + action
+        seen = set()
+        for fact in effective:
+            subject = fact.get("subject", "")
+            if fact["property"] == "wardrobe" and subject.casefold() in visible:
+                value = fact["value"]
+                if value not in prepared:
+                    prepared += f"\n{subject}: {value}."
+            if fact["property"] in {"action", "visibility", "blocking"} and fact.get("first_shot"):
+                clause = fact["clause"]
+                if clause not in seen and clause not in prepared:
+                    prepared += "\n" + clause
+                    seen.add(clause)
     if not user_text:
         prepared = append_clip_audio_clause(prepared, cfg=cfg_map, graph=graph)
     if slots is not None:

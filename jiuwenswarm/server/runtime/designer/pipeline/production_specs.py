@@ -143,6 +143,11 @@ def build_production_specs(
         "Clip video calls: positive story form only — no negatives, no examples.",
         "=== END LOCK BIBLE ===",
     ]
+    record = a.get("source_requirements") or {}
+    if record.get("facts"):
+        import json
+
+        parts.append("Literal user requirements by scope: " + json.dumps(record["facts"], ensure_ascii=False))
     text = "\n".join(parts)
     return text
 

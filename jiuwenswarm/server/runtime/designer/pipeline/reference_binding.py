@@ -45,6 +45,15 @@ _PHRASES: dict[str, dict[str, str]] = {
 
 
 @dataclass(frozen=True)
+class ReferencePanel:
+    node_id: str
+    label: str
+    source_sha256: str
+    box: tuple[int, int, int, int]
+    wardrobe_override: str = ""
+
+
+@dataclass(frozen=True)
 class ReferenceSlot:
     """One image attached to a video call, at its 1-based attach position."""
 
@@ -53,6 +62,8 @@ class ReferenceSlot:
     label: str
     path: Path
     node_id: str | None = None
+    panels: tuple[ReferencePanel, ...] = ()
+    wardrobe_override: str = ""
 
 
 def covered_names(
@@ -73,8 +84,19 @@ def covered_names(
         if isinstance(other, dict)
     }
     names: set[str] = set()
+    analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
+    cast_by_id = {
+        str(char["id"]): str(char.get("name") or "")
+        for char in analysis.get("characters") or []
+        if isinstance(char, dict) and char.get("id")
+    }
     for slot in slots or []:
         if slot.role != "character":
+            continue
+        if slot.panels:
+            for panel in slot.panels:
+                source = replace(slot, label=panel.label, node_id=panel.node_id, panels=())
+                names.update(covered_names([source], graph))
             continue
         label = str(slot.label or "").strip()
         if label:
@@ -83,6 +105,11 @@ def covered_names(
         if not isinstance(node, dict):
             continue
         config = node.get("config") if isinstance(node.get("config"), dict) else {}
+        for cid in config.get("character_ids") or []:
+            names.add(str(cid).casefold())
+            canonical = cast_by_id.get(str(cid))
+            if canonical:
+                names.add(canonical.strip().casefold())
         for key in ("character_name", "cast_name", "label"):
             value = str(config.get(key) or (node.get("label") if key == "label" else "") or "")
             if value.strip():
@@ -104,6 +131,10 @@ class ClipReferenceError(RuntimeError):
 
 def image_word(index: int, family: str) -> str:
     """Positional reference token as the backend family expects it."""
+    if family == "minimax":
+        return f"<Picture {index}>"
+    if family == "wan2-r2v":
+        return f"character{index}"
     if family == "seedance":
         return f"@Image {index}"
     return f"Image {index}"
@@ -163,11 +194,30 @@ def render_reference_binding(
     for slot in slots or []:
         word = image_word(slot.index, family)
         label = strip_phrase(slot.label)
+        if slot.panels:
+            for number, panel in enumerate(slot.panels, 1):
+                if lang == "zh":
+                    lines.append(f"{panel.label}的身份参考是{word}从左到右第{number}格的人。")
+                else:
+                    lines.append(f"{panel.label} is the person in panel {number} from the left of {word}.")
+                if panel.wardrobe_override:
+                    lines.append(_outfit_clause(panel.label, panel.wardrobe_override, lang))
+            lines.append("分格只表示身份，镜头走位以分镜为准。" if lang == "zh" else
+                         "Panels identify people only. Use the shot blocking in the filmed scene.")
+            continue
         if slot.role == "scene" and not label:
             lines.append(phrase(_PHRASES, lang, "scene_unlabeled", word=word))
             continue
         lines.append(phrase(_PHRASES, lang, slot.role, word=word, label=label or slot.path.stem))
+        if slot.wardrobe_override:
+            lines.append(_outfit_clause(label, slot.wardrobe_override, lang))
     return "\n".join(lines)
+
+
+def _outfit_clause(label: str, wardrobe: str, lang: str) -> str:
+    if lang == "zh":
+        return f"该图仅绑定{label}的身份，本镜服装为：{wardrobe}。"
+    return f"The image binds {label}'s identity only. Shot wardrobe for {label}: {wardrobe}."
 
 
 def strip_reference_binding(prompt: str, cfg: dict[str, Any]) -> str:

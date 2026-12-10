@@ -42,7 +42,7 @@ def speech_already_delivered(this_speech: str, prior_speech: str) -> bool:
     return False
 
 
-def scrub_restated_speech(cfg: dict[str, Any]) -> dict[str, Any]:
+def scrub_restated_speech(cfg: dict[str, Any], graph: dict | None = None) -> dict[str, Any]:
     """Clear this clip's speech fields when they duplicate previous_clip_speech."""
     cfg = dict(cfg or {})
     prior = str(cfg.get("previous_clip_speech") or "").strip()
@@ -61,6 +61,16 @@ def scrub_restated_speech(cfg: dict[str, Any]) -> dict[str, Any]:
         else {}
     )
 
+    from .source_requirements import shot_facts
+
+    analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
+    protected = {
+        _normalize_speech(f["value"]) for f in shot_facts(
+            analysis.get("source_requirements") or {}, int(cfg.get("clip_index") or 1)
+        )
+        if f.get("property") == "speech" and f.get("first_shot")
+    }
+    forbid = [line for line in forbid if _normalize_speech(line) not in protected]
     cleared = False
     if this_line and any(speech_already_delivered(this_line, p) for p in forbid):
         cfg["speech_line"] = ""
@@ -127,7 +137,7 @@ def chain_prior_speech_across_clips(graph: dict[str, Any]) -> list[str]:
                 cfg["previous_clip_node_id"] = prev_id
                 cfg["previous_clip_clip_index"] = prev_idx
             before = str(cfg.get("speech_line") or "").strip()
-            cfg = scrub_restated_speech(cfg)
+            cfg = scrub_restated_speech(cfg, graph)
             after = str(cfg.get("speech_line") or "").strip()
             if before and not after:
                 notes.append(f"{node.get('id')}: scrubbed restated speech from shot {prev_idx}")
@@ -184,7 +194,7 @@ def stamp_speech_onto_next_clips(
         if speech not in forbid:
             forbid.append(speech)
         cfg["forbidden_speech"] = forbid[:8]
-        cfg = scrub_restated_speech(cfg)
+        cfg = scrub_restated_speech(cfg, graph)
         node["config"] = cfg
         notes.append(f"{nid}: prior speech stamped from {completed_clip_id}")
     return notes

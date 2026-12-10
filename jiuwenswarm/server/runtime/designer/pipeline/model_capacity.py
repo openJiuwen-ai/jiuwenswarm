@@ -156,6 +156,9 @@ def capacity_for_model(model_id: str) -> VideoModelCapacity:
     key = _norm(model_id)
     if not key:
         return _WAN3
+    if "wan26r2v" in key or "wan27r2v" in key or model_id.casefold() == "alibaba/wan-2.7":
+        return replace(_WAN3, model_id=model_id, max_reference_images=5, min_sec=2, max_sec=10,
+                       default_sec=5, resolutions=("720P", "1080P"), default_resolution="720P")
     variant = minimax_h3_variant(model_id)
     if variant is not None:
         return _MINIMAX_H3_CAPACITY[variant]

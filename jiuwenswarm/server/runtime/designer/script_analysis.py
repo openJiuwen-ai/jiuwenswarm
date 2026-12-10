@@ -1286,7 +1286,7 @@ def _normalize_llm_analysis(
     if (not allow_empty_cast and len(characters) < 1) or len(shots) < 1:
         return None
     norm_chars: list[dict[str, Any]] = []
-    for i, ch in enumerate(characters[:_MAX_CHARS], start=1):
+    for i, ch in enumerate(characters, start=1):
         if not isinstance(ch, dict):
             continue
         name = str(ch.get("name") or f"Character {i}")
@@ -1307,7 +1307,7 @@ def _normalize_llm_analysis(
         return None
     valid_ids, by_name = _cast_id_maps(norm_chars)
     norm_scenes: list[dict[str, str]] = []
-    for i, sc in enumerate(scenes[:_MAX_SCENES], start=1):
+    for i, sc in enumerate(scenes, start=1):
         if not isinstance(sc, dict):
             continue
         sid = str(sc.get("id") or f"scene_{i}")
@@ -1563,6 +1563,9 @@ def _normalize_llm_analysis(
         or f"{len(norm_chars)} characters, {len(norm_shots)} shots",
         **decisions,
     }
+    from .pipeline.source_requirements import source_record
+
+    out["source_requirements"] = source_record(user_prompt, parsed.get("source_requirements"))
     reads = _reference_reads(parsed)
     if reads:
         out["reference_reads"] = reads
@@ -1764,7 +1767,9 @@ async def analyze_creative_brief(
                     '"scenes":[{"id":"set_1","name":"2-6 word place label","description":"..."}]}'
                 )
                 payload["retry"] = True
-            sys_msg = sys_msg + language_rules
+            from .pipeline.source_requirements import EXTRACTION_RULE
+
+            sys_msg = sys_msg + language_rules + EXTRACTION_RULE
             result = await call_model_tool(
                 prompt=json.dumps(payload, ensure_ascii=False),
                 system=sys_msg,

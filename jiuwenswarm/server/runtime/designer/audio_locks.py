@@ -286,17 +286,25 @@ _NO_MUSIC_MARKERS = (
     "无bgm",
 )
 
+_AMBIENCE_ONLY = re.compile(
+    r"(?:^|[.!?。;；]\s*)(?:(?:room (?:tone|sound|ambience|ambiance)|ambient sound|ambience|ambiance) only"
+    r"|only (?:room (?:tone|sound|ambience|ambiance)|ambient sound)|仅保留环境音|只有环境音"
+    r"|silent (?:except for|apart from) (?:room (?:sound|tone)|ambience))(?=[.!?。;；]|$)", re.I
+)
+
 
 def prompt_declines_music(prompt: str) -> bool:
     """True when the user asked for silence or explicitly for no music / BGM."""
     text = (prompt or "").lower()
-    return prompt_requests_full_silence(text) or any(marker in text for marker in _NO_MUSIC_MARKERS)
+    return (prompt_requests_full_silence(text) or bool(_AMBIENCE_ONLY.search(text))
+            or any(marker in text for marker in _NO_MUSIC_MARKERS)
+            or bool(re.search(r"\bno (?:further |other )?(?:dialogue|speech) or music\b", text)))
 
 
 def prompt_requests_full_silence(prompt: str) -> bool:
     """True when the user asked for no audio at all."""
     text = (prompt or "").lower()
-    return any(marker in text for marker in _FULL_SILENCE_MARKERS)
+    return any(marker in _AMBIENCE_ONLY.sub("", text) for marker in _FULL_SILENCE_MARKERS)
 
 
 def user_declined_speech(prompt: str) -> bool:
@@ -304,7 +312,7 @@ def user_declined_speech(prompt: str) -> bool:
     text = (prompt or "").lower()
     if prompt_requests_full_silence(text):
         return True
-    return any(marker in text for marker in _NO_DIALOGUE_MARKERS)
+    return bool(_AMBIENCE_ONLY.search(text)) or any(marker in text for marker in _NO_DIALOGUE_MARKERS)
 
 
 def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict[str, Any]:
@@ -315,6 +323,11 @@ def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict
     for one, because no clip can render it and no music node exists.
     """
     out = dict(audio or {})
+    if prompt_declines_music(prompt):
+        out["include_music"] = False
+    if _AMBIENCE_ONLY.search(prompt) and not prompt_requests_full_silence(prompt):
+        out.update(policy="diegetic_only", include_speech=False, include_music=False)
+        return out
     if str(out.get("policy") or "") == "silent" or user_declined_speech(prompt):
         out["include_speech"] = False
         if str(out.get("policy") or "") == "silent" or prompt_requests_full_silence(prompt):
@@ -531,6 +544,8 @@ def clip_needs_dialogue_audio(flags: dict[str, Any] | None) -> bool:
 def should_request_video_audio(cfg: dict[str, Any] | None, meta: dict[str, Any] | None) -> bool:
     """Native clip audio is dialogue-only. BGM is mixed after concat, never in-clip."""
     flags = resolve_audio_intent_flags(meta, cfg)
+    if flags.get("policy") == "diegetic_only":
+        return True
     return clip_needs_dialogue_audio(flags)
 
 
@@ -684,7 +699,7 @@ def stamp_audio_fields_on_clip_config(
             scrub_restated_speech,
         )
 
-        cfg = scrub_restated_speech(cfg)
+        cfg = scrub_restated_speech(cfg, {"metadata": {"script_analysis": analysis}})
         if bool(cfg.get("speech_continuation_only")) and not str(cfg.get("speech_line") or "").strip():
             cfg["include_speech"] = False
     except Exception:  # noqa: BLE001

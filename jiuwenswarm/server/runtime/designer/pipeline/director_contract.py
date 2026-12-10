@@ -62,6 +62,14 @@ _SHOT_LABEL_RE = re.compile(
 def _explicit_clip_count_from_prompt(prompt: str) -> int:
     """Honor explicit N-shot / N分镜 language only (language-agnostic count, not plot rules)."""
     text = prompt or ""
+    written = re.search(
+        r"\b(single|one|two|three|four|five|six|seven|eight|nine|ten)[ -]+(?:shot|clip)s?\b",
+        text, re.I,
+    )
+    if written:
+        counts = "one two three four five six seven eight nine ten".split()
+        word = written.group(1).lower()
+        return 1 if word == "single" else counts.index(word) + 1
     if _THREE_SHOT_RE.search(text):
         return 3
     if _FOUR_SHOT_RE.search(text):

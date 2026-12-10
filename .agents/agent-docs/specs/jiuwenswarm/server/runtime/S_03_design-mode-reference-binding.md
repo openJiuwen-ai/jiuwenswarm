@@ -12,6 +12,7 @@ files:
   - jiuwenswarm/server/runtime/designer/smart_graph.py
   - jiuwenswarm/server/runtime/designer/orchestration.py
   - jiuwenswarm/server/runtime/designer/handlers/clip.py
+  - jiuwenswarm/server/runtime/designer/pipeline/reference_allocation.py
 ---
 
 # 设计模式下的参考图绑定
@@ -27,3 +28,7 @@ files:
 已分类的上传图可以单独承载无人出镜的镜头。上传图提供完整环境时，可以省略独立场景卡；如果剧本声明了独立场景，镜头仍引用对应场景卡。
 
 用户明确要求“让这张图片动起来”且分类结果为 `animate_image` 时，第一个镜头将原图单独作为首帧传入。首选标为 `motion_source` 的图片，缺少该标记时使用第一张非纯风格图。后续镜头按各自参考图生成。普通展示商品或讲故事使用 `multi_ref_story`，上传图作为参考图传入。
+
+镜头提交前，以实际模型、适配器和生成模式确定容量，再扣除场景卡及其他必需素材占用的槽位。人物卡全部放得下时，按最终绑图顺序使用原卡。在启用实验性拼图的标准托管 H3 路线上，剩余 K 个人物槽不足时，前 K−1 张原卡仍单独传入，第 K 个人物与随后人物按原顺序共用一张拼图。每格记录角色、原图摘要和像素范围。画面走位独立于拼图位置。其他路线、无剩余槽或拼图不可辨识时，报告具体不足；不静默删除人物。后续单人镜头仍使用该人物原卡。
+
+接收方编号按最终素材顺序生成。请求快照保留可重放的本地输入，重生成使用当前项目。成片可播放、素材提交成功、视觉要求经渲染验证分别记录；未配置校验模型的要求标为未验证。

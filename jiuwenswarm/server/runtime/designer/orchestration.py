@@ -82,6 +82,7 @@ def _llm_character_card(
 def _merge_analysed_cast(
     cards: list[dict[str, Any]],
     analysed: list[dict[str, Any]],
+    verified_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Keep every analysed character in the cast the Director authored.
 
@@ -91,6 +92,18 @@ def _merge_analysed_cast(
     the face drifts between shots. Restore the missing ones from the analysis,
     in analysis order, so every staged character keeps one spec.
     """
+    if verified_ids is not None:
+        by_id = {str(ch.get("id")): ch for ch in analysed}
+        authored = {str(ch.get("id")): ch for ch in cards}
+        result = []
+        for cid in verified_ids:
+            if cid not in by_id:
+                continue
+            # Preserve the reviewed entity, outfit and user order when the
+            # storyboard supplies a new description or invents an outfit card.
+            card = {**authored.get(cid, {}), **by_id[cid]}
+            result.append(card)
+        return result
     merged = list(cards)
     present: set[str] = set()
     for card in merged:
@@ -1379,6 +1392,8 @@ class Director:
             model_text_or_raise,
         )
 
+        from .pipeline.source_requirements import REVIEW_RULE
+
         meta = dict(graph.get("metadata") or {})
         analysis = (
             dict(meta.get("script_analysis") or {})
@@ -1422,11 +1437,12 @@ class Director:
                 "Preserve all explicit people, places, brand facts, claims, and requested events; "
                 "creative enrichment may fill only details the user left unspecified. "
                 "Respond with markdown brief only (no JSON wrapper)."
-            ) + _language_rule()
+            ) + REVIEW_RULE + _language_rule()
             result = await call_model_tool(
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
+                        "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
                         "characters": characters,
                         "scenes": scenes,
                         "clips": analysis.get("clips"),
@@ -1509,6 +1525,8 @@ class Director:
             LLM_API_ERROR,
             model_text_or_raise,
         )
+
+        from .pipeline.source_requirements import REVIEW_RULE
 
         meta = dict(graph.get("metadata") or {})
         analysis = (
@@ -1614,11 +1632,12 @@ class Director:
                 '"key":"D minor","continuity":"same bed","rule":"non-vocal underscore"},'
                 '"include_speech":true,"include_music":true,'
                 '"notes":"...","target_clip_count":N}'
-            ) + _language_rule() + POSITIVE_VISUAL_RULE
+            ) + REVIEW_RULE + _language_rule() + POSITIVE_VISUAL_RULE
             result = await call_model_tool(
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
+                        "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
                         "approved_brief": approved_brief,
                         "style_lock": analysis.get("style_lock"),
                         "characters": characters,
@@ -1645,7 +1664,10 @@ class Director:
                         continue
                     cleaned_chars.append(_llm_character_card(raw, i, characters))
                 if cleaned_chars:
-                    characters = _merge_analysed_cast(cleaned_chars, list(analysis.get("characters") or []))
+                    characters = _merge_analysed_cast(
+                        cleaned_chars, list(analysis.get("characters") or []),
+                        (analysis.get("source_requirements") or {}).get("cast_ids"),
+                    )
                     analysis["characters"] = characters
                     notes = "Director LLM authored cast + storyboard."
             llm_shots = parsed.get("clips") if isinstance(parsed.get("clips"), list) else []
@@ -2025,7 +2047,10 @@ class Director:
                     "the execution graph.",
                     code=LLM_API_ERROR,
                 )
-            characters = _merge_analysed_cast(cleaned_chars, list(analysis.get("characters") or []))
+            characters = _merge_analysed_cast(
+                        cleaned_chars, list(analysis.get("characters") or []),
+                        (analysis.get("source_requirements") or {}).get("cast_ids"),
+                    )
             analysis["characters"] = characters
             analysis["source"] = "llm"
             source = "llm"
@@ -2639,7 +2664,7 @@ class Director:
                     scrub_restated_speech,
                 )
 
-                cfg = scrub_restated_speech(cfg)
+                cfg = scrub_restated_speech(cfg, graph)
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -3291,6 +3316,8 @@ class Director:
         self, graph: DesignerExecutionGraph
     ) -> dict[str, Any]:
         """One-pass LLM fidelity check of approved brief vs user prompt; patch if needed."""
+        from .pipeline.source_requirements import REVIEW_RULE
+
         meta = dict(graph.get("metadata") or {})
         user_prompt = str(graph.get("description") or "")
         brief = str(meta.get("approved_brief") or "")
@@ -3352,12 +3379,13 @@ class Director:
                 "introduce a conflicting or unrelated plot, cast, claim, or geography. "
                 "Respond JSON only: "
                 '{"ok":true,"patched_brief_markdown":"...","notes":"...","issues":["..."]}'
-            ) + _language_rule()
+            ) + REVIEW_RULE + _language_rule()
             parsed = await _model_json_object(
                 phase="brief review",
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
+                        "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
                         "brief": brief[:12000],
                         "characters": characters,
                         "clips": analysis.get("clips"),
@@ -3433,6 +3461,8 @@ class Director:
         *, node_states: dict[str, Any] | None,
     ) -> dict[str, Any]:
         """After storyboard completes: fidelity + enhancement + consistency (one shot, no loop)."""
+        from .pipeline.source_requirements import REVIEW_RULE
+
         meta = dict(graph.get("metadata") or {})
         if meta.get("storyboard_reviewed"):
             return dict(meta.get("director_storyboard_ack") or {"ok": True, "skipped": True})
@@ -3524,12 +3554,13 @@ class Director:
                 '"bgm_lock":{"user_request":"...","mood":"...","style":"...","instruments":"...",'
                 '"tempo_bpm":"...","key":"...","rule":"..."},'
                 '"include_speech":true,"include_music":true,"notes":"..."}'
-            ) + _language_rule() + POSITIVE_VISUAL_RULE
+            ) + REVIEW_RULE + _language_rule() + POSITIVE_VISUAL_RULE
             parsed = await _model_json_object(
                 phase="storyboard review",
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
+                        "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
                         "approved_brief": str(meta.get("approved_brief") or "")[:12000],
                         "approved_storyboard": str(
                             meta.get("approved_storyboard") or ""

@@ -245,6 +245,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
             pipeline=pipeline,
             clip_plates=plates,
             covered=_covered_names(slots, env["graph"]),
+            clip_graph=env["graph"] if slots is not None else None,
         ),
         "appearance_binding": _appearance_binding(plates),
         "continuity": _continuity(cfg, meta),
@@ -304,11 +305,12 @@ def _clip_slots(ctx: Any, node: dict[str, Any]) -> list[Any] | None:
     if node_pipeline(node) != NODE_ROLE_CLIP:
         return None
     from jiuwenswarm.server.runtime.designer.handlers.clip import (
-        collect_clip_reference_slots,
+        clip_reference_request,
     )
 
     try:
-        return list(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
+        slots, _ = clip_reference_request(ctx, node)
+        return slots
     except Exception:  # noqa: BLE001 — an undrawn sheet must not cost the whole packet
         logger.warning("[design-tools] clip reference slots unresolved", exc_info=True)
         return []
@@ -395,6 +397,7 @@ def _locks(
     pipeline: str = "",
     clip_plates: tuple[bool, bool] = (False, False),
     covered: frozenset[str] = frozenset(),
+    clip_graph: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Graph-level ``*_lock`` entries overlaid by the node's own.
 
@@ -426,6 +429,18 @@ def _locks(
             if key in hidden:
                 continue
             locks[key] = value
+    if clip_graph is not None and any(cfg.get(k) for k in (
+        "cast_names", "on_screen", "character_ids", "offscreen", "occupancy",
+    )):
+        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import clip_wardrobes
+
+        looks = clip_wardrobes(cfg, clip_graph, covered)
+        if looks is not None:
+            for key in _LOOK_LOCK_KEYS:
+                locks.pop(key, None)
+            if looks:
+                locks["costume_lock"] = "; ".join(f"{name}: {look}" for name, look in looks.items())
+            return locks
     for key in _LOOK_LOCK_KEYS:
         if key not in locks:
             continue
@@ -508,9 +523,12 @@ def _reference_bindings(
     )
 
     pipeline = node_pipeline(node)
-    paths: list[Path] = []
     if slots is not None:
-        paths = [slot.path for slot in slots]
+        return [
+            {"order": slot.index, "uri": slot.path.resolve().as_uri(), "label": slot.label,
+             "role": slot.role, "panels_left_to_right": [panel.label for panel in slot.panels]}
+            for slot in slots
+        ]
     elif pipeline == NODE_ROLE_CLIP:
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
             collect_clip_reference_images,
@@ -574,6 +592,7 @@ async def generate_node_output(
     subject: str = "",
     setting: str = "",
     duration_seconds: float | None = None,
+    replay_selected_version: bool = False,
 ) -> dict[str, Any]:
     """Run the node's handler with the member's prompt; text gets one retry."""
     kind = MEMBER_OUTPUT_KIND.get(member, "text")
@@ -599,10 +618,19 @@ async def generate_node_output(
     if lead and lead not in focused:
         focused = f"{lead}\n{focused}"
     injected: dict[str, Any] = {"prompt": focused}
+    if replay_selected_version and member == "clip":
+        injected["replay_selected_version"] = True
     authored_duration = (node.get("config") or {}).get("duration_sec")
     has_authored_duration = isinstance(authored_duration, (int, float)) and not isinstance(
         authored_duration, bool
     )
+    if member == "clip" and duration_seconds and not has_authored_duration:
+        from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import timeline_seconds
+        from jiuwenswarm.server.runtime.designer.handlers.clip import requested_video_seconds
+
+        has_authored_duration = timeline_seconds(str((node.get("config") or {}).get("timeline") or "")) is not None
+        if not has_authored_duration:
+            has_authored_duration = requested_video_seconds(_execution_context(env, node_id), node) is not None
     if duration_seconds is not None and duration_seconds > 0 and not has_authored_duration:
         injected["duration_sec"] = int(round(duration_seconds))
     attempts = _GENERATE_ATTEMPTS_BY_KIND.get(kind, 1)

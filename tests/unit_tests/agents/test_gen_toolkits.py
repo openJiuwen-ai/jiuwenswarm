@@ -278,6 +278,24 @@ async def test_minimax_video_submit_poll_download(monkeypatch, tmp_path, model, 
     assert "authorization" not in seen[-1].headers  # the pre-signed download must not carry the key
 
 
+async def test_designer_receipt_matches_normalized_minimax_http_body(monkeypatch, tmp_path):
+    import hashlib
+    from jiuwenswarm.server.runtime.designer import media_generation as mg
+
+    seen = _patch_client(monkeypatch, _mm_video_handler(["succeeded"]))
+    target = gt.GenerationTarget("minimax", "test", _MM_GLOBAL, "MiniMax-H3")
+    monkeypatch.setattr(mg, "_target", lambda *_: target)
+    request = mg.DesignerVideoRequest("Maya holds a disk.", "16:9", "480p", duration=5,
+                                      reference_images=("https://example.invalid/card.png",), capture_request=True)
+    result = await mg.generate_video(request, save_dir=str(tmp_path))
+    body = _body(seen[0])
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    receipt = result["submitted_request"]["transport"]
+    assert receipt["sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert receipt["settings"]["resolution"] == body["resolution"] == "768P"
+    assert "example.invalid" not in str(receipt)
+
+
 @pytest.mark.parametrize(
     "model,requested,expected",
     [

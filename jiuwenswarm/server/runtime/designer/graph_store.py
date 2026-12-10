@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 from jiuwenswarm.common.schema.designer_graph import (
     DesignerExecutionGraph,
     DesignerExecutionRun,
@@ -121,6 +123,22 @@ class DesignerGraphStore:
     """File-backed store for Designer graphs and execution runs."""
 
     @staticmethod
+    def update_existing(graph_id, update):
+        """Read, compare and patch the latest graph in a single store transaction."""
+        path = _record_path(_graphs_dir(), graph_id)
+        if path is None:
+            return None
+        with _STORE_LOCK, FileLock(str(path) + ".lock"):
+            if not path.is_file():
+                return None
+            graph = normalize_execution_graph(_read_json(path))
+            if not update(graph):
+                return graph
+            graph["updated_at"] = utc_now_ms()
+            _atomic_write_json(path, dict(graph))
+            return graph
+
+    @staticmethod
     def save_graph(
         graph: DesignerExecutionGraph, *, layout_only: bool = False
     ) -> DesignerExecutionGraph:
@@ -128,7 +146,7 @@ class DesignerGraphStore:
         path = _record_path(_graphs_dir(), normalized["graph_id"])
         if path is None:
             raise DesignerGraphValidationError("graph_id must not contain path separators")
-        with _STORE_LOCK:
+        with _STORE_LOCK, FileLock(str(path) + ".lock"):
             if path.is_file():
                 try:
                     existing = normalize_execution_graph(_read_json(path))
@@ -138,6 +156,27 @@ class DesignerGraphStore:
                         normalized = preserve_expanded_shot_nodes(normalized, existing)
                         normalized = preserve_nodes_added_since(normalized, existing)
                         normalized = preserve_node_output_refs(normalized, existing)
+                        # Only the guarded selection/publish transaction owns
+                        # an active media attempt. Older whole-graph saves may
+                        # still carry useful edits to other nodes.
+                        before = {n["id"]: n for n in existing.get("nodes") or []}
+                        for n in normalized.get("nodes") or []:
+                            old = before.get(n["id"], {})
+                            old_cfg = old.get("config") or {}
+                            attempt = old_cfg.get("selected_media_attempt")
+                            if not attempt:
+                                continue
+                            cfg = n.setdefault("config", {})
+                            if cfg.get("selected_media_attempt") != attempt:
+                                cfg["selected_media_attempt"] = attempt
+                                for key in ("submitted_request", "render_observation", "last_wan_prompt",
+                                            "reference_binding", "reference_manifest", "regenerate_packet"):
+                                    if key in old_cfg:
+                                        cfg[key] = old_cfg[key]
+                                if old.get("output_ref"):
+                                    n["output_ref"] = old["output_ref"]
+                            if old_cfg.get("superseded_media"):
+                                cfg["superseded_media"] = old_cfg["superseded_media"]
                         from jiuwenswarm.server.runtime.designer.user_references import (
                             reapply_user_reference_routes,
                         )

@@ -100,6 +100,7 @@ _REGISTRY: tuple[tuple[str, str, int, str, str], ...] = (
     # —— Video ——
     # Wan before MiniMax i2v-01: model ids like wan2.2-i2v must not hit the MiniMax row
     # when VIDEO_GEN_API_BASE from another test still mentions i2v-01 / hailuo.
+    ("video", r"(?i)wan2\.6-r2v", 1500, "chars", "Wan 2.6 R2V API limit"),
     ("video", r"(?i)wan2\.|wan3\.|wan-?video|wanx|tongyi.*wan", 20000, "chars", "Wan / DashScope video common max"),
     (
         "video",

@@ -237,7 +237,7 @@ def capture_regenerate_packet(
         "seat_anchors": cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else None,
         "previous_clip_action": str(cfg.get("previous_clip_action") or ""),
         "previous_clip_wan_prompt": str(cfg.get("previous_clip_wan_prompt") or ""),
-        "reference_images": image_paths[:8],
+        "reference_images": list(reference_images) if reference_images is not None else image_paths,
         "upstream": upstream,
     }
 

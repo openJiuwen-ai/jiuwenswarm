@@ -157,7 +157,7 @@ def test_a_partial_character_with_a_sheet_gets_no_wardrobe_prose() -> None:
     assert "goose-yellow knit dress" in bare
 
 
-def test_an_offscreen_speaker_with_a_sheet_gets_no_wardrobe_prose() -> None:
+def test_an_offscreen_speaker_keeps_dialogue_with_or_without_a_sheet() -> None:
     cfg = _cfg(
         on_screen=["char_1"],
         character_ids=["char_1"],
@@ -169,9 +169,87 @@ def test_an_offscreen_speaker_with_a_sheet_gets_no_wardrobe_prose() -> None:
     plated = _prompt(cfg, [_slot(1, "character", "Grandma"), _slot(2, "character", "Maya")])
     bare = _prompt(cfg, [_slot(1, "character", "Grandma")])
 
-    assert "Are you there?" in plated
-    assert "goose-yellow knit dress" not in plated
-    assert "goose-yellow knit dress" in bare
+    for prompt in (plated, bare):
+        assert prompt.count("Are you there?") == 1
+        assert "Maya, heard offscreen" in prompt
+        assert "goose-yellow knit dress" not in prompt
+
+
+@pytest.mark.parametrize("visibility", ["voice", "partial", "overlap", "exited"])
+def test_only_the_visible_speaker_gets_their_own_wardrobe(node_tools, visibility):
+    graph = _graph()
+    graph["metadata"]["production_specs"] = "FILM BIBLE: Maya wears a yellow sleeve in every shot."
+    cfg = _cfg(costume_lock="Grandma: red cloak, scarf: silk",
+               speech_by_character={"char_2": "Under the clock."})
+    cfg["offscreen"] = ["char_2"] if visibility != "partial" else []
+    if visibility != "voice":
+        cfg["occupancy"] = {"partial": ["Maya"], "background": ["char_2"]}
+    if visibility == "exited":
+        cfg["exited_ids"] = ["char_2"]
+    if visibility == "overlap":
+        cfg["wardrobe_lock"] = {"char_2": "blue coat"}
+    slots = [_slot(1, "character", "Grandma"), _slot(2, "scene", "Hall")]
+    prompt = practice.compose_practice_prompt(cfg=cfg, graph=graph, action="A clock ticks.", slots=slots)
+    locks = node_tools._locks(cfg, graph["metadata"], clip_plates=(True, True),
+                             covered=node_tools._covered_names(slots, graph), clip_graph=graph)
+    for text in (str(locks), prompt):
+        assert "red cloak" not in text and "scarf: silk" not in text
+        assert ("yellow sleeve" in text) == (visibility == "partial")
+        assert ("blue coat" in text) == (visibility == "overlap")
+    if visibility != "exited":
+        assert prompt.count("Under the clock.") == 1
+        assert ("heard offscreen" in prompt) == (visibility == "voice")
+    assert prompt.count("partially visible") == int(visibility in {"partial", "overlap"})
+
+
+@pytest.mark.parametrize("override", [None, "navy blazer"])
+def test_unwired_sheet_uses_only_the_missing_persons_outfit(node_tools, tmp_path, override):
+    from jiuwenswarm.server.runtime.designer.handlers.clip import collect_clip_reference_slots
+    from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
+
+    graph = _graph()
+    cast = graph["metadata"]["script_analysis"]["characters"]
+    cast.extend({"id": x, "name": x} for x in ("Leo", "Ben", "Zoe", "Absent"))
+    names = ["Grandma", "Leo", "Ben", "Zoe", "Maya", "Hall"]
+    cfg = _cfg(on_screen=["char_1", "Leo", "Ben", "Zoe", "char_2"], cast_names=names[:5],
+               costume_lock="Grandma: stale pink cardigan; Absent: silver spacesuit")
+    if override:
+        cfg["costume_by_id"] = {"char_2": override}
+    graph["metadata"]["production_specs"] = (
+        "USER INTENT: Grandma in pink; Absent wears silver\n"
+        "CAST IDENTITY LOCKS (one body per id):\n"
+        "- char_1=Grandma: [wardrobe=stale pink cardigan]\n"
+        "- char_2=Maya: [wardrobe=yellow dress, sex=female]\n"
+        "- Absent=Absent: [wardrobe=silver spacesuit]\n"
+        "SPATIAL / LIGHTING / CROWD LOCKS:\n- room=Hall: stale chandelier"
+    )
+    node = {"id": "clip", "type": "video", "config": cfg}
+    graph["nodes"].append(node)
+    graph["edges"] = []
+    run = {"node_states": {}}
+    for i, name in enumerate(names):
+        cid = {"Grandma": "char_1", "Maya": "char_2"}.get(name, name)
+        # The first sheet has been renamed, but the cast ID remains stable.
+        label = "Nana" if name == "Grandma" else name
+        conf = {"pipeline": "scene"} if name == "Hall" else {
+            "pipeline": "character", "character_ids": [cid], "character_name": label}
+        graph["nodes"].append({"id": name, "type": "image", "label": label, "config": conf})
+        graph["edges"].append({"id": f"e{i}", "source": name, "target": "clip", "kind": "data"})
+        path = tmp_path / f"{name}.png"
+        path.touch()
+        run["node_states"][name] = {"status": "completed", "output_ref": {"kind": "image", "uri": path.as_uri()}}
+    ctx = NodeExecutionContext(graph, "r", "clip", run)
+    assert [s.node_id for s in collect_clip_reference_slots(ctx, node=node)] == names
+    graph["edges"] = [edge for edge in graph["edges"] if edge["source"] != "Maya"]
+    slots = collect_clip_reference_slots(ctx, node=node)
+    assert [s.node_id for s in slots] == ["Grandma", "Leo", "Ben", "Zoe", "Hall"]
+    locks = node_tools._locks(cfg, graph["metadata"], clip_plates=(True, True),
+                             covered=node_tools._covered_names(slots, graph), clip_graph=graph)
+    prompt = practice.compose_practice_prompt(cfg=cfg, graph=graph, action="Maya waves.", slots=slots)
+    for text in (prompt, str(locks)):
+        assert (override or "yellow dress") in text
+        assert ("yellow dress" in text) == (override is None)
+        assert all(s not in text for s in ("pink cardigan", "silver spacesuit", "stale chandelier"))
 
 
 def test_a_combined_sheet_covers_the_second_person_it_draws() -> None:

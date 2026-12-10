@@ -250,6 +250,18 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
     return _merge_cast(characters, revised)
 
 
+async def _revise_source_requirements(analysis: dict, edit: str) -> dict:
+    from copy import deepcopy
+
+    from .pipeline.source_requirements import reconcile_source_analysis
+
+    revised = deepcopy(analysis)
+    previous = revised.get("source_requirements") or {}
+    revised["_prior_source_messages"] = previous.get("messages") or [previous["source"]]
+    await reconcile_source_analysis(edit, revised)
+    return revised
+
+
 async def apply_story_edit(
     graph: DesignerExecutionGraph,
     edit: str,
@@ -291,6 +303,11 @@ async def apply_story_edit(
     if storyboard:
         updates["approved_storyboard"] = await revise_storyboard(storyboard, edit, brief, delegate=delegate)
 
+    if analysis.get("source_requirements"):
+        updates["script_analysis"] = await _revise_source_requirements(
+            updates.get("script_analysis", analysis), edit
+        )
+
     graph["metadata"] = {**meta, **updates}
     _clear_pending_edits(graph, {NODE_ROLE_BRIEF, NODE_ROLE_STORYBOARD})
     if "approved_storyboard" in updates:
@@ -312,6 +329,8 @@ async def apply_storyboard_edit(graph: DesignerExecutionGraph, edit: str, *, del
         return False
     brief = str(meta.get("approved_brief") or "").strip()
     revised = await revise_storyboard(storyboard, edit, brief, delegate=delegate)
+    if (meta.get("script_analysis") or {}).get("source_requirements"):
+        meta["script_analysis"] = await _revise_source_requirements(meta["script_analysis"], edit)
     graph["metadata"] = {**meta, "approved_storyboard": revised}
     _clear_pending_edits(graph, {NODE_ROLE_STORYBOARD})
     sync_shot_nodes_from_storyboard_markdown(graph, revised)

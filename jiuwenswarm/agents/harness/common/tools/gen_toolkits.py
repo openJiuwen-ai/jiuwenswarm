@@ -94,7 +94,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import httpx
@@ -248,6 +248,9 @@ class VideoRequest:
     reference_mode: bool = False
     reference_file_path: str | None = None
     extra: Mapping[str, Any] | None = None
+    preserve_audio_request: bool = False
+    storyboard_shot: bool = False
+    payload_observer: Callable[[dict], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -718,6 +721,8 @@ async def _minimax_submit_video(target: GenerationTarget, request: VideoRequest,
         "duration": int(duration_seconds),
         "ratio": aspect_ratio if aspect_ratio in _MINIMAX_VIDEO_RATIOS else "16:9",
     }
+    if request.payload_observer:
+        request.payload_observer(body)
     roots = _minimax_candidate_roots(api_base)
     root = roots[0]
     headers = {"Authorization": f"Bearer {api_key}"}
@@ -979,6 +984,8 @@ async def _modelark_submit_video(target: GenerationTarget, request: VideoRequest
         "generate_audio": bool(generate_audio),
         "watermark": False,
     }
+    if request.payload_observer:
+        request.payload_observer(body)
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
         async with httpx.AsyncClient(timeout=60, verify=get_requests_verify()) as client:
@@ -1256,7 +1263,7 @@ def _dashscope_video_body(model: str, request: VideoRequest, file_url: str | Non
         if refs or file_url:
             media = [{"type": "reference_image", "url": url} for url in refs]
             if file_url:
-                media.append({"type": "file", "url": file_url})
+                media.append({"type": "reference_video" if _has_motion_reference(request) else "file", "url": file_url})
             inputs["media"] = media
             ratios = ("16:9", "4:3", "1:1", "3:4", "9:16")
             parameters.update(size=size, ratio=aspect_ratio_for_size(size, ratios, "16:9"))
@@ -1265,11 +1272,19 @@ def _dashscope_video_body(model: str, request: VideoRequest, file_url: str | Non
             parameters["resolution"] = resolution
         else:
             parameters["size"] = size
-    elif refs:
-        inputs["reference_urls"] = refs[:_DASHSCOPE_MAX_WAN2_REFERENCES]
+    elif model.lower().startswith("wan2.7-r2v") and (refs or file_url):
+        media = [{"type": "reference_image", "url": url} for url in refs]
+        if file_url:
+            media.append({"type": "reference_video", "url": file_url})
+        inputs["media"] = media
+        parameters.update(resolution=resolution, ratio=request.aspect_ratio)
+    elif refs or (file_url and _has_motion_reference(request)):
+        inputs["reference_urls"] = [*refs, *([file_url] if file_url else [])][:_DASHSCOPE_MAX_WAN2_REFERENCES]
         parameters["size"] = size
         if _wan2_supports_shot_type(model):
-            parameters["shot_type"] = "multi"
+            parameters["shot_type"] = "single" if request.storyboard_shot else "multi"
+        if request.storyboard_shot and model.lower().startswith("wan2.6-r2v-flash"):
+            parameters["audio"] = request.generate_audio
     elif frame:
         inputs["img_url"] = frame
         parameters["resolution"] = resolution
@@ -1330,12 +1345,19 @@ async def _dashscope_finish(
     )
 
 
+def _has_motion_reference(request: VideoRequest) -> bool:
+    return str(request.reference_file_path or "").split("?", 1)[0].lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
+
+
 async def _dashscope_submit_video(target: GenerationTarget, request: VideoRequest, save_dir: str | None) -> str:
     bases = _dashscope_candidate_bases(target.api_base)
     headers = {"Authorization": f"Bearer {target.api_key}", "X-DashScope-Async": "enable"}
     file_url = None
     if request.reference_file_path:
-        if not _is_wan3(target.model):
+        wan2_motion = target.model.lower().startswith(("wan2.6-r2v", "wan2.7-r2v")) and _has_motion_reference(request)
+        if wan2_motion and len(request.reference_image_uris) >= _DASHSCOPE_MAX_WAN2_REFERENCES:
+            return f"[ERROR]: {target.model} accepts five total image and video references."
+        if not _is_wan3(target.model) and not wan2_motion:
             logger.info("[generate_video] %s takes no file reference; ignoring it", target.model)
         elif re.match(r"^(https?|oss)://", request.reference_file_path):
             file_url = request.reference_file_path
@@ -1349,6 +1371,8 @@ async def _dashscope_submit_video(target: GenerationTarget, request: VideoReques
     if file_url and file_url.startswith("oss://"):
         headers["X-DashScope-OssResourceResolve"] = "enable"
     body = _dashscope_video_body(target.model, request, file_url)
+    if request.payload_observer:
+        request.payload_observer(body)
     try:
         async with httpx.AsyncClient(timeout=60, verify=get_requests_verify()) as client:
             base, resp, payload, error = await _dashscope_post(
@@ -1472,6 +1496,7 @@ async def _vllm_omni_submit_video(target: GenerationTarget, request: VideoReques
             resolution=request.resolution,
             first_frame=frame,
             reference_images=refs or None,
+            **({"payload_observer": request.payload_observer} if request.payload_observer else {}),
             **dict(request.extra or {}),
         )
     except (requests.RequestException, ValueError, OSError) as exc:
@@ -1724,10 +1749,12 @@ async def _openrouter_submit_video(target: GenerationTarget, request: VideoReque
     base = target.api_base.strip().rstrip("/")
     headers = {"Authorization": f"Bearer {target.api_key}"}
     body = _openrouter_video_body(target.model, request)
+    if request.payload_observer:
+        request.payload_observer(body)
     try:
         async with httpx.AsyncClient(timeout=60, verify=get_requests_verify()) as client:
             result = await _openrouter_run_video(client, base, headers, body, save_dir)
-            if body.get("generate_audio") and _openrouter_audio_rejected(result):
+            if not request.preserve_audio_request and body.get("generate_audio") and _openrouter_audio_rejected(result):
                 # The clip itself is fine; only the soundtrack was refused. A silent
                 # clip keeps the film whole instead of failing the node outright.
                 logger.warning("[generate_video] provider rejected the clip audio; retrying without audio: %s",

@@ -28,6 +28,7 @@ and ``recipes/MiniMaxAI/MiniMax-H3.md``.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import mimetypes
@@ -572,6 +573,7 @@ def submit_vllm_omni_video_sync(
     fps: int | None = None,
     negative_prompt: str | None = None,
     extra_params: Mapping[str, Any] | None = None,
+    payload_observer: Callable[[dict], None] | None = None,
     **extra_fields: Any,
 ) -> str:
     """Create a vLLM-Omni video job (``POST /v1/videos``) and return its id.
@@ -648,6 +650,13 @@ def submit_vllm_omni_video_sync(
         fields["extra_params"] = json.dumps(merged_extra_params, ensure_ascii=False)
     reference_fields, files = _video_reference_parts(images, videos, audios)
     fields.update(reference_fields)
+    if payload_observer:
+        expected = len(reference_images or []) + bool(first_frame) + len(reference_videos or []) + len(reference_audios or [])
+        if reference_count != expected:
+            raise ValueError("The served video adapter cannot retain every bound reference.")
+        payload_observer({"model": model_to_send, "form": fields,
+                          "uploads": [(role, mime, hashlib.sha256(data).hexdigest())
+                                      for role, (_, data, mime) in files]})
 
     logger.info(
         "[vLLM-Omni] video create model=%s spec=%s fields=%s refs=%d uploads=%d",

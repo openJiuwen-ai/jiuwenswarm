@@ -157,6 +157,12 @@ def _declared_scene_node(
     if scene_nid:
         declared = _graph_node(ctx, scene_nid)
         if declared is not None:
+            if node_pipeline(declared) != NODE_ROLE_SCENE:
+                raise ClipReferenceError(f"The declared scene node {scene_nid} is not a scene.")
+            setting = str(cfg.get("setting_id") or "")
+            plate_setting = str((declared.get("config") or {}).get("setting_id") or "")
+            if setting and plate_setting and setting != plate_setting:
+                raise ClipReferenceError(f"Shot setting {setting} conflicts with scene plate {plate_setting}.")
             return declared
     scenes = [
         n
@@ -390,17 +396,13 @@ def collect_clip_reference_slots(
         entries.append((role, label, resolved, node_id))
 
     def slots() -> list[ReferenceSlot]:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-            cap_r2v_reference_paths,
-        )
+        from ..pipeline.reference_allocation import source_ordered_slots
 
-        by_path = {str(path): (role, label, nid) for role, label, path, nid in entries}
-        kept = cap_r2v_reference_paths([path for _r, _l, path, _n in entries])
-        out: list[ReferenceSlot] = []
-        for index, path in enumerate(kept, start=1):
-            role, label, nid = by_path[str(path)]
-            out.append(ReferenceSlot(index=index, role=role, label=label, path=path, node_id=nid))
-        return out
+        ordered = [
+            ReferenceSlot(index, role, label, path, nid)
+            for index, (role, label, path, nid) in enumerate(entries, 1)
+        ]
+        return source_ordered_slots(ordered, ctx.graph if ctx else {}, clip_index)
 
     def add_user_uploads() -> None:
         """User stills ride along as extra refs. They do not choose another graph."""
@@ -482,6 +484,16 @@ def collect_clip_reference_slots(
                 f"Scene node {', '.join(missing)} has no image yet; run it before this clip."
             )
         images = [item for item in outputs if item.kind == "image" and item.path is not None]
+        setting = str(cfg.get("setting_id") or "")
+        for item in images:
+            if _flow_role_bucket(item.role) != "scene":
+                continue
+            scene_cfg = (_graph_node(ctx, item.node_id) or {}).get("config") or {}
+            wired_setting = str(scene_cfg.get("setting_id") or "")
+            if setting and wired_setting and setting != wired_setting:
+                raise ClipReferenceError(
+                    f"Shot setting {setting} conflicts with the connected plate for {wired_setting}."
+                )
         for item in images:
             if _flow_role_bucket(item.role) == "character":
                 label = _character_slot_label(_graph_node(ctx, item.node_id), item.label, ctx.graph)
@@ -508,15 +520,11 @@ def collect_clip_reference_slots(
         ]
     else:
         character_nids = []
-    character_paths = 0
     for nid in character_nids:
         other = _graph_node(ctx, nid)
         label = _character_slot_label(other, str((other or {}).get("label") or nid), ctx.graph)
         for path in node_output_image_paths(ctx, nid):
-            if not solo_nids and character_paths >= 4:
-                break
             add("character", label, path, nid)
-            character_paths += 1
 
     for path in attached:
         add("upload", path.stem, path)
@@ -548,6 +556,17 @@ def attachable_slots(slots: list[ReferenceSlot]) -> list[ReferenceSlot]:
     """Slots whose file can be sent as a reference image, renumbered in order."""
     kept = [slot.path for slot in slots if slot.path.is_file() and slot.path.suffix.lower() in _IMAGE_SUFFIXES]
     return reindex_slots(slots, kept)
+
+
+def clip_reference_request(ctx, node):
+    """Resolve the same attachment order for the leaf, prompt composer and sender."""
+    from ..pipeline.reference_allocation import prepare_clip_references
+    from ..pipeline.reference_led import video_generation_overrides
+
+    slots = attachable_slots(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
+    cfg = node.get("config") or {}
+    overrides = video_generation_overrides(cfg, ctx.graph, [str(slot.path) for slot in slots])
+    return prepare_clip_references(cfg, ctx.graph, slots, overrides), overrides
 
 
 def edge_storyboard_text(
@@ -670,6 +689,7 @@ async def generate_clip_video(
             audio=bool(audio),
             reference_mode=force_reference_mode,
             model=resolved_model,
+            capture_request=True,
         ),
         save_dir=save_dir,
     )
@@ -690,16 +710,33 @@ class ClipNodeHandler:
         graph = ctx.graph if isinstance(ctx.graph, dict) else {}
         cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
         cfg = dict(cfg)
+        from ..pipeline.shot_revision import begin_attempt, finish_attempt
+
+        begin_attempt(graph, node, cfg)
+        if cfg.get("replay_selected_version"):
+            from ..media_generation import replay_video
+
+            saved = cfg.get("submitted_request") or {}
+            result = await replay_video(str(saved.get("id") or ""), canvas_output_dir(graph))
+            if result.get("error"):
+                raise ClipReferenceError(result["error"])
+            path = Path(result["video_path"])
+            cfg["last_wan_prompt"] = saved["prompt"]
+            cfg["submitted_request"] = result["submitted_request"]
+            cfg["render_observation"] = {"visual_status": "unverified", "audio_status": "unverified"}
+            node["config"] = cfg
+            output = {"kind": NODE_TYPE_VIDEO, "uri": path.resolve().as_uri(), "mime_type": "video/mp4", "label": path.name}
+            finish_attempt(graph, node, cfg, output)
+            return NodeResult(output_ref=output, message=f"Replayed the selected request for clip {clip_index}")
         from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
             scrub_restated_speech,
             stamp_speech_onto_next_clips,
         )
 
-        cfg = scrub_restated_speech(cfg)
+        cfg = scrub_restated_speech(cfg, graph)
         node["config"] = cfg
 
-        slots = attachable_slots(collect_clip_reference_slots(ctx, clip_index, node=node))
-        ref_files = [slot.path for slot in slots]
+        slots, overrides = clip_reference_request(ctx, node)
         duration = video_duration_seconds(ctx, node)
         note_video_duration(ctx, node, duration)
         prompt = build_clip_prompt(ctx.graph, node, ctx, slots=slots)
@@ -709,36 +746,14 @@ class ClipNodeHandler:
         )
         if payload and payload not in prompt:
             prompt = f"{prompt.rstrip()}\n\n{payload}".strip()
-        from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
-            apply_regenerate_packet,
-        )
+        from ..pipeline.wan_call_locks import apply_wan_call_locks
 
-        prompt, ref_files = apply_regenerate_packet(
-            cfg,
-            graph,
-            ctx.run if isinstance(ctx.run, dict) else {},
-            prompt=prompt,
-            reference_paths=[str(p) for p in ref_files],
-        )
-        ref_files = [Path(p) for p in ref_files]
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            video_generation_overrides,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import (
-            apply_wan_call_locks,
-        )
-
-        overrides = video_generation_overrides(
-            cfg,
-            graph,
-            [str(p) for p in ref_files],
-        )
         prompt = apply_wan_call_locks(
             prompt,
             cfg=cfg,
             graph=graph,
             clip_index=clip_index,
-            slots=reindex_slots(slots, overrides["reference_images"] or []),
+            slots=slots,
         )
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
@@ -800,6 +815,10 @@ class ClipNodeHandler:
                 node_label=f"designer_clip_{ctx.run_id}_{ctx.node_id}",
             )
             path = Path(str(result["video_path"]))
+            from ..pipeline.render_observation import observe_clip
+
+            cfg["submitted_request"] = result.get("submitted_request")
+            cfg["render_observation"] = await observe_clip(path, cfg, duration, overrides["reference_images"] or [])
             message = f"clip {clip_index} generated" + (" (with audio)" if want_audio else "")
             cfg["last_wan_prompt"] = str(prompt)
             cfg["last_approved_prompt"] = str(prompt)
@@ -815,7 +834,7 @@ class ClipNodeHandler:
                     graph,
                     ctx.run if isinstance(ctx.run, dict) else {},
                     prompt=str(prompt),
-                    reference_images=[str(p) for p in ref_files],
+                    reference_images=overrides["reference_images"] or [],
                 )
             except Exception:  # noqa: BLE001
                 logger.debug("regenerate packet stamp failed", exc_info=True)
@@ -855,4 +874,5 @@ class ClipNodeHandler:
             "mime_type": "video/mp4",
             "label": path.name,
         }
+        finish_attempt(graph, node, cfg, output_ref)
         return NodeResult(output_ref=output_ref, message=message)

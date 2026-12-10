@@ -1039,13 +1039,21 @@ class ComposeNodeHandler:
             ctx.graph if isinstance(ctx.graph, dict) else None
         ) / f"{stem}.mp4"
         brief = role_output_text(ctx, NODE_ROLE_BRIEF) or ""
+        from ..pipeline.shot_revision import begin_attempt, finish_attempt
+
+        cfg = node.setdefault("config", {})
+        begin_attempt(ctx.graph, node, cfg)
         scored = await run_off_loop(
             _assemble_film, thread_snapshot(ctx), paths, dest, stem, brief
         )
+        from ..pipeline.render_observation import observe_composition
+
+        cfg["render_observation"] = await run_off_loop(observe_composition, scored, paths)
         output_ref: AssetRef = {
             "kind": NODE_TYPE_VIDEO,
             "uri": scored.resolve().as_uri(),
             "mime_type": "video/mp4",
             "label": scored.name,
         }
+        finish_attempt(ctx.graph, node, cfg, output_ref)
         return NodeResult(output_ref=output_ref, message="composed video")
