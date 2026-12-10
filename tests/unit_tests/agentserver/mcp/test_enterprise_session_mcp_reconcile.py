@@ -431,6 +431,13 @@ async def test_skipped_template_is_logged(enterprise, monkeypatch: pytest.Monkey
     assert "Enterprise MCP unavailable; continuing chat" in caplog.text
     assert "qa-mcp-shared" in caplog.text
     assert "req-log" in caplog.text
+    assert adapter.pop_skipped_mcp_notice("other-request") is None
+    notice = adapter.pop_skipped_mcp_notice("req-log")
+    assert notice["notice_type"] == "enterprise_mcp_skipped"
+    assert notice["event_type"] == "chat.notice"
+    assert "qa-mcp-shared" in notice["content"]
+    assert "暂不可用" in notice["content"] or "unavailable" in notice["content"]
+    assert adapter.pop_skipped_mcp_notice("req-log") is None
 
 
 @pytest.mark.asyncio
@@ -454,6 +461,7 @@ async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytes
         )
 
     assert child._session_selected_mcp == set()
+    assert adapter.pop_skipped_mcp_notice("req-2") is None
 
 
 @pytest.mark.asyncio
@@ -502,3 +510,100 @@ async def test_non_enterprise_failure_raises_instead_of_unbound(
         await adapter.reconcile_session_mcp(
             "session-a", ["local-bad"], execution_request=request,
         )
+
+
+@pytest.mark.asyncio
+async def test_omitted_mcp_is_persisted_as_enterprise_presets(monkeypatch: pytest.MonkeyPatch):
+    """A first turn that omits mcp records the default-on presets, not []."""
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"preset-mcp-demo", "mcp-demo"})
+    request = SimpleNamespace(params={"query": "hi"})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp == ["mcp-demo", "preset-mcp-demo"]
+    assert extra["preset_mcp_applied"] == ["mcp-demo", "preset-mcp-demo"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_empty_mcp_stays_empty(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"mcp-demo"})
+    request = SimpleNamespace(params={"mcp": [], "preset_mcp_applied": ["mcp-demo"]})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp == []
+    assert extra["preset_mcp_applied"] == ["mcp-demo"]
+    adapter.load_enterprise_mcp_names.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"agent_template_name": "", "plugin_names": [], "mcp": ["mcp-a"], "preset_mcp_applied": ["mcp-a", "mcp-b"]},
+        {"agent_template_name": "", "plugin_names": [], "mcp": [], "preset_mcp_applied": ["mcp-a", "mcp-b"]},
+    ],
+)
+async def test_omitted_mcp_keeps_saved_enterprise_selection(
+    monkeypatch: pytest.MonkeyPatch, stored: dict,
+):
+    """A later turn that omits mcp must not reset a saved choice to every preset."""
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda session_id, cache_bust=False: stored)
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"mcp-a", "mcp-b"})
+    request = SimpleNamespace(session_id="sess-1", params={"query": "continue"})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp is session_metadata._KEEP_SESSION_MCP
+    assert extra == {}
+    adapter.load_enterprise_mcp_names.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_omitted_mcp_records_presets_when_session_has_no_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """No equipment snapshot yet: enterprise omission still records the presets."""
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda session_id, cache_bust=False: {})
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"preset-mcp-demo", "mcp-demo"})
+    request = SimpleNamespace(session_id="sess-new", params={"query": "hi"})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp == ["mcp-demo", "preset-mcp-demo"]
+    assert extra["preset_mcp_applied"] == ["mcp-demo", "preset-mcp-demo"]
+
+
+def test_unary_payload_prefixes_skipped_mcp_notice():
+    payload = {"event_type": "chat.final", "content": "answer"}
+    JiuWenSwarmDeepAdapter.fold_skipped_mcp_notice_into_payload(payload, {
+        "content": "预置连接器 qa 暂不可用，请关闭。本轮已跳过，对话将继续。",
+    })
+    assert payload["event_type"] == "chat.final"
+    assert payload["content"] == (
+        "预置连接器 qa 暂不可用，请关闭。本轮已跳过，对话将继续。\n\nanswer"
+    )
+
+    untouched = {"event_type": "chat.error"}
+    JiuWenSwarmDeepAdapter.fold_skipped_mcp_notice_into_payload(untouched, {"content": "hint"})
+    assert untouched == {"event_type": "chat.error"}

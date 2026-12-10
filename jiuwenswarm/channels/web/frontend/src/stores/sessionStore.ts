@@ -1021,6 +1021,8 @@ interface SessionState {
   prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
   /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
   markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
+  /** 欢迎页已经改过连接器时，把「已确定」带到新会话。空名单也要标上，首条消息才会发显式 mcp。 */
+  markExtensionsHydrated: (sessionId: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
     sessionId: string,
@@ -2290,6 +2292,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, appliedPresetMcps: [...applied, normalized] },
+        },
+      };
+    });
+  },
+
+  markExtensionsHydrated: (sessionId) => {
+    if (!sessionId) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      if (state.runtimes[sessionId]?.extensionsHydrated) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, extensionsHydrated: true },
         },
       };
     });

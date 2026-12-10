@@ -273,7 +273,7 @@ import {
 } from './features/a2ui/actionBridge';
 import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
 import { executeDesktopSave } from './utils/desktopSave';
-import { restoreSessionEquipment } from './utils/enabledExtensions';
+import { carryDraftMcpChoice, restoreSessionEquipment } from './utils/enabledExtensions';
 import { generateUuidV4 } from './utils/uuid';
 import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
 import { enabledApplicationPlugins } from './applicationPlugins/manifest';
@@ -4397,12 +4397,13 @@ function AppContent({
       );
       moveConversationDraft(NEW_CONVERSATION_ID, newSid);
 
+      const pluginDraft = sessionStore.getRuntime(NEW_CONVERSATION_ID);
+      carryDraftMcpChoice(newSid, pluginDraft, 'before-restore');
       if (created.session_equipment) restoreSessionEquipment(newSid, created.session_equipment);
+      carryDraftMcpChoice(newSid, pluginDraft, 'after-restore');
       (pendingRuntime?.selectedSkills ?? []).forEach((skill) => sessionStore.addSelectedSkill(newSid, skill));
       (pendingRuntime?.enabledPlugins ?? []).forEach((id) => sessionStore.addEnabledPlugin(newSid, id));
       (pendingRuntime?.draftDisabledPlugins ?? []).forEach((id) => sessionStore.removeEnabledPlugin(newSid, id));
-      (pendingRuntime?.enabledMcps ?? []).forEach((name) => sessionStore.addEnabledMcp(newSid, name));
-      (pendingRuntime?.appliedPresetMcps ?? []).forEach((name) => sessionStore.markPresetMcpApplied(newSid, name));
       if (pendingRuntime?.metadata) sessionStore.setSessionMetadata(newSid, pendingRuntime.metadata);
       if (pendingRuntime?.teamGroupIdentity) {
         sessionStore.setTeamGroupIdentity(newSid, pendingRuntime.teamGroupIdentity);
@@ -4659,14 +4660,14 @@ function AppContent({
         // 同样搬家：欢迎页（'new'）上如果已经通过"+"菜单"扩展"面板开了某些插件/MCP 的会话内
         // 开关（或者是"使用"按钮带过来的 initialEnabledPlugins/initialEnabledMcps），真实
         // session_id 创建后要跟着过去，否则下面 removeRuntime('new') 会把这些选择直接冲掉。
+        const draftExtensions = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID);
+        carryDraftMcpChoice(newSid, draftExtensions, 'before-restore');
         if (created.session_equipment) restoreSessionEquipment(newSid, created.session_equipment);
+        carryDraftMcpChoice(newSid, draftExtensions, 'after-restore');
         const pendingEnabledPlugins = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledPlugins ?? [];
         pendingEnabledPlugins.forEach((id) => useSessionStore.getState().addEnabledPlugin(newSid, id));
         (newRuntime?.draftDisabledPlugins ?? []).forEach((id) => useSessionStore.getState().removeEnabledPlugin(newSid, id));
         useSessionStore.getState().clearEnabledPlugins(NEW_CONVERSATION_ID);
-        const pendingEnabledMcps = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledMcps ?? [];
-        pendingEnabledMcps.forEach((name) => useSessionStore.getState().addEnabledMcp(newSid, name));
-        (newRuntime?.appliedPresetMcps ?? []).forEach((name) => useSessionStore.getState().markPresetMcpApplied(newSid, name));
         useSessionStore.getState().clearEnabledMcps(NEW_CONVERSATION_ID);
         const pendingAgentSelection = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.agentSelectionIntent ?? { kind: 'keep' as const };
         useSessionStore.getState().setAgentSelectionIntent(newSid, pendingAgentSelection);

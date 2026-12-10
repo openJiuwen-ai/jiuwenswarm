@@ -3705,6 +3705,7 @@ def test_preset_mcp_applied_is_saved_and_kept_when_omitted(sessions_dir):
     save_session_equipment("sess_preset", plugin_names=["memory"])
     saved = get_session_equipment("sess_preset", cache_bust=True)
     assert saved["plugin_names"] == ["memory"]
+    assert saved["mcp"] == ["preset-a"]
     assert saved["preset_mcp_applied"] == ["preset-a", "preset-b"]
     assert _read_json(sessions_dir / "sess_preset" / "metadata.json")["session_equipment"][
         "preset_mcp_applied"

@@ -111,6 +111,53 @@ export function restoreSessionEquipment(
   }
 }
 
+type DraftMcpChoice = {
+  enabledMcps?: readonly string[];
+  appliedPresetMcps?: readonly string[];
+  extensionsHydrated?: boolean;
+};
+
+/**
+ * Move the welcome-page connector choice onto the real session.
+ *
+ * Call `before-restore` first so a create-time snapshot cannot default-on a
+ * preset the draft already decided. Call `after-restore` so an explicit
+ * decision, including turning every preset off, is what chat.send sends.
+ * A draft that was never toggled still copies its current names. A draft
+ * that was toggled drops only presets it turned off and adds the names it
+ * left on. Presets the draft never decided stay as restore left them: a
+ * partial choice, such as "使用" bringing one connector, must not clear the
+ * defaults just written from the server snapshot.
+ */
+export function carryDraftMcpChoice(
+  sessionId: string,
+  draft: DraftMcpChoice | null | undefined,
+  phase: 'before-restore' | 'after-restore',
+): void {
+  const store = useSessionStore.getState();
+  for (const name of draft?.appliedPresetMcps ?? []) {
+    store.markPresetMcpApplied(sessionId, name);
+  }
+  if (phase === 'before-restore' || !draft?.extensionsHydrated) {
+    if (phase === 'after-restore') {
+      for (const name of draft?.enabledMcps ?? []) store.addEnabledMcp(sessionId, name);
+    }
+    return;
+  }
+  const kept = (draft.enabledMcps ?? []).map((name) => name.trim()).filter(Boolean);
+  const keptNames = new Set(kept);
+  const turnedOff = new Set(
+    (draft.appliedPresetMcps ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name && !keptNames.has(name)),
+  );
+  store.markExtensionsHydrated(sessionId);
+  for (const name of store.getRuntime(sessionId)?.enabledMcps ?? []) {
+    if (turnedOff.has(name)) store.removeEnabledMcp(sessionId, name);
+  }
+  for (const name of kept) store.addEnabledMcp(sessionId, name);
+}
+
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
