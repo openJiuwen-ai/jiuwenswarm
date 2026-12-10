@@ -369,6 +369,11 @@ endpoint_profile_overrides:
 multimodal: null
 
 models:
+  # 单 Agent 的全局流式超时（秒），适用于所有未单独配置的模型；模型单独配置优先。
+  # null 关闭对应超时；Team 模型组使用下方独立的 group_stream_* 配置。
+  # 旧模型已有的单独值（包括旧默认 120）会保留；删除模型内对应字段后使用全局值。
+  stream_first_chunk_timeout: 300
+  stream_idle_timeout: 180
   defaults:
     - model_id: mdl_default_primary
       model_client_config:
@@ -394,10 +399,6 @@ models:
         endpoint_profile: ${ENDPOINT_PROFILE:-openai}
         # HTTP 请求超时（秒）。需严格 > stream_first_chunk_timeout，确保先触发应用层流超时（可被 ModelAnomalyDetectionRail 重试）
         timeout: 360
-        # 流式：等待首个分片的最大时间（秒）。放宽以兼容 reasoning/思考模型思考期的静默
-        stream_first_chunk_timeout: 300
-        # 流式：分片之间的最大空闲等待时间（秒）
-        stream_idle_timeout: 120
         verify_ssl: true
         custom_headers: {}
         # 该模型是否接受图片输入（原生多模态）。可选键，默认不填。

@@ -88,7 +88,7 @@ def resolve_authorized_moa_group(
             group["routes"] = [route for route in group.get("routes", []) if route.get("enabled") is not False]
     return ModelSelectionResolver(ModelCatalog(catalog_config)).resolve(
         ModelSelection(type="model_group", id=selected.id),
-        ModelExecutionContext(can_access=can_access),
+        ModelExecutionContext(can_access=can_access, single_agent_stream_defaults=True),
     )
 
 
