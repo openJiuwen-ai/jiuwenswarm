@@ -34,6 +34,7 @@ export type EnterpriseContextSnapshot = {
 export type EnterpriseContextValue = EnterpriseContextSnapshot & {
   contextError: string;
   contextSwitching: boolean;
+  refreshContexts: (signal: AbortSignal) => Promise<void>;
   onContextChange: (key: string) => void;
   onCustomContextApply: (input: {
     botId: string;
