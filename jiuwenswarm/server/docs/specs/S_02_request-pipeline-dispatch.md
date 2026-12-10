@@ -233,7 +233,7 @@ chat.interrupt → handle_chat_cancel_dispatch
       code=TARGET_NOT_RUNNING, has_active_task=True)，不碰当前执行
     有目标 + 无命中 + 登记表为空 → 回落 _handle_cancel（未登记执行仍可停止）
     有目标 + 命中 → 只取消命中任务；存活执行全是目标才继续 _handle_cancel，
-      否则回 success=True + has_active_task=True
+      否则回 success=True + code=TARGET_CANCEL_PARTIAL + has_active_task=True
     无目标 → 会话级语义不变：取消 session 内全部活任务 + _handle_cancel
   断连取消（cancel_source=client_disconnect）→ 始终按连接语义清理整个 session runtime
 ```

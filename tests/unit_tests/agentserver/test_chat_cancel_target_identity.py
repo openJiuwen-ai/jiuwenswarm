@@ -98,7 +98,8 @@ async def test_targeted_cancel_only_stops_matching_execution(monkeypatch):
         session_cancel.assert_not_awaited()
         payload = _interrupt_payload(ctx)
         assert payload["success"] is True
-        assert payload["message"] == "目标执行已取消"
+        assert payload["code"] == "TARGET_CANCEL_PARTIAL"
+        assert payload["has_active_task"] is True
     finally:
         for task in (task_a, task_b):
             task.cancel()
@@ -359,6 +360,7 @@ async def test_target_cancelled_with_other_execution_reports_session_active(monk
 
         payload = _interrupt_payload(ctx)
         assert payload["success"] is True
+        assert payload["code"] == "TARGET_CANCEL_PARTIAL"
         assert payload["has_active_task"] is True
     finally:
         for task in (task_a, task_b):

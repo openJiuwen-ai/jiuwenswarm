@@ -542,13 +542,15 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
             )
         else:
             # 只取消了命中目标的执行；同 session 仍有非目标的存活执行，
-            # 不能做会话级清理，直接回执目标已取消。
+            # 不能做会话级清理，直接回执目标已取消。带 TARGET_CANCEL_PARTIAL
+            # 让调用方知道这不是会话级取消（team/adapter 层 round 不在此中断）。
             cancel_response = await _send_interrupt_result(
                 ctx,
                 request,
                 intent=intent,
                 success=True,
-                message="目标执行已取消",
+                message="目标执行已取消，同会话仍有其它执行",
+                code="TARGET_CANCEL_PARTIAL",
                 has_active_task=True,
             )
     finally:

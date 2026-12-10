@@ -60,7 +60,7 @@
      会让它们再也停不下来；
    - 有目标且命中 → 只取消命中任务；仅当「存活的执行全是目标」时才继续走
      `_handle_cancel`（下游是会话级清理），否则回 `success=True`、
-     `has_active_task=True` 后返回；
+     `code=TARGET_CANCEL_PARTIAL`、`has_active_task=True` 后返回；
    - 无目标 → 保持原会话级语义（全部取消 + `_handle_cancel`）。
 3. 空串身份不匹配任何非空目标：来源未提供身份的登记项不会被误当作目标。
 4. 两条新回执都带 `has_active_task`，并让仓内消费方按 `code` / `has_active_task`
@@ -77,9 +77,14 @@
 - **断连取消**（`metadata.cancel_source = client_disconnect`）按连接语义清理整个
   session runtime，显式绕过身份匹配；否则会漏掉连接消失后的 runtime 回收。
 - **两者同时存活且取消其一**时，会话级清理被跳过：目标执行由 `task.cancel()`
-  中止，其流式生成器随取消展开，`_handle_stream_impl` 的 finally 负责注销登记。
-  若将来需要在 adapter 层也按身份中止，需要把 request_id 继续下传到
-  `_process_interrupt` / `TeamManager`，属后续独立改动。
+  中止，其流式生成器随取消展开（`process_message_stream` 的 finally 会 cancel 并
+  await producer，释放 runtime output lease 并中止在途 round），
+  `_handle_stream_impl` 的 finally 负责注销登记。回执因此用
+  `code=TARGET_CANCEL_PARTIAL` 表明这不是会话级取消。
+  team 模式例外：team round 由 TeamManager 按 session 持有，`cancel_session_runtime`
+  是会话级拆除，调用它会连带清理当前 session；在「另一个执行仍在跑」时只能放弃
+  定向中止，这是 team round 在目标流取消后仍可能在后台收尾的原因。要彻底解决
+  需要 TeamManager 提供按 request_id 的定向取消，属后续独立改动。
 - **登记表为空时回落会话级语义**：此时无法区分「目标已结束」与「目标以未登记方式
   仍在运行」，选择保留旧的可停止能力，代价是这类迟到取消仍可能打断未登记的
   unary 执行；已登记执行存在时才有定向保护。
