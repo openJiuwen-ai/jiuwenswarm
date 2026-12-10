@@ -278,6 +278,7 @@ def upsert_mcp_record(
     integration_type: str | None = None,
     skills: list[str] | None = None,
     enabled: bool | None = None,
+    update_time: int | None = None,
 ) -> dict[str, Any]:
     """Insert or update an MCP record. ``entry`` is the build_config_entry
     result (or a custom-mcp dict); its transport/url/headers/command/args/env
@@ -324,6 +325,8 @@ def upsert_mcp_record(
             record["skills"] = list(skills)
         if enabled is not None:
             record["enabled"] = bool(enabled)
+        if update_time is not None:
+            record["update_time"] = int(update_time)
         cons[n] = record
         _save(st)
         return dict(record)

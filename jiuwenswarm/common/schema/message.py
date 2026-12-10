@@ -278,6 +278,7 @@ class ReqMethod(Enum):
     MCP_DISCONNECT = "mcp.disconnect"
     MCP_REGISTER_CUSTOM = "mcp.register_custom"
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
+    MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
@@ -477,6 +478,7 @@ class ReqMethod(Enum):
     PLUGIN_PACKAGES_IMPORT_LOCAL = "plugin_packages.import_local"
     PLUGIN_PACKAGES_INSTALL = "plugin_packages.install"
     PLUGIN_PACKAGES_UNINSTALL = "plugin_packages.uninstall"
+    PLUGIN_PACKAGES_UPDATE = "plugin_packages.update"
 
     HOOKS_LIST = "hooks.list"
 

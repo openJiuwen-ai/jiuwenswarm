@@ -525,6 +525,13 @@ class ManagementFacade:
             ws, request, send_lock
         )
 
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        return await self.management.provider("mcp")._handle_mcp_import_local(
+            ws, request, send_lock
+        )
+
     async def _run_mcp_connect_flow(
         self, name: str, *, rollback_on_probe_failure: bool = True
     ) -> dict[str, Any]:

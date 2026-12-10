@@ -749,7 +749,18 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.PLUGIN_PACKAGES_LIST:
                 cards = await package_manager.list_plugin_packages_with_hub(params)
-                payload = {"packages": cards}
+                payload = {
+                    "type": "list",
+                    "items": list(cards),
+                    "packages": list(cards),
+                    "total": int(getattr(cards, "total", len(cards))),
+                    "page": int(getattr(cards, "page", 1)),
+                    "page_size": int(getattr(cards, "page_size", 20)),
+                    "has_more": bool(getattr(cards, "has_more", False)),
+                    "degraded": bool(getattr(cards, "degraded", False)),
+                    "truncated": bool(getattr(cards, "truncated", False)),
+                    "categories": list(getattr(cards, "categories", [])),
+                }
                 if hasattr(cards, "cache"):
                     payload["cache"] = cards.cache
             elif method == ReqMethod.PLUGIN_PACKAGES_SHOW:
@@ -798,15 +809,49 @@ class ManagementRequests:
                 )
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_UNINSTALL:
+                raw_ids = params.get("ids") if isinstance(params, dict) else None
+                if raw_ids is None and isinstance(params, dict):
+                    raw_ids = params.get("names")
+                if isinstance(raw_ids, str):
+                    raw_ids = [raw_ids]
+                if not isinstance(raw_ids, (list, tuple)):
+                    raw_ids = [params.get("id")] if isinstance(params, dict) and params.get("id") else []
                 unload_live = getattr(self._host, "_unload_live_equipment", None)
+                blocked: dict[str, str] = {}
                 if unload_live is not None:
-                    runtime_name = package_manager.resolve_equipment_runtime_id(
-                        "plugin_packages", name
+                    for identifier in raw_ids:
+                        try:
+                            runtime_name = package_manager.resolve_equipment_runtime_id(
+                                "plugin_packages", identifier
+                            )
+                            await unload_live("plugin_packages", runtime_name)
+                        except Exception as unload_exc:  # noqa: BLE001
+                            # A package still loaded in a live session must not be
+                            # deleted; report it as a failed item instead.
+                            blocked[str(identifier)] = str(unload_exc)
+                if not blocked:
+                    payload = package_manager.uninstall_plugin_packages_bulk(params)
+                else:
+                    remaining = [item for item in raw_ids if str(item) not in blocked]
+                    payload = (
+                        package_manager.uninstall_plugin_packages_bulk({"ids": remaining})
+                        if remaining
+                        else {"type": "uninstalled", "results": []}
                     )
-                    await unload_live("plugin_packages", runtime_name)
-                payload = package_manager.uninstall_equipment_with_notice(
-                    "plugin_packages", params
-                )
+                    merged = {
+                        str(result.get("id")): result
+                        for result in payload.get("results", [])
+                    }
+                    payload["results"] = [
+                        merged.get(str(item))
+                        or {
+                            "id": str(item),
+                            "ok": False,
+                            "code": "PLUGIN_INTERNAL",
+                            "error": blocked[str(item)],
+                        }
+                        for item in raw_ids
+                    ]
             elif method == ReqMethod.AGENT_TEMPLATES_IMPORT_LOCAL:
                 payload = package_manager.import_agent_template(params)
             elif method == ReqMethod.AGENT_TEMPLATES_UPDATE:
@@ -831,6 +876,16 @@ class ManagementRequests:
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_IMPORT_LOCAL:
                 payload = await package_manager.import_plugin_package_checked(params)
+            elif method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                runtime_name = package_manager.resolve_equipment_runtime_id(
+                    "plugin_packages", params.get("id")
+                )
+                unload_live = getattr(self._host, "_unload_live_equipment", None)
+                if unload_live is not None:
+                    # Unload errors propagate: editing a package a live session still
+                    # holds would rewrite files under it.
+                    await unload_live("plugin_packages", runtime_name)
+                payload = package_manager.update_plugin_package(params)
             else:
                 # lifecycle: create → ok + {}
                 getattr(package_manager, _PACKAGE_ROUTES[method])(params)
@@ -853,6 +908,39 @@ class ManagementRequests:
                 error_code = "AGENT_GROUP_REQUEST_FAILED"
             if isinstance(error_code, str) and error_code:
                 error_payload["code"] = error_code
+            if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                if isinstance(exc, package_manager.PluginNotEditableError):
+                    error_payload["code"] = "PLUGIN_NOT_EDITABLE"
+                elif isinstance(exc, KeyError):
+                    error_payload["code"] = "PLUGIN_NOT_FOUND"
+                elif isinstance(exc, ValueError):
+                    error_payload["code"] = "PLUGIN_BAD_REQUEST"
+            if (
+                str(getattr(method, "value", method)).startswith("plugin_packages.")
+                and "code" not in error_payload
+            ):
+                if isinstance(exc, KeyError):
+                    error_payload["code"] = "PLUGIN_NOT_FOUND"
+                elif isinstance(exc, ValueError):
+                    error_payload["code"] = "PLUGIN_BAD_REQUEST"
+                else:
+                    error_payload["code"] = "PLUGIN_INTERNAL"
+            # Plugin update/uninstall document a payload `type` (API doc §4.3/§5.4),
+            # mirroring the mcp.* error envelope.
+            if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                code = error_payload.get("code")
+                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE"}:
+                    error_payload["type"] = "update_failed"
+                elif code == "PLUGIN_BAD_REQUEST":
+                    error_payload["type"] = "bad_request"
+                else:
+                    error_payload["type"] = "internal_error"
+            elif method == ReqMethod.PLUGIN_PACKAGES_UNINSTALL:
+                error_payload["type"] = (
+                    "bad_request"
+                    if error_payload.get("code") == "PLUGIN_BAD_REQUEST"
+                    else "internal_error"
+                )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

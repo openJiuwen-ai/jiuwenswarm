@@ -38,6 +38,7 @@ from jiuwenswarm.extensions_v2.management.catalog import (
     resolve_install_source,
 )
 from jiuwenswarm.extensions_v2.management.hub_catalog import (
+    HUB_METRIC_FIELDS,
     get_hub_system_plugin,
     hub_detail,
     hub_file_content,
@@ -66,6 +67,14 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
 )
 from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
 from jiuwenswarm.server.runtime.marketplace.hub_extensions import download_system_plugin_archive
+from jiuwenswarm.server.runtime.marketplace.listing import (
+    CatalogResult,
+    build_category_facets,
+    filter_cards,
+    normalize_sources,
+    paginate,
+    sort_cards,
+)
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, build_error_response
 
 logger = logging.getLogger(__name__)
@@ -91,6 +100,14 @@ class _Request:
     enable: bool | None = None
     version: str = ""
     inspect: bool = False
+    sources: tuple[str, ...] = ()
+    category: str = ""
+    query: str = ""
+    page: int | None = None
+    page_size: int | None = None
+    sort_by: str = ""
+    order: str = "desc"
+    installed: bool | None = None
 
 
 class PackageManagementAdapter(GatewayAdapter):
@@ -185,17 +202,38 @@ async def _dispatch(
             else list_mine(examples_dir, state, install_dir=install_dir)
         )
         cache = None
+        degraded = False
         if parsed.scope == "catalog":
             local_ids = {str(item.get("id")) for item in packages}
-            hub_packages, cache = await list_hub_system_plugins(
+            hub_packages, cache, degraded = await list_hub_system_plugins(
                 state, install_dir, refresh=parsed.refresh
             )
+            metrics: dict[str, dict[str, Any]] = {}
+            for hub_card in hub_packages:
+                for key in (
+                    hub_card.get("id"),
+                    hub_card.get("assetId"),
+                    hub_card.get("packageId"),
+                    hub_card.get("packageName"),
+                ):
+                    if isinstance(key, str) and key:
+                        metrics[key] = hub_card
+            for card in packages:
+                source = (
+                    metrics.get(str(card.get("id") or ""))
+                    or metrics.get(str(card.get("assetId") or ""))
+                    or metrics.get(str(card.get("packageId") or ""))
+                )
+                if source is not None:
+                    for field in HUB_METRIC_FIELDS:
+                        if field in source:
+                            card[field] = source[field]
             packages.extend(
                 item
                 for item in hub_packages
                 if item["id"] not in local_ids and item.get("packageName") not in local_ids
             )
-        return {"packages": packages, **({"cache": cache} if cache else {})}
+        return _finalize_system_catalog(packages, parsed, cache=cache, degraded=degraded)
     if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
         state = await manager.query()
         install_dir = resolve_install_dir()
@@ -342,6 +380,10 @@ async def _dispatch(
             payload["bundles"] = [outcome.projection() for outcome in outcomes]
         return payload
     if method == ReqMethod.EXTENSIONS_V2_UNINSTALL.value:
+        if parsed.package_ids:
+            return await _batch_uninstall(
+                manager, parsed, require_all_members=require_all_members,
+            )
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         if parsed.version:
             bundle = store.get_bundle(parsed.package_id, parsed.version)
@@ -412,6 +454,10 @@ async def _dispatch(
                 store.mark(parsed.package_id, version=version, active=True, enabled=True)
         return {"reports": [report]}
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if parsed.package_ids:
+            return await _batch_set_enabled(
+                manager, parsed, require_all_members=require_all_members,
+            )
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
         bundle = _selected_bundle(store, parsed)
         if bundle is not None:
@@ -497,6 +543,38 @@ async def _dispatch(
     return {"state": _agentserver_query_result(await manager.query(parsed.package_id or None))}
 
 
+@dataclass(frozen=True)
+class _ResolvedContainerSource:
+    source: Path
+    origin: str
+    asset_id: str
+    #: Hub content update time; 0 for local/preset sources.
+    update_time: int = 0
+    package_id: str = ""
+    version: str = ""
+
+
+def _stamp_market_update_time(
+    store: ExtensionInstallState,
+    resolved: _ResolvedContainerSource,
+) -> None:
+    """Persist the Hub content timestamp on the freshly installed record."""
+    if resolved.update_time <= 0 or not resolved.package_id:
+        return
+    version = resolved.version
+    record = store.get(resolved.package_id, version) if version else store.get(resolved.package_id)
+    if record is not None:
+        store.upsert(replace(record, update_time=resolved.update_time))
+        return
+    bundle = (
+        store.get_bundle(resolved.package_id, version)
+        if version
+        else store.active_bundle(resolved.package_id)
+    )
+    if bundle is not None:
+        store.upsert_bundle(replace(bundle, update_time=resolved.update_time))
+
+
 async def _install_package_containers(
     manager: ExtensionManager,
     store: ExtensionInstallState,
@@ -517,20 +595,21 @@ async def _install_package_containers(
             )
             for requested_id in parsed.package_ids
         ]
-        containers.reject_batch_cycles(install_dir, store, [source for source, _, _ in resolved])
-        for source, origin, asset_id in resolved:
+        containers.reject_batch_cycles(install_dir, store, [item.source for item in resolved])
+        for item in resolved:
             outcomes.extend(
                 await containers.install_sources(
                     manager,
                     store,
-                    [source],
-                    origin=origin,
-                    asset_id=asset_id,
+                    [item.source],
+                    origin=item.origin,
+                    asset_id=item.asset_id,
                     version=parsed.version,
                     timeout=_dependency_timeout(),
                     require_all_members=require_all_members,
                 )
             )
+            _stamp_market_update_time(store, item)
     finally:
         for temporary in temps:
             temporary.cleanup()
@@ -544,7 +623,7 @@ async def _resolve_container_source(
     examples_dir: Path,
     store: ExtensionInstallState,
     temps: list[tempfile.TemporaryDirectory[str]],
-) -> tuple[Path, str, str]:
+) -> _ResolvedContainerSource:
     """Resolve one package id to a local directory, preset or Hub archive."""
 
     current = store.get(requested_id) or store.by_asset(requested_id)
@@ -557,13 +636,28 @@ async def _resolve_container_source(
     if bundle is not None:
         root = bundle_version_dir(install_dir, bundle.bundle_id, bundle.version)
         if root.is_dir():
-            return root, bundle.origin, bundle.asset_id
+            return _ResolvedContainerSource(
+                root,
+                bundle.origin,
+                bundle.asset_id,
+                update_time=int(getattr(bundle, "update_time", 0) or 0),
+                package_id=bundle.bundle_id,
+                version=bundle.version,
+            )
     if version:
         stored = install_dir / package_id / version
         if stored.is_dir():
-            origin = current.origin if current is not None else "preset"
-            asset_id = current.asset_id if current is not None else ""
-            return stored, origin, asset_id
+            # The content timestamp belongs to this version, not to the active one.
+            version_record = store.get(package_id, version)
+            owner = version_record or current
+            return _ResolvedContainerSource(
+                stored,
+                owner.origin if owner is not None else "preset",
+                owner.asset_id if owner is not None else "",
+                update_time=int(getattr(version_record, "update_time", 0) or 0),
+                package_id=package_id,
+                version=version,
+            )
     try:
         source = resolve_install_source(
             requested_id, examples_dir=examples_dir, install_dir=install_dir, version=version,
@@ -574,7 +668,18 @@ async def _resolve_container_source(
         in_examples = source.resolve().is_relative_to(examples_dir.resolve())
         origin = current.origin if current is not None else ("preset" if in_examples else "user")
         asset_id = current.asset_id if current is not None else ""
-        return source, origin, asset_id
+        resolved_version = version or (entry.version if entry is not None else "")
+        stamp_record = (
+            store.get(package_id, resolved_version) if resolved_version else current
+        )
+        return _ResolvedContainerSource(
+            source,
+            origin,
+            asset_id,
+            update_time=int(getattr(stamp_record or current, "update_time", 0) or 0),
+            package_id=package_id,
+            version=resolved_version,
+        )
     except PackageNotFound:
         pass
     key = current.asset_id if current is not None and current.asset_id else requested_id
@@ -582,14 +687,206 @@ async def _resolve_container_source(
     package_id = detail.package_name or requested_id
     target_version = detail.version
     stored = install_dir / package_id / target_version
+    market_update_time = int(getattr(detail, "update_time", 0) or 0)
     if stored.is_dir():
-        return stored, "hub", detail.asset_id
+        return _ResolvedContainerSource(
+            stored,
+            "hub",
+            detail.asset_id,
+            update_time=market_update_time,
+            package_id=package_id,
+            version=target_version,
+        )
     temporary = tempfile.TemporaryDirectory(prefix="ojw_system_plugin_")
     temps.append(temporary)
     archive = Path(temporary.name) / f"{package_id}-{target_version}.zip"
     await download_system_plugin_archive(detail, archive)
-    return archive, "hub", detail.asset_id
+    return _ResolvedContainerSource(
+        archive,
+        "hub",
+        detail.asset_id,
+        update_time=market_update_time,
+        package_id=package_id,
+        version=target_version,
+    )
 
+
+def _finalize_system_catalog(
+    cards: Sequence[dict[str, Any]],
+    parsed: _Request,
+    *,
+    cache: Any = None,
+    degraded: bool = False,
+) -> dict[str, Any]:
+    """Apply the shared source/category/query/sort/paging pipeline."""
+
+    sources = tuple(
+        "builtin" if source in {"preset", "enterprise"} else source
+        for source in normalize_sources(parsed.sources)
+    )
+    facets = build_category_facets(
+        filter_cards(cards, sources=sources, query=parsed.query, installed=parsed.installed)
+    )
+    filtered = filter_cards(
+        cards,
+        sources=sources,
+        category=parsed.category,
+        query=parsed.query,
+        installed=parsed.installed,
+    )
+    ordered = sort_cards(filtered, parsed.sort_by, parsed.order)
+    page = paginate(ordered, parsed.page, parsed.page_size)
+    result = CatalogResult(
+        page.items,
+        total=len(ordered),
+        degraded=degraded,
+        cache=cache,
+    )
+    result.categories = facets
+    result.page = page.page or 1
+    result.page_size = page.page_size
+    result.has_more = page.has_more
+    payload: dict[str, Any] = {
+        "packages": list(result),
+        "items": list(result),
+        "total": result.total,
+        "page": result.page,
+        "page_size": result.page_size,
+        "has_more": result.has_more,
+        "degraded": result.degraded,
+        "truncated": result.truncated,
+        "categories": result.categories,
+    }
+    if cache:
+        payload["cache"] = cache
+    return payload
+
+
+async def _batch_uninstall(
+    manager: ExtensionManager,
+    parsed: _Request,
+    *,
+    require_all_members: bool,
+) -> dict[str, Any]:
+    """Uninstall each requested package, disabling an enabled one first."""
+
+    cards = await _system_cards(manager)
+    reports: list[Any] = []
+    results: list[dict[str, Any]] = []
+    for package_id in parsed.package_ids:
+        card = cards.get(package_id)
+        try:
+            if card is None:
+                raise PackageNotFound(package_id)
+            if bool(card.get("enabled")):
+                disable_payload = await _dispatch(
+                    manager,
+                    ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
+                    _Request(package_id=package_id, enable=False),
+                    require_all_members=require_all_members,
+                )
+                disable_reports = list(disable_payload.get("reports") or ())
+                reports.extend(disable_reports)
+                # A failed disable answers with FAILED reports instead of raising;
+                # uninstalling on top of it would report the item as removed.
+                disable_result = _batch_result(package_id, disable_reports)
+                if not disable_result["ok"]:
+                    results.append(disable_result)
+                    continue
+            payload = await _dispatch(
+                manager,
+                ReqMethod.EXTENSIONS_V2_UNINSTALL.value,
+                _Request(package_id=package_id),
+                require_all_members=require_all_members,
+            )
+            item_reports = list(payload.get("reports") or ())
+            reports.extend(item_reports)
+            results.append(_batch_result(package_id, item_reports))
+        except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
+            results.append(_batch_failure(package_id, exc))
+    return {"reports": reports, "results": results}
+
+
+async def _batch_set_enabled(
+    manager: ExtensionManager,
+    parsed: _Request,
+    *,
+    require_all_members: bool,
+) -> dict[str, Any]:
+    """Enable or disable each package, skipping items already in that state."""
+
+    cards = await _system_cards(manager)
+    reports: list[Any] = []
+    results: list[dict[str, Any]] = []
+    enable = parsed.enable is True
+    for package_id in parsed.package_ids:
+        card = cards.get(package_id)
+        if card is None:
+            results.append(_batch_failure(package_id, PackageNotFound(package_id)))
+            continue
+        if bool(card.get("enabled")) == enable:
+            results.append({"package_id": package_id, "ok": True, "skipped": True})
+            continue
+        try:
+            payload = await _dispatch(
+                manager,
+                ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
+                _Request(package_id=package_id, enable=enable),
+                require_all_members=require_all_members,
+            )
+            item_reports = list(payload.get("reports") or ())
+            reports.extend(item_reports)
+            results.append(_batch_result(package_id, item_reports))
+        except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
+            results.append(_batch_failure(package_id, exc))
+    return {"reports": reports, "results": results}
+
+
+async def _system_cards(manager: ExtensionManager) -> dict[str, dict[str, Any]]:
+    state = await manager.query()
+    cards = list_mine(
+        resolve_examples_dir(),
+        state,
+        install_dir=resolve_install_dir(),
+    )
+    return {
+        str(card.get("packageId") or card.get("id") or ""): card
+        for card in cards
+    }
+
+
+def _batch_result(package_id: str, reports: Sequence[Any]) -> dict[str, Any]:
+    for report in reports:
+        if getattr(report, "status", None) == "SUCCESS":
+            continue
+        error = getattr(report, "error", None)
+        return {
+            "package_id": package_id,
+            "ok": False,
+            "code": getattr(error, "code", "") or "EXTENSION_MANAGEMENT_FAILED",
+            "error": getattr(error, "message", "") or "operation failed",
+        }
+    return {"package_id": package_id, "ok": True}
+
+
+def _batch_failure(package_id: str, error: Exception) -> dict[str, Any]:
+    if isinstance(error, (PackageNotFound, HubNotFoundError)):
+        code = _PACKAGE_NOT_FOUND
+    elif isinstance(error, ExtensionFailure):
+        code = error.status.name
+    elif isinstance(error, ValueError):
+        code = "INVALID_PARAMS"
+    else:
+        logger.warning(
+            "[ExtensionsV2] batch operation failed for %s", package_id, exc_info=error,
+        )
+        code = "EXTENSION_MANAGEMENT_FAILED"
+    return {
+        "package_id": package_id,
+        "ok": False,
+        "code": code,
+        "error": getattr(error, "message", str(error)),
+    }
 
 
 def _dependency_timeout() -> float:
@@ -744,15 +1041,44 @@ def _parse_request(method: object, params: object) -> _Request:
         raise ValueError("install requires paths or package_ids with an optional version")
 
     if method == ReqMethod.EXTENSIONS_V2_CATALOG.value:
-        if set(params) - {"scope", "refresh"}:
-            raise ValueError("catalog accepts scope and refresh only")
-        scope = params.get("scope", "catalog")
-        if scope not in {"catalog", "mine"}:
-            raise ValueError("scope must be 'catalog' or 'mine'")
+        allowed = {
+            "scope", "filter", "source", "category", "query",
+            "page", "page_size", "sort_by", "order", "refresh", "installed",
+        }
+        rejected = set(params) - allowed
+        if rejected:
+            raise ValueError(
+                "catalog accepts scope/filter, source, category, query, page, "
+                f"page_size, sort_by, order, refresh and installed; got {sorted(rejected)}"
+            )
+        scope = _catalog_scope(params)
+        sources = _catalog_sources(params.get("source"))
+        category = _catalog_text(params.get("category"), "category")
+        query = _catalog_text(params.get("query"), "query")
+        page = _catalog_page(params.get("page"), "page")
+        page_size = _catalog_page(params.get("page_size"), "page_size", maximum=100)
+        sort_by = _catalog_sort(params.get("sort_by"))
+        order = _catalog_text(params.get("order"), "order").lower() or "desc"
+        if order not in {"asc", "desc"}:
+            raise ValueError("order must be 'asc' or 'desc'")
         refresh = params.get("refresh", False)
         if not isinstance(refresh, bool):
             raise ValueError("refresh must be a boolean")
-        return _Request(scope=scope, refresh=refresh)
+        installed = params.get("installed")
+        if installed is not None and not isinstance(installed, bool):
+            raise ValueError("installed must be a boolean")
+        return _Request(
+            scope=scope,
+            sources=sources,
+            category=category,
+            query=query,
+            page=page,
+            page_size=page_size,
+            sort_by=sort_by,
+            order=order,
+            refresh=refresh,
+            installed=installed,
+        )
 
     if method == ReqMethod.EXTENSIONS_V2_SHOW.value:
         if set(params) - {"package_id", "version"} or "package_id" not in params:
@@ -783,6 +1109,13 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+        if "package_ids" in params:
+            if set(params) != {"package_ids", "enable"}:
+                raise ValueError("batch set enabled requires package_ids and enable")
+            enable = params.get("enable")
+            if not isinstance(enable, bool):
+                raise ValueError("enable must be a boolean")
+            return _Request(package_ids=tuple(_package_ids(params["package_ids"])), enable=enable)
         if set(params) - {"package_id", "enable", "version"} or "package_id" not in params:
             raise ValueError("set enabled requires package_id, enable and an optional version")
         enable = params.get("enable")
@@ -803,6 +1136,10 @@ def _parse_request(method: object, params: object) -> _Request:
         )
 
     if method == ReqMethod.EXTENSIONS_V2_UNINSTALL.value:
+        if "package_ids" in params:
+            if set(params) != {"package_ids"}:
+                raise ValueError("batch uninstall accepts package_ids only")
+            return _Request(package_ids=tuple(_package_ids(params["package_ids"])))
         if set(params) - {"package_id", "version"} or "package_id" not in params:
             raise ValueError("uninstall requires package_id and an optional version")
         return _Request(
@@ -815,6 +1152,78 @@ def _parse_request(method: object, params: object) -> _Request:
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and "package_id" not in params:
         return _Request()
     return _Request(package_id=_package_id(params.get("package_id")))
+
+
+def _catalog_scope(params: dict[str, Any]) -> str:
+    """Resolve the legacy scope and the 2.0 filter alias to one scope."""
+
+    aliases = {
+        "plaza": "catalog",
+        "builtin": "catalog",
+        "builtin+hub": "catalog",
+        "mine": "mine",
+        "local": "mine",
+    }
+    scope = params.get("scope")
+    filter_value = params.get("filter")
+    scope = "catalog" if scope is None else scope
+    if not isinstance(scope, str) or scope not in {"catalog", "mine"}:
+        raise ValueError("scope must be 'catalog' or 'mine'")
+    if filter_value is None:
+        return scope
+    if not isinstance(filter_value, str) or filter_value not in aliases:
+        raise ValueError("filter must be plaza, mine, builtin, builtin+hub or local")
+    mapped = aliases[filter_value]
+    if "scope" in params and mapped != scope:
+        raise ValueError("scope and filter select different catalogues")
+    return mapped
+
+
+def _catalog_sources(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (str, list, tuple, set)):
+        raise ValueError("source must be a string or an array of strings")
+    sources = normalize_sources(value)
+    allowed = {"builtin", "hub", "local", "preset", "enterprise"}
+    if any(source not in allowed for source in sources):
+        raise ValueError("source must use builtin, hub, local, preset or enterprise")
+    return sources
+
+
+def _catalog_text(value: object, name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    return value.strip()
+
+
+def _catalog_page(value: object, name: str, *, maximum: int | None = None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
+    return value
+
+
+def _catalog_sort(value: object) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str) or value not in {
+        "update_time",
+        "name",
+        "hot_score",
+        "install_count",
+    }:
+        raise ValueError(
+            "sort_by must be 'update_time', 'name', 'hot_score' or 'install_count'"
+        )
+    return value
 
 
 def _version(value: object) -> str:
@@ -842,7 +1251,8 @@ def _package_id(value: object) -> str:
 def _package_ids(value: object) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ValueError("package_ids must be a nonempty array of string ids")
-    return [_package_id(item) for item in value]
+    # Duplicates would run the same package twice and report a bogus failure.
+    return list(dict.fromkeys(_package_id(item) for item in value))
 
 
 def _zip_paths(value: object) -> list[Path]:

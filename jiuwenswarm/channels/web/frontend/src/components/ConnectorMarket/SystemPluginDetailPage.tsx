@@ -11,6 +11,7 @@ import { systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
 import type { SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
@@ -231,6 +232,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
   const description = localizedText(detail.displayDescription, i18n.language);
   const details = localizedText(detail.details, i18n.language);
   const readme = localizedText(detail.readme, i18n.language);
@@ -246,9 +248,11 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           : t('connectorMarket.systemPlugin.statusInstalled');
   const source = detail.source === 'hub'
     ? t('connectorMarket.systemPlugin.sourceHub')
-    : detail.source === 'local'
-      ? t('connectorMarket.systemPlugin.sourceLocal')
-      : '';
+    : detail.source === 'builtin'
+      ? t('connectorMarket.sourceFilter.builtin')
+      : detail.source === 'local'
+        ? t('connectorMarket.systemPlugin.sourceLocal')
+        : '';
   const busyBlocked = busy || loading || versionLoading || installCheckPending;
   // 与 agent 插件详情页一致：安装（含冲突预检）期间按钮显示“安装中…”。
   const installing = installCheckPending || !!installingIds[packageId] || !!installingIds[id];
@@ -614,6 +618,16 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         >
           <p>{description || '—'}</p>
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-system-plugin-detail-update-time"
+            titleTestId="connector-market-system-plugin-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {readme && (
           <DetailSection

@@ -23,6 +23,7 @@ interface MyMarketCardProps {
   headerAction?: ReactNode;
   hideConnectedAction?: boolean;
   onCancelConnect?: () => void;
+  selection?: { selected: boolean; disabled?: boolean; onToggle: () => void };
 }
 
 export function MyMarketCard({
@@ -45,6 +46,7 @@ export function MyMarketCard({
   headerAction,
   hideConnectedAction,
   onCancelConnect,
+  selection,
 }: MyMarketCardProps) {
   return (
     <MarketCard
@@ -67,6 +69,7 @@ export function MyMarketCard({
       titleEnd={titleEnd}
       headerAction={headerAction}
       hideConnectedAction={hideConnectedAction}
+      selection={selection}
     />
   );
 }

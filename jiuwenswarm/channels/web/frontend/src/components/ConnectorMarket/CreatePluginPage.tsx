@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ImagePlus, Plus } from 'lucide-react';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
+import { localizedText } from '../../types/pluginPackage';
 import { createAgentManagementClient, type McpOption, type SkillOption } from '../../features/agentManagement';
 import { CONNECTOR_ERROR_TOAST_ID } from '../../stores/connectorStore';
 import { Input } from '../ui/Input/Input';
@@ -23,7 +24,9 @@ type RequiredFieldKey = 'id' | 'name' | 'description';
 
 interface CreatePluginPageProps {
   onBack: () => void;
-  onCreated: () => void;
+  onCreated: (newId?: string) => void;
+  /** Edit mode: identity, skills and connector bindings can all be changed. */
+  editId?: string;
 }
 
 // 对应高保真 3.1 手动创建插件。提交调 pluginPackageStore.create——2026-08-07 对齐专家与
@@ -48,8 +51,8 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
-  const { t } = useTranslation();
+export function CreatePluginPage({ onBack, onCreated, editId }: CreatePluginPageProps) {
+  const { t, i18n } = useTranslation();
   const [name, setName] = useState('');
   const [id, setId] = useState('');
   const [idTouched, setIdTouched] = useState(false);
@@ -79,6 +82,10 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
 
   const client = useMemo(() => createAgentManagementClient(), []);
   const createPlugin = usePluginPackageStore((s) => s.create);
+  const updatePlugin = usePluginPackageStore((s) => s.update);
+  const loadPluginDetail = usePluginPackageStore((s) => s.loadDetail);
+  const editDetail = usePluginPackageStore((s) => (editId ? s.detailCache[editId] : undefined));
+  const editInitializedRef = useRef(false);
 
   // 弹窗每次打开都重拉数据（2026-08-19 用户要求：选择弹窗要真的向后端拉数据，不能只在
   // 页面挂载时统一拉一次）。onRetry 需稳定引用，内联箭头会让错误态的"重试"每次渲染都换新。
@@ -106,6 +113,33 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
       })
       .catch(() => setMcpStatus('error'));
   }, [client]);
+
+  // Edit mode: preload the picker options once so the currently bound skills/mcps render
+  // as cards, then backfill the editable fields from plugin_packages.show.
+  useEffect(() => {
+    if (!editId) return;
+    loadSkills();
+    loadMcps();
+    void loadPluginDetail(editId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId]);
+
+  useEffect(() => {
+    if (!editId || !editDetail || editInitializedRef.current) return;
+    editInitializedRef.current = true;
+    setSkillIds(editDetail.skills.map((skill) => skill.id));
+    // Package-bundled MCPs are show-only; only connector bindings are submitted.
+    setMcpIds(
+      editDetail.mcps
+        .filter((mcp) => mcp.kind !== 'package')
+        .map((mcp) => mcp.id),
+    );
+    setName(localizedText(editDetail.displayName, i18n.language));
+    setId(editDetail.id);
+    setIdTouched(true);
+    setDescription(localizedText(editDetail.displayDescription, i18n.language));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editDetail, editId]);
 
   const handleInstallSkill = useCallback(
     async (skill: SkillOption) => {
@@ -143,8 +177,42 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
     });
   }
 
-  const selectedSkills = skillOptions.filter((skill) => skillIds.includes(skill.id));
-  const selectedMcps = mcpOptions.filter((mcp) => mcpIds.includes(mcp.id));
+  // 包内自带技能/连接器可能不在可选列表里（技能未在工作区、连接器已卸载），
+  // 编辑回显时用 detail 中的引用兜底，避免已绑定项消失。
+  const allSkillOptions = useMemo(() => {
+    const byId = new Map(skillOptions.map((skill) => [skill.id, skill]));
+    for (const skill of editDetail?.skills ?? []) {
+      if (!byId.has(skill.id)) {
+        byId.set(skill.id, {
+          id: skill.id,
+          name: localizedText(skill.displayName, i18n.language) || skill.id,
+          description: localizedText(skill.displayDescription, i18n.language),
+        });
+      }
+    }
+    return [...byId.values()];
+  }, [skillOptions, editDetail, i18n.language]);
+
+  const allMcpOptions = useMemo(() => {
+    const byId = new Map(mcpOptions.map((mcp) => [mcp.id, mcp]));
+    for (const mcp of editDetail?.mcps ?? []) {
+      if (mcp.kind === 'package' || byId.has(mcp.id)) continue;
+      byId.set(mcp.id, {
+        id: mcp.id,
+        name: localizedText(mcp.displayName, i18n.language) || mcp.id,
+        description: localizedText(mcp.displayDescription, i18n.language),
+        category: '',
+        integrationType: '',
+        connectionState: 'disconnected',
+        source: '',
+      });
+    }
+    return [...byId.values()];
+  }, [mcpOptions, editDetail, i18n.language]);
+
+  const packageMcps = (editDetail?.mcps ?? []).filter((mcp) => mcp.kind === 'package');
+  const selectedSkills = allSkillOptions.filter((skill) => skillIds.includes(skill.id));
+  const selectedMcps = allMcpOptions.filter((mcp) => mcpIds.includes(mcp.id));
 
   async function handleSubmit() {
     const nextErrors: Record<RequiredFieldKey, boolean> = {
@@ -159,18 +227,27 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
     setFieldErrors({ id: false, name: false, description: false });
     setSubmitting(true);
     setSubmitError(null);
-    const ok = await createPlugin({
-      id,
-      name,
-      description,
-      skills: skillIds,
-      mcps: mcpIds,
-    });
+    const ok = editId
+      ? await updatePlugin({
+          id: editId,
+          ...(id.trim() !== editId ? { new_id: id.trim() } : {}),
+          name: name.trim(),
+          description: description.trim(),
+          skills: skillIds,
+          mcps: mcpIds,
+        })
+      : await createPlugin({
+          id,
+          name,
+          description,
+          skills: skillIds,
+          mcps: mcpIds,
+        });
     setSubmitting(false);
     if (ok) {
-      onCreated();
+      onCreated(editId ? id.trim() : undefined);
     } else {
-      setSubmitError(t('connectorMarket.create.submitError'));
+      setSubmitError(t(editId ? 'connectorMarket.plugin.updateError' : 'connectorMarket.create.submitError'));
     }
   }
 
@@ -178,11 +255,12 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
     <>
       <FormPageLayout
         onBack={onBack}
-        title={t('connectorMarket.create.manual')}
+        title={t(editId ? 'connectorMarket.plugin.editTitle' : 'connectorMarket.create.manual')}
         testId="connector-market-create-plugin-page"
         onConfirm={handleSubmit}
         cancelLabel={t('connectorMarket.common.cancel')}
         confirmLabel={t('connectorMarket.common.confirm')}
+        confirmDisabled={!!editId && !editDetail}
         confirmLoading={submitting}
       >
         <Section title={t('connectorMarket.create.basicInfo')}>
@@ -370,6 +448,23 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
           </div>
         </Section>
 
+        {packageMcps.length > 0 && (
+          <Section title={t('connectorMarket.plugin.packageMcps')}>
+            <div className="card-grid-auto">
+              {packageMcps.map((mcp) => (
+                <PageCard
+                  key={mcp.id}
+                  testId="connector-market-create-plugin-package-mcp-item"
+                  variant={mcp.id}
+                  avatar={{ name: localizedText(mcp.displayName, i18n.language) || mcp.id }}
+                  title={localizedText(mcp.displayName, i18n.language) || mcp.id}
+                  description={localizedText(mcp.displayDescription, i18n.language)}
+                />
+              ))}
+            </div>
+          </Section>
+        )}
+
         {submitError && (
           <p className="mb-3 text-[12px] text-danger" data-testid="connector-market-create-plugin-submit-error">
             {submitError}
@@ -382,7 +477,7 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
           title={t('connectorMarket.create.pickSkillTitle')}
           testId="connector-market-skill-picker"
           status={skillsStatus}
-          skills={skillOptions}
+          skills={allSkillOptions}
           initialSelectedIds={skillIds}
           onClose={() => setPicker(null)}
           onConfirm={(ids) => {
@@ -400,7 +495,7 @@ export function CreatePluginPage({ onBack, onCreated }: CreatePluginPageProps) {
           title={t('connectorMarket.create.pickMcpTitle')}
           testId="connector-market-mcp-picker"
           status={mcpStatus}
-          items={mcpOptions}
+          items={allMcpOptions}
           initialSelectedIds={mcpIds}
           onClose={() => setPicker(null)}
           onConfirm={(ids) => {

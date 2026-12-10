@@ -6649,12 +6649,14 @@
       "Design": "Design",
       "other": "Other",
       "Office Productivity": "Office Productivity",
+      "Office & Productivity": "Office & Productivity",
       "Software Development": "Software Development",
       "Data Science & Research": "Data Science & Research",
       "Multimodal & Media": "Multimodal & Media",
       "Content Creation": "Content Creation",
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
+      "Finance & Wealth": "Finance & Wealth",
       "Compliance & Legal": "Compliance & Legal"
     },
     "search": {
@@ -6684,12 +6686,55 @@
       "custom": "Custom",
       "hub": "From marketplace"
     },
+    "sourceFilter": {
+      "builtin": "Built-in",
+      "hub": "Marketplace",
+      "installed": "Installed",
+      "uninstalled": "Not installed"
+    },
+    "sort": {
+      "popular": "Popular",
+      "downloads": "Most downloaded",
+      "updateDesc": "Recently updated",
+      "updateAsc": "Least recently updated",
+      "nameAsc": "Name A-Z",
+      "nameDesc": "Name Z-A"
+    },
+    "batch": {
+      "manage": "Batch actions",
+      "exit": "Done",
+      "selectItem": "Select {{name}}",
+      "selected": "{{count}} selected",
+      "selectAll": "Select all",
+      "clearAll": "Clear all",
+      "enable": "Enable",
+      "disable": "Disable",
+      "connect": "Connect",
+      "disconnect": "Disconnect",
+      "delete": "Delete",
+      "uninstall": "Uninstall",
+      "deleteTitle": "Delete selected items",
+      "deleteMessage": "Delete the selected {{count}} items? Built-in items are skipped.",
+      "deleteConnectedMessage": "Delete the selected {{count}} items? Connected items are disconnected before deletion; built-in items are skipped.",
+      "connectTitle": "Connect selected connectors",
+      "connectMessage": "Connect the selected {{count}} connectors? Already connected items are skipped.",
+      "disconnectTitle": "Disconnect selected connectors",
+      "disconnectMessage": "Disconnect the selected {{count}} connectors? Disconnected items are skipped.",
+      "uninstallSystemTitle": "Uninstall selected system plugins",
+      "uninstallSystemMessage": "Uninstall the selected {{count}} system plugins? All installed versions will be removed.",
+      "uninstallSystemEnabledMessage": "Uninstall the selected {{count}} system plugins? Enabled plugins are disabled first, then all installed versions are removed.",
+      "enableTitle": "Enable selected items",
+      "enableMessage": "Enable the selected {{count}} items? Items already enabled are skipped.",
+      "disableTitle": "Disable selected items",
+      "disableMessage": "Disable the selected {{count}} items? Items already disabled are skipped."
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
       "withSkill": "Create via chat",
       "withUpload": "Create from file",
       "registerMcp": "Configure connector",
+      "uploadMcp": "Upload connector package",
       "basicInfo": "Basic info",
       "uploadHint": "Supports png, jpeg, gif, jpg, up to 200Kb",
       "avatarNotPersisted": "Local preview only for now, can't be saved yet (awaiting backend support)",
@@ -6760,6 +6805,7 @@
     "detail": {
       "breadcrumbMy": "My Extensions",
       "breadcrumbPlugin": "Plugin details",
+      "updateTime": "Updated",
       "memoryConnection": {
         "edit": "Edit connection settings",
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
@@ -6841,11 +6887,14 @@
       "mcpConnected": "Connector connected successfully.",
       "mcpInstalled": "Connector installed. Connect it before use.",
       "mcpUninstalled": "Connector uninstalled successfully.",
+      "mcpUninstallFailed": "Failed to uninstall the connector.",
       "mcpUninstallPendingReload": "The package was removed, but the running service will finish refreshing on the next reload.",
+      "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
-      "pluginUninstalled": "Plugin uninstalled successfully."
+      "pluginUninstalled": "Plugin uninstalled successfully.",
+      "pluginUpdated": "Plugin updated."
     },
     "tokenModal": {
       "title": "Connect {{name}}",
@@ -6908,6 +6957,10 @@
       "webHint": "Click to upload a file",
       "invalidType": "Only .zip files are supported",
       "importSuccess": "Plugin imported successfully",
+      "mcpTitle": "Upload connector package",
+      "mcpHint": "Supports .zip connector packages, validated against manifest.json; connect it from “My MCP” after import.",
+      "mcpMissingManifest": "The connector package is missing manifest.json, or the file is corrupt.",
+      "mcpImportSuccess": "Connector package imported. Connect it from “My MCP”.",
       "missingManifest": "The plugin package is missing manifest.json, or the file is corrupt.",
       "missingReadme": "The plugin package is missing README.md.",
       "skillPathNotRelative": "Skill paths in the package must be relative to the package root (e.g. ./skills/xxx), not absolute host paths.",
@@ -6980,6 +7033,11 @@
       "uninstallFallbackEnable": "Uninstall and enable v{{version}}",
       "uninstallFallbackNone": "Uninstall only",
       "statusNotEffective": "Not active"
+    },
+    "plugin": {
+      "editTitle": "Edit plugin",
+      "updateError": "Failed to save. Please retry later.",
+      "packageMcps": "Package MCPs"
     },
     "common": {
       "back": "Back",

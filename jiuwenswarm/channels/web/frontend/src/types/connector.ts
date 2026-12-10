@@ -58,9 +58,20 @@ export interface ConnectorSummary {
   version?: string;
   /** Local ledger version when installed (enterprise SPI list). */
   installedVersion?: string;
-  /** True when installed_version differs from version (enterprise SPI list). */
+  /** True when installedVersion differs from version (enterprise SPI list). */
   hasUpdate?: boolean;
   tags?: string[];
+  /** Content update time (Unix ms) used by list sorting and detail display. */
+  updateTime?: number;
+  /** True only for form-created local MCPs (edit entry on the detail page). */
+  editable?: boolean;
+  /** Hub popularity fields, reserved for future UI use. */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface ConnectorInstallResponse {
@@ -70,11 +81,23 @@ export interface ConnectorInstallResponse {
   connect?: ConnectorConnectResponse;
 }
 
+export interface ConnectorUninstallResult {
+  id: string;
+  package_name?: string;
+  source?: string;
+  ok: boolean;
+  code?: string;
+  error?: string;
+  applied?: boolean;
+}
+
 export interface ConnectorUninstallResponse {
   type: 'uninstalled';
-  item: { id: string; name: string; removed: boolean; already_removed?: boolean };
-  applied: boolean;
+  /** Legacy single-item field, still returned by older backends. */
+  item?: { id: string; name: string; removed: boolean; already_removed?: boolean };
+  applied?: boolean;
   error?: string;
+  results?: ConnectorUninstallResult[];
 }
 
 export interface ConnectorTool {

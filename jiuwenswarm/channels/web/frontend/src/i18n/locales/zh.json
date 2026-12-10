@@ -6646,12 +6646,14 @@
       "Design": "设计创意",
       "other": "其他",
       "Office Productivity": "办公效率",
+      "Office & Productivity": "办公效率",
       "Software Development": "软件开发",
       "Data Science & Research": "数据与科研",
       "Multimodal & Media": "多模态媒体",
       "Content Creation": "内容创作",
       "Lifestyle & Health": "生活与健康",
       "Finance & Wealth Management": "金融与理财",
+      "Finance & Wealth": "金融与理财",
       "Compliance & Legal": "合规与法律"
     },
     "search": {
@@ -6681,12 +6683,55 @@
       "custom": "自定义",
       "hub": "市场安装"
     },
+    "sourceFilter": {
+      "builtin": "内置",
+      "hub": "市场",
+      "installed": "已安装",
+      "uninstalled": "未安装"
+    },
+    "sort": {
+      "popular": "热门推荐",
+      "downloads": "最多下载",
+      "updateDesc": "最近更新",
+      "updateAsc": "最早更新",
+      "nameAsc": "名称 A-Z",
+      "nameDesc": "名称 Z-A"
+    },
+    "batch": {
+      "manage": "批量操作",
+      "exit": "完成",
+      "selectItem": "选择 {{name}}",
+      "selected": "已选 {{count}} 项",
+      "selectAll": "全选",
+      "clearAll": "取消全选",
+      "enable": "启用",
+      "disable": "停用",
+      "connect": "连接",
+      "disconnect": "断开",
+      "delete": "删除",
+      "uninstall": "卸载",
+      "deleteTitle": "删除所选项目",
+      "deleteMessage": "确定删除所选的 {{count}} 项吗？内置项目会被跳过。",
+      "deleteConnectedMessage": "确定删除所选的 {{count}} 项吗？已连接的项目会先断开再删除，内置项目会被跳过。",
+      "connectTitle": "连接所选连接器",
+      "connectMessage": "确定连接所选的 {{count}} 个连接器吗？已连接的会自动跳过。",
+      "disconnectTitle": "断开所选连接器",
+      "disconnectMessage": "确定断开所选的 {{count}} 个连接器吗？未连接的会自动跳过。",
+      "uninstallSystemTitle": "卸载所选系统插件",
+      "uninstallSystemMessage": "确定卸载所选的 {{count}} 个系统插件吗？将删除其全部已安装版本。",
+      "uninstallSystemEnabledMessage": "确定卸载所选的 {{count}} 个系统插件吗？已启用的会先停用，再删除全部已安装版本。",
+      "enableTitle": "启用所选项目",
+      "enableMessage": "确定启用所选的 {{count}} 项吗？已启用的项目会自动跳过。",
+      "disableTitle": "停用所选项目",
+      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。"
+    },
     "create": {
       "menuLabel": "创建",
       "manual": "手动创建",
       "withSkill": "通过聊天创建",
       "withUpload": "上传文件创建",
       "registerMcp": "配置连接器",
+      "uploadMcp": "上传连接器包",
       "basicInfo": "基本信息",
       "uploadHint": "支持上传png、jpeg、gif、jpg格式图片，限200Kb内",
       "avatarNotPersisted": "头像暂时只能本地预览，还无法保存（等待后端支持）",
@@ -6757,6 +6802,7 @@
     "detail": {
       "breadcrumbMy": "我的扩展",
       "breadcrumbPlugin": "插件详情",
+      "updateTime": "更新时间",
       "memoryConnection": {
         "edit": "编辑连接配置",
         "hint": "填写完整的 MCP 服务 URL 和 API Key，保存后重新连接记忆服务。",
@@ -6838,11 +6884,14 @@
       "mcpConnected": "连接器已连接成功。",
       "mcpInstalled": "连接器安装成功，请连接后使用。",
       "mcpUninstalled": "连接器卸载成功。",
+      "mcpUninstallFailed": "连接器卸载失败。",
       "mcpUninstallPendingReload": "连接器包已卸载，运行中的服务将在下次刷新时完成清理。",
+      "batchConnectIncomplete": "部分连接器未能连接，需要授权或凭据：{{names}}",
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
       "pluginInstalled": "插件安装成功。",
-      "pluginUninstalled": "插件卸载成功。"
+      "pluginUninstalled": "插件卸载成功。",
+      "pluginUpdated": "插件已更新。"
     },
     "tokenModal": {
       "title": "连接 {{name}}",
@@ -6905,6 +6954,10 @@
       "webHint": "点击上传文件",
       "invalidType": "仅支持 .zip 文件",
       "importSuccess": "插件导入成功",
+      "mcpTitle": "上传连接器包",
+      "mcpHint": "支持 .zip 连接器包，按包内 manifest.json 校验后导入；导入后可在“我的 MCP”中连接。",
+      "mcpMissingManifest": "连接器包缺少 manifest.json，或文件已损坏",
+      "mcpImportSuccess": "连接器包导入成功，请在“我的 MCP”中连接。",
       "missingManifest": "插件包缺少 manifest.json，或文件已损坏",
       "missingReadme": "插件包缺少 README.md 文件",
       "skillPathNotRelative": "包内技能路径须为相对路径（如 ./skills/xxx），不能写本机绝对路径",
@@ -6977,6 +7030,11 @@
       "uninstallFallbackEnable": "卸载并启用 v{{version}}",
       "uninstallFallbackNone": "仅卸载",
       "statusNotEffective": "未生效"
+    },
+    "plugin": {
+      "editTitle": "编辑插件",
+      "updateError": "保存失败，请稍后重试",
+      "packageMcps": "插件包自带 MCP"
     },
     "common": {
       "back": "返回",
