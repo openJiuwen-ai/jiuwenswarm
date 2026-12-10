@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from jiuwenswarm.common.config import (
+    coerce_config_bool,
     get_config,
     get_config_yaml_mcp_servers,
     get_mcp_server_config,
@@ -162,7 +163,7 @@ def _normalize_mcp_payload(
 
     payload: dict[str, Any] = {
         "name": name,
-        "enabled": bool(merged.get("enabled", True)),
+        "enabled": coerce_config_bool(merged.get("enabled", True), True),
         "transport": transport,
     }
     if transport == "stdio":
