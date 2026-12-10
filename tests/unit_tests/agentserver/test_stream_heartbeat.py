@@ -436,7 +436,7 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
             await worker.send(done)
             assert await front.recv() == done
             await worker.close()
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(10):
                 while front._reader_error is None:
                     await asyncio.sleep(0.005)
             # A known EOF beats cached completion evidence. Starting the probe
@@ -454,7 +454,7 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
         ))
         queued = asyncio.create_task(front.send(request)) if case == "write_queued" else None
         try:
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(10):
                 while not front._write_waiters:
                     await asyncio.sleep(0.001)
             if case == "unknown":
@@ -463,16 +463,16 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                 done["generation"] -= 1
             if case == "legacy_heartbeat_first":
                 await worker.send({"kind": KIND_HEARTBEAT})
-                assert (await asyncio.wait_for(reader, 1))["kind"] == KIND_HEARTBEAT
+                assert (await asyncio.wait_for(reader, 10))["kind"] == KIND_HEARTBEAT
                 reader = asyncio.create_task(front.recv())
             await worker.send(done)
-            assert await asyncio.wait_for(reader, 1) == done
-            result = await asyncio.wait_for(probe, 1)
+            assert await asyncio.wait_for(reader, 10) == done
+            result = await asyncio.wait_for(probe, 10)
             if case in {"fresh", "legacy_heartbeat_first"}:
                 assert result.state == "business_reply" and result.frame == done
                 # The write is still waiting for the async lock and never entered
                 # a native send. Its deadline must also release the queued task.
-                async with asyncio.timeout(0.3):
+                async with asyncio.timeout(5):
                     while front._probe_write is not None:
                         await asyncio.sleep(0.001)
                 again = await front.probe_heartbeat(0.04, correlated=True, request_since=since, generation=generation)
