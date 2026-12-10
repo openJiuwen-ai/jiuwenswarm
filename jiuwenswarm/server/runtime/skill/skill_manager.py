@@ -182,6 +182,10 @@ SKILL_ZIP_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 _SKILL_ZIP_MAX_FILE_COUNT = 5000
 _SKILL_ZIP_MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024
+
+# skills.list 结果缓存的短 TTL：TUI 打断/发送时会并发打出大量 skills.list
+# （实测一次 20 个），缓存既合并并发请求，也避免每次列举都做全量文件扫描。
+_SKILLS_LIST_CACHE_TTL = 5.0
 _SKILL_ZIP_MAX_PATH_DEPTH = 20
 
 
@@ -1730,6 +1734,8 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
+        # (monotonic_ts, skills) 短 TTL 缓存，见 _collect_listed_skills。
+        self._skills_list_cache: tuple[float, list[dict]] | None = None
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -1855,14 +1861,30 @@ class SkillManager:
         # 每次列举前，把手动拷入 skills 目录、尚未登记的本地技能补登记为 local，
         # 使其无需重启 server、刷新"我的技能"即可显示（与导入本地技能一致）。
         # 始终放到后台线程，避免文件锁或索引扫描阻塞事件循环。
+        #
+        # TUI 打断/发送时会并发打出大量 skills.list（实测一次 20 个），而
+        # _scan_local/builtin/marketplace_skills 全是同步文件扫描，直接在事件
+        # 循环里执行会每个阻塞 ~500ms，串行排队把 stream 挤到 12s 之后。
+        # 因此：扫描统一挪到后台线程；结果用短 TTL 缓存合并并发请求，并让
+        # reload_state()/安装/市场刷新等写路径主动失效缓存。
+        if not refresh_marketplaces:
+            cached = self._skills_list_cache
+            if cached is not None and (time.monotonic() - cached[0]) < _SKILLS_LIST_CACHE_TTL:
+                return [dict(skill) for skill in cached[1]]
         await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
-        local = self._scan_local_skills(language=language)
-        # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
-        # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
-        builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
-        marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
-        return local + builtin + marketplace
+
+        def _scan_all() -> list[dict]:
+            local = self._scan_local_skills(language=language)
+            # 企业版：白名单内置已在启动时装进租户工作区，由 local 扫描带出；
+            # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
+            builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
+            marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
+            return local + builtin + marketplace
+
+        skills = await asyncio.to_thread(_scan_all)
+        self._skills_list_cache = (time.monotonic(), skills)
+        return [dict(skill) for skill in skills]
 
     async def handle_skills_installed(self, params: dict) -> dict:
         """返回已安装的 marketplace 插件列表.
@@ -11170,6 +11192,8 @@ class SkillManager:
         """
         with _get_local_state_lock(self._state_file):
             self._state = self._load_state()
+        # 状态重载意味着可能有安装/禁用等写操作，skills.list 缓存随之失效。
+        self._skills_list_cache = None
 
     def skillpack_inventory_snapshot(self, *, lock_timeout: float = 0) -> dict[str, Any]:
         """Return current typed inventory for confirmed SkillPack routing."""
