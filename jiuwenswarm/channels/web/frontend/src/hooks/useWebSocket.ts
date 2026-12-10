@@ -2357,7 +2357,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 添加用户消息（附带输入栏选中的技能）
       // 气泡只展示用户原文；路径提示仅随 chat.send 发给 Agent。
       const sessionRuntime = useSessionStore.getState().getRuntime(sessionId);
-      const selectedSkills = sessionRuntime?.selectedSkills ?? [];
+      const selectedSkills = options?.submittedDraft?.selectedSkills ?? sessionRuntime?.selectedSkills ?? [];
       const agentSelectionIntent = sessionRuntime?.agentSelectionIntent ?? { kind: 'keep' as const };
       const agentTemplateName = (
         agentSelectionIntent.kind === 'select'
@@ -2419,7 +2419,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         ...(selectedSkillsForRequest.length > 0 ? { skills: selectedSkillsForRequest } : {}),
       });
       // 发送后清空输入栏已选技能（一次性语义）；插件/MCP 是会话期间持续启用，不在这里清
-      if (selectedSkills.length > 0) {
+      if (!options?.submittedDraft && selectedSkills.length > 0) {
         useSessionStore.getState().clearSelectedSkills(sessionId);
       }
 

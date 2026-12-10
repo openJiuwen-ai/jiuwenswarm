@@ -18,6 +18,7 @@ after(() => {
 });
 
 const {
+  readComposerSkillPositions,
   readComposerText,
   setTeamOrganizationUiEnabled,
   isTeamOrganizationUiEnabled,
@@ -1793,7 +1794,7 @@ test('composer mentions follow the selected Team and discard old member chips', 
   const source = ts.createSourceFile('InputArea.tsx', readFileSync(
     new URL('../src/components/ChatPanel/InputArea.tsx', import.meta.url), 'utf8',
   ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const names = new Set(['conversationId', 'teamMembers', 'mentionableMembers', 'extractPlainText', 'composerConversationRef']);
+  const names = new Set(['conversationId', 'teamMembers', 'mentionableMembers', 'composerConversationRef']);
   const statements = [];
   function visit(node) {
     if (ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => names.has(d.name.getText(source)))) {
@@ -1801,20 +1802,20 @@ test('composer mentions follow the selected Team and discard old member chips', 
     }
     if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
       && node.expression.expression.getText(source) === 'useEffect'
-      && node.expression.arguments[1]?.getText(source) === '[conversationId, extractPlainText]') {
+      && node.expression.arguments[0]?.getText(source).includes('composerConversationRef.current')) {
       statements.push(node.getText(source));
     }
     ts.forEachChild(node, visit);
   }
   visit(source);
-  assert.equal(statements.length, 6);
+  assert.equal(statements.length, 5);
   const body = ts.transpileModule(statements.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
   const fallback = source.statements.find((node) => ts.isVariableStatement(node)
     && node.declarationList.declarations.some((d) => d.name.getText(source) === 'EMPTY_TEAM_MEMBERS'));
   assert.ok(fallback, 'composer fallback must be stable before the component renders');
   const fallbackBody = ts.transpileModule(fallback.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const probe = new Function('readComposerText', 'useOrganizationConversationKey', 'isReachableTeamMemberStatus', 'useSessionStore', 'useChatStore', 'React', 'editor', 'report', `
-    const { useMemo, useRef, useEffect, useCallback } = React;
+  const probe = new Function('syncComposerDraft', 'useOrganizationConversationKey', 'isReachableTeamMemberStatus', 'useSessionStore', 'useChatStore', 'React', 'editor', 'report', `
+    const { useMemo, useRef, useEffect } = React;
     ${fallbackBody}
     return function Probe({ activeSessionId }) {
       const inputRef = useRef(editor);
@@ -1831,7 +1832,10 @@ test('composer mentions follow the selected Team and discard old member chips', 
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const editor = document.getElementById('editor');
   const report = { closed: [] };
-  const Probe = probe(readComposerText, useOrganizationConversationKey, isReachableTeamMemberStatus, useSessionStore, useChatStore, React, editor, report);
+  const syncComposerDraft = loadCallback('components/ChatPanel/InputArea.tsx', 'syncComposerDraft', {
+    useChatStore, readComposerText, readComposerSkillPositions,
+  });
+  const Probe = probe(syncComposerDraft, useOrganizationConversationKey, isReachableTeamMemberStatus, useSessionStore, useChatStore, React, editor, report);
   const root = createRoot(document.getElementById('root'));
   const originalRequest = webClient.request;
   webClient.request = async () => { throw new Error('snapshot unavailable'); };
@@ -1849,6 +1853,7 @@ test('composer mentions follow the selected Team and discard old member chips', 
     }));
     assert.deepEqual(ids(), ['expert-member']);
     editor.innerHTML = 'draft <span contenteditable="false" data-composer-token="member" data-value="expert-member">@Same name</span>'
+      + '<span contenteditable="false" data-skill="test-skill">test-skill</span>'
       + '<span contenteditable="false" data-composer-token="role" data-value="reviewer">$reviewer</span>'
       + ' <span contenteditable="false" data-composer-token="member" data-composer-item-kind="asset" data-value="notes.txt">@notes.txt</span>';
     await act(async () => useTeamSelectorStore.getState().selectTeam('session', 'owner'));
@@ -1857,6 +1862,7 @@ test('composer mentions follow the selected Team and discard old member chips', 
     assert.ok(editor.querySelector('[data-composer-item-kind="asset"]'));
     assert.ok(editor.querySelector('[data-composer-token="role"]'));
     assert.equal(useChatStore.getState().getRuntime('session').inputValue, 'draft $reviewer @notes.txt');
+    assert.deepEqual(useChatStore.getState().getRuntime('session').inputSkillPositions, [{ name: 'test-skill', offset: 6 }]);
     assert.equal(report.closed.at(-1), null);
     await act(async () => useTeamSelectorStore.setState((state) => ({ runtimes: {
       ...state.runtimes, session: { ...state.runtimes.session,

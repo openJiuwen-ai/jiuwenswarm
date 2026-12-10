@@ -24,4 +24,4 @@ export { restoreOrganizationGroupHistory } from '../../src/features/teamOrganiza
 export { loadTeamHistoryPanelState } from '../../src/features/teamHistoryPanelRestore';
 export { mergeUniqueMessages, toOwnerTeamMessage } from '../../src/components/ChatPanel/teamEventUtils';
 
-export { readComposerText } from '../../src/components/ChatPanel/composerDraftHydrate';
+export { readComposerSkillPositions, readComposerText } from '../../src/components/ChatPanel/composerDraftHydrate';

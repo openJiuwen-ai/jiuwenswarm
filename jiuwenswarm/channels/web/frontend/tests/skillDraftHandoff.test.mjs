@@ -57,6 +57,8 @@ function createHarness(text = '请保留这段话', skill = 'agent-creator') {
   const { window } = dom;
   const { document } = window;
   const editor = document.querySelector('div');
+  const syncs = [];
+  window.addEventListener('chat-input-sync', event => syncs.push(event.detail));
   const scheduled = [];
   const chat = useChatStore.getState();
   const session = useSessionStore.getState();
@@ -79,13 +81,18 @@ function createHarness(text = '请保留这段话', skill = 'agent-creator') {
   const savedRangeRef = { current: null };
   const bindings = {
     inputRef, savedRangeRef, window, document,
-    useChatStore, useSessionStore, readComposerText, createComposerSkillRange,
-    extractPlainText: () => readComposerText(editor),
+    useChatStore, useSessionStore, readComposerText, readComposerSkillPositions, createComposerSkillRange,
+    syncComposerDraft: loadCallback('components/ChatPanel/InputArea.tsx', 'syncComposerDraft', {
+      useChatStore, readComposerText, readComposerSkillPositions,
+    }),
     isComposingRef: { current: false },
     isAgentGroupSelected: () => false,
     closeSvg: '',
   };
   const insertSkillChip = loadCallback('components/ChatPanel/InputArea.tsx', 'insertSkillChip', bindings);
+  const restoreUnsentInput = loadCallback('App.tsx', 'restoreUnsentInput', {
+    useChatStore, useSessionStore, window, CustomEvent: window.CustomEvent,
+  });
   const handleInsertion = loadCallback('components/ChatPanel/InputArea.tsx', 'handleInsertSkillFromPage', {
     ...bindings, insertSkillChip,
   });
@@ -114,7 +121,7 @@ function createHarness(text = '请保留这段话', skill = 'agent-creator') {
     window, CustomEvent: window.CustomEvent,
   });
   return {
-    editor, chat, session,
+    editor, chat, session, restoreUnsentInput, syncs,
     skills: () => Array.from(editor.querySelectorAll('[data-skill]'), (chip) => chip.dataset.skill),
     insertSkillChip,
     trySkill: (name, type) => {
@@ -151,6 +158,120 @@ test('trying the same skill again preserves text without duplicating its chip', 
     harness.trySkill('agent-creator');
     assert.equal(readComposerText(harness.editor), '请保留这段话');
     assert.deepEqual(harness.skills(), ['agent-creator']);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('a late rejection preserves a live skill-only draft in its own session until the last chip is removed', () => {
+  const harness = createHarness('', null);
+  try {
+    harness.insertPrompt({ skillName: 'review', preserveDraft: true });
+    harness.restoreUnsentInput('new', 'first message');
+    assert.equal(harness.chat.getRuntime('new').inputValue, '');
+    assert.deepEqual(harness.chat.getRuntime('new').inputSkillPositions, [{ name: 'review', offset: 0 }]);
+    assert.deepEqual(harness.skills(), ['review']);
+    assert.deepEqual(harness.syncs, []);
+
+    harness.chat.ensureRuntime('other');
+    harness.restoreUnsentInput('other', 'other message');
+    assert.equal(harness.chat.getRuntime('other').inputValue, 'other message');
+    harness.editor.querySelector('button').click();
+    harness.restoreUnsentInput('new', 'first message');
+    assert.equal(harness.chat.getRuntime('new').inputValue, 'first message');
+    assert.deepEqual(harness.skills(), []);
+    assert.deepEqual(harness.syncs, [
+      { sessionId: 'other', value: 'other message' },
+      { sessionId: 'new', value: 'first message' },
+    ]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+async function submitWelcomeDraft(harness, route = 'chat') {
+  const inputRef = { current: harness.editor };
+  const path = 'components/ChatPanel/InputArea.tsx';
+  const extractRichContent = loadCallback(path, 'extractRichContent', {
+    inputRef, Node: harness.editor.ownerDocument.defaultView.Node,
+  });
+  const submissions = [];
+  const submit = loadCallback(path, 'handleSubmit', {
+    composerDisabled: false, isListening: false, isTranscribing: false, modelGroupSendBlocked: false,
+    ptcDisabledReadOnly: false, ptcNeedsFullAccess: false,
+    enterprise: route === 'enterprise-design', isInterruptible: false,
+    isDesignLanding: route === 'design' || route === 'enterprise-design', goalArmed: route === 'goal',
+    designLandingGateRef: { current: false }, designLandingModelProblem: async () => null, onSetGoal() {},
+    setCheckingDesignModels() {}, attachmentsRef: { current: [] },
+    useWorkspaceStore: { getState: () => ({ workMode: route.endsWith('design') ? 'design' : 'chat' }) },
+    isTeamMode: false, queuePaused: false, hasUploadingAttachments: false, hasAttachmentErrors: false,
+    isPreparingFiles: false, attachments: [], readyMediaItems: [], inputRef,
+    selectedSkills: harness.session.getRuntime('new').selectedSkills,
+    extractRichContent, readComposerText, readComposerSkillPositions, materializeComposerSkills, useChatStore,
+    buildSubmitContent: text => text, clearSelectedSkills: harness.session.clearSelectedSkills,
+    NEW_CONVERSATION_ID, promptWaitsForModeSwitch: () => false, onSubmit: (...args) => submissions.push(args),
+    setAttachments() {}, setAttachmentAlerts() {}, setComposerSuggestion() {},
+  });
+  await submit();
+  assert.equal(submissions.length, 1);
+  return submissions[0];
+}
+
+test('a rejected skill-only submission restores its content when the editor is still empty', async () => {
+  const harness = createHarness('', null);
+  try {
+    harness.insertPrompt({ skillName: 'original', preserveDraft: true });
+    const [sent, , { submittedDraft }] = await submitWelcomeDraft(harness);
+    assert.equal(sent, '{{skill:original}}');
+    assert.deepEqual(harness.skills(), []);
+    assert.deepEqual(harness.session.getRuntime('new').selectedSkills, []);
+    harness.restoreUnsentInput('new', sent, submittedDraft);
+    assert.deepEqual(harness.session.getRuntime('new').selectedSkills, ['original']);
+    assert.equal(harness.chat.getRuntime('new').inputValue, '');
+    assert.deepEqual(harness.chat.getRuntime('new').inputSkillPositions, [{ name: 'original', offset: 0 }]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+for (const route of ['goal', 'design']) {
+  test(`a welcome ${route} submission preserves its selected skill for the existing workflow`, async () => {
+    const harness = createHarness(' do this', 'original');
+    try {
+      const [sent] = await submitWelcomeDraft(harness, route);
+      assert.equal(sent, '{{skill:original}} do this');
+      assert.equal(harness.editor.textContent, '');
+      assert.deepEqual(harness.session.getRuntime('new').selectedSkills, ['original']);
+    } finally {
+      harness.cleanup();
+    }
+  });
+}
+
+test('an enterprise welcome send from a stale design workspace consumes the ordinary chat selection', async () => {
+  const harness = createHarness(' do this', 'original');
+  try {
+    const [, , { submittedDraft }] = await submitWelcomeDraft(harness, 'enterprise-design');
+    assert.deepEqual(submittedDraft.selectedSkills, ['original']);
+    assert.deepEqual(harness.session.getRuntime('new').selectedSkills, []);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('deleting a skill-only draft in the editor allows a failed send to be restored', () => {
+  const harness = createHarness('', null);
+  try {
+    harness.insertPrompt({ skillName: 'review', preserveDraft: true });
+    const handleInput = loadCallback('components/ChatPanel/InputArea.tsx', 'handleEditorInput', {
+      useChatStore, useSessionStore, inputRef: { current: harness.editor }, isComposingRef: { current: false },
+      extractPlainText: () => readComposerText(harness.editor), readComposerSkillPositions, updateComposerSuggestion() {},
+    });
+    harness.editor.replaceChildren();
+    handleInput();
+    assert.deepEqual(harness.session.getRuntime('new').selectedSkills, []);
+    harness.restoreUnsentInput('new', 'first message');
+    assert.equal(harness.chat.getRuntime('new').inputValue, 'first message');
   } finally {
     harness.cleanup();
   }

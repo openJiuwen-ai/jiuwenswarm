@@ -6,6 +6,7 @@ import {
 } from '../../utils/presentationLauncherObstacle';
 import {
   useState,
+  type SetStateAction,
   useRef,
   useCallback,
   KeyboardEvent,
@@ -53,7 +54,7 @@ import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/pla
 import { applyGoalArm, evaluateGoalArm } from '../../features/goalMode/goalModeGate';
 import { queueOrAddGoalObjectiveMessage } from '../../features/goalPendingObjectiveBubble';
 import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal';
-import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
+import { AgentMode, MediaItem, Permission, type ChatSendOptions, type ProjectInfo, type SubmittedComposerDraft } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
 import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
@@ -303,6 +304,10 @@ type InputAreaTeamMember = {
 const EMPTY_SKILLS: string[] = [];
 const EMPTY_TEAM_MEMBERS: InputAreaTeamMember[] = [];
 
+function syncComposerDraft(sessionId: string, editor: HTMLElement) {
+  useChatStore.getState().setInputValue(sessionId, readComposerText(editor), readComposerSkillPositions(editor));
+}
+
 type ComposerSuggestionKind = 'member' | 'role' | 'slash' | 'skill';
 type WorkIconName = 'add' | 'arrow' | 'check' | 'close' | 'collapse' | 'expand' | 'folder' | 'search';
 
@@ -386,7 +391,7 @@ function isDefaultProject(project: ProjectInfo): boolean {
 }
 
 interface InputAreaProps {
-  onSubmit: (content: string, mediaItems?: MediaItem[]) => void;
+  onSubmit: (content: string, mediaItems?: MediaItem[], options?: ChatSendOptions) => void;
   onEnsureSession: (initialTitle?: string) => Promise<string | null>;
   onForkSession: (sourceSessionId: string) => Promise<void>;
   /** Signals that the user is editing an existing real Session. */
@@ -879,7 +884,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const [speechError, setSpeechError] = useState('');
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentDraft[]>(() =>
+  const [attachments, setAttachmentState] = useState<AttachmentDraft[]>(() =>
     activeSessionId ? ((attachmentDraftsBySession.get(activeSessionId) as AttachmentDraft[] | undefined) ?? []) : [],
   );
   // 当前 `attachments` state 实际对应的 session（和 activeSessionId 分开追踪）：切换会话时
@@ -887,6 +892,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 才会重置成目标会话的草稿。切会话瞬间两者短暂不一致，谁依赖 attachments 做跨会话操作
   // （比如把它们注册成任务素材）都要先核对这个 ref，否则会把上一个会话的草稿误登记到新会话。
   const attachmentSessionIdRef = useRef(activeSessionId);
+  const attachmentsRef = useRef(attachments);
+  const setAttachments = useCallback((update: SetStateAction<AttachmentDraft[]>) => {
+    const next = typeof update === 'function' ? update(attachmentsRef.current) : update;
+    const sid = attachmentSessionIdRef.current;
+    // A send can be rejected before React commits the next attachment selection or removal.
+    if (sid) attachmentDraftsBySession.set(sid, next);
+    attachmentsRef.current = next;
+    setAttachmentState(next);
+  }, []);
   // 系统文件选择器把文件交给浏览器之前不会触发 change；先展示准备态，
   // 避免选择确认后输入框长时间没有任何反馈（issue #6493）。
   const [isPreparingFiles, setIsPreparingFiles] = useState(false);
@@ -986,7 +1000,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [swarmflowConfigPanelOpen, setSwarmflowConfigPanelOpen] = useState(false);
   const [swarmflowConfigAnchor, setSwarmflowConfigAnchor] = useState<DOMRect | null>(null);
   const inputRef = useRef<HTMLDivElement>(null);
-  const insertSkillChipRef = useRef<(skillName: string) => void>(() => undefined);
+  const insertSkillChipRef = useRef<(skillName: string, textOffset?: number) => void>(() => undefined);
   /** 保存技能插入前的光标位置，用于在光标处插入 chip */
   const savedRangeRef = useRef<Range | null>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
@@ -1010,6 +1024,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const attachmentMenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attachmentMenuOpenedByLongPressRef = useRef(false);
   const isComposingRef = useRef(false);
+  const deferredRestoreRef = useRef<(() => void) | null>(null);
+  const finishComposition = useCallback((committed: boolean) => {
+    isComposingRef.current = false;
+    const retry = deferredRestoreRef.current;
+    deferredRestoreRef.current = null;
+    // Let the browser finish its matching input event before testing the draft again.
+    if (retry && !committed) window.setTimeout(retry, 0);
+  }, []);
   const { t, i18n } = useTranslation();
   const organizationEnabled = useTeamOrganizationUiEnabled();
   const organizationTeamUnavailable = useTeamSelectorStore((s) => {
@@ -1264,6 +1286,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     activeSessionId,
     teamSessionLive,
     NEW_CONVERSATION_ID,
+    isProcessing,
   );
   // A conversation with history changes mode in place via mode.set (personal edition over WebSocket).
   const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({
@@ -1818,10 +1841,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const editor = inputRef.current;
       if (!text || !sid || !editor) return;
 
-      const current = useChatStore.getState().runtimes[sid]?.inputValue ?? '';
+      const current = readComposerText(editor);
       const separator = current && !/\s$/.test(current) ? ' ' : '';
       editor.appendChild(document.createTextNode(`${separator}${text}`));
-      useChatStore.getState().setInputValue(sid, `${current}${separator}${text}`);
+      syncComposerDraft(sid, editor);
       onInputIntent?.(sid);
 
       editor.focus();
@@ -1939,8 +1962,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setAttachmentAlerts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const attachmentsRef = useRef(attachments);
-  attachmentsRef.current = attachments;
   const discardedImageUploadsRef = useRef(new Map<string, string>());
   const onDiscardMediaRef = useRef(onDiscardMedia);
   onDiscardMediaRef.current = onDiscardMedia;
@@ -2039,14 +2060,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
       return prev;
     });
-  }, [requestImageDiscard]);
+  }, [requestImageDiscard, setAttachments]);
 
   const removeAttachment = useCallback((id: string) => {
     const target = attachmentsRef.current.find((item) => item.id === id);
     if (target) releaseUnsentUploads([target]);
     setAttachments((prev) => prev.filter((item) => item.id !== id));
     setAttachmentMenuId((current) => (current === id ? null : current));
-  }, [releaseUnsentUploads]);
+  }, [releaseUnsentUploads, setAttachments]);
 
   // 附件卡片上重命名：记在草稿上（登记素材时用），也记到按文件名的待用名字里（欢迎页第一条消息
   // 发出时才建会话、落盘）；文件已经登记过的话，直接改后端里的素材名。
@@ -2091,12 +2112,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setAttachmentAlerts([]);
     setAttachmentMenuId(null);
     clearAttachmentAlertTimers(attachmentAlertTimersRef.current);
-  }, [releaseUnsentUploads]);
-
-  useEffect(() => {
-    const sessionId = attachmentSessionIdRef.current;
-    if (sessionId) attachmentDraftsBySession.set(sessionId, attachments);
-  }, [attachments]);
+  }, [releaseUnsentUploads, setAttachments]);
 
   // 外部清空（目前只有 App.tsx enterNewConversation 对 'new' 调用 clearAttachmentDrafts）
   // 只改了 Map，不会让 activeSessionId 变化——如果这时候本来就停留在被清的那个会话上
@@ -2117,12 +2133,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setAttachmentAlerts([]);
     setAttachmentMenuId(null);
     clearAttachmentAlertTimers(attachmentAlertTimersRef.current);
-  }, [attachmentDraftClearNonce, activeSessionId, releaseUnsentUploads]);
+  }, [attachmentDraftClearNonce, activeSessionId, releaseUnsentUploads, setAttachments]);
 
   useEffect(() => {
     if (attachmentSessionIdRef.current === activeSessionId) return;
-    const previousSessionId = attachmentSessionIdRef.current;
-    if (previousSessionId) attachmentDraftsBySession.set(previousSessionId, attachments);
     attachmentSessionIdRef.current = activeSessionId;
     setAttachments(
       activeSessionId ? ((attachmentDraftsBySession.get(activeSessionId) as AttachmentDraft[] | undefined) ?? []) : [],
@@ -2130,7 +2144,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setAttachmentAlerts([]);
     setAttachmentMenuId(null);
     clearAttachmentAlertTimers(attachmentAlertTimersRef.current);
-  }, [activeSessionId, attachments]);
+  }, [activeSessionId, setAttachments]);
 
   const stopAttachmentMenuTimer = useCallback(() => {
     if (attachmentMenuTimerRef.current) {
@@ -2480,7 +2494,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         uploadAttachment(draft);
       });
     },
-    [attachments, pushAttachmentAlert, uploadAttachment, t, workMode],
+    [attachments, pushAttachmentAlert, uploadAttachment, t, workMode, setAttachments],
   );
 
   const appendLocalFilePicks = useCallback(
@@ -2561,7 +2575,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         uploadAttachment(draft);
       });
     },
-    [attachments, pushAttachmentAlert, uploadAttachment, t],
+    [attachments, pushAttachmentAlert, uploadAttachment, t, setAttachments],
   );
 
   const openAttachmentPicker = useCallback(async () => {
@@ -2762,10 +2776,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 监听外部设置 inputValue 的事件（如编辑排队任务）
   useEffect(() => {
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { sessionId: string; value: string };
+      const detail = (e as CustomEvent).detail as {
+        sessionId: string; value: string; skillPositions?: SubmittedComposerDraft['skillPositions'];
+      };
       const sid = useChatStore.getState().activeSessionId;
       if (detail.sessionId === sid && inputRef.current) {
         inputRef.current.textContent = detail.value;
+        if (detail.skillPositions) {
+          for (const { name, offset } of detail.skillPositions) insertSkillChipRef.current(name, offset);
+        } else if (useChatStore.getState().runtimes[detail.sessionId]?.inputSkillPositions.length) {
+          useChatStore.getState().setInputValue(detail.sessionId, detail.value, []);
+        }
         inputRef.current.focus();
         // 将光标移到末尾
         const range = document.createRange();
@@ -2776,8 +2797,19 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         sel?.addRange(range);
       }
     };
+    const beforeRestore = (event: Event) => {
+      const { sessionId, retry } = (event as CustomEvent<{ sessionId: string; retry: () => void }>).detail;
+      if (isComposingRef.current && sessionId === useChatStore.getState().activeSessionId) {
+        event.preventDefault();
+        deferredRestoreRef.current ??= retry;
+      }
+    };
     window.addEventListener('chat-input-sync', handler);
-    return () => window.removeEventListener('chat-input-sync', handler);
+    window.addEventListener('chat-input-before-restore', beforeRestore);
+    return () => {
+      window.removeEventListener('chat-input-sync', handler);
+      window.removeEventListener('chat-input-before-restore', beforeRestore);
+    };
   }, []);
 
   /** 从 contenteditable 提取纯文本（技能 chip 不进入纯文本，其它 token 展开为可提交文本） */
@@ -2792,14 +2824,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const sid = activeSessionId;
     if (!editor || !sid) return;
     return () => {
+      finishComposition(false);
       const runtime = useChatStore.getState().runtimes[sid];
       const text = readComposerText(editor);
       // Sending or an external edit may already have replaced the stored draft.
       if (runtime && runtime.inputValue === text) {
-        useChatStore.getState().setInputValue(sid, text, readComposerSkillPositions(editor));
+        // A mode switch may have cleared the old session's skills just before navigation.
+        const selected = useSessionStore.getState().getRuntime(sid)?.selectedSkills ?? [];
+        const positions = readComposerSkillPositions(editor).filter(({ name }) => selected.includes(name));
+        useChatStore.getState().setInputValue(sid, text, positions);
       }
     };
-  }, [activeSessionId]);
+  }, [activeSessionId, finishComposition]);
 
   // 切会话时用 inputValue 填充 contenteditable。技能 chip 由 selectedSkills 同步效果重建；
   // 有参斜杠 chip（如 /persist）写在纯文本里，这里还原成蓝色标签，避免切回后"标签消失"（#5771）。
@@ -2842,7 +2878,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         }
         chip.remove();
         const activeSid = useChatStore.getState().activeSessionId;
-        if (activeSid) useChatStore.getState().setInputValue(activeSid, extractPlainText());
+        if (activeSid) syncComposerDraft(activeSid, el);
       });
 
       chip.append(prefix, labelEl, removeBtn);
@@ -2859,7 +2895,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       selection.removeAllRanges();
       selection.addRange(range);
     }
-  }, [activeSessionId, extractPlainText]);
+  }, [activeSessionId]);
 
   const composerConversationRef = useRef(conversationId);
   useEffect(() => {
@@ -2876,8 +2912,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (!tokens.length) return;
     tokens.forEach((token) => token.remove());
     const sid = useChatStore.getState().activeSessionId;
-    if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
-  }, [conversationId, extractPlainText]);
+    if (sid) syncComposerDraft(sid, editor);
+  }, [conversationId]);
 
   /** 从 contenteditable 提取富文本（chip 转成 {{skill:名称}} 标记，保留位置用于气泡交织渲染） */
   const extractRichContent = useCallback((): string => {
@@ -3025,7 +3061,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           pushAttachmentAlert(t('chat.goalAttachmentsBlocked'));
           return;
         }
-        if (slashSid) useChatStore.getState().setInputValue(slashSid, '');
+        if (slashSid) useChatStore.getState().setInputValue(slashSid, '', []);
         releaseUnsentUploads(attachmentsRef.current);
         setAttachments([]);
         setAttachmentAlerts([]);
@@ -3080,6 +3116,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // attachments would be lost, so keep blocking there.
     if (isInterruptible && !isTeamMode && !isAgentMode && hasReadyMedia) return;
 
+    const editor = inputRef.current;
+    const text = editor ? readComposerText(editor) : trimmedBase;
+    const submittedSkills = [...new Set(selectedSkills)];
+    const remaining = new Set(submittedSkills);
+    const skillPositions = editor ? readComposerSkillPositions(editor).filter(({ name }) => remaining.delete(name)) : [];
+    // Skills selected during IME composition may not have received a DOM chip yet.
+    for (const name of remaining) skillPositions.push({ name, offset: text.length });
+    const submittedDraft = { text, skillPositions, selectedSkills: submittedSkills };
+
     // Design landing validates models after the click. The composer used to
     // clear before that check finished, so a missing model wiped the prompt.
     if (isDesignLanding) {
@@ -3104,13 +3149,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
 
     const sid = useChatStore.getState().activeSessionId;
-    let sentViaTaskQueue = false;
+    let consumeSelectedSkills = sid !== NEW_CONVERSATION_ID;
+    const submitEditorDraft = () => {
+      // Welcome goal and design submissions keep their selection for their own session lifecycle.
+      consumeSelectedSkills = sid !== NEW_CONVERSATION_ID || (!goalArmed && (enterprise || !isDesignLanding));
+      onSubmit(submitContent, readyMediaItems, { submittedDraft });
+    };
     if (sid && promptWaitsForModeSwitch(sid, useChatStore.getState().getRuntime(sid)?.modeSwitchPending)) {
       // The user switched mode before this prompt: it waits in the queue and is
       // sent in the committed mode. A goal cannot wait there, so its draft stays.
       if (goalArmed && trimmedBase) return;
       useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
-      sentViaTaskQueue = true;
+      consumeSelectedSkills = false;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
       // command.goal carries a text objective only; silently dropping attachments
       // would make users believe they were sent, so block explicitly with an alert.
@@ -3125,10 +3175,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     } else if (goalArmed && trimmedBase && sid === NEW_CONVERSATION_ID) {
       // 欢迎页尚无真实 session，armed 状态先保留，交给 App.tsx 的 handleSendMessage
       // 在 session.create 成功、拿到真实 session id 后再落地消息 + 调 onSetGoal
-      onSubmit(submitContent, readyMediaItems);
+      submitEditorDraft();
     } else if (isTeamMode) {
-      if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), NEW_CONVERSATION_ID)) return;
-      onSubmit(submitContent, readyMediaItems);
+      const processing = useChatStore.getState().getRuntime(sid)?.isProcessing;
+      if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), NEW_CONVERSATION_ID, processing)) return;
+      submitEditorDraft();
     } else if (queuePaused && isAgentMode && sid) {
       // 队列已暂停时，弹窗提示用户选择
       const queueLen = useChatStore.getState().getRuntime(sid)?.taskQueue.length ?? 0;
@@ -3137,17 +3188,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         // 清空队列并发送
         useChatStore.getState().clearTaskQueue(sid);
         useChatStore.getState().setQueuePaused(sid, false);
-        onSubmit(submitContent, readyMediaItems);
+        submitEditorDraft();
       } else {
         // 保持队列，新消息加入队列
         useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
-        sentViaTaskQueue = true;
+        consumeSelectedSkills = false;
       }
     } else if (isInterruptible) {
       if (isAgentMode) {
         if (sid) {
           useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
-          sentViaTaskQueue = true;
+          consumeSelectedSkills = false;
           // 目标 active 但当前没有任务在处理时，常规的自动排空触发点不会命中，主动兜底一次
           onDrainTaskQueueIfIdle?.(sid);
         }
@@ -3155,10 +3206,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         onInterrupt(submitContent);
       }
     } else {
-      onSubmit(submitContent, readyMediaItems);
+      submitEditorDraft();
     }
     if (sid) {
-      useChatStore.getState().setInputValue(sid, '');
+      useChatStore.getState().setInputValue(sid, '', []);
     }
     setAttachments([]);
     setAttachmentAlerts([]);
@@ -3172,25 +3223,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // button remains enabled on an empty input because selectedSkills still
     // holds stale entries.
     //
-    // Skip clearing for two paths where sendMessage reads selectedSkills
-    // asynchronously (after an await), which would race with this clear:
-    //  - NEW_CONVERSATION_ID: App.tsx migrates selectedSkills from 'new' to
-    //    the real session id after `await createConversationSession`. Clearing
-    //    here would wipe them before the migration at App.tsx.
-    //  - Task-queue paths (sentViaTaskQueue, including the paused "keep
-    //    queue" branch): drainTaskQueueIfIdle calls sendMessage later, which
-    //    reads selectedSkills from the session store. Clearing here would
-    //    wipe them before the drain.
-    // For direct onSubmit paths, sendMessage reads selectedSkills synchronously
-    // before its first await, so clearing here is safe.
-    const queuedToNewConversation = sid === NEW_CONVERSATION_ID;
-    if (sid && !queuedToNewConversation && !sentViaTaskQueue) {
+    // Direct sends carry their selected skills across history flush and session creation.
+    // The task queue still reads its selection from the session when it drains.
+    if (sid && consumeSelectedSkills) {
       clearSelectedSkills(sid);
     }
     setComposerSuggestion(null);
   }, [
     attachments,
     clearSelectedSkills,
+    setAttachments,
     executeSlashCommand,
     extractRichContent,
     readyMediaItems,
@@ -3354,7 +3396,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         selection.removeAllRanges();
         selection.addRange(range);
         const sid = useChatStore.getState().activeSessionId;
-        if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+        if (sid) syncComposerDraft(sid, el);
         setComposerSuggestion(null);
         el.focus();
         return;
@@ -3423,7 +3465,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             range.deleteContents();
           }
           if (slashSid) {
-            useChatStore.getState().setInputValue(slashSid, extractPlainText());
+            syncComposerDraft(slashSid, el);
           }
           setComposerSuggestion(null);
           el.focus();
@@ -3485,7 +3527,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           }
           chip.remove();
           const sid = useChatStore.getState().activeSessionId;
-          if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+          if (sid) syncComposerDraft(sid, el);
         });
 
         chip.append(prefix, labelEl, removeBtn);
@@ -3497,7 +3539,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         selection.removeAllRanges();
         selection.addRange(range);
         const sid = useChatStore.getState().activeSessionId;
-        if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+        if (sid) syncComposerDraft(sid, el);
         setComposerSuggestion(null);
         el.focus();
         return;
@@ -3550,7 +3592,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         }
         chip.remove();
         const sid = useChatStore.getState().activeSessionId;
-        if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+        if (sid) syncComposerDraft(sid, el);
       });
 
       chip.append(prefix, labelEl, removeBtn);
@@ -3564,7 +3606,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       selection.addRange(range);
 
       const sid = useChatStore.getState().activeSessionId;
-      if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+      if (sid) syncComposerDraft(sid, el);
       setComposerSuggestion(null);
       el.focus();
     },
@@ -3710,18 +3752,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       editor.replaceChildren();
       text = '';
     }
-    useChatStore.getState().setInputValue(sid, text);
+    const skillPositions = editor ? readComposerSkillPositions(editor) : [];
+    useChatStore.getState().setInputValue(sid, text, skillPositions);
     if (text.trim() && sid !== NEW_CONVERSATION_ID) {
       notifyKVCInputIntent();
     }
     // 联动 selectedSkills：扫描 contenteditable 现有 chip，移除已不在的技能（backspace 删除等情况）
-    const el = inputRef.current;
-    if (el) {
-      const existingSkills = new Set<string>();
-      el.querySelectorAll('[data-skill]').forEach((chip) => {
-        const name = chip.getAttribute('data-skill');
-        if (name) existingSkills.add(name);
-      });
+    if (editor) {
+      const existingSkills = new Set(skillPositions.map(({ name }) => name));
       const store = useSessionStore.getState();
       const current = store.runtimes[sid]?.selectedSkills ?? [];
       current.forEach((skill) => {
@@ -3950,8 +3988,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         chip.remove();
         // 同步 selectedSkills
         if (sid) useSessionStore.getState().removeSelectedSkill(sid, skillName);
-        // 同步纯文本
-        if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+        if (sid) syncComposerDraft(sid, el);
       });
       // 把 remove 按钮插入到 icon 容器内（覆盖闪电位置）
       const iconEl = chip.querySelector('.chat-input-chip-inline__icon');
@@ -3977,11 +4014,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       // 清除保存的光标
       savedRangeRef.current = null;
 
-      // 同步纯文本到 store
       const sid = useChatStore.getState().activeSessionId;
-      if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+      if (sid) syncComposerDraft(sid, el);
     },
-    [extractPlainText],
+    [],
   );
 
   useEffect(() => {
@@ -4004,11 +4040,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           chip.remove();
         }
       });
-      // 同步纯文本
       const sid = useChatStore.getState().activeSessionId;
-      if (sid) useChatStore.getState().setInputValue(sid, extractPlainText());
+      if (sid) syncComposerDraft(sid, el);
     },
-    [extractPlainText],
+    [],
   );
 
   // 监听从 SkillPanel 发来的"跳转到聊天并插入技能"事件
@@ -4077,8 +4112,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
 
     // 同步纯文本到 store（chip 不进入纯文本，前缀/后缀文本会保留）
-    useChatStore.getState().setInputValue(sid, extractPlainText());
-  }, [extractPlainText, insertSkillChip]);
+    syncComposerDraft(sid, inputRef.current);
+  }, [insertSkillChip]);
   useEffect(() => {
     window.addEventListener('chat-input-insert-skill', handleInsertSkillFromPage);
     return () => window.removeEventListener('chat-input-insert-skill', handleInsertSkillFromPage);
@@ -4176,8 +4211,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       if (!sid || !(await onSwitchMode(targetMode))) return;
       clearSelectedSkills(sid);
       // mode.set can take a while; the editor may show another Session by now.
-      if (useChatStore.getState().activeSessionId !== sid) return;
-      const el = inputRef.current;
+      const chat = useChatStore.getState();
+      const el = chat.activeSessionId === sid ? inputRef.current : null;
       if (el) {
         el.querySelectorAll('[data-skill]').forEach((chip) => {
           // Also drop the zero-width-space spacer after the chip.
@@ -4187,8 +4222,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           }
           chip.remove();
         });
-        useChatStore.getState().setInputValue(sid, extractPlainText());
       }
+      const runtime = chat.getRuntime(sid);
+      if (runtime) chat.setInputValue(sid, el ? extractPlainText() : runtime.inputValue, []);
     },
     [
       activeSessionId,
@@ -4686,9 +4722,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
-              onCompositionEnd={() => {
-                isComposingRef.current = false;
-              }}
+              onCompositionEnd={(event) => finishComposition(Boolean(event.data))}
               onBlur={saveSelection}
               onPaste={handlePaste}
               data-placeholder={

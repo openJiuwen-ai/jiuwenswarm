@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { act, createElement, createRef } from 'react';
-import { createRoot } from 'react-dom/client';
 import { I18nextProvider } from 'react-i18next';
 import { JSDOM } from 'jsdom';
 import { loadCallback } from './loadProductionCallback.mjs';
@@ -154,6 +153,8 @@ const descriptors = new Map(Object.keys(globals).map((key) => [key, Object.getOw
 for (const [key, value] of Object.entries(globals)) {
   Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 }
+// React DOM detects native composition events when it first loads.
+const { createRoot } = await import('react-dom/client');
 after(async () => {
   await webClient.disconnect();
   dom.window.close();
@@ -190,6 +191,69 @@ const typeInput = async (value) => act(async () => {
   editor.textContent = value;
   editor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 });
+
+for (const [action, expectation] of [
+  ['keep', 'keeping the new attachment preserves the empty caption'],
+  ['remove', 'removing the last attachment allows the previous text to return'],
+  ['leave', 'switching conversations protects only the original session'],
+]) {
+  test(`late rejection with an attachment-only draft: ${expectation}`, async () => {
+    await mount({}, async ({ props, render, sessionId }) => {
+      const submissions = [];
+      props.onSubmit = (...args) => submissions.push(args);
+      let persisted;
+      props.onPersistDocuments = async (_text, items) => {
+        persisted();
+        return { media_items: items.map(item => ({ ...item, path: '/uploads/' + item.filename })) };
+      };
+      await render();
+      const pick = async (name, afterSelection) => {
+        const file = new dom.window.File(['note'], name, { type: 'text/plain' });
+        const input = byId('chat-panel-input-file-input');
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        await act(async () => {
+          const ready = new Promise(resolve => { persisted = resolve; });
+          input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+          afterSelection?.();
+          await ready;
+        });
+        assert.equal(byId('chat-panel-input-attachment-name').textContent, name);
+      };
+      await typeInput('first submission');
+      await pick('original.txt');
+      await click(byId('chat-panel-input-send'));
+      assert.equal(submissions.length, 1);
+      const store = useChatStore.getState();
+      const other = sessionId + '-other';
+      store.ensureRuntime(other);
+      const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+      const [text, , options] = submissions[0];
+      const reject = () => restore(sessionId, text, options?.submittedDraft);
+      await pick('next.txt', action === 'keep' ? reject : undefined);
+      if (action === 'remove') await act(async () => { byId('chat-panel-input-attachment-remove').click(); reject(); });
+      if (action === 'leave') {
+        await act(async () => store.setActiveSessionId(other));
+        await act(async () => reject());
+      }
+      assert.equal(store.getRuntime(sessionId).inputValue, action === 'remove' ? text : '');
+      if (action === 'leave') {
+        await act(async () => restore(other, 'other submission'));
+        assert.equal(store.getRuntime(other).inputValue, 'other submission');
+        await act(async () => store.setActiveSessionId(sessionId));
+      }
+      if (action === 'remove') {
+        assert.equal(document.querySelector('[data-testid="chat-panel-input-attachment-card"]'), null);
+      } else {
+        assert.equal(byId('chat-panel-input-attachment-name').textContent, 'next.txt');
+        assert.equal(byId('chat-panel-input').textContent, '');
+        await click(byId('chat-panel-input-send'));
+        assert.doesNotMatch(submissions[1][0], /first submission|original\.txt/);
+        assert.deepEqual(submissions[1][1].map(item => item.filename), ['next.txt']);
+      }
+      store.removeRuntime(other);
+    });
+  });
+}
 
 test('enterprise composer keeps only upload, skills and plan, with single Agent locked', async () => {
   window.__JIUWENSWARM_EDITION__ = 'enterprise';
@@ -983,6 +1047,204 @@ for (const edition of ['enterprise', 'personal']) {
     }
   });
 }
+
+for (const [token, query, option, button] of [
+  ['slash command', '/persist', 'persist', 'remove slash command'],
+  ['restored slash command', '/persist', 'persist', 'remove slash command'],
+  ['member', '@alice', 'alice', 'remove member'],
+  ['role', '$alice', 'alice', 'remove role'],
+]) {
+  test(`removing a ${token} preserves the remaining skill until the composer is empty`, async () => {
+    const mode = option === 'alice' ? 'team' : 'agent';
+    await mount({ mode }, async ({ sessionId, render, unmountInputArea }) => {
+      const chat = useChatStore.getState();
+      const sessions = useSessionStore.getState();
+      const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, window, CustomEvent });
+      if (mode === 'team') {
+        await act(async () => sessions.setTeamMembers(sessionId, [{ member_id: 'alice', name: 'Alice', status: 'idle' }]));
+      }
+      await typeSlash(query);
+      await click(byId('chat-panel-composer-suggestion-item', option));
+      if (token === 'restored slash command') {
+        await unmountInputArea();
+        await render();
+      }
+      await act(async () => sessions.addSelectedSkill(sessionId, 'test-skill'));
+      const editor = byId('chat-panel-input');
+      assert.ok(editor.querySelector('[data-skill="test-skill"]'));
+      await click(editor.querySelector(`[aria-label="${button}"]`));
+      await act(async () => restore(sessionId, 'previous message'));
+      assert.ok(editor.querySelector('[data-skill="test-skill"]'));
+      assert.equal(chat.getRuntime(sessionId).inputValue, '');
+      assert.deepEqual(chat.getRuntime(sessionId).inputSkillPositions, [{ name: 'test-skill', offset: 0 }]);
+      await click(editor.querySelector('[aria-label="remove skill"]'));
+      await act(async () => restore(sessionId, 'previous message'));
+      assert.equal(editor.textContent, 'previous message');
+    });
+  });
+}
+
+test('rejected skills return as editable chips at their original offsets and are submitted again', async () => {
+  await mount({}, async ({ sessionId, props, render }) => {
+    const submissions = [];
+    props.onSubmit = (...args) => submissions.push(args);
+    await render();
+    const editor = byId('chat-panel-input');
+    const text = 'AB{{skill:typed}}';
+    const sessions = useSessionStore.getState();
+    await act(async () => sessions.addSelectedSkill(sessionId, 'one'));
+    await act(async () => sessions.addSelectedSkill(sessionId, 'two'));
+    await act(async () => {
+      editor.prepend(document.createTextNode('A'));
+      editor.append(document.createTextNode('B{{skill:typed}}'));
+      editor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    const positions = [{ name: 'one', offset: 1 }, { name: 'two', offset: 1 }];
+    assert.deepEqual(useChatStore.getState().getRuntime(sessionId).inputSkillPositions, positions);
+    await click(byId('chat-panel-input-send'));
+    assert.deepEqual(sessions.getRuntime(sessionId).selectedSkills, []);
+    const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+    const [sent, , options] = submissions[0];
+    await act(async () => restore(sessionId, sent, options?.submittedDraft));
+    assert.deepEqual([...editor.querySelectorAll('[data-skill]')].map(chip => chip.dataset.skill), ['one', 'two']);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).inputValue, text);
+    assert.deepEqual(useChatStore.getState().getRuntime(sessionId).inputSkillPositions, positions);
+    assert.deepEqual(sessions.getRuntime(sessionId).selectedSkills, ['one', 'two']);
+    await click(byId('chat-panel-input-send'));
+    assert.equal(submissions[1][0], sent);
+    assert.deepEqual(submissions[1][2].submittedDraft, options.submittedDraft);
+  });
+});
+
+for (const composed of ['', '新']) {
+  test(`a rejection during IME composition ${composed ? 'keeps the committed input' : 'restores the chips after cancellation'}`, async () => {
+    await mount({}, async ({ sessionId }) => {
+      const editor = byId('chat-panel-input');
+      const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+      const draft = { text: 'AB', skillPositions: [{ name: 'one', offset: 1 }], selectedSkills: ['one'] };
+      editor.focus();
+      await act(async () => {
+        editor.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+        restore(sessionId, '{{skill:one}}AB', draft);
+      });
+      assert.equal(editor.textContent, '', 'the pending browser composition must keep control of the editor');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedSkills, []);
+      await act(async () => {
+        editor.textContent = composed;
+        editor.dispatchEvent(new dom.window.CompositionEvent('compositionend', { data: composed, bubbles: true }));
+        editor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 5));
+      });
+      const runtime = useChatStore.getState().getRuntime(sessionId);
+      assert.equal(runtime.inputValue, composed || 'AB');
+      assert.deepEqual(runtime.inputSkillPositions, composed ? [] : draft.skillPositions);
+      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedSkills, composed ? [] : ['one']);
+      assert.equal(Boolean(editor.querySelector('[data-skill="one"]')), !composed);
+    });
+  });
+}
+
+for (const composed of ['', '新']) {
+  test(`a rejected plain-text send during composition ${composed ? 'keeps the new text' : 'restores the rejected text on cancellation'}`, async () => {
+    await mount({}, async ({ sessionId }) => {
+      const editor = byId('chat-panel-input');
+      const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+      editor.focus();
+      await act(async () => {
+        editor.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+        restore(sessionId, 'queued message');
+      });
+      assert.equal(editor.textContent, '');
+      await act(async () => {
+        editor.textContent = composed;
+        editor.dispatchEvent(new dom.window.CompositionEvent('compositionend', { data: composed, bubbles: true }));
+        editor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 5));
+      });
+      assert.equal(editor.textContent, composed || 'queued message');
+      assert.equal(useChatStore.getState().getRuntime(sessionId).inputValue, composed || 'queued message');
+    });
+  });
+}
+
+test('leaving an empty composing session restores the deferred draft only there', async () => {
+  await mount({}, async ({ sessionId }) => {
+    const chat = useChatStore.getState();
+    const sessions = useSessionStore.getState();
+    const other = 'other-ime-draft';
+    const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+    const draft = { text: 'AB', skillPositions: [{ name: 'one', offset: 1 }], selectedSkills: ['one'] };
+    try {
+      await act(async () => {
+        byId('chat-panel-input').dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+        restore(sessionId, '{{skill:one}}AB', draft);
+        chat.ensureRuntime(other);
+        sessions.ensureRuntime(other);
+        chat.setInputValue(other, 'other draft');
+        chat.setActiveSessionId(other);
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      assert.equal(byId('chat-panel-input').textContent, 'other draft');
+      assert.deepEqual(chat.getRuntime(sessionId).inputSkillPositions, draft.skillPositions);
+      await act(async () => chat.setActiveSessionId(sessionId));
+      assert.ok(byId('chat-panel-input').querySelector('[data-skill="one"]'));
+    } finally {
+      await act(async () => {
+        chat.setActiveSessionId(sessionId);
+        chat.removeRuntime(other);
+        sessions.removeRuntime(other);
+      });
+    }
+  });
+});
+
+test('replacing a skill-only draft with empty text allows a previous message to be restored', async () => {
+  await mount({}, async ({ sessionId }) => {
+    const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, window, CustomEvent });
+    await act(async () => useSessionStore.getState().addSelectedSkill(sessionId, 'test-skill'));
+    await act(async () => {
+      useChatStore.getState().setInputValue(sessionId, '');
+      window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId, value: '' } }));
+    });
+    assert.equal(byId('chat-panel-input').childElementCount, 0);
+    await act(async () => restore(sessionId, 'previous message'));
+    assert.equal(byId('chat-panel-input').textContent, 'previous message');
+  });
+});
+
+test('a rejected submission preserves a newer selection and restores only to its original session', async () => {
+  await mount({}, async ({ sessionId }) => {
+    const chat = useChatStore.getState();
+    const sessions = useSessionStore.getState();
+    const restore = loadCallback('App.tsx', 'restoreUnsentInput', { useChatStore, useSessionStore, window, CustomEvent });
+    const draft = { text: 'AB', skillPositions: [{ name: 'one', offset: 1 }], selectedSkills: ['one'] };
+    const other = 'other-structured-draft';
+    try {
+      await act(async () => sessions.addSelectedSkill(sessionId, 'newer'));
+      await act(async () => restore(sessionId, '{{skill:one}}AB', draft));
+      assert.deepEqual(sessions.getRuntime(sessionId).selectedSkills, ['newer']);
+      assert.deepEqual(chat.getRuntime(sessionId).inputSkillPositions, [{ name: 'newer', offset: 0 }]);
+      await click(byId('chat-panel-input').querySelector('[aria-label="remove skill"]'));
+      await act(async () => {
+        chat.ensureRuntime(other);
+        sessions.ensureRuntime(other);
+        chat.setActiveSessionId(other);
+      });
+      await typeInput('other draft');
+      await act(async () => restore(sessionId, '{{skill:one}}AB', draft));
+      assert.equal(byId('chat-panel-input').textContent, 'other draft');
+      await act(async () => chat.setActiveSessionId(sessionId));
+      assert.ok(byId('chat-panel-input').querySelector('[data-skill="one"]'));
+      assert.deepEqual(chat.getRuntime(sessionId).inputSkillPositions, draft.skillPositions);
+    } finally {
+      await act(async () => {
+        chat.setActiveSessionId(sessionId);
+        chat.removeRuntime(other);
+        sessions.removeRuntime(other);
+      });
+    }
+  });
+});
 
 test('welcome command menu updates on session and mode changes without hiding skills', async () => {
   await mount({ sessionId: 'new' }, async () => {
@@ -2027,6 +2289,7 @@ for (const commits of [false, true]) {
       const kept = commits ? [] : ['test-skill'];
       assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedSkills, kept);
       assert.equal(Boolean(byId('chat-panel-input').querySelector('[data-skill="test-skill"]')), !commits);
+      assert.deepEqual(useChatStore.getState().getRuntime(sessionId).inputSkillPositions.map(chip => chip.name), kept);
     });
   });
 }
@@ -2042,6 +2305,37 @@ test('a mode switch picked from an open menu is dropped once a prompt is being s
       endPromptSubmit(sessionId);
     }
     assert.deepEqual(switched, [], 'the prompt pressed first keeps the mode it was sent in');
+  });
+});
+
+test('a completed mode switch clears only the old session skill positions after navigation', async () => {
+  await mount({}, async ({ props, render, sessionId }) => {
+    const chat = useChatStore.getState();
+    const sessions = useSessionStore.getState();
+    const other = 'other-mode-switch-draft';
+    chat.ensureRuntime(other);
+    sessions.ensureRuntime(other);
+    try {
+      chat.setInputValue(other, 'other draft', [{ name: 'other-skill', offset: 0 }]);
+      sessions.addSelectedSkill(other, 'other-skill');
+      props.onSwitchMode = async () => {
+        chat.setActiveSessionId(other);
+        return true;
+      };
+      await render();
+      await typeInput('original draft');
+      await act(async () => sessions.addSelectedSkill(sessionId, 'test-skill'));
+      await click(byId('chat-panel-mode-select-trigger'));
+      await click(byId('chat-panel-mode-select-option', 'team'));
+      assert.equal(chat.getRuntime(sessionId).inputValue, 'original draft');
+      assert.deepEqual(chat.getRuntime(sessionId).inputSkillPositions, []);
+      assert.equal(chat.getRuntime(other).inputValue, 'other draft');
+      assert.deepEqual(chat.getRuntime(other).inputSkillPositions, [{ name: 'other-skill', offset: 0 }]);
+    } finally {
+      await act(async () => chat.setActiveSessionId(sessionId));
+      chat.removeRuntime(other);
+      sessions.removeRuntime(other);
+    }
   });
 });
 
@@ -2208,8 +2502,8 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     t: (key) => key,
     setIsSending() {},
     // The real send path marks the Session busy before its first await.
-    onSendMessage: (content) => {
-      sentPrompts.push(content);
+    onSendMessage: (content, _media, provenance, submittedDraft) => {
+      sentPrompts.push([content, provenance, submittedDraft]);
       chat.setProcessing(sessionId, true);
       return Promise.resolve(sessionId);
     },
@@ -2221,12 +2515,13 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     setTopicStarterErrorKey() {},
   });
   try {
-    const submitted = handleSendMessage('prompt pressed first');
+    const draft = { text: 'prompt pressed first', skillPositions: [{ name: 'one', offset: 6 }], selectedSkills: ['one'] };
+    const submitted = handleSendMessage('prompt pressed first', undefined, { submittedDraft: draft });
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt is still being prepared');
     releaseFlush();
     await submitted;
-    assert.deepEqual(sentPrompts, ['prompt pressed first']);
+    assert.deepEqual(sentPrompts, [['prompt pressed first', { input_origin: 'manual_free_text' }, draft]]);
     assert.equal(isPromptSubmitInFlight(sessionId), false);
     handleSwitchMode('team');
     assert.deepEqual(switches, [], 'refused while the prompt runs');
