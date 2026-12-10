@@ -217,3 +217,68 @@ test('schema version cannot be overridden through limits and legacy actions or e
     assert.equal(result.failure.code, 'SCHEMA_ERROR');
   }
 });
+
+test('open_when is accepted and trimmed only on conversation.panel.right replace frames', () => {
+  const rightPanelCatalog = createCatalog({
+    components: [
+      {
+        name: 'Panel',
+        props: { title: { kind: 'string', maxBytes: 200 } },
+        required: ['title'],
+        allowChildren: true,
+      },
+      ...demoCatalog.listComponents(),
+    ],
+    slots: [
+      ...demoCatalog.listSlots(),
+      { id: 'conversation.panel.right', display: 'list', rootComponents: ['Panel'], strictRoot: true },
+    ],
+  });
+  const rightProtocol = createProtocolPipeline(rightPanelCatalog);
+  const rightTarget = {
+    session_id: 'sess-1',
+    slot_id: 'conversation.panel.right',
+    package_id: 'pkg.files',
+    instance_key: 'tree',
+  };
+  const panelRoot = {
+    component: 'Panel',
+    props: { title: 'Files' },
+    children: [{ component: DEMO_COMPONENT, props: { title: 'body' } }],
+  };
+  const valid = rightProtocol.processRenderFrame({
+    ...demoRenderFrame({
+      target: rightTarget,
+      root: panelRoot,
+    }),
+    open_when: ['  tool.done:write_file  ', 'tool.call:browser_*', 'file', 'subagent:browser_agent', 'mode:team'],
+  });
+  assert.equal(valid.ok, true);
+  assert.deepEqual(valid.value.openWhen, [
+    'tool.done:write_file',
+    'tool.call:browser_*',
+    'file',
+    'subagent:browser_agent',
+    'mode:team',
+  ]);
+  assert.equal(Object.isFrozen(valid.value.openWhen), true);
+
+  for (const badFrame of [
+    { ...demoRenderFrame(), open_when: ['file'] },
+    { ...demoRenderFrame({ target: rightTarget, root: panelRoot }), open_when: [] },
+    { ...demoRenderFrame({ target: rightTarget, root: panelRoot }), open_when: 'file' },
+    { ...demoRenderFrame({ target: rightTarget, root: panelRoot }), open_when: ['unknown:x'] },
+    { ...demoRenderFrame({ target: rightTarget, root: panelRoot }), open_when: ['tool.done:a*b'] },
+  ]) {
+    const rejected = rightProtocol.processRenderFrame(badFrame);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.failure.code, 'SCHEMA_ERROR');
+  }
+
+  const clearRejected = rightProtocol.processClearFrame({
+    ...demoClearFrame({ target: rightTarget }),
+    open_when: ['file'],
+  });
+  assert.equal(clearRejected.ok, false);
+  assert.equal(clearRejected.failure.code, 'SCHEMA_ERROR');
+});

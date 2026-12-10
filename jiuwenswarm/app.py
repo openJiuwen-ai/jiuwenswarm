@@ -10,6 +10,7 @@ Supports ``--dotenv <path>`` for multi-instance isolation.
 from __future__ import annotations
 import signal
 import sys
+import threading
 import os
 import uuid
 import logging
@@ -138,10 +139,20 @@ def main() -> None:
     # launcher command. UpgradeExecutor uses it to build a valid restart.
     recovery_session_id = uuid.uuid4().hex
     os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = recovery_session_id
-    try:
-        begin_system_plugin_recovery_session()
-    except Exception:  # noqa: BLE001 - recovery history must not block service startup
-        logger.warning("[SystemPluginRecovery] could not create startup record", exc_info=True)
+
+    def _prepare_recovery_history() -> None:
+        # Record this startup off the service-start path. The recovery bookkeeping
+        # reads only the extension directories, so it deliberately avoids the full
+        # get_config(): resolving Symphony here would import openjiuwen.symphony
+        # (~80 MB of heap) into a process that never serves configuration requests.
+        try:
+            begin_system_plugin_recovery_session()
+        except Exception:  # noqa: BLE001 - recovery history must not block service startup
+            logger.warning("[SystemPluginRecovery] could not create startup record", exc_info=True)
+
+    threading.Thread(
+        target=_prepare_recovery_history, name="recovery-history", daemon=True,
+    ).start()
 
     child_env = {
         **os.environ,
@@ -149,11 +160,9 @@ def main() -> None:
         SUPERVISOR_PID_ENV: str(os.getpid()),
         "JIUWENSWARM_RECOVERY_SESSION_ID": recovery_session_id,
     }
-    prepare_local_gateway_config(child_env)
-    gateway_env = {
-        **child_env,
-        "JIUWENSWARM_GATEWAY_CONFIG_DIR": str(gateway_config_dir),
-    }
+    gateway_env = child_env.copy()
+    prepare_local_gateway_config(gateway_env)
+    gateway_env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(gateway_config_dir))
     agent_env = {
         key: value
         for key, value in child_env.items()
@@ -171,7 +180,13 @@ def main() -> None:
     from jiuwenswarm.common.process_supervision import application_shutdown
     from jiuwenswarm.server.supervisor.shutdown import shutdown_application_worker
 
-    recovery = SystemPluginRecovery()
+    recovery: SystemPluginRecovery | None = None
+
+    def _recovery() -> SystemPluginRecovery:
+        nonlocal recovery
+        if recovery is None:
+            recovery = SystemPluginRecovery()
+        return recovery
 
     def _retire_recovery_worker() -> None:
         if shutdown_application_worker():
@@ -185,7 +200,7 @@ def main() -> None:
 
     def _backend_restart_requested() -> bool:
         try:
-            return recovery.consume_backend_restart(recovery_session_id)
+            return _recovery().consume_backend_restart(recovery_session_id)
         except Exception:  # noqa: BLE001 - recovery must not stop supervision
             logger.warning("[SystemPluginRecovery] could not read restart request", exc_info=True)
             return False

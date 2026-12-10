@@ -28,8 +28,9 @@ _ALLOWED = frozenset(
         'catalog_kind items skills success query count source category_id category_name plugin_type skill_type '
         'request_id user_id complete has_more total page page_size asset_id kind package_name '
         'display_name short_description public_latest_version icon_uri tags name summary version '
-        'author category native_score updated_at is_team_skill short_desc latest_version score '
-        'publisher_name install_count like_count view_count id description icon groups title'
+        'author category native_score updated_at update_time is_team_skill short_desc latest_version score '
+        'publisher_id publisher_name install_count like_count view_count star_count hot_score '
+        'id description icon groups title'
     ).split()
 )
 
@@ -277,7 +278,7 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
                 scope = secrets.token_hex(16)
             identity = catalog_memory_scope(base_url, credentials, scope)
 
-    key = json.dumps([identity, kind, 'search_assets_thumbnails_v1', '', 1, 100])
+    key = json.dumps([identity, kind, 'search_assets_thumbnails_v3', '', 1, 100])
 
     async def loader():
         items, seen = [], set()
@@ -327,9 +328,30 @@ async def cached_asset_catalog(port, kind, *, refresh=False, preload=False):
             "icon_uri",
             "package_name",
             "category_name",
+            "category_id",
+            "publisher_name",
         ):
             value = item.get(name)
             fields[name] = value if isinstance(value, str) else ""
+        update_time = item.get('update_time')
+        fields['update_time'] = (
+            update_time
+            if isinstance(update_time, int) and not isinstance(update_time, bool)
+            else 0
+        )
+        for name in ("install_count", "view_count", "like_count", "star_count"):
+            value = item.get(name)
+            fields[name] = (
+                value
+                if isinstance(value, int) and not isinstance(value, bool)
+                else 0
+            )
+        hot_score = item.get('hot_score')
+        fields['hot_score'] = (
+            float(hot_score)
+            if isinstance(hot_score, (int, float)) and not isinstance(hot_score, bool)
+            else 0.0
+        )
         tags = item.get('tags')
         fields['tags'] = tuple(tag for tag in tags if isinstance(tag, str)) if isinstance(tags, (list, tuple)) else ()
         items.append(HubAssetSummary(kind=kind, asset_id=asset_id, **fields))

@@ -92,10 +92,15 @@ def graph_user_references(graph: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [item for item in raw if isinstance(item, dict)]
 
 
-def prompt_slot_roster(refs: list[dict[str, Any]] | None) -> str:
+def prompt_slot_roster(
+    refs: list[dict[str, Any]] | None,
+    *,
+    character_node: dict[str, Any] | None = None,
+) -> str:
     """Ordered slot labels for prompts; never include paths or internal ids."""
     counts = {KIND_IMAGE: 0, KIND_VIDEO: 0, KIND_AUDIO: 0}
     lines: list[str] = []
+    cast_ids = _config_ids(character_node or {}, "character_id", "character_ids")
     for item in refs or []:
         kind = str(item.get("kind") or "").strip().lower()
         if kind not in SUPPORTED_KINDS:
@@ -103,6 +108,15 @@ def prompt_slot_roster(refs: list[dict[str, Any]] | None) -> str:
         slot = counts.get(kind, 0) + 1
         counts[kind] = slot
         filename = str(item.get("filename") or f"{kind}-{slot}").strip()
+        matches = item.get("character_matches")
+        if cast_ids and isinstance(matches, dict):
+            cues = [
+                cue for cid, cue in matches.items()
+                if cid in cast_ids and isinstance(cue, str) and cue
+            ]
+            if cues:
+                lines.append(f"{kind} {slot} = {filename}. Use only this subject: {', '.join(cues)}.")
+                continue
         lines.append(
             f"{kind} {slot} = {filename}, generic reference "
             "(visual/audio authority; take compatible visible traits)"
@@ -175,18 +189,37 @@ def wired_user_reference_images(ctx: Any, node: dict[str, Any] | None) -> list[P
     return found
 
 
-def identity_reference_image_paths(graph: dict[str, Any] | None) -> list[Path]:
+def identity_reference_image_paths(
+    graph: dict[str, Any] | None, *, visible_cast: set[str] | None = None,
+) -> list[Path]:
     """Uploads that may depict a subject, so cast cards must not redesign them."""
-    style_only: set[str] = set()
+    excluded: set[str] = set()
     for item in graph_user_references(graph):
         if str(item.get("kind") or "").strip().lower() != KIND_IMAGE:
             continue
-        if str(item.get("role") or DEFAULT_ROLE).strip().lower() not in STYLE_ONLY_ROLES:
+        style_only = str(item.get("role") or DEFAULT_ROLE).strip().lower() in STYLE_ONLY_ROLES
+        matches = item.get("character_matches")
+        cast_ids = set(matches) if isinstance(matches, dict) else set()
+        if not cast_ids and item.get("character_id"):
+            cast_ids.add(str(item["character_id"]))
+        subject = str(item.get("subject") or "").strip().lower()
+        character_ref = subject == "character" or (
+            not subject and bool(cast_ids)
+        )
+        # Visible-cast scoping only applies to people. Product, scene, and
+        # motion uploads remain available to every clip that needs them.
+        unscoped = (
+            visible_cast is None
+            or not character_ref
+            or not cast_ids
+            or visible_cast.intersection(cast_ids)
+        )
+        if not style_only and unscoped:
             continue
         candidate = _existing_file(str(item.get("path") or item.get("uri") or ""))
         if candidate is not None:
-            style_only.add(str(candidate.resolve()))
-    return [p for p in user_reference_image_paths(graph) if str(p) not in style_only]
+            excluded.add(str(candidate.resolve()))
+    return [p for p in user_reference_image_paths(graph) if str(p) not in excluded]
 
 
 def _reference_records_by_path(graph: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -263,6 +296,11 @@ def identity_reference_images_for_node(ctx: Any, node: dict[str, Any] | None) ->
         if subject in foreign_subjects:
             continue
         pinned = str(record.get(pinned_key) or "").strip()
+        matches = record.get("character_matches")
+        if role == NODE_ROLE_CHARACTER and isinstance(matches, dict) and matches:
+            if declared.intersection(matches):
+                matched.append(path)
+            continue
         if declared and pinned:
             if pinned in declared:
                 matched.append(path)
@@ -347,7 +385,7 @@ async def classify_reference_images(
         '"binding":"verbatim","video_binding":"multi_ref_story",'
         '"style_authority":false,"set_lock":false,'
         '"motion_source":false,"medium":"","look":"","palette":"",'
-        '"character_id":"","setting_id":"","rationale":""}]}. '
+        '"character_matches":{},"setting_id":"","rationale":""}]}. '
         "One read per image; slot numbers follow the roster order. "
         "roles is a list. Use character_identity for a person who will perform, "
         "scene_source for a place, product_hero for an item that must stay as itself, "
@@ -359,7 +397,7 @@ async def classify_reference_images(
         "- video_binding (required, job-level intent; put the same value on each read): "
         "'multi_ref_story' (DEFAULT) for advertise / act / film / dinner / celebrate / "
         "product shot / story with identity or set references — clips use R2V and keep "
-        "all uploads + generated cast/set as reference images. "
+        "references relevant to the shot and its visible cast. "
         "'animate_image' ONLY when the user wants that image itself animated as the "
         "video's opening frame (e.g. animate this picture / painting / photo as the clip). "
         "Story verbs alone must NOT select animate_image (use multi_ref_story instead).\n"
@@ -376,8 +414,11 @@ async def classify_reference_images(
         "image's rendering (typical for as-is character/scene/product). "
         "Leave it false only when the user named a competing medium in text "
         "(e.g. a photoreal live-action ad over a cartoon image) so their words win.\n"
-        "- character_id / setting_id: copy an id from the analysis cast/set roster "
-        "when the image depicts that person or place. Prefer roster ids over new names.\n"
+        "- character_matches: for each person depicted and identified, map the exact cast roster id "
+        "to a short cue locating that person in this image (position or distinguishing feature). "
+        "One group photo can match several ids. Include only matched people; never guess who is who. "
+        "Use an empty cue when the user identifies the person but no visual cue is available. "
+        "For a place copy its roster id to setting_id.\n"
         "- medium/look/palette: if you can see the picture, name its medium (e.g. "
         "anime, cartoon, photoreal, oil painting), its look, and palette. Leave them "
         "empty if you cannot see pixels — do NOT guess a medium from topic words.\n"
@@ -404,7 +445,10 @@ async def classify_reference_images(
         async def _ask(*, with_images: bool) -> list[dict[str, Any]]:
             result = await call_model_tool(
                 prompt=body,
-                system=system,
+                system=system if with_images else (
+                    system + " No image pixels are attached to this call. Match only people "
+                    "the user explicitly identifies in the upload. Use only cues supplied by the user."
+                ),
                 max_tokens=1024,
                 images=images if with_images else None,
             )
@@ -495,19 +539,16 @@ def is_user_reference_node(node: dict[str, Any] | None) -> bool:
 
 
 def is_uploaded_media_node(node: dict[str, Any] | None) -> bool:
-    """True when a canvas media node is backed by user-uploaded content."""
+    """Identify upload-mode media, including inputs awaiting their first file."""
     if not isinstance(node, dict):
         return False
     cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
     if is_user_reference_node(node):
         return True
-    if str(cfg.get("interaction_mode") or "").strip() != "upload":
-        return False
-    upload = cfg.get("upload") if isinstance(cfg.get("upload"), dict) else {}
-    output_ref = node.get("output_ref") if isinstance(node.get("output_ref"), dict) else {}
-    return bool(
-        str(upload.get("uri") or "").strip()
-        or str(output_ref.get("uri") or "").strip()
+    return str(cfg.get("interaction_mode") or "").strip() == "upload" and node.get("type") in (
+        NODE_TYPE_IMAGE,
+        NODE_TYPE_VIDEO,
+        NODE_TYPE_AUDIO,
     )
 
 
@@ -561,6 +602,7 @@ def _reference_route(graph: dict[str, Any], item: dict[str, Any], image_slot: in
         return {
             "slot": image_slot,
             "subject": subject,
+            "character_matches": item.get("character_matches") or {},
             "character_id": str(item.get("character_id") or "").strip(),
             "setting_id": str(item.get("setting_id") or "").strip(),
         }
@@ -577,6 +619,12 @@ def _image_destinations(
     """Person → character sheet, place → scene card, prop → clip generation."""
     subject = str(route.get("subject") or "").strip().lower()
     if subject == "character":
+        matches = route.get("character_matches")
+        if isinstance(matches, dict) and matches:
+            return [
+                str(node["id"]) for node in cast_nodes
+                if _config_ids(node, "character_id", "character_ids").intersection(matches)
+            ]
         wanted = str(route.get("character_id") or "").strip()
         matched = [
             str(node.get("id"))
@@ -599,7 +647,7 @@ def _image_destinations(
             return matched
         if len(scene_nodes) == 1 and str(scene_nodes[0].get("id") or ""):
             return [str(scene_nodes[0].get("id"))]
-        return []
+        return [] if scene_nodes else list(clip_ids)
     if subject == "object":
         return list(clip_ids)
     return []
@@ -667,6 +715,8 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
         subject = str(route.get("subject") or "").strip().lower()
         if subject:
             item["subject"] = subject
+            if route.get("character_matches"):
+                item["character_matches"] = route["character_matches"]
             if str(route.get("character_id") or "").strip():
                 item["character_id"] = str(route.get("character_id")).strip()
             if str(route.get("setting_id") or "").strip():
@@ -813,7 +863,7 @@ def attach_user_reference_nodes(graph: dict[str, Any]) -> list[str]:
                     )
                 elif target in clip_ids:
                     hint = (
-                        " A user reference image of a prop is wired into this clip. "
+                        " A user reference image is wired into this clip. "
                         "Pass that file in as a reference image when generating the shot."
                     )
                 if hint and hint.strip() not in task:
@@ -863,6 +913,8 @@ def reapply_user_reference_routes(
         if subject not in {"character", "scene", "object"}:
             continue
         item["subject"] = subject
+        if prev.get("character_matches"):
+            item["character_matches"] = prev["character_matches"]
         if str(prev.get("character_id") or "").strip():
             item["character_id"] = str(prev.get("character_id")).strip()
         if str(prev.get("setting_id") or "").strip():
@@ -1032,6 +1084,8 @@ def _public_record(item: dict[str, Any], index: int) -> dict[str, Any]:
         record["subject"] = subject
     character_id = str(item.get("character_id") or "").strip()
     setting_id = str(item.get("setting_id") or "").strip()
+    if item.get("character_matches"):
+        record["character_matches"] = item["character_matches"]
     if character_id:
         record["character_id"] = character_id
     if setting_id:

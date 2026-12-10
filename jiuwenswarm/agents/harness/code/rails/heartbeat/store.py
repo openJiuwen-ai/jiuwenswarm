@@ -1,4 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
 """HeartbeatJobStore — 读写 heartbeat_jobs.json.
 
@@ -938,11 +938,17 @@ class HeartbeatJobStore:
         await self._run_locked(_create)
         return job
 
-    async def update_job(self, job_id: str, patch: dict[str, Any]) -> HeartbeatJob:
+    async def update_job(
+        self,
+        job_id: str,
+        patch: dict[str, Any],
+        *,
+        compute_next_run: Callable[[HeartbeatJob, float], float | None] | None = None,
+    ) -> HeartbeatJob:
         """patch-only 更新;维护状态机不变量。
 
         关键规则:
-          - 修改 schedule 后重算 next_run_at(由 controller 注入,store 接受 next_run_at 字段)。
+          - 在锁内合并调度补丁并用 compute_next_run 重算 next_run_at。
           - patch.enabled=false → status=disabled, next_run_at=None。
           - patch.enabled=true 且原为终态 → 重新激活: status=scheduled, next_run_at 由调用方重算注入。
           - 禁止 patch mode/model/approval/sandbox/worktree(controller 层已拦,store 层忽略这些键)。
@@ -1003,6 +1009,11 @@ class HeartbeatJobStore:
                         default_timezone=updated.timezone,
                     ),
                 )
+            if "timezone" in patch and updated.schedule.type == SCHEDULE_CRON:
+                updated = replace(
+                    updated,
+                    schedule=replace(updated.schedule, timezone=updated.timezone),
+                )
             if "metadata" in patch:
                 meta_patch = patch.get("metadata")
                 if isinstance(meta_patch, dict):
@@ -1011,6 +1022,16 @@ class HeartbeatJobStore:
                     if "source" in merged:
                         merged["source"] = validate_metadata_source(merged.get("source"))
                     updated = replace(updated, metadata=merged)
+
+            next_run_at = patch.get("next_run_at")
+            target_enabled = patch.get("enabled", existing.enabled)
+            reactivating = "enabled" in patch and existing.status in HEARTBEAT_TERMINAL_STATUSES
+            needs_next_run = "schedule" in patch or "timezone" in patch or reactivating
+            if compute_next_run is not None and target_enabled and needs_next_run:
+                next_run_at = compute_next_run(updated, time.time())
+                if next_run_at is None:
+                    raise ValueError("schedule has no future run; update run_at before enabling")
+                updated = replace(updated, next_run_at=next_run_at)
 
             if "enabled" in patch:
                 enabled_val = patch.get("enabled")
@@ -1028,7 +1049,7 @@ class HeartbeatJobStore:
                             updated, status=STATUS_DISABLED, next_run_at=None
                         )
                 elif existing.status in HEARTBEAT_TERMINAL_STATUSES:
-                    next_at = patch.get("next_run_at")
+                    next_at = next_run_at
                     if next_at is None:
                         base = time.time()
                         if updated.schedule.type == SCHEDULE_ONCE:

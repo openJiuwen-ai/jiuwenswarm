@@ -9,12 +9,18 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import portalocker
+
 from jiuwenswarm.extensions.swarm_connector_hub.constants import OPENJIUWEN_HUB_SOURCE_ID
 from jiuwenswarm.server.runtime.marketplace.hub_asset_port import HubAssetKind
 from jiuwenswarm.server.runtime.marketplace.hub_asset_type_adapter import (
     HubAssetTypeConflictError,
     resolve_hub_asset_kind,
 )
+
+# Gateway and AgentServer may install concurrently into the same kind root; the
+# file lock serializes read-modify-write so neither side drops the other's record.
+_LOCK_TIMEOUT = 5.0
 
 
 def normalize_install_source_id(source_id: str | None) -> str:
@@ -41,6 +47,8 @@ class HubInstallRecord:
     installed_at: str
     package_id: str = ""
     source_id: str = OPENJIUWEN_HUB_SOURCE_ID
+    #: Hub content update time (Unix ms); 0 for older ledgers or assets without one.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "HubInstallRecord | None":
@@ -67,10 +75,13 @@ class HubInstallRecord:
             package_id = fields["asset_id"]
         # CMS-V-05 / I-05: old ledgers without source_id backfill to default Hub.
         source_id = normalize_install_source_id(value.get("source_id"))
+        raw_update_time = value.get("update_time")
+        update_time = raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0
         return cls(
             kind=raw_kind,
             package_id=package_id.strip(),
             source_id=source_id,
+            update_time=update_time,
             **fields,
         )
 
@@ -80,14 +91,24 @@ class HubInstallStateStore:
         self.path = kind_root / "hub_state.json"
 
     def _read(self) -> dict[str, HubInstallRecord]:
+        """Read the ledger for queries; an unreadable file means "nothing known"."""
+        return self._load(strict=False)
+
+    def _load(self, *, strict: bool) -> dict[str, HubInstallRecord]:
         if not self.path.is_file():
             return {}
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if strict:
+                # Never let a damaged ledger be replaced by an empty one: the next
+                # upsert would silently erase every record already on disk.
+                raise ValueError(f"Hub install ledger {self.path} is unreadable") from exc
             return {}
         records = payload.get("packages") if isinstance(payload, dict) else None
         if not isinstance(records, list):
+            if strict:
+                raise ValueError(f"Hub install ledger {self.path} has no package list")
             return {}
         result: dict[str, HubInstallRecord] = {}
         for value in records:
@@ -97,6 +118,17 @@ class HubInstallStateStore:
             if record is not None:
                 result[ledger_key(record.source_id, record.asset_id)] = record
         return result
+
+    def _transaction(self, change) -> None:
+        """Run ``change(records)`` under a cross-process lock; write when it returns True."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+        with portalocker.Lock(
+            str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
+        ):
+            records = self._load(strict=True)
+            if change(records):
+                self._write(records)
 
     def _write(self, records: dict[str, HubInstallRecord]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -183,31 +215,34 @@ class HubInstallStateStore:
             )
 
     def upsert(self, record: HubInstallRecord) -> None:
-        records = self._read()
-        records[ledger_key(record.source_id, record.asset_id)] = record
-        self._write(records)
+        def change(records: dict[str, HubInstallRecord]) -> bool:
+            records[ledger_key(record.source_id, record.asset_id)] = record
+            return True
+
+        self._transaction(change)
 
     def remove(self, asset_id: str, *, source_id: str | None = None) -> None:
         """Remove ``(source_id, asset_id)``. Same lookup rules as :meth:`get`."""
         asset = str(asset_id or "").strip()
         if not asset:
             return
-        records = self._read()
-        explicit = str(source_id or "").strip()
-        if explicit:
-            key = ledger_key(explicit, asset)
-            if key not in records:
-                return
-            del records[key]
-            self._write(records)
-            return
-        key = ledger_key(None, asset)
-        if key in records:
-            del records[key]
-            self._write(records)
-            return
-        matches = [k for k, record in records.items() if record.asset_id == asset]
-        if len(matches) != 1:
-            return
-        del records[matches[0]]
-        self._write(records)
+
+        def change(records: dict[str, HubInstallRecord]) -> bool:
+            explicit = str(source_id or "").strip()
+            if explicit:
+                key = ledger_key(explicit, asset)
+                if key not in records:
+                    return False
+                del records[key]
+                return True
+            key = ledger_key(None, asset)
+            if key in records:
+                del records[key]
+                return True
+            matches = [k for k, record in records.items() if record.asset_id == asset]
+            if len(matches) != 1:
+                return False
+            del records[matches[0]]
+            return True
+
+        self._transaction(change)

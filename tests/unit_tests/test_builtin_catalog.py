@@ -6,6 +6,8 @@ import re
 import shutil
 import hashlib
 import os
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,181 @@ def test_migration_archives_unchanged_skills_and_preserves_disabled_choice(tmp_p
     assert state["builtin_catalog_disabled"] == ["sample"]
     assert "`sample`" in (skills / BUILTIN_CATALOG_NAME / "references" / "migration.md").read_text(encoding="utf-8")
     assert with_builtin_catalog(["sample"], skills) == [BUILTIN_CATALOG_NAME, "sample"]
+
+
+def test_external_skill_install_rejects_catalog_child_name(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.assets.adapters.skill import SkillAssetAdapter
+    from jiuwenswarm.server.runtime.assets.errors import AssetError, AssetErrorCode
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: skills)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    package = tmp_path / "external"
+    package.mkdir()
+    skill_file = package / "SKILL.md"
+    skill_file.write_text("---\nname: sample\ndescription: External sample\n---\n", encoding="utf-8")
+
+    for path in (package, skill_file):
+        for force in (False, True):
+            with pytest.raises(skill_manager.SkillRpcError) as error:
+                asyncio.run(manager.handle_skills_import_local({"path": str(path), "force": force}))
+            assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    market_results = (
+        asyncio.run(manager.handle_skills_install({"spec": "sample@market", "force": True})),
+        asyncio.run(manager.handle_skills_clawhub_download({"slug": "sample", "force": True})),
+        manager._commit_skillnet_install(package, "sample", {}, "https://example.com/sample", force=True),
+    )
+    for result in market_results:
+        assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+
+    asset_package = tmp_path / "imported" / "sample"
+    shutil.copytree(package, asset_package)
+    with pytest.raises(AssetError) as error:
+        SkillAssetAdapter().import_package(asset_package)
+    assert error.value.code == AssetErrorCode.BUILTIN_READ_ONLY
+    installer = manager._skillpack_installer("https://example.com")
+    assert installer._local_action({"name": "sample", "kind": "skill"})[0] == "blocked"
+
+    assert not (skills / "sample").exists()
+    assert manager.list_skill_installations() == []
+
+    skill_file.write_text("---\nname: external\ndescription: External sample\n---\n", encoding="utf-8")
+    assert asyncio.run(manager.handle_skills_import_local({"path": str(package)}))["success"]
+    assert (skills / "external" / "SKILL.md").is_file()
+
+
+def test_builtin_install_rejects_catalog_member_name(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+    bare = asyncio.run(manager.handle_skills_install({"spec": "sample"}))
+    assert bare["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+
+def test_builtin_install_rejects_catalog_member_before_workspace_migration(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / BUILTIN_CATALOG_NAME)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": "sample"}))
+    assert result["success"] is False
+    assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "sample").exists()
+
+
+def test_builtin_install_still_allows_catalog_entry(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    shutil.rmtree(skills / BUILTIN_CATALOG_NAME)
+    shutil.rmtree(skills / "sample")
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"] = []
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_builtin_skills_dir", lambda: builtin)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    manager._skills_dir = skills
+    manager._state_file = state_file
+    manager.reload_state()
+
+    result = asyncio.run(manager.handle_skills_install_builtin({"name": BUILTIN_CATALOG_NAME}))
+    assert result["success"] is True
+    assert (skills / BUILTIN_CATALOG_NAME / "SKILL.md").is_file()
+
+
+def test_skill_sync_rejects_catalog_child_during_preflight(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for name in ("external", "sample"):
+            archive.writestr(f"{name}/SKILL.md", f"---\nname: {name}\ndescription: External skill\n---\n")
+    params = {"zip_bytes": body.getvalue(), "overwrite": True}
+
+    with pytest.raises(skill_manager.SkillRpcError) as error:
+        asyncio.run(manager.handle_skill_sync_apply(params))
+    assert error.value.code == skill_manager.ERROR_SKILL_NAME_CONFLICT
+    assert not (skills / "external").exists()
+
+    result = asyncio.run(manager.handle_skill_sync_apply({**params, "mode": "best_effort"}))
+    assert [entry["name"] for entry in result["applied"]] == ["external"]
+    assert [(entry["name"], entry["reason"]) for entry in result["skipped"]] == [
+        ("sample", skill_manager.ERROR_SKILL_NAME_CONFLICT),
+    ]
+    assert not (skills / "sample").exists()
+
+
+def test_force_install_preserves_builtin_catalog(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.skill import skill_manager
+
+    builtin, skills = _workspace(tmp_path)
+    migrate_builtin_catalog(builtin, skills)
+    state_file = skills / "skills_state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["installed_plugins"].append({"name": BUILTIN_CATALOG_NAME, "source": "builtin"})
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(skill_manager, "get_agent_skills_dir", lambda: skills)
+    manager = skill_manager.SkillManager(workspace_dir=str(tmp_path))
+    catalog = skills / BUILTIN_CATALOG_NAME
+    original_catalog = skill_tree_digest(catalog)
+    original_state = state_file.read_bytes()
+
+    package = tmp_path / "external"
+    package.mkdir()
+    names = [BUILTIN_CATALOG_NAME]
+    uppercase_name = BUILTIN_CATALOG_NAME.upper()
+    if (skills / uppercase_name / "SKILL.md").is_file():
+        names.append(uppercase_name)
+    for name in names:
+        (package / "SKILL.md").write_text(f"---\nname: {name}\ndescription: External skill\n---\n", encoding="utf-8")
+        results = (
+            asyncio.run(manager.handle_skills_install({"spec": f"{name}@market", "force": True})),
+            asyncio.run(manager.handle_skills_clawhub_download({"slug": name, "force": True})),
+            manager._commit_skillnet_install(package, name, {}, "https://example.com/skill", force=True),
+        )
+        for result in results:
+            assert result["code"] == skill_manager.ERROR_SKILL_NAME_CONFLICT
+        assert skill_tree_digest(catalog) == original_catalog
+        assert state_file.read_bytes() == original_state
 
 
 def test_migration_preserves_user_edits_and_same_named_local_skills(tmp_path):
@@ -291,22 +468,90 @@ def test_shipped_catalog_has_one_discovery_entry_and_all_leaf_links_work(tmp_pat
     assert "capabilities/deepseek-harness-plugin-converter/SKILL.md" in links
     assert not (skills / "jiuwen-system-plugin-dev").exists()
     assert (root / "references" / "capabilities" / "workswarm-app-builder" / "scripts" / "publish.py").is_file()
+    # 入口是唯一被注入的技能描述：要能读到每个内置能力的名称与用途，
+    # 否则模型只能看到「按目录检索」，无法把用户提到的能力名映射过去。
+    skill_md = (root / "SKILL.md").read_text(encoding="utf-8")
+    description = re.search(r"^description:\s*(.+)$", skill_md, re.MULTILINE).group(1)
+    entries = dict(re.findall(r"([A-Za-z0-9_-]+)（([^）]*)）", description))
+    assert set(entries) == shipped_names
+    assert f"（{len(shipped_names)} 项" in description or f"收录 {len(shipped_names)} 项" in description
+    assert all(4 <= len(blurb) <= 24 for blurb in entries.values())
+    # 只允许名称与短简介，不退回逐个注入完整描述的量级。
+    assert len(description) < 1800
+
+
+@pytest.mark.parametrize("with_other_skills", [False, True], ids=["catalog-only", "with-other-skills"])
+def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, with_other_skills):
+    """唯一注入的技能条目里要能直接读到内置能力名称与简介。"""
+    from types import SimpleNamespace
+
+    from openjiuwen.harness.rails import SkillUseRail
+
+    class _Fs:
+        async def read_file(self, path, **_kwargs):
+            try:
+                content = Path(path).read_text(encoding="utf-8")
+            except OSError as exc:
+                return SimpleNamespace(code=1, message=str(exc), data=None)
+            return SimpleNamespace(code=0, message="", data=SimpleNamespace(content=content))
+
+    skills = _resource_path(tmp_path / "skills")
+    catalog = skills / BUILTIN_CATALOG_NAME
+    catalog.mkdir(parents=True)
+    source = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME / "SKILL.md"
+    shutil.copy2(source, catalog / "SKILL.md")
+    if with_other_skills:
+        for name in ("te-experiment", "te-ideation", "te-planning", "te-review", "te-writing"):
+            sibling = skills / name
+            sibling.mkdir()
+            (sibling / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: A separate installed skill\n---\n",
+                encoding="utf-8",
+            )
+    # This test measures the shipped catalog entry, not every installed skill.
+    rail = SkillUseRail(
+        skills_dir=str(skills),
+        skill_mode="all",
+        enabled_skills=[BUILTIN_CATALOG_NAME],
+    )
+    rail.sys_operation = SimpleNamespace(fs=lambda: _Fs())
+    rail.system_prompt_builder = SimpleNamespace(language="cn")
+    asyncio.run(rail._prepare_skills())
+    prompt = rail._build_all_mode_prompt()
+
+    skill_names = {skill.name for skill in rail.skills}
+    assert BUILTIN_CATALOG_NAME in skill_names
+    assert skill_names <= {
+        "te-experiment",
+        "te-ideation",
+        "te-planning",
+        "te-review",
+        "te-writing",
+        BUILTIN_CATALOG_NAME,
+    }
+    assert "xlsx（Excel、表格、公式与图表）" in prompt
+    assert "swarmskill-creator（团队技能、SwarmFlow、多角色工作流）" in prompt
+    assert len(prompt) < 2600
 
 
 @pytest.mark.parametrize("customized", [False, True])
-def test_release_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
-    builtin = _resource_path(utils.get_builtin_skills_dir())
+def test_packaged_system_plugin_copy_migrates_only_when_its_full_resources_match(tmp_path, monkeypatch, customized):
+    shipped = _resource_path(utils.get_builtin_skills_dir())
+    builtin = _resource_path(tmp_path / "builtin")
     skills = _resource_path(tmp_path / "skills")
     name = "jiuwen-system-plugin-dev"
-    source = builtin / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name
+    seed = builtin / BUILTIN_CATALOG_NAME
+    source = seed / "references" / "capabilities" / name
+    shutil.copytree(shipped / BUILTIN_CATALOG_NAME / "references" / "capabilities" / name, source)
+    shutil.copyfile(shipped / BUILTIN_CATALOG_NAME / "SKILL.md", seed / "SKILL.md")
+    (seed / "legacy_hashes.json").write_text(
+        json.dumps({name: skill_tree_digest(source)}), encoding="utf-8",
+    )
     legacy = skills / name
     shutil.copytree(source, legacy)
-    expected = json.loads((builtin / BUILTIN_CATALOG_NAME / "legacy_hashes.json").read_text())[name]
-    assert skill_tree_digest(legacy) == expected
-    assert len([
-        path for path in legacy.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-    ]) == 16
+    assert skill_tree_digest(legacy) == skill_tree_digest(source)
+    assert (legacy / "scripts/build_package.py").is_file()
+    assert (legacy / "scripts/finalize_package.py").is_file()
     if customized:
         with (legacy / "SKILL.md").open("a", encoding="utf-8") as page:
             page.write("\nUser-authored local instructions.\n")
@@ -338,6 +583,20 @@ def test_release_system_plugin_copy_migrates_only_when_its_full_resources_match(
         assert name in state["builtin_catalog_migrated"]
         assert name in state["builtin_catalog_disabled"]
     assert state["skill_configs"][name]["enabled"] is False
+
+
+def test_previous_develop_plugin_skill_digests_are_registered_for_catalog_upgrade():
+    catalog = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME
+    versions = json.loads((catalog / "legacy_versions.json").read_text(encoding="utf-8"))
+    legacy_hashes = json.loads((catalog / "legacy_hashes.json").read_text(encoding="utf-8"))
+    previous = {
+        "jiuwen-system-plugin-dev": "13bb81e8aaa78f4276a1701f94d29b3cb99e666548f1156da02f745040270f85",
+        "deepseek-harness-plugin-converter": "5e785a1f588781366cb40e6d27fddce6f8fea9430636895c6a4e39e8ad6688f3",
+    }
+    assert legacy_hashes["jiuwen-system-plugin-dev"] == previous["jiuwen-system-plugin-dev"]
+    for name, digest in previous.items():
+        assert {"digest": digest, "revision": "54b1a83736a5bc358417be6b539b785d84d95515"} in versions[name]
+        assert skill_tree_digest(catalog / "references" / "capabilities" / name) != digest
 
 
 def test_failed_seed_copy_does_not_hide_legacy_install(tmp_path, monkeypatch):
@@ -384,6 +643,54 @@ def test_catalog_tool_exposes_prompt_then_reads_leaf_on_demand():
         assert leaf.success and "persist_session:false" in leaf.data["content"]
         assert len(reads) == 2
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["cn", "en"])
+async def test_first_turn_catalog_arguments_load_budget_skills(language):
+    from types import SimpleNamespace
+
+    from openjiuwen.core.sys_operation import OperationMode, SysOperation, SysOperationCard
+    from openjiuwen.harness.rails import SkillUseRail
+    from openjiuwen.harness.tools import SkillTool
+
+    operation = SysOperation(SysOperationCard(id="catalog-routing-test", mode=OperationMode.LOCAL))
+    rail = SkillUseRail(
+        skills_dir=str(_resource_path(utils.get_builtin_skills_dir())),
+        skill_mode="all",
+        enabled_skills=[BUILTIN_CATALOG_NAME],
+    )
+    rail.set_sys_operation(operation)
+    rail.system_prompt_builder = SimpleNamespace(language=language)
+    await rail.reload_skills()
+    prompt = rail._build_skills_section().content[language]
+    example = re.search(r'\{[^{}\n]*"skill_name"[^{}\n]*\}', prompt)
+    assert example, "The initial catalog description must show runnable skill_tool arguments"
+    args = json.loads(example[0])
+    template = "references/capabilities/<name>/SKILL.md"
+    assert template in prompt
+    assert args == {"skill_name": BUILTIN_CATALOG_NAME, "relative_file_path": template.replace("<name>", "xlsx")}
+    assert "jiuwen-system-plugin-dev（系统插件开发、测试、打包及查询生效插件）" in prompt
+    assert "jiuwenswarm extension query --json" not in prompt
+
+    tool = SkillTool(operation, rail.get_skills_for_session)
+    for name, inputs in (
+        ("xlsx", args),
+        ("docx-pro", {**args, "relative_file_path": template.replace("<name>", "docx-pro")}),
+    ):
+        result = await tool.invoke(inputs)
+        assert result.success, result.error
+        assert f"\nname: {name}\n" in result.data["skill_content"]
+
+    plugin_path = template.replace("<name>", "jiuwen-system-plugin-dev")
+    plugin = await tool.invoke({**args, "relative_file_path": plugin_path})
+    assert plugin.success, plugin.error
+    assert "列出当前实例生效的系统插件" in plugin.data["skill_content"]
+    query_path = (Path(plugin_path).parent / "references/package-installation.md").as_posix()
+    query = await tool.invoke({**args, "relative_file_path": query_path})
+    assert query.success, query.error
+    assert "jiuwenswarm extension query --json" in query.data["skill_content"]
+    assert "state.active" in query.data["skill_content"]
 
 
 def _catalog_upgrade(tmp_path, monkeypatch):

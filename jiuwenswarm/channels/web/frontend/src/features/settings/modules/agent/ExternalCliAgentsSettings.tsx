@@ -178,6 +178,15 @@ function ExternalCliSettings({
       } catch {
         return; // The next explicit action retries the cleanup.
       }
+      // The survivors must still contain every entry this snapshot did not
+      // ask to remove. Fewer survivors mean the server-side history snapshot
+      // differs from this component's source of truth (e.g. a split gateway
+      // deployment whose prune reads another config file): adopting it would
+      // erase still-valid addresses, so keep the untouched history instead.
+      const prunedSet = new Set(next);
+      if (histories.some((path) => !removePaths.includes(path) && !prunedSet.has(path))) {
+        return;
+      }
       const updates = { [historyKey]: JSON.stringify(next) };
       setSavedValues((current) => ({ ...current, ...updates }));
       setDraftValues((current) => ({ ...current, ...updates }));
@@ -408,14 +417,18 @@ function ExternalCliSettings({
         const oldPath = (savedValues[pathKey] ?? '').trim();
         const newPath = (updates[pathKey] ?? '').trim();
         // Switching to the built-in CLI writes an empty path; the replaced
-        // custom path must still join the local history.
+        // custom path must still join the local history. Already-recorded
+        // entries move to the tail (resolveEnabledChoice probes the tail
+        // first), mirroring the backend's merge.
         if (!oldPath || oldPath === newPath) continue;
         const historyKey = externalCliKey(agent, 'path_histories');
         const history = parseExternalCliPathHistories(savedValues[historyKey]);
-        if (history.includes(oldPath)) continue;
-        historyPatch[historyKey] = JSON.stringify(
-          [...history, oldPath].slice(-EXTERNAL_CLI_PATH_HISTORY_LIMIT),
+        const next = [...history.filter((path) => path !== oldPath), oldPath].slice(
+          -EXTERNAL_CLI_PATH_HISTORY_LIMIT,
         );
+        if (JSON.stringify(next) !== JSON.stringify(history)) {
+          historyPatch[historyKey] = JSON.stringify(next);
+        }
       }
       for (const [key, value] of Object.entries(historyPatch)) {
         savedPatch[key] = value;
@@ -470,6 +483,23 @@ function ExternalCliSettings({
       };
       const updates: Record<string, string> = {};
       applyExternalCliAgentAtomicUpdates(updates, cliAgent, effectiveDrafts, savedValues);
+      // 关闭开关时把保留的路径写入路径历史：重新启用时才能从历史恢复本地
+      // 路径，而不是回退内置 CLI（#6753 问题二）。已在历史里的条目移到末尾：
+      // resolveEnabledChoice 反序探测（末尾 = 最近一次选择），复用旧地址也
+      // 必须刷新位置，否则重启后恢复的是位置过期的另一条历史。
+      if (!choice.enabled) {
+        const historyKey = externalCliKey(cliAgent, 'path_histories');
+        const history = parseExternalCliPathHistories(savedValues[historyKey] ?? draftValues[historyKey]);
+        const preservedPath = effectiveDrafts[externalCliKey(cliAgent, 'cli_path')] ?? '';
+        if (preservedPath) {
+          const next = [...history.filter((path) => path !== preservedPath), preservedPath].slice(
+            -EXTERNAL_CLI_PATH_HISTORY_LIMIT,
+          );
+          if (JSON.stringify(next) !== JSON.stringify(history)) {
+            updates[historyKey] = JSON.stringify(next);
+          }
+        }
+      }
       if (!Object.keys(updates).length) {
         if (!choice.force) return;
         // An install click must always produce a payload: the backend only

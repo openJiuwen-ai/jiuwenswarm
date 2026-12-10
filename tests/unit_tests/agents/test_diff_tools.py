@@ -196,6 +196,8 @@ async def test_diff_files_text_mode_and_whitespace_options() -> None:
         }
     )
     assert "Diff Summary: a/before.txt -> b/after.txt | mode: text" in filtered
+    # Line counts describe the inputs, not the blank-stripped sequences (2 vs 2).
+    assert "Lines: 3 vs 2 |" in filtered
     assert "No differences found (+0, -0)." in filtered
 
 
@@ -258,3 +260,155 @@ async def test_diff_files_workspace_security_and_error_handling(
         )
         assert big_res.startswith("[ERROR]: diff_files failed:")
         assert "exceeds maximum size" in big_res
+
+
+@pytest.mark.asyncio
+async def test_diff_files_ignore_blank_lines_reports_original_line_numbers() -> None:
+    text_a = "alpha\n\nbeta\n\ngamma\n"
+    text_b = "alpha\n\nbeta\n\nGAMMA\n"
+
+    out = await diff_files.invoke(
+        {"text_a": text_a, "text_b": text_b, "ignore_blank_lines": True}
+    )
+
+    # Header ranges and line counts describe the original files, not the
+    # blank-stripped sequences (which have 3 lines each).
+    assert "Lines: 5 vs 5 |" in out
+    assert "@@ -1,5 +1,5 @@" in out
+    assert "    1    1 | alpha" in out
+    assert "    3    3 | beta" in out
+    assert "-   5      | gamma" in out
+    assert "+        5 | GAMMA" in out
+
+
+@pytest.mark.asyncio
+async def test_diff_files_ignore_blank_lines_maps_hunk_starts_and_empty_ranges() -> None:
+    text_a = "\n\none\n\ntwo\nthree\n"
+    text_b = "\n\none\n\ntwo\ninserted\nthree\n"
+
+    out = await diff_files.invoke(
+        {
+            "text_a": text_a,
+            "text_b": text_b,
+            "ignore_blank_lines": True,
+            "context_lines": 0,
+        }
+    )
+
+    # Insertion after original line 5 ("two"); the new line is original line 6.
+    assert "Lines: 6 vs 7 |" in out
+    assert "@@ -5,0 +6 @@" in out
+    assert "+        6 | inserted" in out
+
+    single = await diff_files.invoke(
+        {
+            "text_a": "\nalpha\n\nbeta\n",
+            "text_b": "\nalpha\n\nBETA\n",
+            "ignore_blank_lines": True,
+            "context_lines": 0,
+        }
+    )
+    assert "Lines: 4 vs 4 |" in single
+    assert "@@ -4 +4 @@" in single
+    assert "-   4      | beta" in single
+
+    from_empty = await diff_files.invoke(
+        {
+            "text_a": "",
+            "text_b": "\nfirst\n\nsecond\n",
+            "ignore_blank_lines": True,
+        }
+    )
+    assert "Lines: 0 vs 4 |" in from_empty
+    assert "@@ -0,0 +2,3 @@" in from_empty
+    assert "+        2 | first" in from_empty
+    assert "+        4 | second" in from_empty
+
+
+# Outputs captured from develop 96e734d91: without ignore_blank_lines the
+# rendering must stay byte-identical.
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        (
+            {"text_a": "alpha\n\nbeta\n\ngamma\n", "text_b": "alpha\n\nbeta\n\nGAMMA\n"},
+            (
+                "Diff Summary: a/text_a -> b/text_b | mode: text\n"
+                "Lines: 5 vs 5 | Stats: +1 insertions, -1 deletions, 1 hunk(s)\n"
+                "\n"
+                "```diff\n"
+                "--- a/text_a\n"
+                "+++ b/text_b\n"
+                "@@ -2,4 +2,4 @@\n"
+                "    2    2 | \n"
+                "    3    3 | beta\n"
+                "    4    4 | \n"
+                "-   5      | gamma\n"
+                "+        5 | GAMMA\n"
+                "```"
+            ),
+        ),
+        (
+            {
+                "text_a": "\n\none\n\ntwo\nthree\n",
+                "text_b": "\n\none\n\ntwo\ninserted\nthree\n",
+                "context_lines": 0,
+            },
+            (
+                "Diff Summary: a/text_a -> b/text_b | mode: text\n"
+                "Lines: 6 vs 7 | Stats: +1 insertions, -0 deletions, 1 hunk(s)\n"
+                "\n"
+                "```diff\n"
+                "--- a/text_a\n"
+                "+++ b/text_b\n"
+                "@@ -5,0 +6 @@\n"
+                "+        6 | inserted\n"
+                "```"
+            ),
+        ),
+        (
+            {"text_a": "", "text_b": "\nfirst\n\nsecond\n"},
+            (
+                "Diff Summary: a/text_a -> b/text_b | mode: text\n"
+                "Lines: 0 vs 4 | Stats: +4 insertions, -0 deletions, 1 hunk(s)\n"
+                "\n"
+                "```diff\n"
+                "--- a/text_a\n"
+                "+++ b/text_b\n"
+                "@@ -0,0 +1,4 @@\n"
+                "+        1 | \n"
+                "+        2 | first\n"
+                "+        3 | \n"
+                "+        4 | second\n"
+                "```"
+            ),
+        ),
+        (
+            {
+                "text_a": "x  \n\ny\nz\n",
+                "text_b": "x\n\ny\n",
+                "ignore_trailing_whitespace": True,
+            },
+            (
+                "Diff Summary: a/text_a -> b/text_b | mode: text\n"
+                "Lines: 4 vs 3 | Stats: +0 insertions, -1 deletions, 1 hunk(s)\n"
+                "\n"
+                "```diff\n"
+                "--- a/text_a\n"
+                "+++ b/text_b\n"
+                "@@ -1,4 +1,3 @@\n"
+                "    1    1 | x\n"
+                "    2    2 | \n"
+                "    3    3 | y\n"
+                "-   4      | z\n"
+                "```"
+            ),
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_diff_files_without_ignore_blank_lines_output_unchanged(
+    params: dict[str, object],
+    expected: str,
+) -> None:
+    assert await diff_files.invoke(params) == expected

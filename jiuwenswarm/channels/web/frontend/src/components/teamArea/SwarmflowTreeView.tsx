@@ -38,6 +38,7 @@ import {
   groupWorkflowAgentsByName,
   childPhasesOf,
   findWorkflowAgent,
+  resolveWaitingAgentQuestion,
   countWaitingForHuman,
   parseTurnFromCorrelationId,
   detectAgentLoops,
@@ -60,6 +61,9 @@ import {
   compactTokenLabel,
   sessionMembersAcrossPhases,
   workflowAgentFullName,
+  workflowAgentProgressPercent,
+  workflowAgentProgressLabel,
+  workflowPhaseDisplayStatus,
 } from './workflowTypes';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -131,8 +135,13 @@ function statusText(status: WorkflowStatus, t: (k: string) => string): string {
 
 // ── 进度条 ────────────────────────────────────────────────
 
-function ProgressBar({ completed, total }: { completed: number; total: number }) {
-  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+function ProgressBar({ completed, total, status, runStatus }: {
+  completed: number;
+  total: number;
+  status: WorkflowStatus;
+  runStatus?: WorkflowStatus;
+}) {
+  const pct = workflowAgentProgressPercent(completed, total, status, runStatus);
   return (
     <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
       <div className="swarmflow-run-progress-track w-16 h-1.5 shrink-0 rounded-full bg-secondary overflow-hidden">
@@ -142,7 +151,7 @@ function ProgressBar({ completed, total }: { completed: number; total: number })
         />
       </div>
       <span className="text-xs text-text-muted tabular-nums">
-        {completed}/{total} ({pct}%)
+        {workflowAgentProgressLabel(completed, total, status, runStatus)}
       </span>
     </div>
   );
@@ -311,9 +320,13 @@ function PhaseLoopNode({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(true);
   const [selectedIdx, setSelectedIdx] = useState(() => findActiveIterationIndex(members));
-  const loopStatus = useMemo(() => computeLoopStatus(members), [members]);
-  const completedCount = members.filter(
-    (m) => m.status === 'completed' || m.status === 'failed' || m.status === 'stopped',
+  const displayMembers = members.map((member) => ({
+    ...member,
+    status: workflowPhaseDisplayStatus(member, workflow.status),
+  }));
+  const loopStatus = useMemo(() => computeLoopStatus(displayMembers), [members, workflow.status]);
+  const completedCount = displayMembers.filter(
+    (member) => member.status === 'completed' || member.status === 'failed' || member.status === 'stopped',
   ).length;
 
   return (
@@ -337,7 +350,7 @@ function PhaseLoopNode({
           {completedCount}/{members.length}
         </span>
         <IterationStrip
-          members={members}
+          members={displayMembers}
           selectedIndex={selectedIdx}
           onSelect={setSelectedIdx}
         />
@@ -368,19 +381,23 @@ function PhaseLoopNode({
                 data-variant={i}
               >
                 <div className="w-[18px] shrink-0" />
-                <StatusIcon status={phase.status} className="w-3.5 h-3.5" />
+                <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} className="w-3.5 h-3.5" />
                 <span className="text-xs text-text-muted">
                   {t('swarmflow.iterationRound', { index: phase.iteration ?? i + 1 })}
                 </span>
                 <span className="text-xs text-text-muted/70 shrink-0">
-                  {phase.completed_agent_count ??
-                    (phase.agents ?? []).filter(
-                      (a) =>
-                        a.status === 'completed' ||
-                        a.status === 'failed' ||
-                        a.status === 'stopped',
-                    ).length}/
-                  {phase.agent_count ?? (phase.agents ?? []).length}
+                  {workflowAgentProgressLabel(
+                    phase.completed_agent_count ??
+                      (phase.agents ?? []).filter(
+                        (a) =>
+                          a.status === 'completed' ||
+                          a.status === 'failed' ||
+                          a.status === 'stopped',
+                      ).length,
+                    phase.agent_count ?? (phase.agents ?? []).length,
+                    phase.status,
+                    workflow.status,
+                  )}
                 </span>
               </div>
             ),
@@ -592,17 +609,11 @@ function AgentNode({
   const handleAgentClick = useCallback(() => {
     if (agent.status !== 'waiting_for_human') return;
     void (async () => {
-      let question = agent.human_prompt?.trim();
-      if (!question) {
-        // Phase summary 可能未携带 prompt——按需拉单个 agent 完整体（get_agent）。
-        await ensureAgentDetail();
-        const refreshed = findWorkflowAgent(
-          useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [],
-          runId,
-          agent.id,
-        );
-        question = refreshed?.agent.human_prompt?.trim();
-      }
+      const question = await resolveWaitingAgentQuestion(
+        agent,
+        () => findWorkflowAgent(useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [], runId, agent.id),
+        phaseId => useSessionStore.getState().loadAgentDetail(sessionId, runId, phaseId, agent.id),
+      );
       const corr = agent.correlation_id ?? agent.id;
       // Look up attribution and run name from the store (same pattern as
       // ensureAgentDetail): only the session-aggregation call site passes the
@@ -615,7 +626,7 @@ function AgentNode({
         source: 'swarmflow_human',
         questions: [
           {
-            question: question || '(SwarmFlow is waiting for your input)',
+            question: question || t('swarmflow.waitingForHumanFallback'),
             header: agent.name,
             options: [],
             multi_select: false,
@@ -634,7 +645,7 @@ function AgentNode({
       };
       useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
     })();
-  }, [agent, runId, sessionId, ensureAgentDetail]);
+  }, [agent, runId, sessionId, t]);
 
   // 刷新页面等场景会清空 pendingQuestions（后端 chat.ask_user_question 只在状态
   // 首次跳转时推一次，无快照回放）——节点挂载时若已处于 waiting_for_human，按
@@ -1393,7 +1404,7 @@ function PhaseNode({
         ) : (
           <div className="w-4 shrink-0" />
         )}
-        <StatusIcon status={phase.status} />
+        <StatusIcon status={workflowPhaseDisplayStatus(phase, workflow.status)} />
         <span className="text-sm font-medium text-text break-words flex-1" title={phase.name} data-testid="team-area-swarmflow-phase-name" data-variant={phase.id}>
           {phase.name}
         </span>
@@ -1402,7 +1413,7 @@ function PhaseNode({
             {t('swarmflow.subWorkflow')}
           </span>
         )}
-        <ProgressBar completed={completedCount} total={totalCount} />
+        <ProgressBar completed={completedCount} total={totalCount} status={phase.status} runStatus={workflow.status} />
       </div>
 
       {expanded && hasChildren && (
@@ -1623,7 +1634,7 @@ function RunNode({
               {t('swarmflow.waitingForHuman', { count: waitingCount })}
             </span>
           )}
-          <ProgressBar completed={completedCount} total={totalCount} />
+          <ProgressBar completed={completedCount} total={totalCount} status={run.status} />
           {/* 两个预算徽章成组，避免被拆到两行 */}
           <div className="swarmflow-run-budgets">
             {run.budget && (

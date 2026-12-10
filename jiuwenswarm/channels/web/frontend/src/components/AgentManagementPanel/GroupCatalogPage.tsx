@@ -27,7 +27,7 @@ type GroupCatalogPageProps = {
   onRetry: () => void;
   onOpen: (id: string) => void;
   onUse: (id: string) => void;
-  onInstall: (id: string) => void;
+  onInstall: (id: string, displayName: string) => void;
   onCreate: () => void;
 };
 

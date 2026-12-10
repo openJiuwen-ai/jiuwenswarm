@@ -205,6 +205,17 @@ test('代码里静态引用的本功能文案都存在', () => {
   );
 });
 
+test('审批筛选与文件详情使用的通用文案在两种语言中都存在', () => {
+  // #7047: common.all / common.yes / common.no 曾被引用但没写进语言包，
+  // 审批筛选首项与工作区文件详情的「可删除」因此直接显示 key 原文。
+  const zh = JSON.parse(locales.zh);
+  const en = JSON.parse(locales.en);
+  for (const key of ['all', 'yes', 'no']) {
+    assert.ok(zh.common?.[key], `zh.json 缺少 common.${key}`);
+    assert.ok(en.common?.[key], `en.json 缺少 common.${key}`);
+  }
+});
+
 test('个人版入口显示为团队版', () => {
   const zh = JSON.parse(locales.zh);
   const en = JSON.parse(locales.en);
@@ -219,4 +230,12 @@ test('九问员工空状态使用设计稿文案', () => {
   assert.equal(zh.jiuwenmate.colleagueEmpty.goCreate, '前往创建');
   assert.equal(en.jiuwenmate.colleagueEmpty.emptyTitle, "You have no AI employees yet. Let's create one!");
   assert.equal(en.jiuwenmate.colleagueEmpty.goCreate, 'Start creating');
+});
+
+test('免费模型额度标签写明展示的是剩余额度', () => {
+  const zh = JSON.parse(locales.zh);
+  const en = JSON.parse(locales.en);
+  // 卡片展示 balance / total 的剩余比例；只写「额度」会让 100% 被读成已用完。
+  assert.equal(zh.settingsPanel.freeModels.quotaLabel, '剩余额度');
+  assert.equal(en.settingsPanel.freeModels.quotaLabel, 'Remaining quota');
 });

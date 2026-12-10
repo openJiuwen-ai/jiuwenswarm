@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -96,6 +96,14 @@ class UiRenderInput:
     root: RenderNode | None = None
     mode: RenderMode = RenderMode.REPLACE
     visible_when: Mapping[str, Any] | None = field(default=None, kw_only=True)
+    open_when: Sequence[str] | None = field(default=None, kw_only=True)
+
+
+def normalized_open_when(request: UiRenderInput) -> tuple[str, ...] | None:
+    """Return the immutable condition stored and delivered for a render request."""
+    if request.open_when is None or request.mode is not RenderMode.REPLACE:
+        return None
+    return tuple(item.strip() for item in request.open_when)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +151,7 @@ class RenderFrame:
     root: RenderNode | None
     schema_version: int = RENDER_SCHEMA_VERSION
     visible_when: Mapping[str, Any] | None = field(default=None, kw_only=True)
+    open_when: Sequence[str] | None = field(default=None, kw_only=True)
 
     def to_payload(self) -> dict[str, Any]:
         payload = {
@@ -154,6 +163,8 @@ class RenderFrame:
         }
         if self.visible_when is not None:
             payload["visible_when"] = _content_to_payload(self.visible_when)
+        if self.open_when is not None:
+            payload["open_when"] = _content_to_payload(self.open_when)
         return payload
 
 

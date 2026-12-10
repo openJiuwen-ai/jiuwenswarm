@@ -82,6 +82,16 @@ export function resolveSkillFileReference(currentFilePath: string, href: string)
   return resolvedParts.length > 0 ? resolvedParts.join('/') : null;
 }
 
+/**
+ * SkillHub 详细说明里的包内文件路径保持纯文本。
+ * 外链和页内锚点仍是超链接。
+ */
+export function isSkillDescriptionFileLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  return !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(trimmed);
+}
+
 /** 与后端一致：tags/allowed_tools 可能是逗号分隔字符串，统一为 string[] */
 export function coerceStringList(val: unknown): string[] {
   if (val == null) return [];
@@ -158,7 +168,7 @@ export function isPrebuiltSkill(skill: Pick<SkillItem, 'source_type'>): boolean 
 
 /**
  * 本地技能：磁盘扫描 / 本地导入登记（source=local，或 origin 为 local / local:…）。
- * 与广场用户自装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
+ * 与广场安装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
  */
 export function isLocalSkill(skill: Pick<SkillItem, 'source' | 'origin'>): boolean {
   const source = String(skill.source || '').trim();
@@ -212,14 +222,14 @@ export function canUploadLocalSkill(
 
 /**
  * 是否展示技能详情「发布」入口。
- * - 与编辑/卸载一致：预置和内置不提供发布。
- * - 企业版：通过「上传 Skill」安装的技能不展示发布入口。
+ * - 企业版与 Agent、连接器详情一致：不展示 Hub 发布。
+ * - 单机版：预置和内置不提供发布，用户技能可发布。
  */
 export function shouldShowSkillPublish(
   skill: Pick<SkillItem, 'source_type' | 'source' | 'origin'>,
   enterpriseEdition: boolean,
 ): boolean {
-  if (enterpriseEdition && isUploadedSkill(skill)) return false;
+  if (enterpriseEdition) return false;
   return !isAdminManagedSkill(skill, enterpriseEdition);
 }
 

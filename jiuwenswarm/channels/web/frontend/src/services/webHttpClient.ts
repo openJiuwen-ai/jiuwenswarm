@@ -63,6 +63,30 @@ function turnOffLiveLamp(sessionId: string): void {
 const MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_TIMEOUT_MS = 15000;
 
+/** 企业版刷新/关页会 abort 进行中的 SSE；此时勿发 interrupt，让 Agent 后台继续。 */
+let pageUnloading = false;
+if (typeof window !== 'undefined') {
+  const markPageUnloading = (event: Event) => {
+    // bfcache（pagehide persisted=true）页面会回来，不算卸载（同 authStore 语义）。
+    if (event.type === 'pagehide' && (event as PageTransitionEvent).persisted) {
+      return;
+    }
+    pageUnloading = true;
+  };
+  const clearPageUnloading = () => {
+    pageUnloading = false;
+  };
+  // capture：尽量早于 SSE finally / fetch abort 回调，减少竞态漏发 cancel。
+  window.addEventListener('pagehide', markPageUnloading, true);
+  window.addEventListener('beforeunload', markPageUnloading, true);
+  window.addEventListener('pageshow', clearPageUnloading, true);
+}
+
+/** 企业版自动 cancel 是否应跳过（仅刷新/关页卸载，不含普通后台标签）。 */
+function shouldSkipEnterpriseAutoInterrupt(): boolean {
+  return isEnterprise() && pageUnloading;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -138,10 +162,48 @@ const ROUTES: Record<string, RouteRow> = {
     kind: 'unary',
   },
   'session.switch': { verb: 'POST', path: '/sessions/{session_id}/actions/switch', kind: 'unary' },
+  // 企业 HTTP 传输：缺此行会在客户端直接 METHOD_NOT_FOUND（兜底「请求失败」），
+  // 请求到不了网关；模型下拉可乐观切换，但持久化失败红字一直挂着。
+  'session.selection.set': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/actions/selection',
+    kind: 'unary',
+  },
+  // 企业 HTTP：缺此行会在客户端直接 METHOD_NOT_FOUND，切回会话时读不到推荐词。
+  'prompt_suggestion.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/prompt-suggestions',
+    kind: 'unary',
+  },
+  'prompt_suggestion.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/prompt-suggestions/events',
+    kind: 'unary',
+  },
+  // 企业 HTTP：缺这些行时欢迎页话题卡片 / 设置页模型配置会在发请求前 METHOD_NOT_FOUND。
+  'topic_starters.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/topic-starters',
+    kind: 'unary',
+  },
+  'topic_starters.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/topic-starters/events',
+    kind: 'unary',
+  },
+  // status / select_model 不走企业 HTTP：个人版设置页走 WebSocket；企业模型用模板 id。
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },
   'chat.user_answer': { verb: 'POST', path: '/chat/{session_id}/actions/answer', kind: 'unary' },
+  // SwarmFlow 人工轮回复：企业 HTTP 传输层的北向路由，缺行会在客户端直接抛
+  // METHOD_NOT_FOUND（兜底文案"请求失败"），请求根本到不了网关。
+  'chat.swarmflow_reply': { verb: 'POST', path: '/chat/{session_id}/actions/swarmflow-reply', kind: 'unary' },
+  // SwarmFlow 运行控制（详情面板任务进度的暂停/恢复/停止）：同上，缺行在客户端
+  // 直接 METHOD_NOT_FOUND，请求到不了网关；网关侧 rest_map 已有对应三条路由。
+  'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
+  'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
+  'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
   'config.get': { verb: 'GET', path: '/config', kind: 'unary' },
   'models.list': { verb: 'GET', path: '/models', kind: 'unary' },
   'a2a.outbound.list': { verb: 'GET', path: '/a2a/outbound/agents', kind: 'unary' },
@@ -159,6 +221,7 @@ const ROUTES: Record<string, RouteRow> = {
   'cron.job.preview': { verb: 'POST', path: '/cron/jobs/{id}/actions/preview', kind: 'unary' },
   'cron.job.run_now': { verb: 'POST', path: '/cron/jobs/{id}/actions/run-now', kind: 'unary' },
   'skills.list': { verb: 'GET', path: '/skills', kind: 'unary' },
+  'skills.list_page': { verb: 'GET', path: '/skills/query', kind: 'unary' },
   'agent_templates.list': { verb: 'GET', path: '/agent-templates', kind: 'unary' },
   'agent_templates.show': { verb: 'GET', path: '/agent-templates/{id}', kind: 'unary' },
   'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
@@ -180,6 +243,7 @@ const ROUTES: Record<string, RouteRow> = {
   'skills.get': { verb: 'GET', path: '/skills/{name}', kind: 'unary' },
   'skills.install': { verb: 'POST', path: '/skills/actions/install', kind: 'unary' },
   'skills.uninstall': { verb: 'POST', path: '/skills/actions/uninstall', kind: 'unary' },
+  'skills.uninstall_batch': { verb: 'POST', path: '/skills/actions/uninstall-batch', kind: 'unary' },
   'skills.toggle': { verb: 'POST', path: '/skills/actions/toggle', kind: 'unary' },
   'skills.import_local': { verb: 'POST', path: '/skills/actions/import-local', kind: 'unary' },
   'skills.import_upload': { verb: 'POST', path: '/skills/actions/import-upload', kind: 'unary' },
@@ -210,6 +274,7 @@ const ROUTES: Record<string, RouteRow> = {
   'mcp.disconnect': { verb: 'POST', path: '/mcp/actions/disconnect', kind: 'unary' },
   'mcp.register_custom': { verb: 'POST', path: '/mcp/actions/register-custom', kind: 'unary' },
   'mcp.delete_custom': { verb: 'POST', path: '/mcp/actions/delete-custom', kind: 'unary' },
+  'mcp.import_local': { verb: 'POST', path: '/mcp/actions/import-local', kind: 'unary' },
   'mcp.save_credentials': { verb: 'POST', path: '/mcp/actions/save-credentials', kind: 'unary' },
   'skills.marketplace.list': { verb: 'GET', path: '/skills/marketplace', kind: 'unary' },
   'skills.marketplace.add': { verb: 'POST', path: '/skills/marketplace', kind: 'unary' },
@@ -278,6 +343,17 @@ const ROUTES: Record<string, RouteRow> = {
   // 统一资产导入导出：包体经 /file-api/assets/upload-temp 上传、
   // /file-api/download 短效链接下载，此处只登记控制面 RPC，
   // 路径与服务端 pod_rest_map 的声明一致。
+  // assets.stage_local 有意不登记，依据链：唯一调用方是上传对话框的桌面
+  // 通道，其前置 desktopReady 要求桌面壳 pywebview 桥（hooks/
+  // useDesktopLocalFilePickerReady → localFilePicker.isDesktopShell），
+  // 纯浏览器部署（含企业版默认 HTTP 传输）不存在该桥，触达不到此 RPC；
+  // 桌面壳页面的传输方式由 app_web._runtime_web_transport 注入，个人版
+  // 默认 websocket。该前提不止是注释断言：features/assetTransfer 的
+  // stageLocalAssetPackage 在发请求前做运行时校验，http 传输直接抛
+  // ASSET_UPLOAD_FAILED 契约码，不会落到路由装配层的晦涩失败。若未来
+  // 出现 WEB_TRANSPORT=http 显式覆盖的桌面形态，须先在服务端
+  // pod_rest_map 声明 REST 路由并过安全评审（HTTP 北向不得获得「按服务端
+  // 任意路径复制 .zip」能力），再移除该校验，只补本映射会 404。
   'assets.export': { verb: 'POST', path: '/assets/export', kind: 'unary' },
   'assets.import': { verb: 'POST', path: '/assets/import', kind: 'unary' },
 };
@@ -564,10 +640,14 @@ export function sseFrameToWsEvent(frame: SseFrame): WsEvent | null {
     payload,
     isEnterprise() ? frame.id : undefined
   );
+  // Lifecycle consumers attribute rounds from the payload. Only fill a missing
+  // status identity: question/control request IDs have a separate meaning.
+  const statusNeedsRequestId = eventName === 'chat.processing_status' && requestId &&
+    !(typeof payload.request_id === 'string' && payload.request_id.trim());
   return {
     type: 'event',
     event: eventName,
-    payload,
+    payload: statusNeedsRequestId ? { ...payload, request_id: requestId } : payload,
     ...(requestId ? { request_id: requestId } : {}),
   };
 }
@@ -741,6 +821,11 @@ export class WebHttpClient {
     return this.sessionEventGate.suspend(sessionId);
   }
 
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
+  }
+
   disconnect(_reason = 'User disconnect'): Promise<void> {
     this.manualClose = true;
     this.clearReconnectTimer();
@@ -773,6 +858,10 @@ export class WebHttpClient {
 
     const requestId = this.generateRequestId();
     options.onRequestId?.(requestId);
+    const snapshotSessionId = method === 'session.get_metadata' ? pickHeaderString(params?.session_id) : undefined;
+    const snapshotRuntime = snapshotSessionId ? useChatStore.getState().getRuntime(snapshotSessionId) : undefined;
+    const snapshotRevision = snapshotRuntime?.turnRevision ?? 0;
+    const snapshotSettlement = snapshotRuntime?.interruptSettledEpoch ?? null;
     const requestParams = withSwarmChatSurface(method, withExpertUiLanguage(method, params));
     let assembled;
     try {
@@ -859,6 +948,14 @@ export class WebHttpClient {
       if (assembled.jsonBody) {
         headers['Content-Type'] = 'application/json';
       }
+      if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+        console.info('[WebHttpClient] request.sent', JSON.stringify({
+          transport: 'http', session_id: chatSessionId, request_id: requestId, method,
+          cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+          target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+          intent: params?.intent,
+        }));
+      }
       const response = await this.authenticatedFetch(appendQuery(assembled.url, assembled.query), {
         method: assembled.verb,
         headers,
@@ -921,6 +1018,19 @@ export class WebHttpClient {
       // 不会进入 pumpSse，必须在这里卸下，否则后续 abortSseInflight 会把
       // 该 id 永久留在 sseSuperseded。
       this.sseInflight.delete(requestId);
+      const canPublishSnapshot = !controller.signal.aborted && this.state === 'ready';
+      if (snapshotSessionId && canPublishSnapshot && isRecord(payload)) {
+        if (isRecord(payload.runtime)) {
+          this.dispatchEvent({
+            type: 'event', event: 'runtime.snapshot',
+            payload: {
+              ...payload.runtime, session_id: snapshotSessionId,
+              runtime_recovery_revision: snapshotRevision,
+              runtime_recovery_settlement: snapshotSettlement,
+            },
+          });
+        }
+      }
       if (method === 'chat.interrupt') {
         const event = interruptUnaryToEvents(payload, requestId);
         if (event && chatSessionId && this.pendingInterrupts.get(chatSessionId) === requestId) {
@@ -952,7 +1062,11 @@ export class WebHttpClient {
         } as T;
       }
       if (options.signal?.aborted) {
-        if (assembled.kind === 'sse' && typeof params?.session_id === 'string') {
+        if (
+          assembled.kind === 'sse' &&
+          typeof params?.session_id === 'string' &&
+          !shouldSkipEnterpriseAutoInterrupt()
+        ) {
           void this.interruptChat(params.session_id);
         }
         throw this.createWebError(
@@ -963,7 +1077,11 @@ export class WebHttpClient {
         );
       }
       if (error instanceof DOMException && error.name === 'AbortError') {
-        if (assembled.kind === 'sse' && typeof params?.session_id === 'string') {
+        if (
+          assembled.kind === 'sse' &&
+          typeof params?.session_id === 'string' &&
+          !shouldSkipEnterpriseAutoInterrupt()
+        ) {
           void this.interruptChat(params.session_id);
         }
         throw this.createWebError(
@@ -1116,6 +1234,9 @@ export class WebHttpClient {
         // 异常 EOF（gateway pod 被删、链路重置、错误流无终态）时本地收尾。
         // 主动 abort / 被新 chat.send 顶替 / STEER 短回执正常结束（sawTaskEnd）
         // 仍由对应路径处理，这里不 settle、不 interrupt。
+        // 刷新/关页时浏览器常直接把 SSE 收成 done（不抛 AbortError、也不 abort
+        // 我们的 AbortController），会误走本分支；卸载时只跳过 cancel，本地
+        // processing_status(false) 仍派发，避免页仍存活时会话卡在「执行中」。
         if (
           kind === 'sse' &&
           isEnterprise() &&
@@ -1126,7 +1247,34 @@ export class WebHttpClient {
           !this.sseSuperseded.has(requestId)
         ) {
           // Register the receipt before the idle event can start a queued turn.
-          void this.interruptChat(sessionId);
+          // 宏任务再发 cancel：刷新时 beforeunload 通常先于 timer；卸载后 timer
+          // 常被取消。interruptChat 入口仍会再判 pageUnloading。
+          if (!shouldSkipEnterpriseAutoInterrupt()) {
+            window.setTimeout(() => {
+              void this.interruptChat(sessionId);
+            }, 0);
+          }
+          // 回复流已接通后又异常断开时补一条错误气泡。刷新/关页不提示；
+          // 尚未 runtime.accepted 时由 sendMessage 的失败分支提示，避免两条。
+          // 已有 chat.error 时不再补。必须先于 processing_status(false)，
+          // 这样收尾不会清掉本轮失败标记。
+          if (
+            !sawChatError &&
+            !shouldSkipEnterpriseAutoInterrupt() &&
+            !this.runtimeAckPending.has(requestId)
+          ) {
+            this.dispatchEvent({
+              type: 'event',
+              event: 'chat.error',
+              request_id: requestId,
+              payload: {
+                session_id: sessionId,
+                request_id: requestId,
+                error: i18n.t('network.connectionClosed'),
+                code: 'HTTP_ABNORMAL_EOF',
+              },
+            });
+          }
           this.dispatchEvent({
             type: 'event',
             event: 'chat.processing_status',
@@ -1164,7 +1312,12 @@ export class WebHttpClient {
     }
   }
 
+  /** 仅用于 SSE 异常收口的自动 cancel；用户点暂停/停止走 request('chat.interrupt')。 */
   private async interruptChat(sessionId: string): Promise<void> {
+    // 企业版刷新/关页：所有自动 cancel 入口在此统一短路（含 pumpSse 异常 EOF）。
+    if (shouldSkipEnterpriseAutoInterrupt()) {
+      return;
+    }
     const requestId = this.generateRequestId();
     this.pendingInterrupts.set(sessionId, requestId);
     try {
@@ -1323,6 +1476,9 @@ export class WebHttpClient {
           throw new Error('session live failed');
         }
         setTeamSessionLive(sessionId, true);
+        // 订上或重连时用服务端 is_processing 校正本地标志。切走会漏掉
+        // processing_status，工具仍在跑时应保持 true，回答结束后才变 false。
+        void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1335,8 +1491,11 @@ export class WebHttpClient {
           for (const frame of consumed.frames) {
             const event = sseFrameToWsEvent(frame);
             if (!event) continue;
-            if (event.event === 'chat.processing_status') {
-              latestProcessing = event.payload?.is_processing === true;
+            if (
+              event.event === 'chat.processing_status' &&
+              typeof event.payload?.is_processing === 'boolean'
+            ) {
+              latestProcessing = event.payload.is_processing;
             }
             this.dispatchEvent(event);
           }
@@ -1346,11 +1505,50 @@ export class WebHttpClient {
       }
       if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
       setTeamSessionLive(sessionId, false);
-      if (latestProcessing !== false) {
+      // 仅在 live 上已明确收到 idle 时灭灯。重连/刷新时 latest 常为 null，
+      // 若此处灭灯会盖掉 metadata 恢复的 isProcessing，暂停键变灰且成员过程挂不上。
+      if (latestProcessing === false) {
         turnOffLiveLamp(sessionId);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
     }
+  }
+
+  private applyProcessingFromMetadata(sessionId: string, metadata: Record<string, unknown>): void {
+    const runtime = isRecord(metadata) ? metadata.runtime : undefined;
+    const processing = isRecord(runtime) && typeof runtime.is_processing === 'boolean'
+      ? runtime.is_processing
+      : (typeof metadata.is_processing === 'boolean' ? metadata.is_processing : null);
+    if (typeof processing !== 'boolean') return;
+    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        is_processing: processing,
+        runtime_recovery_revision: turnRevision,
+      },
+    });
+  }
+
+  private async recoverSessionLive(
+    sessionId: string,
+    controller: AbortController,
+    generation: number,
+  ): Promise<void> {
+    let latest: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
+      const metadata = await this.request<Record<string, unknown>>(
+        'session.get_metadata', { session_id: sessionId }, { signal: controller.signal },
+      );
+      latest = isRecord(metadata) ? metadata : null;
+      const runtime = latest ? latest.runtime : undefined;
+      if (!isRecord(runtime) || runtime.recovery_pending !== true) break;
+      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
+    }
+    if (latest) this.applyProcessingFromMetadata(sessionId, latest);
   }
 
   /** 把定时任务监听流上的帧送进现有 chat.* 处理。 */

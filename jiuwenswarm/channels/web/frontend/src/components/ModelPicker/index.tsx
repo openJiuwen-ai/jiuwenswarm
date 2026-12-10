@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import { requestSettingsModule } from '../../features/settings/settingsNavigation';
+import { isEnterprise } from '../../edition';
 import { requestLogin } from '../../stores/authStore';
 import { useFreeModelsCampaign } from '../../features/free-models/campaign';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -41,7 +41,6 @@ interface ModelPickerProps extends ModelPickerPresentation {
   excludeFreeModels?: boolean;
   testIdPrefix?: string;
   /** Explain a saved selection that is unavailable without replacing it. */
-  unavailableSelectionLabel?: string;
 }
 
 const MENU_GAP = 10;
@@ -82,7 +81,6 @@ export default function ModelPicker({
   onAddModel,
   excludeFreeModels = false,
   testIdPrefix = 'model-picker',
-  unavailableSelectionLabel,
   triggerPrefix,
   renderMenu,
   menuClassName,
@@ -140,12 +138,11 @@ export default function ModelPicker({
   }, [configuredModels, t]);
   const activePlanGroup = planModelGroups.find((group) => group.key === activePlanKey) ?? null;
   const displayLabel =
-    unavailableSelectionLabel ||
-    (selection?.type === 'model_group'
+    selection?.type === 'model_group'
       ? selectionLabel || t('chat.modelSelector.placeholder')
       : selected
         ? getModelDisplayName(selected)
-        : selectionLabel || value || t('chat.modelSelector.placeholder'));
+        : selectionLabel || value || t('chat.modelSelector.placeholder');
   const groups = [
     {
       id: 'free',
@@ -169,7 +166,9 @@ export default function ModelPicker({
       alwaysShow: false,
     },
   ];
-  const showFreeModelsCta = !excludeFreeModels && campaign.state !== 'off' && freeModels.length === 0;
+  // 企业版隐藏「获取限时免费模型」；个人版仅在活动 active 时展示。
+  const showFreeModelsCta =
+    !isEnterprise() && !excludeFreeModels && campaign.state === 'active' && freeModels.length === 0;
 
   useEffect(() => {
     if (disabled) {
@@ -313,8 +312,7 @@ export default function ModelPicker({
                 data-testid={`${testIdPrefix}-free-cta`}
                 onClick={() => {
                   setOpen(false);
-                  if (campaign.state === 'active') requestLogin();
-                  else requestSettingsModule('models');
+                  requestLogin();
                 }}
               >
                 <span className="model-select__free-cta-main">

@@ -223,6 +223,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
   const editableModels = useMemo(() => getEditableModels(models), [models]);
   const hasModelsError = Boolean(modelsError);
   const actionsDisabled = !isConnected || modelsLoading || hasModelsError || saving;
+  const addModelDisabled = !isConnected || saving;
+  const modelDialogOpen = dialog !== null;
 
   const applyCatalog = useCallback(
     (parsed: { models: ModelEntry[]; modelGroups: ModelGroup[]; activeModel?: string }) => {
@@ -298,6 +300,20 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
     await loadModels();
   }, [loadModels]);
 
+  // Post-save catalog refresh shares loadModels' latest-wins guard so a slow
+  // save-time reload cannot overwrite a newer models.updated load with stale
+  // data. Errors still propagate to the surrounding save flow's catch.
+  const refreshCatalogAfterSave = useCallback(async () => {
+    const currentRequestId = ++modelsRequestId.current;
+    try {
+      const payload = await request('models.list');
+      if (currentRequestId !== modelsRequestId.current) return;
+      applyCatalog(parseModelsPayload(payload));
+    } finally {
+      if (currentRequestId === modelsRequestId.current) setModelsLoading(false);
+    }
+  }, [applyCatalog, request]);
+
   useEffect(() => {
     if (!isConnected || modelsLoading || !modelsError || !modelsRetryable || modelsRetryCount === 0) return;
     const delay = MODEL_LIST_RECOVERY_DELAYS_MS[Math.min(modelsRetryCount - 1, MODEL_LIST_RECOVERY_DELAYS_MS.length - 1)];
@@ -316,6 +332,10 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
     setCatalogError('');
     setDialog(null);
   }, []);
+
+  useEffect(() => {
+    if (modelDialogOpen) void loadCatalog();
+  }, [loadCatalog, modelDialogOpen]);
 
   useEffect(() => {
     void reloadModels();
@@ -340,7 +360,8 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
 
   const openModelDialog = useCallback(
     async (nextDialog: { model?: ModelEntry }) => {
-      void loadCatalog();
+      setCatalogLoading(true);
+      setCatalogError('');
       if (!nextDialog.model?.model_id) {
         setDialog(nextDialog);
         return;
@@ -355,7 +376,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         });
       }
     },
-    [loadCatalog, request, showValidationToast, t],
+    [request, showValidationToast, t],
   );
 
   const saveModel = async (
@@ -379,8 +400,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
       }
       window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
       checkRefreshStatus();
-      const refreshedPayload = await request('models.list');
-      applyCatalog(parseModelsPayload(refreshedPayload));
+      await refreshCatalogAfterSave();
       const execResolveFailed = Boolean(result.exec_resolve_error);
       showValidationToast({
         success: !execResolveFailed,
@@ -436,8 +456,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
           return [...without, savedGroup];
         });
       }
-      const refreshedPayload = await request('models.list');
-      applyCatalog(parseModelsPayload(refreshedPayload));
+      await refreshCatalogAfterSave();
       showValidationToast({
         success: true,
         message: t(result?.kv_cache_affinity_auto_disabled
@@ -480,8 +499,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         );
         window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
         checkRefreshStatus();
-        const refreshedPayload = await request('models.list');
-        applyCatalog(parseModelsPayload(refreshedPayload));
+        await refreshCatalogAfterSave();
         showValidationToast({ success: true, message: t(result?.kv_cache_affinity_auto_disabled
           ? 'settingsPanel.models.affinityAutoDisabled'
           : result?.applied_without_restart === false
@@ -522,8 +540,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
           }
           throw error;
         }
-        const refreshedPayload = await request('models.list');
-        applyCatalog(parseModelsPayload(refreshedPayload));
+        await refreshCatalogAfterSave();
         showValidationToast({ success: true, message: t(result?.kv_cache_affinity_auto_disabled
           ? 'settingsPanel.models.affinityAutoDisabled'
           : result?.applied_without_restart === false
@@ -718,7 +735,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
             action={
               <Button
                 variant="primary"
-                disabled={actionsDisabled}
+                disabled={addModelDisabled}
                 onClick={() => void openModelDialog({})}
                 data-testid="settings-models-add-btn"
               >
@@ -813,10 +830,13 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
         <ModelDialog
           model={dialog.model}
           models={models}
+          modelsLoading={modelsLoading}
+          modelsError={modelsError}
           catalog={catalog}
           catalogLoading={catalogLoading}
           catalogError={catalogError}
           saving={saving}
+          onRetryModels={() => void reloadModels()}
           onRetryCatalog={() => void loadCatalog()}
           onClose={closeModelDialog}
           onSave={async (next) => {

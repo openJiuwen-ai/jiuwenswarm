@@ -8,6 +8,7 @@
     "unknownVersion": "未知"
   },
   "userLogin": {
+    "expired": "登录授权已过期，请重新登录",
     "language": "界面语言",
     "title": "JiuwenSwarm 登录",
     "username": "用户名",
@@ -27,6 +28,7 @@
     "noContext": "当前账号没有可用的Agent，请先在管理面完成授权。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
+    "noOrganization": "无组织",
     "errorTitle": "无法进入工作空间",
     "loadingTitle": "正在加载工作空间",
     "loading": "正在读取当前账号可用的 Agent。",
@@ -119,6 +121,9 @@
     "retry": "重试",
     "selectedCount": "已选 {{count}} 个",
     "noMatches": "没有匹配项",
+    "all": "全部",
+    "yes": "是",
+    "no": "否",
     "editMenu": {
       "actionFailed": "无法完成文本编辑操作，请重试。",
       "cut": "剪切",
@@ -173,7 +178,8 @@
     "personalContext": "知识",
     "appMarket": "应用",
     "workspace": "空间",
-    "approvals": "申请"
+    "approvals": "申请",
+    "memory": "记忆"
   },
   "appMarket": {
     "resourceMemory": "内存",
@@ -190,6 +196,7 @@
     "market": "应用广场",
     "marketLoadFailed": "加载应用广场失败",
     "noMarketApps": "应用广场暂无应用",
+    "searchPlaceholder": "搜索应用",
     "moreActions": "更多操作：{{name}}",
     "pin": "置顶",
     "unpin": "取消置顶",
@@ -201,7 +208,6 @@
       "title": "AI 角色",
       "empty": "尚未声明 AI 角色",
       "loadFailed": "加载 AI 角色失败",
-      "agent": "单角色会话",
       "team": "团队会话",
       "teamBadge": "团队",
       "leader": "队长"
@@ -210,10 +216,13 @@
     "backToMarket": "返回应用广场",
     "sourceHub": "Hub",
     "sourceLocal": "本地",
+    "sourceHubHint": "从 Hub 安装的应用，可跟随 Hub 更新或转为本地应用",
+    "sourceLocalHint": "本地应用，可直接编辑或发布到 Hub",
     "yes": "是",
     "no": "否",
     "detail": {
       "source": "来源",
+      "appId": "应用 ID",
       "version": "版本",
       "status": "状态",
       "directory": "应用目录",
@@ -286,7 +295,7 @@
     "editSessionTitle": "编辑 {{name}}",
     "reloadPreview": "重新加载应用预览",
     "reloadFailed": "重新加载应用预览失败",
-    "editPrompt": "帮我修改应用“{{name}}”（v{{version}}）。\n应用简介：{{description}}\n源码入口：{{entryPath}}\n\n请先阅读现有代码和数据，保留已有的数据与存档。建议按以下步骤进行：\n1. 说明当前实现、入口文件和关键数据；\n2. 按我的需求做最小修改并自测；\n3. 需要发布新版本时提醒我。\n我要修改的内容是：",
+    "editPrompt": "帮我修改应用“{{name}}”（v{{version}}）。\n应用简介：{{description}}\n源码入口：{{entryPath}}\n\n请先参考 WorkSwarm 内置能力目录中的应用开发技能 workswarm-app-builder，再阅读现有代码和数据，保留已有的数据与存档。建议按以下步骤进行：\n1. 说明当前实现、入口文件和关键数据；\n2. 按我的需求做最小修改并自测；\n3. 需要发布新版本时提醒我。\n我要修改的内容是：",
     "noDescription": "暂无简介",
     "expandPane": "展开应用面板",
     "restorePane": "恢复分栏",
@@ -313,8 +322,14 @@
     "deleteCleanFiles": "删除并清理文件",
     "removeKeepSuccess": "已下架，本地文件已保留",
     "deleteCleanSuccess": "应用已删除并清理本地文件",
-    "deleteCleanConfirm": "删除应用“{{name}}”并清理本地文件？项目不受影响。",
-    "uninstallCleanupWarning": "应用已从市场移除。本地文件未能完全清理，请检查目录 {{directory}}。",
+    "deleteCleanArchived": "应用已删除并清理本地文件，data 和 .git 已归档到 {{directory}}。",
+    "deleteCleanConfirm": "删除应用“{{name}}”并清理其应用目录？除 data 和 .git 会先归档外，目录内文件将被永久删除，无法恢复。",
+    "cleanupFailed": "应用已下架，目录 {{directory}} 未能完全清理：{{error}}",
+    "cleanupFilesystemBusy": "应用已下架，目录 {{directory}} 被占用，未能完全清理，请确认。",
+    "cleanupWithArchive": "{{message}} 归档位置：{{directory}}",
+    "cleanupKeptUnverified": "本地文件未删除：应用目录无法核验，已保留：{{directory}}",
+    "cleanupKeptProtected": "本地文件未删除：该目录受保护，已保留：{{directory}}",
+    "cleanupKeptInUse": "本地文件未删除：该目录仍被其他应用使用，已保留：{{directory}}",
     "deleteFailed": "删除失败",
     "deleteConfirm": "确定要删除此应用吗？相关实例将被停止。",
     "states": {
@@ -360,7 +375,7 @@
         "requirement": "Microsoft 365 版，Windows 2504 及以上或 Mac 16.96 及以上；不支持网页版。",
         "data": "WorkSwarm for Office 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "系统可能会请你信任一个本机证书（macOS 上需要输入登录密码），Office 靠它安全地连接本机 WorkSwarm。",
-        "removeNotice": "移除后 Office 不再加载 WorkSwarm；本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
+        "removeNotice": "移除后 Office 不再加载 WorkSwarm，已打开文档的侧边栏会断开；功能区按钮在重启 Office 后消失。本机没有其他 WorkSwarm 加载项时，本机证书会一并删除。",
         "steps": {
           "restart": "重启 Office",
           "openPane": "在「开始 → 加载项」里打开 WorkSwarm",
@@ -373,7 +388,7 @@
         "requirement": "Mac 或 Windows 版 WPS Office（国际版或国内版）。",
         "data": "WorkSwarm for WPS 只连接本机 WorkSwarm；文档内容由 WorkSwarm 发送给你在 WorkSwarm 中配置的模型服务。",
         "installNotice": "WorkSwarm 会加入 WPS 的加载项列表，其他加载项不受影响。重启 WPS 后生效。",
-        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。",
+        "removeNotice": "移除后 WPS 不再加载 WorkSwarm，其他加载项不受影响。重启 WPS 前，「WorkSwarm」选项卡和已打开文档里的 WorkSwarm 仍可使用。",
         "steps": {
           "restart": "重启 WPS",
           "trust": "WPS 第一次加载 WorkSwarm 时会询问是否信任，选择信任（只问这一次）",
@@ -522,8 +537,9 @@
       "generate": "生成",
       "material": "素材",
       "removeMaterial": "移除素材",
-      "promptPlaceholder": "本片段画面描述，将与上方参考图一起发给模型",
+      "promptPlaceholder": "本节点的内容描述，将发给模型",
       "promptHint": "发给该节点子代理的提示词。生成前可选编辑；子代理仍可能根据项目情况微调细节。",
+      "sceneReferenceMissing": "原场景卡片已丢失，本次生成将不使用场景参考，环境可能与其他镜头不一致。",
       "editPlaceholder": "编辑文本内容…",
       "aspectRatio": "长宽比",
       "resolution": "分辨率",
@@ -610,7 +626,7 @@
       "node": {
         "image": "图片",
         "video": "视频",
-        "audio": "音频",
+        "audio": "音乐",
         "comfyui": "ComfyUI"
       }
     },
@@ -632,6 +648,8 @@
       "deleteConfirmMessage": "该节点包含已生成的内容，删除后不可恢复。是否确定删除？",
       "deleteConfirmCancel": "取消",
       "deleteConfirmOk": "确定",
+      "deleteSceneWarning": "以下 {{count}} 个视频节点引用的场景卡片将被删除：",
+      "deleteSceneMissing": "「{{clip}}」将失去场景参考，生成时环境可能与其他镜头不一致",
       "resize": "调整大小",
       "resizeHint": "拖动右下角调整节点大小",
       "playAudio": "播放音频",
@@ -721,6 +739,8 @@
   },
   "videoLive": {
     "screenCapture": {
+      "modelUnsupported": "当前模型或接口不支持图像输入，已关闭画面共享，语音对话继续。服务信息：{{reason}}",
+      "imagePreviouslyRejected": "服务端已在本次连接中拒绝图像输入",
       "failed": "屏幕共享失败：{{reason}} [{{errorType}}]；原始错误：{{nativeMessage}}；阶段：{{stage}}；耗时：{{elapsedMs}} ms；诊断编号：{{captureId}}",
       "permissionOrCancel": "共享请求未获授权，可能是取消选择、浏览器拒绝或系统屏幕录制权限未授予，无法仅凭异常确定原因",
       "aborted": "屏幕采集请求被中止，可能是选择器取消、已有请求未结束或系统采集异常",
@@ -741,7 +761,6 @@
     },
     "errors": {
       "startFailed": "Full-duplex 会话启动失败。",
-      "joyaiTextNotAccepted": "文字输入未进入 JoyAI 会话",
       "qwenTextNotAccepted": "文字输入未进入千问 Realtime 会话",
       "textSendFailed": "文字输入发送失败"
     },
@@ -785,10 +804,338 @@
       "inactivePlaceholder": "先开启 Full-duplex……",
       "send": "发送问题"
     },
-    "qwenOnly": "当前仅支持 Qwen 全双工，请前往设置配置 Qwen Omni Realtime。"
+    "realtimeProviderUnavailable": "所选实时模型提供商不可用。",
+    "qwenOnly": "当前仅支持 Qwen 全双工，请前往设置配置 Qwen Omni Realtime。",
+    "failure": {
+      "domain": {
+        "connection": "连接",
+        "input": "语音输入",
+        "response": "模型回应",
+        "playback": "音频播放",
+        "task": "后台任务",
+        "history": "历史同步",
+        "receipt": "结果订阅",
+        "screen": "屏幕共享",
+        "runtime": "全双工运行时",
+        "unknown": "全双工"
+      },
+      "state": {
+        "unknown": "状态未确认",
+        "connecting": "连接中",
+        "ready": "就绪",
+        "closed": "已关闭",
+        "vad_loading": "加载人声检测",
+        "initializing": "初始化中",
+        "permission": "等待设备权限",
+        "capturing": "采集中",
+        "stopped": "已停止",
+        "generating": "生成中",
+        "playing": "播放中",
+        "idle": "空闲",
+        "configuring": "读取配置",
+        "subscribing": "订阅中",
+        "accepting": "等待接收确认",
+        "persisting": "等待保存确认",
+        "submitting": "提交中",
+        "starting": "启动中",
+        "active": "运行中",
+        "awaiting": "等待模型回应",
+        "transcribing": "识别中",
+        "renewing": "续租中",
+        "unconfirmed": "尚未确认",
+        "running": "执行中",
+        "queued": "排队中",
+        "failed": "失败",
+        "completed": "已完成",
+        "cancelled": "已取消",
+        "cancelling": "取消中",
+        "waiting_user": "等待用户回答",
+        "awaiting_confirmation": "等待确认",
+        "rejected": "已拒绝"
+      },
+      "operation": {
+        "provider_event": "处理模型事件",
+        "decode_audio": "解码或播放音频",
+        "socket_error": "WebSocket 通信",
+        "socket_closed": "远端关闭连接",
+        "transcribe": "语音识别",
+        "subscribe": "订阅 Core 结果",
+        "gateway_closed": "Jiuwen 连接中断",
+        "video.realtime.config": "请求会话配置",
+        "realtime_session_create": "创建实时会话",
+        "realtime_session_start": "启动实时会话",
+        "persist_history": "保存历史",
+        "vad_error": "检测人声",
+        "parse_event": "解析模型事件",
+        "getDisplayMedia": "申请屏幕共享",
+        "videoTrack": "读取视频轨道",
+        "attachStream": "挂载画面",
+        "report_error": "处理运行事件",
+        "unknown": "处理服务请求",
+        "renew": "续租结果订阅",
+        "cancel": "停止任务",
+        "next": "优先执行任务",
+        "before": "调整任务顺序",
+        "preempt": "抢占执行任务",
+        "execute_task": "执行任务",
+        "configure_image": "检查图像配置",
+        "first_frame": "读取首帧画面",
+        "create_conversation": "创建对话",
+        "start_session": "启动全双工",
+        "stop_session": "停止全双工",
+        "cancel_session": "停止会话任务",
+        "load_vad": "加载人声检测",
+        "initialize_playback": "初始化音频播放",
+        "request_microphone": "申请麦克风权限",
+        "initialize_capture": "初始化语音采集",
+        "configure_connection": "检查连接配置",
+        "connect": "建立实时连接",
+        "mute_microphone": "切换麦克风",
+        "mute_speaker": "切换扬声器",
+        "stop_screen": "停止屏幕共享",
+        "jiuwen_delegate": "提交后台任务",
+        "jiuwen_task_query": "查询任务",
+        "jiuwen_task_control": "控制任务",
+        "jiuwen_form_answer": "提交表单回答",
+        "jiuwen_task_answer": "提交任务回答",
+        "jiuwen_cron_query": "查询定时任务",
+        "jiuwen_cron_create": "创建定时任务",
+        "jiuwen_cron_control": "控制定时任务",
+        "error": "接收模型错误事件",
+        "encode_frame": "读取并编码共享画面",
+        "preview_play": "播放共享画面预览",
+        "response_failed": "结束失败的模型回应"
+      },
+      "details": "查看错误详情",
+      "reason": {
+        "authentication": "服务未能验证登录凭据，请检查登录状态或服务密钥。",
+        "access": "当前账号没有访问这项服务或模型的权限。",
+        "quota": "服务额度不足或请求过于频繁，请检查额度或稍后再试。",
+        "permission": "设备访问未获允许，请检查浏览器和系统权限。",
+        "timeout": "服务未在规定时间内响应。",
+        "address": "无法找到服务地址，请检查网络和服务地址设置。",
+        "connection": "与服务的连接出现问题，请检查网络及服务状态。",
+        "unsupported": "当前环境或所选模型不支持这项操作。",
+        "configuration": "服务配置不完整，请检查模型及连接设置。",
+        "parameter": "请求内容不符合服务要求，请检查相关设置或输入内容。",
+        "service": "服务处理请求时出现异常。",
+        "runtime": "全双工运行时遇到异常，暂时无法确认本次操作的结果。",
+        "input": "语音输入处理失败，具体原因请查看详情。",
+        "response": "本轮模型回应未能正常完成，请查看文字回应和任务结果。",
+        "playback": "本轮语音未能正常播放，请查看文字回应。",
+        "task": "任务操作未能确认成功，请先查看任务列表。",
+        "history": "对话记录尚未确认保存，系统保留了待重试的记录。",
+        "receipt": "暂时无法确认结果订阅是否正常，请在原聊天中查看结果。",
+        "screen": "暂时无法读取共享画面，请检查共享权限和画面来源。",
+        "screen_limit": "屏幕共享数量已达到上限，请先关闭一个共享画面。",
+        "first_frame": "暂时读取不到画面，请确认共享内容正在显示后重试。",
+        "not_ready": "相关服务尚未就绪，请稍后重试。",
+        "cancelled": "本次操作已取消，可以准备好后重新发起。",
+        "unknown": "暂时无法确认本次操作的结果，请查看详情并核对当前状态。"
+      },
+      "summary": {
+        "observed": {
+          "connection": {
+            "ready": "此前实时语音通信出现异常，现已确认连接就绪。",
+            "closed": "此前实时语音通信出现异常，现已确认连接关闭，请重新开启语音对话。"
+          },
+          "history": {
+            "ready": "此前对话记录保存出现异常，现已确认这条记录保存成功。"
+          },
+          "receipt": {
+            "ready": "此前后台任务结果订阅出现异常，现已恢复订阅。",
+            "stopped": "此前后台任务结果订阅出现异常，该订阅现已停止。"
+          },
+          "task": {
+            "queued": "此前{{operation}}请求出现异常，现已确认任务正在排队。",
+            "running": "此前{{operation}}请求出现异常，现已确认任务正在执行。",
+            "waiting_user": "此前{{operation}}请求出现异常，现已确认任务正在等待你的回答。",
+            "cancelling": "此前{{operation}}请求出现异常，现已确认任务正在取消。",
+            "cancelled": "此前{{operation}}请求出现异常，现已确认任务已取消。",
+            "completed": "此前{{operation}}请求出现异常，现已确认任务已完成。",
+            "failed": "此前{{operation}}请求出现异常，现已确认任务执行失败，请查看任务详情。"
+          }
+        },
+        "operation": {
+          "configure_connection": "无法读取或验证实时语音连接配置，请检查模型和连接设置。",
+          "video.realtime.config": "未能取得实时语音会话配置，请确认应用服务已连接后重试。",
+          "realtime_session_create": "未能创建实时语音会话，请重试；具体原因见详情。",
+          "realtime_session_start": "实时语音会话未能启动，请重新开启语音对话。",
+          "connect": "未能建立实时语音连接，请检查网络和服务地址。",
+          "socket_closed": "实时语音连接已断开，请重新开启语音对话。",
+          "socket_error": "实时语音通信出现异常，正在等待连接状态确认。",
+          "gateway_closed": "应用服务连接已中断，请恢复连接后继续操作。",
+          "load_vad": "未能加载人声检测组件，语音对话无法启动，请重新开启。",
+          "vad_error": "人声检测出现异常，无法正常判断说话的开始与结束，请重新开启语音对话。",
+          "request_microphone": "未能打开麦克风，请检查麦克风是否可用及浏览器权限。",
+          "initialize_capture": "麦克风音频采集未能启动，请检查输入设备后重新开启语音对话。",
+          "transcribe": "这段语音未能转成文字，请重新说一遍；识别失败的具体信息见详情。",
+          "mute_microphone": "未能切换麦克风开关，请确认当前麦克风状态后重试。",
+          "initialize_playback": "语音播放组件未能启动，请重新开启语音对话。",
+          "decode_audio": "收到的语音未能解码或播放，请查看文字回应。",
+          "mute_speaker": "未能切换语音播放开关，请确认当前播放状态后重试。",
+          "provider_event": "实时模型处理本轮对话时返回错误，具体原因请查看详情。",
+          "parse_event": "收到的模型消息无法解析，本条消息未能正常处理。",
+          "response_failed": "本轮模型回应已失败，请重新提问；具体原因请查看详情。",
+          "execute_task": "本次任务调用未能提交，请查看详情并调整要求后重试。",
+          "cancel": "未能确认停止任务是否成功，正在核对该任务的状态。",
+          "next": "未能确认优先执行是否生效，请核对任务队列。",
+          "before": "未能确认任务顺序是否调整成功，请核对任务队列。",
+          "preempt": "未能确认抢占执行是否生效，请核对当前执行任务。",
+          "cancel_session": "未能确认会话中的任务是否全部停止，请核对任务列表。",
+          "persist_history": "这条对话记录尚未确认保存，系统会继续重试，请暂时保留当前页面。",
+          "subscribe": "尚未确认已订阅后台任务结果，系统会继续尝试；可在原聊天中查看结果。",
+          "renew": "后台任务结果订阅尚未确认续期，系统会继续尝试；可在原聊天中查看结果。",
+          "configure_image": "未能启用共享画面的图像输入，请检查所选实时模型的图像能力配置。",
+          "getDisplayMedia": "未能取得选中的共享画面，请重新选择要共享的窗口或屏幕。",
+          "videoTrack": "共享来源没有可读取的视频轨道，请重新选择窗口或屏幕。",
+          "attachStream": "共享画面未能载入预览，请重新选择共享来源。",
+          "first_frame": "尚未读取到共享画面的第一帧，请确认目标窗口正在显示后重新共享。",
+          "encode_frame": "共享画面未能转换为模型可读取的图片，请重新共享。",
+          "preview_play": "共享画面预览未能播放，请重新选择共享来源。",
+          "stop_screen": "未能正常停止屏幕共享，请检查浏览器的共享指示状态。",
+          "create_conversation": "未能创建用于全双工的聊天，请确认应用服务已连接后重试。",
+          "start_session": "全双工未能启动，请查看详情后重新开启。",
+          "stop_session": "全双工未能正常停止，请核对麦克风和共享是否已关闭。",
+          "report_error": "全双工处理当前操作时遇到异常，具体原因请查看详情。",
+          "jiuwen_delegate": "未能确认提交后台任务是否成功，请核对任务状态后再操作。",
+          "jiuwen_research": "未能确认提交检索任务是否成功，请核对任务状态后再操作。",
+          "jiuwen_queue_manage": "未能确认调整任务队列是否成功，请核对任务状态后再操作。",
+          "jiuwen_task_query": "未能确认查询任务状态是否成功，请核对任务状态后再操作。",
+          "jiuwen_task_cancel": "未能确认停止后台任务是否成功，请核对任务状态后再操作。",
+          "jiuwen_task_modify": "未能确认修改后台任务是否成功，请核对任务状态后再操作。",
+          "jiuwen_task_reorder": "未能确认调整任务顺序是否成功，请核对任务状态后再操作。",
+          "jiuwen_task_answer": "未能确认提交任务回答是否成功，请核对任务状态后再操作。",
+          "jiuwen_form_answer": "未能确认提交表单回答是否成功，请核对任务状态后再操作。"
+        },
+        "operationCause": {
+          "configure_connection": "检查实时语音连接配置时，{{reason}}",
+          "video.realtime.config": "获取实时语音会话配置时，{{reason}}",
+          "realtime_session_create": "创建实时语音会话时，{{reason}}",
+          "realtime_session_start": "启动实时语音会话时，{{reason}}",
+          "connect": "建立实时语音连接时，{{reason}}",
+          "socket_closed": "实时语音连接已断开。{{reason}}",
+          "socket_error": "实时语音通信时，{{reason}}",
+          "gateway_closed": "应用服务连接已中断。{{reason}}",
+          "load_vad": "加载人声检测组件时，{{reason}}",
+          "vad_error": "检测说话的开始与结束时，{{reason}}",
+          "request_microphone": "打开麦克风时，{{reason}}",
+          "initialize_capture": "启动麦克风音频采集时，{{reason}}",
+          "transcribe": "识别这段语音时，{{reason}}",
+          "mute_microphone": "切换麦克风开关时，{{reason}}",
+          "initialize_playback": "启动语音播放组件时，{{reason}}",
+          "decode_audio": "解码或播放收到的语音时，{{reason}}",
+          "mute_speaker": "切换语音播放开关时，{{reason}}",
+          "provider_event": "实时模型处理本轮对话时，{{reason}}",
+          "parse_event": "解析模型返回的消息时，{{reason}}",
+          "response_failed": "生成本轮模型回应时，{{reason}}",
+          "execute_task": "提交任务调用时，{{reason}}",
+          "cancel": "请求停止任务时，{{reason}}",
+          "next": "请求优先执行任务时，{{reason}}",
+          "before": "调整任务顺序时，{{reason}}",
+          "preempt": "请求抢占执行任务时，{{reason}}",
+          "cancel_session": "请求停止会话任务时，{{reason}}",
+          "persist_history": "保存对话记录时，{{reason}}",
+          "subscribe": "订阅后台任务结果时，{{reason}}",
+          "renew": "续期后台任务结果订阅时，{{reason}}",
+          "configure_image": "启用共享画面输入时，{{reason}}",
+          "getDisplayMedia": "获取共享画面时，{{reason}}",
+          "videoTrack": "读取共享画面的视频轨道时，{{reason}}",
+          "attachStream": "载入共享画面时，{{reason}}",
+          "first_frame": "读取共享画面第一帧时，{{reason}}",
+          "encode_frame": "转换共享画面图片时，{{reason}}",
+          "preview_play": "播放共享画面预览时，{{reason}}",
+          "stop_screen": "停止屏幕共享时，{{reason}}",
+          "create_conversation": "创建全双工聊天时，{{reason}}",
+          "start_session": "启动全双工时，{{reason}}",
+          "stop_session": "停止全双工时，{{reason}}",
+          "report_error": "全双工处理当前操作时，{{reason}}",
+          "jiuwen_delegate": "提交后台任务时，{{reason}}",
+          "jiuwen_research": "提交检索任务时，{{reason}}",
+          "jiuwen_queue_manage": "调整任务队列时，{{reason}}",
+          "jiuwen_task_query": "查询任务状态时，{{reason}}",
+          "jiuwen_task_cancel": "停止后台任务时，{{reason}}",
+          "jiuwen_task_modify": "修改后台任务时，{{reason}}",
+          "jiuwen_task_reorder": "调整任务顺序时，{{reason}}",
+          "jiuwen_task_answer": "提交任务回答时，{{reason}}",
+          "jiuwen_form_answer": "提交表单回答时，{{reason}}"
+        },
+        "specific": {
+          "invalid_service_key": "实时语音服务拒绝了当前密钥，请检查实时模型设置中的服务密钥是否正确。",
+          "quota_exhausted": "实时语音服务额度不足，请检查服务账户余额或可用额度。",
+          "rate_limited": "实时语音请求过于频繁，已被服务限流，请稍后再试。",
+          "invalid_voice": "实时语音服务不接受当前音色，请在实时模型设置中选择该模型支持的音色。",
+          "model_unavailable": "服务找不到所配置的实时语音模型，请检查模型标识是否正确及模型是否仍可用。",
+          "audio_format": "服务或播放器无法读取当前音频格式，请检查实时模型的音频编码和采样率配置。",
+          "invalid_tool_call": "模型返回的任务调用缺少有效的工具名或参数，本次调用未提交，请重新说明要求。",
+          "task_failed": "后台任务执行失败，具体原因请查看任务详情。",
+          "task_failed_cause": "后台任务执行失败。{{reason}}",
+          "microphone_permission": "浏览器未获准使用麦克风，请在浏览器和系统设置中允许麦克风访问。",
+          "screen_permission": "浏览器未能获得屏幕共享许可，请检查浏览器和系统的屏幕共享权限后重新选择。",
+          "browser_audio_unsupported": "当前浏览器缺少实时语音所需的音频能力，请使用支持该能力的浏览器。",
+          "model_image_unsupported": "所选实时模型不支持共享画面输入，请选择支持图像输入的实时模型。",
+          "missing_address": "尚未配置实时语音服务地址，请在实时模型设置中填写 WebSocket 地址。",
+          "missing_key": "尚未配置实时语音服务密钥，请在实时模型设置中填写服务密钥。",
+          "missing_model": "尚未配置实时语音模型，请在设置中选择或填写实时模型。",
+          "startup_timeout": "实时语音连接启动超时，服务未及时确认会话已就绪，请检查服务地址和网络后重新开启。",
+          "microphone_missing": "未找到可用的麦克风，请连接麦克风并检查系统输入设备设置。",
+          "microphone_busy": "麦克风无法读取，可能正被其他应用占用或设备不可用，请检查输入设备后重试。",
+          "announcement_conflict": "任务结果语音播报多次遇到回应冲突，已停止自动重试，请在任务列表中查看结果。",
+          "tool_retry_limit": "模型重复发起相同或过多的任务调用，系统已停止继续提交，请核对已有任务后重新说明要求。",
+          "screen_unreadable": "系统无法读取选中的共享来源，请检查窗口是否仍可用以及系统录屏权限。",
+          "screen_inactive": "当前页面未处于可发起屏幕共享的状态，请切回此页面并重新点击共享。",
+          "screen_security": "当前页面的安全限制阻止了屏幕共享，请检查页面访问方式和系统安全设置。"
+        }
+      },
+      "context": "状态：{{domain}} / {{from}}\n操作：{{operation}}\n转移：{{transition}}",
+      "result": {
+        "authentication": "认证未通过",
+        "access": "访问被拒绝",
+        "quota": "请求受到额度或频率限制",
+        "permission": "设备访问未获允许",
+        "cancelled": "操作已取消",
+        "timeout": "等待响应超时",
+        "address": "服务地址解析失败",
+        "connection": "通信发生异常",
+        "unsupported": "操作不受支持",
+        "configuration": "配置检查未通过",
+        "parameter": "请求参数未被接受",
+        "service": "服务返回异常",
+        "screen_limit": "共享屏幕数量已达上限",
+        "first_frame": "首帧尚未就绪",
+        "not_ready": "服务尚未就绪",
+        "closed": "连接已关闭",
+        "failed": "操作失败",
+        "unknown": "操作发生异常"
+      },
+      "trackingIncomplete": "诊断记录不完整",
+      "waitingHint": "正在等待服务回执或状态查询，确认后会更新本条提示。"
+    }
   },
   "settingsPanel": {
+    "realtimeModel": {
+      "imageNotConfigured": "当前实时模型未启用图像理解，请在模型配置中勾选该能力。",
+      "provider": "服务商",
+      "api_base": "WebSocket 地址",
+      "api_key": "API 密钥",
+      "model_name": "模型标识",
+      "voice": "音色",
+      "add": "添加实时模型",
+      "select": "选择实时模型"
+    },
+    "memory": {
+      "reconnect": "重新连接",
+      "copyFailed": "无法自动复制，请选择正文后复制。",
+      "errors": {
+        "not_enabled": "请在设置中开启记忆管理页面。",
+        "disconnected": "Swarm 未连接，请连接后重试。",
+        "dependency_unavailable": "当前依赖不支持记忆 Portal，请使用包含 Portal 的 agent-memory 版本。",
+        "timeout": "获取记忆页面超时，请重试。",
+        "portal_unavailable": "记忆页面暂不可达。请检查服务、身份和允许嵌入的来源，然后重新连接。"
+      }
+    },
     "multimodal": {
+      "realtime": "实时音视频",
       "tab": "多模态模型",
       "tabHelp": "统一管理图片、音频、视频理解及图像、视频生成模型。模型的使用开关和绑定关系可在「设置 → 智能体 → 工具」中调整。",
       "purpose": "模型用途",
@@ -821,6 +1168,8 @@
       "empty": "尚未配置多模态模型",
       "emptyDescription": "添加模型并选择其支持的能力。若对应工具尚未开启，保存时可选择开启或保持关闭。",
       "tools": {
+        "realtime": "实时对话",
+        "realtime_vision": "图像理解",
         "vision": "图片处理",
         "audio": "音频处理",
         "video": "视频理解",
@@ -867,15 +1216,23 @@
       "quotaLoggedOut": "登录后查看",
       "signedIn": "已登录",
       "enabled": "已开启",
-      "quotaLabel": "额度",
-      "weeklyQuotaDescription": "每周一8点刷新额度，包含多个模型",
+      "quotaLabel": "剩余额度",
+      "quotaResetDescription": "{{reset}}，包含多个模型",
+      "quotaDescription": "包含多个模型，额度按实际用量扣减",
       "loggedInDescription": "限时免费模型已可在对话的模型下拉中选用",
       "endedTitle": "活动已结束",
       "endedDescription": "本期限时免费模型活动已结束，感谢参与",
       "configTitle": "免费模型配置",
-      "configDescription": "为限时免费模型单独设置上下文窗口等参数"
+      "configDescription": "为限时免费模型单独设置上下文窗口等参数",
+      "unavailableTitle": "免费模型状态暂不可用",
+      "unavailableDescription": "暂时无法获取免费模型配置，请稍后重试。",
+      "certificateError": "服务端证书异常，无法获取免费模型配置。",
+      "networkError": "网络异常，无法连接免费模型配置服务。",
+      "httpError": "免费模型配置接口返回 HTTP {{status}}，请稍后重试。",
+      "retry": "重试"
     },
     "categories": {
+      "memory": "记忆",
       "voice": "语音",
       "general": "常规",
       "models": "模型",
@@ -961,7 +1318,7 @@
         "sessionGone": "该会话已不存在，无法恢复",
         "requestFailed": "操作失败，请稍后重试",
         "sessionRestoreFailed": "对话恢复失败，请刷新后重试",
-        "projectNameConflict": "已有同名项目占用了该名称，无法一并恢复项目。请先重命名同名项目。"
+        "projectNameConflict": "同目录下已有同名项目，无法一并恢复项目。请先重命名同名项目。"
       },
       "designModeNote": "Design 模式暂不支持归档。"
     },
@@ -992,7 +1349,7 @@
       "topicModelDelete": "将删除话题推荐模型配置并关闭话题推荐。",
       "display": "显示设置",
       "preferences": "界面与连接",
-      "language": "Language",
+      "language": "语言",
       "languageDescription": "设置应用程序界面的界面显示语言。",
       "chinese": "中文（简体）",
       "english": "English",
@@ -1019,7 +1376,7 @@
       "tabsLabel": "模型设置分类",
       "modelsTab": "模型",
       "jevTab": "决策模型",
-      "jevTabHelp": "可选配置。用于增强浏览器子智能体，以及单智能体会话中多模型协同的决策能力。",
+      "jevTabHelp": "单 Agent 的多成员模型组在配置 JEV 后使用 JEV 评估，未配置时由主模型评估。浏览器子智能体也可使用此连接。",
       "jevModels": "Jev 模型",
       "jevDeleteFailed": "清除 Jev 配置失败，请重试。",
       "jevEmpty": "尚未配置 Jev 模型",
@@ -1100,9 +1457,9 @@
       "contextWindowPresets": "常用上下文窗口",
       "outputTokens": "模型单次最大输出",
       "outputTokensPlaceholder": "例如 32K 或 32768",
-      "outputTokensHint": "限制模型单次请求可生成的最大 Token 数，包含推理 Token。OpenAI 协议可选择不限，由服务商或模型自身限制。",
+      "outputTokensHint": "限制模型单次请求可生成的最大 Token 数，包含推理 Token。OpenAI 协议可选择“模型默认值”，由服务商或模型自身限制。",
       "outputTokensPresets": "常用最大输出",
-      "outputTokensUnlimited": "不限",
+      "outputTokensUnlimited": "模型默认值",
       "vendorPlaceholder": "请选择",
       "selectVendor": "选择模型提供商",
       "searchVendor": "搜索模型提供商",
@@ -1223,7 +1580,8 @@
         "modelGroupNameConflict": "模型组名称必须全局唯一，不能与其他模型组名称重复"
       },
       "testConnection": "测试连接",
-      "test": "测试"
+      "test": "测试",
+      "modelsLoadFailedDraftAvailable": "已有模型配置加载失败，填写内容已保留。请重试后保存。"
     },
     "agent": {
       "skills": "技能",
@@ -1241,7 +1599,7 @@
       "videoConfigTitle": "配置视频理解模型",
       "videoGenConfigTitle": "配置视频生成模型",
       "visualGenConfigTitle": "配置图像生成模型",
-      "musicGenConfigTitle": "配置音频生成模型",
+      "musicGenConfigTitle": "配置音乐生成模型",
       "toggleCapability": "切换{{name}}能力",
       "saveAndEnable": "保存并启用",
       "savedRestartRequired": "配置已保存，重启后生效。",
@@ -1274,8 +1632,8 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "自定义",
       "jevConfig": "Jev 模型配置",
-      "jevKeyMissing": "尚未配置 Jev 密钥，请先在「模型 > 决策模型」中添加 Jev 模型。",
-      "clearSharedJevConfirm": "清除当前 Jev 模型的密钥和展示名称？连接参数将保留，浏览器将切回仅 LLM，多模型协同将关闭 JEV 决策。",
+      "jevKeyMissing": "尚未配置 JEV 密钥，请先在「设置 → 模型 → 决策模型」中添加连接。",
+      "clearSharedJevConfirm": "清除当前 JEV 密钥和展示名称？连接参数将保留，浏览器将切回仅 LLM，单 Agent 的多成员模型组将改用主模型评估。",
       "jevBaseInvalid": "请填写 HTTPS API 基础地址，不含账号、查询参数或片段",
       "jevModelInvalid": "请填写有效的 OpenRouter Jev 模型，如 typesafe/jev-1.13"
     },
@@ -1289,6 +1647,7 @@
       "rea": "逆向工程",
       "trajectoryUi": "轨迹诊断",
       "kvCacheAffinity": "算力亲和",
+      "teamMessageDelivery": "团队消息交互",
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "调度模式",
       "skillPack": "技能包",
@@ -1320,7 +1679,6 @@
       "notConfigured": "尚未配置全双工模型",
       "dialogTitle": "配置全双工模型",
       "providerLabel": "模型通道",
-      "joyaiModelLabel": "JoyAI 模型",
       "voiceSectionTitle": "语音转写与语音播报",
       "voiceProtocolLabel": "语音通道",
       "voiceApiKeyLabel": "语音 API 密钥",
@@ -1331,6 +1689,13 @@
       "ttsVoiceLabel": "语音播报音色",
       "qwenModelLabel": "Qwen 模型",
       "qwenVoiceLabel": "Qwen 音色",
+      "doubaoProvider": "豆包 Seed-Realtime",
+      "doubaoKeyLabel": "豆包语音 API Key",
+      "vllmRequiredFields": "填写双工 WebSocket 地址和部署模型，API 密钥为可选项。",
+      "vllmApiKey": "API 密钥（可选）",
+      "vllmEndpoint": "WebSocket 地址",
+      "vllmModel": "部署模型",
+      "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
       "replyLanguageLabel": "回复语言",
       "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
       "replyLanguageMatch": "跟随对话",
@@ -1338,9 +1703,19 @@
       "replyLanguageEn": "英语",
       "deleteTitle": "删除全双工模型配置",
       "deleteConfirm": "删除后将清除已保存的全双工模型地址、模型和密钥。",
-      "requiredFields": "带 * 的项目为必填项，填写完整后才能保存。已保存的 API 密钥无需重新输入。"
+      "requiredFields": "只需填写 API Key。其余字段留空时使用灰色显示的默认值。已保存的密钥无需重新输入。"
     },
     "fields": {
+      "realtime_model_id": {
+        "title": "实时模型",
+        "description": "",
+        "placeholder": "选择实时模型"
+      },
+      "realtime_reply_language": {
+        "title": "回复语言",
+        "description": "",
+        "placeholder": ""
+      },
       "vision_enabled": {
         "title": "图片处理",
         "description": "启用后使用所选模型处理对应媒体；关闭后保留模型选择。"
@@ -1374,7 +1749,7 @@
         "description": "选择支持此能力的多模态模型"
       },
       "preferred_language": {
-        "title": "Language",
+        "title": "语言",
         "description": "设置应用程序界面的显示语言。"
       },
       "max_context_size_mb": {
@@ -1394,7 +1769,7 @@
       },
       "decision_mode": {
         "title": "浏览器决策",
-        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「模型 > 决策模型」中的共享配置。"
+        "description": "选择由谁决定每一步浏览器操作。Jev 模式使用「设置 → 模型 → 决策模型」中的共享配置。"
       },
       "decision_provider": {
         "title": "Jev 服务提供方",
@@ -1450,7 +1825,7 @@
       },
       "asr_api_key": {
         "title": "语音转写 API 密钥",
-        "description": "用于通用语音转写；JoyAI 使用独立配置。",
+        "description": "用于普通聊天的语音转写。",
         "placeholder": "例如：sk-..."
       },
       "asr_model": {
@@ -1472,7 +1847,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "技能自动检索",
-        "description": "基于已安装技能数量，动态选择智能体的技能发现策略"
+        "description": "基于已安装技能数量，动态选择智能体的技能发现策略。开启后请新建会话。"
       },
       "topic_recommendation_enabled": {
         "title": "话题推荐",
@@ -1619,6 +1994,10 @@
         "title": "启用轨迹诊断",
         "description": "在会话中显示「诊断与归因」视图，分析执行失败的原因并给出优化建议。开启后会自动记录轨迹数据；仅能诊断开启之后产生的记录。关闭后不再显示轨迹相关页面。"
       },
+      "team_message_delivery_enabled": {
+        "title": "启用团队消息投递模式",
+        "description": "统一启用私信 steer / follow_up / abort、广播与群聊的 Jev 路由，以及 steer 合并待处理消息上下文。默认关闭，关闭时使用原有交互规则。对新建团队会话生效。"
+      },
       "team_organization_ui_enabled": {
         "title": "启用 Swarm Organization 界面",
         "description": "显示实验性的多 Team 视图和组织任务池。"
@@ -1628,7 +2007,7 @@
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
       },
       "music_gen_enabled": {
-        "title": "音频生成",
+        "title": "音乐生成",
         "description": "为设计画布生成背景音乐（BGM）：规划时自动加入 BGM 节点，成片时混入；关闭后仍保留已保存的模型配置。"
       },
       "progressive_tool_optimize": {
@@ -1660,7 +2039,7 @@
         "description": "停止向调度模式下的 Code Agent 上下文注入周期性 Todo 提醒，成员仍可使用 Todo 工具。"
       },
       "task_full_duplex_enabled": {
-        "title": "启用任务对话全双工入口",
+        "title": "全双工实时对话",
         "description": "全双工仅在单 Agent 模式下生效，集群/团队模式下不显示入口。输入框为空时显示全双工按钮；启动后持续进行语音对话，屏幕共享由下方开关控制。"
       },
       "kv_cache_affinity_enabled": {
@@ -1689,17 +2068,23 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI 路径"
       },
-      "multi_model_collaboration_enabled": {
-        "title": "多模型协同",
-        "description": "单 Agent 对话选择模型组后，由组内默认模型聚合其他模型的建议。"
+      "moa_execution_score_threshold": {
+        "title": "执行质量阈值",
+        "description": "执行质量分低于此值时咨询参考模型，范围为 0–1，默认 0.5。",
+        "placeholder": "0.5"
       },
-      "moa_jev_enabled": {
-        "title": "JEV 决策",
-        "description": "使用「模型 > 决策模型」中配置的 Jev 决定是否咨询参考模型；关闭时使用模型组的组内默认模型验证执行进度。"
+      "moa_proposal_score_threshold": {
+        "title": "参考建议质量阈值",
+        "description": "保留达到此分数的建议并按质量排序，范围为 0–1，默认 0.7。",
+        "placeholder": "0.7"
+      },
+      "moa_persist_reference_proposals": {
+        "title": "将参考建议保存到历史上下文",
+        "description": "默认开启。主动咨询通过工具结果返回，周期咨询通过内部消息追加。关闭后仅临时注入；已保存的历史仍保留。"
       },
       "moa_verifier_interval": {
         "title": "验证间隔（轮）",
-        "description": "每隔 N 个 Agent 执行轮次验证一次。一轮包含一次主模型决策及工具执行（如有），不是用户对话轮次。"
+        "description": "默认每 10 个完整工具轮次进行一次周期检查，可自定义间隔；主动咨询不受此间隔限制。"
       },
       "moa_jev_api_base": {
         "title": "API 地址",
@@ -1715,6 +2100,11 @@
         "title": "API Key",
         "description": "JEV 服务的密钥。",
         "placeholder": "输入 API Key"
+      },
+      "memory_portal_enabled": {
+        "description": "是否启用记忆管理页面。",
+        "title": "记忆管理",
+        "placeholder": ""
       }
     },
     "validation": {
@@ -1728,6 +2118,7 @@
       "clearKeyConfirm": "清除 JEV 密钥并关闭 JEV 决策？后续验证将使用模型组的组内默认模型。",
       "errors": {
         "apiBaseInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不包含登录凭据。",
+        "scoreInvalid": "请输入 0 到 1 之间的有限数值。",
         "intervalInvalid": "请输入大于 0 的整数。"
       }
     }
@@ -1828,6 +2219,7 @@
         "notePlaceholder": "对已选轨迹补充问题描述（可选）。例：答非所问；工具失败后未重试；未产出预期文件",
         "cancel": "取消",
         "start": "开始执行",
+        "confirmPluginGeneration": "确认范围并生成 SwarmSkill",
         "starting": "启动中…",
         "summary": "已选择 {{count}} 个 Agent · {{spans}} 个节点",
         "emptyNodes": "选中范围内没有完整可诊断的节点（起止未都被覆盖的记录已被剔除）",
@@ -2086,11 +2478,42 @@
     },
     "errors": {
       "loadTeams": "团队列表加载失败",
+      "partialLoad": "部分团队数据加载失败，已显示可获取的数据",
       "deleteTeam": "删除团队失败：{{team}}",
-      "stopTeam": "停止团队失败"
+      "stopTeam": "停止团队失败",
+      "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
+      "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
+      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。",
+      "interact": {
+        "notActive": "团队正在初始化，请稍后再试",
+        "sessionMismatch": "会话状态不一致，请刷新后重试",
+        "gateClosed": "团队正在关闭，请稍后再试",
+        "unknownHumanAgent": "未找到该成员，请检查名称。注意：$ 仅用于指定人类成员；联系 AI 成员请使用 @成员名。",
+        "humanAgentNotEnabled": "团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。",
+        "noTeamBackend": "团队后端尚未就绪，请稍后再试",
+        "agentUnavailable": "目标成员不可用，请检查成员名称",
+        "sendFailed": "消息发送失败，请稍后再试"
+      }
     }
   },
   "team": {
+    "delivery": {
+      "requested": "发送模式",
+      "receipt": "接收处理",
+      "receiverDecision": "接收方决策",
+      "handled": "已处理",
+      "pending": "待处理",
+      "unrecorded": "未记录",
+      "unavailable": "尚未获取",
+      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "modes": {
+        "steer": "steer：在工具调用边界通知",
+        "follow_up": "follow_up：当前任务结束后处理",
+        "abort": "abort：立即停止",
+        "drop": "drop：丢弃",
+        "legacy": "legacy：Jev未配置或失败，回退原机制"
+      }
+    },
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
@@ -2115,6 +2538,9 @@
     "elapsedTime": "已花费时间: {{value}}",
     "duration": "耗时",
     "noTasks": "当前暂无任务",
+    "inProgress": "进行中",
+    "completed": "已完成",
+    "pending": "待处理",
     "moreTasks": "还有 {{count}} 个任务",
     "noMemberData": "暂无成员数据",
     "selectMember": "请选择 Team 成员",
@@ -2158,6 +2584,18 @@
       }
     },
     "memberTasksTitle": "{{member}} 执行的任务",
+    "memberChat": {
+      "title": "与 {{member}} 的对话",
+      "chatMode": "对话模式",
+      "listMode": "任务视图",
+      "switchToChat": "切换为对话模式",
+      "switchToList": "切换回任务聚合视图",
+      "placeholder": "给 {{member}} 发消息…",
+      "hint": "消息以你的身份直接发给 {{member}}，相当于在团队里 @{{member}}",
+      "send": "发送",
+      "empty": "还没有和 {{member}} 相关的对话",
+      "unreachable": "{{member}} 已离队，无法接收消息"
+    },
     "memberTasks": "Ta的任务",
     "noProcessData": "暂无该成员的执行过程数据",
     "collapseView": "收起视图",
@@ -2380,12 +2818,25 @@
       "unsafePath": "资产包包含符号链接或非法路径，已拒绝",
       "credentialDetected": "资产文件中检测到明文敏感凭证，请清理后重试",
       "limitExceeded": "文件数量、单文件或压缩包体积超出限制",
-      "alreadyExists": "同 id 资产已存在，不支持覆盖，请先删除或改名",
+      "alreadyExists": "同 id 资产已存在，请先删除或改名",
+      "alreadyExistsAgent": "同 id 专家已存在，请先删除或改名",
+      "alreadyExistsGroup": "同 id 专家团已存在，请先删除或改名",
       "builtinReadOnly": "与系统内置资产冲突，不可覆盖",
       "uploadFailed": "文件上传失败，请重试",
       "downloadFailed": "导出包下载失败，请重新导出或稍后重试",
+      "checksumMismatch": "导出文件完整性校验失败，内容可能已损坏，请重新导出",
       "saveFailed": "文件保存失败，请重试",
       "requestFailed": "请求失败，请重试"
+    },
+    "actions": {
+      "export": "导出",
+      "exporting": "导出中…"
+    },
+    "messages": {
+      "exportSavedDesktop": "已保存到本地",
+      "exportSavedBrowser": "已保存到所选位置",
+      "exportStartedBrowser": "已开始下载，请查看浏览器下载列表",
+      "exportCancelled": "已取消保存"
     }
   },
   "artifacts": {
@@ -2454,6 +2905,13 @@
     "npcSessionReadOnly": "这是应用的 NPC 会话。请在应用内继续对话。",
     "recordingInProgress": "正在录音，点击停止后转写。",
     "toolResultLabel": "工具结果",
+    "skillTree": {
+      "title": "技能检索树",
+      "exploreCount": "{{count}} 次展开",
+      "peekCount": "{{count}} 次窥探",
+      "exposedCount": "{{count}} 个披露技能",
+      "foldedCount": "{{count}} 个分支折叠"
+    },
     "duplexControls": {
       "sharingVideo": "WorkSwarm 正在接收共享画面",
       "screenOrWindow": "屏幕或窗口",
@@ -2578,6 +3036,8 @@
     "addAttachment": "添加附件",
     "removeImage": "移除图片",
     "sendTask": "发送消息，但不打断模型运行",
+    "taskDeliveryFailed": "发送失败：{{error}}",
+    "taskDeliveryUnknown": "发送结果尚未确认，请等待，暂勿重发。",
     "editTask": "编辑",
     "dragTask": "拖动排序",
     "queueModeEnabled": "开启队列模式",
@@ -2589,8 +3049,6 @@
     "editTaskDropAttachments": "编辑将移除该任务携带的 {{count}} 个附件，是否继续？",
     "holdToSpeak": "按住说话",
     "send": "发送 (Enter)",
-    "agentGroupDeletedTitle": "专家团已删除",
-    "agentGroupDeletedDescription": "该会话绑定的专家团已被删除，无法继续对话。历史消息仍可查看。",
     "placeholderAgentGroupDeleted": "专家团已删除，无法继续对话",
     "stop": "停止",
     "taskFullDuplexStart": "开始全双工语音对话",
@@ -2603,7 +3061,7 @@
       "configured": "已配置模型",
       "free": "限时免费模型",
       "getFreeModels": "获取限时免费模型",
-      "addModel": "添加自定义模型/模型组",
+      "addModel": "添加自定义模型",
       "errors": {
         "CONVERSATION_BUSY": "会话正在运行，请结束当前操作后切换模型",
         "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
@@ -2612,8 +3070,7 @@
       "selectionFailed": "模型选择未能生效，请重新选择",
       "empty": "暂无可用模型，请先在设置中添加模型",
       "placeholder": "选择模型",
-      "selectOrdinaryModel": "请选择普通模型",
-      "collaborationDisabled": "多模型协同已关闭，请选择普通模型后发送。"
+      "jevConfigurationRequired": "请前往「设置 → 模型 → 决策模型」配置连接，然后重试。"
     },
     "contextUsage": {
       "title": "上下文用量",
@@ -2637,6 +3094,12 @@
       "noBreakdown": "后端未返回分类明细"
     },
     "modeSwitchDisabledProcessing": "当前对话运行中，请新建对话后选择模式",
+    "sessionModeSwitch": {
+      "busy": "当前对话仍在执行，请停止后再切换模式。",
+      "conflict": "未切换：该对话的模式已在其他地方更改。",
+      "uncertain": "无法确认模式是否已切换，请检查连接后重试。",
+      "failed": "切换模式失败：{{error}}"
+    },
     "teamSelect": {
       "unavailable": "不可用",
       "unavailableHint": "该专家团已不可用，请重新安装专家团后继续；历史记录仍可查看。",
@@ -2666,7 +3129,11 @@
     "expertBatchError": "拉起失败：{{error}}。可重试，已创建的团队会复用。",
     "expertBatchRequestFailed": "专家团拉起失败，点击查看",
     "expertBatchSummary": "专家团：成功 {{success}}，失败 {{failed}}",
-    "expertBatchStatus": {"created": "已拉起", "existing": "已加入，复用现有团队", "failed": "拉起失败"},
+    "expertBatchStatus": {
+      "created": "已拉起",
+      "existing": "已加入，复用现有团队",
+      "failed": "拉起失败"
+    },
     "agentGroup": "专家团",
     "agentToggle": "选择已安装专家",
     "agentSearchPlaceholder": "请输入关键词搜索",
@@ -2746,13 +3213,49 @@
     "historyLoadMore": "加载更多历史消息",
     "continuedFromChat": "从原会话继续",
     "openSourceChat": "打开原会话",
+    "ptc": {
+      "disabledBanner": "当前环境已关闭 PTC 模式开关，历史 PTC 会话仅支持只读回放。",
+      "disabledNotice": "PTC 模式已关闭，无法发送新消息。请开启 JIUWENSWARM_PTC_ENABLED 或切换其他模式。",
+      "requiresFullAccessBanner": "PTC 模式当前需要「完全访问权限」，请在下方权限选择器手动切换后再发送。",
+      "requiresFullAccessNotice": "PTC 模式当前需要「完全访问权限」，请先在权限选择器中手动切换。",
+      "status": {
+        "running": "运行中",
+        "yielded": "运行中（已交回）",
+        "waitingApproval": "等待审批",
+        "completed": "已完成",
+        "failed": "执行失败",
+        "timedOut": "已超时",
+        "cancelled": "已中止",
+        "interrupted": "已中断（服务重启）"
+      },
+      "subcall": {
+        "running": "执行中",
+        "succeeded": "成功",
+        "failed": "失败",
+        "rejected": "已拒绝",
+        "aborted": "已中止"
+      },
+      "card": {
+        "defaultTitle": "PTC 脚本执行",
+        "subcallCount": "{{count}} 次子调用",
+        "scriptSection": "JavaScript 脚本",
+        "timelineSection": "子调用时间线（{{count}}）",
+        "outputSection": "控制台与返回输出",
+        "argumentsLabel": "参数摘要",
+        "resultLabel": "结果摘要",
+        "spilledOutputHint": "完整输出已保存至：{{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "集群模式",
         "clusterDesc": "深度推理，复杂需求，长任务处理",
-        "singleAgent": "单Agent模式"
+        "singleAgent": "单Agent模式",
+        "ptc": "PTC 模式",
+        "ptcDesc": "在隔离 JS 运行时中批量编排多步工具调用与本地汇总"
       },
       "permission": {
+        "teamHittFallback": "人类成员功能已开启，本团队沿用普通审批。使用智能审批前，请关闭人类成员功能；其他混合能力仍由服务端检查。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
         "automatic": "智能审批",
@@ -2810,6 +3313,7 @@
       "compactBusy": "压缩已在进行中，请稍候。",
       "compactNoop": "上下文已是最优，无需压缩。",
       "compactDone": "✓ 上下文已压缩：{{after}}K / {{before}}K tokens（节省 {{rate}}%）",
+      "compactDoneWithoutStats": "✓ 上下文已压缩",
       "compactIncomplete": "压缩未完成，请稍后再试。",
       "compactFailed": "压缩失败：网络异常或请求超时。",
       "planTeamUnsupported": "计划模式仅对单 agent 开放，集群会话不支持。",
@@ -2844,6 +3348,26 @@
     "stagePending": "等待中",
     "stageMessage": "消息",
     "inputPlaceholder": "输入优化目标...",
+    "status": {
+      "success": "已完成",
+      "running": "进行中",
+      "failed": "失败",
+      "timeout": "超时",
+      "skipped": "已跳过",
+      "rejected": "已拒绝",
+      "waiting": "等待确认",
+      "pending": "未开始"
+    },
+    "extension": {
+      "implement": "实现扩展",
+      "verify": "验证扩展"
+    },
+    "summary": {
+      "gapItem": "关键 gap",
+      "gapEmpty": "暂无 gap 摘要",
+      "designItem": "设计方案",
+      "designEmpty": "暂无设计摘要"
+    },
     "stages": {
       "assess": "评估当前状态",
       "plan": "制定优化计划",
@@ -2990,6 +3514,7 @@
       "loadFiles": "会话文件列表加载失败",
       "deleteSession": "删除会话失败：{{sessionId}}",
       "restoreFailed": "恢复会话失败：{{sessionId}}",
+      "authRequired": "请先登录后再打开该会话：{{sessionId}}",
       "switchSession": "切换会话失败，请重试。"
     }
   },
@@ -3006,11 +3531,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "应用",
       "switching": "正在切换...",
       "logout": "注销登录",
-      "customRequired": "请填写 bot_id、group_id、user_id、jiuwenclaw_id",
+      "customRequired": "请填写 bot_id、group_id、user_id、cluster_id",
       "noMatch": "没有匹配项",
       "pleaseSelect": "请选择"
     }
@@ -3062,6 +3587,7 @@
   },
   "channels": {
     "fetchFailed": "获取失败",
+    "configLoadFailed": "配置加载失败",
     "retry": "重试",
     "hideValue": "隐藏明文",
     "showValue": "显示明文",
@@ -3277,6 +3803,7 @@
       "upload": "上传并安装",
       "uploading": "正在安装",
       "uploadFailed": "安装失败",
+      "customAgentFileTooLarge": "文件过大：Provider 包与 CLI 合计不能超过 512MB。",
       "removeCustomAgent": "删除此 Agent",
       "removeCustomAgentConfirm": "确认删除",
       "claude": "Claude",
@@ -3311,6 +3838,8 @@
       "installNow": "一键安装",
       "notInstalledHint": "暂未检测到SDK，请点击",
       "savedHint": "已保存",
+      "unableEnableDeletedPath": "无法启用 {{path}} 地址：可执行文件不存在，已自动关闭",
+      "unableEnableDeletedBuiltin": "无法启用内置 CLI：可执行文件不存在，已自动关闭",
       "detectSucceeded": "检测成功",
       "editPath": "编辑",
       "openFile": "打开文件",
@@ -3554,15 +4083,15 @@
     "template": {
       "trend": {
         "title": "每日行业资讯",
-        "description": "每天早上8点，给我推送当天【你所在行业，例如：人工客服/金融/新能源】点最新行业资讯动态，整理成结构化文档发出。"
+        "description": "给我推送当天【你所在行业，例如：人工客服/金融/新能源】最新行业资讯动态，整理成结构化文档发出。"
       },
       "newspaper": {
         "title": "市场舆情追踪",
-        "description": "每天中午12点，帮我搜索并汇总竞争对手【某公司或某某产品】过去24小时在全网点最新动态和舆情报道"
+        "description": "帮我搜索并汇总竞争对手【某公司或某某产品】过去24小时在全网点最新动态和舆情报道"
       },
       "briefcase": {
         "title": "工作周报",
-        "description": "每周五下午6点，帮我根据本周聊天、文档、表格，生成我的周报，任务进度，下周事项工作安排，并且以文档形式发出。"
+        "description": "帮我根据本周聊天、文档、表格，生成我的周报，任务进度，下周事项工作安排，并且以文档形式发出。"
       }
     },
     "status": {
@@ -3845,9 +4374,13 @@
       "noNewContent": "无新增内容",
       "capacityRemoved": "容量维护已回收 {{count}} 个正文文件",
       "capacityIncomplete": "容量维护未完成，知识库可能仍超出上限",
+      "tokenUsage": "消耗约 {{amount}} token",
+      "tokenUsageUnavailable": "本次 token 消耗未正常统计",
       "collectionDisabledHint": "请先在上下文设置中开启总开关和内容采集，再立即采集。",
       "collectionStoppingHint": "正在停止采集，请等待停止完成后重试。",
-      "statePartial": "部分成功：{{completed}}/{{total}}，{{failed}} 项失败",
+      "statePartial": "部分成功",
+      "viewDetails": "查看详情",
+      "hideDetails": "收起详情",
       "stateFailed": "采集失败",
       "failureStage": {
         "scan": "失败阶段：目录扫描",
@@ -3861,7 +4394,9 @@
       },
       "failureCode": "错误码 {{code}}",
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
-      "failureOmitted": "另有 {{count}} 条失败项未展示，可查看运行日志了解详情",
+      "failureFileUnknown": "本次内容处理失败，采集记录未指出具体文件。",
+      "quarantinedFiles": "待重试文件（含此前采集记录）",
+      "failureOmitted": "服务端未返回另外 {{count}} 个失败项的明细",
       "stateWaiting": "等待采集",
       "stateStopped": "已停止",
       "stateStopping": "正在停止",
@@ -3909,6 +4444,8 @@
       "dateRangeTitle": "选择日期范围",
       "dateRangePlaceholder": "请选择日期范围",
       "dateRangeRequired": "请选择自定义时间范围",
+      "dateRangeInvalid": "日期格式不正确，请使用 YYYY-MM-DD（如 2026-12-08）",
+      "dateRangeReversed": "结束日期不得早于开始日期",
       "addUrl": "+ 添加",
       "frequencyLabel": "自动采集频率",
       "frequencyHour": "每 {{n}} 小时",
@@ -4043,7 +4580,7 @@
       "disabled": "禁用",
       "builtin": "内置",
       "prebuilt": "预置",
-      "user": "用户自装",
+      "user": "广场",
       "local": "本地"
     },
     "mySkillsGroups": {
@@ -4066,7 +4603,7 @@
       "packs": "暂无技能包"
     },
     "noPrebuiltSkills": "暂无预置技能",
-    "noUserSkills": "暂无用户自装技能",
+    "noUserSkills": "暂无广场技能",
     "noLocalSkills": "暂无本地技能",
     "skillTypes": {
       "skill": "技能包",
@@ -4402,11 +4939,12 @@
         "saving": "正在保存…",
         "saveFailed": "技能编排开关保存失败，请稍后重试。",
         "toggleLabel": "启用技能编排",
+        "disabledEmptyGraph": "开启技能编排后即可构建图谱。",
         "connectionRequired": "连接服务器后可修改技能编排开关"
       },
       "stats": {
-        "skillsSuffix": "技能",
-        "edgesSuffix": "关联"
+        "skillsSuffix": "画布技能",
+        "edgesSuffix": "画布关联"
       },
       "searchPlaceholder": "搜索技能并筛选图谱",
       "minConfidence": "最小关联强度 {{percent}}%",
@@ -4429,6 +4967,8 @@
       "noOutputs": "暂无输出",
       "description": "描述",
       "tasks": "任务",
+      "taskDescription": "任务描述",
+      "trace": "流程",
       "relatedEdges": "关联技能",
       "noRelatedEdges": "暂无关联技能。",
       "selectSkillHint": "从技能列表或画布中选择一个技能，查看详情",
@@ -4677,6 +5217,33 @@
     "installPrompt": "请输入插件规格 (plugin@marketplace)",
     "importPrompt": "请输入服务端本地 skill 路径（SKILL.md 或目录）",
     "uninstallConfirm": "确认卸载 {{pluginName}} ?",
+    "batchUninstall": {
+      "enter": "批量卸载",
+      "cancel": "取消",
+      "selectAll": "全选",
+      "delete": "卸载",
+      "selected": "已选 {{count}} 个",
+      "confirmTitle": "批量卸载",
+      "confirmMessage": "确认卸载 {{count}} 个技能：{{preview}}",
+      "previewMore": "{{names}} 等 {{count}} 个",
+      "nameSeparator": "、",
+      "limitHint": "单次最多卸载 50 个技能",
+      "protectedHint": "内置或预置技能不能卸载",
+      "emptySelectable": "当前没有可卸载的技能",
+      "deleting": "正在卸载…",
+      "success": "已卸载 {{count}} 个技能",
+      "partial": "已卸载 {{succeeded}} 个，{{failed}} 个未卸载",
+      "unknown": "卸载结果未确认，请查看当前列表",
+      "errors": {
+        "prebuiltNotRemovable": "内置或预置技能不能卸载",
+        "referenced": "该技能仍被技能包引用",
+        "removeFailed": "技能文件未删除，请解除占用后重试",
+        "notFound": "未找到该技能",
+        "failed": "卸载失败",
+        "invalid": "批量卸载请求无效",
+        "tooMany": "单次最多卸载 50 个技能"
+      }
+    },
     "overwriteConfirm": "是否覆盖保存？",
     "messages": {
       "installing": "安装中：{{name}}...",
@@ -4706,13 +5273,35 @@
       "skillNetInstallFailedHint": "SkillNet 安装失败，请检查 skill URL 或依赖",
       "importFailed": "导入失败",
       "importFailedHint": "导入失败，请检查路径或权限",
-      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「上传本地Skill」。",
+      "localSkillUploadDisabled": "当前 Agent 配置模板未开启「允许上传本地Skill」。",
       "localSkillUploadUnavailable": "无法确认当前 Agent 配置，请稍后重试。",
       "knowledgeSkillExists": "技能「{{name}}」已存在，请更换名称或先卸载后再试",
       "knowledgeSkillExistsGeneric": "同名技能已存在，请更换名称或先卸载后再试",
       "uploadFailed": "文件上传失败，请重试",
       "uploadUnsafePath": "文件名包含不允许的字符或使用了系统保留名称，请重命名后上传",
       "uploadInvalidRequest": "上传请求无效或缺少文件，请重新选择文件后上传",
+      "uploadMissingPath": "缺少上传文件路径",
+      "uploadFileMissing": "上传文件不存在: {{path}}",
+      "uploadMustBeFile": "上传内容必须是普通文件",
+      "uploadZipOnly": "仅支持上传 .zip 技能包",
+      "uploadSkillZipRejected": "不支持 .skill.zip 技能包，请使用普通 .zip 技能包",
+      "uploadUnpackFailed": "无法解包 Skill 文件: {{error}}",
+      "uploadZipDepthExceeded": "技能包目录深度超过上限（{{limit}}）",
+      "uploadZipFileCountExceeded": "技能包文件数量超过上限（{{limit}}）",
+      "uploadMissingSkillMd": "包内未找到 SKILL.md，不是有效 Skill 包",
+      "uploadMissingFileField": "缺少 file 字段，请重新选择文件后上传",
+      "importOverwriteRequired": "技能「{{name}}」已存在，需确认覆盖",
+      "builtinReadOnly": "内置技能「{{name}}」不可覆盖",
+      "prebuiltReadOnly": "预置技能「{{name}}」不可覆盖",
+      "invalidMetadataName": "SKILL.md YAML 须明确包含非空字符串 name",
+      "invalidMetadataDescription": "SKILL.md YAML 须明确包含非空字符串 description",
+      "invalidMetadata": "技能元数据无效: {{error}}",
+      "invalidMetadataUnparsable": "无法解析 SKILL.md",
+      "reservedArchivePath": "Skill 包不得包含根级 .archive/",
+      "skillPackageTooLarge": "技能包为 {{sizeMB}}MB，超过 {{limitMB}}MB 上限。请压缩文件体积后重新上传。",
+      "skillPackageSingleFileTooLarge": "技能包内单个文件「{{fileName}}」解压后为 {{sizeMB}}MB，超过 {{limitMB}}MB 上限。请从技能包中移除或拆分该文件后重新上传。",
+      "skillPackageSingleFileTooLargeStreaming": "技能包内单个文件「{{fileName}}」解压后超过 {{limitMB}}MB 上限。请从技能包中移除或拆分该文件后重新上传。",
+      "skillPackageUncompressedTooLarge": "技能包解压后总大小超过 {{limitMB}}MB 上限。请减少文件数量或压缩文件体积后重新上传。",
       "uninstallFailed": "卸载失败",
       "uninstallFailedHint": "卸载失败，请稍后重试"
     }
@@ -4770,8 +5359,10 @@
       "expandUnlimitedHint": "当前为无限制配额，无需扩容",
       "expandSoon": "扩容申请将对接管理面审批（即将上线）。当前请先清理可删文件，或联系管理员调整配额。",
       "expandTitle": "申请工作区扩容",
-      "expandDialogHint": "请填写目标配额（GiB）与申请说明。审批通过后配额才会生效。",
-      "expandLimitLabel": "目标配额（GiB）",
+      "expandDialogHint": "请填写目标配额与申请说明，可自选单位。审批通过后配额才会生效。",
+      "expandLimitLabel": "目标配额",
+      "expandUnitLabel": "配额单位",
+      "expandCurrentHint": "当前配额：{{quota}}",
       "expandReasonLabel": "申请说明",
       "expandApproverLabel": "审批人",
       "expandApproverPlaceholder": "请选择审批人",
@@ -4781,9 +5372,11 @@
       "expandApproverEmpty": "暂无可选审批人，请联系管理员配置审批权限",
       "expandApproverLoadFailed": "加载审批人列表失败",
       "expandSubmit": "提交申请",
-      "expandInvalidLimit": "请输入有效的目标配额（GiB）",
+      "expandInvalidLimit": "请输入有效的目标配额",
       "expandReasonRequired": "请填写申请说明",
       "expandMustIncrease": "目标配额必须大于当前生效配额",
+      "expandPendingExists": "已有待审批的扩容申请，请等待处理完成后再提交，或先撤回原申请",
+      "expandPendingExistsWithOrder": "已有待审批的扩容申请（单号 {{orderNum}}），请等待处理完成后再提交，或先撤回原申请",
       "expandFailed": "提交扩容申请失败",
       "expandSubmittedTitle": "申请已提交",
       "expandSubmittedBody": "扩容申请已提交，审批通过后配额将自动生效。可在<approvals>我的申请</approvals>查看进度。",
@@ -4874,7 +5467,11 @@
       "updating": "保存中…"
     },
     "confirm": {
+      "deleteTitle": "删除专家「{{name}}」？",
       "deleteMessage": "确定要删除专家「{{name}}」吗？此操作不可恢复。",
+      "uninstallTitle": "卸载专家「{{name}}」？",
+      "uninstallMessage": "确定要卸载专家「{{name}}」吗？卸载后可重新安装。",
+      "uninstallGroupTitle": "卸载专家团「{{name}}」？",
       "uninstallGroupMessage": "确定要卸载专家团「{{name}}」吗？"
     },
     "card": {
@@ -4890,6 +5487,10 @@
       "actionError": "操作未完成，请稍后重试。",
       "agentAccessDenied": "不在授权范围内，操作已拒绝。",
       "duplicateName": "专家名称已存在，请更换名称后重试。",
+      "deleteSuccess": "专家「{{name}}」已删除。",
+      "createSuccess": "专家「{{name}}」已创建。",
+      "installSuccess": "专家「{{name}}」已安装。",
+      "uninstallSuccess": "专家「{{name}}」已卸载。",
       "agentUnavailable": "该专家已不存在，请刷新列表后重试。",
       "agentDefinitionUnavailable": "该专家定义不完整，暂时无法使用。",
       "skillUnavailable": "所选技能已不可用，请刷新技能列表后重试。",
@@ -4949,6 +5550,7 @@
       "subtitle": "创建一个可复用的专家定义",
       "createOnly": "仅支持创建",
       "createTabsLabel": "创建类型",
+      "unsavedTabConfirm": "当前编辑器有未保存的内容，切换会丢弃。确定切换吗？",
       "createAgentTab": "创建专家",
       "basic": "基本信息",
       "idLabel": "运行标识",
@@ -4968,6 +5570,7 @@
       "tagScrollNext": "向右查看领域标签",
       "removeTag": "移除领域标签 {{name}}",
       "customTagPlaceholder": "输入自定义领域标签",
+      "customTagTooLong": "以下自定义领域标签超过 {{max}} 字符：{{tags}}。历史标签在展示与数据中保留，但再次编辑保存时请缩短或删除超长标签后重试。",
       "addCustomTag": "添加",
       "removeCustomTag": "移除自定义领域标签 {{name}}",
       "tagOptions": {
@@ -4989,10 +5592,11 @@
       "personaLabel": "专家人设",
       "personaPlaceholder": "输入保留 Markdown 和换行的人设内容",
       "personaPreview": "专家人设 Markdown 预览",
-      "uploadHint": "支持.zip和.tar文件，解压后的文件夹需要至少包含 manifest.json 文件、persona目录文件和 README.md，.json 文件需包含 package_type 声明包类型",
+      "uploadHint": "支持.zip文件，解压后的文件夹需要至少包含 manifest.json 文件和 persona目录文件，.json 文件需包含 package_type 声明包类型；README.md 缺失时将按 manifest 自动补全",
       "uploadPlaceholder": "点击或拖动文件到此处",
-      "webUploadPlaceholder": "点击上传文件",
-      "uploadInvalidType": "仅支持 .zip 和 .tar 文件",
+      "webUploadPlaceholder": "点击选择或拖拽 .zip 文件到此处",
+      "webUploadInvalidType": "浏览器上传仅支持 .zip 格式的资产包",
+      "uploadInvalidType": "仅支持 .zip 文件",
       "uploadDirectoryUnsupported": "不支持直接拖拽文件夹，请先将文件夹压缩为 .zip 或 .tar 文件后再上传",
       "uploadVirtualFileUnsupported": "不支持直接从 WinRAR 等压缩软件中拖入文件，请先解压或复制到本地磁盘后再上传",
       "uploadPickerUnsupported": "当前环境暂不支持选择本地文件",
@@ -5069,12 +5673,14 @@
         "memberUnavailable": "所选专家不可用或不兼容团队。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
+        "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
         "uploadError": "专家团包导入失败，请检查文件后重试。",
         "catalogEmpty": "暂无可展示的专家团",
         "mineEmpty": "还没有我的专家团",
         "noMatch": "没有找到匹配的专家团",
-        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。"
+        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。",
+        "uninstallSuccess": "专家团「{{name}}」已卸载。"
       },
       "detail": {
         "membersTitle": "专家团成员",
@@ -5123,8 +5729,8 @@
         "uploadKindLabel": "类别",
         "uploadGroupTab": "专家团",
         "uploadAgentTab": "专家",
-        "uploadHint": "支持上传 .zip、.tar 格式的专家团包。解压后的包根目录须包含 manifest.json，声明 package_type: \"agent_group\"，并配置专家团名称、Leader 及专家成员。包内须包含配置引用的成员定义、人设等文件；推荐提供 README.md 说明文档。",
-        "uploadInvalidType": "仅支持 .zip、.tar 和 .tar.gz 专家团包",
+        "uploadHint": "支持上传 .zip 格式的专家团包。解压后的包根目录须包含 manifest.json，声明 package_type: \"agent_group\"，并配置专家团名称、Leader 及专家成员。包内须包含配置引用的成员定义、人设等文件；推荐提供 README.md 说明文档。",
+        "uploadInvalidType": "仅支持 .zip 专家团包",
         "errors": {
           "nameRequired": "请输入专家团名称",
           "descriptionRequired": "请输入专家团能力介绍",
@@ -5161,6 +5767,27 @@
   "chatUi": {
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
+    "skillApproval": {
+      "title": "Skill 加载审批",
+      "trustBuiltin": "内置",
+      "trustPrebuilt": "企业预置",
+      "versionLocal": "本地（无版本）",
+      "source": "来源",
+      "version": "版本",
+      "hash": "权限声明摘要",
+      "cached": "该 Skill 已在本会话获批（上次决策：{{decision}}），确认后复用审批记录。",
+      "cachedLocal": "本次允许",
+      "cachedSession": "会话内允许",
+      "widened": "放宽项（批准后生效）",
+      "tightened": "收紧项（批准后生效）",
+      "rejected": "被安全策略丢弃的声明（deny 不可突破）",
+      "approveOnce": "本次允许",
+      "approveOnceDesc": "仅本次 Skill 激活期有效",
+      "approveSession": "会话内允许",
+      "approveSessionDesc": "会话内保留审批记录，Skill 结束后失活",
+      "continueWithout": "仅加载不授权",
+      "continueWithoutDesc": "仅加载 Skill，不授予额外权限"
+    },
     "copyMessage": "复制消息",
     "copied": "已复制",
     "usageInput": "输入",
@@ -5190,6 +5817,7 @@
     "paused": "已暂停",
     "waitingTasks": "等待任务",
     "messageQueue": "消息队列",
+    "queuedUploadDocument": "上传文档",
     "crossSessionMessageQueue": "跨会话消息",
     "localMessageQueue": "本地消息",
     "turnStarting": "正在启动…",
@@ -5390,6 +6018,12 @@
       "acceptAll": "全部接收",
       "submit": "确认提交",
       "entryCount": "共 {{count}} 条演进经验"
+    },
+    "activateConfirm": {
+      "header": "扩展激活确认",
+      "question": "是否激活扩展 **{{extensionName}}**？",
+      "accept": "激活",
+      "reject": "拒绝"
     }
   },
   "share": {
@@ -5633,7 +6267,7 @@
       "transientState": "仓库正在合并或变基，暂时不能切换分支。",
       "branchNotFound": "分支不存在，请刷新后重试。",
       "branchAlreadyExists": "分支名称已存在。",
-      "gitNotFound": "当前环境未安装 Git，无法使用代码模式分支能力。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行，再使用分支功能。",
       "operationFailed": "Git 操作失败，请稍后重试。"
     },
     "publish": {
@@ -5678,7 +6312,7 @@
       "pushRejected": "远程仓库拒绝了推送，请先同步远程修改并检查分支保护或权限。",
       "gitTimeout": "Git 操作超时，请检查仓库状态和网络后重试。",
       "notGitRepository": "当前项目不是 Git 仓库。",
-      "gitNotFound": "当前环境未安装 Git。",
+      "gitNotFound": "Git 当前不可用。请确认 Git 已安装且可正常运行。",
       "projectDirMissing": "项目目录不存在。"
     },
     "reviewPanel": {
@@ -5850,7 +6484,7 @@
         "archiveForbidden": "该任务不支持归档",
         "archiveNotFound": "资源不存在或已发生变化，请刷新后重试",
         "archiveFailed": "归档操作失败，请稍后重试",
-        "projectNameConflict": "已有同名项目占用了该名称，无法恢复项目。请先重命名同名项目。",
+        "projectNameConflict": "同目录下已有同名项目，无法恢复。请先重命名同名项目。",
         "cronStopFailed": "该项目的定时任务未能全部停止，项目保持可见未移除。请稍后重试。",
         "removeSessionBusy": "项目下有对话正在运行，无法移除。请先停止相关对话，再重试移除。",
         "archiveSessionFinalizing": "会话正在收尾，请稍后重试归档。",
@@ -5973,7 +6607,9 @@
     "confirm": "确定",
     "customOption": "自定义",
     "customPlaceholder": "没有合适的选项？输入您的答案...",
-    "skippedSummary": "已跳过"
+    "skippedSummary": "已跳过",
+    "skippedAnswer": "用户已跳过此题，未选择任何选项。",
+    "cancelledAnswer": "用户已取消本次问答，未作答。"
   },
   "skillPackagePrompt": {
     "creating": "正在创建…",
@@ -5985,12 +6621,6 @@
     "title": "问题澄清"
   },
   "connectorMarket": {
-    "remoteOAuth": {
-      "description": "在浏览器中登录企查查并授权，无需复制 API Key。",
-      "connect": "OAuth 授权连接（推荐）",
-      "useApiKey": "使用 API Key 连接",
-      "useOAuth": "返回 OAuth 授权"
-    },
     "title": "扩展",
     "subtitle": "创建并管理插件、连接器",
     "tabs": {
@@ -6016,12 +6646,14 @@
       "Design": "设计创意",
       "other": "其他",
       "Office Productivity": "办公效率",
+      "Office & Productivity": "办公效率",
       "Software Development": "软件开发",
       "Data Science & Research": "数据与科研",
       "Multimodal & Media": "多模态媒体",
       "Content Creation": "内容创作",
       "Lifestyle & Health": "生活与健康",
       "Finance & Wealth Management": "金融与理财",
+      "Finance & Wealth": "金融与理财",
       "Compliance & Legal": "合规与法律"
     },
     "search": {
@@ -6039,12 +6671,67 @@
       "pending": "待安装/连接",
       "available": "已连接"
     },
+    "filters": {
+      "all": "全部",
+      "installed": "已安装",
+      "uninstalled": "未安装",
+      "preset": "预置"
+    },
+    "mineSourceFilter": {
+      "all": "全部",
+      "preset": "预置",
+      "custom": "自定义",
+      "hub": "市场安装"
+    },
+    "sourceFilter": {
+      "builtin": "内置",
+      "hub": "市场",
+      "installed": "已安装",
+      "uninstalled": "未安装"
+    },
+    "sort": {
+      "popular": "热门推荐",
+      "downloads": "最多下载",
+      "updateDesc": "最近更新",
+      "updateAsc": "最早更新",
+      "nameAsc": "名称 A-Z",
+      "nameDesc": "名称 Z-A"
+    },
+    "batch": {
+      "manage": "批量操作",
+      "exit": "完成",
+      "selectItem": "选择 {{name}}",
+      "selected": "已选 {{count}} 项",
+      "selectAll": "全选",
+      "clearAll": "取消全选",
+      "enable": "启用",
+      "disable": "停用",
+      "connect": "连接",
+      "disconnect": "断开",
+      "delete": "删除",
+      "uninstall": "卸载",
+      "deleteTitle": "删除所选项目",
+      "deleteMessage": "确定删除所选的 {{count}} 项吗？内置项目会被跳过。",
+      "deleteConnectedMessage": "确定删除所选的 {{count}} 项吗？已连接的项目会先断开再删除，内置项目会被跳过。",
+      "connectTitle": "连接所选连接器",
+      "connectMessage": "确定连接所选的 {{count}} 个连接器吗？已连接的会自动跳过。",
+      "disconnectTitle": "断开所选连接器",
+      "disconnectMessage": "确定断开所选的 {{count}} 个连接器吗？未连接的会自动跳过。",
+      "uninstallSystemTitle": "卸载所选系统插件",
+      "uninstallSystemMessage": "确定卸载所选的 {{count}} 个系统插件吗？将删除其全部已安装版本。",
+      "uninstallSystemEnabledMessage": "确定卸载所选的 {{count}} 个系统插件吗？已启用的会先停用，再删除全部已安装版本。",
+      "enableTitle": "启用所选项目",
+      "enableMessage": "确定启用所选的 {{count}} 项吗？已启用的项目会自动跳过。",
+      "disableTitle": "停用所选项目",
+      "disableMessage": "确定停用所选的 {{count}} 项吗？已停用的项目会自动跳过。"
+    },
     "create": {
       "menuLabel": "创建",
       "manual": "手动创建",
       "withSkill": "通过聊天创建",
       "withUpload": "上传文件创建",
       "registerMcp": "配置连接器",
+      "uploadMcp": "上传连接器包",
       "basicInfo": "基本信息",
       "uploadHint": "支持上传png、jpeg、gif、jpg格式图片，限200Kb内",
       "avatarNotPersisted": "头像暂时只能本地预览，还无法保存（等待后端支持）",
@@ -6081,7 +6768,17 @@
       "installNetwork": "依赖下载失败，请检查网络连接后重试",
       "installScriptDep": "CLI 安装脚本需要 PowerShell 环境，请先启用或恢复 PowerShell 后重试",
       "cliIncomplete": "CLI 安装不完整或版本过低，请重新连接以重试",
-      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}"
+      "cliIncompleteNamed": "CLI 安装不完整或版本过低，请手动执行以下命令安装或升级后重试：{{command}}",
+      "authRejected": "认证被服务拒绝，请检查 Token 是否正确或已过期",
+      "credentialsInvalid": "Token 校验失败，请重新输入后重试",
+      "authTimeout": "授权失败或未完成，请重新连接",
+      "httpError": "服务器返回 HTTP {{status}}，请检查服务后重试",
+      "connectTimeout": "连接超时，请检查服务是否可用后重试",
+      "unreachable": "无法连接到服务器，请检查地址与网络",
+      "commandNotFound": "启动命令「{{command}}」不存在，请检查命令或 PATH",
+      "handshakeFailed": "服务握手失败，请检查连接器配置后重试",
+      "invalidConfig": "连接器配置有误，请检查地址与必填参数",
+      "connectFailed": "连接失败，请检查配置后重试"
     },
     "card": {
       "connect": "连接",
@@ -6105,6 +6802,22 @@
     "detail": {
       "breadcrumbMy": "我的扩展",
       "breadcrumbPlugin": "插件详情",
+      "updateTime": "更新时间",
+      "memoryConnection": {
+        "edit": "编辑连接配置",
+        "hint": "填写完整的 MCP 服务 URL 和 API Key，保存后重新连接记忆服务。",
+        "url": "MCP 服务 URL",
+        "key": "API Key"
+      },
+      "memoryAccess": {
+        "managedHttp": "内置 HTTP 服务",
+        "serviceRunning": "服务运行中",
+        "serviceStopped": "服务未启动",
+        "localService": "本机记忆服务",
+        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
+        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
+        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
+      },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",
       "mcpDisconnectedBannerSelf": "尚未连接，连接后即可使用",
@@ -6124,6 +6837,12 @@
         "remoteMcp": "远程连接器",
         "skillOnly": "仅技能",
         "hub": "OpenJiuwen Agentic Hub"
+      },
+      "defaultSwitch": {
+        "label": "默认使用",
+        "hint": "勾选后，新会话将自动使用此连接器",
+        "unavailableHint": "已设为默认，但当前未连接，新会话会跳过此项",
+        "disabledDisconnected": "连接后可设为默认"
       },
       "cliSpecPresentHint": "支持命令行驱动",
       "config": {
@@ -6165,11 +6884,14 @@
       "mcpConnected": "连接器已连接成功。",
       "mcpInstalled": "连接器安装成功，请连接后使用。",
       "mcpUninstalled": "连接器卸载成功。",
+      "mcpUninstallFailed": "连接器卸载失败。",
       "mcpUninstallPendingReload": "连接器包已卸载，运行中的服务将在下次刷新时完成清理。",
+      "batchConnectIncomplete": "部分连接器未能连接，需要授权或凭据：{{names}}",
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
       "pluginInstalled": "插件安装成功。",
-      "pluginUninstalled": "插件卸载成功。"
+      "pluginUninstalled": "插件卸载成功。",
+      "pluginUpdated": "插件已更新。"
     },
     "tokenModal": {
       "title": "连接 {{name}}",
@@ -6199,6 +6921,7 @@
       "type": "类型",
       "typeStdio": "STDIO",
       "typeHttp": "流式HTTP",
+      "typeSse": "SSE",
       "command": "启动命令",
       "args": "参数",
       "pleaseInput": "请输入",
@@ -6207,11 +6930,23 @@
       "value": "值",
       "bearerTokenEnvKey": "Bearer令牌环境变量",
       "headers": "标头",
+      "headersRequest": "请求头",
+      "headersHint": "可选。鉴权示例：键 Authorization，值 Bearer ${MCP_BEARER_TOKEN}。",
       "headersFromEnv": "来自环境变量的标头",
       "envPassthrough": "环境变量传递",
       "envVarName": "环境变量名",
+      "timeoutS": "超时（秒）",
+      "timeoutSHint": "可选",
+      "timeoutInvalid": "超时须为正数",
+      "customConfig": "自定义配置（JSON对象）",
+      "customConfigHint": "可选。填写运行时扩展参数，例如 {\"dynamic_token_url\": \"https://.../token\"}；勿填写上方已有字段。",
+      "customConfigInvalid": "自定义配置须为 JSON 对象。",
+      "customConfigReserved": "自定义配置不能包含基础字段。",
       "addJson": "添加JSON代码",
-      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。"
+      "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
+      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。",
+      "removeRow": "移除该行",
+      "addRow": "添加一行"
     },
     "upload": {
       "hint": "支持 .zip 包，按 manifest.json 中的 package_type 自动识别：Agent 插件（plugin）与 系统插件（extension）。",
@@ -6219,9 +6954,14 @@
       "webHint": "点击上传文件",
       "invalidType": "仅支持 .zip 文件",
       "importSuccess": "插件导入成功",
+      "mcpTitle": "上传连接器包",
+      "mcpHint": "支持 .zip 连接器包，按包内 manifest.json 校验后导入；导入后可在“我的 MCP”中连接。",
+      "mcpMissingManifest": "连接器包缺少 manifest.json，或文件已损坏",
+      "mcpImportSuccess": "连接器包导入成功，请在“我的 MCP”中连接。",
       "missingManifest": "插件包缺少 manifest.json，或文件已损坏",
       "missingReadme": "插件包缺少 README.md 文件",
-      "skillPathNotRelative": "包内技能路径须为相对路径（如 ./skills/xxx），不能写本机绝对路径"
+      "skillPathNotRelative": "包内技能路径须为相对路径（如 ./skills/xxx），不能写本机绝对路径",
+      "alreadyInstalled": "该插件包（相同 ID 和版本）已安装，请勿重复上传"
     },
     "systemPlugin": {
       "badge": "系统插件",
@@ -6273,10 +7013,28 @@
       "installedVersion": "已安装 v{{version}}",
       "switchVersion": "切换版本",
       "switchVersionConfirm": "将「{{name}}」从 v{{installed}} 切换到 v{{target}}？切换后当前版本将停止生效，但文件会保留在工作区（不会删除），之后可随时切回。",
+      "versionLoadFailed": "版本 v{{version}} 加载失败，已恢复到 v{{previous}}，原因：{{error}}",
+      "versionUnavailable": "该版本加载失败，无法切换",
+      "busyMessage": "存在运行中任务使用当前插件，请任务结束或者强制终止后再操作。",
+      "hostVersionTooLow": "当前 WorkSwarm 版本过低，无法使用该插件。请升级 WorkSwarm 或安装兼容的插件版本。",
+      "hostVersionTooLowWithVersions": "该插件要求 WorkSwarm {{required}}，当前版本为 {{current}}，无法使用。请升级 WorkSwarm 后再试。",
+      "hostVersionUnknown": "无法获取当前 WorkSwarm 版本，暂时无法校验插件兼容性。",
       "publish": "发布",
       "uninstallConfirm": "请选择卸载方式：「仅卸载 v{{version}}」只删除该版本，其他已安装版本会保留但不再生效；「全部卸载」会删除「{{name}}」留在工作区的所有版本文件，不可恢复。",
+      "uninstallSingleConfirm": "确认卸载「{{name}}」？工作区只保留 v{{version}} 一个版本，卸载会删除其全部文件，不可恢复。",
       "uninstallVersion": "仅卸载 v{{version}}",
-      "uninstallAll": "全部卸载"
+      "uninstallAll": "全部卸载",
+      "uninstallFallbackTitle": "卸载后继续生效的版本",
+      "uninstallFallbackMessage": "v{{version}} 是当前生效版本。卸载后可以启用其他已安装版本继续生效，或只卸载、不启用任何版本。",
+      "uninstallFallbackSelect": "继续生效的版本",
+      "uninstallFallbackEnable": "卸载并启用 v{{version}}",
+      "uninstallFallbackNone": "仅卸载",
+      "statusNotEffective": "未生效"
+    },
+    "plugin": {
+      "editTitle": "编辑插件",
+      "updateError": "保存失败，请稍后重试",
+      "packageMcps": "插件包自带 MCP"
     },
     "common": {
       "back": "返回",
@@ -6311,6 +7069,9 @@
       "title": "登录华为账号",
       "subtitle": "登录后即可使用账号提供的模型，无需配置 API Key。",
       "accountTitle": "华为账号",
+      "openidLabel": "OpenID",
+      "openidCopy": "复制",
+      "openidCopied": "已复制",
       "reasonModel": "该模型需要登录华为账号后使用。",
       "reasonExpired": "登录已过期，请重新登录。",
       "login": "登录",
@@ -6661,6 +7422,16 @@
       "changeSummary": "本次改动",
       "evaluationResult": "评测结果",
       "score": "得分",
+      "scoreLabel": {
+        "potential": "潜力分",
+        "other": "其他分",
+        "overall": "总分",
+        "quality": "质量分",
+        "correctness": "正确性",
+        "gate": "门槛分",
+        "reward": "奖励分",
+        "rollout": "执行分"
+      },
       "parentScore": "父节点",
       "scoreDelta": "差值",
       "failureReason": "失败原因",
@@ -6708,6 +7479,22 @@
     "toggleHint": "开启后会话一开始由系统建好一个通用团队，Leader 直接按任务创建成员，无需先调用 build_team",
     "readonlyHint": "团队已启动，建队方式不可修改"
   },
+  "teamLeaderHarness": {
+    "label": "Leader 引擎",
+    "toggleHint": "选择本次对话团队 Leader 运行的 harness：Jiuwen 为原生，Claude / Codex 需先在设置「智能体 → 三方 Agent」中启用；首条消息建队后固定",
+    "readonlyHint": "团队已启动，Leader 引擎不可修改；如需更换请新建对话",
+    "unavailableHint": "未在设置「智能体 → 三方 Agent」中启用",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
+  "teamHitt": {
+    "toggleLabel": "人类成员",
+    "toggleHint": "开启后 Leader 可以把人类成员拉进团队协作；关闭后团队只有 AI 成员",
+    "readonlyHint": "团队已启动，人类成员开关不可修改"
+  },
   "swarmflow": {
     "statusPlanned": "已规划",
     "statusPending": "等待中",
@@ -6751,6 +7538,7 @@
     "budgetPanelHint": "设置本次会话的 Token 上限。",
     "budgetPlaceholder": "输入数字",
     "budgetActualHint": "本次配置上限：{{count}} tokens",
+    "budgetCapHint": "企业上限：{{cap}} tokens（不可超出）",
     "workflowList": "工作流列表",
     "verifyReviewing": "评审中…",
     "verifyReviewingShort": "评审中",
@@ -6776,6 +7564,7 @@
     "sectionError": "错误",
     "charUnit": "字符",
     "clickToViewDetail": "点击查看详情",
+    "waitingForHumanFallback": "该步骤正在等待你的输入（详情未加载完成，可点击重试）",
     "runIdTooltip": "运行 ID：{{id}}",
     "executorTooltip": "当前由 {{name}} 执行",
     "forkFromSession": "从会话 {{name}} 分叉",
@@ -6804,6 +7593,7 @@
     "enhancedProgressHint": "增强能力配置预计需要 {{range}}，完成后可随时查看详情。",
     "enhancedEstimateFallback": "30–40 分钟",
     "cancelInstall": "取消安装",
+    "cancelling": "正在取消…",
     "installingComponents": "正在安装工具链组件",
     "componentCountHint": "共 {{count}} 个组件，可执行组件会按依赖关系并行安装。",
     "completedCount": "已完成 {{completed}} / {{total}} 项",
@@ -6822,12 +7612,21 @@
     "enhancedGroup": "增强能力",
     "enhancedGroupOptional": "增强能力（可选）",
     "continueInstall": "继续安装",
+    "installComplete": "适用增强能力已全部安装",
+    "continueInstallCompleteHint": "自动可安装的能力已处理完成；其余能力需要手动配置，或在当前系统不适用。",
     "goUse": "去调用",
     "viewDetails": "查看详情",
     "gotIt": "知道了",
     "memberDetails": "组件情况",
-    "installCancelled": "安装已取消。",
+    "installCancelled": "安装已取消，已安装的能力会保留，可以稍后继续。",
     "mcpDetailsTitle": "REA MCP 详情",
+    "usageNotes": "使用说明",
+    "openApp": "打开 {{name}}",
+    "openingApp": "正在打开…",
+    "hopperSelectDemo": "打开 Hopper，选择 Demo 或完成商业许可证激活",
+    "hopperCheckAgain": "完成后返回此页，点击“检测”",
+    "hopperDemoComplete": "Demo 或商业许可证已完成",
+    "hopperReady": "Hopper 已就绪，可以开始分析",
     "tools": "工具数量",
     "inventoryGroups": "工具组 / 工具可用项",
     "state": "状态",
@@ -6853,21 +7652,24 @@
     },
     "stats": {
       "all": "全部",
+      "available": "可用",
+      "partial": "部分可用",
+      "needsAction": "需配置",
       "installed": "已安装",
       "installing": "安装中",
       "uninstalled": "未安装",
+      "unsupported": "不适用",
       "failed": "安装失败",
       "check": "检测"
     },
     "visualState": {
       "available": "可用",
       "installing": "安装中",
+      "verifying": "待验证",
       "detecting": "检测中",
       "needsAction": "需配置",
-      "detected": "已检测",
       "unsupported": "当前不适用",
       "notInstalled": "未安装",
-      "downloaded": "已下载未安装",
       "partial": "部分可用",
       "failed": "安装失败"
     },
@@ -6924,10 +7726,8 @@
       "installing": "正在准备这个能力。",
       "detecting": "基础环境完成后会自动检测这个能力。",
       "needsAction": "还需要补充外部软件或账号信息。",
-      "detected": "已经找到所需软件，还需要完成配置。",
       "unsupported": "当前系统不支持这个能力。",
       "notInstalled": "这个能力还没有安装。",
-      "downloaded": "安装包已下载，还需要完成安装。",
       "partial": "部分工具已经可用，可以完成一些相关任务。",
       "failed": "上次安装没有完成，可以重新检测。"
     },
@@ -6936,10 +7736,8 @@
       "installing": "安装中",
       "detecting": "等待检测",
       "needsAction": "需要配置",
-      "detected": "已找到，尚未配置",
       "unsupported": "当前系统不支持",
       "notInstalled": "尚未安装",
-      "downloaded": "已下载，尚未安装",
       "partial": "部分可用",
       "failed": "安装或验证失败"
     },
@@ -7237,10 +8035,12 @@
       },
       "approval": {
         "title": "员工请求执行以下工具操作",
+        "waiting": "等待审批",
         "expires": "请在 {{time}} 前确认；超时会自动拒绝。",
         "truncated": "参数内容已截断，批准仍适用于完整的这次调用。",
-        "approveOne": "允许这一次调用",
-        "rejectAll": "拒绝全部调用",
+        "approveOne": "允许本次操作",
+        "rejectAll": "拒绝以上操作",
+        "approveHint": "仅允许选中的操作，其余操作将被拒绝。",
         "status": {
           "approved": "已确认，正在继续",
           "rejected": "已拒绝",
@@ -7520,7 +8320,9 @@
         "failures": {
           "org_access_denied": "钉钉账号已确认，但所选组织未授权此账号通过 CLI 访问数据。请联系组织主管理员开通权限后重新授权，或选择已有权限的组织。",
           "authorization_expired": "本次设备授权已过期，请重新点击“授权钉钉账号”获取新链接和设备码。",
-          "authorization_failed": "本次授权未完成或授权进程已结束，请重新授权，勿重复使用旧设备码。"
+          "authorization_failed": "本次授权未完成或授权进程已结束，请重新授权，勿重复使用旧设备码。",
+          "authorization_process_unverified": "暂时无法确认钉钉授权状态，已保留授权记录。请稍后重试。",
+          "authorization_cleanup_failed": "授权已超时，但清理尚未完成，已保留授权记录。请稍后重试。"
         },
         "status": {
           "loading": "正在检查授权状态…",
@@ -8008,6 +8810,11 @@
     "name": "群名称",
     "description": "群介绍",
     "addMembers": "添加成员",
+    "removeMember": "移除成员",
+    "removeMemberConfirm": "移除",
+    "removingMember": "正在移除…",
+    "removeMemberWarning": "移除后该成员将无法再接收本群消息，历史消息记录仍会保留。后续可随时重新添加。",
+    "removeMemberActiveWarning": "该成员当前有正在进行的任务或协作，移除将立即中止其运行中的任务并取消待处理提问。历史消息记录仍会保留。",
     "experts": "专家",
     "teams": "专家团",
     "team": "专家团",
@@ -8120,6 +8927,7 @@
   "webuiPresentation": {
     "autoStartBusy": "已有应用形态正在使用中。请先关闭，再重新启用悬浮插件。",
     "closeOverlay": "关闭悬浮形态",
+    "hideLauncher": "隐藏应用形态入口",
     "enter": "进入{{title}}",
     "opening": "正在打开应用形态…",
     "desktopRequired": "桌面模式的形态需要桌面客户端",
@@ -8139,7 +8947,8 @@
       "STALE_REQUEST": "请求已过期，操作未重复执行",
       "MODEL_UNAVAILABLE": "这个模型已不可用，请重新选择",
       "REPLY_CHANGED": "回复已更新，请重新展开查看",
-      "REQUEST_BUSY": "操作尚在执行，请稍后再试"
+      "REQUEST_BUSY": "操作尚在执行，请稍后再试",
+      "WINDOWS_UNSUPPORTED": "请更新桌面客户端后使用多个悬浮窗"
     },
     "choose": "切换应用形态"
   },

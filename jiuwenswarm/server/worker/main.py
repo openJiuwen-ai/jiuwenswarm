@@ -8,9 +8,13 @@ import argparse
 import asyncio
 from collections.abc import Callable
 import logging
+import os
 from os import _exit as exit_process
+from pathlib import Path
 import signal
 import sys
+
+from jiuwenswarm.server.worker.diagnostics import write_worker_failure
 
 
 def _install_stop_handlers(loop: asyncio.AbstractEventLoop, task: asyncio.Task) -> Callable[[], None]:
@@ -61,10 +65,24 @@ def _install_stop_handlers(loop: asyncio.AbstractEventLoop, task: asyncio.Task) 
 async def _wait_for_worker(task: asyncio.Task) -> None:
     await task
 
-from jiuwenswarm.common.utils import (
-    configure_openjiuwen_core_logging,
-    configure_openjiuwen_runtime_logging,
-)
+
+def _configure_worker_diagnostic_logging() -> logging.FileHandler | None:
+    """Include ERROR records from Worker and asyncio loggers in diagnostics."""
+    target_value = os.environ.get("JIUWEN_WORKER_DIAGNOSTIC_PATH")
+    if not target_value:
+        return None
+    try:
+        target = Path(target_value)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(target, encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    handler.setLevel(logging.ERROR)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s pid=%(process)d %(name)s: %(message)s"))
+    logging.getLogger().addHandler(handler)
+    # The package logger intentionally does not propagate to the root logger.
+    logging.getLogger("jiuwenswarm").addHandler(handler)
+    return handler
 
 
 def _activate_managed_external_cli_paths() -> None:
@@ -90,6 +108,21 @@ def _activate_managed_external_cli_paths() -> None:
 
 
 def main() -> None:
+    try:
+        exit_code = _run_worker()
+    except Exception as exc:
+        write_worker_failure(exc)
+        raise
+    if exit_code:
+        raise SystemExit(exit_code)
+
+
+def _run_worker() -> int:
+    from jiuwenswarm.common.utils import (
+        configure_openjiuwen_core_logging,
+        configure_openjiuwen_runtime_logging,
+    )
+
     # 日志引导：须先于任何可能创建 openjiwen logger 的导入执行。
     # 置于 main() 而非模块级：front/supervisor 进程也会 import 本模块，
     # 模块级调用会在导入期加载 openjiuwen，破坏 front 侧导入隔离契约。
@@ -99,15 +132,15 @@ def main() -> None:
 
     start_worker_log_rotation()
     logging.basicConfig(level=logging.INFO)
+    _configure_worker_diagnostic_logging()
     from jiuwenswarm.common.background_logging import (
         enable_background_logging,
         stop_background_logging,
     )
 
     enable_background_logging()
-    from jiuwenswarm.server.worker.diagnostics import enable_worker_diagnostics
+    from jiuwenswarm.server.worker.diagnostics import disable_worker_diagnostics, enable_worker_diagnostics
 
-    enable_worker_diagnostics()
     parser = argparse.ArgumentParser(prog="jiuwenswarm-runtime-worker")
     parser.add_argument(
         "--socket", help="Unix socket or named-pipe path (resident mode)."
@@ -135,6 +168,11 @@ def main() -> None:
 
         payload = read_launch_payload()
         code_identity_value = payload["code_identity"]
+    if not args.stub:
+        from jiuwenswarm.server.worker.early_import import start_early_import
+
+        start_early_import()
+    if args.identity_from_parent:
         if mode == FRONT_LOOPBACK:
             from jiuwenswarm.server.ipc.loopback import FrontConnectSessionSource, LoopbackParameters
 
@@ -160,13 +198,34 @@ def main() -> None:
                 )
             )
             exit_code = 0
-        except StubExit:
-            raise SystemExit(1) from None
+        except StubExit as exc:
+            write_worker_failure(exc)
+        except Exception as exc:
+            write_worker_failure(exc)
+            raise
         finally:
             if not stop_background_logging():
                 exit_process(exit_code)
-        return
+        return exit_code
 
+    # Lightweight trace preparation: one clock base and a YAML-only config read.
+    # The recorder is created after Agent Runtime preloads (see lifecycle.py),
+    # so this never imports OpenTelemetry or OpenJiuwen. The clock must start
+    # before the external CLI path activation so its cost is in the config phase.
+    from jiuwenswarm.runtime_trace.clock import ClockBase
+    from jiuwenswarm.runtime_trace.config import load_runtime_trace_settings
+
+    trace_clock = ClockBase()
+    trace_settings = load_runtime_trace_settings()
+    trace_clock.mark("config")
+    trace_state = {
+        "settings": trace_settings,
+        "clock": trace_clock,
+        "instance": None,
+        "generation": None,
+    }
+
+    enable_worker_diagnostics()
     _activate_managed_external_cli_paths()
     from jiuwenswarm.server.worker.service import WorkerForceExit, serve_worker
 
@@ -174,7 +233,8 @@ def main() -> None:
     loop = runner.get_loop()
     task = loop.create_task(serve_worker(args.socket or "", host=args.host, port=args.port,
                                        code_identity_value=code_identity_value,
-                                       session_source=session_source))
+                                       session_source=session_source,
+                                       trace_state=trace_state))
     restore_handlers: Callable[[], None] | None = None
     exit_code = 1
     try:
@@ -185,6 +245,7 @@ def main() -> None:
         # A signal may arrive before serve_worker enters its cancellation guard.
         exit_code = 0
     except WorkerForceExit as exc:
+        write_worker_failure(exc)
         logging.getLogger(__name__).exception("[Worker] fatal exit with unfinished shutdown steps: %s", exc)
         # The parent owns stderr; file-only logging must not hide fatal diagnostics.
         if sys.stderr is not None:
@@ -199,7 +260,17 @@ def main() -> None:
             logging.shutdown()
         # A cancelled to_thread load may still own non-daemon executor threads.
         # SystemExit waits for those threads and can exceed the shared deadline.
+        # Kill registered children first so a stuck wait() is not left behind.
+        try:
+            from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+            stop_owned_subprocesses()
+        except Exception:  # noqa: BLE001 - exit must not wait on cleanup failures
+            logging.getLogger(__name__).warning("owned subprocess reap failed before force exit", exc_info=True)
         exit_process(1)
+    except Exception as exc:
+        write_worker_failure(exc)
+        raise
     finally:
         try:
             # Also drain SDK-owned tasks, async generators and the executor.
@@ -212,8 +283,12 @@ def main() -> None:
                 if not stop_background_logging():
                     exit_process(exit_code)
             finally:
-                if restore_handlers is not None:
-                    restore_handlers()
+                try:
+                    disable_worker_diagnostics()
+                finally:
+                    if restore_handlers is not None:
+                        restore_handlers()
+    return exit_code
 
 
 if __name__ == "__main__":

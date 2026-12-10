@@ -15,8 +15,11 @@ import json
 import logging
 import os
 import textwrap
+import threading
 import time
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +30,41 @@ from pathlib import Path
 # be cheap to ``tail -f``). 4 KiB is enough to keep error messages /
 # tracebacks intact while keeping the audit file bounded.
 _AUDIT_OUTPUT_LIMIT = 4096
+_CREATE_CONCURRENCY_ENV = "JIUWENBOX_CREATE_CONCURRENCY"
+_DEFAULT_CREATE_CONCURRENCY = 16
+_RESOLVED_POLICY_CACHE_LIMIT = 64
+
+
+def create_concurrency() -> int:
+    """How many sandbox creates may run the blocking checkout at once.
+
+    Unset means 16. The limit is an ``asyncio.Semaphore`` around the worker
+    thread, so extra requests wait on the event loop instead of starting more
+    threads that keep the GIL. ``JIUWENBOX_IO_THREADS`` stays the pool size
+    for every other blocking call.
+    """
+    raw = os.environ.get(_CREATE_CONCURRENCY_ENV)
+    if raw is None or not raw.strip():
+        return _DEFAULT_CREATE_CONCURRENCY
+    try:
+        return max(1, int(raw.strip()))
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", _CREATE_CONCURRENCY_ENV, raw)
+        return _DEFAULT_CREATE_CONCURRENCY
+
+
+def _policy_material_key(
+    policy_data: SecurityPolicy | Mapping[str, object] | None,
+) -> str:
+    """Stable text for one request body. ``None`` is the server default."""
+    if policy_data is None:
+        return ""
+    if isinstance(policy_data, SecurityPolicy):
+        return policy_data.model_dump_json()
+    try:
+        return json.dumps(policy_data, sort_keys=True, separators=(",", ":"), default=str)
+    except TypeError:
+        return repr(policy_data)
 
 
 def _local_now() -> datetime:
@@ -52,7 +90,12 @@ def _is_daemon_ipc_exec_failure(result: ExecResult) -> bool:
     stderr = result.stderr or ""
     if result.exit_code == 124 and "daemon IPC timeout" in stderr:
         return True
-    return "daemon IPC channel unavailable" in stderr
+    # Only retry pre-execution daemon unavailability; mid-exec transport
+    # failures may already have run non-idempotent commands or hit OOM.
+    return (
+        "daemon IPC channel unavailable" in stderr
+        or "daemon IPC unavailable" in stderr
+    )
 
 
 def _is_daemon_ipc_file_op_failure(result: RuntimeFileOpResult) -> bool:
@@ -96,12 +139,29 @@ from jiuwenbox.server.runtime.base import (
     RuntimeFileOpResult,
 )
 from jiuwenbox.server.runtime.process import BackgroundJobNotFoundError, ProcessRuntime
+from jiuwenbox.supervisor.network import NetworkSetupError
 from jiuwenbox.server.workspace import JIUWENBOX_HOME
 from jiuwenbox.server.policy_update_store import PolicyUpdateStore
-from jiuwenbox.server.runtime.errors import SandboxNotFoundError, SandboxConflictError, SandboxStateError
+from jiuwenbox.server.runtime.errors import (
+    SandboxConflictError,
+    SandboxCreateError,
+    SandboxNotFoundError,
+    SandboxStateError,
+)
 
 RUNTIME_PROCESS = "process"
 RUNTIME_CONCH = "conch"
+RUNTIME_LITE = "lite"
+
+
+def _public_start_error(error: Exception, fallback: str) -> str:
+    if isinstance(error, SandboxCreateError):
+        return error.public_message
+    if isinstance(error, NetworkSetupError):
+        if "xtables lock" in str(error).lower():
+            return "Sandbox network setup failed: xtables lock is busy"
+        return "Sandbox network setup failed"
+    return fallback
 
 
 def normalize_sandbox_runtime(sandbox_runtime: str | None) -> str:
@@ -113,9 +173,11 @@ def normalize_sandbox_runtime(sandbox_runtime: str | None) -> str:
         return RUNTIME_PROCESS
     if value == "conch":
         return RUNTIME_CONCH
+    if value == RUNTIME_LITE:
+        return RUNTIME_LITE
     raise PolicyValidationError(
         f"Unsupported sandbox_runtime {sandbox_runtime!r}; "
-        "expected 'bwrap' or 'conch'"
+        "expected 'bwrap', 'conch' or 'lite'"
     )
 
 
@@ -142,6 +204,11 @@ class SandboxBackgroundExecRequest:
 
 
 @dataclass(frozen=True)
+class _RegistrationRolledBack(Exception):
+    """Prepare failed and the in-memory sandbox registration was removed."""
+
+
+@dataclass(frozen=True)
 class SandboxListRequest:
     sandbox_path: str
     recursive: bool = False
@@ -165,6 +232,7 @@ class SandboxManager:
     ) -> None:
         self.runtime = runtime or ProcessRuntime()
         self._conch_runtime = None
+        self._lite = None
         self._policy_updates_enabled = (
             os.getenv("JIUWENBOX_RUNTIME_PROFILE", "").lower() == "agentos"
             or update_policy_path is not None
@@ -179,11 +247,21 @@ class SandboxManager:
             policy_path=policy_path,
         )
         base_policy = self.policy_reader.load_policy()
-        self.policy = self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
+        self._policy_epoch = 0
+        self._policy_cache_lock = threading.Lock()
+        self._resolved_policy_cache: OrderedDict[tuple[int, str, str], SecurityPolicy] = OrderedDict()
+        self._replace_default_policy(
+            self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
+        )
 
         self._lock = asyncio.Lock()
+        self._create_concurrency = create_concurrency()
+        self._create_semaphore: asyncio.Semaphore | None = None
+        self._state_write_lock = threading.Lock()
+        self._persist_tasks: set[asyncio.Task[None]] = set()
         self._sandboxes: dict[str, SandboxRef] = {}
         self._policies: dict[str, SecurityPolicy] = {}
+        self._inflight_ops: dict[str, int] = {}
         # 空闲沙箱淘汰: 后台 reaper task 句柄 + stop event。``None`` 表示当前没有
         # reaper 在跑 (idle_timeout 未配置 / 已被禁用 / 服务尚未 startup)。
         self._idle_reaper_task: asyncio.Task | None = None
@@ -199,27 +277,70 @@ class SandboxManager:
         # avoids accidentally "reviving" dead sandboxes whose backing bubblewrap
         # processes / netns / cgroup state no longer exist.
 
+    def _ensure_create_semaphore(self) -> asyncio.Semaphore:
+        """Build the create gate on the loop that will await it."""
+        sem = self._create_semaphore
+        if sem is None:
+            sem = asyncio.Semaphore(self._create_concurrency)
+            self._create_semaphore = sem
+        return sem
+
+    def _replace_default_policy(self, policy: SecurityPolicy) -> None:
+        """Install ``policy`` as the default and drop resolved copies of the previous one."""
+        with self._policy_cache_lock:
+            self.policy = policy
+            self._policy_epoch += 1
+            self._resolved_policy_cache.clear()
+
     def _resolve_effective_policy(
         self,
         policy_data: SecurityPolicy | Mapping[str, object] | None,
         policy_mode: PolicyMode,
     ) -> SecurityPolicy:
+        """Return a private copy of the merged, validated policy.
+
+        Identical request bodies reuse one validated object. The key is the
+        default-policy epoch, the mode, and the canonical request JSON. Each
+        sandbox still gets its own copy, because later updates must not leak
+        across ids. stdout and stderr are not part of the key. Replacing the
+        default policy bumps the epoch and clears the cache.
+        """
+        key = (self._policy_epoch, policy_mode.value, _policy_material_key(policy_data))
+        with self._policy_cache_lock:
+            cached = self._resolved_policy_cache.get(key)
+            if cached is not None:
+                self._resolved_policy_cache.move_to_end(key)
+        if cached is not None:
+            return cached.model_copy(deep=True)
+
         base_policy = self.policy.model_copy(deep=True)
         if policy_data is None:
-            return base_policy
-
-        if isinstance(policy_data, SecurityPolicy):
-            policy_payload: SecurityPolicy | Mapping[str, object] = policy_data
+            policy = base_policy
         else:
-            policy_payload = dict(policy_data)
-
-        if policy_mode == PolicyMode.APPEND:
-            return self.policy_engine.merge_policy(base_policy, policy_payload)
-
-        if isinstance(policy_payload, SecurityPolicy):
-            return policy_payload.model_copy(deep=True)
-
-        return SecurityPolicy.model_validate(policy_payload)
+            if isinstance(policy_data, SecurityPolicy):
+                policy_payload: SecurityPolicy | Mapping[str, object] = policy_data
+            else:
+                policy_payload = dict(policy_data)
+            if policy_mode == PolicyMode.APPEND:
+                policy = self.policy_engine.merge_policy(base_policy, policy_payload)
+            elif isinstance(policy_payload, SecurityPolicy):
+                policy = policy_payload.model_copy(deep=True)
+            else:
+                policy = SecurityPolicy.model_validate(policy_payload)
+        self.policy_engine.validate_policy(policy)
+        with self._policy_cache_lock:
+            if key[0] != self._policy_epoch:
+                return policy.model_copy(deep=True)
+            current = self._resolved_policy_cache.get(key)
+            if current is None:
+                self._resolved_policy_cache[key] = policy
+                self._resolved_policy_cache.move_to_end(key)
+                while len(self._resolved_policy_cache) > _RESOLVED_POLICY_CACHE_LIMIT:
+                    self._resolved_policy_cache.popitem(last=False)
+            else:
+                policy = current
+                self._resolved_policy_cache.move_to_end(key)
+        return policy.model_copy(deep=True)
 
     def _load_state(self) -> None:
         """Load persisted sandbox state from ``state_dir``.
@@ -349,8 +470,8 @@ class SandboxManager:
         ``<= 0`` (the default), the feature is disabled and this method is
         a no-op. Otherwise a single asyncio task runs forever in the
         background polling every ``idle_check_interval`` seconds and
-        deletes any sandbox whose ``last_active_at`` is older than
-        ``idle_timeout``.
+        deletes any idle sandbox (no in-flight operations, no running
+        background jobs, and latest activity older than ``idle_timeout``).
 
         Must be called from inside the running event loop (e.g. the
         FastAPI lifespan startup hook). Safe to call multiple times --
@@ -403,7 +524,7 @@ class SandboxManager:
         # idle_timeout / idle_check_interval by value when it was launched --
         # does not race the new one.
         await self.stop_idle_reaper()
-        self.policy = self.policy.model_copy(update={"timeout": new_timeout})
+        self._replace_default_policy(self.policy.model_copy(update={"timeout": new_timeout}))
         self.start_idle_reaper()
         return self.policy.timeout
 
@@ -437,6 +558,237 @@ class SandboxManager:
             self._idle_reaper_task = None
             self._idle_reaper_stop = None
 
+    @staticmethod
+    def _reference_active_ts_utc(ref: SandboxRef) -> datetime:
+        """Return the sandbox's latest activity timestamp normalized to UTC."""
+        reference_ts = ref.last_active_at or ref.started_at or ref.created_at
+        # Naive values are local wall time (same as created_at).
+        # astimezone() converts those, and older UTC values, to UTC.
+        return reference_ts.astimezone(timezone.utc)
+
+    async def _check_sandbox_background_activity(
+        self,
+        sandbox_id: str,
+        runtime: RuntimeAdapter,
+    ) -> tuple[int, datetime | None, bool]:
+        """Inspect background job state for idle-reaping decisions.
+
+        Returns:
+            Tuple ``(running_jobs, latest_finished_at_utc, probe_failed)``.
+            When ``runtime.is_running(sandbox_id)`` reports the sandbox is no
+            longer alive, returns ``(0, None, False)`` so stale job records
+            cannot pin a dead sandbox forever on any runtime.
+        """
+        try:
+            jobs = await runtime.list_background_jobs(sandbox_id, running_only=False)
+        except (SandboxNotFoundError, NotImplementedError):
+            return 0, None, False
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "idle reaper: failed to inspect background jobs for sandbox %s; skipping this cycle",
+                sandbox_id,
+                exc_info=True,
+            )
+            return 0, None, True
+
+        running_count = 0
+        latest_finished_at: datetime | None = None
+        for job in jobs:
+            if job.running:
+                running_count += 1
+                continue
+            if job.finished_at is not None:
+                finished_utc = job.finished_at.astimezone(timezone.utc)
+                if latest_finished_at is None or finished_utc > latest_finished_at:
+                    latest_finished_at = finished_utc
+
+        if running_count > 0:
+            try:
+                alive = await runtime.is_running(sandbox_id)
+            except SandboxNotFoundError:
+                return 0, None, False
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "idle reaper: failed to check liveness for sandbox %s; skipping this cycle",
+                    sandbox_id,
+                    exc_info=True,
+                )
+                return 0, None, True
+            if not alive:
+                return 0, None, False
+
+        return running_count, latest_finished_at, False
+
+    async def _try_claim_idle_sandbox_for_delete(
+        self,
+        sandbox_id: str,
+        *,
+        cutoff: float,
+    ) -> RuntimeAdapter | None:
+        """Atomically re-verify idleness under ``self._lock`` and enter ``DELETING``."""
+        async with self._lock:
+            ref = self._sandboxes.get(sandbox_id)
+            if ref is None or ref.phase != SandboxPhase.READY:
+                return None
+            inflight = self._inflight_ops.get(sandbox_id, 0)
+            if inflight > 0:
+                logger.info(
+                    "idle reaper: skipping sandbox %s before delete "
+                    "(reason=in_flight_ops, in_flight_ops=%d)",
+                    sandbox_id,
+                    inflight,
+                )
+                return None
+            if self._reference_active_ts_utc(ref).timestamp() >= cutoff:
+                logger.info(
+                    "idle reaper: skipping sandbox %s before delete (reason=became_active)",
+                    sandbox_id,
+                )
+                return None
+            runtime = self._runtime_for(ref)
+            ref.phase = SandboxPhase.DELETING
+            self._save_state(ref)
+            return runtime
+
+    async def _teardown_deleting_sandbox(
+        self,
+        sandbox_id: str,
+        runtime: RuntimeAdapter,
+        *,
+        idle_timeout: float | None = None,
+    ) -> None:
+        """Run runtime cleanup, audit logging, and registry removal for a ``DELETING`` sandbox."""
+        # Cleanup can wait on processes and namespace teardown. Keep it outside
+        # the global state lock so deleting one sandbox does not block unrelated
+        # sandbox operations.
+        await runtime.cleanup(sandbox_id)
+        self.policy_engine.delete_sandbox_policy(sandbox_id)
+        if idle_timeout is not None:
+            self.audit.log(
+                AuditEventType.SANDBOX_DELETED,
+                sandbox_id,
+                reason="idle_timeout",
+                idle_timeout_seconds=idle_timeout,
+            )
+        else:
+            self.audit.log(AuditEventType.SANDBOX_DELETED, sandbox_id)
+
+        async with self._lock:
+            self._sandboxes.pop(sandbox_id, None)
+            self._policies.pop(sandbox_id, None)
+            self._delete_state(sandbox_id)
+
+    def _collect_idle_candidates_unlocked(
+        self,
+        *,
+        cutoff: float,
+    ) -> list[tuple[str, RuntimeAdapter]]:
+        """Collect READY idle candidates while holding ``self._lock``."""
+        candidates: list[tuple[str, RuntimeAdapter]] = []
+        for sid, ref in self._sandboxes.items():
+            # Only consider READY sandboxes: PROVISIONING is still spinning up
+            # its bwrap / daemon; DELETING/STOPPED/ERROR have no live daemon.
+            if ref.phase != SandboxPhase.READY:
+                continue
+            try:
+                if self._reference_active_ts_utc(ref).timestamp() >= cutoff:
+                    continue
+                inflight = self._inflight_ops.get(sid, 0)
+                if inflight > 0:
+                    logger.info(
+                        "idle reaper: skipping sandbox %s "
+                        "(reason=in_flight_ops, in_flight_ops=%d)",
+                        sid,
+                        inflight,
+                    )
+                    continue
+                candidates.append((sid, self._runtime_for(ref)))
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "idle reaper: failed to inspect sandbox %s",
+                    sid,
+                )
+        return candidates
+
+    async def _reap_idle_sandboxes_once(self, *, idle_timeout: float) -> list[str]:
+        """Run one idle-reaper sweep and return the list of reaped sandbox IDs.
+
+        A sandbox is only considered idle when all three hold:
+        1. No in-flight sandbox manager operations (exec / background / file ops).
+        2. No running background jobs inside the sandbox.
+        3. Last activity (including completion of recent operations or background
+           jobs) is older than ``idle_timeout``.
+        """
+        now = datetime.now(timezone.utc)
+        cutoff = now.timestamp() - idle_timeout
+        async with self._lock:
+            candidates = self._collect_idle_candidates_unlocked(cutoff=cutoff)
+
+        if not candidates:
+            return []
+
+        reaped: list[str] = []
+        for sid, runtime in candidates:
+            running_jobs, latest_finished_at, probe_failed = (
+                await self._check_sandbox_background_activity(sid, runtime)
+            )
+            if probe_failed:
+                continue
+            if running_jobs > 0:
+                logger.info(
+                    "idle reaper: skipping sandbox %s "
+                    "(reason=running_background_jobs, running_jobs=%d)",
+                    sid,
+                    running_jobs,
+                )
+                continue
+            try:
+                if latest_finished_at is not None:
+                    async with self._lock:
+                        ref = self._sandboxes.get(sid)
+                        if (
+                            ref is not None
+                            and ref.phase == SandboxPhase.READY
+                            and latest_finished_at.timestamp()
+                            > self._reference_active_ts_utc(ref).timestamp()
+                        ):
+                            ref.last_active_at = latest_finished_at.astimezone()
+                    if latest_finished_at.timestamp() >= cutoff:
+                        logger.info(
+                            "idle reaper: skipping sandbox %s "
+                            "(reason=recent_background_job_finished, finished_at=%s)",
+                            sid,
+                            latest_finished_at.isoformat(),
+                        )
+                        continue
+
+                claimed_runtime = await self._try_claim_idle_sandbox_for_delete(
+                    sid,
+                    cutoff=cutoff,
+                )
+                if claimed_runtime is None:
+                    continue
+
+                logger.info(
+                    "idle reaper: deleting sandbox %s idle > %.1fs",
+                    sid,
+                    idle_timeout,
+                )
+                await self._teardown_deleting_sandbox(
+                    sid,
+                    claimed_runtime,
+                    idle_timeout=idle_timeout,
+                )
+                reaped.append(sid)
+            except SandboxNotFoundError:
+                # Raced with an external delete; treat as a clean teardown.
+                continue
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "idle reaper: delete_sandbox(%s) failed", sid,
+                )
+        return reaped
+
     async def _idle_reaper_loop(
         self,
         *,
@@ -447,13 +799,12 @@ class SandboxManager:
         """Per-``check_interval`` poll: delete sandboxes idle longer than
         ``idle_timeout``.
 
-        Idleness is measured against ``last_active_at`` (in-memory only),
-        falling back to ``started_at`` / ``created_at`` for sandboxes that
-        somehow have no recorded activity yet. ``DELETING`` / ``STOPPED``
-        sandboxes are skipped because they are either already on the way
-        out or carry no live daemon to reap. Per-sandbox failures are
-        swallowed (logged with stack trace) so a single broken sandbox
-        cannot stall the entire reaper.
+        Idleness requires no in-flight operations, no running background jobs,
+        and ``last_active_at`` (falling back to ``started_at`` / ``created_at``)
+        older than ``idle_timeout``. ``DELETING`` / ``STOPPED`` sandboxes are
+        skipped because they are either already on the way out or carry no live
+        daemon to reap. Per-sandbox failures are swallowed (logged with stack
+        trace) so a single broken sandbox cannot stall the entire reaper.
         """
         while True:
             try:
@@ -463,50 +814,10 @@ class SandboxManager:
             except asyncio.TimeoutError:
                 pass
 
-            now = datetime.now(timezone.utc)
-            cutoff = now.timestamp() - idle_timeout
-            async with self._lock:
-                expired_ids: list[str] = []
-                for sid, ref in self._sandboxes.items():
-                    # Only consider READY sandboxes: PROVISIONING is still
-                    # spinning up its bwrap / daemon (user code hasn't had a
-                    # chance to touch it yet, so an idle judgment would be
-                    # bogus); DELETING/STOPPED/ERROR have no live daemon to
-                    # reap.
-                    if ref.phase != SandboxPhase.READY:
-                        continue
-                    reference_ts = ref.last_active_at or ref.started_at or ref.created_at
-                    # Naive values are local wall time (same as created_at).
-                    # astimezone() converts those, and older UTC values, to UTC.
-                    reference_ts = reference_ts.astimezone(timezone.utc)
-                    if reference_ts.timestamp() < cutoff:
-                        expired_ids.append(sid)
-
-            if not expired_ids:
-                continue
-
-            logger.info(
-                "idle reaper: deleting %d sandbox(es) idle > %.1fs: %s",
-                len(expired_ids),
-                idle_timeout,
-                expired_ids,
-            )
-            for sid in expired_ids:
-                try:
-                    self.audit.log(
-                        AuditEventType.SANDBOX_DELETED,
-                        sid,
-                        reason="idle_timeout",
-                        idle_timeout_seconds=idle_timeout,
-                    )
-                    await self.delete_sandbox(sid)
-                except SandboxNotFoundError:
-                    # Raced with an external delete; treat as a clean teardown.
-                    continue
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "idle reaper: delete_sandbox(%s) failed", sid,
-                    )
+            try:
+                await self._reap_idle_sandboxes_once(idle_timeout=idle_timeout)
+            except Exception:  # noqa: BLE001
+                logger.exception("idle reaper: sweep cycle failed")
 
     def register_zombie_reaper(
         self,
@@ -558,6 +869,10 @@ class SandboxManager:
 
     def _save_state(self, sandbox: SandboxRef) -> None:
         """Persist a single sandbox's state to disk."""
+        with self._state_write_lock:
+            self._write_state_file(sandbox)
+
+    def _write_state_file(self, sandbox: SandboxRef) -> None:
         # Defend against a missing state_dir (e.g. wiped after process start):
         # mkdir only happens in ``__init__`` otherwise, so a vanished parent
         # would turn every create into an unhandled FileNotFoundError / HTTP 500.
@@ -566,8 +881,9 @@ class SandboxManager:
         path.write_text(sandbox.model_dump_json(indent=2))
 
     def _delete_state(self, sandbox_id: str) -> None:
-        path = self.state_dir / f"{sandbox_id}.json"
-        path.unlink(missing_ok=True)
+        with self._state_write_lock:
+            path = self.state_dir / f"{sandbox_id}.json"
+            path.unlink(missing_ok=True)
 
     def _get_sandbox(self, sandbox_id: str) -> SandboxRef:
         ref = self._sandboxes.get(sandbox_id)
@@ -585,6 +901,49 @@ class SandboxManager:
         lock and races with the idle reaper).
         """
         ref.last_active_at = _local_now()
+
+    @asynccontextmanager
+    async def _track_active_op(
+        self,
+        sandbox_id: str,
+        *,
+        require_ready: bool = True,
+        action_desc: str = "operate on",
+    ) -> AsyncIterator[tuple[SandboxRef, RuntimeAdapter, str]]:
+        """Track an active sandbox operation across its entire execution window.
+
+        Stamps ``last_active_at`` on entry and completion (while READY) and
+        maintains an in-flight counter so the idle reaper never kills a sandbox
+        mid-operation or immediately after a long operation finishes.
+        """
+        async with self._lock:
+            ref = self._get_sandbox(sandbox_id)
+            if require_ready and ref.phase != SandboxPhase.READY:
+                raise SandboxStateError(
+                    f"Cannot {action_desc} sandbox '{sandbox_id}': state is {ref.phase.value}"
+                )
+            if ref.phase == SandboxPhase.READY:
+                self._mark_active(ref)
+            self._inflight_ops[sandbox_id] = self._inflight_ops.get(sandbox_id, 0) + 1
+            runtime = self._runtime_for(ref)
+            runtime_name = ref.runtime
+
+        try:
+            yield ref, runtime, runtime_name
+        finally:
+            remaining = self._inflight_ops.get(sandbox_id, 0) - 1
+            if remaining <= 0:
+                self._inflight_ops.pop(sandbox_id, None)
+            else:
+                self._inflight_ops[sandbox_id] = remaining
+            current = self._sandboxes.get(sandbox_id)
+            if current is ref and current.phase == SandboxPhase.READY:
+                self._mark_active(current)
+
+    def _is_sandbox_ready_for_restart(self, sandbox_id: str) -> bool:
+        """Return whether a sandbox is still active and eligible for IPC-failure restart."""
+        ref = self._sandboxes.get(sandbox_id)
+        return ref is not None and ref.phase == SandboxPhase.READY
 
     async def create_sandbox(
         self,
@@ -608,55 +967,53 @@ class SandboxManager:
                     )
                 sandbox_id = spec.sandbox_id
             logger.info("Creating sandbox %s", sandbox_id)
-            with perf_trace.span("api.prepare", sandbox_id):
-                runtime_name = normalize_sandbox_runtime(spec.sandbox_runtime)
-                policy = self._resolve_effective_policy(policy_data, policy_mode)
-                logger.debug(
-                    "Creating sandbox %s with policy %s", sandbox_id, str(policy),
-                )
-                self.policy_engine.validate_policy(policy)
-                if runtime_name == RUNTIME_CONCH:
-                    self.policy_engine.validate_conch_policy(policy)
-                # Create sandbox ref
-                ref = SandboxRef(
-                    id=sandbox_id,
-                    phase=SandboxPhase.PROVISIONING,
-                    runtime=runtime_name,
-                    env=dict(spec.env),
-                )
-                self._sandboxes[sandbox_id] = ref
-                self._policies[sandbox_id] = policy
-                try:
-                    self._save_state(ref)
-                    self.audit.log(AuditEventType.SANDBOX_CREATED, sandbox_id)
-                    # Write resolved policy
-                    policy_path = self.policy_engine.write_sandbox_policy(
-                        sandbox_id, policy,
-                    )
-                    self.audit.log(
-                        AuditEventType.POLICY_APPLIED,
-                        sandbox_id,
-                        policy_name=policy.name,
-                    )
-                except Exception:
-                    # Roll back in-memory registration so a failed persist cannot
-                    # leave a stuck PROVISIONING orphan that idle reaper skips.
-                    self._sandboxes.pop(sandbox_id, None)
-                    self._policies.pop(sandbox_id, None)
-                    self._delete_state(sandbox_id)
-                    self.policy_engine.delete_sandbox_policy(sandbox_id)
-                    raise
-                runtime = self._runtime_for(ref)
+            # Policy parsing and the policy file stay off this lock. The
+            # string runtime is enough for a concurrent delete to pick an
+            # adapter; prepare may replace it before the process starts.
+            ref = SandboxRef(
+                id=sandbox_id,
+                phase=SandboxPhase.PROVISIONING,
+                runtime=normalize_sandbox_runtime(spec.sandbox_runtime),
+                env=dict(spec.env),
+                stdout=spec.stdout,
+                stderr=spec.stderr,
+            )
+            self._sandboxes[sandbox_id] = ref
 
-        # Runtime startup can be expensive. Do it outside the manager-wide lock
-        # so independent sandboxes can start in parallel.
+        # The gate covers only the blocking checkout. Registration stays on
+        # the loop, and the disk write waits until the sandbox is ready.
         try:
-            with perf_trace.span("api.runtime_create", sandbox_id):
-                pid = await runtime.create(
-                    sandbox_id=sandbox_id,
-                    policy_path=policy_path,
-                    env=ref.env,
+            async with self._ensure_create_semaphore():
+                deleted, pid = await asyncio.to_thread(
+                    self._prepare_and_start,
+                    ref,
+                    spec,
+                    policy_data,
+                    policy_mode,
                 )
+        except _RegistrationRolledBack as rolled_back:
+            cause = rolled_back.__cause__
+            if cause is None:
+                raise
+            raise cause from None
+        except Exception as e:
+            async with self._lock:
+                current_ref = self._sandboxes.get(sandbox_id)
+                if current_ref is not ref or ref.phase == SandboxPhase.DELETING:
+                    return ref
+                ref.phase = SandboxPhase.ERROR
+                ref.error_message = _public_start_error(
+                    e, "Sandbox backend failed to create the sandbox",
+                )
+                ref.ip_address = None
+                logger.error("Failed to create sandbox %s: %s", sandbox_id, e)
+            await asyncio.to_thread(self._save_state, ref)
+            return ref
+        if deleted:
+            return ref
+        runtime = self._runtime_for(ref)
+        ready_snapshot: SandboxRef | None = None
+        try:
             with perf_trace.span("api.finalize", sandbox_id):
                 ip_address = await self._resolve_sandbox_ip_address(
                     sandbox_id, runtime=runtime,
@@ -675,7 +1032,7 @@ class SandboxManager:
                         # 沙箱刚创建即视为最近一次活跃, 避免在第一次 exec 到来之前就被
                         # reaper 当成 idle 误杀 (理论上不会, 但显式初始化更直白)。
                         ref.last_active_at = now
-                        self._save_state(ref)
+                        ready_snapshot = ref.model_copy(deep=True)
                 if cleanup_after_create:
                     await runtime.cleanup(sandbox_id)
                 else:
@@ -686,12 +1043,137 @@ class SandboxManager:
                 if current_ref is not ref or ref.phase == SandboxPhase.DELETING:
                     return ref
                 ref.phase = SandboxPhase.ERROR
-                ref.error_message = str(e)
+                ref.error_message = _public_start_error(e, "Sandbox backend failed to create the sandbox")
                 ref.ip_address = None
                 logger.error("Failed to create sandbox %s: %s", sandbox_id, e)
-                self._save_state(ref)
+                ready_snapshot = ref.model_copy(deep=True)
+            await asyncio.to_thread(self._save_state, ready_snapshot)
+            return ref
 
+        policy = self._policies.get(sandbox_id)
+        if ready_snapshot is not None and policy is not None:
+            task = asyncio.create_task(
+                asyncio.to_thread(self._persist_created_sandbox, sandbox_id, policy)
+            )
+            self._persist_tasks.add(task)
+            task.add_done_callback(self._persist_tasks.discard)
         return ref
+
+    def _persist_created_sandbox(self, sandbox_id: str, policy: SecurityPolicy) -> None:
+        """Write state, the policy file, and audit events off the response path.
+
+        The state file is written only while the live sandbox is still ready,
+        so a stop or delete that landed first is not overwritten. A disk
+        failure leaves the running sandbox in place.
+        """
+        try:
+            with self._state_write_lock:
+                current = self._sandboxes.get(sandbox_id)
+                if current is not None and current.phase == SandboxPhase.READY:
+                    self._write_state_file(current)
+        except OSError:
+            logger.warning(
+                "Failed to persist state for sandbox %s", sandbox_id, exc_info=True,
+            )
+        try:
+            self.policy_engine.write_sandbox_policy(sandbox_id, policy)
+        except Exception:
+            logger.warning(
+                "Failed to persist policy for sandbox %s", sandbox_id, exc_info=True,
+            )
+        self.audit.log(AuditEventType.SANDBOX_CREATED, sandbox_id)
+        self.audit.log(
+            AuditEventType.POLICY_APPLIED,
+            sandbox_id,
+            policy_name=policy.name,
+        )
+
+    def _discard_registration(self, ref: SandboxRef) -> None:
+        """Drop a sandbox that never finished prepare. Safe against a concurrent delete."""
+        current = self._sandboxes.get(ref.id)
+        if current is not ref:
+            return
+        self._sandboxes.pop(ref.id, None)
+        self._policies.pop(ref.id, None)
+        self._delete_state(ref.id)
+        try:
+            self.policy_engine.delete_sandbox_policy(ref.id)
+        except OSError:
+            logger.warning(
+                "Failed to remove policy file while rolling back sandbox %s",
+                ref.id,
+                exc_info=True,
+            )
+
+    def _prepare_and_start(
+        self,
+        ref: SandboxRef,
+        spec: SandboxSpec,
+        policy_data: SecurityPolicy | Mapping[str, object] | None,
+        policy_mode: PolicyMode,
+    ) -> tuple[bool, int | None]:
+        """Resolve the policy and start the runtime on this worker thread.
+
+        The first value is true when a concurrent delete won and nothing
+        should be marked ready. Prepare failures remove the registration
+        and surface as :class:`_RegistrationRolledBack`.
+        """
+        sandbox_id = ref.id
+        try:
+            with perf_trace.span("api.prepare", sandbox_id):
+                runtime_name = normalize_sandbox_runtime(spec.sandbox_runtime)
+                policy = self._resolve_effective_policy(policy_data, policy_mode)
+                if runtime_name == RUNTIME_PROCESS and not (spec.sandbox_runtime or "").strip():
+                    if getattr(policy, "runtime", "") == RUNTIME_LITE:
+                        runtime_name = RUNTIME_LITE
+                logger.debug(
+                    "Creating sandbox %s with policy %s", sandbox_id, str(policy),
+                )
+                if runtime_name == RUNTIME_CONCH:
+                    if spec.stdout or spec.stderr:
+                        raise PolicyValidationError(
+                            "Conch does not support host stdout/stderr redirects",
+                        )
+                    self.policy_engine.validate_conch_policy(policy)
+                ref.runtime = runtime_name
+                self._policies[sandbox_id] = policy
+                policy_path = self.policy_engine.policies_dir / f"{sandbox_id}_sandbox_policy.yaml"
+        except Exception as exc:
+            self._discard_registration(ref)
+            raise _RegistrationRolledBack() from exc
+
+        if ref.phase == SandboxPhase.DELETING or self._sandboxes.get(sandbox_id) is not ref:
+            return True, None
+        runtime = self._runtime_for(ref)
+        blocking = getattr(runtime, "create_blocking", None)
+        # Process checkout receives the policy object. Conch and Lite read the
+        # YAML inside ``create`` and fail if it is still missing.
+        if blocking is None:
+            try:
+                policy_path = self.policy_engine.write_sandbox_policy(sandbox_id, policy)
+            except Exception as exc:
+                self._discard_registration(ref)
+                raise _RegistrationRolledBack() from exc
+        with perf_trace.span("api.runtime_create", sandbox_id):
+            if blocking is not None:
+                pid = blocking(
+                    sandbox_id,
+                    policy_path,
+                    ref.env,
+                    ref.stdout,
+                    ref.stderr,
+                    policy,
+                    policy_mode=policy_mode.value,
+                )
+            else:
+                pid = asyncio.run(runtime.create(
+                    sandbox_id=sandbox_id,
+                    policy_path=policy_path,
+                    env=ref.env,
+                    stdout=ref.stdout,
+                    stderr=ref.stderr,
+                ))
+        return False, pid
 
     async def get_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
@@ -713,52 +1195,69 @@ class SandboxManager:
 
     async def start_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
-            return await self._start_sandbox_unlocked(sandbox_id)
-
-    async def _start_sandbox_unlocked(self, sandbox_id: str) -> SandboxRef:
-        ref = self._get_sandbox(sandbox_id)
-        runtime = self._runtime_for(ref)
-        if ref.phase == SandboxPhase.READY:
-            if await runtime.is_running(sandbox_id):
+            ref = self._get_sandbox(sandbox_id)
+            runtime = self._runtime_for(ref)
+            if ref.phase == SandboxPhase.READY and await runtime.is_running(sandbox_id):
                 return ref
-
-        policy = self._policies.get(sandbox_id)
-        if policy is None:
+            policy = self._policies.get(sandbox_id)
+            if policy is None:
+                policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
+                if policy_path:
+                    policy = self.policy_engine.load_policy_from_file(policy_path)
+                    self._policies[sandbox_id] = policy
+                else:
+                    raise SandboxStateError(f"No policy found for sandbox {sandbox_id}")
             policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
-            if policy_path:
-                policy = self.policy_engine.load_policy_from_file(policy_path)
-            else:
-                raise SandboxStateError(f"No policy found for sandbox {sandbox_id}")
+            env = dict(ref.env)
+            stdout = ref.stdout
+            stderr = ref.stderr
 
-        policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
         if policy_path is None:
-            policy_path = self.policy_engine.write_sandbox_policy(sandbox_id, policy)
-
-        try:
-            pid = await runtime.create(
-                sandbox_id=sandbox_id,
-                policy_path=policy_path,
-                env=ref.env,
+            policy_path = await asyncio.to_thread(
+                self.policy_engine.write_sandbox_policy, sandbox_id, policy,
             )
+
+        # Creating the process waits on the daemon. Keep that off the manager
+        # lock so status and file calls are not stuck behind it.
+        try:
+            create_kwargs: dict[str, object] = {
+                "sandbox_id": sandbox_id,
+                "policy_path": policy_path,
+                "env": env,
+                "stdout": stdout,
+                "stderr": stderr,
+            }
+            if getattr(runtime, "create_blocking", None) is not None:
+                create_kwargs["policy"] = policy
+            pid = await runtime.create(**create_kwargs)
             ip_address = await self._resolve_sandbox_ip_address(
                 sandbox_id, runtime=runtime,
             )
-            ref.phase = SandboxPhase.READY
-            ref.pid = pid
-            ref.ip_address = ip_address
-            now = _local_now()
-            ref.started_at = now
-            ref.last_active_at = now
-            ref.error_message = None
         except Exception as e:
             logger.error("Failed to start sandbox %s: %s", sandbox_id, e, exc_info=True)
-            ref.phase = SandboxPhase.ERROR
-            ref.error_message = str(e)
-            ref.ip_address = None
+            async with self._lock:
+                current = self._get_sandbox(sandbox_id)
+                current.phase = SandboxPhase.ERROR
+                current.error_message = _public_start_error(
+                    e, "Sandbox backend failed to start the sandbox",
+                )
+                current.ip_address = None
+                self._save_state(current)
+                self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
+                return current
 
-        self._save_state(ref)
-        self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
-        return ref
+        async with self._lock:
+            current = self._get_sandbox(sandbox_id)
+            current.phase = SandboxPhase.READY
+            current.pid = pid
+            current.ip_address = ip_address
+            now = _local_now()
+            current.started_at = now
+            current.last_active_at = now
+            current.error_message = None
+            self._save_state(current)
+            self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
+            return current
 
     async def stop_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
@@ -782,10 +1281,19 @@ class SandboxManager:
     async def restart_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
             ref = self._get_sandbox(sandbox_id)
+            if ref.phase == SandboxPhase.DELETING:
+                raise SandboxStateError(
+                    f"Cannot restart sandbox '{sandbox_id}': state is {ref.phase.value}"
+                )
             if ref.runtime != RUNTIME_CONCH:
-                await self._stop_sandbox_unlocked(sandbox_id)
-                return await self._start_sandbox_unlocked(sandbox_id)
-            runtime = self._runtime_for(ref)
+                conch = False
+            else:
+                conch = True
+                runtime = self._runtime_for(ref)
+        if not conch:
+            await self.stop_sandbox(sandbox_id)
+            return await self.start_sandbox(sandbox_id)
+        async with self._lock:
             policy = self._policies.get(sandbox_id)
             if policy is None:
                 policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
@@ -853,33 +1361,32 @@ class SandboxManager:
             ref.phase = SandboxPhase.DELETING
             self._save_state(ref)
 
-        # Cleanup can wait on processes and namespace teardown. Keep it outside
-        # the global state lock so deleting one sandbox does not block unrelated
-        # sandbox operations.
-        await runtime.cleanup(sandbox_id)
-        self.policy_engine.delete_sandbox_policy(sandbox_id)
-        self.audit.log(AuditEventType.SANDBOX_DELETED, sandbox_id)
-
-        async with self._lock:
-            self._sandboxes.pop(sandbox_id, None)
-            self._policies.pop(sandbox_id, None)
-            self._delete_state(sandbox_id)
+        await self._teardown_deleting_sandbox(sandbox_id, runtime)
 
     async def exec_in_sandbox(
         self,
         sandbox_id: str,
         request: SandboxExecRequest,
     ) -> ExecResult:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot exec in sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
-            runtime_name = ref.runtime
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="exec in",
+        ) as (_, runtime, runtime_name):
+            return await self._exec_in_sandbox_tracked(
+                sandbox_id,
+                request,
+                runtime,
+                runtime_name,
+            )
 
+    async def _exec_in_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        request: SandboxExecRequest,
+        runtime: RuntimeAdapter,
+        runtime_name: str,
+    ) -> ExecResult:
         # One audit row per exec, emitted **after** the runtime returns so
         # the payload covers both intent (command/workdir) and outcome
         # (exit_code, stdout/stderr tail, duration, error). The earlier
@@ -895,7 +1402,11 @@ class SandboxManager:
         )
         try:
             result = await runtime.exec(sandbox_id, runtime_request)
-            if runtime_name == RUNTIME_PROCESS and _is_daemon_ipc_exec_failure(result):
+            if (
+                runtime_name == RUNTIME_PROCESS
+                and _is_daemon_ipc_exec_failure(result)
+                and self._is_sandbox_ready_for_restart(sandbox_id)
+            ):
                 logger.warning(
                     "Daemon IPC exec failed for sandbox %s (exit=%s), "
                     "restarting sandbox once",
@@ -933,14 +1444,23 @@ class SandboxManager:
         sandbox_id: str,
         request: SandboxBackgroundExecRequest,
     ) -> BackgroundExecResult:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot exec in sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="exec in",
+        ) as (_, runtime, _):
+            return await self._exec_background_in_sandbox_tracked(
+                sandbox_id,
+                request,
+                runtime,
+            )
+
+    async def _exec_background_in_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        request: SandboxBackgroundExecRequest,
+        runtime: RuntimeAdapter,
+    ) -> BackgroundExecResult:
 
         job_id = (
             generate_job_id()
@@ -999,9 +1519,11 @@ class SandboxManager:
         sandbox_id: str,
         job_id: str,
     ) -> BackgroundJobStatus:
-        async with self._lock:
-            runtime = self._runtime_for(self._get_sandbox(sandbox_id))
-        return await runtime.get_background_job(sandbox_id, job_id)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=False,
+        ) as (_, runtime, _):
+            return await runtime.get_background_job(sandbox_id, job_id)
 
     async def list_background_jobs_in_sandbox(
         self,
@@ -1009,12 +1531,14 @@ class SandboxManager:
         *,
         running_only: bool = False,
     ) -> list[BackgroundJobSummary]:
-        async with self._lock:
-            runtime = self._runtime_for(self._get_sandbox(sandbox_id))
-        return await runtime.list_background_jobs(
+        async with self._track_active_op(
             sandbox_id,
-            running_only=running_only,
-        )
+            require_ready=False,
+        ) as (_, runtime, _):
+            return await runtime.list_background_jobs(
+                sandbox_id,
+                running_only=running_only,
+            )
 
     async def kill_background_job_in_sandbox(
         self,
@@ -1022,15 +1546,25 @@ class SandboxManager:
         job_id: str,
         signal: int = 15,
     ) -> KillBackgroundJobResult:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot kill background job in sandbox '{sandbox_id}': "
-                    f"state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="kill background job in",
+        ) as (_, runtime, _):
+            return await self._kill_background_job_in_sandbox_tracked(
+                sandbox_id,
+                job_id,
+                signal,
+                runtime,
+            )
+
+    async def _kill_background_job_in_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        job_id: str,
+        signal: int,
+        runtime: RuntimeAdapter,
+    ) -> KillBackgroundJobResult:
 
         start = time.monotonic()
         try:
@@ -1070,14 +1604,25 @@ class SandboxManager:
         sandbox_path: str,
         content: bytes,
     ) -> None:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot upload to sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="upload to",
+        ) as (_, runtime, _):
+            await self._upload_file_to_sandbox_tracked(
+                sandbox_id,
+                sandbox_path,
+                content,
+                runtime,
+            )
+
+    async def _upload_file_to_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        sandbox_path: str,
+        content: bytes,
+        runtime: RuntimeAdapter,
+    ) -> None:
 
         # One audit row per upload, emitted after the call returns so the
         # payload covers both intent (path/size) and outcome (ok, error,
@@ -1200,16 +1745,25 @@ class SandboxManager:
         sandbox_id: str,
         sandbox_path: str,
     ) -> bytes:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot download from sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
-            runtime_name = ref.runtime
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="download from",
+        ) as (_, runtime, runtime_name):
+            return await self._download_file_from_sandbox_tracked(
+                sandbox_id,
+                sandbox_path,
+                runtime,
+                runtime_name,
+            )
 
+    async def _download_file_from_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        sandbox_path: str,
+        runtime: RuntimeAdapter,
+        runtime_name: str,
+    ) -> bytes:
         # Mirror of ``upload_file_to_sandbox``: a single post-result row
         # carrying intent + outcome. ``size`` is filled in on success
         # (from the actual bytes returned), 0 otherwise.
@@ -1238,8 +1792,8 @@ class SandboxManager:
             raise
         if (
             runtime_name == RUNTIME_PROCESS
-            and not result.ok
             and _is_daemon_ipc_file_op_failure(result)
+            and self._is_sandbox_ready_for_restart(sandbox_id)
         ):
             logger.warning(
                 "Daemon IPC read failed for sandbox %s (%s), restarting sandbox once",
@@ -1329,14 +1883,23 @@ class SandboxManager:
         sandbox_id: str,
         request: SandboxListRequest,
     ) -> list[dict[str, object]]:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot list files in sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="list files in",
+        ) as (_, runtime, _):
+            return await self._list_files_in_sandbox_tracked(
+                sandbox_id,
+                request,
+                runtime,
+            )
+
+    async def _list_files_in_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        request: SandboxListRequest,
+        runtime: RuntimeAdapter,
+    ) -> list[dict[str, object]]:
 
         # Fast path: ask the daemon to walk the directory in-process.
         # Saves the python3 cold start and the fork+exec that the legacy
@@ -1463,14 +2026,27 @@ class SandboxManager:
         pattern: str,
         exclude_patterns: list[str] | None = None,
     ) -> list[dict[str, object]]:
-        async with self._lock:
-            ref = self._get_sandbox(sandbox_id)
-            if ref.phase != SandboxPhase.READY:
-                raise SandboxStateError(
-                    f"Cannot search files in sandbox '{sandbox_id}': state is {ref.phase.value}"
-                )
-            self._mark_active(ref)
-            runtime = self._runtime_for(ref)
+        async with self._track_active_op(
+            sandbox_id,
+            require_ready=True,
+            action_desc="search files in",
+        ) as (_, runtime, _):
+            return await self._search_files_in_sandbox_tracked(
+                sandbox_id,
+                sandbox_path,
+                pattern,
+                exclude_patterns,
+                runtime,
+            )
+
+    async def _search_files_in_sandbox_tracked(
+        self,
+        sandbox_id: str,
+        sandbox_path: str,
+        pattern: str,
+        exclude_patterns: list[str] | None,
+        runtime: RuntimeAdapter,
+    ) -> list[dict[str, object]]:
 
         result = await runtime.search_files(
             sandbox_id,
@@ -1805,7 +2381,7 @@ class SandboxManager:
                 self.policy_engine.validate_conch_policy(candidate)
                 previous_timeout = self.policy.timeout
                 self.update_store.save(candidate)
-                self.policy = candidate
+                self._replace_default_policy(candidate)
                 default_policy = self.policy.model_dump(mode="json")
                 logger.info(
                     "default sandbox policy updated (mode=%s); "
@@ -1977,6 +2553,11 @@ class SandboxManager:
                 from jiuwenbox.server.runtime.conch import ConchRuntime
                 self._conch_runtime = ConchRuntime()
             return self._conch_runtime
+        if ref.runtime == RUNTIME_LITE:
+            if getattr(self, "_lite", None) is None:
+                from jiuwenbox.server.runtime.lite import LiteRuntime
+                self._lite = LiteRuntime()
+            return self._lite
         return self.runtime
 
 

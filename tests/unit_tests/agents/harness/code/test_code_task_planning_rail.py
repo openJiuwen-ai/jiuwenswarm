@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
 from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 from openjiuwen.harness.schema.task import TodoItem, TodoStatus
-from openjiuwen.harness.tools.todo import TodoTool
+from openjiuwen.harness.tools.todo import TodoWriteTool
 
 from jiuwenswarm.agents.harness.code.rails.code_task_planning_rail import (
     CodeTaskPlanningRail,
@@ -47,11 +48,11 @@ class FakeAgent:
         self._llm = llm
 
 
-class FakeTodoTool(TodoTool):
+class FakeTodoTool(TodoWriteTool):
     def __init__(self, todos: list[TodoItem]) -> None:
         self._card = ToolCard(
-            id="fake_todo_list",
-            name="todo_list",
+            id="fake_todo_write",
+            name="todo_write",
             description="fake todo tool",
             input_params={"type": "object", "properties": {}, "required": []},
         )
@@ -61,8 +62,9 @@ class FakeTodoTool(TodoTool):
         assert session_id
         return self.todos
 
-    def cleanup_session(self, session_id: str) -> None:
+    async def load_snapshot(self, session_id: str):
         assert session_id
+        return None
 
 
 class FakeModel:
@@ -204,7 +206,7 @@ async def test_code_task_planning_rail_injects_one_attachment_per_reminder_perio
     assert reminder.kind == "todo_reminder"
     assert reminder.metadata["delivery_sequence"] == 1
     assert "Use the task tools when the current work would benefit" in reminder.content
-    assert "todo_list to read the latest task state" in reminder.content
+    assert "Read the current todo_snapshot" in reminder.content
     assert "Locate failing behavior" not in reminder.content
     assert "Verify the fix" not in reminder.content
     assert "<!-- task-reminder-delivery:1 -->" in reminder.content
@@ -246,7 +248,7 @@ async def test_code_task_planning_rail_resets_cadence_without_removal_after_todo
         history, "sess1"
     ) is not None
 
-    await rail.after_tool_call(_ctx(agent, tool_name="todo_modify"))
+    await rail.after_tool_call(_ctx(agent, tool_name="todo_write"))
     await rail.before_model_call(_ctx(agent))
 
     assert await agent.prompt_attachment_manager.sync_to_context(
@@ -735,7 +737,7 @@ async def test_code_task_planning_rail_does_not_persist_mutable_todo_snapshot():
     assert len(reminders) == 1
     assert "Fresh task" not in reminders[0].content
     assert "Old cached task" not in reminders[0].content
-    assert "todo_list to read the latest task state" in reminders[0].content
+    assert "Read the current todo_snapshot" in reminders[0].content
 
 
 @pytest.mark.asyncio
@@ -780,3 +782,29 @@ async def test_code_task_planning_rail_preserves_canonical_state_after_invoke():
 
 def _model(client_id: str, model_name: str) -> FakeModel:
     return FakeModel(client_id, model_name)
+
+@pytest.mark.asyncio
+async def test_restored_todo_snapshot_updates_after_internal_cancellation(tmp_path):
+    rail = CodeTaskPlanningRail(enable_task_reminders=False)
+    tool = TodoWriteTool(tmp_path)
+    rail.tools = [tool]
+    agent = FakeAgent()
+    ctx = _ctx(agent)
+    before = await tool.invoke(
+        {"todos": [{"id": "verify", "content": "Verify Code mode", "status": "in_progress",
+                    "selected_model_id": "fast"}]},
+        session=ctx.session,
+    )
+    await rail.before_model_call(ctx)
+    snapshots = await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert [item.section for item in snapshots] == ["todo_snapshot"]
+    assert json.loads(snapshots[0].content) == before
+
+    await tool.cancel_pending("sess1")
+
+    await rail.before_model_call(ctx)
+    snapshots = await agent.prompt_attachment_manager.collect_for_session("sess1")
+    assert len(snapshots) == 1
+    current = json.loads(snapshots[0].content)
+    assert current["revision"] != before["revision"]
+    assert current["todos"][0]["status"] == "cancelled"

@@ -2,8 +2,8 @@ import type { LocalizedText } from './localized';
 
 export type { LocalizedText } from './localized';
 
-/** Where the card came from: bundled/installed locally or the SkillHub marketplace. */
-export type SystemPluginSource = 'local' | 'hub';
+/** Where the card came from: bundled preset, installed locally or the SkillHub marketplace. */
+export type SystemPluginSource = 'builtin' | 'local' | 'hub';
 
 /** A standalone system plugin or a bundle that carries several members. */
 export type SystemPluginKind = 'plugin' | 'bundle';
@@ -23,6 +23,8 @@ export interface SystemPluginSummary {
   displayName: LocalizedText;
   displayDescription: LocalizedText;
   tags: LocalizedText[];
+  category?: string;
+  updateTime?: number;
   avatar: string | null;
   source?: SystemPluginSource;
   origin?: 'hub' | 'user' | 'preset';
@@ -32,6 +34,13 @@ export interface SystemPluginSummary {
   installed: boolean;
   active: boolean;
   enabled: boolean;
+  /** Hub popularity fields, reserved for future UI use. */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface SystemPluginEvent {
@@ -53,6 +62,13 @@ export interface SystemPluginMember {
   installedVersion: string;
 }
 
+/** Stored load state of one installed version, used to disable unusable versions. */
+export interface SystemPluginVersionState {
+  version: string;
+  status?: 'pending' | 'active' | 'standby' | 'disabled' | 'failed' | 'uninstalling';
+  error?: string;
+}
+
 export interface SystemPluginDetail extends SystemPluginSummary {
   /** Published versions from the Hub, oldest first; local packages expose only their own. */
   versions?: string[];
@@ -62,4 +78,5 @@ export interface SystemPluginDetail extends SystemPluginSummary {
   /** Only standalone plugins declare events; a bundle uses ``systemPlugins`` instead. */
   events: SystemPluginEvent[];
   systemPlugins?: SystemPluginMember[];
+  versionStates?: SystemPluginVersionState[];
 }

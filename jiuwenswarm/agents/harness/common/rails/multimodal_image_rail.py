@@ -11,7 +11,7 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails._multimodal import should_enable_read_image_multimodal
 
 from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
-    current_multimodal_image_files,
+    multimodal_image_files_for_context,
     ensure_multimodal_image_window_mutator,
     strip_image_content_from_model_context,
 )
@@ -39,11 +39,13 @@ class MultimodalImageRail(DeepAgentRail):
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         if ctx.context is None:
             return
+        context_engine = getattr(getattr(ctx, "agent", None), "context_engine", None)
         if self._read_image_multimodal_enabled():
-            image_files = current_multimodal_image_files()
+            image_files = multimodal_image_files_for_context(ctx)
             installed = ensure_multimodal_image_window_mutator(
                 ctx.context,
                 image_files,
+                context_engine=context_engine,
             )
             if installed:
                 logger.info(
@@ -52,6 +54,7 @@ class MultimodalImageRail(DeepAgentRail):
                 )
             return
 
+        ensure_multimodal_image_window_mutator(ctx.context, [], context_engine=context_engine)
         removed = strip_image_content_from_model_context(ctx.context)
         if removed:
             logger.info(

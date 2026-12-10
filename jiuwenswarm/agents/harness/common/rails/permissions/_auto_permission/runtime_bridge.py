@@ -42,6 +42,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.persistent_audit import
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import ASK_LEVEL
 from jiuwenswarm.agents.harness.common.rails.permissions.openjiuwen_contract import (
+    build_denied_permission_response,
     build_manual_approval_required_response,
     classify_permission_result,
 )
@@ -137,6 +138,11 @@ class AutoPermissionRuntimeBridgeMixin:
         result: Any,
     ) -> Any:
         result_class = classify_permission_result(result)
+        from jiuwenswarm.runtime.client_tools import supports_host_approval
+        if result_class == "interrupt" and not supports_host_approval(invocation.ctx, self.base_rail):
+            result = build_denied_permission_response("This channel has no human approval interface.")
+            self._skip_runtime_tool(invocation, result)
+            return result
         is_runtime_context = _is_openjiuwen_runtime_context(invocation.ctx)
         if (
             is_runtime_context

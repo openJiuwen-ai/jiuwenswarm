@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppWindow, ArrowLeft, Circle, CircleCheck, Download, Ellipsis, HardDrive, Info, Loader2, LogOut, Pencil, Pin, PinOff, Play, RefreshCw, Square, Trash2, ExternalLink, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import ReactMarkdown from 'react-markdown';
 import { webRequest } from '../../services/webClient';
 import { openAssetPublish } from '../../features/assetPublishEvents';
+import { matchesAssetName } from '../../features/assetNameSearch';
 import { Pagination } from '../common/Pagination';
-import { CategoryTabs } from '../ui/CategoryTabs/CategoryTabs';
-import { EntityHeader } from '../ui/EntityHeader/EntityHeader';
+import { EntityHeader, type EntityHeaderTagItem } from '../ui/EntityHeader/EntityHeader';
 import { PageCard } from '../ui/PageCard/PageCard';
+import { PageHeader } from '../ui/PageHeader/PageHeader';
+import { PageToolbar } from '../ui/PageToolbar/PageToolbar';
+import { PageToolbarSearch } from '../ui/PageToolbarSearch/PageToolbarSearch';
+import { Tabs } from '../ui/Tabs/Tabs';
 import { Button } from '../ui/Button/Button';
 import { toast, type ToastVariant } from '../ui/Toast/toastStore';
 import {
@@ -28,6 +33,10 @@ import { marketResources } from './marketResources';
 import './AppMarketPanel.css';
 
 const PANE_HINT_DISMISSED = 'app-market-pane-hint-dismissed';
+// The plaza search runs on the server; debounce keystrokes the same way the
+// skills page does so typing does not fire one Hub request per character.
+const MARKET_SEARCH_DEBOUNCE_MS = 300;
+const INSTALLING_APPS_POLL_MS = 1000;
 
 function showNotice(content: string, variant: ToastVariant = 'success') {
   toast.open({
@@ -41,6 +50,13 @@ function showNotice(content: string, variant: ToastVariant = 'success') {
   });
 }
 
+const CLEANUP_NOTICE_KEYS: Record<string, string> = {
+  unverified_directory: 'appMarket.cleanupKeptUnverified',
+  protected_directory: 'appMarket.cleanupKeptProtected',
+  directory_in_use: 'appMarket.cleanupKeptInUse',
+  filesystem_busy: 'appMarket.cleanupFilesystemBusy',
+};
+
 interface AppInfo {
   app_id: string;
   name: string;
@@ -53,6 +69,7 @@ interface AppInfo {
   created_at?: string;
   pinned?: boolean;
   source?: string;
+  installing?: boolean;
   hub_asset_id?: string;
   artifact_sha256?: string;
   project_id?: string;
@@ -159,11 +176,20 @@ function formatBytes(value?: number | null): string {
   const units = ['B', 'KB', 'MB', 'GB'];
   let size = value;
   let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) {
+  // 取整后再判断是否进位：1048575B 按 KB 取一位小数是 1024.0，应显示为 1.0 MB。
+  while (unit < units.length - 1 && Number(size.toFixed(unit === 0 ? 0 : 1)) >= 1024) {
     size /= 1024;
     unit += 1;
   }
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+/** Size suffix for the install/update confirm prompt; empty when the Hub omits the size. */
+function confirmSizeSuffix(value?: number | null): string {
+  if (!value || value <= 0) return '';
+  // Keep the separator inside the value so the prompt reads "v1.2.3 4.0 KB" instead of
+  // "v1.2.34.0 KB", and so a missing size leaves no dangling space before the punctuation.
+  return ` ${formatBytes(value)}`;
 }
 
 function appDirectory(app: AppInfo): string {
@@ -176,6 +202,17 @@ function appDirectory(app: AppInfo): string {
 function appDescriptionParts(description: string) {
   const [summary, ...details] = description.trim().split(/\r?\n[ \t]*\r?\n/);
   return { summary, introduction: details.join('\n\n') };
+}
+
+/** Source tag shown next to the version so Hub and local apps are distinguishable. */
+function appSourceTag(app: AppInfo, t: TFunction, testId: string): EntityHeaderTagItem {
+  const hub = app.source === 'hub';
+  return {
+    label: t(hub ? 'appMarket.sourceHub' : 'appMarket.sourceLocal'),
+    testId,
+    variant: hub ? 'source-hub' : 'source-local',
+    tooltip: t(hub ? 'appMarket.sourceHubHint' : 'appMarket.sourceLocalHint'),
+  };
 }
 
 function DetailPageShell({ backLabel, onBack, children }: {
@@ -216,7 +253,7 @@ function InstalledAppDetailPage({ app, state, onBack, actions, memoryLabel }: {
         variant="card"
         avatar={{ name: app.name, iconUrl: app.icon_url }}
         title={app.name}
-        tags={[`v${app.version}`, ...(memoryLabel ? [memoryLabel] : [])]}
+        tags={[`v${app.version}`, appSourceTag(app, t, 'app-market-detail-source'), ...(memoryLabel ? [memoryLabel] : [])]}
         titleEnd={state !== 'stopped' ? <StateIcon state={state} label={t(`appMarket.states.${state}`)} /> : undefined}
         actions={actions}
       />
@@ -241,6 +278,7 @@ function InstalledAppDetailPage({ app, state, onBack, actions, memoryLabel }: {
       )}
       <dl className="app-market-detail__grid">
         <DetailRow label={t('appMarket.detail.source')} value={t(app.source === 'hub' ? 'appMarket.sourceHub' : 'appMarket.sourceLocal')} />
+        <DetailRow label={t('appMarket.detail.appId')} value={app.app_id} mono />
         <DetailRow label={t('appMarket.detail.status')} value={t(`appMarket.states.${state}`)} />
         <DetailRow label={t('appMarket.detail.directory')} value={appDirectory(app)} mono />
       </dl>
@@ -293,12 +331,10 @@ function MarketAppDetailPage({ item, detailState, onBack }: {
 
 export function AppMarketPanel({
   onEdit,
-  onDetailChange,
-  onApplicationOpenChange,
+  showPageHeader = false,
 }: {
   onEdit?: AppMarketEditHandler;
-  onDetailChange?: (open: boolean) => void;
-  onApplicationOpenChange?: (open: boolean) => void;
+  showPageHeader?: boolean;
 } = {}) {
   const { t } = useTranslation();
   const isElectron = !!window.jiuwenDesktop?.isElectron;
@@ -307,7 +343,14 @@ export function AppMarketPanel({
   const [windowHintVisible, setWindowHintVisible] = useState(() => {
     try { return localStorage.getItem(hintKey) !== '1'; } catch { return true; }
   });
-  const [activeTab, setActiveTab] = useState<Tab>('all');
+  // Entry opens on the plaza, matching skills and plugins; installed apps stay
+  // one click away under My Apps.
+  const [activeTab, setActiveTab] = useState<Tab>('market');
+  // Shared between both tabs: My Apps filters the local list, the plaza sends
+  // the trimmed keyword to Hub as `query`.
+  const [search, setSearch] = useState('');
+  const [marketQuery, setMarketQuery] = useState('');
+  const appliedMarketQuery = useRef('');
   const [activeApp, setActiveApp] = useState<(AppInfo & { instanceId: string }) | null>(null);
   const [openMenuAppId, setOpenMenuAppId] = useState<string | null>(null);
   const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null);
@@ -315,6 +358,8 @@ export function AppMarketPanel({
   const [paneExpanded, setPaneExpanded] = useState(false);
   const openRevision = useRef(0);
   const [apps, setApps] = useState<AppInfo[]>([]);
+  const [hasInstallingApps, setHasInstallingApps] = useState(false);
+  const appListRevision = useRef(0);
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
   const [listState, setListState] = useState<LoadState>('loading');
   const [pending, setPending] = useState<Record<string, PendingAction>>({});
@@ -347,6 +392,7 @@ export function AppMarketPanel({
     ? marketApps.find((app) => app.asset_id === detailTarget.id)
     : undefined;
   const detailOpen = Boolean(installedDetail || marketDetail);
+  const searchKeyword = search.trim();
 
   const resourceSnapshot = useSyncExternalStore(marketResources.subscribeCards, marketResources.getSnapshot);
   const appMemoryLabel = useCallback((appId: string) => {
@@ -373,8 +419,12 @@ export function AppMarketPanel({
   }, [instances]);
 
   const fetchApps = useCallback(async () => {
+    const revision = ++appListRevision.current;
     const data = await webRequest<{ apps?: AppInfo[] }>('app_market.list', {});
-    setApps(data.apps || []);
+    if (revision !== appListRevision.current) return;
+    const appList = data.apps || [];
+    setHasInstallingApps(appList.some(app => app.installing));
+    setApps(appList.filter(app => !app.installing));
   }, []);
 
   const fetchInstances = useCallback(async () => {
@@ -407,7 +457,7 @@ export function AppMarketPanel({
     setMarketState('loading');
     try {
       const data = await webRequest<{ items?: MarketAppInfo[]; total: number }>('app_market.market_list', {
-        query: '',
+        query: marketQuery,
         page: marketPage,
         page_size: marketPageSize,
       });
@@ -425,7 +475,7 @@ export function AppMarketPanel({
       setMarketState('error');
       showError('appMarket.marketLoadFailed', error);
     }
-  }, [marketPage, marketPageSize, showError]);
+  }, [marketPage, marketPageSize, marketQuery, showError]);
 
   // Market details are cached per asset_id and only reused while the plaza list
   // still reports the same version; installs, updates and Hub releases bump
@@ -543,7 +593,7 @@ export function AppMarketPanel({
         showNotice(t('appMarket.alreadyInstalled'), 'info');
         return;
       }
-      const size = detail.source_size ? `${(detail.source_size / 1024 / 1024).toFixed(1)} MB` : '';
+      const size = confirmSizeSuffix(detail.source_size);
       const warnings = [
         detail.has_server_script ? t('appMarket.installServerWarning') : '',
         detail.permissions?.length
@@ -631,7 +681,7 @@ export function AppMarketPanel({
       if (!window.confirm(t('appMarket.updateConfirm', {
         name: app.name,
         version: detail.version,
-        size: detail.source_size ? `${(detail.source_size / 1024 / 1024).toFixed(1)} MB` : '',
+        size: confirmSizeSuffix(detail.source_size),
       }))) return;
       const start = await webRequest<{ job_id: string }>('app_market.update', {
         app_id: app.app_id,
@@ -733,6 +783,25 @@ export function AppMarketPanel({
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!hasInstallingApps) return;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        await fetchApps();
+      } catch {
+        // Keep the current list and retry if the connection is interrupted.
+      }
+      if (!cancelled) timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    };
+    timer = window.setTimeout(poll, INSTALLING_APPS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [fetchApps, hasInstallingApps]);
+
   useEffect(() => watchAppMarketInstances(fetchInstances), [fetchInstances]);
 
   useEffect(() => {
@@ -740,14 +809,6 @@ export function AppMarketPanel({
       setDetailTarget((current) => current === detailTarget ? null : current);
     }
   }, [detailTarget, detailOpen]);
-
-  useEffect(() => {
-    onDetailChange?.(detailOpen);
-  }, [detailOpen, onDetailChange]);
-
-  useEffect(() => {
-    onApplicationOpenChange?.(Boolean(activeApp));
-  }, [activeApp, onApplicationOpenChange]);
 
   useEffect(() => {
     if (activeTab === 'market') void fetchMarket();
@@ -762,6 +823,20 @@ export function AppMarketPanel({
     if (marketDetails[marketDetail.asset_id]) return;
     void openMarketDetail(marketDetail);
   }, [marketDetail, marketDetails, openMarketDetail]);
+
+  // The plaza is paginated by Hub, so filtering has to happen server-side.
+  // Debounce typing and return to the first page only when the keyword really
+  // changed; re-entering the tab with the same keyword keeps the current page.
+  useEffect(() => {
+    const keyword = search.trim();
+    const timer = window.setTimeout(() => {
+      if (appliedMarketQuery.current === keyword) return;
+      appliedMarketQuery.current = keyword;
+      setMarketPage(1);
+      setMarketQuery(keyword);
+    }, MARKET_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const beginAction = (appId: string, action: PendingAction) => {
     if (actionLocks.current.has(appId)) return false;
@@ -855,19 +930,39 @@ export function AppMarketPanel({
     if (removeFiles && !window.confirm(t('appMarket.deleteCleanConfirm', { name: app.name }))) return;
     if (!beginAction(app.app_id, 'deleting')) return;
     try {
-      let messageKey = removeFiles ? 'appMarket.deleteCleanSuccess' : 'appMarket.removeKeepSuccess';
-      let directory = '';
-      const result = await webRequest<{ cleanup_warning?: string; work_dir?: string }>(
+      const result = await webRequest<{
+        cleanup_warning?: string;
+        cleanup_code?: string;
+        work_dir?: string;
+        preserved_dir?: string;
+      }>(
         app.source === 'hub' ? 'app_market.uninstall' : 'app_market.delete',
-        { app_id: app.app_id, remove_files: removeFiles },
+        {
+          app_id: app.app_id,
+          remove_files: removeFiles,
+          // A local app directory may be the user's project directory, so the
+          // server requires the caller to name it back before deleting files.
+          ...(removeFiles && app.source !== 'hub' ? { confirm_work_dir: appDirectory(app) } : {}),
+        },
+        // Large local trees (node_modules) can take minutes to remove.
+        removeFiles ? { timeoutMs: 180000 } : undefined,
       );
-      if (result?.cleanup_warning) {
-        messageKey = 'appMarket.uninstallCleanupWarning';
-        directory = result.work_dir || '';
-      }
+      const cleanupError = result?.cleanup_warning;
+      const cleanupKey = cleanupError ? CLEANUP_NOTICE_KEYS[result?.cleanup_code || ''] : '';
       removeInstalledApp(app.app_id);
       if (app.source === 'hub' && app.hub_asset_id) invalidateMarketDetail(app.hub_asset_id);
-      showNotice(t(messageKey, { directory }), messageKey === 'appMarket.uninstallCleanupWarning' ? 'warning' : 'success');
+      if (cleanupError) {
+        const directory = result?.work_dir || appDirectory(app);
+        const message = cleanupKey
+          ? t(cleanupKey, { directory })
+          : t('appMarket.cleanupFailed', { directory, error: cleanupError });
+        const archive = result?.preserved_dir;
+        showNotice(archive ? t('appMarket.cleanupWithArchive', { message, directory: archive }) : message, 'error');
+      } else if (removeFiles && result?.preserved_dir) {
+        showNotice(t('appMarket.deleteCleanArchived', { directory: result.preserved_dir }), 'success');
+      } else {
+        showNotice(t(removeFiles ? 'appMarket.deleteCleanSuccess' : 'appMarket.removeKeepSuccess'), 'success');
+      }
       await closeApplication(app);
       window.dispatchEvent(new Event('app-market-apps-changed'));
     } catch (error) {
@@ -1094,6 +1189,7 @@ export function AppMarketPanel({
       return appState(instanceMap.get(appId)?.state);
     };
     return apps
+      .filter((app) => matchesAssetName(searchKeyword, [app.name, app.description || '']))
       .map((app, index) => ({ app, index, state: stateOf(app.app_id) }))
       .sort((left, right) => {
         const rankDelta = rank[left.state] - rank[right.state];
@@ -1109,72 +1205,104 @@ export function AppMarketPanel({
         return left.index - right.index;
       })
       .map(({ app }) => app);
-  }, [apps, instanceMap, pending]);
+  }, [apps, instanceMap, pending, searchKeyword]);
+
+  const showListHeader = showPageHeader && !activeApp;
+  const resourceActions = (
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2" data-testid="app-market-resource-actions">
+      <AppMarketResources />
+      <button
+        type="button"
+        className="page-card-action shrink-0"
+        title={t('common.refresh')}
+        aria-label={t('common.refresh')}
+        data-testid="app-market-refresh"
+        disabled={listState === 'loading'}
+        onClick={() => {
+          if (activeTab === 'market') void fetchMarket();
+          else void refresh();
+        }}
+      >
+        <RefreshCw size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+  const selectTab = (value: Tab) => {
+    hideApplication();
+    setPaneExpanded(false);
+    setDetailTarget(null);
+    setActiveTab(value);
+  };
 
   return (
     <div className={`app-market-layout${useEmbeddedPane && activeApp && paneExpanded ? ' app-market-layout-expanded' : ''}`} data-testid="app-market-panel">
-      <div className="app-market-list flex min-h-0 flex-1 flex-col gap-5" data-testid="app-market-list">
+      <div className="app-market-list flex min-h-0 flex-1 flex-col" data-testid="app-market-list">
       {!detailOpen && (
-        <>
-      <div className="app-market-toolbar page-shell flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <CategoryTabs<Tab>
-          items={[
-            { value: 'market', label: t('appMarket.market'), testId: 'app-market-tab-plaza' },
-            { value: 'all', label: t('appMarket.myApps'), testId: 'app-market-tab-my-apps' },
-          ]}
-          value={activeTab}
-          onChange={(value) => {
-            // Re-selecting the current tab still acts as "go home": it collapses
-            // the running application pane instead of doing nothing.
-            if (value === activeTab && !activeApp && !paneExpanded && !detailTarget) return;
-            hideApplication();
-            setPaneExpanded(false);
-            setDetailTarget(null);
-            setActiveTab(value);
-          }}
-        />
-        <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="app-market-resource-actions">
-        <AppMarketResources />
-        <button
-          type="button"
-          className="page-card-action shrink-0"
-          title={t('common.refresh')}
-          aria-label={t('common.refresh')}
-          disabled={listState === 'loading'}
-          onClick={() => {
-            if (activeTab === 'market') void fetchMarket();
-            else void refresh();
-          }}
-        >
-          <RefreshCw size={16} aria-hidden="true" />
-        </button>
+        <div className="page-shell flex-none">
+          {showListHeader ? (
+            <PageHeader
+              title={t('appMarket.title')}
+              subtitle={t('appMarket.subtitle')}
+              titleTestId="app-market-page-title"
+              subtitleTestId="app-market-page-subtitle"
+            >
+              {resourceActions}
+            </PageHeader>
+          ) : resourceActions}
+          <PageToolbar className="flex-wrap" testId="app-market-toolbar">
+            <Tabs<Tab>
+              wrapperTestId="app-market-tabs"
+              className="page-tabs"
+              role="tablist"
+              items={[
+                { value: 'market', label: t('appMarket.market'), testId: 'app-market-tab-plaza' },
+                { value: 'all', label: t('appMarket.myApps'), testId: 'app-market-tab-my-apps' },
+              ]}
+              value={activeTab}
+              onChange={selectTab}
+              onReselect={activeApp ? selectTab : undefined}
+            />
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-3" data-testid="app-market-toolbar-actions">
+              <PageToolbarSearch
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                onClear={() => setSearch('')}
+                placeholder={t('appMarket.searchPlaceholder')}
+                aria-label={t('appMarket.searchPlaceholder')}
+                inputTestId="app-market-search-input"
+                wrapperTestId="app-market-search"
+                measureSelector=".app-market-list"
+                className="focus-visible:border-[color:var(--color-control-emphasis)]"
+              />
+            </div>
+          </PageToolbar>
+          {windowHintVisible && (
+            <div
+              className="flex items-center justify-between gap-3 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
+              data-testid="app-market-pane-hint"
+            >
+              <p data-testid="app-market-pane-hint-text">
+                {t(useEmbeddedPane ? 'appMarket.paneHint' : 'appMarket.desktopWindowHint')}
+              </p>
+              <Button
+                variant="quiet"
+                size="sm"
+                className="shrink-0"
+                data-testid="app-market-pane-hint-dismiss"
+                onClick={() => {
+                  setWindowHintVisible(false);
+                  try { localStorage.setItem(hintKey, '1'); } catch { /* The hint can still close for this visit. */ }
+                }}
+              >
+                {t('appMarket.gotIt')}
+              </Button>
+            </div>
+          )}
         </div>
-      </div>
-      {windowHintVisible && (
-        <div
-          className="page-shell flex items-center justify-between gap-3 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
-          data-testid="app-market-pane-hint"
-        >
-            <p data-testid="app-market-pane-hint-text">{t(useEmbeddedPane ? 'appMarket.paneHint' : 'appMarket.desktopWindowHint')}</p>
-          <Button
-            variant="quiet"
-            size="sm"
-            className="shrink-0"
-            data-testid="app-market-pane-hint-dismiss"
-            onClick={() => {
-              setWindowHintVisible(false);
-              try { localStorage.setItem(hintKey, '1'); } catch { /* The hint can still close for this visit. */ }
-            }}
-          >
-            {t('appMarket.gotIt')}
-          </Button>
-        </div>
-      )}
-        </>
       )}
       {installJob && (
         <div
-          className="page-shell flex shrink-0 items-center justify-between gap-3 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
+          className="page-shell mt-4 flex shrink-0 items-center justify-between gap-3 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
           data-testid="app-market-install-progress"
         >
           <span role="status">
@@ -1189,7 +1317,7 @@ export function AppMarketPanel({
       )}
       {installDirDialog && (
         <div
-          className="page-shell shrink-0 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
+          className="page-shell mt-4 shrink-0 rounded-md bg-secondary px-3 py-2 text-sm text-text-muted"
           data-testid="app-market-install-dir"
         >
           <label className="mb-1 block text-sm text-text-muted" htmlFor="app-market-install-dir-input">
@@ -1251,7 +1379,9 @@ export function AppMarketPanel({
           <p className="text-sm text-text-muted">{t('appMarket.marketLoadFailed')}</p>
         )}
         {activeTab === 'market' && marketState === 'success' && marketApps.length === 0 && (
-          <p className="text-sm text-text-muted">{t('appMarket.noMarketApps')}</p>
+          <p className="text-sm text-text-muted">
+            {t(searchKeyword ? 'common.noMatches' : 'appMarket.noMarketApps')}
+          </p>
         )}
         {activeTab === 'market' && marketState === 'success' && marketApps.length > 0 && (
           <div className="card-grid-auto">
@@ -1297,7 +1427,9 @@ export function AppMarketPanel({
         )}
         {activeTab !== 'market' && listState === 'loading' && <p className="text-sm text-text-muted">{t('appMarket.loading')}</p>}
         {activeTab !== 'market' && listState === 'success' && displayApps.length === 0 && (
-          <p className="text-sm text-text-muted">{t('appMarket.noApps')}</p>
+          <p className="text-sm text-text-muted">
+            {t(searchKeyword ? 'common.noMatches' : 'appMarket.noApps')}
+          </p>
         )}
         {activeTab !== 'market' && listState === 'success' && (
           <div className="card-grid-auto">
@@ -1317,6 +1449,7 @@ export function AppMarketPanel({
                   title={app.name}
                   label={[
                     `v${app.version}`,
+                    appSourceTag(app, t, 'app-market-card-source'),
                     ...(memoryLabel ? [memoryLabel] : []),
                     ...(missing ? [t('appMarket.workDirMissing')] : []),
                   ]}

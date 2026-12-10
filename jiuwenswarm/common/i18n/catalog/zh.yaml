@@ -1,5 +1,7 @@
 # 工具 / 中断用户可见模板。key 集合须与 en.yaml 一致。
 
+team.smart_permission.mixed_fallback: "本团队的成员或混合能力不支持智能审批，将保留原配置并沿用普通审批。全局智能审批偏好保持不变。"
+
 tools.send_file.silent_forbidden: "静默模式禁止 send_file_to_user；请直接用文件写入工具生成 Skill 目录，不要投递文件给用户。"
 tools.send_file.submit_failed: "提交文件失败: {error}"
 tools.send_file.team_copy_failed: "发送文件失败：无法将团队交付文件写入当前项目目录"
@@ -10,6 +12,8 @@ tools.send_file.none: "没有可发送的文件"
 tools.send_file.sent: "成功发送 {count} 个文件"
 tools.send_file.copied_to_project: "最终交付文件已位于当前项目目录："
 tools.send_file.skipped_suffix: "以下文件已在本次会话发送过，已跳过："
+
+tools.symphony.team_expert_planning_unsupported: "当前处于集群编排模式，不建议使用动态专家团。建议使用团队技能（SwarmSkill）分工。"
 
 tools.memory.group_write_forbidden: "群聊模式下禁止写入记忆文件"
 tools.memory.group_edit_forbidden: "群聊模式下禁止编辑记忆文件"
@@ -41,3 +45,5 @@ enterprise.team.recruit_constraint: "【团队人数约束】本次含组长共 
 enterprise.team.workflow_unavailable: "工作流控制不可用，发送一条消息唤醒团队后即可使用。"
 enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员已恢复为空闲状态。"
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
+
+tools.memory.channel_access_denied: "当前群聊记忆权限不允许此操作"

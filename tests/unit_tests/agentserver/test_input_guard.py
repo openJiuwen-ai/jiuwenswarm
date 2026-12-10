@@ -155,12 +155,14 @@ def test_config_parses_falsy_switch(raw):
     assert parse_input_guard_config({"enabled": raw}).enabled is False
 
 
-@pytest.mark.parametrize("raw", [0, -0.1, 1.1, "abc", None, True])
+@pytest.mark.parametrize(
+    "raw", [0, -0.1, 1.1, "abc", None, True, float("inf"), 10**400]
+)
 def test_config_rejects_invalid_ratio(raw):
     assert parse_input_guard_config({"max_input_ratio": raw}).max_input_ratio == 0.95
 
 
-@pytest.mark.parametrize("raw", [-1, "abc", None, True])
+@pytest.mark.parametrize("raw", [-1, "abc", None, True, float("inf")])
 def test_config_rejects_invalid_limits(raw):
     config = parse_input_guard_config(
         {"max_input_tokens": raw, "reserved_output_tokens": raw}
@@ -421,6 +423,7 @@ async def test_adapter_rejects_oversized_input_with_formatted_message():
     assert "1,000" in str(error)
     assert "990" in str(error)
     assert "已拦截" in str(error)
+    assert "请拆分为多次发送" in str(error)
 
 
 async def test_adapter_passes_input_within_limit():
@@ -818,6 +821,28 @@ async def test_empty_list_tool_info_does_not_fall_back_to_cards():
     )
 
     assert tokens == 0
+
+
+@pytest.mark.parametrize("has_failing_list_tool_info", [False, True])
+async def test_input_guard_card_fallback_accepts_agent_without_schema(has_failing_list_tool_info):
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    async def failing_list_tool_info():
+        raise RuntimeError("tool definitions unavailable")
+
+    def count_tools(tools):
+        assert [(tool.name, tool.parameters) for tool in tools] == [("helper", {})]
+        return 41
+
+    adapter = _adapter()
+    card = AgentCard(name="helper")
+    manager = SimpleNamespace(list=lambda: [card])
+    if has_failing_list_tool_info:
+        manager.list_tool_info = failing_list_tool_info
+    react_agent = adapter._instance.react_agent
+    react_agent.ability_manager = manager
+
+    assert await adapter._input_guard_tools_tokens(react_agent, SimpleNamespace(count_tools=count_tools)) == 41
 
 
 # ---------------------------------------------------------------------------

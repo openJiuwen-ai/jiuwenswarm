@@ -37,6 +37,21 @@ def sessions_dir(tmp_path, monkeypatch):
 
 
 
+def test_session_lists_skip_prewarm_marker_directory(sessions_dir: Path) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        collect_all_sessions_metadata,
+        get_all_sessions_metadata,
+    )
+
+    (sessions_dir / ".prewarm").mkdir()
+    (sessions_dir / "legacy.session").mkdir()
+
+    sessions, total = get_all_sessions_metadata(limit=1)
+    assert total == 1
+    assert [session["session_id"] for session in sessions] == ["legacy.session"]
+    assert [session["session_id"] for session in collect_all_sessions_metadata()] == ["legacy.session"]
+
+
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -110,6 +125,43 @@ class TestAutoTitle:
         assert _auto_title("") == ""
         assert _auto_title("   ") == ""
 
+    @staticmethod
+    def test_strips_upload_block_keeps_user_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("总结\n【上传文档】\n@/x/a.pdf") == "总结"
+
+    @staticmethod
+    def test_pure_upload_uses_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("【上传文档】\n@/.../todo.json") == "todo.json"
+
+    @staticmethod
+    def test_collapsed_upload_title_uses_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("【上传文档】 @/.../todo.json") == "todo.json"
+
+    @staticmethod
+    def test_collapsed_upload_after_query_keeps_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("总结 【上传文档】 @/x/a.pdf") == "总结"
+
+    @staticmethod
+    def test_quoted_upload_path_basename():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title('【上传文档】\n@"/u/my brief.pdf"') == "my brief.pdf"
+
+    @staticmethod
+    def test_preserves_inline_upload_marker_in_query():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        text = "请解释“【上传文档】”这个词在普通文本中的含义"
+        assert _auto_title(text) == text
+
 
 @pytest.mark.parametrize("initialized", [True, False], ids=["existing-session", "implicit-create"])
 @pytest.mark.parametrize(
@@ -128,10 +180,14 @@ class TestAutoTitle:
         ("/debug", "/debug"),
         ("/debug   ", "/debug"),
         ("ordinary message", "ordinary message"),
+        ("总结\n【上传文档】\n@/x/a.pdf", "总结"),
+        ("【上传文档】\n@/.../todo.json", "todo.json"),
+        ("【上传文档】 @/.../todo.json", "todo.json"),
     ],
     ids=[
         "debug", "whitespace", "injected-tags", "truncate", "literal",
         "lookalike", "bare", "bare-spaces", "ordinary",
+        "upload-with-query", "pure-upload", "collapsed-upload",
     ],
 )
 def test_auto_title_strips_only_debug_directive(sessions_dir, initialized, user_content, expected_title):
@@ -2484,13 +2540,15 @@ class TestLazyMigrationOnRead:
         # 准备 project_store: 创建一个有路径的项目
         root = tmp_path / "agent"
         root.mkdir()
+        project_dir = tmp_path / "legacy_app"
+        project_dir.mkdir()
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.project_store.get_agent_root_dir",
             lambda: root,
         )
         from jiuwenswarm.server.runtime.session import project_store
         project_store.invalidate_cache()
-        proj = project_store.create_project("P", "E:\\legacy_app")
+        proj = project_store.create_project("P", str(project_dir))
 
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2501,7 +2559,7 @@ class TestLazyMigrationOnRead:
         sdir = sessions_dir / "s_legacy"
         sdir.mkdir()
         (sdir / "metadata.json").write_text(
-            json.dumps({"session_id": "s_legacy", "project_dir": "E:\\legacy_app"}),
+            json.dumps({"session_id": "s_legacy", "project_dir": str(project_dir)}),
             encoding="utf-8",
         )
         _METADATA_CACHE.pop("s_legacy", None)
@@ -2510,7 +2568,7 @@ class TestLazyMigrationOnRead:
         _drain_queue()
         assert data["project_id"] == proj.project_id
         # project_dir 保留不变
-        assert data["project_dir"] == "E:\\legacy_app"
+        assert data["project_dir"] == str(project_dir)
         # 写盘后磁盘也有 project_id
         assert _read_json(sdir / "metadata.json")["project_id"] == proj.project_id
 
@@ -3621,3 +3679,147 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
 
     assert get_session_equipment("sess_expert", cache_bust=True)["agent_template_name"] == "pkg-a"
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
+
+
+def test_preset_mcp_applied_is_saved_and_kept_when_omitted(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_equipment,
+        init_session_metadata,
+        save_session_equipment,
+    )
+
+    init_session_metadata(
+        session_id="sess_preset",
+        channel_id="web",
+        user_id="user_1",
+        title="preset",
+    )
+    save_session_equipment(
+        "sess_preset",
+        mcp=["preset-a"],
+        preset_mcp_applied=["preset-a", "preset-a", " preset-b "],
+    )
+    assert get_session_equipment("sess_preset")["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert get_session_equipment("sess_preset")["mcp"] == ["preset-a"]
+
+    save_session_equipment("sess_preset", plugin_names=["memory"])
+    saved = get_session_equipment("sess_preset", cache_bust=True)
+    assert saved["plugin_names"] == ["memory"]
+    assert saved["preset_mcp_applied"] == ["preset-a", "preset-b"]
+    assert _read_json(sessions_dir / "sess_preset" / "metadata.json")["session_equipment"][
+        "preset_mcp_applied"
+    ] == ["preset-a", "preset-b"]
+
+
+def test_update_creates_metadata_with_session_language(sessions_dir):
+    """metadata 创建分支必须持久化 session_language（issue 7491 补充发现 A）。"""
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+        update_session_metadata,
+    )
+
+    update_session_metadata(session_id="lang-first", session_language="zh")
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-first", cache_bust=True)
+    assert meta["session_language"] == "zh"
+
+
+def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
+    """首轮 chat 回合的用户记录固化会话语言；入口解析只读沿用存值。"""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        bind_preferred_language_memo,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _resolve_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_history
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        flush_pending_writes,
+        get_session_metadata,
+    )
+
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions_dir)
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="zh"):
+        session_history.append_history_record(
+            session_id="lang-fixed",
+            request_id="lang-fixed-r1",
+            channel_id="web",
+            role="user",
+            content="请用中文回答。",
+            timestamp=1.0,
+        )
+    assert session_history.flush_pending_writes(5)
+    assert flush_pending_writes(5)
+
+    meta = get_session_metadata("lang-fixed", cache_bust=True)
+    assert meta["session_language"] == "zh"
+    assert _resolve_session_language("lang-fixed", "en") == "zh"
+
+
+def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
+    """入口解析不得产生 metadata 写副作用（issue 7491 CI 回归）。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        _resolve_session_language,
+    )
+    from jiuwenswarm.server.runtime.session import session_metadata as sm
+
+    writes: list[dict] = []
+    monkeypatch.setattr(sm, "update_session_metadata", lambda **kw: writes.append(kw))
+
+    assert _resolve_session_language("lang-readonly", "en") == "en"
+    assert writes == []
+    assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()
+
+
+@pytest.mark.parametrize("role", ["agent", "team"])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_rebind_preserves_role_and_phase_when_changing_environment(sessions_dir, role, phase):
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(
+        session_id="rebind-mode", channel_id="tui", mode=f"{role}.work.{phase}", work_mode="work",
+    )
+    _drain_queue()
+    before = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    metadata.rebind_session_project(
+        session_id="rebind-mode", project_id="new", project_dir="/next", work_mode="code",
+    )
+    assert metadata.get_session_metadata("rebind-mode")["mode"] == f"{role}.code.{phase}"
+    # A queued snapshot must not restore the old environment or canonical mode.
+    metadata._write_metadata_sync(
+        "rebind-mode", before, metadata._MetadataWriteOptions(preserve_rebound_fields=True),
+    )
+    saved = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    assert saved["mode"] == f"{role}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+
+
+@pytest.mark.parametrize("role,other", [("agent", "team"), ("team", "agent")])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_tui_role_commit_precedes_rebind_and_stale_queue(sessions_dir, monkeypatch, role, other, phase):
+    from queue import Queue
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(session_id="role-commit", channel_id="tui",
+                                   mode=f"{role}.work.{phase}", work_mode="work")
+    _drain_queue()
+    queue = Queue()
+    monkeypatch.setattr(metadata, "_METADATA_QUEUE", queue)
+    monkeypatch.setattr(metadata, "_ensure_worker_started", lambda: None)
+    metadata.update_session_metadata(session_id="role-commit", title="Pending title")
+    metadata.sync_session_request_metadata(session_id="role-commit", channel_id="tui",
+                                           mode=f"{other}.work.{phase}", explicit_mode_provided=True)
+    disk = sessions_dir / "role-commit" / "metadata.json"
+    assert json.loads(disk.read_text())["mode"] == f"{other}.work.{phase}"
+    metadata.rebind_session_project(session_id="role-commit", project_id="new",
+                                    project_dir="/next", work_mode="code")
+    while not queue.empty():
+        sid, snapshot, options = queue.get_nowait()
+        metadata._write_queued_metadata(sid, snapshot, options)
+        queue.task_done()
+    saved = json.loads(disk.read_text())
+    assert saved["mode"] == f"{other}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+    assert saved["title"] == "Pending title"

@@ -8,10 +8,11 @@ import { isEnterprise } from '../edition';
 import { useSessionStore } from './sessionStore';
 import { conversationKey } from './chatStore';
 import { useTeamSelectorStore } from './teamSelectorStore';
-import type { TeamTask, TeamTaskStatus } from './sessionStore';
+import type { SessionRuntime, TeamTask, TeamTaskStatus } from './sessionStore';
 import type { TeamSnapshotPayload } from './teamSelectorStore';
 import { resolveOrganizationTeamIdentity } from '../features/teamOrganization/teamIdentity';
-import { isDepartedTeamMemberStatus } from '../features/teamMemberDeparture';
+import { isDepartedTeamMemberStatus, readSnapshotRoster } from '../features/teamMemberDeparture';
+import { mergeRestoredTeamRoster } from '../features/teamRosterRestore';
 
 const TEAM_TASK_STATUSES = new Set<TeamTaskStatus>([
   'pending',
@@ -51,7 +52,8 @@ function normalizeTaskStatus(value: unknown): TeamTaskStatus {
 export function applyTeamSnapshotToSession(
   sessionId: string,
   teamId: string,
-  snapshot: TeamSnapshotPayload | null | undefined
+  snapshot: TeamSnapshotPayload | null | undefined,
+  ownerRosterAtRequest?: Pick<SessionRuntime, 'teamMembers' | 'teamDepartedMembers'>,
 ): void {
   if (!sessionId) return;
   const team = useTeamSelectorStore.getState().runtimes[sessionId]?.teams.find((item) => item.team_id === teamId);
@@ -113,6 +115,23 @@ export function applyTeamSnapshotToSession(
   // team_id 是 workflow 名、不会被 expertTeamId 认领——镜像 worker 只存在于 owner
   // 主投影，各专家投影互不相通，切换 Team 不会读到上一个 Team 的镜像成员。
   const currentStore = useSessionStore.getState();
+  const current = currentStore.getRuntime(sessionId);
+  // Reopening may restore the owner before its default selector request returns.
+  // Actual team switches and legacy payloads retain the full replacement below.
+  let refreshedOwner: ReturnType<typeof mergeRestoredTeamRoster> | undefined;
+  if (team?.is_owner && ownerRosterAtRequest && snapshot?.members_source && current) {
+    const roster = readSnapshotRoster(snapshot, current.teamMembers, current.teamDepartedMembers);
+    if (roster) {
+      refreshedOwner = mergeRestoredTeamRoster({
+        members: roster.members,
+        departedMembers: roster.departedMembers,
+        rosterSnapshotSource: roster.source,
+        snapshotDepartedIds: roster.reportedDepartedIds,
+      }, ownerRosterAtRequest, current);
+    } else {
+      refreshedOwner = { members: current.teamMembers, departedMembers: current.teamDepartedMembers };
+    }
+  }
   // In-service plus departed is the full set the snapshot already knows. A
   // mirrored worker can sit in one projection locally while the snapshot
   // reports it on the other side; both mirrors must exclude by the union or
@@ -120,24 +139,35 @@ export function applyTeamSnapshotToSession(
   const snapshotAllIds = new Set(
     [...members, ...departedMembers].map((member) => member.member_id)
   );
-  const mirroredMembers = (currentStore.getRuntime(sessionId)?.teamMembers ?? []).filter(
+  const mirroredMembers = (current?.teamMembers ?? []).filter(
     (member) => member.workflow_run_id && !snapshotAllIds.has(member.member_id)
   );
-  const projectedMembers = [...mirroredMembers, ...members];
-  currentStore.setTeamMembers(sessionId, projectedMembers);
+  const projectedMembers = refreshedOwner?.members ?? [...mirroredMembers, ...members];
+  // 企业版只有在快照完全不含名册信息（members / departed 都为空）时才视为
+  // 「名册未知」，保留现有成员；全队已离队是明确的空名册，照常替换。
+  // 个人版仍按完整替换语义处理。
+  if (!isEnterprise() || allMembers.length > 0) {
+    currentStore.setTeamMembers(sessionId, projectedMembers);
+  }
   // teamDepartedMembers 同样不能全量替换：镜像 worker 离队后只活在这条投影里
   // （shutdown 事件写入，见 rememberDepartedTeamMember），快照不带它的身份记录，
   // 清掉后任务卡与 @ 提及会退化为裸 member_id。
-  const mirroredDeparted = (currentStore.getRuntime(sessionId)?.teamDepartedMembers ?? []).filter(
+  const mirroredDeparted = (current?.teamDepartedMembers ?? []).filter(
     (member) => member.workflow_run_id && !snapshotAllIds.has(member.member_id)
   );
-  currentStore.setTeamDepartedMembers(sessionId, [...mirroredDeparted, ...departedMembers]);
+  currentStore.setTeamDepartedMembers(
+    sessionId, refreshedOwner?.departedMembers ?? [...mirroredDeparted, ...departedMembers],
+  );
   if (!isEnterprise()) {
     currentStore.setTeamTasks(sessionId, tasks);
     return;
   }
   if (projectedMembers.length === 0) {
-    currentStore.setTeamTasks(sessionId, []);
+    // 空快照同时意味着「名单未知」，不能再据此清掉已有的任务板。
+    const knownMembers = currentStore.getRuntime(sessionId)?.teamMembers ?? [];
+    if (knownMembers.length === 0) {
+      currentStore.setTeamTasks(sessionId, []);
+    }
     return;
   }
   if (tasks.length === 0) {

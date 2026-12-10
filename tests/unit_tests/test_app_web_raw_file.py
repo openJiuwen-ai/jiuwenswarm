@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sys
 import threading
-import types
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,19 +21,63 @@ from jiuwenswarm.agents.harness.common.tools.web_file_download import (
     WebFileDownloadManager,
 )
 
-bootstrap_module = types.ModuleType("jiuwenswarm.agents.harness.team.bootstrap")
-bootstrap_module.configure_agent_teams_home = lambda: None
-sys.modules.setdefault(bootstrap_module.__name__, bootstrap_module)
-
-from jiuwenswarm.channels.web.app_web import _SpaStaticHandler, _format_ws_diagnostics
+# Avoid Team bootstrap during this Web-only import without leaving an incomplete
+# module in sys.modules for later Team and visibility tests.
+with patch("jiuwenswarm.agents.harness.team.bootstrap.configure_agent_teams_home"):
+    from jiuwenswarm.channels.web.app_web import _SpaStaticHandler, _format_ws_diagnostics
 
 _PERSONAL_HOST_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+
+
+@pytest.fixture(autouse=True)
+def _pin_personal_edition(monkeypatch: pytest.MonkeyPatch):
+    """CSP 沙箱头是个人版行为：企业版（JIUWENSWARM_EDITION=enterprise）不加
+    CSP。CI 环境可能携带企业版变量，这里固定为个人版语义以保证用例确定性
+    （!10678 UT FAILED 定位）。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "community")
 
 
 def test_format_ws_diagnostics_forwards_parts_and_fields():
     assert _format_ws_diagnostics({"client": "127.0.0.1"}, reason="peer closed") == (
         "client='127.0.0.1' reason='peer closed'"
     )
+
+
+def test_raw_file_rejects_registered_filesystem_root(tmp_path):
+    agent_root = tmp_path / "agent"
+    agent_root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (agent_root / "projects.json").write_text(
+        json.dumps({"projects": [{"project_id": "root", "project_dir": str(Path(tmp_path.anchor))}]}),
+        encoding="utf-8",
+    )
+
+    class Handler(_SpaStaticHandler):
+        project_root = agent_root / "workspace"
+        workspace_root = agent_root
+        agent_teams_root = tmp_path / "agent-teams"
+        logs_root = tmp_path / "logs"
+        auto_harness_root = tmp_path / "auto-harness"
+        api_target = ""
+        ws_target = ""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        connection = HTTPConnection("127.0.0.1", server.server_port)
+        connection.request("GET", f"/file-api/raw-file?path={quote(str(outside))}")
+        response = connection.getresponse()
+        try:
+            assert response.status == 403
+            assert response.read() != b"secret"
+        finally:
+            connection.close()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def test_raw_file_serves_persisted_session_image(tmp_path):

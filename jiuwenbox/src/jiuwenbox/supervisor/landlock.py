@@ -86,6 +86,26 @@ def encode_landlock_payload(policy: SecurityPolicy) -> str:
     return base64.urlsafe_b64encode(raw).decode()
 
 
+def extend_landlock_payload(payload: str, mounts: list[dict]) -> str:
+    """Add checkout mounts to a payload already encoded for the parked template.
+
+    ``mounts`` are ``{"dst", "ro"}`` specs. The template rules stay in place;
+    only the new sandbox paths are appended.
+    """
+    raw = json.loads(base64.urlsafe_b64decode(payload.encode()))
+    read_only = list(raw.get("read_only") or [])
+    read_write = list(raw.get("read_write") or [])
+    for item in mounts:
+        if item["ro"]:
+            read_only.append(item["dst"])
+        else:
+            read_write.append(item["dst"])
+    raw["read_only"] = _dedupe(read_only)
+    raw["read_write"] = _dedupe(read_write)
+    encoded = json.dumps(raw, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode()
+
+
 def _dedupe(values: list[str]) -> list[str]:
     result: list[str] = []
     for value in values:

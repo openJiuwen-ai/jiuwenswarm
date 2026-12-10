@@ -6,6 +6,10 @@
 
 ### 已实现功能
 
+#### 插件轨迹范围选择
+
+SwarmSkill 插件可从右侧面板请求当前会话的轨迹框选；诊断入口关闭或切换会话时取消待处理选择。桥接权限由宿主授予，其他插件默认关闭。使用不透明源 sandbox 时，插件需发送页面令牌和专属回复端口，须配套更新插件通信脚本。
+
 #### 🎬 设计
 - **工作流画布**：用户提示 → 简报 → 分镜 → 角色与场景设定 → R2V 镜头 → 合成，支持逐节点修改与重跑
 - **智能体**：唯一的 Director，以及各节点 Leaf DeepAgent
@@ -118,9 +122,11 @@ npm run dev
 
 ### 启动后端
 
+后端由 `jiuwenswarm-app` 编排启动（AgentServer + Gateway）。Gateway 在 `WEB_PORT`（默认 `19000`）提供 `/api` 与 `/ws` 接口，即上文 vite 代理指向的后端地址。
+
 ```bash
-cd jiuwenswarm
-PORT=19000 python -m jiuwenswarm.api.app
+# 在仓库根目录执行（不要 cd 进 jiuwenswarm 子目录）
+uv run jiuwenswarm-app
 ```
 
 ## 后端 API 要求
@@ -212,7 +218,7 @@ PORT=19000 python -m jiuwenswarm.api.app
 
 `npm run dev` 时，前端会把 `/ws` 的请求与响应写入本地日志文件，用于排查通信问题：
 
-- 日志文件：`jiuwenswarm/channels/web/frontend/logs/ws-dev.log`
+- 日志文件：`~/.jiuwenswarm/profile/agent/.logs/ws-dev.log`
 - 每行一条 JSON（JSONL）
 - 记录方向：
   - `payload.direction = "outgoing"`：前端发送的 `req`

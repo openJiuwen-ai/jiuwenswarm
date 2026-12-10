@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from jiuwenswarm.server.worker import capabilities, runtime_backend, runtime_bootstrap, telemetry
@@ -18,6 +19,32 @@ from jiuwenswarm.server.worker.signals import RuntimeSignalSink
 
 logger = logging.getLogger(__name__)
 _STARTUP_FAILURE_CLEANUP_TIMEOUT = 5.0
+
+_STAGE_SPAN_NAMES = {
+    "runtime_imports_ready": "startup.phase.runtime_imports_ready",
+    "extension_manager_created": "startup.phase.extension_manager_created",
+    "extensions_loaded": "startup.phase.extensions_loaded",
+    "runtime_constructed": "startup.phase.runtime_constructed",
+    "runtime_started": "startup.phase.runtime_started",
+    "observability_installed": "startup.phase.observability_installed",
+    "proactive_engine_initialized": "startup.post.proactive_engine",
+    "ready": "startup.post.ready",
+}
+
+
+def _trace_recorder(trace_state: dict[str, Any] | None) -> Any:
+    """Return the active recorder without importing lifecycle while disabled."""
+    if not trace_state:
+        return None
+    settings = trace_state.get("settings")
+    if settings is None or not getattr(settings, "enabled", False):
+        return None
+    try:
+        from jiuwenswarm.runtime_trace.lifecycle import current_recorder
+
+        return current_recorder()
+    except Exception:  # noqa: BLE001 - tracing must not affect startup
+        return None
 
 
 async def _cold_load_logging_levels() -> None:
@@ -45,10 +72,12 @@ async def _cold_load_logging_levels() -> None:
 
 async def start_worker_runtime(
     host: str, port: int, signals: RuntimeSignalSink, *, on_constructed: Any = None,
+    trace_state: dict[str, Any] | None = None,
 ) -> WorkerRuntime:
     """Run measured preparation; signals alone determine chat readiness."""
     measurements = telemetry.StartupTelemetry()
     local_owner: WorkerRuntime | None = None
+    startup_t0 = time.monotonic()
 
     async def retain(server: object) -> WorkerRuntime:
         nonlocal local_owner
@@ -58,7 +87,8 @@ async def start_worker_runtime(
     try:
         async with measurements.monitor():
             return await _start_worker_runtime(
-                host, port, signals, on_constructed=on_constructed or retain, measurements=measurements,
+                host, port, signals, on_constructed=on_constructed or retain,
+                measurements=measurements, startup_t0=startup_t0, trace_state=trace_state,
             )
     except BaseException:
         # The resident service cleans up any server handed to its callback.
@@ -108,11 +138,87 @@ async def _cleanup_failed_startup(runtime: WorkerRuntime) -> None:
 async def _start_worker_runtime(
     host: str, port: int, signals: RuntimeSignalSink, *, on_constructed: Any = None,
     measurements: telemetry.StartupTelemetry | None = None,
+    startup_t0: float | None = None,
+    trace_state: dict[str, Any] | None = None,
 ) -> WorkerRuntime:
     measurements = measurements or telemetry.StartupTelemetry()
+    startup_t0 = time.monotonic() if startup_t0 is None else startup_t0
+    last_stage_mono = time.monotonic_ns()
+
+    def log_startup_stage(stage: str) -> None:
+        nonlocal last_stage_mono
+        logger.info(
+            "[Worker] startup stage=%s run_elapsed=%.2fs",
+            stage,
+            time.monotonic() - startup_t0,
+        )
+        recorder = _trace_recorder(trace_state)
+        name = _STAGE_SPAN_NAMES.get(stage)
+        if recorder is None or name is None:
+            return
+        now_mono = time.monotonic_ns()
+        parent = recorder.startup_handle
+        if parent is not None and parent.ended:
+            parent = None
+        handle = recorder.start(
+            name,
+            parent=parent,
+            level="normal",
+            mono_start=last_stage_mono,
+            attributes={"runtime.stage": stage},
+        )
+        recorder.end(
+            handle,
+            "success",
+            mono_end=now_mono,
+            attributes={"runtime.stage": stage},
+        )
+        recorder.last_stage_mono = now_mono
+        last_stage_mono = now_mono
+
+    clock = (trace_state or {}).get("clock")
+    if clock is not None:
+        clock.mark("preload_begin")
+    # The first config read imports openjiuwen.symphony (tens of seconds on a
+    # cold cache). Start it before Runtime construction so it overlaps startup
+    # instead of blocking the event loop on the first request.
+    from jiuwenswarm.common.config import start_config_warm_up
+
+    start_config_warm_up()
     await _cold_load_logging_levels()
-    await asyncio.to_thread(runtime_backend.preload_runtime_backend)
+    try:
+        await asyncio.to_thread(runtime_backend.preload_runtime_backend)
+    except BaseException:
+        # The phase never completed. Record its end mark and the failure so a
+        # later failure attach can show where the startup time went instead of
+        # leaving one unexplained multi-second gap under the startup root.
+        if clock is not None:
+            clock.failed_phase = "preload"
+        raise
+    finally:
+        if clock is not None:
+            clock.mark("preload")
+    if trace_state is not None and clock is not None:
+        settings = trace_state.get("settings")
+        if settings is not None and getattr(settings, "enabled", False):
+            try:
+                from jiuwenswarm.runtime_trace.lifecycle import (
+                    attach_runtime_trace,
+                )
+
+                attach_runtime_trace(
+                    role="worker",
+                    settings=settings,
+                    clock=clock,
+                    worker_instance=trace_state.get("instance"),
+                    generation=trace_state.get("generation"),
+                )
+            except Exception:  # noqa: BLE001 - trace must not block startup
+                logger.warning(
+                    "[Worker] runtime trace attach failed", exc_info=True
+                )
     await asyncio.sleep(0)
+    log_startup_stage("runtime_imports_ready")
     measurements.stage("runtime_imports_ready")
     runtime: WorkerRuntime | None = None
 
@@ -128,11 +234,13 @@ async def _start_worker_runtime(
     server = await runtime_bootstrap.construct_runtime_server(
         host, port, on_constructed=retain_constructed, telemetry=measurements,
     )
+    log_startup_stage("runtime_constructed")
     if runtime is None:
         raise RuntimeError("Runtime construction did not publish its cleanup owner")
     from jiuwenswarm.extensions_v2.assembly import install_extensions
 
     await install_extensions(server)
+    log_startup_stage("extensions_loaded")
     measurements.stage("extensions_v2_installed")
     runtime_bootstrap.bind_runtime_signals(server, signals)
     # Prewarm exec: credential references once per process BEFORE the server
@@ -142,8 +250,12 @@ async def _start_worker_runtime(
     from jiuwenswarm.common.config import get_config_raw
     from jiuwenswarm.common.credentials import prewarm_from_config
 
-    await asyncio.to_thread(prewarm_from_config, get_config_raw())
+    def _prewarm_credentials() -> None:
+        prewarm_from_config(get_config_raw())
+
+    await asyncio.to_thread(_prewarm_credentials)
     await server.start(bind_transport=False)
+    log_startup_stage("runtime_started")
     measurements.stage("runtime_started")
     telemetry.install_runtime_observability(server)
     from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
@@ -151,18 +263,74 @@ async def _start_worker_runtime(
     )
 
     install_session_token_usage_subagent_hook()
+    log_startup_stage("observability_installed")
     measurements.stage("observability_installed")
     await capabilities.start_optional_preparation(runtime, signals, measurements)
+    _start_profile_prewarm(runtime)
     measurements.stage("runtime_host_installed")
     from jiuwenswarm.server.agent_http_server import start_http_if_enabled
+    from jiuwenswarm.server.startup_switches import http_mtls_required
 
+    mtls_required = http_mtls_required()
     try:
         app_services = getattr(server, "app_services", None)
         if app_services is not None:
             await start_http_if_enabled(app_services)
+        elif mtls_required:
+            raise RuntimeError("AgentServer mTLS requires HTTP application services")
     except Exception as exc:  # noqa: BLE001
+        if mtls_required:
+            raise
         logger.warning("[AgentHTTPServer] start failed: %s", exc)
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
+    log_startup_stage("ready")
     return runtime
+
+
+def _start_profile_prewarm(runtime: WorkerRuntime) -> None:
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.server.worker.profile_prewarm import ProfilePrewarmer
+
+    preparation = getattr(runtime.server, "_preparation_registry", None)
+    if preparation is None:
+        return
+    manager = runtime.server.get_agent_manager()
+
+    async def prepare(mode: str, channel_id: str, config: dict) -> Any:
+        import sys
+        from jiuwenswarm.server.worker.profile_prewarm import prewarm_checkpoint
+
+        await prewarm_checkpoint()
+        if getattr(sys, "frozen", False):
+            # Frozen uses idle preparation, never Source's parallel SDK strategy.
+            # The accepted import can finish; the next checkpoint yields to input.
+            from jiuwenswarm.server.worker.import_preparation import ModuleImportTask
+
+            if runtime.idle_import is None or runtime.idle_import.failed:
+                runtime.idle_import = ModuleImportTask(("trafilatura.settings",), name="idle-trafilatura")
+                runtime.idle_import.start()
+            await runtime.idle_import.wait()
+            await prewarm_checkpoint()
+        manager = runtime.server.get_agent_manager()
+        agent = await manager.get_agent(channel_id=channel_id, mode=mode,
+                                        sub_mode="normal" if mode == "code" else None)
+        if agent is None:
+            raise RuntimeError("profile does not support model preparation")
+        await prewarm_checkpoint()
+        return await agent.prepare_kernel(mode=mode, config_base=config)
+
+    runtime.profile_prewarmer = ProfilePrewarmer(
+        get_config=get_config, prepare=prepare, admission=preparation,
+        stop_event=runtime.stop_event,
+    )
+    # Runtime owns the full foreground turn. Pause this optional profile with
+    # a token distinct from startup priority released at the actual SDK entry.
+    manager.set_preparation_admission(runtime.profile_prewarmer)
+    # pylint: disable-next=protected-access
+    runtime.server._profile_prewarmer = runtime.profile_prewarmer
+    try:
+        runtime.profile_prewarmer.start()
+    except Exception as exc:  # noqa: BLE001 - optional preparation cannot fail required startup
+        logger.warning("[Worker] profile prewarm not started: %s", type(exc).__name__)

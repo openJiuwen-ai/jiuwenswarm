@@ -443,7 +443,10 @@ function buildCellData(workbook: Workbook, cell: Cell, palette: string[], regist
 
   if (isFormulaValue(value)) {
     formula = 'formula' in value ? value.formula : cell.formula;
-    displayValue = value.result === undefined ? `=${formula}` : value.result;
+    const cached = value.result === undefined ? `=${formula}` : value.result;
+    // A cached formula result can be an error object ({ error: '#DIV/0!' }) exactly like a
+    // direct error cell, so unwrap it the same way; otherwise String() would render "[object Object]".
+    displayValue = isCellError(cached) ? cached.error : cached;
   } else if (isHyperlinkValue(value)) {
     displayValue = value.text;
     hyperlink = safeHyperlink(value.hyperlink);
@@ -466,7 +469,12 @@ function buildCellData(workbook: Workbook, cell: Cell, palette: string[], regist
 
 function formatCellValue(value: unknown, numberFormat: string | undefined, date1904: boolean): string {
   if (value === null || value === undefined) return '';
-  if (value instanceof Date) return SSF.format(numberFormat || 'm/d/yy', value, { date1904 });
+  if (value instanceof Date) {
+    // ExcelJS decodes serials to UTC-based dates, but SSF interprets Date inputs in local time.
+    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const serial = (value.getTime() - epoch) / 86_400_000;
+    return SSF.format(numberFormat || 'm/d/yy', serial, { date1904 });
+  }
   if (typeof value === 'number') return SSF.format(numberFormat || 'General', value, { date1904 });
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
   return String(value);

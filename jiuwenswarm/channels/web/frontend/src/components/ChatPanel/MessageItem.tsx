@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from '../teamArea/MessageDeliveryInfo';
 import { gatewayFetch } from '../../services/gatewayFetch';
 import { GatewayImage, GatewayVideo, needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 /**
@@ -47,6 +48,7 @@ import clsx from 'clsx';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
+import { MENTION_ESCAPE } from '../teamArea/memberConversation';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
@@ -217,6 +219,7 @@ function TeamLeaderPlainTextMessage({
   teamLeaderIdentity,
   teamGroupIdentity,
   sourceTeamId,
+  recipient,
 }: {
   member?: string;
   content: string;
@@ -231,7 +234,9 @@ function TeamLeaderPlainTextMessage({
   teamLeaderIdentity?: TeamLeaderIdentity | null;
   teamGroupIdentity?: AgentGroupIdentity | null;
   sourceTeamId?: string;
+  recipient?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <TeamMemberMessageFrame
       member={member}
@@ -240,6 +245,12 @@ function TeamLeaderPlainTextMessage({
       teamGroupIdentity={teamGroupIdentity}
       sourceTeamId={sourceTeamId}
     >
+      {recipient && (
+        <div className="mb-1 text-xs text-text-muted"
+          data-testid="chat-panel-human-delivery-recipient" data-variant={recipient}>
+          {t('team.process.sentTo', { member: recipient })}
+        </div>
+      )}
       {fileItems && fileItems.length > 0 && (
         <FileDownloadList
           files={fileItems}
@@ -374,7 +385,8 @@ function buildTeamMentionMatcher(
   if (!labels.length) return null;
   labels.sort((a, b) => b.length - a.length);
   const alternation = labels.map(escapeRegExp).join('|');
-  return { regex: new RegExp(`@(${alternation})`, 'g'), labelToMemberId };
+  // 成员输入栏转义过的 @（前缀 U+2060）只是正文文字，不算点名。
+  return { regex: new RegExp(`(?<!${MENTION_ESCAPE})@(${alternation})`, 'g'), labelToMemberId };
 }
 
 /** 把纯文本段里的 @成员 渲染成提及 chip；没有匹配器时原样返回文本。 */
@@ -970,6 +982,8 @@ export const MessageItem = memo(function MessageItem({
 	                 renderTextActions={renderTextActions}
 	                 member={event.fromMember}
 	                 content={event.content}
+                     fileItems={message.fileItems}
+                     recipient={event.recipientIsHuman ? event.toMember : undefined}
 	                 messageId={id}
 	                 timestamp={timestamp}
 	                 isStreaming={isStreaming}
@@ -1003,6 +1017,7 @@ export const MessageItem = memo(function MessageItem({
 	                       {t('chat.teamBroadcastTarget')}
 	                     </span>
 	                   )}
+	                   <MessageDeliveryInfo event={event} />
 	                   <MarkdownMessageBody
 	                     content={event.content}
 	                     className="team-message-markdown team-message-markdown--inline" data-testid="chat-panel-team-event-card-body"
@@ -1409,16 +1424,15 @@ export function FileDownloadList({
     return () => { cancelled = true; };
   }, [files]);
 
-  // 挂载时从 localStorage 恢复已保存的技能索引
+  // 按当前令牌重建已保存索引。同路径内容变化会换新 token，旧的「已保存」不能残留。
   useEffect(() => {
     const savedTokens = getSavedSkillTokens();
-    if (savedTokens.size === 0) return;
     const restored = new Set<number>();
     files.forEach((file, index) => {
       const token = resolveFileDownloadToken(file);
       if (token && savedTokens.has(token)) restored.add(index);
     });
-    if (restored.size > 0) setSavedIndex(restored);
+    setSavedIndex(restored);
   }, [files]);
 
   const handleDownload = async (file: FileDownloadItem, index: number) => {

@@ -376,6 +376,7 @@ export class CliPiAppState {
   private historyFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private toolTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private historyRequestToken = 0;
+  private sessionProjectDir: string | undefined;
   /** history.get 流返回的分页总数；由 `history.message` 事件帧的 `total_pages` 持续刷新。 */
   private historyTotalPages: number | null = null;
   /** 各页 done 事件的 resolver；restoreHistory 循环拉取时按 page_idx 等待。 */
@@ -869,8 +870,15 @@ export class CliPiAppState {
               message: string;
             }[])
           : [];
-        this.memoryWarnings = largeFiles;
-        this.emitChange();
+        // Only re-render when the warning payload actually changed; the
+        // memory status rarely changes, so an unconditional emitChange here
+        // forced a full transcript re-render every 30s even while idle.
+        if (
+          JSON.stringify(largeFiles) !== JSON.stringify(this.memoryWarnings)
+        ) {
+          this.memoryWarnings = largeFiles;
+          this.emitChange();
+        }
       } catch {
         // ignore — next interval will retry
       }
@@ -1091,34 +1099,9 @@ export class CliPiAppState {
     const isProcessing =
       this.streamingState === StreamingState.Responding ||
       this.streamingState === StreamingState.WaitingForConfirmation;
-    const hasRunningTools = this.toolExecutionOrder.some((id) => {
-      const ex = this.toolExecutions.get(id);
-      return ex?.tool.status === "running";
-    });
-    const hasActiveSubtasks = [...this.activeSubtasks.values()].some(
-      (s) => s.status !== "completed" && s.status !== "error",
-    );
-    // swarmflow 后台 run 独立于 leader round：round 收尾后 isProcessing/工具/成员
-    // 全部归零，但 run 仍在烧 token。Esc（cancellableWork）与 Ctrl+C
-    // （hasServerTask）都必须把它视为"进行中的工作"，否则后台跑期间两把
-    // 中止键都按不出任何消息（Esc 退化为清空输入框、Ctrl+C 同样只清输入框）。
-    const hasActiveSwarmflowRun =
-      isTeamMode(this.mode) &&
-      this.workflowRuns.some(
-        (wf) => wf.status === "running" || wf.status === "waiting_for_human",
-      );
-    // 与「Ctrl+C 强制结束当前任务」对齐：有任一进行中工作则为 true。
-    // 包含 activeCommandRequestId 以确保 /btw 等命令请求在等待响应期间
-    // 也能被 Esc 取消（WS 请求会被立即中止，避免等待超时）。
-    const cancellableWork =
-      isProcessing ||
-      this.streamingState === StreamingState.Paused ||
-      hasRunningTools ||
-      hasActiveSubtasks ||
-      this.evolutionStatus === "running" ||
-      this.activeCommandRequestId !== null ||
-      hasActiveSwarmflowRun ||
-      (isTeamMode(this.mode) && isTeamWorking(this.teamMemberEvents, this.teamMessageEvents));
+    // cancellableWork 统一走 hasCancellableWork() 谓词，避免此处与
+    // checkAutoRecap/checkMemoryRefresh 维护两份相同条件清单后漂移。
+    const cancellableWork = this.hasCancellableWork();
     return {
       connectionStatus: this.connectionStatus,
       sessionId: this.sessionId,
@@ -1290,10 +1273,12 @@ export class CliPiAppState {
       removeTrustedDir: removeTrustedDir,
       clearTrustedDirs: clearTrustedDirs,
       setCurrentProjectDir: (dir: string) => {
+        this.sessionProjectDir = dir;
         setCurrentProjectDir(dir);
         setCurrentCwd(dir);
       },
       getCurrentProjectDir: getCurrentProjectDir,
+      getSessionProjectDir: () => this.sessionProjectDir,
       getWorkspaceDir: () => getCurrentCwd() || process.cwd(),
       enterConfigEditor: undefined, // AppScreen injects the real handler when executing slash commands.
       enterFileViewer: undefined, // AppScreen injects the real handler when executing slash commands.
@@ -1584,13 +1569,13 @@ export class CliPiAppState {
         method,
         ...(isStream ? { is_stream: true } : {}),
         params: {
-          ...params,
           ...(method === "session.create" && params.session_id === undefined
             ? {}
             : { session_id: (params.session_id as string | undefined) ?? this.sessionId }),
           ...(trustedDirs.length > 0 ? { trusted_dirs: trustedDirs } : {}),
           ...(projectDir ? { project_dir: projectDir } : {}),
           ...(cwd ? { cwd } : {}),
+          ...params,
         },
       });
     };
@@ -1621,13 +1606,13 @@ export class CliPiAppState {
         id,
         method,
         {
-          ...params,
           ...(method === "session.create" && params.session_id === undefined
             ? {}
             : { session_id: params.session_id ?? this.sessionId }),
           ...(trustedDirs.length > 0 ? { trusted_dirs: trustedDirs } : {}),
           ...(projectDir ? { project_dir: projectDir } : {}),
           ...(cwd ? { cwd } : {}),
+          ...params,
         },
         timeoutMs ?? 30000,
       );
@@ -2583,6 +2568,23 @@ export class CliPiAppState {
       this.historyFlushTimer = null;
     }
 
+    let metadata: { mode?: string; project_dir?: string };
+    try {
+      metadata = await this.request("session.get_metadata", { session_id: targetSessionId });
+    } catch (error) {
+      if (requestToken !== this.historyRequestToken) return;
+      const message = this.preferredLanguage === "zh"
+        ? "无法读取会话信息，历史未恢复。请重新连接或恢复该会话后重试。"
+        : "Session details could not be loaded; history was not restored. Reconnect or resume the session and retry.";
+      throw new Error(message, { cause: error });
+    }
+    if (requestToken !== this.historyRequestToken) return;
+    const restoredMode = metadata.mode ? normalizeToClientMode(metadata.mode) : undefined;
+    if (restoredMode) this.setMode(restoredMode);
+    this.sessionProjectDir = metadata.project_dir ?? "";
+    setCurrentProjectDir(this.sessionProjectDir);
+    setCurrentCwd(this.sessionProjectDir);
+
     // 本地 channel 对 `history.get` 的 ack 里只有 `accepted: true` / `session_id` / `page_idx`，
     // 真正的消息和分页元数据通过 `history.message` 事件流异步到达；这里先处理本地 ack 返回里
     // 恰好带 messages 的分支（老链路兼容），再按 `total_pages` 循环逐页拉取。
@@ -3399,6 +3401,42 @@ export class CliPiAppState {
     }
   }
 
+  /** cancellableWork 的唯一判定源：getSnapshot 与空闲定时器共用本谓词。
+   *  与「Ctrl+C 强制结束当前任务」对齐：有任一进行中工作则为 true。
+   *  swarmflow 后台 run 独立于 leader round：round 收尾后 isProcessing/工具/成员
+   *  全部归零，但 run 仍在烧 token。Esc（cancellableWork）与 Ctrl+C
+   *  （hasServerTask）都必须把它视为"进行中的工作"，否则后台跑期间两把
+   *  中止键都按不出任何消息（Esc 退化为清空输入框、Ctrl+C 同样只清输入框）。
+   *  包含 activeCommandRequestId 以确保 /btw 等命令请求在等待响应期间
+   *  也能被 Esc 取消（WS 请求会被立即中止，避免等待超时）。 */
+  private hasCancellableWork(): boolean {
+    const isProcessing =
+      this.streamingState === StreamingState.Responding ||
+      this.streamingState === StreamingState.WaitingForConfirmation;
+    const hasRunningTools = this.toolExecutionOrder.some((id) => {
+      const ex = this.toolExecutions.get(id);
+      return ex?.tool.status === "running";
+    });
+    const hasActiveSubtasks = [...this.activeSubtasks.values()].some(
+      (s) => s.status !== "completed" && s.status !== "error",
+    );
+    const hasActiveSwarmflowRun =
+      isTeamMode(this.mode) &&
+      this.workflowRuns.some(
+        (wf) => wf.status === "running" || wf.status === "waiting_for_human",
+      );
+    return (
+      isProcessing ||
+      this.streamingState === StreamingState.Paused ||
+      hasRunningTools ||
+      hasActiveSubtasks ||
+      this.evolutionStatus === "running" ||
+      this.activeCommandRequestId !== null ||
+      hasActiveSwarmflowRun ||
+      (isTeamMode(this.mode) && isTeamWorking(this.teamMemberEvents, this.teamMessageEvents))
+    );
+  }
+
   /** 周期性检查是否满足自动回顾条件。 */
   private checkAutoRecap(): void {
     // 条件1：空闲时间 >= 5分钟
@@ -3410,8 +3448,8 @@ export class CliPiAppState {
       return;
     }
     // 条件3：当前没有正在执行的任务
-    const snapshot = this.getSnapshot();
-    if (snapshot.isProcessing || snapshot.cancellableWork) {
+    // 轻量判断（与 getSnapshot 同条件但零深拷贝），避免每 tick 全量复制 entries。
+    if (this.hasCancellableWork()) {
       return;
     }
     // 条件4：WebSocket 已连接

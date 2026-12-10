@@ -323,6 +323,17 @@ def test_render_cross_session_message_as_untrusted_agent_content():
     assert envelope["preferred_response_language"] == "zh"
     assert "skills_to_use" not in envelope
     assert "files_updated_by_user" not in envelope
+    assert "reply" not in envelope
+
+
+def test_a_cross_session_message_whose_result_returns_tells_the_agent_not_to_send_it_back():
+    marker = {"message_id": "sm-1", "source_session_id": "source-1", "source_title": "Source", "reply_requested": True}
+
+    envelope = _envelope(_turn(text="read your sheet", metadata={"_jiuwenswarm_cross_session": marker}).render())
+
+    assert envelope["reply"] == (
+        "Your final answer of this turn goes back to the source session automatically; do not send it there yourself."
+    )
 
 
 def test_render_includes_trusted_dirs_and_skills():
@@ -404,3 +415,15 @@ def test_prefer_mcp_directive_follows_ui_language_en():
 
     assert 'MCP "Weather"' in envelope["prefer_mcp"]
     assert "本次任务" not in envelope["prefer_mcp"]
+
+
+def test_prefer_mcp_directive_defaults_to_zh_when_language_missing():
+    envelope = _envelope(
+        _turn(
+            language=None,
+            metadata={"prefer_mcp": {"display_name": "天气", "id": "weather"}},
+        ).render()
+    )
+
+    assert "MCP「天气」" in envelope["prefer_mcp"]
+    assert 'MCP "Weather"' not in envelope["prefer_mcp"]

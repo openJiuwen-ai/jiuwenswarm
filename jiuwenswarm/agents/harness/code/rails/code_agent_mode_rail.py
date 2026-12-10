@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 from openjiuwen.core.single_agent.rail.base import AgentRail
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
@@ -109,6 +111,13 @@ def _derive_exit_plan_markers() -> tuple[tuple[str, ...], tuple[str, ...]]:
 _EXIT_PLAN_RESULT_OPENINGS, _EXIT_PLAN_BODY_HEADINGS = _derive_exit_plan_markers()
 
 
+def exit_plan_result_succeeded(result: object) -> bool:
+    """Recognize a completed exit tool result from the current SDK."""
+    if not isinstance(result, str):
+        return False
+    return result.lstrip().startswith(_EXIT_PLAN_RESULT_OPENINGS)
+
+
 class CodeAgentModeRail(AgentModeRail):
     """AgentModeRail variant for jiuwenswarm code mode.
 
@@ -116,6 +125,44 @@ class CodeAgentModeRail(AgentModeRail):
     ``exit_plan_mode`` with an immediate approval dialog (aligned with Claude Code).
     Mode restoration happens inside ``ExitPlanModeTool.invoke()`` on approval.
     """
+
+    _normal_sections: Callable[[str], tuple[PromptSection, PromptSection]] | None = None
+    _legacy_identity: PromptSection | None = None
+
+    def set_normal_prompt_sections(
+        self, build_sections: Callable[[str], tuple[PromptSection, PromptSection]],
+    ) -> None:
+        """Keep the existing mode-based assembly for hosts using a system string."""
+        self._normal_sections = build_sections
+
+    async def before_model_call(self, ctx: AgentCallbackContext) -> None:
+        await super().before_model_call(ctx)
+        builder = self.system_prompt_builder
+        if self._normal_sections is None or builder is None:
+            return
+        identity = builder.get_section("identity")
+        if identity is not None:
+            self._legacy_identity = identity
+        if self._agent.load_state(ctx.session).plan_mode.mode == "plan":
+            builder.remove_section("agent_role")
+            builder.remove_section("task_execution_and_verification")
+            if identity is None and self._legacy_identity is not None:
+                builder.add_section(self._legacy_identity)
+            return
+        sections = self._normal_sections(builder.language)
+        builder.remove_section("identity")
+        for section in sections:
+            builder.add_section(section)
+
+    def uninit(self, agent: "DeepAgent") -> None:
+        builder = self.system_prompt_builder
+        if self._normal_sections is not None and builder is not None:
+            builder.remove_section("agent_role")
+            builder.remove_section("task_execution_and_verification")
+            if not builder.has_section("identity") and self._legacy_identity is not None:
+                builder.add_section(self._legacy_identity)
+        self._legacy_identity = None
+        super().uninit(agent)
 
     def init(self, agent: "DeepAgent") -> None:
         """Register tools. No exit_plan_mode patching needed —
@@ -193,7 +240,7 @@ class CodeAgentModeRail(AgentModeRail):
         # suspended the call for approval — the tool body has not run yet, so
         # tearing plan mode down here would drop the user out of plan mode
         # before they even answered (and "skip" is supposed to keep them in).
-        executed = self._exit_plan_tool_executed(ctx)
+        executed = exit_plan_result_succeeded(ctx.inputs.tool_result)
 
         # Segment 1: register / unregister task_tool (same as parent)
         if tool_name == "enter_plan_mode" and not rejected:
@@ -235,15 +282,6 @@ class CodeAgentModeRail(AgentModeRail):
                 "[CodeAgentModeRail] Plan approved for deferred execution; "
                 "exited plan mode and finished this turn"
             )
-
-    @staticmethod
-    def _exit_plan_tool_executed(ctx: AgentCallbackContext) -> bool:
-        """True when ``ExitPlanModeTool.invoke()`` actually produced a result."""
-        result = ctx.inputs.tool_result
-        if not isinstance(result, str):
-            return False
-        head = result.lstrip()
-        return any(head.startswith(opening) for opening in _EXIT_PLAN_RESULT_OPENINGS)
 
     @staticmethod
     def _compact_exit_plan_result(ctx: AgentCallbackContext) -> None:

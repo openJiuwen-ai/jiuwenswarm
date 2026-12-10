@@ -19,6 +19,7 @@ gateway 拆分：ConfigAdapter（AgentServer 进程）复用这些成熟实现�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any
@@ -33,13 +34,14 @@ from jiuwenswarm.common.config import (
     _merge_config_dict,
     resolve_env_vars,
     _normalize_legacy_model_nulls,
+    _parse_custom_headers,
     _recover_existing_model_fields,
     get_config,
     get_config_raw,
     get_available_models,
     get_default_models,
     public_api_key,
-    raw_api_keys_by_model_id,
+    raw_model_credential_references_by_id,
     update_default_models_in_config,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
@@ -52,7 +54,14 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     get_affinity_status,
 )
 from jiuwenswarm.common.model_catalog import ModelCatalog
-from jiuwenswarm.common.model_config_validation import probe_model_connection, raise_if_invalid
+from jiuwenswarm.common.model_config_validation import (
+    MODEL_STREAM_TIMEOUT_FIELDS,
+    MODEL_TIMEOUT_FIELDS,
+    parse_model_bool,
+    parse_model_timeout,
+    probe_model_connection,
+    raise_if_invalid,
+)
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.common.model_errors import ModelSelectionError
 from jiuwenswarm.common.opencode_go import SCOPE_PROBE, inject_session_header
@@ -68,6 +77,8 @@ from jiuwenswarm.common.reasoning_injector import (
 logger = logging.getLogger(__name__)
 
 _ENV_VAR_PLACEHOLDER_RE = re.compile(r"^\$\{([^:}]+)(?::-([^}]*))?\}$")
+_BOOL_SYNC_FIELDS = ("verify_ssl", "supports_vision")
+_MODEL_SYNC_CLIENT_FIELDS = (*MODEL_TIMEOUT_FIELDS, *_BOOL_SYNC_FIELDS)
 
 
 class ConfigPanelBadRequest(ValueError):
@@ -448,8 +459,6 @@ def _merge_models_for_replace_all(
                     new_mco.pop("reasoning_level", None)
             if item.get("context_window_tokens_provided"):
                 new_mco["context_window"] = item["context_window_tokens"]
-            if not _values_match(item["timeout"], resolved_mcc.get("timeout")):
-                new_mcc["timeout"] = item["timeout"]
             if not _values_match(item["alias"], (resolved_entry or {}).get("alias")):
                 new_entry["alias"] = item["alias"]
             previous_vendor = str(new_mcc.get("vendor_key") or new_entry.get("vendor_key") or "")
@@ -498,8 +507,8 @@ def _merge_models_for_replace_all(
                     ),
                     "model_name": item["model_name"],
                     "client_provider": item["model_provider"],
-                    "timeout": item["timeout"],
-                    "verify_ssl": item["verify_ssl"],
+                    "timeout": item.get("timeout", 1800),
+                    "verify_ssl": item.get("verify_ssl", False),
                     # vendor_key + plan identify the exact registry preset so
                     # the UI can restore the provider selection after reload.
                     **({"vendor_key": item["vendor_key"]} if item.get("vendor_key") else {}),
@@ -520,6 +529,45 @@ def _merge_models_for_replace_all(
                 "is_default": item["is_default"],
                 "alias": item["alias"],
             }
+            new_mcc = new_entry["model_client_config"]
+            new_mco = new_entry["model_config_obj"]
+            resolved_mcc = {}
+            resolved_mco = {}
+
+        for key in _MODEL_SYNC_CLIENT_FIELDS:
+            if key not in item:
+                continue
+            value = item[key]
+            previous = resolved_mcc.get(key)
+            if key in _BOOL_SYNC_FIELDS and previous is not None:
+                previous = parse_model_bool(previous)
+            if key not in new_mcc or (value is None) != (previous is None) or not _values_match(value, previous):
+                new_mcc[key] = value
+        if "custom_headers" in item:
+            headers = item["custom_headers"]
+            previous_headers = resolved_mcc.get("custom_headers")
+            if headers != previous_headers or raw_entry is None:
+                stored_headers = new_mcc.get("custom_headers")
+                raw_headers = stored_headers
+                if isinstance(stored_headers, str) and stored_headers.lstrip().startswith("{"):
+                    raw_headers = _parse_custom_headers(stored_headers)
+                if isinstance(headers, dict) and isinstance(raw_headers, dict) and isinstance(previous_headers, dict):
+                    # Keep unedited per-header placeholders when another header changes.
+                    headers = {
+                        name: raw_headers[name]
+                        if name in raw_headers and name in previous_headers and value == previous_headers[name]
+                        else value
+                        for name, value in headers.items()
+                    }
+                if isinstance(stored_headers, str) and isinstance(raw_headers, dict) and isinstance(headers, dict):
+                    headers = json.dumps(headers, ensure_ascii=False)
+                new_mcc["custom_headers"] = headers
+        if "max_tokens" in item:
+            max_tokens = item["max_tokens"]
+            if max_tokens is None:
+                new_mco.pop("max_tokens", None)
+            elif max_tokens != parse_positive_int(resolved_mco.get("max_tokens")) or "max_tokens" not in new_mco:
+                new_mco["max_tokens"] = max_tokens
 
         patch_client = {}
         if item.get("extensions") is not None:
@@ -610,11 +658,6 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
                 raise ConfigPanelBadRequest(
                     f"models[{idx}].temperature must be a number or empty"
                 ) from exc
-        try:
-            timeout = int(item.get("timeout", 1800))
-        except (ValueError, TypeError):
-            timeout = 1800
-        verify_ssl = bool(item.get("verify_ssl", False))
         is_default = bool(item.get("is_default", False))
         alias = str(item.get("alias") or "").strip()
         # 原样透传给共享校验函数：不要用 `or ""` 压平，否则布尔 False
@@ -671,8 +714,6 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
             "model_provider": model_provider,
             "temperature": temperature,
             "is_default": is_default,
-            "timeout": timeout,
-            "verify_ssl": verify_ssl,
             "alias": alias,
             "reasoning_level": reasoning_level or "",
             "context_window_tokens": context_window_tokens,
@@ -684,6 +725,36 @@ def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]
             # 否则该类端点的思考开关只会发官方 thinking.type 而被网关忽略。
             "endpoint_profile": effective_endpoint_profile(api_base, item.get("endpoint_profile")),
         }
+        for key in _BOOL_SYNC_FIELDS:
+            if key not in item:
+                continue
+            value = item[key]
+            flag = parse_model_bool(value) if value is not None else None
+            if value is not None and flag is None:
+                raise ConfigPanelBadRequest(f"models[{idx}].{key} must be a boolean or null")
+            parsed_item[key] = False if key == "verify_ssl" and value is None else flag
+        for key in MODEL_TIMEOUT_FIELDS:
+            if key in item:
+                value = item[key]
+                seconds = parse_model_timeout(value)
+                if seconds is None and (value is not None or key == "timeout"):
+                    suffix = " or null" if key in MODEL_STREAM_TIMEOUT_FIELDS else ""
+                    raise ConfigPanelBadRequest(f"models[{idx}].{key} must be a positive finite number{suffix}")
+                parsed_item[key] = seconds
+        if "custom_headers" in item:
+            value = item["custom_headers"]
+            headers = _parse_custom_headers(value)
+            if value is not None and headers is None:
+                raise ConfigPanelBadRequest(
+                    f"models[{idx}].custom_headers must be an object, JSON object string or null"
+                )
+            parsed_item["custom_headers"] = headers
+        if "max_tokens" in item:
+            value = item["max_tokens"]
+            max_tokens = parse_positive_int(value)
+            if value is not None and max_tokens is None:
+                raise ConfigPanelBadRequest(f"models[{idx}].max_tokens must be a positive integer or null")
+            parsed_item["max_tokens"] = max_tokens
         if "vendor_key" in item:
             parsed_item["vendor_key"] = vendor_key
         if "plan" in item:
@@ -941,10 +1012,10 @@ async def models_list_handler(
             models = await asyncio.to_thread(get_default_models, config)
         else:
             models = await asyncio.to_thread(get_available_models, config, auth_session)
-        # 回显 api_key：raw map 仅收 exec: 引用条目（引用原文），其余形态
+        # 回显凭据：raw map 仅收 exec: 引用条目（引用原文），其余形态
         # （明文/${VAR}/密文）回落解析链路值——与现状显示一致；${VAR} 原样
         # 下发会让 replace_all 把占位符判成"已修改"而加密损坏。
-        raw_keys = await asyncio.to_thread(raw_api_keys_by_model_id)
+        raw_credentials = await asyncio.to_thread(raw_model_credential_references_by_id)
         result = []
         active_model = ""
         for idx, entry in enumerate(models):
@@ -955,6 +1026,8 @@ async def models_list_handler(
                 continue
             mcc = entry.get("model_client_config") or {}
             mco = entry.get("model_config_obj") or {}
+            login_model = is_login_model(entry)
+            credential_refs = raw_credentials.get(str(entry.get("model_id") or ""), {})
             is_default = entry.get("is_default", False)
             model_name = str(mcc.get("model_name", "") or "").strip()
             result_entry = {
@@ -966,11 +1039,11 @@ async def models_list_handler(
                 # 保持旧设置页的编辑/测试/保存协议；登录模型凭据不可下发。
                 # get_config() 已把 exec: 引用替换为解析后明文，引用条目回显
                 # raw 原文（否则明文进浏览器且一次保存就把引用改写成明文）；
-                # 其余形态回落解析值（与现状一致，见 raw_api_keys_by_model_id）。
+                # 其余形态回落解析值（与现状一致）。
                 "api_key": (
                     ""
-                    if is_login_model(entry)
-                    else raw_keys.get(str(entry.get("model_id") or ""), str(mcc.get("api_key") or ""))
+                    if login_model
+                    else credential_refs.get("api_key", str(mcc.get("api_key") or ""))
                 ),
                 "has_api_key": bool(mcc.get("api_key")),
                 "model_provider": str(mcc.get("client_provider") or ""),
@@ -991,6 +1064,30 @@ async def models_list_handler(
                 "endpoint_profile": mcc.get("endpoint_profile") or "",
                 "extensions": mcc.get("extensions") or {},
             }
+            for key in MODEL_TIMEOUT_FIELDS:
+                if key not in mcc:
+                    continue
+                value = mcc[key]
+                seconds = parse_model_timeout(value)
+                if seconds is not None or (key in MODEL_STREAM_TIMEOUT_FIELDS and value is None):
+                    result_entry[key] = seconds
+            for key in _BOOL_SYNC_FIELDS:
+                value = mcc.get(key)
+                flag = parse_model_bool(value) if value is not None else None
+                if flag is not None:
+                    result_entry[key] = flag
+                elif key == "supports_vision" and key in mcc and value is None:
+                    # An explicit null clears the switch; an absent key stays absent.
+                    result_entry[key] = None
+            if not login_model:
+                headers = mcc.get("custom_headers")
+                header_refs = credential_refs.get("custom_headers", {})
+                if isinstance(headers, dict):
+                    result_entry["custom_headers"] = {**headers, **header_refs}
+                elif header_refs:
+                    result_entry["custom_headers"] = header_refs
+                elif "custom_headers" in mcc:
+                    result_entry["custom_headers"] = None
             # An empty template entry is not a configured model yet; do
             # not surface a synthetic context window until the user saves
             # the model configuration.
@@ -1002,7 +1099,7 @@ async def models_list_handler(
             max_tokens = parse_positive_int(mco.get("max_tokens"))
             if max_tokens is not None:
                 result_entry["max_tokens"] = max_tokens
-            if is_login_model(entry):
+            if login_model:
                 # 登录送的模型：前端据此置灰编辑
                 result_entry.update(source=entry.get("source"), read_only=True)
             result.append(result_entry)
@@ -1073,9 +1170,13 @@ async def models_replace_all_handler(
         changed_keys = ["models.defaults"]
         if auto_disabled:
             changed_keys.append("kv_cache_affinity_enabled")
-        applied_without_restart = await _apply_models_change(
-            on_config_saved, agent_client, changed_keys=changed_keys, force=True
-        )
+        try:
+            applied_without_restart = await _apply_models_change(
+                on_config_saved, agent_client, changed_keys=changed_keys, force=True
+            )
+        except Exception as exc:  # The file was saved even when runtime reload failed.
+            logger.warning("[models.replace_all] saved config but reload failed (%s)", type(exc).__name__)
+            applied_without_restart = False
 
         payload = {
             "count": len(new_models),
@@ -1163,18 +1264,28 @@ def register_models_handlers(
     on_config_saved: Any = None,
     agent_client: Any = None,
     user_id: str = "",
+    agent_request: Any = None,
+    selection_validator: Any = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
     注意：AgentOS 多用户的 E2A 代理分叉（单用户本地执行 / 多用户代理到目标
     AgentServer）由 gateway 侧 ``_register_config_proxy`` 包装；ConfigAdapter
     直接本地执行。两侧注册入口各自调用本函数，注册语义保持一致。
+
+    The host supplies request-scoped selection validation without importing
+    its edition or effective-configuration implementation into common.
     """
 
     from jiuwenswarm.common.config_panel.model_resource_handlers import register_model_resource_handlers
 
     register_model_resource_handlers(
-        channel, on_config_saved=on_config_saved, agent_client=agent_client, user_id=user_id,
+        channel,
+        on_config_saved=on_config_saved,
+        agent_client=agent_client,
+        user_id=user_id,
+        agent_request=agent_request,
+        selection_validator=selection_validator,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):

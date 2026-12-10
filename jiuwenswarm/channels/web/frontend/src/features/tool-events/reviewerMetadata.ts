@@ -51,6 +51,10 @@ export function normalizeReviewerMetadata(payload: UnknownPayload): AutoReviewer
     manual_reason_summary: asString(source.manual_reason_summary),
     reviewer_status: normalizeReviewerStatus(source.reviewer_status),
     risk_level: asString(source.risk_level),
+    ...(source.tool_category === 'team_coordination' && {
+      tool_category: 'team_coordination',
+      action_summary: asString(source.action_summary),
+    }),
     user_review_hint: asString(source.user_review_hint),
   };
   return effectiveReviewerStatus(reviewer) ? reviewer : undefined;

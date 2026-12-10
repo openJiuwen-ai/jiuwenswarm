@@ -365,7 +365,11 @@ def sync_design_display_name(project: Any) -> Any:
                 renamed = project_store.rename_project(project_id, renamed_name)
                 if renamed is not None:
                     return renamed
-            except (project_store.ProjectNameConflict, ValueError):
+            except (
+                project_store.ProjectDirConflict,
+                project_store.ProjectNameConflict,
+                ValueError,
+            ):
                 logger.debug(
                     "Design project %s kept its name; %r is taken",
                     project_id,
@@ -1339,9 +1343,18 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
     topological order). The run_id is the graph's lifelong identity, minted
     by the coordinator on first trigger.
     """
+    from jiuwenswarm.server.runtime.design.readiness import (
+        BAD_REQUEST,
+        UpstreamNotReadyError,
+        assert_partial_run_ready,
+    )
+
     graph_id = str(params.get("graph_id") or "").strip()
     run_id = str(params.get("run_id") or "").strip()
-    node_id = str(params.get("node_id") or "").strip()
+    raw_node_id = params.get("node_id")
+    node_id = str(raw_node_id or "").strip()
+    if isinstance(raw_node_id, str) and not node_id:
+        return None, "node_id must not be blank; omit it for a full run", BAD_REQUEST
     cascade = bool(params.get("cascade"))
     graph = _store.get_graph(graph_id) if graph_id else None
     if run_id:
@@ -1363,6 +1376,14 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
         node_ids = [node_id]
     elif cascade:
         return None, "cascade requires node_id", "BAD_REQUEST"
+    try:
+        # Shared with the leader tools: a partial trigger only reuses existing
+        # ancestor output, so refuse it before arming a failed run.
+        assert_partial_run_ready(
+            graph, _store, node_ids=node_ids, cascade=cascade
+        )
+    except UpstreamNotReadyError as exc:
+        return None, str(exc), exc.code
     contribution_warning = ""
     if not (node_id and _is_comfyui_target(graph, node_id)):
         try:

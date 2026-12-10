@@ -39,22 +39,25 @@ def _make_request(
 
 
 async def _call(server, handler_name, ws, request, send_lock=None):
-    """调用拆出去的处理函数。测试如果换了打码函数，这次调用也用换过的。"""
+    """调用统一 mcp 入口。``handler_name`` 保留仅为旧用例调用签名兼容。"""
     from contextlib import nullcontext
 
     from jiuwenswarm.server.context import build_ws_request_context
-    from jiuwenswarm.server.handlers import mcp_hub
+    from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
 
-    handler = getattr(mcp_hub, handler_name)
+    del handler_name
     ctx = build_ws_request_context(server, ws, request, send_lock or asyncio.Lock())
     mask = server.__dict__.get("_mask_sensitive_fields")
     patcher = (
-        patch.object(mcp_hub, "_mask_sensitive_fields", mask)
+        patch(
+            "jiuwenswarm.server.runtime.mcp.connection_ops._mask_sensitive_fields",
+            mask,
+        )
         if mask is not None
         else nullcontext()
     )
     with patcher:
-        await handler(ctx)
+        await handle_mcp_request(ctx)
 
 
 class _FakeWS:
@@ -175,11 +178,24 @@ class TestHandleMcpList:
             cache_mode: str | None = None,
             refresh: bool = False,
             query: str = "",
+            category_id: str = "",
+            order_by: str = "",
+            desc: bool = True,
             source_id: str | None = None,
             metadata: Any = None,
+            manager: Any = None,
+            request: Any = None,
         ) -> list[dict[str, Any]]:
-            del source_id, metadata
-            captured.update(filter=filter, cache_mode=cache_mode, refresh=refresh, query=query)
+            del source_id, metadata, manager, request
+            captured.update(
+                filter=filter,
+                cache_mode=cache_mode,
+                refresh=refresh,
+                query=query,
+                category_id=category_id,
+                order_by=order_by,
+                desc=desc,
+            )
             return [{"name": "github", "connection_state": "disconnected"}]
 
         # 显式 local → 透传 local
@@ -205,6 +221,9 @@ class TestHandleMcpList:
             "cache_mode": "prefer_cache",
             "refresh": True,
             "query": "github",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
         # 无 filter → handler 传 None，由 marketplace 按版本人设默认
@@ -223,6 +242,9 @@ class TestHandleMcpList:
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
         # 非法值原样透传，由 marketplace 校验/兜底
@@ -241,6 +263,9 @@ class TestHandleMcpList:
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
 
@@ -486,7 +511,15 @@ class TestHandleMcpUninstall:
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["item"]["removed"] is True
+        assert payload["applied"] is True
+        assert payload["results"] == [
+            {
+                "id": "mcp-asset-uuid",
+                "package_name": "hub-mcp",
+                "source": "hub",
+                "ok": True,
+            }
+        ]
 
     @pytest.mark.anyio
     async def test_uninstall_applies_runtime_removal_clears_credentials_and_refreshes_skills(
@@ -557,8 +590,11 @@ class TestHandleMcpUninstall:
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["applied"] is False
-        assert payload["error"] == "runtime remove failed"
+        assert payload["applied"] is True
+        result = payload["results"][0]
+        assert result["ok"] is True
+        assert result["applied"] is False
+        assert result["error"] == "runtime remove failed"
         assert cleared == ["hub-mcp"]
         assert refreshed == [True]
 
@@ -635,8 +671,12 @@ class TestHandleMcpUninstall:
             )
 
         payload = _extract_payload(json.loads(ws.sent[0]))
-        assert payload["type"] == "uninstall_failed"
-        assert payload["code"] == "MCP_NOT_FOUND"
+        assert payload["type"] == "uninstalled"
+        assert payload["applied"] is False
+        result = payload["results"][0]
+        assert result["id"] == "unknown"
+        assert result["ok"] is False
+        assert result["code"] == "MCP_NOT_FOUND"
 
 
 
@@ -806,12 +846,48 @@ class TestHandleMcpConnect:
             await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
+        assert payload["code"] == "MCP_CONNECT_TIMEOUT"
+        assert payload["error"] == "Connect timed out; check the server"
         assert "AK-SENTINEL" not in json.dumps(payload)
         assert "SK-SENTINEL" not in json.dumps(payload)
         assert removed == ["github"]   # entry rolled back
         assert len(applied) == 0     # unreachable → no reload
+
+    @pytest.mark.anyio
+    async def test_connect_auth_rejected_wipes_stored_token(self) -> None:
+        """A 401 from the probe surfaces MCP_AUTH_REJECTED and wipes the token."""
+        server = SimpleNamespace()
+
+        class _AM:
+            async def probe_mcp_live_connection(self_inner, name):
+                return False, "auth rejected (HTTP 401)"
+
+        server._agent_manager = _AM()
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "qcc"})
+        fake_entry = {
+            "name": "qcc",
+            "transport": "streamable-http",
+            "url": "https://agent.qcc.com/mcp/company/stream",
+            "headers": {"Authorization": "${QICHACHA_API_KEY}"},
+            "enabled": True,
+            "server_id_scope": "mcp:qcc",
+        }
+        rolled_back = []
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            return_value=fake_entry,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_AUTH_REJECTED"
+        assert payload["error"] == "Authentication rejected by the server; check the token"
+        assert rolled_back == [("qcc", {"wipe_credentials": True})]
 
     @pytest.mark.anyio
     async def test_connect_remote_reachable_proceeds_to_connected(self) -> None:
@@ -881,15 +957,17 @@ class TestHandleMcpConnect:
             return_value=fake_entry,
         ), patch(
             "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
-            side_effect=lambda n: rolled_back.append(n),
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
         ):
             await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
+        assert payload["code"] == "MCP_COMMAND_NOT_FOUND"
+        assert payload["error"] == "Command 'npx' not found on PATH"
+        assert payload["command"] == "npx"
         assert probed == ["context7"]  # stdio was probed at connect time
-        assert rolled_back == ["context7"]  # entry rolled back
+        # Not an auth rejection → the stored token (if any) is kept.
+        assert rolled_back == [("context7", {"wipe_credentials": False})]
         assert len(applied) == 0
 
     @pytest.mark.anyio

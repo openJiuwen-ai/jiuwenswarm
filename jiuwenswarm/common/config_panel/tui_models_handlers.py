@@ -64,6 +64,8 @@ from jiuwenswarm.common.context_window import (
     parse_positive_int,
 )
 from jiuwenswarm.common.model_config_validation import (
+    MODEL_TIMEOUT_FIELDS,
+    invalid_model_execution_fields,
     probe_model_connection,
     vendor_provider_error,
 )
@@ -87,6 +89,11 @@ logger = logging.getLogger(__name__)
 
 class ModelOpError(Exception):
     """模型操作校验失败：在 update_config 事务内抛出，事务外转成 RPC 错误响应。"""
+
+
+def _model_execution_error(client: dict[str, Any], request: dict[str, Any]) -> str:
+    errors = invalid_model_execution_fields(client, request)
+    return ", ".join(f"{section}.{key} {reason}" for (section, key), reason in errors.items())
 
 
 def _vendor_provider_error(client_cfg: dict) -> str | None:
@@ -147,7 +154,8 @@ def get_auto_harness_config() -> dict[str, Any]:
         config = yaml.safe_load(_AUTO_HARNESS_CONFIG_FILE.read_text(encoding="utf-8")) or {}
     except Exception as e:
         logger.warning("[auto-harness config] Failed to load: %s", e)
-        config = {}
+        # A read failure must never turn a recoverable file into default values.
+        raise
 
     # Auto-fill ci_gate defaults if missing
     ci_gate = config.get("ci_gate") or {}
@@ -335,37 +343,21 @@ async def clear_agent_config_cache(
 
 
 def persist_env_updates(updates: dict[str, str]) -> None:
+    """Persist settings atomically; callers must observe disk failures."""
+    from jiuwenswarm.common.config import config_write_lock
+    from jiuwenswarm.common.config_persistence import atomic_write, env_content
     from jiuwenswarm.common.utils import get_env_file
 
     env_path = get_env_file()
     if not updates:
         return
-    try:
-        lines: list[str] = []
-        if env_path.is_file():
-            with open(env_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        new_lines: list[str] = []
-        for line in lines:
-            stripped = line.strip()
-            found = False
-            for env_key, value in updates.items():
-                if stripped.startswith(env_key + "="):
-                    new_lines.append(
-                        f'{env_key}="{value}"\n' if value else f"{env_key}=\n"
-                    )
-                    found = True
-                    break
-            if not found:
-                new_lines.append(line)
-        for env_key, value in updates.items():
-            if not any(s.strip().startswith(env_key + "=") for s in new_lines):
-                new_lines.append(f'{env_key}="{value}"\n' if value else f"{env_key}=\n")
+    with config_write_lock(config_path=env_path.with_name("config.yaml")):
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.writelines(new_lines)
-    except OSError as e:
-        logger.warning("[cli config.set] 写回 .env 失败: %s", e)
+        if env_path.exists():
+            # atomic_write preserves the existing mode; tighten it before writing.
+            env_path.chmod(0o600)
+        original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+        atomic_write(env_path, env_content(original, updates).encode())
 
 
 # --------------------------------------------------------------------------- #
@@ -605,7 +597,7 @@ async def config_get_handler(
         payload["auto_harness_git_user_email"] = git_cfg.get("user_email") or ""
         # Check env var first for access_token
         ah_token = os.getenv("GITCODE_ACCESS_TOKEN") or gitcode_cfg.get("access_token") or ""
-        payload["auto_harness_gitcode_access_token"] = ah_token
+        payload["auto_harness_gitcode_access_token"] = "******" if ah_token else ""
     except Exception:
         payload.setdefault("auto_harness_git_user_name", "")
         payload.setdefault("auto_harness_git_user_email", "")
@@ -631,6 +623,9 @@ async def config_set_handler(
             ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST"
         )
         return
+    # Treat the read-back mask as unchanged, before the generic token encryption.
+    if params.get("auto_harness_gitcode_access_token") == "******":
+        params.pop("auto_harness_gitcode_access_token")
     crypto_provider = _get_crypto_provider()
     if crypto_provider is not None:
         for key, val in list(params.items()):
@@ -639,6 +634,7 @@ async def config_set_handler(
 
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
+    yaml_failed: list[str] = []
     available_model_providers = [provider.value for provider in ProviderType]
 
     for param_key, env_key in CLI_CONFIG_SET_ENV_MAP.items():
@@ -698,10 +694,9 @@ async def config_set_handler(
             logger.warning(
                 "[cli config.set] 写回 config.yaml 失败 %s: %s", param_key, e
             )
+            yaml_failed.append(param_key)
 
-    for env_key, value in env_updates.items():
-        os.environ[env_key] = value
-    # env 变量直接写 os.environ 立即生效；YAML 改动需要 agent 重启/热重载才生效
+    # YAML 改动需要 agent 重启/热重载才生效；env 改动在落盘成功后立即生效
     applied_without_restart = not yaml_updated
 
     # ── 同步 env-only 模型/多模态/嵌入配置到 config.yaml ──
@@ -841,9 +836,14 @@ async def config_set_handler(
                 _yaml_sections_updated.append("embed")
         except Exception as e:
             logger.warning("[cli config.set] failed to sync models/embed: %s", e)
-            # env 变更先落盘，避免随 models/embed 失败一起丢失
+            # env 变更先落盘，避免随 models/embed 失败一起丢失；写盘失败不应掩盖主错误
             if env_updates:
-                persist_env_updates(env_updates)
+                try:
+                    await asyncio.to_thread(persist_env_updates, env_updates)
+                except (OSError, UnicodeError) as env_exc:
+                    logger.warning("[cli config.set] 写回 .env 失败: %s", env_exc)
+                else:
+                    os.environ.update(env_updates)
             await channel.send_response(
                 ws,
                 req_id,
@@ -856,9 +856,6 @@ async def config_set_handler(
     if _yaml_sections_updated:
         applied_without_restart = False  # YAML 改动需要热重载才生效
 
-    if env_updates:
-        persist_env_updates(env_updates)
-
     # 当 models / embed / yaml 配置改动时，后台通知 AgentServer 清缓存并热重载。
     # 必须在 send_response 之前 fire-and-forget：reload 在 AgentServer 端要重建
     # 全部 agent + session adapter（单次可达 25~44s），若同步 await 会阻塞当前
@@ -867,7 +864,9 @@ async def config_set_handler(
     # 写盘（上面 setter + persist_env_updates）已同步完成，config.get 直接读
     # config.yaml 即可立即验证；reload 仅用于 AgentServer 内存热更新，本就尽力而为，
     # 故丢后台不阻塞回包。与 command_model_handler._model_switch_background 对齐。
-    if yaml_updated or _yaml_sections_updated:
+    def _schedule_config_reload() -> None:
+        if not (yaml_updated or _yaml_sections_updated):
+            return
         real_client = _resolve_agent_client(agent_client)
 
         async def _config_set_reload_background() -> None:
@@ -884,21 +883,51 @@ async def config_set_handler(
 
         asyncio.create_task(_config_set_reload_background())
 
+    if env_updates:
+        try:
+            # 跨进程写锁与文件 IO 放到线程执行，避免阻塞事件循环
+            await asyncio.to_thread(persist_env_updates, env_updates)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("[cli config.set] 写回 .env 失败: %s", exc)
+            # config.yaml 已落盘时仍需触发 reload，避免部分失败留下未生效的 YAML
+            _schedule_config_reload()
+            await channel.send_response(
+                ws,
+                req_id,
+                ok=False,
+                error="Failed to persist .env",
+                code="INTERNAL_ERROR",
+            )
+            return
+        os.environ.update(env_updates)
+
+    _schedule_config_reload()
+
     updated_param_keys = [
         k for k, e in CLI_CONFIG_SET_ENV_MAP.items() if e in env_updates
     ] + yaml_updated
 
     # 先回包再执行 on_config_saved（含 Agent 热重载），
     # 避免 WebSocket 长时间无响应、CLI 误以为无反馈。
-    await channel.send_response(
-        ws,
-        req_id,
-        ok=True,
-        payload={
-            "updated": updated_param_keys,
-            "applied_without_restart": applied_without_restart,
-        },
-    )
+    if yaml_failed:
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=False,
+            payload={"updated": updated_param_keys, "failed": yaml_failed},
+            error=f"Failed to write config keys: {', '.join(yaml_failed)}",
+            code="CONFIG_WRITE_FAILED",
+        )
+    else:
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=True,
+            payload={
+                "updated": updated_param_keys,
+                "applied_without_restart": applied_without_restart,
+            },
+        )
 
     if env_updates or yaml_updated:
         if on_config_saved:
@@ -1182,6 +1211,9 @@ async def command_model_handler(
     if action == "add_model":
         target = str(params.get("target", "")).strip()
         configs = params.get("config", {})
+        if not isinstance(configs, dict):
+            await channel.send_response(ws, req_id, ok=False, error="config must be object")
+            return
         if not target:
             await channel.send_response(
                 ws, req_id, ok=False, error="Target model name (target) is required"
@@ -1189,8 +1221,7 @@ async def command_model_handler(
             return
         client_cfg = {}
         model_config_obj = configs.get("model_config_obj", {})
-        if not isinstance(model_config_obj, dict):
-            model_config_obj = {}
+        model_config_obj = dict(model_config_obj) if isinstance(model_config_obj, dict) else {}
         key_map = {
             "model": "model_name",
             "model_name": "model_name",
@@ -1225,6 +1256,9 @@ async def command_model_handler(
             mapped_k = key_map.get(str(k).lower(), str(k))
             if mapped_k == "model_config_obj":
                 continue
+            if mapped_k == "max_tokens":
+                model_config_obj["max_tokens"] = v
+                continue
             if mapped_k == "reasoning_level":
                 if str(v).strip():
                     model_config_obj["reasoning_level"] = str(v).strip()
@@ -1243,6 +1277,12 @@ async def command_model_handler(
             client_cfg["verify_ssl"] = False
         if "timeout" not in client_cfg:
             client_cfg["timeout"] = 1800
+        execution_error = _model_execution_error(client_cfg, model_config_obj)
+        if execution_error:
+            await channel.send_response(ws, req_id, ok=False, error=execution_error)
+            return
+        if model_config_obj.get("max_tokens") is None:
+            model_config_obj.pop("max_tokens", None)
         # target 作为 model_name 的回退：若未通过 model= 参数指定，则以 target 为准
         if not client_cfg.get("model_name"):
             client_cfg["model_name"] = target
@@ -1450,6 +1490,11 @@ async def command_model_handler(
                 if not isinstance(_model_cfg_obj, dict):
                     _model_cfg_obj = {}
                     _entry["model_config_obj"] = _model_cfg_obj
+                client_updates = {}
+                request_updates = {}
+                supplied_request = configs.get("model_config_obj")
+                if isinstance(supplied_request, dict) and "max_tokens" in supplied_request:
+                    request_updates["max_tokens"] = supplied_request["max_tokens"]
                 for k, v in configs.items():
                     mapped_k = key_map.get(str(k).lower(), str(k))
                     if mapped_k == "alias":
@@ -1465,6 +1510,8 @@ async def command_model_handler(
                             _model_cfg_obj.pop("reasoning_level", None)
                     elif mapped_k == "model_config_obj":
                         continue
+                    elif mapped_k == "max_tokens":
+                        request_updates["max_tokens"] = v
                     elif mapped_k == "vendor_key":
                         _vendor = str(v).strip()
                         if _vendor:
@@ -1473,6 +1520,17 @@ async def command_model_handler(
                             _client_cfg.pop("vendor_key", None)
                     else:
                         _client_cfg[mapped_k] = v
+                        if mapped_k in MODEL_TIMEOUT_FIELDS:
+                            client_updates[mapped_k] = v
+                execution_error = _model_execution_error(client_updates, request_updates)
+                if execution_error:
+                    raise ModelOpError(execution_error)
+                if "max_tokens" in request_updates:
+                    max_tokens = request_updates["max_tokens"]
+                    if max_tokens is None:
+                        _model_cfg_obj.pop("max_tokens", None)
+                    else:
+                        _model_cfg_obj["max_tokens"] = max_tokens
                 _vendor_error = _vendor_provider_error(_client_cfg)
                 if _vendor_error:
                     raise ModelOpError(_vendor_error)

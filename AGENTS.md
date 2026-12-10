@@ -49,6 +49,21 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 检视人、合并人分派及飞书通知由根目录的 `CODEREVIEWER`、`COMMITTER`、`USER.json` 配置，格式与约束见 `.claude/rules/ownership-files.md`。
 
+## 国际化
+
+强制范围内的终端用户可见文案须 zh+en，与实现同变更集交付。两套栈是前后端分工，不是二选一：
+
+- **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
+- **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
+
+本仓当前强制范围是 Web UI、AgentServer catalog 与插件双语字段。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+
+不强制走双语栈：品牌 / 产品专有名、协议与哨兵字面量、面向模型的 prompt / tool description、内部日志与诊断串、测试夹具、非展示常量。
+
+验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`。
+
 ## 运行时数据位置
 
 排查某个 session 的行为（轨迹、工具调用、团队状态）时直接到这些位置取数，不要在源码或家目录里反复搜索。
@@ -78,6 +93,13 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 
 ## AI coding 流程与文档资产
 
+
+历史追溯优先复用已有 Git 版本与原路径，未入 Git 的原稿在授权清理前保留仓外备份；默认不把全文 history 快照、恢复 JSON 或 ZIP 备份带入提交。具体边界见 [历史证据与版本追溯](.agents/skills/jw-design/references/document-metadata.md#历史证据与版本追溯)。
+
+以下边界只区分实际 M/D/F/S/B/P 文档资产与技能维护：技能说明、模板和流程规范自身按普通文档维护，不因维护技能创建资产、取号、登记业务模块、建立关联或生命周期、生成迁移映射、强制保存原文或执行资产写入同步。任务明确要求保留证据时据实保留；模板实例化的实际文档仍遵循对应资产规则。
+
+仅维护已有文档的正文、命名、元信息、引用或索引，不因此补建业务 D/F/P 或进入业务方案设计。只读任务只检查和报告；检查失败先定位，不自动切换为写入或扩大授权。涉及产品行为时按其实际范围单独判断流程和验证。
+
 项目级技能位于 `.agents/skills/`，按当前任务阶段读取：
 
 - `jw-coding-flow`：需求、设计、开发、检视与交付的流程入口。
@@ -105,15 +127,15 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
-受管文档（含说明与生成索引）必须有 YAML frontmatter。author 使用创建时仓库有效的 Git user.name，author_email 使用对应 user.email；后续普通修改不覆盖原作者。
+受管文档（含说明与生成索引）必须有 YAML frontmatter。新建时用当前仓库有效的 Git user.name 和 user.email 填写 author 和 author_email。新模板以 `author_pending: true` 标识待署名资料，首次同步可用 `--document` 或限定范围的 `--scope`。工具确认署名后移除标记。后续维护保留原署名，历史缺失邮箱留待核实。
 不再使用 owner 字段；历史 owner 就是 author，迁移时优先将原值保留为 author，不丢失或用 Git 推断值覆盖。只有原 owner/author 均不存在且无法可靠追溯时才以 null 和 author_note 明示；模板占位在创建时由工具填入。
 F/B 必须显式声明 designs；有 D 填完整标识列表，无独立 D 填 [] 并写 design_note，历史待核实用 null 并说明。
 modules/files 记录实际模块和代码范围，不能用作者表示长期维护权或把历史设计当成当前实现事实。
-写作、修改、迁移文档后在本任务中自动执行：
+文档收尾按 [只读检查与必要同步](.agents/skills/jw-design/references/document-metadata.md#同步与索引)：只读任务只运行 `python -B .agents/skills/jw-design/scripts/sync_documents.py --check`；仅改正文或链接时检查通过即可。新建、改名、迁移、元数据或必要索引更新才在已有授权内执行下述写入同步，检查失败不自动扩大写入范围：
 
 ```bash
 python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新建文档路径>
 ```
 
-执行 Python 前按本仓要求初始化环境；仅刷新索引时省略 --document。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
+执行 Python 前按本仓要求初始化环境；--document 只处理指定文档；批量维护用可重复的 --scope 指明文档根内的实际文件或子目录。省略两者时仅刷新索引，不清理或重署源文档作者。写入前阻断选中资料/实际输出的错误及本次新造成的引用问题；无关未改资料的既有断链仍由全仓 --check 报告。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
 这项同步是写作收尾，不安装 watcher/Git hook，不授权提交；检视阶段保持候选只读。转测资料继续由 jw-testing 独立管理，不进入正式索引。

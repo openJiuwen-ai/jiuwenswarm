@@ -1,4 +1,5 @@
-import { withCatalogCache, type CatalogItems, type CatalogCacheMetadata } from '../features/catalogCache';
+import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
+import { attachCatalogPageMeta, type CatalogListParams, type PagedCatalogItems } from '../features/equipmentListParams';
 import { webRequest } from './webClient';
 import type {
   ConnectorConnectResponse,
@@ -46,9 +47,17 @@ interface RawConnectorSummary {
   installed?: boolean;
   version?: string;
   version_id?: string;
-  installed_version?: string;
+  installedVersion?: string;
   has_update?: boolean;
   tags?: string[];
+  update_time?: number;
+  editable?: boolean;
+  publisher_name?: string;
+  install_count?: number;
+  view_count?: number;
+  like_count?: number;
+  star_count?: number;
+  hot_score?: number;
   // connected 布尔镜像字段已删（2026-08-10 状态机重构，types/connector.ts 注释见说明），
   // 后端仍下发但我们不再读取——statusFilter/卡片态一律走 connection_state。
   connected: boolean;
@@ -78,7 +87,14 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
     connectionState: raw.connection_state,
     hasBundledSkills: raw.has_bundled_skills,
     icon: raw.icon,
-    source: source === 'builtin' ? 'built_in' : source === 'local' ? 'customize' : 'hub',
+    source:
+      source === 'builtin'
+        ? 'built_in'
+        : source === 'local'
+          ? 'customize'
+          : source === 'preset'
+            ? 'preset'
+            : 'hub',
     sourceId: typeof raw.source_id === 'string' && raw.source_id.trim() ? raw.source_id.trim() : undefined,
     installed: raw.installed ?? source !== 'hub',
     version: (() => {
@@ -91,11 +107,19 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
       return versionId || version || undefined;
     })(),
     installedVersion:
-      typeof raw.installed_version === 'string' && raw.installed_version.trim()
-        ? raw.installed_version.trim()
+      typeof raw.installedVersion === 'string' && raw.installedVersion.trim()
+        ? raw.installedVersion.trim()
         : undefined,
     hasUpdate: raw.has_update === true,
     tags: raw.tags ?? [],
+    updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
+    editable: raw.editable === true,
+    publisherName: raw.publisher_name || undefined,
+    installCount: typeof raw.install_count === 'number' ? raw.install_count : undefined,
+    viewCount: typeof raw.view_count === 'number' ? raw.view_count : undefined,
+    likeCount: typeof raw.like_count === 'number' ? raw.like_count : undefined,
+    starCount: typeof raw.star_count === 'number' ? raw.star_count : undefined,
+    hotScore: typeof raw.hot_score === 'number' ? raw.hot_score : undefined,
   };
 }
 
@@ -150,6 +174,9 @@ interface RawConnectorDetail extends RawConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeout_s?: number;
+  dynamic_token_url?: string;
+  ssl_verify?: boolean;
+  server_tls_verify?: boolean | null;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -168,6 +195,9 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     url: raw.url,
     headers: raw.headers,
     timeoutS: raw.timeout_s,
+    dynamicTokenUrl: raw.dynamic_token_url,
+    sslVerify: raw.ssl_verify,
+    serverTlsVerify: raw.server_tls_verify ?? undefined,
   };
 }
 
@@ -180,10 +210,9 @@ interface RawConnectResponse {
   code?: string;
   runtime?: string;
   install_cmd?: string;
+  status?: string;
   installed_skills?: string[];
   server_id_scope?: string;
-  oauth_available?: boolean;
-  oauth_session?: string;
   credentials_required?: boolean;
   required_tokens?: string[];
   credential_kind?: ConnectorConnectResponse['credentialKind'];
@@ -214,10 +243,9 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
     code: raw.code,
     runtime: raw.runtime,
     installCmd: raw.install_cmd,
+    status: raw.status,
     installedSkills: raw.installed_skills,
     serverIdScope: raw.server_id_scope,
-    oauthAvailable: raw.oauth_available,
-    oauthSession: raw.oauth_session,
     credentialsRequired: raw.credentials_required,
     requiredTokens: raw.required_tokens,
     credentialKind: raw.credential_kind,
@@ -252,19 +280,45 @@ const CONNECT_TIMEOUT_MS = 10 * 60 * 1000;
 
 export const connectorApi = {
   // 2026-08-17 按 MCP 接口文档 v2：mcp.list 用 filter 区分广场/我的。
-  // 单机广场=builtin；企业远端广场=hub（强制 source_id）；我的=local。
+  // 二期统一为 plaza（个人=内置+市场，企业=远端目录）/ mine（已安装+本地）。
+  // 二期支持分页/排序/来源/分类；位置参数保留兼容。
   list: async (
-    filter: 'builtin' | 'hub' | 'local',
-    query = '',
+    filterOrParams: 'plaza' | 'mine' | 'builtin' | 'hub' | 'local' | CatalogListParams = 'plaza',
+    legacyQuery = '',
     options?: CatalogSourceOptions,
-  ): Promise<CatalogItems<ConnectorSummary>> => {
-    const payload = await requestEquipmentList<{ items: RawConnectorSummary[]; cache?: CatalogCacheMetadata }>(
+  ): Promise<PagedCatalogItems<ConnectorSummary>> => {
+    const params: CatalogListParams =
+      typeof filterOrParams === 'object' && filterOrParams !== null
+        ? { ...filterOrParams }
+        : {
+            filter: filterOrParams,
+            ...(legacyQuery ? { query: legacyQuery } : {}),
+          };
+    if (options?.sourceId) params.sourceId = options.sourceId;
+    if (options?.refresh) params.refresh = true;
+    const wireParams: Record<string, unknown> = { ...params };
+    delete wireParams.refresh;
+    delete wireParams.sourceId;
+    const payload = await requestEquipmentList<{
+      items: RawConnectorSummary[];
+      cache?: CatalogCacheMetadata;
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+      degraded?: boolean;
+      truncated?: boolean;
+      categories?: Array<{ category?: string; count?: number }>;
+    }>(
       webRequest,
       'mcp.list',
-      withSourceId({ filter, ...(query ? { query } : {}) }, options?.sourceId),
-      { preferCache: !query, refresh: options?.refresh === true },
+      withSourceId(wireParams, params.sourceId),
+      { preferCache: !params.query, refresh: params.refresh === true },
     );
-    return withCatalogCache(payload.items.map(fromRawSummary), payload.cache);
+    return attachCatalogPageMeta(
+      withCatalogCache(payload.items.map(fromRawSummary), payload.cache),
+      payload,
+    );
   },
   listSourceProviders: async (): Promise<ConnectorSourceProvider[]> => {
     const payload = await webRequest<{ type?: string; providers?: ConnectorSourceProvider[] }>(
@@ -300,25 +354,38 @@ export const connectorApi = {
       connect: payload.connect ? fromRawConnect(payload.connect) : undefined,
     };
   },
-  uninstall: (id: string): Promise<ConnectorUninstallResponse> =>
-    webRequest<ConnectorUninstallResponse>('mcp.uninstall', { id }, { timeoutMs: UNINSTALL_TIMEOUT_MS }),
-  connect: async (name: string, authMethod?: 'oauth'): Promise<ConnectorConnectResponse> => {
-    const payload = await webRequest<RawConnectResponse>('mcp.connect', { name, ...(authMethod ? { auth_method: authMethod } : {}) }, { timeoutMs: CONNECT_TIMEOUT_MS });
+  uninstall: (
+    identifier: string | string[],
+    options?: CatalogSourceOptions,
+  ): Promise<ConnectorUninstallResponse> =>
+    webRequest<ConnectorUninstallResponse>(
+      'mcp.uninstall',
+      Array.isArray(identifier)
+        ? withSourceId({ ids: identifier }, options?.sourceId)
+        : withSourceId({ id: identifier }, options?.sourceId),
+      { timeoutMs: UNINSTALL_TIMEOUT_MS },
+    ),
+  importLocal: (path: string): Promise<{ type: 'imported'; id: string; package_name: string }> =>
+    webRequest<{ type: 'imported'; id: string; package_name: string }>(
+      'mcp.import_local',
+      { path },
+      { timeoutMs: UNINSTALL_TIMEOUT_MS },
+    ),
+  connect: async (name: string): Promise<ConnectorConnectResponse> => {
+    const payload = await webRequest<RawConnectResponse>('mcp.connect', { name }, { timeoutMs: CONNECT_TIMEOUT_MS });
     return fromRawConnect(payload);
   },
   // 后端把"轮询直到 CLI OAuth 完成"整个收进这一个 hold-open 请求，前端只发一次，最长等 10 分钟，
   // 直接拿到最终的 connected/connect_failed——不再需要自己维护 setTimeout 轮询循环
   // （CliAuthModal.tsx 旧版 authComplete 那套）。多步授权时每一步都要再调一次，带上新的 stepIndex。
-  waitAuth: async (name: string, stepIndex: number, oauthSession?: string): Promise<ConnectorConnectResponse> => {
+  waitAuth: async (name: string, stepIndex: number): Promise<ConnectorConnectResponse> => {
     const payload = await webRequest<RawConnectResponse>(
       'mcp.wait_auth',
-      { name, step_index: stepIndex, ...(oauthSession ? { oauth_session: oauthSession } : {}) },
+      { name, step_index: stepIndex },
       { timeoutMs: WAIT_AUTH_TIMEOUT_MS },
     );
     return fromRawConnect(payload);
   },
-  cancelOAuth: (name: string, oauthSession: string) =>
-    webRequest('mcp.connect', { name, auth_method: 'oauth_cancel', oauth_session: oauthSession }),
   startOAuth: async (name: string): Promise<ConnectorConnectResponse> => {
     const callbackUrl = window.location.origin;
     const payload = await webRequest<RawConnectResponse>(
@@ -355,20 +422,31 @@ export const connectorApi = {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    /** When set (incl. null), backend updates/clears timeout_s. Omit on standalone. */
+    timeoutS?: number | null;
+    /** When set (incl. null/""), backend updates/clears dynamic_token_url. Omit on standalone. */
+    dynamicTokenUrl?: string | null;
+    /** When set (incl. null), backend updates/clears ssl_verify. Omit on standalone. */
+    sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => {
+    const body: Record<string, unknown> = {
+      name: params.name,
+      transport: params.transport,
+      command: params.command,
+      args: params.args,
+      env: params.env,
+      url: params.url,
+      headers: params.headers,
+    };
+    // Only enterprise forms should send these keys; omitting preserves standalone behavior.
+    if ('timeoutS' in params) body.timeout_s = params.timeoutS;
+    if ('dynamicTokenUrl' in params) body.dynamic_token_url = params.dynamicTokenUrl;
+    if ('sslVerify' in params) body.ssl_verify = params.sslVerify;
+    if ('serverTlsVerify' in params) body.server_tls_verify = params.serverTlsVerify;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.register_custom',
-      {
-        name: params.name,
-        transport: params.transport,
-        command: params.command,
-        args: params.args,
-        env: params.env,
-        url: params.url,
-        headers: params.headers,
-        timeout_s: params.timeoutS,
-      },
+      body,
       { timeoutMs: REGISTER_CUSTOM_TIMEOUT_MS },
     );
     return fromRawConnect(payload);

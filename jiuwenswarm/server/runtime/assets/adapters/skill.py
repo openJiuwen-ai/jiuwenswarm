@@ -18,6 +18,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from jiuwenswarm.common.builtin_skills import builtin_catalog_name_conflict
 from jiuwenswarm.server.runtime.assets.contract import AssetKind
 from jiuwenswarm.server.runtime.assets.errors import AssetError, AssetErrorCode
 from jiuwenswarm.server.runtime.assets.registry import ExportSource, ImportOutcome
@@ -119,6 +120,9 @@ class SkillAssetAdapter:
                 details={"id": asset_id, "name": name.strip()},
             )
         target = _skills_dir() / asset_id
+        catalog_conflict = builtin_catalog_name_conflict(target.parent, asset_id)
+        if catalog_conflict:
+            raise AssetError(AssetErrorCode.BUILTIN_READ_ONLY, catalog_conflict, details={"id": asset_id})
         if (target / "SKILL.md").is_file():
             raise AssetError(
                 AssetErrorCode.ALREADY_EXISTS,

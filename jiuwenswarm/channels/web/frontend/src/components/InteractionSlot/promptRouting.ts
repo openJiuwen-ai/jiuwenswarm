@@ -49,6 +49,7 @@ export function isSkillPackagePrompt(pq: AskUserQuestionPayload | null | undefin
 
 export function classifyPrompt(pq: AskUserQuestionPayload | null | undefined): PromptKind {
   if (!pq) return 'none';
+  if (pq.skill_approval_card?.kind === 'skill_approval') return 'legacy';
   if (isSkillPackagePrompt(pq)) return 'experience';
   if (pq.source === 'swarmflow_human') return 'interaction';
   // 技能演进审批（evolution_interrupt）协议已冻结为与 permission_interrupt 一致的
@@ -88,7 +89,7 @@ export function normalizeAuthOption(value: string): string {
 // 不在此列：它们只出现在 InlineQuestionCard 的旧卡上。
 const ALLOW_ONCE_LABELS = new Set([
   '本次允许', '接收', '接受', '激活', '批准', '开始执行',
-  'allow_once', 'approve', 'accept', 'proceed',
+  'allow_once', 'approve', 'accept', 'proceed', 'activate',
 ]);
 // 'allow_always' 是技能演进审批接口下发的 value（与旧有的 'always_allow' 别名并存）。
 // 「永久记住」为权限中断写盘选项；「总是允许」为产品常用别名。

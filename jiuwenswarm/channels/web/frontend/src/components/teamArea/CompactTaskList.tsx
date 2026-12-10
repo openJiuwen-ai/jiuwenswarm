@@ -11,6 +11,13 @@
  * - renderTaskIcon?: 自定义状态图标与标题之间的内容（如人物图标），不传则按 hideAssignee 决定是否显示成员头像
  * - renderStatusIcon?: 自定义第一个状态图标，不传则按任务状态取默认图标
  * - statusIconAtEnd?:  状态图标放到行尾（标题之后），默认放在行首
+ * - sessionActive?:    会话是否处于活跃执行态（isProcessing && !isPaused）。
+ *                      默认 true 保持旧行为；传入真实值后，会话不活跃时普通任务
+ *                      不再渲染旋转 spinner（防轮次异常终止后永久转圈）。
+ *                      注意默认值方向与 ProgressSection 的 `sessionActive = false`
+ *                      相反：这里面向未透传的既有调用方（保守沿用旧的常转行为），
+ *                      ProgressSection 面向面板内部（保守默认不旋转，未传值宁可
+ *                      不转也不误转），两处均为有意设计。
  * - maxCollapsedCount?: 折叠态最大显示任务数（未传或 expanded 为 true 时不截断）
  * - expanded?:         是否已展开全部（默认 false）
  * - emptyText?:        空列表时显示的文本（不传则默认 t('common.noData')）
@@ -19,7 +26,8 @@
  * 使用位置：
  * - TaskPlanningPanel.tsx compact 模式（team 集群模式 / 规划·性能模式复用）
  */
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
+import { ApplicationFailureNotice } from '../../applicationPlugins/ApplicationFailureNotice';
 import { useTranslation } from 'react-i18next';
 import { ApplicationTaskControls } from '../../applicationPlugins/ApplicationTaskControls';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
@@ -48,6 +56,7 @@ export interface CompactTaskListProps {
   emptyText?: string;
   emptyIllustration?: string;
   onTaskClick?: (taskId: string) => void;
+  sessionActive?: boolean;
 }
 
 export function CompactTaskList({
@@ -63,6 +72,7 @@ export function CompactTaskList({
   emptyText,
   emptyIllustration,
   onTaskClick,
+  sessionActive = true,
 }: CompactTaskListProps) {
   const { t } = useTranslation();
   const visibleTasks = maxCollapsedCount !== undefined && !expanded ? tasks.slice(0, maxCollapsedCount) : tasks;
@@ -92,6 +102,12 @@ export function CompactTaskList({
         // 镜像的 workflow phase 任务无 assignee：按 run 的 phase agents 渲染色块头像栈。
         const workers = task.workflow_run_id ? workflowPhaseWorkers(task, workflowRuns ?? []) : [];
         const phase = workflowPhaseForTask(task, workflowRuns ?? [])?.phase;
+        // 运行列的旋转 spinner 需要会话确实在执行：镜像 workflow 任务的活性由 run/phase
+        // 状态表达；普通任务在会话不活跃（轮次已结束/异常终止）时降级为静止的等待图标，
+        // 口径对齐 taskProgress.hasRunningTask 的非 workflow 分支（application: 任务例外，
+        // 它们可在会话空闲时后台续跑）。
+        const runIconSpins = columnKey === 'running' &&
+          (Boolean(task.workflow_run_id) || sessionActive || task.task_id.startsWith('application:'));
         const statusIcon = renderStatusIcon ? (
           renderStatusIcon(task)
         ) : columnKey === 'running' && task.progress_frozen ? (
@@ -103,12 +119,19 @@ export function CompactTaskList({
           >
             <Pause className="h-4 w-4 shrink-0 text-violet-500" aria-hidden="true" />
           </span>
-        ) : columnKey === 'running' ? (
+        ) : runIconSpins ? (
           <span
             className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden"
             data-testid="team-area-task-planning-task-status-icon"
           >
             <LoadingSpinner />
+          </span>
+        ) : columnKey === 'running' ? (
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden"
+            data-testid="team-area-task-planning-task-status-icon"
+          >
+            <FrameTimeIcon className="h-4 w-4 shrink-0 text-text-meta" aria-hidden="true" />
           </span>
         ) : columnKey === 'cancelled' ? (
           <span
@@ -133,57 +156,59 @@ export function CompactTaskList({
           </span>
         );
         return (
-          <div
-            key={task.task_id}
-            data-testid="team-area-task-planning-task-row"
-            data-variant={task.task_id}
-            className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
-            onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
-            role={onTaskClick ? 'button' : undefined}
-            tabIndex={onTaskClick ? 0 : undefined}
-            onKeyDown={
-              onTaskClick
-                ? e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onTaskClick(task.task_id);
+          <Fragment key={task.task_id}>
+            <div
+              data-testid="team-area-task-planning-task-row"
+              data-variant={task.task_id}
+              className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
+              onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
+              role={onTaskClick ? 'button' : undefined}
+              tabIndex={onTaskClick ? 0 : undefined}
+              onKeyDown={
+                onTaskClick
+                  ? e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onTaskClick(task.task_id);
+                      }
                     }
-                  }
-                : undefined
-            }
-          >
-            {!statusIconAtEnd && statusIcon}
-            {renderTaskIcon
-              ? renderTaskIcon(task)
-              : !hideAssignee &&
-                (workers.length > 0 ? (
-                  <CompactWorkerStack workers={workers} />
-                ) : assigneeExists ? (
-                  <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
-                ) : (
-                  <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
-                ))}
-            <ApplicationTaskControls taskId={task.task_id}>
-              <span
-                className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
-                data-testid="team-area-task-planning-task-title"
-                title={title}
-              >
-                {title}
-              </span>
-            </ApplicationTaskControls>
-            {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
-              <span
-                className="shrink-0 text-xs text-text-muted"
-                data-testid="team-area-task-agent-progress"
-                title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-                aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-              >
-                {phase.completed_agent_count}/{phase.agent_count}
-              </span>
-            )}
-            {statusIconAtEnd && statusIcon}
-          </div>
+                  : undefined
+              }
+            >
+              {!statusIconAtEnd && statusIcon}
+              {renderTaskIcon
+                ? renderTaskIcon(task)
+                : !hideAssignee &&
+                  (workers.length > 0 ? (
+                    <CompactWorkerStack workers={workers} />
+                  ) : assigneeExists ? (
+                    <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
+                  ) : (
+                    <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
+                  ))}
+              <ApplicationTaskControls taskId={task.task_id}>
+                <span
+                  className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
+                  data-testid="team-area-task-planning-task-title"
+                  title={title}
+                >
+                  {title}
+                </span>
+              </ApplicationTaskControls>
+              {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
+                <span
+                  className="shrink-0 text-xs text-text-muted"
+                  data-testid="team-area-task-agent-progress"
+                  title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                  aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                >
+                  {phase.completed_agent_count}/{phase.agent_count}
+                </span>
+              )}
+              {statusIconAtEnd && statusIcon}
+            </div>
+            {task.failure && <ApplicationFailureNotice failure={task.failure} />}
+          </Fragment>
         );
       })}
     </div>

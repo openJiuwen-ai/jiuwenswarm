@@ -47,32 +47,12 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
     promise: Promise<ConnectorConnectResponse | null>;
   } | null>(null);
   const [retrySeq, setRetrySeq] = useState(0);
-  const mountedRef = useRef(false);
-  const finishedRef = useRef(false);
-  const remoteSessionRef = useRef(step.oauthSession);
-  remoteSessionRef.current = step.oauthSession;
 
   // Host OAuth connectors (Canva) return an explicit backend sentinel; only then
   // do we call mcp.oauth.start to fetch the real authorize URL.
   const isHostOAuth = initial.hostOAuth === true;
   const currentAuthUrl = step.authUrl;
   const currentStepIndex = step.stepIndex ?? 0;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      // Defer one microtask so StrictMode's setup/cleanup/setup is not a cancel.
-      queueMicrotask(() => {
-        if (!mountedRef.current && !finishedRef.current && remoteSessionRef.current) {
-          void useConnectorStore.getState().cancelOAuth(name, remoteSessionRef.current);
-        }
-      });
-      // 组件卸载后让 in-flight 的 waitAuth 结果失效，避免用户关掉弹窗后过很久收到的
-      // connected/失败还去 setStep/setStatus（这个 promise 本身取消不了，只能靠序号丢弃结果）。
-      requestSeqRef.current += 1;
-    };
-  }, []);
 
   useEffect(() => {
     // Callback and locale updates must not restart authorization side effects.
@@ -108,9 +88,9 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
         window.open(authUrl, '_blank', 'noopener,noreferrer');
       }
       // Reuse effect replays within a round. Each auth_required response starts a new wait.
-      const key = JSON.stringify([name, stepIndex, authUrl, step.oauthSession, retrySeq, round]);
+      const key = JSON.stringify([name, stepIndex, authUrl, retrySeq, round]);
       if (waitAuthRequestRef.current?.key !== key) {
-        waitAuthRequestRef.current = { key, promise: step.oauthSession ? waitAuth(name, stepIndex, step.oauthSession) : waitAuth(name, stepIndex) };
+        waitAuthRequestRef.current = { key, promise: waitAuth(name, stepIndex) };
       }
       return waitAuthRequestRef.current.promise;
     }
@@ -123,7 +103,6 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
         return;
       }
       if (response.type === 'connected') {
-        finishedRef.current = true;
         onConnectedRef.current();
         return;
       }
@@ -143,31 +122,22 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
       // Invalidate this subscription while retaining requests for effect replay.
       requestSeqRef.current += 1;
     };
-  }, [currentAuthUrl, currentStepIndex, step.oauthSession, name, retrySeq, round, isHostOAuth, startOAuth, waitAuth]);
+  }, [currentAuthUrl, currentStepIndex, name, retrySeq, round, isHostOAuth, startOAuth, waitAuth]);
 
   function handleManualOpen() {
     if (step.authUrl) window.open(step.authUrl, '_blank', 'noopener,noreferrer');
   }
 
-  async function handleCancel() {
-    requestSeqRef.current += 1;
-    if (step.oauthSession) {
-      await useConnectorStore.getState().cancelOAuth(name, step.oauthSession);
-    } else {
-      void useConnectorStore.getState().cancelConnectAction(name);
-    }
-    finishedRef.current = true;
-    onCancel();
-  }
-
-  async function handleRetry() {
-    if (step.oauthSession) {
-      const response = await useConnectorStore.getState().connect(name, 'oauth');
-      if (response?.type === 'auth_required') setAuthorization((current) => ({ step: response, round: current.round + 1 }));
-      return;
-    }
+  function handleRetry() {
     setJustAdvanced(false);
     setRetrySeq((v) => v + 1);
+  }
+
+  // 用户中途放弃连接/授权
+  function handleCancel() {
+    requestSeqRef.current += 1;
+    void useConnectorStore.getState().cancelConnectAction(name);
+    onCancel();
   }
 
   const stepsTotal = step.stepsTotal ?? 1;
@@ -183,7 +153,7 @@ export function CliAuthModal({ name, initial, onCancel, onConnected }: CliAuthMo
   // （bug 2026091001-001）。
   return createPortal(
     <div data-connector-auth-modal="true" data-testid="connector-market-cli-auth-modal" className="fixed inset-0 z-[10100] flex items-center justify-center bg-overlay-cron-dialog">
-      <div className="relative w-[420px] rounded-2xl bg-card p-6 shadow-xl">
+      <div className="relative w-[420px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <button type="button" onClick={handleCancel} className="absolute right-5 top-5 text-text-muted hover:text-text" data-testid="connector-market-cli-auth-modal-close">
           <X size={18} />
         </button>

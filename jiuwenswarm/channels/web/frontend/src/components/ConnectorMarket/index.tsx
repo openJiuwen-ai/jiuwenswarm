@@ -6,9 +6,14 @@ import { MarketplacePage, type TopTab, type MarketKind, type PluginKind } from '
 import { PluginDetailPage } from './PluginDetailPage';
 import { SystemPluginDetailPage } from './SystemPluginDetailPage';
 import { McpDetailPage } from './McpDetailPage';
+import {
+  resolveDetailConnector,
+  resolveDetailConnectorPersonal,
+} from './resolveDetailConnector';
 import { CreatePluginPage } from './CreatePluginPage';
 import { RegisterMcpPage } from './RegisterMcpPage';
 import { UploadFileCreateModal } from './UploadFileCreateModal';
+import { systemPluginFailureText } from './systemPluginErrors';
 import { Toast } from './Toast';
 import { toast } from '../ui/Toast/toastStore';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
@@ -16,12 +21,15 @@ import { OfficeSuiteDetail, useOfficeSuites } from '../../features/officeAddins/
 import type { SuiteId } from '../../features/officeAddins/officeAddins';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
 import { webClient } from '../../services/webClient';
+import { systemPluginApi } from '../../services/extensionsV2Api';
 import { browserClientCapabilities } from '../../features/webui/client/browserClient';
 import { isEnterprise } from '../../edition';
+import { useEnterpriseContext } from '../../services/enterpriseContext';
 import {
   connectorApi,
   type ConnectorSourceProvider,
 } from '../../services/connectorApi';
+import { canRegisterCustomConnector } from './connectorPermissions';
 
 // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
 // 模块级变量，再触发 `jiuwen:nav` 切到 connectorMarket——ConnectorMarketPanel 挂载是这次导航
@@ -39,9 +47,9 @@ type View =
   | { name: 'market' }
   | { name: 'plugin-detail'; id: string; fromMy: boolean }
   | { name: 'system-detail'; id: string }
-  | { name: 'mcp-detail'; connectorName: string }
+  | { name: 'mcp-detail'; connectorName: string; fromMy: boolean }
   | { name: 'office-suite'; suite: SuiteId }
-  | { name: 'create-manual' }
+  | { name: 'create-manual'; editId?: string }
   // editName 有值＝从 McpDetailPage 的"编辑"按钮进来，RegisterMcpPage 据此切到编辑态（name 只读+
   // 回填表单）；不传就是原有的"注册自定义MCP"新建流程，见该文件 editName prop 注释。
   | { name: 'register-mcp'; editName?: string };
@@ -115,6 +123,7 @@ export function ConnectorMarketPanel({
   });
   const [pluginKind, setPluginKind] = useState<PluginKind>('agent');
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadKind, setUploadKind] = useState<'plugin' | 'mcp'>('plugin');
   const [uploadError, setUploadError] = useState<string | null>(null);
   // Office 加载项套件只有桌面端有：网页端状态接口 404，suites 为 null，广场不出卡片。
   const office = useOfficeSuites();
@@ -122,9 +131,14 @@ export function ConnectorMarketPanel({
   const [connectorSources, setConnectorSources] = useState<ConnectorSourceProvider[]>([]);
   const [selectedConnectorSourceId, setSelectedConnectorSourceId] = useState('');
 
-  const loadConnectorList = useConnectorStore((s) => s.loadList);
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
+  const importPluginLocal = usePluginPackageStore((s) => s.importLocal);
   const enterpriseEdition = isEnterprise();
+  const enterpriseContext = useEnterpriseContext();
+  const canRegisterCustom = canRegisterCustomConnector(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_custom_connector,
+  );
 
   // 2026-08-11：connectorStore/pluginPackageStore 的所有 action（connect/disconnect/enable/
   // disable/registerCustom/deleteConnector/saveCredentialsAndConnect/waitAuth，插件那边同理）
@@ -145,6 +159,7 @@ export function ConnectorMarketPanel({
   const loadSystemMine = useSystemPluginStore((s) => s.loadMine);
   const importPackagePath = useSystemPluginStore((s) => s.importPath);
   const systemError = useSystemPluginStore((s) => s.error);
+  const systemErrorCode = useSystemPluginStore((s) => s.errorCode);
   const clearSystemError = useSystemPluginStore((s) => s.clearError);
   const pluginError = usePluginPackageStore((s) => s.error);
   const clearPluginError = usePluginPackageStore((s) => s.clearError);
@@ -172,10 +187,17 @@ export function ConnectorMarketPanel({
 
   useEffect(() => {
     if (systemError) {
-      toast.open({ id: CONNECTOR_ERROR_TOAST_ID, content: systemError, variant: 'error', duration: 5 });
+      // Busy packages are a normal, transient state; show the actionable copy
+      // instead of the Core report message.
+      toast.open({
+        id: CONNECTOR_ERROR_TOAST_ID,
+        content: systemPluginFailureText(systemErrorCode, systemError, t),
+        variant: 'error',
+        duration: 5,
+      });
       clearSystemError();
     }
-  }, [systemError, clearSystemError]);
+  }, [systemError, systemErrorCode, clearSystemError, t]);
 
   useEffect(() => {
     if (pluginError) {
@@ -289,33 +311,18 @@ export function ConnectorMarketPanel({
 
   // 存档还原会通过 set_enabled 关闭插件并广播 extensions.v2.installed；重连成功同样意味着
   // 后端换了实例。两种情况都要重拉列表，否则开关会一直停留在还原前的状态。
-  // silent=false 用于正常的进入/切换列表（保留加载态），silent=true 只用于失败后的重试。
+  // silent=false 用于正常重试（保留加载态），silent=true 只用于失败后的重试。
+  // MCP and agent-plugin lists are owned by MarketplacePage (filters/paging); system
+  // plugins also load there, but the installed event needs a direct refresh so a
+  // failed request can be retried here with the last list parameters.
   const reloadVisibleLists = useCallback(async (silent: boolean): Promise<boolean> => {
     if (view.name !== 'market') return true;
     // 声明还没到就发请求会被判为过期上下文；返回失败交给重试队列等它就绪。
     if (!connected || !clientContextReady) return false;
-    const scope = topTab === 'my' ? 'mine' : 'catalog';
-    const options = { silent };
-    if (activeKind === 'mcp') {
-      // Enterprise catalogue aligns with skills.source.search: no list until a
-      // source is selected; source_id is always sent. Personal omits source_id.
-      if (enterpriseEdition && scope === 'catalog' && !selectedConnectorSourceId) {
-        return true;
-      }
-      const catalogSourceId =
-        enterpriseEdition && scope === 'catalog' ? selectedConnectorSourceId : undefined;
-      return loadConnectorList(equipmentListFilter('mcp', scope), {
-        ...options,
-        sourceId: catalogSourceId,
-      });
-    }
-    const results = await Promise.all([
-      loadPluginList(equipmentListFilter('plugin', scope), options),
-      topTab === 'my'
-        ? loadSystemMine(options)
-        : pluginKind === 'system' ? loadSystemCatalog(options) : Promise.resolve(true),
-    ]);
-    return results.every(Boolean);
+    if (activeKind === 'mcp' || pluginKind !== 'system') return true;
+    return topTab === 'my'
+      ? loadSystemMine({ silent, reuseParams: true })
+      : loadSystemCatalog({ silent, reuseParams: true });
   }, [
     activeKind,
     topTab,
@@ -323,12 +330,8 @@ export function ConnectorMarketPanel({
     view.name,
     connected,
     clientContextReady,
-    loadConnectorList,
-    loadPluginList,
     loadSystemCatalog,
     loadSystemMine,
-    enterpriseEdition,
-    selectedConnectorSourceId,
   ]);
 
   // 还原重启后 AgentServer 仍在启动，首批列表请求会超时；只对失败结果按梯度静默重试，
@@ -366,43 +369,23 @@ export function ConnectorMarketPanel({
     };
   }, []);
 
-  // 进入市场、切换插件/连接器范围或重连恢复时，请求当前列表；失败交给静默重试。
-  useEffect(() => {
-    // 断线（如一键还原重启后端）或客户端声明未就绪时不发请求：此时失败只会把旧快照
-    // 留在页面上；连接与声明恢复后本 effect 会重跑，拿到还原后的真实开关状态。
-    if (view.name !== 'market' || !connected || !clientContextReady) return;
-    void (async () => {
-      if (!(await reloadRef.current(false))) scheduleReload();
-    })();
-  }, [
-    view.name,
-    activeKind,
-    topTab,
-    pluginKind,
-    connected,
-    clientContextReady,
-    scheduleReload,
-    selectedConnectorSourceId,
-    enterpriseEdition,
-  ]);
-
   useEffect(() => webClient.on('extensions.v2.installed', () => scheduleReload()), [scheduleReload]);
 
   const [refreshNonce, setRefreshNonce] = useState(0);
+  // Reload every catalogue after a reconnect; MarketplacePage owns the filters and
+  // pagination, so bumping the nonce is safer than reloading with an unfiltered list.
+  const wasConnectedRef = useRef(connected);
+  useEffect(() => {
+    if (connected && !wasConnectedRef.current) {
+      setRefreshNonce((value) => value + 1);
+    }
+    wasConnectedRef.current = connected;
+  }, [connected]);
 
-  // 主动刷新：Hub 目录由后端缓存（TTL 10min），refresh 只触发后台重拉并立刻返回旧快照，
-  // 前端沿用既有轮询收敛。
+  // 主动刷新：Hub 目录由后端缓存（TTL 10min），refresh 只触发后台重拉并立刻返回旧快照。
+  // MarketplacePage 监听 refreshNonce 后按当前作用域、分页和筛选参数重新拉取。
   const handleRefresh = async () => {
     setRefreshNonce((value) => value + 1);
-    if (activeKind === 'mcp') {
-      const scope = topTab === 'my' ? 'mine' : 'catalog';
-      await loadConnectorList(equipmentListFilter('mcp', scope), {
-        refresh: true,
-        sourceId:
-          enterpriseEdition && scope === 'catalog' ? selectedConnectorSourceId : undefined,
-      });
-    } else if (pluginKind === 'system') await loadSystemCatalog({ refresh: true });
-    else await loadPluginList('builtin+hub', { refresh: true });
   };
 
   // "会话使用"按钮目前没有真实目的地——真正的会话内使用入口是 ChatPanel 输入框的"+"面板
@@ -410,17 +393,38 @@ export function ConnectorMarketPanel({
   // 不要让按钮看起来像"点了没反应"的坏按钮。
   const handleUseNotWired = () => window.alert(t('connectorMarket.card.useNotWired'));
 
+  // 企业模板关闭「允许自定义连接器」时，不允许停留在配置/编辑页。
+  useEffect(() => {
+    if (view.name === 'register-mcp' && !canRegisterCustom) {
+      setView({ name: 'market' });
+    }
+  }, [view.name, canRegisterCustom]);
+
+  // 每次进入市场页/我的扩展页都回到默认子页：市场=Agent 插件，我的扩展=Agent 插件。
+  const handleTopTabChange = (tab: TopTab) => {
+    if (tab === 'plugin' || tab === 'my') setPluginKind('agent');
+    if (tab === 'my' && !enterpriseEdition) setMyKind('plugin');
+    setTopTab(tab);
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="connector-market-panel">
       {view.name === 'market' && (
         <MarketplacePage
           topTab={topTab}
-          onTopTabChange={setTopTab}
+          onTopTabChange={handleTopTabChange}
           myKind={myKind}
           onMyKindChange={setMyKind}
           pluginKind={pluginKind}
           onPluginKindChange={setPluginKind}
-          onOpenConnectorDetail={(name) => setView({ name: 'mcp-detail', connectorName: name })}
+          onOpenConnectorDetail={(name) =>
+            setView({
+              name: 'mcp-detail',
+              connectorName: name,
+              // fromMy only changes enterprise multi-source resolve order.
+              fromMy: enterpriseEdition && topTab === 'my',
+            })
+          }
           onOpenPluginDetail={(id) => setView({ name: 'plugin-detail', id, fromMy: topTab === 'my' })}
           officeSuites={office.suites}
           onOpenOfficeSuite={(suite) => setView({ name: 'office-suite', suite })}
@@ -434,13 +438,18 @@ export function ConnectorMarketPanel({
           // 本次需求取代。不传这个 prop（理论上不会发生，App.tsx 恒传）才退化成提示未接入，跟
           // onUse/handleUseNotWired 同款可选 prop 兜底处理。
           onCreateWithSkill={onCreateViaChat ?? (() => window.alert(t('connectorMarket.create.withSkillNotWired')))}
-          onCreateWithUpload={() => {
+          onCreateWithUpload={(kind) => {
+            setUploadKind(kind ?? 'plugin');
             setUploadError(null);
             setUploadModalOpen(true);
           }}
-          onRegisterCustomMcp={() => setView({ name: 'register-mcp' })}
+          onRegisterCustomMcp={() => {
+            if (!canRegisterCustom) return;
+            setView({ name: 'register-mcp' });
+          }}
           onRefresh={handleRefresh}
           refreshNonce={refreshNonce}
+          canLoad={connected && clientContextReady}
           connectorSources={enterpriseEdition ? connectorSources : []}
           selectedConnectorSourceId={selectedConnectorSourceId}
           onConnectorSourceChange={setSelectedConnectorSourceId}
@@ -465,6 +474,7 @@ export function ConnectorMarketPanel({
                 : handleUseNotWired
           }
           onUseExample={sessionUse ? onUsePluginExample : undefined}
+          onEdit={() => setView({ name: 'create-manual', editId: view.id })}
         />
       )}
 
@@ -484,23 +494,45 @@ export function ConnectorMarketPanel({
       {view.name === 'mcp-detail' && (
         <McpDetailPage
           name={view.connectorName}
+          fromMy={view.fromMy}
           onBack={() => setView({ name: 'market' })}
           onUse={
             !sessionUse
               ? undefined
               : onUseExtension
                 ? () => {
-                    const connector = useConnectorStore
-                      .getState()
-                      .connectors.find(
-                        (item) => item.id === view.connectorName || item.runtimePackageName === view.connectorName,
-                      );
-                    onUseExtension({ kind: 'mcp', id: connector?.runtimePackageName ?? view.connectorName });
+                    const state = useConnectorStore.getState();
+                    const personalLists = [
+                      state.builtinConnectors,
+                      state.connectors,
+                      state.myConnectors,
+                    ];
+                    const connector = enterpriseEdition
+                      ? resolveDetailConnector(
+                          view.connectorName,
+                          view.fromMy
+                            ? [state.myConnectors, state.connectors, state.builtinConnectors]
+                            : personalLists,
+                        )
+                      : resolveDetailConnectorPersonal(view.connectorName, personalLists)
+                        ?? state.connectors.find(
+                          (item) =>
+                            item.id === view.connectorName
+                            || item.runtimePackageName === view.connectorName,
+                        );
+                    onUseExtension({
+                      kind: 'mcp',
+                      id: connector?.runtimePackageName ?? view.connectorName,
+                    });
                   }
                 : handleUseNotWired
           }
           onUseExample={sessionUse ? onUseExample : undefined}
-          onEdit={() => setView({ name: 'register-mcp', editName: view.connectorName })}
+          onEdit={
+            canRegisterCustom
+              ? () => setView({ name: 'register-mcp', editName: view.connectorName })
+              : undefined
+          }
         />
       )}
 
@@ -514,16 +546,30 @@ export function ConnectorMarketPanel({
       )}
 
       {view.name === 'create-manual' && (
-        <CreatePluginPage onBack={() => setView({ name: 'market' })} onCreated={() => setView({ name: 'market' })} />
+        <CreatePluginPage
+          editId={view.editId}
+          onBack={() =>
+            setView(view.editId ? { name: 'plugin-detail', id: view.editId, fromMy: true } : { name: 'market' })}
+          onCreated={(newId) =>
+            setView(view.editId ? { name: 'plugin-detail', id: newId || view.editId, fromMy: true } : { name: 'market' })}
+        />
       )}
 
-      {view.name === 'register-mcp' && (
+      {view.name === 'register-mcp' && canRegisterCustom && (
         <RegisterMcpPage
           editName={view.editName}
           // 编辑态取消/返回：回到刚才那个 MCP 的详情页（编辑本来就是从那进来的）；新建态维持
           // 原来退回市场页的行为。
           onBack={() =>
-            setView(view.editName ? { name: 'mcp-detail', connectorName: view.editName } : { name: 'market' })
+            setView(
+              view.editName
+                ? {
+                    name: 'mcp-detail',
+                    connectorName: view.editName,
+                    fromMy: enterpriseEdition,
+                  }
+                : { name: 'market' },
+            )
           }
           // 注册/编辑成功后的落点不一样：编辑态回到该 MCP 详情页（McpDetailPage 挂载时会重新
           // loadDetail，自然显示编辑后的最新配置）；新建态沿用原逻辑——切到"我的扩展 / MCP"
@@ -532,7 +578,11 @@ export function ConnectorMarketPanel({
           // topTab 还是 'mcp' 的话用户会看到"列表啥也没多出来"，误以为没成功。
           onRegistered={() => {
             if (view.editName) {
-              setView({ name: 'mcp-detail', connectorName: view.editName });
+              setView({
+                name: 'mcp-detail',
+                connectorName: view.editName,
+                fromMy: enterpriseEdition,
+              });
               return;
             }
             setTopTab('my');
@@ -544,6 +594,7 @@ export function ConnectorMarketPanel({
 
       {uploadModalOpen && (
         <UploadFileCreateModal
+          kind={uploadKind}
           error={uploadError}
           onCancel={() => {
             setUploadModalOpen(false);
@@ -551,14 +602,55 @@ export function ConnectorMarketPanel({
           }}
           onConfirm={async (filePath) => {
             setUploadError(null);
-            const result = await importPackagePath(filePath);
+            if (uploadKind === 'mcp') {
+              // Connector ZIP: import_local only drops the package; connecting stays an
+              // explicit user action from the refreshed "我的MCP" card.
+              try {
+                await connectorApi.importLocal(filePath);
+                setUploadModalOpen(false);
+                setSuccessToast(t('connectorMarket.upload.mcpImportSuccess'));
+                setTopTab('my');
+                setMyKind('mcp');
+                void useConnectorStore.getState().loadList('mine', { silent: true, reuseParams: true });
+              } catch (error) {
+                setUploadError(error instanceof Error ? error.message : String(error));
+              }
+              return;
+            }
+            // 上传弹窗同时服务普通插件与系统插件：按 zip 内的包清单探测（package_type=extension）。
+            // 探测有三种结果：命中系统插件、确认不是系统插件（package_id=null）、探测不可用。
+            // 探测报错（RPC 超时、CONTEXT_CHANGED、该版本没有 extensions.v2）不能当成普通插件，
+            // 否则系统插件页签的包会被投给 plugin_packages 并报一条与真实原因无关的错；此时沿用
+            // 页签语义，与 UploadFileCreateModal 冲突检查“探测不可用保留原路径”的约定一致。
+            let inspectedPackageId: string | null = null;
+            let probeUnavailable = false;
+            try {
+              inspectedPackageId = await systemPluginApi.inspectImportPath(filePath);
+            } catch {
+              probeUnavailable = true;
+            }
+            const systemPackage =
+              inspectedPackageId !== null || (probeUnavailable && pluginKind === 'system');
+            const result = systemPackage
+              ? await importPackagePath(filePath)
+              : await importPluginLocal({ path: filePath });
             if (result.ok) {
               setUploadModalOpen(false);
-              setSuccessToast(t('connectorMarket.upload.importSuccess'));
+              // 内容确属普通插件且当前在系统插件页签：导入成功后再切回普通插件页签，让用户能在
+              // 当前列表看到新插件；导入失败则保持页签不动，不把失败后的界面也换掉。
+              if (!systemPackage && pluginKind === 'system') setPluginKind('agent');
+              // pending：插件包已导入但依赖 connector 尚未就绪，连接续跑会给出最终结果，
+              // 这里不提前弹“导入成功”，避免和续跑失败的错误弹窗同时出现。
+              const pendingConnector = !systemPackage && 'pending' in result && result.pending === true;
+              if (!pendingConnector) setSuccessToast(t('connectorMarket.upload.importSuccess'));
               void loadPluginList(equipmentListFilter('plugin', 'mine'));
               return;
             }
-            setUploadError(result.error);
+            // Only the system-plugin store reports a stable code; the plugin store
+            // failure type does not, so narrow before mapping the message.
+            const failureCode =
+              'code' in result && typeof result.code === 'string' ? result.code : undefined;
+            setUploadError(systemPluginFailureText(failureCode, result.error, t));
           }}
         />
       )}

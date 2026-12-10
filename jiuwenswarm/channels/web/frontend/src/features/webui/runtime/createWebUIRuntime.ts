@@ -62,6 +62,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   const restoreReconnect = createRestoreReconnectTracker();
   // Clear revisions outlive local instances and mounts, until the connection/request context ends.
   const clearedRevisions = new Map<string, number>();
+  const clearReasons = new Map<string, string>();
   let entryContextChanged = false;
   /** 挂载区 -> 实例键集合，范围订阅只关心成员变化。 */
   const scopeIndex = new Map<string, Set<string>>();
@@ -199,6 +200,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
+    clearReasons.delete(key);
     const existing = records.get(key);
     if (existing && frame.revision <= existing.lastRenderRevision) {
       return;
@@ -206,6 +208,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     const visibilityChanged =
       existing?.snapshot.frame?.visibleWhen?.key !== frame.visibleWhen?.key ||
       existing?.snapshot.frame?.visibleWhen?.default !== frame.visibleWhen?.default;
+    const recoveredFromError = !!existing && !existing.snapshot.frame;
     invalidateBindings(key);
     const snapshot = buildSnapshot(
       frame.target,
@@ -226,7 +229,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
     }
     notifyInstance(key);
-    if (existing && (catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged)) {
+    if (existing && (catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged || recoveredFromError)) {
       notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
     }
   }
@@ -248,6 +251,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       return;
     }
     const target = existing.target;
+    clearReasons.set(key, frame.reason);
     if (target.slotId === 'application.entry') entryContextChanged = false;
     invalidateBindings(key);
     records.delete(key);
@@ -260,6 +264,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
+    clearReasons.delete(key);
     const existing = records.get(key);
     const error = { code: frame.code, message: frame.message };
     if (existing) {
@@ -395,6 +400,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
           record.lastRenderRevision = -1;
         }
         clearedRevisions.clear();
+        // React may observe a clear and the whole reconnect in one update. Keep the clear
+        // reason until the instance is rebuilt or its context ends so removal stays classified.
         void reportReadyAfterReconnect().then(() => {
           if (!disposed && appearanceStale && connectionState === 'connected') {
             appearanceStale = false;
@@ -412,6 +419,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     records.clear();
     scopeIndex.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     nodeBindings.clear();
     entryContextChanged = false;
     appearanceRevision = 0;
@@ -687,7 +695,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
         payload,
       });
       if (!nodeBindings.has(request.nodeLeaseId!) || records.get(record.key)?.snapshot.localFrameId !== request.localFrameId) {
-        return { status: 'stale' };
+        return { status: 'stale', receipt };
       }
       return { status: 'sent', receipt };
     } catch (error) {
@@ -720,6 +728,14 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   function clearSession(sessionId: string): void {
     const changedScopes = new Set<string>();
+    if (sessionId) {
+      const sessionPrefix = `${sessionId}|`;
+      for (const key of clearReasons.keys()) {
+        if (key.startsWith(sessionPrefix)) {
+          clearReasons.delete(key);
+        }
+      }
+    }
     for (const [key, record] of records) {
       if (record.target.scope === 'application' || record.target.sessionId !== sessionId) {
         continue;
@@ -784,6 +800,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     }
     records.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     scopeIndex.clear();
     scopeOwners.clear();
     owners.clear();
@@ -801,6 +818,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   function resetRequestContext(): void {
     nodeBindings.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     entryContextChanged = true;
     for (const record of [...records.values()]) {
       if (record.target.slotId === 'application.entry') continue;
@@ -825,6 +843,24 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   async function refreshContributions(): Promise<void> {
     await Promise.all([...owners.values()].filter((owner) => owner.slotId !== 'application.entry')
       .map((owner) => { owner.readySent = false; return sendReady(owner, owner.instanceKey ?? ''); }));
+  }
+
+  async function refreshPackage(sessionId: string, slotId: string, packageId: string): Promise<void> {
+    if (disposed || !packageId) return;
+    const tasks: Array<Promise<void>> = [];
+    const targets = new Set<string>();
+    for (const owner of owners.values()) {
+      if (owner.closed || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
+      if (owner.packageId !== undefined && owner.packageId !== packageId) continue;
+      const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
+      for (const instanceKey of instances) {
+        const key = JSON.stringify([owner.sessionId, owner.slotId, packageId, instanceKey]);
+        if (targets.has(key)) continue;
+        targets.add(key);
+        tasks.push(sendReady(owner, instanceKey, packageId));
+      }
+    }
+    await Promise.all(tasks);
   }
 
   function subscribe(listener: Listener): () => void {
@@ -875,7 +911,9 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     confirmSystemPluginRestore,
     resetRequestContext,
     refreshContributions,
+    refreshPackage,
     getConnectionState: () => connectionState,
+    getLastClearReason: (instanceKey) => clearReasons.get(instanceKey),
     getAppearance: () => appearance,
     holdAppearance,
     notifyClosed,

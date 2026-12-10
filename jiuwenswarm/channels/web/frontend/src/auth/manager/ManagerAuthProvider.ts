@@ -57,19 +57,23 @@ export const managerAuthProvider: EnterpriseAuthProvider = {
     return requestJson<EnterpriseUser>('/idp/v1/auth/me');
   },
   async listAgentContexts() {
-    const result = await requestJson<ManagerResponse<{ contexts: EnterpriseAgentContext[] }>>(
-      '/manager-api/v1/user-console/agent-contexts',
-    );
+    const result = await requestJson<ManagerResponse<{
+      contexts: EnterpriseAgentContext[];
+      empty_reason?: 'no_grant' | 'no_agent_template' | null;
+    }>>('/manager-api/v1/user-console/agent-contexts');
     if (result.code !== 200) throw new EnterpriseAuthError(result.code, result.message || i18n.t('auth.manager.contextFailed'));
-    return result.data?.contexts ?? [];
+    return {
+      contexts: result.data?.contexts ?? [],
+      emptyReason: result.data?.empty_reason ?? null,
+    };
   },
-  async setActiveCluster(jiuwenclawId: string) {
-    const result = await requestJson<ManagerResponse<{ jiuwenclaw_id: string }>>(
+  async setActiveCluster(clusterId: string) {
+    const result = await requestJson<ManagerResponse<{ cluster_id: string }>>(
       '/manager-api/v1/user-console/active-cluster',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jiuwenclaw_id: jiuwenclawId }),
+        body: JSON.stringify({ cluster_id: clusterId }),
       },
     );
     if (result.code !== 200) {

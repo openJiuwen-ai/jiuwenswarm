@@ -431,7 +431,7 @@ export function PersonalContextSettingsPanel({
               <div className="pc-settings__auth-cards">
                 {/* 飞书 */}
                 <div className="pc-settings__auth-card">
-                  <div className="pc-settings__auth-icon pc-settings__auth-icon--feishu"><img src={feishuLogo} alt="飞书" /></div>
+                  <div className="pc-settings__auth-icon pc-settings__auth-icon--feishu"><img src={feishuLogo} alt={t('personalContext.provider.feishu')} /></div>
                   <span className="pc-settings__auth-name">{t('personalContext.provider.feishu')}</span>
                   <button
                     type="button"

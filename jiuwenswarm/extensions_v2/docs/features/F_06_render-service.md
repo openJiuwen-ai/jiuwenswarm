@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-06 渲染服务与下行帧 |
 | 所属模块 | `jiuwenswarm/extensions_v2/{assembly,management/registry}.py`、`webui/{models,schema,constants,registry,transport,runtime}.py`、`webui/core_handlers/render_core.py` |
 | 设计依据 | [F_05 平台事件](F_05_platform-events.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-11-24 |
+| 最近一次修订日期 | 2026-12-08 |
 | 方案状态 | 已实现；重连重发未实现 |
 
 ## 1. 问题与目标
@@ -62,9 +62,9 @@ flowchart LR
 | --- | --- | --- |
 | `RenderTarget` | `session_id`、`slot_id`、`package_id`、`instance_key`、`scope`、`connection_id` | 按槽位范围确定实例归属，字段与实例键见下文 |
 | `RenderNode` | `component`、`props`、`children`、`events` | 渲染树节点，组件名区分大小写 |
-| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when` | 显示条件与 root 同级，规则见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件) |
+| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when`、可选 `open_when` | 显示条件与右侧面板阶段唤起规则与 root 同级；`visible_when` 见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件)，`open_when` 仅允许 `conversation.panel.right` 的 `replace` 帧携带，见 [S_17 §2.5](../specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件) 与 [F_03](../../../channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md) |
 | `UiRenderOutput` | `status`、`revision` | `delivered`、`rejected` 或 `delivery_failed` |
-| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when` | 下行 `webui.render` 载荷，实例显示条件参与快照和回滚 |
+| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when`、可选 `open_when` | 下行 `webui.render` 载荷，实例级条件参与快照、状态自动刷新和投递失败回滚 |
 | `ClearFrame` | `target`、`revision`、`reason` | 独立 `webui.render.clear` 载荷 |
 
 `revision` 按实例递增，不跨实例比较；`instance_key` 由插件在请求中给出，用于同一包在同一槽位创建多个实例。
@@ -73,7 +73,7 @@ flowchart LR
 
 #### 3.2.1 槽位范围与目标字段
 
-支持会话槽位和全局槽位。`SLOT_SPECS` 为每个槽位指定 `scope` 和展示模式：
+支持会话槽位和全局槽位。`SLOT_SPECS` 为每个槽位指定 `scope`、展示模式和可选的 `max_instances`：
 `session` 属于一个聊天会话；`application` 是全局槽位，不依赖当前聊天会话。
 全局槽位按 Web 连接隔离，每个连接分别维护自己的实例和 revision。
 
@@ -169,6 +169,13 @@ stateDiagram-v2
 新实例到来且该组已达上限时，按 `updated_at` 选出最久未更新的实例；新帧发送成功后才向被淘汰实例发送
 `webui.render.clear`，避免新帧失败时误删旧内容。此上限不限制所有连接的实例总数。
 
+`SlotSpec.max_instances` 是可选的单槽位实例上限，不占用或替代上述 32 个实例预算；计数范围与容量组一致，
+会话槽位按会话、应用槽位按连接。当前 `conversation.header.title.after` 为 2、
+`conversation.header.actions` 为 3、`application.sidebar.footer` 为 3。新实例超过槽位上限时
+`render_core` 返回 `REJECTED`，不发送错误帧；已有实例仍可更新。`clear` 可在槽位满额时处理，
+目标不存在时只发送清除帧，不登记实例，也不淘汰同会话的其他实例。前端
+`catalog/slots.ts` 用相同的 `maxVisible` 截断显示，优先保留有效帧，仅错误实例在有空位时显示。
+
 ### 4.3 下行消息
 
 `RenderTransport` 生成 AgentServer 主动推送消息。目标与路由分别放在两层：
@@ -207,6 +214,27 @@ stateDiagram-v2
 
 `webui.render.error` 携带 `target`、`revision`、`code`、`message`；`webui.render.clear` 携带 `target`、`revision` 和可选 `reason`。
 
+`reason` 保持为开放字符串，缺省时前端归一化为 `""`。它说明本次 clear 的来源，不表示所有已安装插件均已完成恢复或发现。
+
+| `reason` | 发送方与含义 | 右侧插件页签的处理 |
+| --- | --- | --- |
+| `shutdown` | `WebUIRuntime.shutdown()` 清理宿主当前进程的视图 | 清理视图，保留已保存的页签和选中偏好，等待重启后重新渲染 |
+| `package_unloaded` | `drop_package()` 撤销包视图 | 清理视图及对应页签偏好 |
+| `session_closed` | `drop_session()` 清理会话视图 | 清理视图及对应页签偏好 |
+| `requested` | 插件请求 `RenderMode.CLEAR` | 清理视图及对应页签偏好 |
+| `evicted` | 容量淘汰视图 | 清理视图及对应页签偏好 |
+| 空字符串或其他字符串 | 已收到明确 clear，但没有上述来源标记 | 沿用显式清理行为，不视为宿主暂时停机 |
+
+`shutdown` 是暂时停机的协议约定值：后端使用 `constants.CLEAR_REASON_SHUTDOWN`，前端使用
+`contracts/wire.ts` 的 `WEBUI_CLEAR_REASON_SHUTDOWN`。两端常量均为 `"shutdown"`，不将可选的 `reason` 收紧为枚举。
+例如，收到 `{ "revision": 2, "reason": "shutdown" }` 后移除当前视图，但保留用户选择；
+同一实例重新渲染后，后续 `reason="requested"` 会正常移除该页签。
+
+The clear reason remains an open string; an omitted value normalizes to an empty string. Only
+`shutdown` preserves the right-panel tab preference while clearing its current view. Other received
+clear reasons retain permanent-removal behavior. Missing discovery without a clear is a separate
+case and does not prove that a plugin was permanently removed.
+
 ### 4.4 状态依赖与自动重建
 
 宿主创建 Core `Registry` 时注入一份共享 `StateDependencies`。每次执行 `ui.render` 事件链时，
@@ -215,8 +243,10 @@ stateDiagram-v2
 
 `ops.state.set` 提交新版本后，Core `JsonState.changes` 回调查询受影响目标并把刷新调度回 WebUI 事件循环。
 每个目标最多保留一个刷新任务；连续更新会合并，但任务会在退出前再次读取待处理标记，保证最后一次状态可见。
-刷新复用上一次成功送达的不可变请求，以及宿主保存的会话和连接路由，再次触发完整 `ui.render` 事件链，
-不会伪造或重放 `ui.ready`。首次渲染期间发生并发写入时，送达后的 `changed_since` 检查会补调度一次刷新。
+刷新沿用当前目标、渲染模式、显示条件和宿主保存的会话与连接路由，再次进入 `ui.render` 读取最新 State。
+从空 `root` 构树的目标继续从空 `root` 开始。从调用方提供的组件树构建且读取 State 的目标，以上一次完成 State 读取的树为基线更新。
+同一次 State 变更交互中，自动帧和显式帧内容相同时只发送一份。该交互显式传入组件树且未读取 State 时，沿用目标现有的依赖。
+首次渲染期间发生并发写入时，送达后的 `changed_since` 检查会补调度一次刷新。
 
 `clear`、容量淘汰、连接/会话清理、包卸载都会删除目标依赖并取消其刷新任务。宿主关闭时先停止状态订阅和刷新任务，
 再卸载扩展处理器，避免刷新与包关闭并发。该机制是 AgentServer 进程内通知；跨进程状态变更仍需宿主轮询或外部通知，
@@ -258,6 +288,12 @@ stateDiagram-v2
 - 下行帧沿用 AgentServer 现有推送通道，Gateway 与 WebClient 只做转发，不解析渲染树。
 
 ## 8. 验证
+
+2026-12-08：`tests/unit_tests/extensions_v2/webui/test_webui_runtime.py` 共 26 项通过。
+新增 4 个参数化用例先从运行时渲染入口建立视图，再分别调用 `shutdown`、`drop_package`、
+`drop_session` 和 `RenderMode.CLEAR`，断言实际 clear 帧序列化出的原因为 `shutdown`、
+`package_unloaded`、`session_closed` 和 `requested`，并确认实例已被移除。
+测试使用替身传输，验证范围不包含真实进程退出或跨网络投递。
 
 验证入口：
 

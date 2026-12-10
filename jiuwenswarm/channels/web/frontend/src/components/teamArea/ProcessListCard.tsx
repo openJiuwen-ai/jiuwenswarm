@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ToolActionIcon } from '../ChatPanel/ToolActionIcon';
@@ -175,7 +176,7 @@ function ProcessIcon({ item }: { item: ProcessItem }) {
       />
     );
   }
-  return <StatusIcon status={item.status as TaskStatus} />;
+  return <StatusIcon status={item.status as TaskStatus} frozen={item.progressFrozen} />;
 }
 
 function ProcessDetail({ item }: { item: ProcessItem }) {
@@ -187,6 +188,7 @@ function ProcessDetail({ item }: { item: ProcessItem }) {
       className="border-t border-border bg-secondary px-12 py-3 text-xs text-text"
       data-testid="team-area-process-detail"
     >
+      {item.event && <MessageDeliveryInfo event={item.event} />}
       <div className="space-y-2">
         {rows.map(([label, value]) => (
           <div key={label} className="grid grid-cols-[72px_minmax(0,1fr)] gap-3">

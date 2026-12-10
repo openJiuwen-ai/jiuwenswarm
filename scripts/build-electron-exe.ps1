@@ -1,3 +1,4 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # JiuwenSwarm Electron 打包脚本 (Windows)
 # 用法:
 #   正式版:  .\scripts\build-electron-exe.ps1
@@ -36,6 +37,8 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $PreviousProcessorArchitecture = $env:PROCESSOR_ARCHITECTURE
 $env:PROCESSOR_ARCHITECTURE = "AMD64"
+Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
+$PtcBuildEnabled = Get-PtcBuildEnabled
 
 try {
 
@@ -539,12 +542,19 @@ $ShellExeName = "$BuildDisplayName.exe"
 Write-Host "=== WorkSwarm Electron Build ===" -ForegroundColor Cyan
 Write-Host "Project root: $ProjectRoot" -ForegroundColor Gray
 Write-Host "Test: $Test  FrontendOnly: $FrontendOnly`n" -ForegroundColor Gray
+Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
     Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
     uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($PtcBuildEnabled) {
+        $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
+        Invoke-PtcNativeBuild -ProjectRoot $ProjectRoot -PythonPath $PtcPythonPath | Out-Null
+    } else {
+        Write-Host "[ptc] Native extension disabled; skipping Rust/V8 build" -ForegroundColor Gray
+    }
 } else {
     Write-Host "`n[1/6] Skipping Python dependencies (FrontendOnly)" -ForegroundColor Gray
 }
@@ -633,7 +643,9 @@ if ($FrontendOnly) {
     Write-Host "`n[4/6] Running PyInstaller (backend)..." -ForegroundColor Yellow
     # Use an extended local path when collecting deeply nested runtime data.
     $CollectDir = "\\?\$ProjectRoot\dist"
-    uv run pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
+    # PTC native wheel is installed after uv sync and is intentionally not in
+    # the root lockfile; do not let uv run resync it away before PyInstaller.
+    uv run --no-sync pyinstaller scripts\jiuwenswarm.spec --noconfirm --distpath $CollectDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (-not (Test-Path (Join-Path $BackendDist $BuildExecutableNameWindows))) {
         throw "PyInstaller output not found: $BackendDist\$BuildExecutableNameWindows"
@@ -802,6 +814,7 @@ Copy-Item -Path (Join-Path $DesktopDir "display_media_picker.cjs") -Destination 
 Copy-Item -Path (Join-Path $DesktopDir "media_device_permissions.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "application_presentation.cjs") -Destination $AppDir -Force
+Copy-Item -Path (Join-Path $DesktopDir "application_presentation_children.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "application_transition.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "presentation_preload.cjs") -Destination $AppDir -Force
 Copy-Item -Path (Join-Path $DesktopDir "target_mcp_wrapper.cjs") -Destination $AppDir -Force
@@ -913,6 +926,7 @@ $RequiredFiles = @(
     (Join-Path $AppDir "media_device_permissions.cjs"),
     (Join-Path $AppDir "preload.cjs"),
     (Join-Path $AppDir "application_presentation.cjs"),
+    (Join-Path $AppDir "application_presentation_children.cjs"),
     (Join-Path $AppDir "application_transition.cjs"),
     (Join-Path $AppDir "presentation_preload.cjs"),
     (Join-Path $AppDir "dist\index.html"),
@@ -997,7 +1011,8 @@ if (Test-Path -LiteralPath $OfficeSchemas -PathType Container) {
     [IO.Compression.ZipFile]::CreateFromDirectory($OfficeSchemas, "$OfficeSchemas.zip")
     Remove-Item -LiteralPath $OfficeSchemas -Recurse -Force
 }
-if (-not (Test-InnoSetup7OrNewer -IsccPath $Iscc)) {
+$InnoSupportsLongPaths = Test-InnoSetup7OrNewer -IsccPath $Iscc
+if (-not $InnoSupportsLongPaths) {
     # Inno Setup 6 fails late ("The system cannot find the path specified")
     # whenever a payload path exceeds MAX_PATH. The assembled app is final here,
     # so validate it before invoking the compiler and fail fast with an
@@ -1037,11 +1052,7 @@ if (Test-Path -LiteralPath $InstallerPath) {
     Remove-Item -LiteralPath $InstallerPath -Force
 }
 
-$LongestPayloadPath = Get-ChildItem -LiteralPath $PayloadRoot -File -Recurse |
-    ForEach-Object { $_.FullName.Length - $PayloadRoot.Length - 1 } |
-    Measure-Object -Maximum
 $IsccArguments = @(
-    "/DMaxPayloadRelativePath=$($LongestPayloadPath.Maximum)",
     "/DMyAppName=$BuildDisplayName",
     "/DMyAppExeName=$ShellExeName",
     "/DMyAppVersion=$BuildVersion",
@@ -1059,19 +1070,26 @@ if ($DoSign) {
 }
 $InnoRoot = $ProjectRoot
 $InnoDrive = $null
-if (($PayloadRoot.Length + 1 + $LongestPayloadPath.Maximum) -gt 249) {
-    $UsedDrives = [System.IO.DriveInfo]::GetDrives().Name
-    $DriveName = 90..68 | ForEach-Object { "$([char]$_):\" } |
-        Where-Object { $_ -notin $UsedDrives } | Select-Object -First 1
-    if (-not $DriveName) {
-        throw 'Inno Setup needs a shorter checkout path or a free drive letter.'
+if (-not $InnoSupportsLongPaths) {
+    $LongestSourcePath = Get-ChildItem -LiteralPath $PayloadRoot -File -Recurse |
+        ForEach-Object { $_.FullName.Length } |
+        Measure-Object -Maximum
+    $MaxPayloadRelativePath = $LongestSourcePath.Maximum - $PayloadRoot.TrimEnd('\').Length - 1
+    $IsccArguments += "/DMaxPayloadRelativePath=$MaxPayloadRelativePath"
+    if ($LongestSourcePath.Maximum -gt 249) {
+        $UsedDrives = [System.IO.DriveInfo]::GetDrives().Name
+        $DriveName = 90..68 | ForEach-Object { "$([char]$_):\" } |
+            Where-Object { $_ -notin $UsedDrives } | Select-Object -First 1
+        if (-not $DriveName) {
+            throw 'Inno Setup needs a shorter checkout path or a free drive letter.'
+        }
+        $InnoDrive = $DriveName.TrimEnd('\')
+        & subst.exe $InnoDrive $ProjectRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not map a short Inno Setup path for $ProjectRoot."
+        }
+        $InnoRoot = $DriveName
     }
-    $InnoDrive = $DriveName.TrimEnd('\')
-    & subst.exe $InnoDrive $ProjectRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not map a short Inno Setup path for $ProjectRoot."
-    }
-    $InnoRoot = $DriveName
 }
 try {
     $IsccArguments += Join-Path $InnoRoot 'scripts\installer-electron.iss'

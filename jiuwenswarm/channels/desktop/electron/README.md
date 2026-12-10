@@ -22,8 +22,11 @@ panels, with expand, hide and close actions; it does not use Electron viewport A
 Manual closing does not stop the service. Successful market stop/delete closes
 only that app's page; storage is not cleared. The main window owns cleanup on exit.
 App windows retain persist:app-market-<appId>, sandbox isolation and no preload or
-Node integration. Permissions are denied by default. They do not depend on chat
-sessions or the browser headless setting. Saves and NPC checkpoints belong to the
+Node integration. Pages on the app entry's origin can request pointer lock in
+either view. Standalone app windows can also request fullscreen. Embedded apps
+use the panel's expand control. Permissions are denied by default.
+App windows operate independently of chat sessions and the browser headless
+setting. Saves and NPC checkpoints belong to the
 application. Browser storage follows URL origins and is not merged across Web and
 Electron; changing service ports does not migrate localStorage automatically.
 Regression check: node --test tests/electron/app_market_windows.test.cjs.
@@ -87,6 +90,11 @@ to Electron's resources as:
 resources/backend/jiuwenswarm       # macOS/Linux
 resources/backend/jiuwenswarm.exe   # Windows
 ```
+
+Build Windows EXE and macOS DMG backends with the `openjiuwen` Git revision in the root `pyproject.toml` and `uv.lock`.
+By default, the PyPI `0.1.22` release gives two browser members the same tool ID. To package from PyPI, pin a release containing
+the tool isolation fix, verify it with the two-member regression test, and rebuild the backend with that lock.
+[Desktop packaging guide](../../../../docs/zh/desktop-electron-packaging.md)
 
 The executable must retain the existing `--desktop-run-app` and
 `--desktop-run-web` dispatch flags. The Electron build scripts are independent

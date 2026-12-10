@@ -18,6 +18,10 @@ from agent_gateway.common.work_mode import (
     is_default_project_id,
 )
 
+from jiuwenswarm.runtime.project_activity import (
+    project_busy_sessions as _project_busy_sessions,  # noqa: F401 - compatibility export
+    project_conversation_state as _project_conversation_state,
+)
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import (
@@ -54,10 +58,11 @@ def _rename_project(
         return None, "default project cannot be renamed", "FORBIDDEN"
     try:
         updated = project_store.rename_project(project_id, name)
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
+    except project_store.ProjectDirConflict:
+        # 可见项目不能与同目录的可见项目同名,否则与创建时的规则不一致
+        return None, "project name already exists in this directory", "CONFLICT"
     if updated is None:
         return None, "project not found", "NOT_FOUND"
     return {
@@ -105,6 +110,11 @@ def _create_project(
         return None, "project_dir must be an absolute path", "BAD_REQUEST"
     if project_dir and not os.path.isdir(project_dir):
         return None, "project directory does not exist", "PROJECT_DIR_MISSING"
+    if project_dir:
+        try:
+            project_dir = str(project_store.resolve_project_dir(project_dir))
+        except ValueError as exc:
+            return None, str(exc), "BAD_REQUEST"
 
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:
@@ -124,9 +134,8 @@ def _create_project(
             name, project_dir, work_mode
         )
     except project_store.ProjectDirConflict:
-        return None, "project_dir already exists", "CONFLICT"
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
+        # 仅剩「同 work_mode 下同名同目录的可见项目」这一种重复创建,提示换名
+        return None, "project name already exists in this directory", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
 
@@ -172,34 +181,6 @@ def _count_project_conversations(project_id: str) -> int:
     return _project_conversation_state(project_id)[0]
 
 
-def _project_conversation_state(
-    project_id: str, runtime: Any = None, *, ignore_heartbeats: bool = False,
-) -> tuple[int, list[str]]:
-    """Count Web conversations and check all channels for running sessions.
-
-    与会话删除/归档共用 Runtime 的执行判定：空闲团队和常驻响应流不算 busy。
-
-    ``ignore_heartbeats`` 把后台 Heartbeat 执行排除在读之外,回答"停掉心跳后
-    本会话是否仍在跑"。预检用它,避免把即将被停掉的心跳读成阻塞项。
-    """
-    count = 0
-    busy: list[str] = []
-    for session in collect_all_sessions_metadata():
-        session_id = str(session.get("session_id") or "")
-        if session.get("cron_id") or session_id.startswith("cron_"):
-            continue
-        if str(session.get("project_id") or "") != project_id:
-            continue
-        if session.get("channel_id") == "web":
-            count += 1
-        if runtime is None:
-            continue
-        if not session_id or not runtime.is_session_running(
-            session_id, ignore_heartbeats=ignore_heartbeats
-        ):
-            continue
-        busy.append(session_id)
-    return count, busy
 
 
 def _project_running_sessions(project_id: str, runtime: Any) -> list[str]:
@@ -415,12 +396,13 @@ def _restore_project(
     affected = _count_project_conversations(project_id)
     try:
         restored = project_store.restore_project(project_id)
-    except project_store.ProjectNameConflict:
-        # 与撤销归档的连带恢复(session_archive._restore_hidden_project)同码,
-        # 前端用同一套 i18n 文案提示"先重命名占用方再重试"。
+    except project_store.ProjectDirConflict:
+        # 同目录已有同名可见项目,恢复后会与它无法区分。与撤销归档的连带恢复
+        # (session_archive._restore_hidden_project)保持同一错误码,前端用同一套
+        # i18n 文案提示"先重命名占用方再重试"。
         return (
             None,
-            "a project with this name exists; rename it before restoring",
+            "a project with this name exists in this directory; rename it before restoring",
             "PROJECT_NAME_CONFLICT",
         )
     if restored is None:

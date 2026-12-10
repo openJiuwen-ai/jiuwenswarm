@@ -126,6 +126,8 @@ _TEXTS: dict[str, dict[str, str]] = {
         "summary_reused": "已复用预先生成的轨迹摘要",
         "summary_failed": "轨迹摘要暂未生成，后续诊断继续",
         "summary_degraded": "已保留可用摘要，部分内容暂不完整",
+        "summary_segments_missing": "有 {count} 个轨迹片段未生成摘要，整体摘要可能未覆盖这些片段",
+        "summary_merge_incomplete": "部分摘要未能归并，已保留可用的分段摘要",
         "summary_only_skipped": "未解析出任务，已改为生成轨迹摘要",
         "parse_unrelated": "选中范围包含多个互不相关的任务，无法归因",
         "parse_invalid": "任务解析输出无法解析：{reason}",
@@ -181,6 +183,11 @@ _TEXTS: dict[str, dict[str, str]] = {
         "summary_reused": "Reusing the precomputed trajectory summary",
         "summary_failed": "The trajectory summary is unavailable; diagnosis will continue",
         "summary_degraded": "Available summaries are retained; some content is incomplete",
+        "summary_segments_missing": (
+            "{count} trajectory segment(s) could not be summarized "
+            "and may be missing from the overview"
+        ),
+        "summary_merge_incomplete": "Some summaries could not be combined. Available segment summaries were retained.",
         "summary_only_skipped": "No task was parsed; generating the trajectory summary instead",
         "parse_unrelated": "The selection contains multiple unrelated tasks; attribution is not possible",
         "parse_invalid": "The task parse output could not be parsed: {reason}",
@@ -939,16 +946,23 @@ class AttributionCoreEngine:
         except Exception as exc:  # A summary failure must not discard the original diagnosis evidence.
             logger.warning("[diagnosis] hierarchical summary failed", exc_info=True)
             context.summary_tree = SummaryTree(warnings=[{"code": "summary_failed", "message": str(exc)[:200]}])
-        if context.summary_tree.status != "completed":
-            key = "summary_failed" if context.summary_tree.status == "failed" else "summary_degraded"
-            queue.put_nowait(EngineEvent("trajectory_summary", "output_delta",
-                                        text_delta=text[key]))
-        queue.put_nowait(EngineEvent("trajectory_summary", "trajectory_summary",
-                                    summary_tree=context.summary_tree.to_dict()))
         segments = []
         for turns in context.summary_tree.turns.values():
             for turn in turns:
                 segments.extend(turn.segments)
+        if context.summary_tree.status != "completed":
+            missing = sum(segment.status == "failed" for segment in segments)
+            if context.summary_tree.status == "failed":
+                notice = text["summary_failed"]
+            elif missing:
+                notice = text["summary_segments_missing"].format(count=missing)
+            elif any(w.get("code") == "merge_failed" for w in context.summary_tree.warnings):
+                notice = text["summary_merge_incomplete"]
+            else:
+                notice = text["summary_degraded"]
+            queue.put_nowait(EngineEvent("trajectory_summary", "output_delta", text_delta=notice))
+        queue.put_nowait(EngineEvent("trajectory_summary", "trajectory_summary",
+                                    summary_tree=context.summary_tree.to_dict()))
         queue.put_nowait(EngineEvent("trajectory_summary", "stage_finished", status=context.summary_tree.status,
                                     summary=text["summary_completed"].format(
                                         segments=len(segments), agents=len(context.summary_tree.turns))))

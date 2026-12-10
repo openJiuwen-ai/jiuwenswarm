@@ -53,10 +53,13 @@ def fields():
         "multi_model_collaboration_enabled": "true",
         "moa_jev_enabled": "false",
         "moa_verifier_interval": "3",
+        "moa_execution_score_threshold": "0.4",
+        "moa_proposal_score_threshold": "0.8",
+        "moa_persist_reference_proposals": "false",
     }
 
 
-@pytest.mark.parametrize("interval,expected_interval", [(None, "3"), (5, "5")])
+@pytest.mark.parametrize("interval,expected_interval", [(None, "10"), (3, "3"), (5, "5")])
 @pytest.mark.parametrize("through_adapter", [False, True], ids=["panel", "agentserver"])
 @pytest.mark.asyncio
 async def test_config_get_moa_interval_preserves_configuration(panel_config, interval, expected_interval, through_adapter):
@@ -138,10 +141,13 @@ async def test_moa_switches_round_trip_from_runtime_save_to_front_read(
         assert saved["ok"] is True
         assert set(saved["payload"]["updated"]) == set(fields)
         raw = yaml.safe_load(panel_config.read_text(encoding="utf-8"))
-        assert raw["experimental"] == {
-            "multi_model_collaboration_enabled": collaboration,
-            "multi_model_collaboration": {"jev_enabled": jev, "verifier_interval": interval},
-        }
+        assert raw["experimental"]["multi_model_collaboration_enabled"] is collaboration
+        settings = raw["experimental"]["multi_model_collaboration"]
+        assert settings["jev_enabled"] is jev
+        assert settings["verifier_interval"] == interval
+        assert settings["execution_score_threshold"] == 0.5
+        assert settings["proposal_score_threshold"] == 0.7
+        assert settings["persist_reference_proposals"] is True
         assert raw["unrelated"] == {"keep": "value"}
         before = panel_config.read_bytes()
 
@@ -164,7 +170,7 @@ def test_front_moa_defaults_without_experimental_settings(panel_config, content)
 
     assert public["multi_model_collaboration_enabled"] == "false"
     assert public["moa_jev_enabled"] == "false"
-    assert public["moa_verifier_interval"] == "3"
+    assert public["moa_verifier_interval"] == "10"
     assert panel_config.read_bytes() == before
 
 
@@ -180,7 +186,7 @@ def test_front_moa_defaults_when_config_read_fails(panel_config, monkeypatch):
 
     assert public["multi_model_collaboration_enabled"] == "false"
     assert public["moa_jev_enabled"] == "false"
-    assert public["moa_verifier_interval"] == "3"
+    assert public["moa_verifier_interval"] == "10"
     assert panel_config.read_bytes() == before
 
 
@@ -304,7 +310,7 @@ async def test_agentserver_config_adapter_uses_same_moa_persistence(panel_config
 
 
 def test_transport_log_formatter_redacts_jev_secret():
-    from agent_gateway.routing.agent_client import _to_json
+    from agent_gateway.southbound.data.websocket import _to_json
 
     payload = {"params": {"config": {"moa_jev_api_key": "test-write-only-secret"}}}
     formatted = _to_json(payload)
@@ -329,3 +335,21 @@ async def test_a2ui_panel_without_registered_provider(panel_config, monkeypatch)
     await handlers.config_get_handler(channel, None, "get", {}, None)
     assert channel.send_response.call_args.kwargs["ok"] is True
     assert channel.send_response.call_args.kwargs["payload"]["a2ui_enabled"] == "true"
+
+
+@pytest.mark.asyncio
+async def test_team_delivery_switch_round_trip_and_team_reload(panel_config):
+    channel = SimpleNamespace(send_response=AsyncMock())
+    reload = AsyncMock()
+    await handlers.config_get_handler(channel, None, "get", {}, None)
+    assert channel.send_response.call_args.kwargs["payload"]["team_message_delivery_enabled"] == "false"
+    for enabled in ("true", "false"):
+        await handlers.config_save_all_handler(channel, None, "save", {
+            "config": {"team_message_delivery_enabled": enabled},
+        }, None, on_config_saved=reload)
+        assert channel.send_response.call_args.kwargs["ok"] is True
+        raw = yaml.safe_load(panel_config.read_text(encoding="utf-8"))
+        assert raw["experimental"]["team_message_delivery_enabled"] is (enabled == "true")
+        await handlers.config_get_handler(channel, None, "get", {}, None)
+        assert channel.send_response.call_args.kwargs["payload"]["team_message_delivery_enabled"] == enabled
+    assert reload.await_count == 2

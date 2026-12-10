@@ -126,6 +126,7 @@ const messages = {
     invalidPackage: '发布内容不合法，请检查清单文件或版本号后重试。',
     appInvalidEntry: '无法将应用的 HTML 入口打包为 index.html，请检查应用入口文件。',
     appVersionMismatch: '发布版本必须与入口 HTML 中声明的 application-version 一致。',
+    appEntryHeadTooLarge: '对齐版本后，入口 HTML 的 head 超过 64 KiB。请缩短 head（例如将内联脚本移到单独文件）后重试。',
     appConvertRequired: '请先将市场应用转为本地应用，再从该卡片发布。',
     fileTooLarge: '上传大小超出 Hub 限制，请缩小包体后重试。',
     packageLimitExceeded: '待发布文件的体积、数量或目录层级超出限制。',
@@ -137,6 +138,7 @@ const messages = {
     authRequired: '登录状态已失效，请重新登录。',
     resourceNotFound: '找不到本地资源，请确认资源仍然存在。',
     versionConflict: '该版本已提交过，请修改版本；确认需要覆盖时可在高级设置中开启覆盖。',
+    appVersionConflict: '应用的登记版本已提交过。发布新版本前请先更新应用版本并重新登记；如需覆盖已有版本，请在高级设置中开启覆盖。',
     hubRequestFailed:
       'Hub 未接受本次发布请求，可能是版本已存在或发布信息不符合 Hub 要求。请检查版本和发布信息后重试；如仍失败，请联系 Hub 管理员。',
     statusFailed: '任务查询暂时失败；后台任务仍可能运行，可刷新恢复。',
@@ -148,6 +150,7 @@ const messages = {
     identity: '远端更新权限由 Hub 最终校验。',
     versionHint: '例如 1.0.0 或 abcdef0',
     appVersionHint: '例如 1.2 或 1.2.3-beta.1',
+    appVersionLocked: '应用版本取自本地登记；修改版本请先在应用市场重新登记应用。',
     loginAgain: '重新登录',
     unavailable: '此资源暂时无法发布，请查看检查原因。',
     empty: '无',
@@ -175,7 +178,7 @@ const messages = {
     invalidAssetNameSystemPlugin: '请以小写字母开头，仅使用小写字母、数字、点和连字符，最长 64 个字符。',
     invalidVersion: '请输入 1.0.0 格式版本号或七位小写提交号。',
     invalidAppName: '以小写字母开头，仅用小写字母、数字和连字符，最多 64 字符，避开系统保留名称。',
-    invalidAppVersion: '输入 1 至 4 段数字，可带 - 或 + 后缀，总长最多 32 字符。',
+    invalidAppVersion: '本地登记的应用版本不合法，请先在应用市场重新登记应用后再发布。',
     invalidDisplayName: '请输入展示名称，最长 128 个字符。',
     assetNameHelp: '发布名称是 Hub 中资源包的技术标识，只支持小写字母、数字、下划线和连字符，最长 64 个字符。',
     assetNameHelpSystemPlugin: '系统插件名称以小写字母开头，可包含小写字母、数字、点与连字符，最长 64 个字符。',
@@ -253,6 +256,8 @@ const messages = {
     invalidPackage: 'The package is not publishable. Check its manifest or version and retry.',
     appInvalidEntry: 'The app entry could not be packaged as index.html. Check the entry file.',
     appVersionMismatch: 'The version must match the application-version declared in the HTML entry.',
+    appEntryHeadTooLarge:
+      'After aligning the version, the HTML entry head exceeds 64 KiB. Shorten the head, for example by moving inline scripts to separate files, then try again.',
     appConvertRequired: 'Convert the marketplace app to a local app before publishing.',
     fileTooLarge: 'The upload exceeds the Hub size limit. Reduce the package size and try again.',
     packageLimitExceeded: 'The files exceed the package size, count, or directory depth limit.',
@@ -267,6 +272,8 @@ const messages = {
     resourceNotFound: 'The local resource was not found. Confirm that it still exists.',
     versionConflict:
       'This version was already submitted. Change it, or explicitly enable overwrite in advanced settings.',
+    appVersionConflict:
+      'The registered app version was already submitted. Update the app version and re-register it before publishing a new version, or enable overwrite in advanced settings.',
     hubRequestFailed:
       'Hub did not accept this publishing request. The version may already exist, or the publishing information may not meet Hub requirements. Check the version and publishing information, then retry. If the problem continues, contact the Hub administrator.',
     statusFailed: 'Status is temporarily unavailable. The background task may still be running; refresh to recover.',
@@ -279,6 +286,7 @@ const messages = {
     identity: 'Hub makes the final decision on update permissions.',
     versionHint: 'For example 1.0.0 or abcdef0',
     appVersionHint: 'For example 1.2 or 1.2.3-beta.1',
+    appVersionLocked: 'The app version comes from its local registration; re-register the app to change it.',
     loginAgain: 'Sign in again',
     unavailable: 'This resource cannot be published yet. Review the reasons below.',
     empty: 'None',
@@ -308,7 +316,7 @@ const messages = {
       'Start with a lowercase letter and use only lowercase letters, numbers, dots, and hyphens; maximum 64 characters.',
     invalidVersion: 'Enter a version such as 1.0.0 or a seven-character lowercase revision.',
     invalidAppName: 'Start with a lowercase letter. Use up to 64 lowercase letters, digits, or hyphens. Avoid reserved names.',
-    invalidAppVersion: 'Use 1 to 4 numeric parts and an optional - or + suffix, up to 32 characters.',
+    invalidAppVersion: 'The registered app version is invalid. Re-register the app in the app market before publishing.',
     invalidDisplayName: 'Enter a display name of at most 128 characters.',
     assetNameHelp:
       'The package identifier in Hub. Use lowercase letters, numbers, underscores, or hyphens; maximum 64 characters.',
@@ -340,6 +348,7 @@ function AssetPublishDrawer({
 }) {
   const { t, i18n } = useTranslation();
   const text = (key: MessageKey) => messages[i18n.language.startsWith('zh') ? 'zh' : 'en'][key];
+  const isApp = reference.kind === 'app';
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
   const state = useAssetPublish(publishReference, restored);
   const dateText = (value: string | number | undefined) => {
@@ -348,6 +357,10 @@ function AssetPublishDrawer({
   };
   const issueText = (value: unknown) => {
     const issue = value as { code?: string; message?: string; path?: string };
+    const code = typeof value === 'string' ? value : issue?.code;
+    if (isApp && typeof code === 'string' && code.toUpperCase() === 'VERSION_CONFLICT') {
+      return text('appVersionConflict');
+    }
     const zh = i18n.language.startsWith('zh');
     const known: Record<string, [string, string]> = {
       SOURCE_CHANGED: ['源文件已变化，请重新检查。', 'Source files changed. Check the package again.'],
@@ -377,7 +390,6 @@ function AssetPublishDrawer({
         .map(([key, item]) => `${key}: ${typeof item === 'object' ? JSON.stringify(item) : String(item)}`);
       if (summary.length) return summary.join(', ');
     }
-    const code = issue?.code;
     if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     const safeKey = publishIssueKey(code || value);
     // Connector validation errors can contain credential details in the Hub message.
@@ -502,13 +514,13 @@ function AssetPublishDrawer({
     // The hook listens for this event to re-read the authorization scope.
     window.dispatchEvent(new CustomEvent('oauth-callback-complete'));
   };
-  const isApp = reference.kind === 'app';
   const isSystemPlugin = reference.kind === 'system_plugin';
   const invalidFields = new Set(validateMetadata(state.metadata, reference.kind));
   const invalid = invalidFields.size > 0;
   const fields = ['asset_name', 'version', 'display_name', 'description', 'tags', 'version_desc'] as const;
   const fieldHints: Partial<Record<(typeof fields)[number], MessageKey>> = {
     asset_name: isApp ? 'invalidAppName' : isSystemPlugin ? 'assetNameHelpSystemPlugin' : 'assetNameHelp',
+    version: isApp ? 'appVersionLocked' : undefined,
     display_name: 'displayNameHelp',
     description: 'descriptionHelp',
     tags: 'tagsHelp',
@@ -619,6 +631,7 @@ function AssetPublishDrawer({
               [field]: field === 'tags' ? value.split(',').map((item) => item.trim()) : value,
             })
           }
+          readOnly={isApp && field === 'version'}
           required={['asset_name', 'display_name', 'version'].includes(field)}
           placeholder={
             field === 'version'
@@ -849,7 +862,7 @@ function AssetPublishDrawer({
       )}
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
-          {text(state.error as MessageKey)}
+          {text(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : (state.error as MessageKey))}
         </p>
       )}
       {!review && !showResult && (

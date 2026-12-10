@@ -23,6 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -52,16 +53,37 @@ _PENDING_AUTH_PROCS: dict[str, Any] = {}
 # How long to watch an authWaitForExit CLI for the URL it prints before
 # handing control back to the frontend.
 _AUTH_URL_WAIT_S = 8.0
+# Domain-only steps need the URL captured (the frontend opens it), so keep
+# the old synchronous-runner cap.
+_AUTH_URL_WAIT_DOMAIN_S = 120.0
+
+
+def _track_auth_proc(proc: Any) -> None:
+    """Remember a login process so Worker exit can stop it."""
+    from jiuwenswarm.common.owned_subprocess import is_tracked_popen, register_owned_killer, register_popen
+
+    pid = getattr(proc, "pid", None)
+    if is_tracked_popen(proc):
+        register_popen(proc, process_group=False, label="mcp-cli-auth")
+        return
+    if isinstance(pid, int) and not isinstance(pid, bool) and callable(getattr(proc, "kill", None)):
+        register_owned_killer(pid, proc.kill, label="mcp-cli-auth")
 
 
 def _cleanup_stale_auth_proc(name: str) -> None:
     """Kill a prior pending auth process for *name* (idempotent)."""
     old = _PENDING_AUTH_PROCS.pop(name, None)
-    if old is not None:
-        try:
-            old.kill()
-        except Exception:  # noqa: BLE001
-            pass
+    if old is None:
+        return
+    from jiuwenswarm.common.owned_subprocess import stop_owned_process
+
+    pid = getattr(old, "pid", None)
+    if isinstance(pid, int) and not isinstance(pid, bool) and stop_owned_process(pid):
+        return
+    try:
+        old.kill()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def cancel_pending_auth_proc(name: str) -> None:
@@ -704,11 +726,13 @@ class CliDriver:
                 )
         domain = str(step.get("authUrlDomain", "")).strip()
         wait_for_exit = bool(step.get("authWaitForExit"))
-        # authWaitForExit commands (e.g. awesun login) block until the user
-        # completes OAuth. Start them non-blocking, read the auth URL from
-        # early stdout, and return immediately so the event loop is not held.
-        if wait_for_exit:
-            return self._start_auth_proc(index, cmd, domain)
+        # authUrlDomain commands print a URL and then block for the user, so
+        # they must start non-blocking even without authWaitForExit.
+        if wait_for_exit or domain:
+            return self._start_auth_proc(
+                index, cmd, domain,
+                url_wait_s=_AUTH_URL_WAIT_S if wait_for_exit else _AUTH_URL_WAIT_DOMAIN_S,
+            )
         res = self._runner(cmd)
         url = _extract_url(res.combined_output, domain) if domain else None
         return AuthStepResult(
@@ -720,11 +744,14 @@ class CliDriver:
             error_kind=res.error_kind if not res.succeeded else "",
         )
 
-    def _start_auth_proc(self, index: int, cmd: str, domain: str) -> AuthStepResult:
-        """Start an authWaitForExit command non-blocking, capture its auth URL.
+    def _start_auth_proc(
+        self, index: int, cmd: str, domain: str, *,
+        url_wait_s: float | None = None,
+    ) -> AuthStepResult:
+        """Start a blocking auth command non-blocking, capture its auth URL.
 
         The subprocess keeps running (blocking until OAuth completes); we read
-        stdout for up to a few seconds to surface the auth URL, then return an
+        stdout until the URL appears or the wait window closes, then return an
         auth_required sentinel. The proc is stashed in ``_PENDING_AUTH_PROCS``
         for :meth:`auth_proc_done` / :meth:`status` to poll.
         """
@@ -733,6 +760,7 @@ class CliDriver:
             proc, out = self._proc_runner(cmd)
             _cleanup_stale_auth_proc(self.name)
             _PENDING_AUTH_PROCS[self.name] = proc
+            _track_auth_proc(proc)
             url = _extract_url(out, domain) if domain else None
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
@@ -740,7 +768,7 @@ class CliDriver:
                 auth_url=url, auth_domain=domain, output=out
             )
         if self._sandbox_runner is not None:
-            return self._start_sandbox_auth_proc(index, cmd, domain)
+            return self._start_sandbox_auth_proc(index, cmd, domain, url_wait_s=url_wait_s)
         import time
         try:
             proc = subprocess.Popen(  # noqa: S603 - command from trusted cli.json
@@ -762,38 +790,50 @@ class CliDriver:
             )
         _cleanup_stale_auth_proc(self.name)
         _PENDING_AUTH_PROCS[self.name] = proc
-        url: str | None = None
-        deadline = time.time() + _AUTH_URL_WAIT_S
+        _track_auth_proc(proc)
         chunks: list[str] = []
+
+        def _drain() -> None:
+            try:
+                chunks.extend(proc.stdout)
+            except (OSError, ValueError):
+                pass  # pipe closed during teardown
+
+        drain: threading.Thread | None = None
+        if proc.stdout is not None:
+            # readline() would block past the deadline on a silent login.
+            drain = threading.Thread(target=_drain, daemon=True)
+            drain.start()
+        deadline = time.time() + (_AUTH_URL_WAIT_S if url_wait_s is None else url_wait_s)
+        url: str | None = None
         while time.time() < deadline:
-            line = proc.stdout.readline() if proc.stdout else ""
-            if line:
-                chunks.append(line)
-                if domain:
-                    found = _extract_url(line, domain)
-                    if found:
-                        url = found
-                        break
-            else:
-                rc = proc.poll()
-                if rc is not None:
-                    break
-                time.sleep(0.2)
+            if domain:
+                url = _extract_url("".join(chunks), domain)
+            if url or proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        if drain is not None:
+            drain.join(timeout=0.5)
         out = "".join(chunks)
+        if domain:
+            url = _extract_url(out, domain) or url
         return AuthStepResult(
             name=self.name, step_index=index, command=cmd,
             succeeded=True, needs_user_action=True,
             auth_url=url, auth_domain=domain, output=out
         )
 
-    def _start_sandbox_auth_proc(self, index: int, cmd: str, domain: str) -> AuthStepResult:
+    def _start_sandbox_auth_proc(
+        self, index: int, cmd: str, domain: str, *,
+        url_wait_s: float | None = None,
+    ) -> AuthStepResult:
         """Start an authWaitForExit command detached inside the tool sandbox.
 
         A sandbox ``execute_cmd`` blocks until the process exits, so the login
         is launched with :func:`cli_sandbox.start_detached` (own session, pid
         file, log file) instead of being streamed. The auth URL is read back
-        from the log for a few seconds; liveness afterwards comes from the pid,
-        which keeps :meth:`auth_proc_done` and the cancel path unchanged.
+        from the log within the wait window; liveness afterwards comes from the
+        pid, which keeps :meth:`auth_proc_done` and the cancel path unchanged.
         """
         import time
 
@@ -819,10 +859,11 @@ class CliDriver:
         proc = cli_sandbox.DetachedAuthProcess(pid, log_path)
         _cleanup_stale_auth_proc(self.name)
         _PENDING_AUTH_PROCS[self.name] = proc
+        _track_auth_proc(proc)
         url: str | None = None
         out = ""
         exited = False
-        deadline = time.time() + _AUTH_URL_WAIT_S
+        deadline = time.time() + (_AUTH_URL_WAIT_S if url_wait_s is None else url_wait_s)
         while time.time() < deadline:
             text = cli_sandbox.read_text(log_path)
             if text:
@@ -844,7 +885,10 @@ class CliDriver:
             # login is already gone and the log only holds "command not found".
             # Report the same binary_not_found the host Popen path gets from
             # ENOENT, otherwise the frontend shows an OAuth step with no URL.
-            _PENDING_AUTH_PROCS.pop(self.name, None)
+            popped = _PENDING_AUTH_PROCS.pop(self.name, None)
+            from jiuwenswarm.common.owned_subprocess import forget_owned_process
+
+            forget_owned_process(getattr(popped, "pid", 0))
             return AuthStepResult(
                 name=self.name, step_index=index, command=cmd,
                 succeeded=False, needs_user_action=False,
@@ -867,6 +911,9 @@ class CliDriver:
         if rc is None:
             return False
         _PENDING_AUTH_PROCS.pop(self.name, None)
+        from jiuwenswarm.common.owned_subprocess import forget_owned_process
+
+        forget_owned_process(getattr(proc, "pid", 0))
         return True
 
     def auth_steps_count(self) -> int:

@@ -13,6 +13,7 @@
 - 导出资产 payload: 普通下载字段 + purpose=asset_export，下载端点按 purpose 强制校验 exp
 - 受管资产令牌额外绑定: asset_id, size, digest, name
 - 密钥来源: 环境变量 JIUWENSWARM_FILE_DOWNLOAD_SECRET 或自动生成并写入共享文件
+- 密钥文件超过 4096 个字符（去除首尾空白前）时会重新生成密钥，旧令牌随密钥轮换失效
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_EXPIRES_SECONDS = 600
 _SECRET_ENV_KEY = "JIUWENSWARM_FILE_DOWNLOAD_SECRET"
 _SECRET_FILE_NAME = ".file_download_secret"
+_MAX_SECRET_FILE_CHARS = 4096
 _DOWNLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE"
 _UPLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_UPLOAD_HTTP_BASE"
 _LEGACY_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_HTTP_BASE"
@@ -48,6 +50,8 @@ _LEGACY_TOKEN_KEYS = frozenset({"path", "sid"})
 _ROUTED_DOWNLOAD_TOKEN_KEYS = frozenset(
     {"path", "sid", "download_http_base"}
 )
+_CONTENT_DIGEST_KEY = "digest"
+_DIGEST_CHUNK_BYTES = 1024 * 1024
 PURPOSE_SKILL_CONTENT_IMAGE = "skill_content_image"
 PURPOSE_ASSET_EXPORT = "asset_export"
 
@@ -67,10 +71,16 @@ def _load_or_create_secret() -> str:
 
     secret_file = _get_secret_file_path()
     try:
-        if secret_file.exists():
-            existing = secret_file.read_text(encoding="utf-8").strip()
-            if existing and len(existing) >= 32:
+        with secret_file.open(encoding="utf-8") as handle:
+            contents = handle.read(_MAX_SECRET_FILE_CHARS + 1)
+        if len(contents) > _MAX_SECRET_FILE_CHARS:
+            logger.warning("[WebFileDownload] 密钥文件超过 %d 个字符，将重新生成密钥", _MAX_SECRET_FILE_CHARS)
+        else:
+            existing = contents.strip()
+            if len(existing) >= 32:
                 return existing
+    except FileNotFoundError:
+        pass
     except Exception:
         logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
 
@@ -158,6 +168,7 @@ class WebFileDownloadManager:
         agent_http_base: str | None = None,
         agent_http_base_key: str = "",
         purpose: str = "",
+        content_digest: str = "",
     ) -> str:
         payload: dict[str, Any] = {
             "path": file_path,
@@ -170,6 +181,9 @@ class WebFileDownloadManager:
         # 不传时 payload 与旧格式逐字节一致。
         if purpose:
             payload["purpose"] = str(purpose)
+        digest = str(content_digest or "").strip()
+        if digest:
+            payload[_CONTENT_DIGEST_KEY] = digest
         # AgentOS 下 token 由目标 AgentServer 签发。将部署注入的、可访问该
         # sandbox 的 HTTP bridge 基址随 token 返回，使独立运行的 Web 静态进程
         # 不必持有用户态目录或 AgentOS Router 对象也能代理到正确用户。
@@ -254,18 +268,59 @@ class WebFileDownloadManager:
             return None
 
     @staticmethod
-    def generate_download_url(token: str, user_id: str = "") -> str:
+    def generate_download_url(
+        token: str,
+        user_id: str = "",
+        *,
+        group_id: str = "",
+        bot_id: str = "",
+    ) -> str:
+        """Build ``/file-api/download`` query.
+
+        Enterprise runtime routing needs the full ``group_id``/``bot_id``/``user_id``
+        triple on the URL: native ``<a href>`` / bare ``fetch`` cannot send
+        ``X-Group-Id`` headers the way ``gatewayFetch`` / OBS upload do.
+        """
         query: dict[str, str] = {"token": token}
-        normalized_user_id = str(user_id or "").strip()
-        if normalized_user_id:
-            query["user_id"] = normalized_user_id
+        for key, value in (
+            ("user_id", user_id),
+            ("group_id", group_id),
+            ("bot_id", bot_id),
+        ):
+            normalized = str(value or "").strip()
+            if normalized:
+                query[key] = normalized
         return f"/file-api/download?{urlencode(query)}"
 
 
-def _is_legacy_no_expiration_payload(payload: dict[str, Any]) -> bool:
-    """Accept only the two exact signed download schemas allowed without ``exp``."""
+def file_content_digest(file_path: str) -> str:
+    """Return sha256 hex of *file_path*, or ``""`` when the file cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with open(file_path, "rb") as handle:
+            while True:
+                chunk = handle.read(_DIGEST_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
 
+
+def _is_legacy_no_expiration_payload(payload: dict[str, Any]) -> bool:
+    """Accept persistent download schemas that omit ``exp``.
+
+    Already-issued links keep the path/session shape, with or without the
+    AgentOS routing base. A content digest is optional on that same shape so
+    a rewritten file receives a new token while older links stay valid.
+    """
     keys = set(payload)
+    digest = payload.get(_CONTENT_DIGEST_KEY)
+    if _CONTENT_DIGEST_KEY in keys:
+        if not isinstance(digest, str) or not digest:
+            return False
+        keys = keys - {_CONTENT_DIGEST_KEY}
     if keys not in {_LEGACY_TOKEN_KEYS, _ROUTED_DOWNLOAD_TOKEN_KEYS}:
         return False
     return all(isinstance(payload[key], str) and payload[key] for key in keys)
@@ -276,12 +331,15 @@ def generate_file_download_token(
     session_id: str = "",
     expires_in: int | None = None,
     purpose: str = "",
+    *,
+    content_digest: str = "",
 ) -> str:
     """签发文件下载令牌。
 
     ``expires_in=None``（默认）表示不过期，供 ``send_file_to_user`` 等持久交付使用；
     需要短期有效时显式传入秒数。``purpose`` 标记短时效用途（如
     ``PURPOSE_ASSET_EXPORT``），下载端点对带 purpose 的令牌强制校验过期。
+    ``content_digest`` 写入持久交付令牌，使同一路径的不同内容得到不同令牌。
     """
     return WebFileDownloadManager.get_instance().generate_token(
         file_path,
@@ -293,6 +351,7 @@ def generate_file_download_token(
         ),
         agent_http_base_key="download_http_base",
         purpose=purpose,
+        content_digest=content_digest,
     )
 
 
@@ -336,6 +395,31 @@ def validate_file_download_token(
     )
 
 
+# Download responses must not inherit host-specific MIME mappings: on Windows
+# mimetypes.guess_type() reads the registry, where browsers commonly register
+# .zip as the legacy application/x-zip-compressed, while clients whitelist the
+# canonical type. Pin the formats whose wire type must stay stable.
+_CANONICAL_DOWNLOAD_MIME_TYPES = {
+    ".zip": "application/zip",
+}
+
+
+def guess_download_mime_type(file_name: str) -> str:
+    """Return the declared MIME type for a downloaded file name.
+
+    Formats pinned in ``_CANONICAL_DOWNLOAD_MIME_TYPES`` ignore the platform
+    table; everything else falls back to ``mimetypes.guess_type``.
+    """
+    name = str(file_name or "")
+    canonical = _CANONICAL_DOWNLOAD_MIME_TYPES.get(Path(name).suffix.lower())
+    if canonical:
+        return canonical
+
+    import mimetypes
+
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 def build_file_download_info(
     file_path: str,
     file_name: str,
@@ -348,21 +432,22 @@ def build_file_download_info(
 
     默认签发不过期令牌（``expires_in=None``），与 ``send_file_to_user`` 产物语义一致。
     """
-    token = generate_file_download_token(file_path, session_id, expires_in, purpose)
+    token = generate_file_download_token(
+        file_path,
+        session_id,
+        expires_in,
+        purpose,
+        content_digest=file_content_digest(file_path),
+    )
     download_url = WebFileDownloadManager.get_instance().generate_download_url(token, user_id)
 
     file_size = 0
-    mime_type = "application/octet-stream"
     try:
         file_size = os.path.getsize(file_path)
     except OSError:
         pass
 
-    import mimetypes
-
-    guessed_type, _ = mimetypes.guess_type(file_name)
-    if guessed_type:
-        mime_type = guessed_type
+    mime_type = guess_download_mime_type(file_name)
 
     return {
         "name": file_name,
@@ -378,6 +463,8 @@ def build_verified_asset_download_info(
     file_name: str,
     session_id: str = "",
     user_id: str = "",
+    group_id: str = "",
+    bot_id: str = "",
 ) -> dict[str, Any]:
     """Build download metadata whose token is backed by a staged asset."""
 
@@ -387,18 +474,31 @@ def build_verified_asset_download_info(
         file_name=file_name,
         session_id=session_id,
     )
-    mime_type = "application/octet-stream"
+    mime_type = guess_download_mime_type(file_name)
+    # Prefer explicit args; enterprise export/send_file often omit them and
+    # expect the bound TenantContext triple on the short-lived download URL.
+    if not (str(group_id or "").strip() and str(bot_id or "").strip() and str(user_id or "").strip()):
+        try:
+            from jiuwenswarm.enterprise import is_enterprise
+            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
-    import mimetypes
-
-    guessed_type, _ = mimetypes.guess_type(file_name)
-    if guessed_type:
-        mime_type = guessed_type
+            if is_enterprise():
+                bound_group, bound_bot, bound_user = TenantContext.current_triple()
+                group_id = str(group_id or "").strip() or bound_group
+                bot_id = str(bot_id or "").strip() or bound_bot
+                user_id = str(user_id or "").strip() or bound_user
+        except Exception:  # noqa: BLE001 — identity enrichment must not break signing
+            logger.warning(
+                "[WebFileDownload] 下载 URL 路由三元组补齐失败，URL 将缺少 group/bot/user",
+                exc_info=True,
+            )
 
     return {
         "name": Path(file_name).name,
         "size": asset.size_bytes,
         "mime_type": mime_type,
-        "download_url": manager.generate_download_url(token, user_id),
+        "download_url": manager.generate_download_url(
+            token, user_id, group_id=group_id, bot_id=bot_id
+        ),
         "download_token": token,
     }

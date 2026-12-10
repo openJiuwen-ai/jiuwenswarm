@@ -81,10 +81,9 @@ export function TaskFullDuplexAction({
 
   const beginSession = useCallback(
     async () => {
-      const readySessionId = await ensureSession('');
-      if (readySessionId) await startTaskFullDuplex(readySessionId);
+      if (sessionId) await startTaskFullDuplex(sessionId, ensureSession);
     },
-    [ensureSession],
+    [sessionId, ensureSession],
   );
 
   const handleClick = useCallback(async () => {

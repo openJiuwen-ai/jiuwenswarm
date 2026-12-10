@@ -10,6 +10,7 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import runpy
@@ -21,6 +22,24 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 block_cipher = None
+
+PTC_TRUE_VALUES = frozenset(("1", "true", "yes", "on", "enabled"))
+PTC_FALSE_VALUES = frozenset(("0", "false", "no", "off", "disabled"))
+
+
+def is_ptc_packaging_enabled():
+    raw_value = os.environ.get("JIUWENSWARM_PTC_ENABLED", "").strip().lower()
+    if not raw_value:
+        return False
+    if raw_value in PTC_TRUE_VALUES:
+        return True
+    if raw_value in PTC_FALSE_VALUES:
+        return False
+    return False
+
+
+ptc_packaging_requested = is_ptc_packaging_enabled()
+ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
@@ -208,6 +227,9 @@ datas += collect_data_files(
     include_py_files=False,
     includes=["cacert.pem"],
 )
+# First-use extraction loads defaults and fallback language stoplists from disk.
+datas += collect_data_files("trafilatura", include_py_files=False)
+datas += collect_data_files("justext", include_py_files=False, includes=["stoplists/*.txt"])
 # Runtime consumers read these sidecars directly from their module directories.
 for _relative in (
     "channels/process_cli/protocol/schema.json",
@@ -227,6 +249,10 @@ datas += collect_data_files(
 )
 datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
+# Portal HTML is read through importlib.resources and is not a Python import.
+datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
+datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
 datas += copy_metadata("agent-gateway", recursive=True)
@@ -234,6 +260,13 @@ datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
 datas += collect_data_files("openjiuwen", include_py_files=False, excludes=OPENJIUWEN_DATA_EXCLUDES)
+if os.name == "posix":
+    _core_posix_helper_datas = collect_data_files(
+        "openjiuwen", include_py_files=True, includes=["core/sys_operation/_posix_command.py"],
+    )
+    if not _core_posix_helper_datas:
+        raise SystemExit("PyInstaller could not collect the Core POSIX command helper from openjiuwen")
+    datas += _core_posix_helper_datas
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,
@@ -306,6 +339,10 @@ for lazy_package in (
     "jiuwenswarm.agents.harness.common.tools",
     "jiuwenswarm.agents.harness.common.rails",
     "jiuwenswarm.common.auth",
+    # Management providers are selected by an explicit import_module registry.
+    "jiuwenswarm.server.management",
+    # Attachment exports resolve through __getattr__; Worker startup uses watch.
+    "jiuwenswarm.server.client_attachments",
     "jiuwenswarm.agents.swarm",
     "jiuwenswarm.server.client_attachments",
     # An app template's rail file imports its rail (jiuwenswarm.office.rails) at load time.
@@ -313,7 +350,17 @@ for lazy_package in (
 ):
     lazy_runtime_submodules += collect_submodules(lazy_package)
 
-hiddenimports = lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
+hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
+    # server/worker/management_adapters.py registers _PROVIDERS by module name
+    # and loads them with import_module(), which PyInstaller cannot follow. The
+    # webui and voice adapters have no other importer; the package adapter is
+    # reached only through an unrelated import, and the jiuwenmate one is built
+    # by the execution host. Every registered module is declared so the rule
+    # stays checkable (tests/unit_tests/scripts/test_frozen_management_adapters.py).
+    "jiuwenswarm.extensions_v2.management.adapter",
+    "jiuwenswarm.extensions_v2.webui.adapter",
+    "jiuwenswarm.server.jiuwenmate.web_adapter",
+    "jiuwenswarm.server.runtime.video_task.server_adapter",
     "jiuwenswarm.channels.cli.extension",  # Shared extension command in frozen subprocesses.
     "jiuwenswarm.common.extension_cli",
     # Installed Gateway packages import WebUI ops outside the entry point graph.
@@ -350,6 +397,11 @@ hiddenimports = lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdo
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
+    "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
+    "jiuwenswarm.common.service_errors",
+    "jiuwenswarm.common.speech",
+    "jiuwenswarm.runtime.tool_calls",
+    "jiuwenswarm.server.runtime.video_task.files",
     "loguru",
     "dotenv",
     "webview",
@@ -364,6 +416,12 @@ excludes = [
     "tkinter",
     "scipy",
     "numpy.tests",
+    # Build-time CFFI helpers must not pull setuptools and its startup rthook
+    # into every Front/Worker/MCP process. Runtime CFFI wheels stay collected.
+    "setuptools",
+    "_distutils_hack",
+    "distutils",
+    "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.
     # Other platforms keep their managed optional runtimes in the user data directory.
@@ -397,6 +455,30 @@ icon_path = os.path.join(
 # the binary placed here.
 import sysconfig as _sysconfig
 _bundled_binaries = []
+_upx_exclude = []
+
+if ptc_packaging_enabled:
+    _ptc_spec = importlib.util.find_spec("jiuwenswarm_ptc_v8")
+    if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
+        raise SystemExit(
+            "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
+            "in the PyInstaller environment."
+        )
+    _ptc_package_dir = os.path.dirname(_ptc_spec.origin)
+    _ptc_binary_candidates = sorted(
+        glob.glob(os.path.join(_ptc_package_dir, "jiuwenswarm_ptc_v8*.pyd"))
+    )
+    if not _ptc_binary_candidates:
+        raise SystemExit(
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 .pyd "
+            "was not found in the PyInstaller environment."
+        )
+    _ptc_binary = _ptc_binary_candidates[0]
+    hiddenimports.extend(
+        ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
+    )
+    _bundled_binaries.append((_ptc_binary, "jiuwenswarm_ptc_v8"))
+    _upx_exclude.append(os.path.basename(_ptc_binary))
 
 # Gateway discovers extension directories and loads extension.py from disk.
 # Keep physical Python sources as well as package data and hidden imports.
@@ -436,11 +518,20 @@ _exe_dir = os.path.dirname(sys.executable) if sys.executable else None
 if _exe_dir:
     _scripts_subdir = "Scripts" if sys.platform == "win32" else "bin"
     _ruff_candidates.append(os.path.join(_exe_dir, _scripts_subdir, "ruff" + _ruff_suffix))
+# Inherited site-packages can provide ruff while its executable lives in the
+# base environment's Scripts/bin. Resolve that installed package's own binary.
+try:
+    from ruff import find_ruff_bin as _find_ruff_bin
+    _ruff_candidates.append(_find_ruff_bin())
+except (ImportError, FileNotFoundError):
+    pass
+_ruff_bundled = False
 for _c in _ruff_candidates:
     if _c and os.path.isfile(_c):
         _bundled_binaries.append((_c, "."))
+        _ruff_bundled = True
         break
-if not _bundled_binaries:
+if not _ruff_bundled:
     print("WARNING: ruff binary not found in venv; auto-harness lint will be "
           "unavailable in the frozen exe (install ruff in the build venv)")
 
@@ -612,7 +703,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     runtime_tmpdir=None,
     exclude_binaries=True,
     console=False,
@@ -636,7 +727,7 @@ mcp_exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     runtime_tmpdir=None,
     exclude_binaries=True,
     console=False,
@@ -654,7 +745,7 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     name=build_config.dist_dir_name,
 )
 

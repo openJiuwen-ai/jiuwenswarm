@@ -318,7 +318,7 @@ test('registry definition preserves module order and fails invalid registrations
   const definition = source('src/features/settings/registry/openSourceDefinition.ts');
   assert.match(
     definition,
-    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,\s*appearanceModule,\s*systemPluginRecoveryModule/,
+    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,\s*appearanceModule,\s*systemPluginRecoveryModule/,
   );
   assert.doesNotMatch(definition, /securityModule/);
   assert.doesNotMatch(definition, /extensionsModule/);
@@ -328,7 +328,6 @@ test('registry definition preserves module order and fails invalid registrations
     'src/features/settings/modules/security/index.ts',
     'src/assets/settings/navigation/security.svg',
     'src/features/settings/modules/memory/MemorySettings.tsx',
-    'src/features/settings/modules/memory/definition.ts',
     'src/features/settings/modules/memory/index.ts',
     'src/assets/settings/navigation/memory.svg',
   ]) {
@@ -1205,8 +1204,9 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')).sort(),
     [
       'cua_agent_enabled',
-      'moa_jev_enabled',
-      'multi_model_collaboration_enabled',
+      'moa_execution_score_threshold',
+      'moa_persist_reference_proposals',
+      'moa_proposal_score_threshold',
       'symphony_evolution_enabled',
       'kv_cache_affinity_enabled',
       'comfyui_workflow_enabled',
@@ -1236,9 +1236,10 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'external_cli_agent_codex_path_histories',
     'external_cli_agent_codex_use_builtin',
     'kv_cache_affinity_enabled',
-    'moa_jev_enabled',
+    'moa_execution_score_threshold',
+    'moa_persist_reference_proposals',
+    'moa_proposal_score_threshold',
     'moa_verifier_interval',
-    'multi_model_collaboration_enabled',
     'music_gen_api_base',
     'music_gen_api_key',
     'music_gen_enabled',
@@ -1246,6 +1247,7 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'music_gen_protocol',
     'music_gen_provider',
     'progressive_tool_optimize',
+    'rea_enabled',
     'rsi_enabled',
     'symphony_evolution_enabled',
     'task_asr_enabled',
@@ -1260,6 +1262,12 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'trajectory_ui_diagnosis_enabled',
     'trajectory_ui_enabled',
   ]);
+
+  assert.deepEqual([...contractByCategory('memory')], ['memory_portal_enabled']);
+  assert.deepEqual(
+    findSettingDefinitionKeys(parseTsx('src/features/settings/modules/memory/definition.ts')),
+    ['memory_portal_enabled'],
+  );
 
   const channelCatalogFile = parseTsx('src/features/settings/modules/channels/channelCatalog.ts');
   assert.deepEqual(findVariableArrayStrings(channelCatalogFile, 'SETTINGS_CHANNEL_IDS'), [
@@ -2119,7 +2127,7 @@ test('Jev browser settings preserve mode, independent provider credentials and r
   assert.match(keySettings, /createJevDraft\(\{ decision_provider: provider \}, config\)/);
   assert.match(keySettings, /decision_mode: 'llm'/);
   assert.match(keySettings, /decision_display_name: ''/);
-  assert.match(keySettings, /moa_jev_enabled: 'false'/);
+  assert.doesNotMatch(keySettings, /moa_jev_enabled/);
   assert.match(keySettings, /await saveConfigFields\([\s\S]*await save\(/);
   assert.doesNotMatch(keySettings, /name: '(?:protocol|context_window_tokens|alias)'/);
   assert.match(keySettings, /patchLocal\(await request<Record<string, unknown>>\('path\.get'\)\)/);

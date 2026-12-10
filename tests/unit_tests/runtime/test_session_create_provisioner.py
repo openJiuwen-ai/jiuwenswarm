@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -335,6 +336,21 @@ async def test_npc_team_token_retry_conflict_is_rejected(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_application_create_rejects_role_instructions_before_claim(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="role_instructions requires execution_profile='app_role'") as error:
+        await provisioner.prepare_session_create(_input(
+            channel_id="ag-ui",
+            role_instructions="Help with the counter.",
+        ))
+    assert error.value.code == "BAD_REQUEST"
+    assert state.events == []
+    assert not (tmp_path / "created-session" / "metadata.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -369,12 +385,35 @@ async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+async def test_new_session_persists_default_memory_selection(monkeypatch, tmp_path, legacy_opt_out):
+    from jiuwenswarm.agents.harness.common.memory import plugin
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    monkeypatch.setattr(plugin, "get_config", lambda: {"memory": {"engine": "none"}} if legacy_opt_out else {})
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
+    plugin.ensure_memory_plugin_installed()
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input())
+    try:
+        expected = [plugin.MEMORY_PLUGIN_ID]
+        assert get_session_equipment(prepared.result.session_id).get("plugin_names") == expected
+        assert (prepared.result.session_equipment or {}).get("plugin_names") == expected
+    finally:
+        await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
 async def test_moa_create_persists_selection_and_bypasses_normal_warm_pool(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
-    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"experimental": {"multi_model_collaboration_enabled": True}})
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"experimental": {"multi_model_collaboration_enabled": False}})
     monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.resolve_moa_settings", lambda *_: ({}, None, "fingerprint"))
     provisioner = _provisioner(state)
     original_claim = provisioner._agent_manager.claim_prewarmed_session
@@ -416,10 +455,10 @@ async def test_single_member_group_can_create_agent_session(monkeypatch, tmp_pat
                 "routes": [{"route_id": "primary", "model_id": "member"}],
             }],
         },
-        "experimental": {"multi_model_collaboration_enabled": True},
     }
     monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
 
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     provisioner = _provisioner(state)
     prepared = await provisioner.prepare_session_create(
         _input(model_selection={"type": "model_group", "id": "single-group"}),
@@ -461,14 +500,42 @@ async def test_cron_create_replaces_deleted_model_selection(monkeypatch, tmp_pat
     await provisioner.abort_session_provision(prepared)
 
 
+@pytest.mark.parametrize("mode, work_mode", [("agent", "work"), ("code", "code")])
 @pytest.mark.asyncio
-async def test_disabled_group_moa_rejected_before_claim(monkeypatch, tmp_path):
+async def test_moa_creation_without_jev_keeps_the_selected_model_group(monkeypatch, tmp_path, mode, work_mode):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
-    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {})
-    with pytest.raises(SessionProvisionError, match="ordinary model"):
-        await _provisioner(state).prepare_session_create(_input(model_selection={"type": "model_group", "id": "test-group"}))
-    assert "claim" not in state.events
+    config = {"models": {
+        "defaults": [{
+            "model_id": f"member-{index}", "is_default": index == 0,
+            "model_client_config": {
+                "model_name": f"member-model-{index}", "client_provider": "OpenAI",
+                "api_base": "https://example.test/v1", "api_key": "fixture-credential",
+            },
+        } for index in range(2)],
+        "groups": [{
+            "model_group_id": "test-group", "enabled": True,
+            "routes": [{"route_id": f"route-{index}", "model_id": f"member-{index}"} for index in range(2)],
+        }],
+    }}
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    provisioner = _provisioner(state)
+    selection = {"type": "model_group", "id": "test-group"}
+    prepared = await provisioner.prepare_session_create(_input(
+        mode=mode, work_mode=work_mode, model_selection=selection,
+    ))
+    try:
+        assert prepared.result.created is True
+        assert prepared.result.moa_enabled is True
+        assert get_session_metadata(prepared.result.session_id)["model_selection"] == {
+            **selection, "route_id": None,
+        }
+    finally:
+        await provisioner.abort_session_provision(prepared)
 
 
 @pytest.mark.asyncio
@@ -930,6 +997,8 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
     first = _provisioner(state)
@@ -939,16 +1008,22 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
         requested_session_id="shared-explicit-session",
         create_token="",
         work_mode="code",
+        model_mode="manual",
+        model_selection={"type": "model", "id": "original"},
     )
 
     first_prepared = await first.prepare_session_create(explicit)
-    second_prepare = asyncio.create_task(second.prepare_session_create(explicit))
+    updated = replace(explicit, model_mode="auto", model_selection={"type": "model", "id": "updated"})
+    second_prepare = asyncio.create_task(second.prepare_session_create(updated))
     await asyncio.sleep(0)
     assert not second_prepare.done()
 
     await first.abort_session_provision(first_prepared)
     second_prepared = await asyncio.wait_for(second_prepare, timeout=0.2)
     assert second_prepared.result.created is False
+    metadata = get_session_metadata("shared-explicit-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "updated"
     await second.abort_session_provision(second_prepared)
 
 
@@ -1038,3 +1113,50 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     assert str(captured.value) == (
         f"work_mode mismatch: project is 'code'{' ' * 37}but request specified 'work'"
     )
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_team_before_creation(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="ordinary Work"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui", is_swarm=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_create_persists_model_mode_with_selection(monkeypatch, tmp_path, model_mode):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    published = []
+    original_replace = session_metadata._atomic_replace
+
+    def replace(source, destination, **kwargs):
+        if destination.name == "metadata.json":
+            published.append(json.loads(source.read_text(encoding="utf-8")))
+        return original_replace(source, destination, **kwargs)
+
+    monkeypatch.setattr(session_metadata, "_atomic_replace", replace)
+    prepared = await provisioner.prepare_session_create(_input(
+        model_mode=model_mode, model_selection={"type": "model", "id": "chosen-model"},
+    ))
+    assert published[0]["model_mode"] == model_mode
+    assert published[0]["model_selection"]["id"] == "chosen-model"
+    metadata = session_metadata.get_session_metadata(prepared.result.session_id, cache_bust=True)
+    assert metadata["model_mode"] == model_mode
+    assert metadata["model_selection"]["id"] == "chosen-model"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.parametrize("params", [
+    {"model_mode": "default", "model_selection": {"type": "model", "id": "chosen"}},
+    {"model_mode": "auto"},
+    {"model_mode": "auto", "model_selection": {"type": "model_group", "id": "group"}},
+])
+def test_create_rejects_invalid_model_policy(params):
+    with pytest.raises(SessionProvisionError, match="model_mode"):
+        _input(**params)

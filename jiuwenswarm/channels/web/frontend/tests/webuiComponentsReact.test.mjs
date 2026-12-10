@@ -28,6 +28,7 @@ dom.window.matchMedia = () => ({
 class ResizeObserver { observe() {} unobserve() {} disconnect() {} }
 for (const [name, value] of Object.entries({
   window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  CustomEvent: dom.window.CustomEvent,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, SVGElement: dom.window.SVGElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   ShadowRoot: dom.window.ShadowRoot, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver,
@@ -48,7 +49,7 @@ after(() => {
   dom.window.close();
 });
 
-const { act, createElement, useEffect, useState } = await import('react');
+const { act, createElement, useEffect, useState, useSyncExternalStore } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { theme } = await import('antd');
@@ -57,15 +58,36 @@ const {
   createWebUIRuntime, createWebUIAppRuntime, createMockTransport, WebUIHost, WebUIEntryHost, WebUIProvider, WebUIThemeProvider,
   WebUISlotProvider, WebUIContentActivity, resolveWebUITheme, i18n, buttonIcon, browserClientCapabilities, GatewayImage,
   usePluginSettings,
+  bindIframeMessageBridge, publishWebUIIframeMessage, sendWebUIIframeMessage,
+  TRAJECTORY_SWARMSKILL_PACKAGE_ID, TRAJECTORY_SWARMSKILL_SOURCE,
+  TRAJECTORY_SELECT_RANGES, TRAJECTORY_SELECTION_RESULT, WEBUI_IFRAME_MESSAGE_EVENT, WEBUI_IFRAME_SEND_EVENT,
+  usePluginTrajectorySelection,
   SettingsServicesProvider,
+  clearPanelNavigationSession,
   panelNavigation,
+  requestHostPanelOpen,
   requestPanelOpen,
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
   useWebUIPanels,
+  useWebUIPluginPanelTabs,
+  chooseWebUIPluginPanel,
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
   WebUINavigationHost,
   WebUIPageHost,
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
-  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
+  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
   WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
@@ -441,6 +463,28 @@ const frame = (root, revision = 1, scope = target) => ({
   target: scope, schema_version: 1, revision, mode: 'replace', root,
 });
 const events = { 'ui.click': { id: 'confirm', args: { source: 'toolbar' } } };
+
+for (const [slotId, limit] of [
+  ['conversation.header.title.after', 2],
+  ['conversation.header.actions', 3],
+]) {
+  test(`${slotId} renders at most ${limit} list instances`, async () => {
+    const base = { session_id: 'sess-1', slot_id: slotId, package_id: 'pkg.0', instance_key: 'main' };
+    const app = await setup({ component: 'Text', props: { value: '0' } }, base);
+    try {
+      for (let index = 1; index <= limit; index += 1) {
+        await act(async () => app.transport.injectRenderFrame(frame(
+          { component: 'Text', props: { value: String(index) } },
+          1,
+          { ...base, package_id: `pkg.${index}` },
+        )));
+      }
+      assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, limit);
+    } finally {
+      await app.close();
+    }
+  });
+}
 async function click(element) {
   assert.ok(element, 'click target must exist');
   await act(async () => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
@@ -504,8 +548,7 @@ test('a confirmed restore in settings removes the application presentation launc
   document.body.append(container);
   const root = createRoot(container);
   const path = window.location.href;
-  // Enter through the recovery route so navigation is already settled.
-  window.history.replaceState(null, '', '/system-plugin-recovery');
+  window.history.replaceState(null, '', '/chat/new');
   const render = (settings) => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
     createElement(ApplicationPresentationHost, { sessionId: 'sess-1', connected: true }),
     settings && createElement(SystemPluginRecoverySettings)));
@@ -518,6 +561,7 @@ test('a confirmed restore in settings removes the application presentation launc
   });
   try {
     await act(async () => render(true));
+    assert.equal(window.location.pathname, '/chat/new');
     const source = container.querySelector('iframe').contentWindow;
     const message = (type, data, from = source, fromOrigin = origin) =>
       window.dispatchEvent(new window.MessageEvent('message', { origin: fromOrigin, source: from,
@@ -2142,6 +2186,153 @@ test('Text renders antd typography modifiers and ellipsis from normalized props'
   } finally { await app.close(); }
 });
 
+for (const packageId of ['pkg.demo', TRAJECTORY_SWARMSKILL_PACKAGE_ID]) {
+  test(`Iframe registers the message bridge only for SwarmSkill: ${packageId}`, async (context) => {
+    const addListener = context.mock.method(window, 'addEventListener');
+    const removeListener = context.mock.method(window, 'removeEventListener');
+    const sendEvent = WEBUI_IFRAME_SEND_EVENT;
+    const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+      ...target, package_id: packageId, slot_id: 'conversation.panel.right',
+    });
+    try {
+      assert.ok(app.container.querySelector('iframe'));
+      const registrations = addListener.mock.calls.filter(({ arguments: args }) => args[0] === sendEvent);
+      assert.equal(registrations.length, packageId === 'pkg.demo' ? 0 : 1);
+      if (registrations.length) {
+        const callback = registrations[0].arguments[1];
+        await app.activity(false);
+        assert.ok(removeListener.mock.calls.some(({ arguments: args }) => args[0] === sendEvent && args[1] === callback));
+      }
+    } finally { await app.close(); }
+  });
+}
+
+test('Iframe bridge checks the current source origin and targets replies to that origin', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: 'https://plugin.example', opaqueToken: null };
+  const release = bindIframeMessageBridge(frame, scope);
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    for (const origin of ['https://third-party.example', 'null', scope.sourceOrigin]) {
+      window.dispatchEvent(new window.MessageEvent('message', { source: frame.contentWindow, origin, data: { request_id: 'r1' } }));
+    }
+    assert.equal(received.length, 1);
+    assert.equal(received[0].sessionId, 'sess-1');
+    sendWebUIIframeMessage({ ...scope, sessionId: 'another-session', message: { request_id: 'r1' } });
+    assert.equal(send.mock.calls.length, 0);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(send.mock.calls.length, 1);
+    assert.equal(send.mock.calls[0].arguments[1], scope.sourceOrigin);
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+test('Iframe opaque bridge authenticates requests and replies only over the transferred document port', async (context) => {
+  const app = await setup({ component: 'Iframe', props: { srcDoc: '<p>Plugin</p>', title: 'Plugin' } }, {
+    ...target, slot_id: 'conversation.panel.right',
+  });
+  const frame = app.container.querySelector('iframe');
+  const send = context.mock.method(frame.contentWindow, 'postMessage', () => {});
+  const received = [];
+  const listener = (event) => received.push(event.detail);
+  const scope = { packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: 'sess-1', sourceOrigin: null, opaqueToken: 'document-token' };
+  const release = bindIframeMessageBridge(frame, scope);
+  const port = { messages: [], closed: false, postMessage(message) { this.messages.push(message); }, close() { this.closed = true; } };
+  const request = { request_id: 'r1', bridge_token: scope.opaqueToken };
+  const deliver = (data, ports = []) => window.dispatchEvent(new window.MessageEvent('message', {
+    source: frame.contentWindow, origin: 'null', data, ports,
+  }));
+  window.addEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener);
+  try {
+    deliver({ ...request, bridge_token: 'wrong' }, [port]);
+    deliver(request);
+    assert.equal(received.length, 0);
+    deliver(request, [port]);
+    assert.equal(received.length, 1);
+    assert.equal('bridge_token' in received[0].message, false);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r1', ranges: [] } });
+    assert.equal(port.messages.length, 1);
+    assert.equal(port.closed, true);
+    assert.equal(send.mock.calls.length, 0, 'no opaque reply is broadcast to a WindowProxy');
+    const pendingPort = { ...port, messages: [], closed: false };
+    deliver({ ...request, request_id: 'r2' }, [pendingPort]);
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.equal(pendingPort.closed, true);
+    sendWebUIIframeMessage({ ...scope, message: { request_id: 'r2', ranges: ['private'] } });
+    assert.equal(pendingPort.messages.length, 0);
+    deliver({ request_id: 'third-party' }, [pendingPort]);
+    assert.equal(received.length, 2, 'a navigated document without the token cannot request data');
+  } finally {
+    release(); window.removeEventListener(WEBUI_IFRAME_MESSAGE_EVENT, listener); await app.close();
+  }
+});
+
+async function selectionHarness(sessionId = 'sess-1', available = true) {
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const views = [];
+  const responses = [];
+  const select = (view) => views.push(view);
+  let current;
+  const receive = (event) => responses.push(event.detail);
+  window.addEventListener(WEBUI_IFRAME_SEND_EVENT, receive);
+  function Probe(props) { current = usePluginTrajectorySelection(props.sessionId, props.available, select); return null; }
+  const render = async (id, enabled) => act(async () => root.render(createElement(Probe, { sessionId: id, available: enabled })));
+  await render(sessionId, available);
+  return {
+    views, responses, render, current: () => current,
+    async request(requestId, id = sessionId) {
+      await act(async () => publishWebUIIframeMessage({ packageId: TRAJECTORY_SWARMSKILL_PACKAGE_ID, sessionId: id,
+        message: { source: TRAJECTORY_SWARMSKILL_SOURCE, type: TRAJECTORY_SELECT_RANGES, request_id: requestId } }));
+    },
+    async close() { await act(async () => root.unmount()); window.removeEventListener(WEBUI_IFRAME_SEND_EVENT, receive); container.remove(); },
+  };
+}
+
+test('plugin selection immediately settles unavailable entries and cancels when availability changes', async () => {
+  const app = await selectionHarness('sess-1', false);
+  try {
+    await app.request('blocked');
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[0].message.cancelled, true);
+    assert.deepEqual(app.views, []);
+    await app.render('sess-1', true);
+    await app.request('active');
+    assert.equal(app.current().selection.requestId, 'active');
+    await app.render('sess-1', false);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses[1].message.request_id, 'active');
+    assert.equal(app.responses[1].message.cancelled, true);
+  } finally { await app.close(); }
+});
+
+test('plugin selection cannot return new-session ranges through a stale completion', async () => {
+  const app = await selectionHarness();
+  try {
+    await app.request('old');
+    const staleComplete = app.current().complete;
+    await app.render('sess-2', true);
+    assert.equal(app.current().selection, null);
+    assert.equal(app.responses.length, 1);
+    assert.equal(app.responses[0].sessionId, 'sess-1');
+    assert.equal(app.responses[0].message.cancelled, true);
+    await act(async () => staleComplete({ requestId: 'old', ranges: [{ subject_id: 'sess-2-private' }] }));
+    assert.equal(app.responses.length, 1);
+    await app.request('new', 'sess-2');
+    await act(async () => app.current().complete({ requestId: 'new', ranges: [] }));
+    assert.equal(app.responses[1].sessionId, 'sess-2');
+    assert.equal(app.responses[1].message.type, TRAJECTORY_SELECTION_RESULT);
+    assert.equal(app.responses[1].message.cancelled, false);
+  } finally { await app.close(); }
+});
+
 test('Iframe releases inactive documents and resets loading on source changes and reconnection', async () => {
   const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
   const app = await setup(tree('https://example.com/first'), { ...target, slot_id: 'conversation.panel.right' });
@@ -2181,6 +2372,34 @@ test('Iframe releases inactive documents and resets loading on source changes an
     await app.replace({ component: 'Iframe', props: { srcDoc: '<p>New document</p>', title: 'Preview' } }, 4);
     assert.equal(iframe().getAttribute('srcdoc'), '<p>New document</p>');
     assert.equal(app.business().length, 0);
+  } finally { await app.close(); }
+});
+
+test('Iframe keeps the browsing context when only the fragment changes', async () => {
+  const tree = (src) => ({ component: 'Iframe', props: { src, title: 'Preview' } });
+  const app = await setup(tree('https://example.com/panel#c=first'), { ...target, slot_id: 'conversation.panel.right' });
+  const state = () => app.container.querySelector('[data-testid="webui-iframe-state"]');
+  try {
+    const frame = app.container.querySelector('iframe');
+    await act(async () => frame.dispatchEvent(new window.Event('load')));
+    assert.ok(!state(), 'loaded frame hides its notice');
+    await app.replace(tree('https://example.com/panel#c=second'));
+    const next = app.container.querySelector('iframe');
+    assert.strictEqual(next, frame, 'fragment-only changes keep the same browsing context');
+    assert.equal(next.src, 'https://example.com/panel#c=second');
+    assert.ok(!state(), 'fragment-only changes do not reset loading');
+    assert.equal(app.container.querySelector('[data-testid="webui-iframe-source"]').textContent,
+      'https://example.com/panel');
+    await act(async () => next.dispatchEvent(new window.Event('error')));
+    assert.equal(state().dataset.variant, 'error');
+    await app.replace(tree('https://example.com/panel#c=third'), 3);
+    const retried = app.container.querySelector('iframe');
+    assert.ok(retried, 'a fragment change revives an errored frame');
+    assert.equal(retried.src, 'https://example.com/panel#c=third');
+    assert.equal(state().dataset.variant, 'loading');
+    await app.replace(tree('https://example.com/other#c=second'), 4);
+    assert.notStrictEqual(app.container.querySelector('iframe'), retried, 'document changes still rebuild');
+    assert.equal(state().dataset.variant, 'loading');
   } finally { await app.close(); }
 });
 
@@ -2560,6 +2779,103 @@ test('task navigation and its page mount without a session and retain their inst
   }
 });
 
+test('application menu navigation and page mount without a session and stay mounted across session switches', async () => {
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  function Harness({ sessionId }) {
+    const [page, setPage] = useState(null);
+    return createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(
+        WebUISlotProvider,
+        { sessionId, onOpenPage: setPage, activePage: page },
+        createElement(WebUINavigationHost, { slotId: 'application.menu' }),
+        page ? createElement(WebUIPageHost, { target: page }) : null,
+      ),
+    );
+  }
+  const render = async (sessionId) => act(async () => root.render(createElement(Harness, { sessionId })));
+  const menuTarget = {
+    scope: 'application',
+    slot_id: 'application.menu',
+    package_id: 'probe.slot-app-menu',
+    instance_key: 'menu-probe',
+  };
+  try {
+    await render(null);
+    const ready = transport.dispatches[0];
+    assert.equal(ready.event, 'ui.ready');
+    assert.equal(ready.target.scope, 'application');
+    assert.equal(ready.target.sessionId, '');
+    await act(async () =>
+      transport.injectRenderFrame(
+        frame(
+          {
+            component: 'Button',
+            props: { value: '菜单探针' },
+            events: { 'ui.click': { id: 'menu.open' } },
+          },
+          1,
+          menuTarget,
+        ),
+      ),
+    );
+    const entry = container.querySelector('[data-testid="webui-button"]');
+    assert.ok(entry);
+    assert.equal(entry.textContent, '菜单探针');
+
+    for (const sessionId of ['session-a', 'session-b', null, 'session-c']) {
+      await render(sessionId);
+      assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 1);
+    }
+
+    await click(entry);
+    const pageReady = transport.dispatches.find((request) => request.target.slotId === 'application.menu.main');
+    assert.ok(pageReady);
+    assert.deepEqual(pageReady.target, {
+      scope: 'application',
+      sessionId: '',
+      slotId: 'application.menu.main',
+      packageId: menuTarget.package_id,
+      instanceKey: menuTarget.instance_key,
+    });
+    await act(async () =>
+      transport.injectRenderFrame(
+        frame(
+          {
+            component: 'Box',
+            children: [{ component: 'Text', props: { value: '菜单探针主页面' } }],
+          },
+          1,
+          { ...menuTarget, slot_id: 'application.menu.main' },
+        ),
+      ),
+    );
+    const pageText = container.querySelector('[data-testid="webui-text"]');
+    assert.ok(pageText);
+    assert.equal(pageText.textContent, '菜单探针主页面');
+
+    for (const sessionId of ['session-a', 'session-b', null]) {
+      await render(sessionId);
+      assert.equal(container.querySelector('[data-testid="webui-button"]'), entry);
+      assert.equal(container.querySelector('[data-testid="webui-text"]'), pageText);
+      assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
+    }
+    assert.equal(runtime.getScopeSnapshot('', 'application.menu').instanceKeys.length, 1);
+    assert.equal(runtime.getScopeSnapshot('', 'application.menu.main').instanceKeys.length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+  }
+});
+
 test('WebUIEntryHost renders application.entry with Avatar and closes on clear frame', async () => {
   window.localStorage.removeItem('workswarm.webui.entry.visited');
   const transport = createMockTransport();
@@ -2815,16 +3131,55 @@ test('Dropdown renders plugin-composed labels and native popup width without ini
   } finally { await app.close(); }
 });
 
-test('application footer mounts multiple contributions without a session', async () => {
+test('application footer keeps three contributions without a session', async () => {
   const scope = { scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.one', instance_key: 'main' };
   const app = await setup({ component: 'Text', props: { value: 'First' } }, scope);
   try {
-    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Second' } }, 1,
-      { ...scope, package_id: 'pkg.two' })));
+    for (const [packageId, value] of [['pkg.two', 'Second'], ['pkg.three', 'Third']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
     assert.match(app.container.textContent, /First/);
     assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Fourth' } }, 1,
+      { ...scope, package_id: 'pkg.four' })));
+    assert.doesNotMatch(app.container.textContent, /Fourth/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
     assert.equal(app.transport.dispatches[0].target.scope, 'application');
     assert.equal(app.transport.dispatches[0].target.sessionId, '');
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    assert.doesNotMatch(app.container.textContent, /First/);
+    assert.match(app.container.textContent, /Second/);
+    assert.match(app.container.textContent, /Third/);
+    assert.match(app.container.textContent, /Fourth/, 'the next mounted contribution takes the freed slot');
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+  } finally { await app.close(); }
+});
+
+test('footer errors do not hide delivered contributions and recovered errors update the slot', async () => {
+  const scope = { scope: 'application', slot_id: 'application.sidebar.footer', package_id: 'pkg.initial', instance_key: 'main' };
+  const failed = { ...scope, package_id: 'pkg.failed' };
+  const app = await setup({ component: 'Text', props: { value: 'Initial' } }, scope);
+  try {
+    await act(async () => app.transport.injectClearFrame({ target: scope, revision: 2 }));
+    await act(async () => app.transport.injectErrorFrame({
+      target: failed, revision: 0, code: 'SCHEMA_ERROR', message: 'bad tree',
+    }));
+    for (const [packageId, value] of [['pkg.one', 'One'], ['pkg.two', 'Two'], ['pkg.three', 'Three']]) {
+      await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value } }, 1,
+        { ...scope, package_id: packageId })));
+    }
+    assert.match(app.container.textContent, /One/);
+    assert.match(app.container.textContent, /Two/);
+    assert.match(app.container.textContent, /Three/);
+    assert.equal(app.container.querySelectorAll('[data-testid="webui-host-instance"]').length, 3);
+
+    await act(async () => app.transport.injectRenderFrame(frame({ component: 'Text', props: { value: 'Recovered' } }, 1,
+      failed)));
+    assert.match(app.container.textContent, /Recovered/);
+    assert.doesNotMatch(app.container.textContent, /Three/);
   } finally { await app.close(); }
 });
 
@@ -3331,6 +3686,123 @@ for (const operation of ['expand', 'select']) {
     }
   });
 }
+
+test('FileTree treats stale accepted receipt as success, clears stale error on new frame, and supports last-write-wins selection', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const makeTree = () => [
+    { key: 'file-a', title: 'A.md', path: 'A.md', kind: 'file' },
+    { key: 'file-b', title: 'B.md', path: 'B.md', kind: 'file' },
+  ];
+  const pending = [];
+  const onSelect = (key) => new Promise((resolve, reject) => { pending.push({ key, resolve, reject }); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: makeTree(), selection, onSelect, onExpand: async () => ({ status: 'sent', receipt: { accepted: true } }),
+    })));
+    // 1. Stale result with accepted receipt (frame arrived before receipt) must not show error or roll back.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().resolve({ status: 'stale', receipt: { accepted: true } }));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null);
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+
+    // 2. Last-write-wins: clicking file-b while file-a is in flight supersedes file-a without disabling the tree.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-b"]'));
+    assert.equal(pending.length, 2);
+    const first = pending.shift();
+    const second = pending.shift();
+    await act(async () => first.resolve({ status: 'failed' }));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null, 'superseded request failure is ignored');
+    assert.equal(selection.getSnapshot().selectedKey, 'file-b');
+    await act(async () => second.resolve({ status: 'sent', receipt: { accepted: true } }));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-b');
+
+    // 3. Stale result with unknown (null) receipt is treated as failed without rolling back newer frame state.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().resolve({ status: 'stale', receipt: null }));
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+
+    // 4. Thrown request rejects selection and shows error, then a new treeData frame clears the transient error.
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="file-a"]'));
+    await act(async () => pending.shift().reject(new Error('network')));
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    assert.equal(selection.getSnapshot().selectedKey, 'file-a');
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: makeTree(), selection, onSelect, onExpand: async () => ({ status: 'sent', receipt: { accepted: true } }),
+    })));
+    assert.equal(container.querySelector('[data-testid="webui-file-tree-message"]'), null);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
+
+test('FileTree concurrent directory expand retains pending sibling expansion across intermediate render frames', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const initialTree = () => [
+    { key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: false },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const treeWithALoaded = () => [
+    {
+      key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: true,
+      children: [{ key: 'a-file', title: 'a.txt', path: 'dir-a/a.txt', kind: 'file' }],
+    },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const pending = new Map();
+  const onExpand = (data) => new Promise((resolve) => { pending.set(data.key, resolve); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: initialTree(), selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-b"]'));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+
+    // Frame with only dir-a loaded arrives while dir-b is still pending: dir-b must stay expanded.
+    await act(async () => root.render(createElement(FileTree, {
+      treeData: treeWithALoaded(), selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+    await act(async () => pending.get('dir-a')({ status: 'stale', receipt: { accepted: true } }));
+    await act(async () => pending.get('dir-b')({ status: 'sent', receipt: { accepted: true } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
+
+test('FileTree concurrent directory expand rollback does not revert sibling expansion', async () => {
+  const selection = createComponentState({ selectedKey: null, expandedKeys: [] });
+  const treeData = [
+    { key: 'dir-a', title: 'DirA', path: 'dir-a', kind: 'directory', loaded: false },
+    { key: 'dir-b', title: 'DirB', path: 'dir-b', kind: 'directory', loaded: false },
+  ];
+  const pending = new Map();
+  const onExpand = (data) => new Promise((resolve) => { pending.set(data.key, resolve); });
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(FileTree, {
+      treeData, selection, onSelect: async () => ({ status: 'sent', receipt: { accepted: true } }), onExpand,
+    })));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-a"]'));
+    await click(container.querySelector('[data-testid="webui-file-tree-item"][data-variant="dir-b"]'));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-a', 'dir-b']);
+    await act(async () => pending.get('dir-a')({ status: 'sent', receipt: { accepted: false } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-b']);
+    assert.ok(container.querySelector('[data-testid="webui-file-tree-message"]'));
+    await act(async () => pending.get('dir-b')({ status: 'stale', receipt: { accepted: true } }));
+    assert.deepEqual(selection.getSnapshot().expandedKeys, ['dir-b']);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+  }
+});
 
 test('Dropdown with a non-preview Image trigger opens only its menu', async () => {
   const app = await setup({ component: 'Dropdown', props: { items: [{ key: 'one', label: 'One' }] }, events: { 'ui.select': events['ui.click'] },
@@ -5175,4 +5647,725 @@ test('the brand name follows the welcome highlight as a colour or a gradient', a
       await view.unmount();
     }
   });
+});
+
+test('host panel signal normalization and open_when token matching cover wildcards and qualified names', () => {
+  assert.deepEqual(normalizeSignalCandidates('mcp__filesystem__Write-File'), [
+    'mcp__filesystem__Write-File',
+    'mcp__filesystem__write_file',
+    'Write-File',
+    'write_file',
+  ]);
+  const mcpWrite = { kind: 'tool.done', candidates: normalizeSignalCandidates('mcp__fs__write_file') };
+  assert.equal(matchesOpenWhenToken('tool.done:write_file', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:mcp__fs__*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.done:*', mcpWrite), true);
+  assert.equal(matchesOpenWhenToken('tool.call:write_file', mcpWrite), false);
+
+  const browserCall = { kind: 'tool.call', candidates: normalizeSignalCandidates('browser_navigate') };
+  assert.equal(matchesOpenWhenToken('tool.call:browser_*', browserCall), true);
+  assert.equal(matchesOpenWhenToken('tool.call:search_*', browserCall), false);
+
+  assert.equal(matchesOpenWhenToken('file', { kind: 'file' }), true);
+  assert.equal(matchesOpenWhenToken('mode:team', { kind: 'mode', mode: 'team' }), true);
+  assert.equal(matchesOpenWhenToken('mode:agent', { kind: 'mode', mode: 'team' }), false);
+});
+
+test('host mode signals require a known previous mode and a real transition', () => {
+  const sessionId = 'mode-signal-session';
+  try {
+    emitModeSignal(sessionId, undefined, 'agent');
+    emitModeSignal(sessionId, 'agent', 'agent');
+    assert.deepEqual(getSessionHostPanelSignals(sessionId), []);
+
+    emitModeSignal(sessionId, 'agent', 'team');
+    const events = getSessionHostPanelSignals(sessionId);
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].signal, { kind: 'mode', mode: 'team' });
+  } finally {
+    resetHostPanelSignals(sessionId);
+  }
+});
+
+test('a fresh right panel restores its own plugin and keeps the saved choice after a timeout', async (t) => {
+  const sessionId = 'saved-right-panel';
+  const otherSessionId = 'other-right-panel';
+  const lateSessionId = 'late-right-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const otherPanelId = 'pkg.preview|tree';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', otherPanelId));
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:expanded:${lateSessionId}`, 'true');
+  window.sessionStorage.setItem(`jiuwenswarm:conversation-panel:plugin:${lateSessionId}`, panelId);
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) expireRestore = callback;
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel({ currentSessionId }) {
+    const store = getWebUIPluginPanelTabsStore(slotId, currentSessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId: currentSessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId: currentSessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (currentSessionId) => act(async () => {
+    root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(Panel, { currentSessionId })));
+  });
+  const discover = (id = sessionId, instanceKey = 'web') => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: id, slot_id: slotId, package_id: 'pkg.preview', instance_key: instanceKey },
+      revision: 1,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Remembered preview' },
+        children: [{ component: 'Text', props: { value: 'Restored plugin body' } }],
+      },
+    });
+  });
+
+  try {
+    await render(sessionId);
+    assert.equal(panel.expanded, true);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await discover();
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Restored plugin body/);
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    await discover(sessionId, 'tree');
+    assert.deepEqual(panel.tabs.map((tab) => tab.key), [`webui:plugin:${otherPanelId}`, `webui:plugin:${panelId}`]);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+    await act(async () => setConversationPanelExpanded(sessionId, false));
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: false, panelId, panelIds: [otherPanelId, panelId],
+    });
+    await render(otherSessionId);
+    assert.equal(panel.expanded, false);
+    assert.deepEqual(panel.tabs, []);
+    await act(async () => setConversationPanelExpanded(otherSessionId, true));
+    await render(sessionId);
+    await discover();
+    await discover(sessionId, 'tree');
+    assert.equal(panel.expanded, false);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    await act(async () => panel.selectNativeTab());
+    const restoredNative = createWebUIPluginPanelTabsStore(sessionId);
+    assert.equal(restoredNative.getState().activeId, null);
+    assert.deepEqual(restoredNative.getPreference().panelIds, [otherPanelId, panelId]);
+    await act(async () => panel.closeTab(`webui:plugin:${otherPanelId}`));
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference().panelIds, [panelId]);
+    await render(lateSessionId);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), 'the previous storage format still restores');
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null);
+    await discover(lateSessionId);
+    assert.equal(panel.activeTabKey, null, 'a late frame does not select the plugin after fallback');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(lateSessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    });
+    await act(async () => panel.selectNativeTab());
+    assert.equal(createWebUIPluginPanelTabsStore(lateSessionId).getPreference().panelId, null);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    for (const id of [sessionId, otherSessionId, lateSessionId]) {
+      clearConversationPluginPanelTabs(id);
+    }
+  }
+});
+
+test('right panel restore timer waits for splash gate and connection, and shutdown clear survives reconnect', async (t) => {
+  const sessionId = 'shutdown-reconnect-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore = null;
+  let restoreTimerCount = 0;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) {
+      restoreTimerCount += 1;
+      expireRestore = callback;
+    }
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport({ initialConnectionState: 'disconnected' });
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel() {
+    const store = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (splashOpen) => act(async () => {
+    root.render(createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(SplashGateContext.Provider, { value: splashOpen }, createElement(Panel)),
+    ));
+  });
+  const discover = (revision = 1) => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Preview' },
+        children: [{ component: 'Text', props: { value: `Rev ${revision}` } }],
+      },
+    });
+  });
+  const clear = (revision, reason) => act(async () => {
+    transport.injectClearFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      reason,
+    });
+  });
+
+  try {
+    await render(false);
+    assert.equal(restoreTimerCount, 0, 'timer must not start while splash is closed and disconnected');
+
+    await act(async () => transport.setConnectionState('connected'));
+    assert.equal(restoreTimerCount, 0, 'timer must wait for splash gate to open');
+
+    await render(true);
+    assert.equal(restoreTimerCount, 1, 'timer starts once both splash gate and connection are ready');
+    assert.equal(typeof expireRestore, 'function');
+
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Rev 1/);
+
+    // Backend graceful shutdown clears the instance before dropping the connection.
+    await clear(2, 'shutdown');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'shutdown clear preserves persisted preference');
+
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => transport.setConnectionState('connected'));
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'shutdown tab restores after reconnect');
+    assert.match(container.textContent, /Rev 1/);
+
+    // A fast reconnect can finish before React processes the contribution removal.
+    await act(async () => {
+      transport.injectClearFrame({
+        target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+        revision: 2,
+        reason: 'shutdown',
+      });
+      transport.setConnectionState('disconnected');
+      transport.setConnectionState('connected');
+    });
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'a batched shutdown and reconnect preserves persisted preference');
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'batched reconnect restores the active tab');
+    assert.match(container.textContent, /Rev 1/);
+
+    // Non-shutdown clear permanently removes the tab and persisted preference.
+    await clear(2, 'package_unloaded');
+    assert.equal(panel.activeTabKey, null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId: null, panelIds: [],
+    });
+
+    for (const timing of ['clear-before-disconnect', 'clear-during-reconnect']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+      if (timing === 'clear-during-reconnect') {
+        await act(async () => transport.setConnectionState('disconnected'));
+      }
+      await act(async () => {
+        transport.injectClearFrame({
+          target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+          revision: 2,
+          reason: 'package_unloaded',
+        });
+        transport.setConnectionState(timing === 'clear-before-disconnect' ? 'disconnected' : 'connected');
+      });
+      await act(async () => transport.setConnectionState('connected'));
+      assert.equal(panel.activeTabKey, null, timing);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `${timing} still removes the persisted tab`);
+    }
+
+    // Shutdown belongs to the old instance lifetime; later clears must use their own reason.
+    for (const reason of ['requested', 'session_closed', 'evicted', '', 'custom_cleanup']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      await clear(2, reason);
+      assert.equal(panel.activeTabKey, null, `permanent clear: ${reason}`);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `permanent clear removes the saved tab: ${reason}`);
+    }
+
+    // Losing discovery without a clear is not proof of permanent removal.
+    await discover(1);
+    await act(async () => {
+      getWebUIPluginPanelTabsStore(slotId, sessionId)
+        .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+    });
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => runtime.resetRequestContext());
+    await act(async () => transport.setConnectionState('connected'));
+    await render(true);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null, 'missing discovery falls back to the native page');
+    assert.deepEqual(panel.tabs, [], 'fallback removes the loading placeholder from the tab bar');
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'missing discovery preserves the saved preference for a later reload');
+    await discover(1);
+    assert.equal(panel.activeTabKey, null, 'a late discovery does not override the native fallback');
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    clearConversationPluginPanelTabs(sessionId);
+  }
+});
+
+test('host panel auto-open, FIFO multi-plugin queue, dedup after manual close, refresh, and preference suppression', async () => {
+  resetHostPanelSignals();
+  getWebUIPluginPanelTabsStore('conversation.panel.right', 's1').reset();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const rightTarget = (sessionId, packageId, instanceKey) => ({
+    session_id: sessionId,
+    slot_id: 'conversation.panel.right',
+    package_id: packageId,
+    instance_key: instanceKey,
+  });
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, extra = {}) => ({
+    target: rightTarget(sessionId, packageId, instanceKey),
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: `${title}@r${revision}` } }],
+    },
+    ...extra,
+  });
+
+  let hostApi = null;
+  let tabsApi = null;
+  const expandEvents = [];
+
+  function WorkspaceHarness({ sessionId, autoOpenEnabled = true }) {
+    const webUIPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled,
+    });
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: webUIPanels.panels,
+      hiddenPanels: webUIPanels.hiddenPanels,
+      renderPanel: webUIPanels.renderPanel,
+      openRequest: webUIPanels.openRequest,
+      consumeOpenRequest: webUIPanels.consumeOpenRequest,
+      enabled: autoOpenEnabled,
+    });
+    hostApi = webUIPanels;
+    tabsApi = pluginTabs;
+    useEffect(() => {
+      if (webUIPanels.openRequest && webUIPanels.openRequest.sessionId === sessionId && autoOpenEnabled) {
+        expandEvents.push(webUIPanels.openRequest.key);
+      }
+    }, [webUIPanels.openRequest, sessionId, autoOpenEnabled]);
+    const activeTab = pluginTabs.tabs.find((tab) => tab.key === pluginTabs.activeTabKey);
+    return createElement(
+      'div',
+      {
+        'data-testid': 'host-auto-open-harness',
+        'data-active-tab': pluginTabs.activeTabKey ?? 'native',
+        'data-tab-keys': pluginTabs.tabs.map((tab) => tab.key).join(','),
+      },
+      activeTab ? activeTab.content : createElement('span', null, 'Native view'),
+    );
+  }
+
+  const renderSession = async (sessionId, autoOpenEnabled = true) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(WorkspaceHarness, { sessionId, autoOpenEnabled }),
+        ),
+      ),
+    );
+
+  try {
+    await renderSession('s1');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.files', 'tree', 'File Tree', 1, {
+          open_when: ['tool.done:write_file', 'file'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['tool.call:browser_*', 'subagent:browser_agent'],
+        }),
+      );
+      transport.injectRenderFrame(
+        panelFrame('s1', 'pkg.hidden', 'sec', 'Hidden Panel', 1, {
+          open_when: ['file'],
+          visible_when: { key: 'showHidden', default: false },
+        }),
+      );
+    });
+
+    // 1. Initial discovery does not auto-open any plugin tab.
+    assert.equal(tabsApi.tabs.length, 0);
+    assert.equal(tabsApi.activeTabKey, null);
+
+    // 2. Host programmatic open works across packages and queues multiple requests without loss.
+    await act(async () => {
+      assert.equal(hostApi.openPanel('pkg.files|tree'), true);
+      assert.equal(requestHostPanelOpen(runtime, { sessionId: 's1', packageId: 'pkg.preview', instanceKey: 'web' }), true);
+    });
+    assert.deepEqual(
+      tabsApi.tabs.map((tab) => tab.key),
+      ['webui:plugin:pkg.files|tree', 'webui:plugin:pkg.preview|web'],
+    );
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(expandEvents.length >= 1, true);
+
+    // Close both manually opened tabs before testing stage-driven auto-open.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.preview|web');
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+
+    // 3. Live tool.done signal auto-opens pkg.files AND triggers targeted refreshPackage(ui.ready).
+    const dispatchesBeforeDone = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'mcp__fs__write_file');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    const doneRefreshes = transport.dispatches.slice(dispatchesBeforeDone);
+    assert.equal(doneRefreshes.length, 1);
+    assert.equal(doneRefreshes[0].event, 'ui.ready');
+    assert.equal(doneRefreshes[0].target.packageId, 'pkg.files');
+
+    // 4. Subsequent file signal while tab stays open refreshes pkg.files without duplicating tabs;
+    //    preference-hidden pkg.hidden stays closed and does not open when preference is later enabled.
+    const dispatchesBeforeFile = transport.dispatches.length;
+    await act(async () => {
+      emitFileSignal('s1');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(transport.dispatches.slice(dispatchesBeforeFile).length, 1);
+    assert.equal(transport.dispatches.at(-1).target.packageId, 'pkg.files');
+
+    // 5. After the user manually closes pkg.files, another write_file in s1 does NOT force-reopen it.
+    await act(async () => {
+      tabsApi.closeTab('webui:plugin:pkg.files|tree');
+    });
+    assert.equal(tabsApi.tabs.length, 0);
+    const dispatchesAfterClose = transport.dispatches.length;
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.equal(tabsApi.tabs.length, 0, 'manual close in the same session is respected');
+    assert.equal(transport.dispatches.length, dispatchesAfterClose, 'closed tab does not trigger refreshPackage');
+
+    // 6. New-session promotion race: signal emitted for s2 BEFORE s2 mounts/discovers still auto-opens on arrival.
+    emitSubagentSignal('s2', 'browser_agent');
+    await renderSession('s2');
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s2', 'pkg.preview', 'web', 'Web Preview', 1, {
+          open_when: ['subagent:browser_agent'],
+        }),
+      );
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
+  }
+});
+
+test('switching sessions before tab mount or mounting a disabled secondary host never drops or suppresses auto-open, and session state is LRU-bounded', async () => {
+  resetHostPanelSignals();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const nav = panelNavigation(runtime);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  const panelFrame = (sessionId, packageId, instanceKey, title, revision, openWhen) => ({
+    target: {
+      session_id: sessionId,
+      slot_id: 'conversation.panel.right',
+      package_id: packageId,
+      instance_key: instanceKey,
+    },
+    revision,
+    mode: 'replace',
+    schema_version: 1,
+      ...(openWhen ? { open_when: openWhen } : {}),
+    root: {
+      component: 'Panel',
+      props: { title },
+      children: [{ component: 'Text', props: { value: title } }],
+    },
+  });
+
+  let tabsApi = null;
+  let mainPanelsApi = null;
+
+  function DualHostShell({ sessionId, groupId, expanded, mode = 'agent' }) {
+    const mainPanels = useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      autoOpenEnabled: mode !== 'auto_harness',
+    });
+    // Mirrors GroupChatWorkspace: mounted concurrently with autoOpenEnabled: false and no tab consumer.
+    useWebUIPanels({
+      slotId: 'conversation.panel.right',
+      sessionId: groupId,
+      autoOpenEnabled: false,
+    });
+    mainPanelsApi = mainPanels;
+
+    useEffect(() => {
+      const request = mainPanels.openRequest;
+      if (!request || request.sessionId !== sessionId) return;
+      if (mode === 'auto_harness') {
+        mainPanels.consumeOpenRequest(request.id, false);
+      }
+    }, [mainPanels, sessionId, mode]);
+
+    if (!expanded) {
+      tabsApi = null;
+      return createElement('div', { 'data-testid': 'collapsed-shell' });
+    }
+    return createElement(ExpandedTabConsumer, { sessionId, mainPanels });
+  }
+
+  function ExpandedTabConsumer({ sessionId, mainPanels }) {
+    const pluginTabs = useWebUIPluginPanelTabs({
+      slotId: 'conversation.panel.right',
+      sessionId,
+      panels: mainPanels.panels,
+      hiddenPanels: mainPanels.hiddenPanels,
+      renderPanel: mainPanels.renderPanel,
+      openRequest: mainPanels.openRequest,
+      consumeOpenRequest: mainPanels.consumeOpenRequest,
+      enabled: true,
+    });
+    tabsApi = pluginTabs;
+    return createElement('div', { 'data-testid': 'expanded-shell' });
+  }
+
+  const renderShell = async (props) =>
+    act(async () =>
+      root.render(
+        createElement(
+          WebUIProvider,
+          { runtime, registry: componentRendererRegistry },
+          createElement(DualHostShell, props),
+        ),
+      ),
+    );
+
+  try {
+    // 1. Mount s1 collapsed alongside group-1 secondary host.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+      transport.injectRenderFrame(panelFrame('group-1', 'pkg.files', 'tree', 'Files Group', 1, ['tool.done:write_file']));
+    });
+
+    // Signal on group-1 must not enqueue or mark autoOpened because autoOpenEnabled is false.
+    await act(async () => {
+      emitToolDoneSignal('group-1', 'write_file');
+    });
+    assert.equal(nav.getSnapshot('group-1'), null);
+    assert.equal(nav.hasAutoOpened('group-1', 'pkg.files|tree'), false);
+
+    // 2. Signal on s1 while collapsed enqueues s1's request WITHOUT prematurely marking autoOpened.
+    await act(async () => {
+      emitToolDoneSignal('s1', 'write_file');
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false, 'must wait for tab attachment before marking');
+
+    // 3. Immediately switch to s2 BEFORE s1's ToolPanel mounts; s2 must neither drop s1's request nor be blocked by it.
+    await renderShell({ sessionId: 's2', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s2', 'pkg.preview', 'web', 'Preview S2', 1, ['file']));
+    });
+    assert.notEqual(nav.getSnapshot('s1'), null, 'switching to s2 preserves s1 pending request');
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), false);
+
+    await act(async () => {
+      emitFileSignal('s2');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.preview|web']);
+    assert.equal(nav.hasAutoOpened('s2', 'pkg.preview|web'), true);
+
+    // 4. Switch back to s1 and expand ToolPanel: s1 re-discovers its contribution, attaches the tab, and NOW marks autoOpened.
+    await renderShell({ sessionId: 's1', groupId: 'group-1', expanded: true });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s1', 'pkg.files', 'tree', 'Files S1', 1, ['tool.done:write_file']));
+    });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.files|tree');
+    assert.equal(nav.getSnapshot('s1'), null);
+    assert.equal(nav.hasAutoOpened('s1', 'pkg.files|tree'), true);
+
+    // 5. Explicit cancellation (`consume(id, false)`) does not set autoOpened.
+    await renderShell({ sessionId: 's3', groupId: 'group-1', expanded: false });
+    await act(async () => {
+      transport.injectRenderFrame(panelFrame('s3', 'pkg.files', 'tree', 'Files S3', 1, ['file']));
+      emitFileSignal('s3');
+    });
+    const pendingS3 = nav.getSnapshot('s3');
+    assert.ok(pendingS3);
+    await act(async () => {
+      mainPanelsApi.consumeOpenRequest(pendingS3.id, false);
+    });
+    assert.equal(nav.hasAutoOpened('s3', 'pkg.files|tree'), false);
+
+    // 6. Signals emitted while `auto_harness` (`autoOpenEnabled: false`) are consumed into the
+    //    disabled cutoff so switching back to `agent` does NOT retroactively pop open old backlog,
+    //    while a fresh signal after switching to `agent` still auto-opens.
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: false, mode: 'auto_harness' });
+    await act(async () => {
+      transport.injectRenderFrame(
+        panelFrame('s4', 'pkg.files', 'tree', 'Files S4', 1, ['tool.done:write_file', 'file']),
+      );
+      emitToolDoneSignal('s4', 'write_file');
+      emitFileSignal('s4');
+    });
+    assert.equal(nav.getSnapshot('s4'), null);
+    const dispatchesBeforeResume = transport.dispatches.length;
+    await renderShell({ sessionId: 's4', groupId: 'group-1', expanded: true, mode: 'agent' });
+    assert.equal(nav.getSnapshot('s4'), null, 'disabled-mode backlog must not enqueue after re-enabling');
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), []);
+    assert.equal(
+      transport.dispatches.filter((d) => d.target.sessionId === 's4' && d.target.packageId === 'pkg.files').length,
+      0,
+      'disabled-mode backlog must not trigger refreshPackage after re-enabling',
+    );
+    assert.ok(transport.dispatches.length >= dispatchesBeforeResume);
+
+    await act(async () => {
+      emitFileSignal('s4');
+    });
+    assert.deepEqual(tabsApi.tabs.map((tab) => tab.key), ['webui:plugin:pkg.files|tree']);
+    assert.equal(nav.hasAutoOpened('s4', 'pkg.files|tree'), true);
+
+    // A queued panel can disappear while the tab consumer is still unmounted.
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: false });
+    const cleared = panelFrame('s5', 'pkg.files', 'tree', 'Files S5', 1, ['file']);
+    const remaining = panelFrame('s5', 'pkg.preview', 'web', 'Preview S5', 1);
+    await act(async () => {
+      transport.injectRenderFrame(cleared);
+      transport.injectRenderFrame(remaining);
+      emitFileSignal('s5');
+    });
+    const staleHead = nav.getSnapshot('s5');
+    assert.equal(staleHead?.panelId, 'pkg.files|tree');
+    await act(async () => {
+      transport.injectClearFrame({ target: cleared.target, revision: 2 });
+    });
+    assert.equal(mainPanelsApi.openRequest, null);
+    await act(async () => {
+      assert.equal(requestHostPanelOpen(runtime, {
+        sessionId: 's5',
+        packageId: 'pkg.preview',
+        instanceKey: 'web',
+      }), true);
+    });
+    assert.equal(mainPanelsApi.openRequest?.panelId, 'pkg.preview|web');
+    await renderShell({ sessionId: 's5', groupId: 'group-1', expanded: true });
+    assert.equal(tabsApi.activeTabKey, 'webui:plugin:pkg.preview|web');
+    assert.equal(nav.getSnapshot('s5'), null);
+    assert.equal(nav.hasAutoOpened('s5', 'pkg.files|tree'), false);
+
+    // Per-session navigation bookkeeping is bounded to 64 sessions via LRU and cleared on session.deleted.
+    for (let i = 0; i < 70; i += 1) {
+      nav.markAutoOpened(`lru-${i}`, 'pkg.files|tree');
+    }
+    assert.equal(nav.trackedSessionCount(), 64);
+    assert.equal(nav.hasAutoOpened('lru-0', 'pkg.files|tree'), false);
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), true);
+    clearPanelNavigationSession('lru-69');
+    assert.equal(nav.hasAutoOpened('lru-69', 'pkg.files|tree'), false);
+    assert.equal(nav.trackedSessionCount(), 63);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    runtime.dispose();
+    for (const id of ['s1', 's2', 's3', 's4', 's5']) clearConversationPluginPanelTabs(id);
+    resetHostPanelSignals();
+  }
 });

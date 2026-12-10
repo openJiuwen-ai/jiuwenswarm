@@ -57,6 +57,16 @@ from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
 from jiuwenswarm.server.runtime.marketplace.hub_package_downloader import (
     HubPackageDownloader,
 )
+from jiuwenswarm.server.runtime.marketplace.listing import (
+    CatalogResult,
+    build_category_facets,
+    filter_cards,
+    normalize_sources,
+    paginate,
+    resolve_category,
+    sort_cards,
+    validate_list_params,
+)
 
 if TYPE_CHECKING:
     from openjiuwen.harness.resources import AgentTemplateCard, AgentTemplateSpec, RuntimeSpec
@@ -142,6 +152,12 @@ def reject_package_name(name: Any, kind: str) -> str:
         raise ValueError(error)
     if Path(raw).is_absolute() or PureWindowsPath(raw).is_absolute():
         error = f"invalid {kind} name (absolute): {raw}"
+        if kind == "agent_group":
+            raise AgentGroupPackageError(error, "AGENT_GROUP_NAME_INVALID")
+        raise ValueError(error)
+    # "C:name" is drive-relative on Windows and replaces the base path on join.
+    if PureWindowsPath(raw).drive:
+        error = f"invalid {kind} name (drive): {raw}"
         if kind == "agent_group":
             raise AgentGroupPackageError(error, "AGENT_GROUP_NAME_INVALID")
         raise ValueError(error)
@@ -250,6 +266,20 @@ def read_package_manifest(pkg_dir: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def read_plugin_package_config(pkg_dir: Path) -> dict[str, Any]:
+    """Read optional package-local YAML and reject paths outside the package."""
+    root = pkg_dir.resolve()
+    path = (root / "config.yaml").resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("Plugin config.yaml must stay inside the package")
+    if not path.is_file():
+        return {}
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(config, dict):
+        raise ValueError("Plugin configuration must be a mapping")
+    return config
+
+
 def agent_template_runtime(
     manifest: AgentTemplateSpec | AgentTemplateCard | dict[str, Any],
 ) -> RuntimeSpec | None:
@@ -338,6 +368,49 @@ def _i18n(value: Any, fallback: str = "") -> dict[str, str]:
     return {"zh": fallback, "en": fallback}
 
 
+def _instruction_as_persona_text(instruction: Any) -> str:
+    """Card ``persona`` stays a plain string; pick zh/cn then en from a map."""
+    if isinstance(instruction, str):
+        return instruction
+    if isinstance(instruction, dict):
+        for key in ("zh", "cn", "en"):
+            value = instruction.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        for value in instruction.values():
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+_AGENT_RULE_LANG_SLOTS = frozenset({"zh", "en", "cn"})
+
+
+def _is_agent_rule_markdown(path: Path) -> bool:
+    """``AGENT.md`` or ``AGENT.{zh|en}.md`` (legacy ``AGENT.cn.md``) at a member root."""
+    if path.name == "AGENT.md":
+        return path.is_file()
+    if path.suffix.lower() != ".md":
+        return False
+    stem = path.stem
+    if not stem.startswith("AGENT."):
+        return False
+    token = stem[len("AGENT."):].strip().lower()
+    return token in _AGENT_RULE_LANG_SLOTS and path.is_file()
+
+
+def _agent_rule_markdown_paths(pkg_dir: Path) -> list[Path]:
+    """Leader/member rule files recognized by the bilingual AgentGroup contract."""
+    try:
+        entries = list(pkg_dir.iterdir())
+    except OSError:
+        return []
+    return sorted(
+        (path for path in entries if _is_agent_rule_markdown(path)),
+        key=lambda path: path.name,
+    )
+
+
 def _manifest_display_description(manifest: dict[str, Any]) -> dict[str, str]:
     """UI short copy: ``display_description`` with ``description`` fallback (agent_template)."""
     description = manifest.get("description")
@@ -423,16 +496,46 @@ def _read_readme_details(pkg_dir: Path) -> str:
 
 
 def _read_agent_template_persona(pkg_dir: Path) -> str:
-    """Return the persona markdown text, or empty string."""
+    """Return persona markdown; prefer zh/cn then en (dirs, suffixes, then flat)."""
     persona_dir = pkg_dir / "persona"
     if not persona_dir.is_dir():
         return ""
+
+    def _read_text(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    for lang in ("zh", "cn", "en"):
+        lang_dir = persona_dir / lang
+        if not lang_dir.is_dir():
+            continue
+        for entry in sorted(lang_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_file() and entry.suffix.lower() == ".md":
+                text = _read_text(entry)
+                if text is not None:
+                    return text
+
+    for token in ("zh", "cn", "en"):
+        matches = sorted(
+            (path for path in persona_dir.glob(f"*.{token}.md") if path.is_file()),
+            key=lambda path: path.name,
+        )
+        for path in matches:
+            text = _read_text(path)
+            if text is not None:
+                return text
+
     for entry in sorted(persona_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_file() and entry.suffix.lower() == ".md":
-            try:
-                return entry.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return ""
+        if not (entry.is_file() and entry.suffix.lower() == ".md"):
+            continue
+        stem = entry.stem
+        if "." in stem and stem.rsplit(".", 1)[-1].lower() in _AGENT_RULE_LANG_SLOTS:
+            continue
+        text = _read_text(entry)
+        if text is not None:
+            return text
     return ""
 
 
@@ -769,6 +872,72 @@ def resolve_package_avatar_thumbnail(pkg_dir: Path, reference: str) -> str:
         return ""
 
 
+def _resolve_plugin_card_avatar(pkg_dir: Path, manifest: dict, *, source: str) -> str:
+    avatar = _resolve_package_avatar(pkg_dir, manifest)
+    if avatar or source != "builtin" or manifest.get("package_type") != "plugin":
+        return avatar
+    # The copied package may predate the bundled icon. Keep installed files intact.
+    resources_root = _resources_root(_PLUGIN_PACKAGE_KIND)
+    if resources_root is None:
+        return ""
+    resource_dir = resources_root / pkg_dir.name
+    resource_manifest = read_package_manifest(resource_dir)
+    if resource_manifest is None or resource_manifest.get("package_type") != "plugin":
+        return ""
+    return _resolve_package_avatar(resource_dir, resource_manifest)
+
+
+def _plugin_update_time(
+    pkg_dir: Path, manifest: dict, marketplace: dict | None
+) -> int:
+    """Content update time: marketplace entry, manifest, then manifest.json mtime."""
+    from jiuwenswarm.server.runtime.marketplace.listing import normalize_timestamp
+
+    if isinstance(marketplace, dict):
+        if "update_time" in marketplace:
+            parsed = normalize_timestamp(marketplace.get("update_time"))
+            if parsed:
+                return parsed
+        else:
+            # Older entries have no content timestamp; updated_at_ns is the only
+            # legacy signal. New entries always carry update_time, including 0,
+            # so this fallback must not treat a status write as content time.
+            parsed = normalize_timestamp(marketplace.get("updated_at_ns"))
+            if parsed:
+                return parsed
+    parsed = normalize_timestamp(manifest.get("update_time"))
+    if parsed:
+        return parsed
+    try:
+        return (pkg_dir / "manifest.json").stat().st_mtime_ns // 1_000_000
+    except OSError:
+        return 0
+
+
+def _plugin_i18n_text(value: Any) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {
+            "zh": str(value.get("zh") or ""),
+            "en": str(value.get("en") or ""),
+        }
+    text = str(value or "")
+    return {"zh": text, "en": text}
+
+
+def _plugin_tags_i18n(tags: Any) -> list[dict[str, str]]:
+    if not isinstance(tags, list):
+        return []
+    result: list[dict[str, str]] = []
+    for tag in tags:
+        if isinstance(tag, dict):
+            result.append(
+                {"zh": str(tag.get("zh") or ""), "en": str(tag.get("en") or "")}
+            )
+        elif isinstance(tag, str) and tag.strip():
+            result.append({"zh": tag.strip(), "en": tag.strip()})
+    return result
+
+
 def _build_list_card(
     pkg_dir: Path,
     *,
@@ -787,18 +956,44 @@ def _build_list_card(
     if manifest is None or manifest.get("package_type") != package_type:
         return None
     category = manifest.get("category")
+    public_source = source
+    if (
+        package_type == _PLUGIN_PACKAGE_KIND
+        and isinstance(marketplace, dict)
+        and marketplace.get("source") == "hub"
+    ):
+        # Hub installs live under the local root; the ledger entry carries provenance.
+        public_source = "hub"
+    display_name_i18n = _plugin_i18n_text(manifest.get("display_name") or pkg_dir.name)
+    description_i18n = _plugin_i18n_text(
+        _manifest_display_description(manifest)
+        if package_type == "agent_template"
+        else (manifest.get("display_description") or "")
+    )
+    tags = manifest.get("tags") if isinstance(manifest.get("tags"), list) else []
     card: dict[str, Any] = {
         "id": pkg_dir.name,
+        "packageName": pkg_dir.name,
+        "package_name": pkg_dir.name,
         "displayName": manifest.get("display_name") or pkg_dir.name,
+        "display_name": display_name_i18n["zh"]
+        or display_name_i18n["en"]
+        or pkg_dir.name,
+        "display_name_i18n": display_name_i18n,
         "displayDescription": (
             _manifest_display_description(manifest)
             if package_type == "agent_template"
             else (manifest.get("display_description") or {})
         ),
+        "description": description_i18n["zh"] or description_i18n["en"],
+        "description_i18n": description_i18n,
         "category": category if isinstance(category, str) else "",
-        "tags": manifest.get("tags") if isinstance(manifest.get("tags"), list) else [],
-        "source": source,
-        "avatar": _resolve_package_avatar(pkg_dir, manifest),
+        "tags": tags,
+        "tags_i18n": _plugin_tags_i18n(tags),
+        "source": public_source,
+        "editable": public_source == "local",
+        "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
+        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=source),
     }
     if installed is not None:
         card["installed"] = installed
@@ -856,7 +1051,7 @@ async def _agent_template_team_compatibility(pkg_dir: Path) -> dict[str, bool]:
         return {"leader": False, "member": False}
     return {
         "leader": True,
-        "member": not await aiofiles.os.path.isfile(pkg_dir / "AGENT.md"),
+        "member": not bool(_agent_rule_markdown_paths(pkg_dir)),
     }
 
 
@@ -873,6 +1068,13 @@ def _build_show_card(
     if manifest is None or manifest.get("package_type") != package_type:
         return None
     resolved_source = source if source is not None else _source_from_pkg_dir(pkg_dir)
+    public_source = resolved_source
+    if (
+        package_type == _PLUGIN_PACKAGE_KIND
+        and isinstance(marketplace, dict)
+        and marketplace.get("source") == "hub"
+    ):
+        public_source = "hub"
     version = manifest.get("version")
     tags = manifest.get("tags")
     details = _read_readme_details(pkg_dir)
@@ -886,10 +1088,17 @@ def _build_show_card(
     )
     card: dict[str, Any] = {
         "id": pkg_dir.name,
+        "packageName": pkg_dir.name,
+        "package_name": pkg_dir.name,
         "displayName": manifest.get("display_name") or pkg_dir.name,
         "displayDescription": display_description,
-        "source": resolved_source,
-        "avatar": _resolve_package_avatar(pkg_dir, manifest),
+        "category": manifest.get("category")
+        if isinstance(manifest.get("category"), str)
+        else "",
+        "source": public_source,
+        "editable": public_source == "local",
+        "update_time": _plugin_update_time(pkg_dir, manifest, marketplace),
+        "avatar": _resolve_plugin_card_avatar(pkg_dir, manifest, source=resolved_source),
         "version": version if isinstance(version, str) else "",
         "details": details,
         "tags": tags if isinstance(tags, list) else [],
@@ -898,6 +1107,15 @@ def _build_show_card(
         "rails": _map_class_entries(manifest, "rails"),
         "mcps": _map_mcps(pkg_dir, manifest),
     }
+    display_name_i18n = _plugin_i18n_text(manifest.get("display_name") or pkg_dir.name)
+    description_i18n = _plugin_i18n_text(display_description)
+    card["display_name"] = (
+        display_name_i18n["zh"] or display_name_i18n["en"] or pkg_dir.name
+    )
+    card["display_name_i18n"] = display_name_i18n
+    card["description"] = description_i18n["zh"] or description_i18n["en"]
+    card["description_i18n"] = description_i18n
+    card["tags_i18n"] = _plugin_tags_i18n(card["tags"])
     if package_type == "agent_template":
         card["persona"] = _read_agent_template_persona(pkg_dir)
     if installed is not None:
@@ -1109,6 +1327,38 @@ def _kind_root(kind: str, *, agent_workspace: Path | None = None) -> Path:
     return _equipment_workspace(agent_workspace) / "plugins" / kind
 
 
+_BUILTIN_SEEDED_MARKER = ".builtin_seeded"
+
+
+def builtin_package_seed_ids(kind: str) -> set[str]:
+    """Return the shipped package ids already seeded in this home."""
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    try:
+        return set(marker.read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def builtin_package_seeded(kind: str, package_id: str) -> bool:
+    """Whether a shipped package of this kind was already seeded in this home.
+
+    Reads the ``.builtin_seeded`` marker next to the kind root (same contract
+    as the AgentGroup shelf): once a package id is recorded, later starts do
+    not seed it again, so an explicit uninstall is respected.
+    """
+    return package_id in builtin_package_seed_ids(kind)
+
+
+def mark_builtin_package_seeded(kind: str, package_id: str) -> None:
+    """Record a shipped package id in the ``.builtin_seeded`` marker."""
+    if builtin_package_seeded(kind, package_id):
+        return
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write(f"{package_id}\n")
+
+
 def expert_package_roots(package_type: str) -> tuple[Path, Path, Path]:
     """Return ``(marketplace.json, local/, built_in/)`` for installed expert packages.
 
@@ -1168,6 +1418,9 @@ def _slim_marketplace_entry(entry: dict) -> dict:
     updated_at_ns = entry.get("updated_at_ns")
     if isinstance(updated_at_ns, int):
         slim["updated_at_ns"] = updated_at_ns
+    update_time = entry.get("update_time")
+    if isinstance(update_time, int):
+        slim["update_time"] = update_time
     return slim
 
 
@@ -1199,15 +1452,52 @@ def _read_marketplace(kind: str, *, agent_workspace: Path | None = None) -> list
     )
 
 
+def _current_time_ms() -> int:
+    """Current Unix time in milliseconds."""
+    return int(time.time() * 1000)
+
+
+def _marketplace_update_time(record: dict, update_time: int | None) -> int:
+    """Resolve a content timestamp without turning "unknown" into install time."""
+    if update_time is None:
+        previous = record.get("update_time")
+        return (
+            previous
+            if isinstance(previous, int)
+            and not isinstance(previous, bool)
+            and previous > 0
+            else 0
+        )
+    if isinstance(update_time, bool) or not isinstance(update_time, (int, float)):
+        return 0
+    return int(update_time) if update_time > 0 else 0
+
+
 def _upsert_marketplace_entry(
-    kind: str, package_id: str, *, fields: dict
+    kind: str,
+    package_id: str,
+    *,
+    fields: dict,
+    update_time: int | None = None,
 ) -> None:
+    """Write one marketplace entry.
+
+    ``update_time`` is the content timestamp: pass the Hub asset's update time for
+    Hub installs, ``_current_time_ms()`` for local content changes, and ``None``
+    for status-only changes so the existing content timestamp is preserved.
+    Explicit ``0`` means the content time is unknown and must stay unknown.
+    """
     entries = _read_marketplace(kind)
     record = {"id": package_id, **fields}
     for entry in entries:
         if entry.get("id") == package_id:
             record = {**entry, **record}
             break
+    from time import time_ns
+
+    record["update_time"] = _marketplace_update_time(record, update_time)
+    if "updated_at_ns" not in fields:
+        record["updated_at_ns"] = time_ns()
     # Drop name/description/version/enabled and any other leftover catalog cache.
     for index, entry in enumerate(entries):
         if entry.get("id") == package_id:
@@ -1223,6 +1513,28 @@ def _remove_marketplace_entry(kind: str, package_id: str) -> None:
     kept = [entry for entry in entries if entry.get("id") != package_id]
     if len(kept) != len(entries):
         _write_marketplace_entries(marketplace_path(kind), kept)
+
+
+def _rename_marketplace_entry(
+    kind: str,
+    old_id: str,
+    new_id: str,
+    *,
+    fields: dict,
+    update_time: int | None = None,
+) -> None:
+    """Move one marketplace entry in a single read/write cycle."""
+    entries = _read_marketplace(kind)
+    for index, entry in enumerate(entries):
+        if entry.get("id") != old_id:
+            continue
+        record = {**entry, **fields, "id": new_id}
+        record["update_time"] = _marketplace_update_time(record, update_time)
+        record["updated_at_ns"] = time.time_ns()
+        entries[index] = record
+        _write_marketplace_entries(marketplace_path(kind), entries)
+        return
+    _upsert_marketplace_entry(kind, new_id, fields=fields, update_time=update_time)
 
 
 def read_agent_template_marketplace_entries() -> list[dict]:
@@ -1243,13 +1555,18 @@ def read_agent_group_marketplace_entries() -> list[dict]:
 
 
 def upsert_agent_template_marketplace_entry(
-    package_id: str, *, installed: bool, source: str = "local"
+    package_id: str,
+    *,
+    installed: bool,
+    source: str = "local",
+    update_time: int | None = None,
 ) -> None:
     """Update one expert marketplace entry."""
     _upsert_marketplace_entry(
         _AGENT_TEMPLATE_KIND,
         package_id,
         fields={"installed": installed, "source": source},
+        update_time=update_time,
     )
 
 
@@ -1258,12 +1575,14 @@ def upsert_plugin_marketplace_entry(
     *,
     installed: bool,
     source: str = "local",
+    update_time: int | None = None,
 ) -> None:
     """Update one plugin marketplace entry."""
     _upsert_marketplace_entry(
         _PLUGIN_PACKAGE_KIND,
         package_id,
         fields={"installed": installed, "source": source},
+        update_time=update_time,
     )
 
 
@@ -1272,6 +1591,7 @@ def upsert_agent_group_marketplace_entry(
     *,
     installed: bool,
     source: str = "local",
+    update_time: int | None = None,
 ) -> None:
     """Update one AgentGroup marketplace entry."""
     _upsert_marketplace_entry(
@@ -1282,6 +1602,7 @@ def upsert_agent_group_marketplace_entry(
             "source": source,
             "updated_at_ns": time.time_ns(),
         },
+        update_time=update_time,
     )
 
 
@@ -1705,6 +2026,15 @@ def _resolve_agent_template_definition_dir(name: Any) -> tuple[Path, str] | None
     )
 
 
+def _shipped_memory_plugin_dir(name: str) -> Path | None:
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    if name != MEMORY_PLUGIN_ID:
+        return None
+    root = get_equipment_resources_plugin_packages_dir()
+    return _package_dir_if_present(root, name) if root is not None else None
+
+
 def resolve_plugin_dir(name: Any) -> Path:
     """Resolve an installed plugin package directory."""
     return _resolve_package_dir(
@@ -1713,6 +2043,17 @@ def resolve_plugin_dir(name: Any) -> Path:
         kind_label="plugin",
         package_type="plugin",
     )
+
+
+def resolve_plugin_runtime_dir(name: str) -> Path:
+    """Use shipped memory code for an installed built-in copy, even after upgrade."""
+    installed = resolve_plugin_dir(name)
+    shipped = _shipped_memory_plugin_dir(name)
+    if shipped is None:
+        return installed
+    if installed.parent.name != "built_in":
+        raise ValueError(f"plugin package conflict: {name} exists in both local and resources")
+    return _validate_package_manifest(shipped, "plugin", "plugin")
 
 
 def plugin_package_exists(name: Any) -> bool:
@@ -2054,6 +2395,55 @@ def _assert_agent_group_name_available(name: str) -> None:
             )
 
 
+def _assert_agent_template_name_available(
+    name: str, *, exclude_package_id: str = ""
+) -> None:
+    """Reject create/import/update when an installed expert shows the same display name.
+
+    Mirrors the agent_group rule above. Creation packages live under a
+    uuid-suffixed directory id that differs from the manifest name, so without
+    this check an exported package slips past the id-based conflict check on
+    reimport and installs a second expert under the same display name. The
+    message keeps the "already exists in ..." shape consumed by the frontend
+    duplicate-name mapping and by import error classification.
+
+    ``exclude_package_id`` skips the package being updated so keeping or
+    re-casing its own name never conflicts with itself.
+    """
+    normalized_name = name.strip().casefold()
+    if not normalized_name:
+        return
+    roots = (
+        ("resources", _iter_resource_package_dirs(_AGENT_TEMPLATE_KIND)),
+        ("built_in", _iter_local_package_dirs(_built_in_root(_AGENT_TEMPLATE_KIND))),
+        ("local", _iter_local_package_dirs(get_local_root(_AGENT_TEMPLATE_KIND))),
+    )
+    for label, package_dirs in roots:
+        for package_dir in package_dirs:
+            if exclude_package_id and package_dir.name == exclude_package_id:
+                continue
+            manifest = read_package_manifest(package_dir)
+            if manifest is None:
+                continue
+            # Expert directory ids may carry a uuid suffix, so a missing
+            # display_name falls back to the manifest name, not the directory.
+            raw_name = manifest.get("name")
+            fallback = (
+                raw_name
+                if isinstance(raw_name, str) and raw_name.strip()
+                else package_dir.name
+            )
+            display_names = _i18n(manifest.get("display_name"), fallback)
+            if any(
+                value.strip().casefold() == normalized_name
+                for value in display_names.values()
+            ):
+                raise ValueError(
+                    f"agent_template package already exists in {label}: "
+                    f"{name.strip()} (display name conflict with {package_dir.name})"
+                )
+
+
 def _package_id_claimed(kind: str, package_id: str) -> bool:
     """Report whether a local, built-in or shelf package owns this directory name.
 
@@ -2228,13 +2618,16 @@ def _apply_list_source_filter(
     package_kind: str | None = None,
 ) -> list[dict]:
     """Filter list cards by the catalog/mine source contract.
-    local: source is local or builtin and installed
+    local: source is local or builtin/hub and installed
     builtin: source is builtin
-    mine: plugins require installation; other equipment also includes local drafts
+    mine: installed packages plus local drafts
     """
     if not isinstance(params, dict):
         return cards
     raw = params.get("filter")
+    # Unified contract: plaza = builtin + hub; legacy builtin+hub remains accepted.
+    if raw == "plaza":
+        raw = "builtin+hub"
     if raw not in ("builtin", "local", "builtin+hub", "mine"):
         return cards
     if raw == "builtin":
@@ -2244,9 +2637,7 @@ def _apply_list_source_filter(
     if raw == "mine":
         mine_cards: list[dict] = []
         for card in cards:
-            if bool(card.get("installed")):
-                mine_cards.append(card)
-            elif package_kind != _PLUGIN_PACKAGE_KIND and card.get("source") == "local":
+            if bool(card.get("installed")) or card.get("source") == "local":
                 mine_cards.append(card)
         return mine_cards
     filtered: list[dict] = []
@@ -2305,6 +2696,18 @@ def _hub_asset_kind(kind: str) -> HubAssetKind:
     raise ValueError(f"unknown Hub asset kind: {kind}")
 
 
+def _hub_metric_fields(item: Any) -> dict[str, Any]:
+    """Hub popularity fields kept on cards for future UI use."""
+    return {
+        "publisher_name": str(getattr(item, "publisher_name", "") or ""),
+        "install_count": int(getattr(item, "install_count", 0) or 0),
+        "view_count": int(getattr(item, "view_count", 0) or 0),
+        "like_count": int(getattr(item, "like_count", 0) or 0),
+        "star_count": int(getattr(item, "star_count", 0) or 0),
+        "hot_score": float(getattr(item, "hot_score", 0.0) or 0.0),
+    }
+
+
 def _hub_list_card(item: HubAssetSummary) -> dict[str, Any]:
     package_name = item.package_name or item.asset_id
     return {
@@ -2314,11 +2717,14 @@ def _hub_list_card(item: HubAssetSummary) -> dict[str, Any]:
         "displayDescription": _i18n(item.short_description),
         "category": item.category_name,
         "source": "hub",
+        "editable": False,
         "installed": False,
         "connection_state": "disconnected",
         "avatar": item.icon_uri,
         "tags": [_i18n(tag, tag) for tag in item.tags],
         "version": item.public_latest_version,
+        "update_time": item.update_time,
+        **_hub_metric_fields(item),
     }
 
 
@@ -2349,6 +2755,65 @@ def _matches_market_search(card: dict, query: str) -> bool:
     return all(term in visible_text for term in query.casefold().split())
 
 
+def _finalize_equipment_list(
+    cards: list[dict],
+    params: dict | None,
+    *,
+    total: int | None = None,
+    degraded: bool = False,
+    truncated: bool = False,
+    cache: Any = None,
+) -> CatalogResult:
+    """Apply source/category/sort/paging to a merged equipment card list."""
+    params = params or {}
+    validate_list_params(params)
+    sources = normalize_sources(params.get("source"))
+    category = resolve_category(params.get("category"))
+    category_id = str(params.get("category_id") or "").strip()
+    if not category and category_id:
+        category = resolve_category(category_id)
+    installed = params.get("installed")
+    installed = installed if isinstance(installed, bool) else None
+    query = str(params.get("query") or "").strip()
+    facets = build_category_facets(
+        filter_cards(cards, sources=sources, query=query, installed=installed)
+    )
+    filtered = filter_cards(
+        cards,
+        sources=sources,
+        category=category,
+        query=query,
+        installed=installed,
+    )
+    ordered = sort_cards(
+        filtered,
+        str(params.get("sort_by") or ""),
+        str(params.get("order") or "desc"),
+    )
+    page_result = paginate(ordered, params.get("page"), params.get("page_size"))
+    has_no_page = page_result.page is None
+    has_filter = sources or category or installed is not None
+
+    if has_no_page or has_filter:
+        resolved_total = len(ordered)
+    else:
+        resolved_total = max(
+            len(ordered), total if total is not None else len(ordered)
+        )
+    result = CatalogResult(
+        page_result.items,
+        total=resolved_total,
+        degraded=degraded,
+        truncated=truncated,
+        cache=cache,
+    )
+    result.categories = facets
+    result.page = page_result.page or 1
+    result.page_size = page_result.page_size
+    result.has_more = page_result.has_more
+    return result
+
+
 async def _list_equipment_with_hub(
     kind: str,
     params: dict | None,
@@ -2376,6 +2841,8 @@ async def _list_equipment_with_hub(
                 "id": record.asset_id,
                 "packageName": package_id,
                 "source": "hub",
+                "editable": False,
+                "version": card.get("version") or record.version,
                 "installedVersion": record.version,
             }
             cards_by_id[record.asset_id] = card
@@ -2384,7 +2851,12 @@ async def _list_equipment_with_hub(
 
     source_filter = params.get("filter") if isinstance(params, dict) else None
     if source_filter in {"local", "mine"}:
-        return _apply_list_source_filter(list(cards_by_id.values()), params, package_kind=kind)
+        return _finalize_equipment_list(
+            _apply_list_source_filter(
+                list(cards_by_id.values()), params, package_kind=kind
+            ),
+            params,
+        )
 
     query = str((params or {}).get("query") or "").strip()
     if query:
@@ -2396,6 +2868,7 @@ async def _list_equipment_with_hub(
 
     port = hub_port or create_package_hub_port(hub_asset_kind)
     cache_state = None
+    hub_total = 0
     if (
         not query
         and isinstance(params, dict)
@@ -2407,6 +2880,7 @@ async def _list_equipment_with_hub(
             hub_asset_kind,
             refresh=bool(params.get("refresh")),
         )
+        hub_total = len(remote_items)
     else:
         try:
             remote_items: list[HubAssetSummary] = []
@@ -2420,6 +2894,7 @@ async def _list_equipment_with_hub(
                         page_size=100,
                     )
                 )
+                hub_total = max(hub_total, int(page.total or 0))
                 remote_items.extend(page.items)
                 if not page.items or len(remote_items) >= page.total:
                     break
@@ -2430,7 +2905,14 @@ async def _list_equipment_with_hub(
                 hub_asset_kind,
                 exc_info=True,
             )
-            return _apply_list_source_filter(list(cards_by_id.values()), params, package_kind=kind)
+            return _finalize_equipment_list(
+                _apply_list_source_filter(
+                    list(cards_by_id.values()), params, package_kind=kind
+                ),
+                params,
+                degraded=True,
+            )
+    fetched_remote = len(remote_items)
     if query:
         remote_items = [
             item
@@ -2467,23 +2949,32 @@ async def _list_equipment_with_hub(
                 "version",
             ):
                 updated_card[key] = remote_card[key]
+            updated_card.update(_hub_metric_fields(item))
             cards_by_id[item.asset_id] = updated_card
             continue
         if item.asset_id in cards_by_id:
+            cards_by_id[item.asset_id].update(_hub_metric_fields(item))
             continue
         name_taken = (item.package_name or item.asset_id) in local_package_ids
         # Catalog tabs drop source=local. Keep the Hub card so plaza still
         # shows the remote package (and its catalog icon) when a same-named
         # local copy exists. Experts retain their distinct Hub identity.
-        if kind != _AGENT_TEMPLATE_KIND and name_taken and source_filter not in {"builtin", "builtin+hub"}:
+        if kind != _AGENT_TEMPLATE_KIND and name_taken and source_filter not in {"builtin", "builtin+hub", "plaza"}:
             continue
         cards_by_id[item.asset_id] = _hub_list_card(item)
     cards = [cards_by_id[key] for key in sorted(cards_by_id)]
     result = _apply_list_source_filter(cards, params, package_kind=kind)
-    if cache_state is not None:
-        from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import CatalogCards
-        return CatalogCards(result, cache_state)
-    return result
+    total_hint = None
+    if not source_filter or source_filter in {"plaza", "builtin+hub"}:
+        # Closed-set totals still need the unfetched Hub tail when the catalogue was truncated.
+        total_hint = len(result) + max(0, hub_total - fetched_remote)
+    return _finalize_equipment_list(
+        result,
+        params,
+        total=total_hint,
+        truncated=hub_total > fetched_remote,
+        cache=cache_state,
+    )
 
 
 async def list_agent_templates_with_hub(
@@ -2697,9 +3188,11 @@ def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
 
 def _filter_allowed_cards(kind: str, cards: list[dict]) -> list[dict]:
     """企业版按允许名单收目录。保留 Hub 缓存标记。"""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import filter_cards
+    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+        filter_cards as filter_allowed_cards,
+    )
 
-    filtered = filter_cards(kind, list(cards))
+    filtered = filter_allowed_cards(kind, list(cards))
     cache = getattr(cards, "cache", None)
     if cache is None:
         return filtered
@@ -2832,7 +3325,7 @@ def _build_agent_group_card(
                 "updatedAt": updated_at,
                 "details": _read_readme_details(package_dir)
                 or str(manifest.get("description") or ""),
-                "persona": instruction if isinstance(instruction, str) else "",
+                "persona": _instruction_as_persona_text(instruction),
                 "leaderId": "leader",
                 "quickInputs": quick_inputs if isinstance(quick_inputs, list) else [],
             }
@@ -2940,6 +3433,14 @@ def list_plugin_packages(params: dict | None = None) -> list[dict]:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         marketplace_by_id=market,
     )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        MEMORY_PLUGIN_ID,
+        memory_plugin_default_enabled,
+    )
+
+    for card in cards:
+        if card["id"] == MEMORY_PLUGIN_ID and card["installed"]:
+            card["default_enabled"] = memory_plugin_default_enabled()
     return _apply_list_source_filter(cards, params, package_kind=_PLUGIN_PACKAGE_KIND)
 
 
@@ -2965,8 +3466,7 @@ def show_agent_template(name: str) -> dict | None:
     )
 
 
-def show_plugin_package(name: str) -> dict | None:
-    """Return one plugin detail card, or None if missing/bad."""
+def _resolve_plugin_show_dir(name: str) -> tuple[Path, str] | None:
     resolved = _resolve_show_package_dir(
         name,
         kind_label="plugin",
@@ -2974,17 +3474,42 @@ def show_plugin_package(name: str) -> dict | None:
         built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
         resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
     )
+    if resolved is not None and resolved[1] == "builtin":
+        return _shipped_memory_plugin_dir(name) or resolved[0], resolved[1]
+    return resolved
+
+
+def bundled_memory_plugin_dir() -> Path:
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    resolved = _resolve_plugin_show_dir(MEMORY_PLUGIN_ID)
+    if resolved is None or resolved[1] != "builtin":
+        raise ValueError("Bundled memory plugin is unavailable")
+    return resolved[0]
+
+
+def show_plugin_package(name: str) -> dict | None:
+    """Return one plugin detail card, or None if missing/bad."""
+    resolved = _resolve_plugin_show_dir(name)
     if resolved is None:
         return None
     pkg_dir, source = resolved
     market = _marketplace_index(read_plugin_marketplace_entries())
     marketplace = market.get(pkg_dir.name)
-    return _build_show_card(
+    card = _build_show_card(
         pkg_dir,
         package_type="plugin",
         marketplace=marketplace,
         source=source,
     )
+    if card is not None and source == "builtin":
+        from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+        if pkg_dir.name == MEMORY_PLUGIN_ID:
+            from jiuwenswarm.server.runtime.managed_memory_http import public_memory_plugin_settings
+
+            card["memory_access"] = public_memory_plugin_settings()
+    return card
 
 
 def _hub_detail_card(
@@ -3007,6 +3532,8 @@ def _hub_detail_card(
         "rails": [],
         "mcps": [],
         "installed": False,
+        "update_time": detail.update_time,
+        **_hub_metric_fields(detail),
         "connection_state": "disconnected",
         "pending_connectors": [],
         "quickInputs": [],
@@ -3063,6 +3590,7 @@ def _apply_hub_identity(card: dict[str, Any], detail: HubAssetDetail) -> dict[st
     card["id"] = detail.asset_id
     card["packageName"] = detail.package_name or detail.asset_id
     card["source"] = "hub"
+    card["editable"] = False
     if not card.get("avatar"):
         card["avatar"] = detail.icon_uri
     if not card.get("version"):
@@ -3155,6 +3683,8 @@ async def _show_equipment_with_hub(
                     "installedVersion": record.version,
                 }
             )
+            if not local_card.get("version"):
+                local_card["version"] = record.version
             if not local_card.get("avatar"):
                 port = hub_port or create_package_hub_port(hub_asset_kind)
                 try:
@@ -3413,11 +3943,17 @@ async def prepare_hub_equipment(
     def write_marketplace(record: Any) -> None:
         if kind == _PLUGIN_PACKAGE_KIND:
             upsert_plugin_marketplace_entry(
-                record.package_id, installed=False, source="hub"
+                record.package_id,
+                installed=False,
+                source="hub",
+                update_time=record.update_time,
             )
         else:
             upsert_agent_template_marketplace_entry(
-                record.package_id, installed=False, source="hub"
+                record.package_id,
+                installed=False,
+                source="hub",
+                update_time=record.update_time,
             )
 
     result = await install_hub_asset_package(
@@ -3490,6 +4026,7 @@ async def install_equipment_from_hub_gated(
             kind,
             runtime_package_id,
             fields={"installed": ok, "source": "hub"},
+            update_time=record.update_time,
         )
     return ok, payload
 
@@ -4033,6 +4570,7 @@ def create_agent_template(params: dict) -> None:
         kind="agent_template",
         resources_root=_resources_root(_AGENT_TEMPLATE_KIND),
     )
+    _assert_agent_template_name_available(name)
 
     local_root = Path(extended_path(local_root))
     pkg_dir = local_root / package_id
@@ -4056,7 +4594,7 @@ def create_agent_template(params: dict) -> None:
             shutil.rmtree(pkg_dir, ignore_errors=True)
         raise
     upsert_agent_template_marketplace_entry(
-        package_id, installed=False, source="local"
+        package_id, installed=False, source="local", update_time=_current_time_ms()
     )
 
 
@@ -4098,6 +4636,21 @@ def update_agent_template(params: dict) -> None:
         raise ValueError(
             f"only local packages can be edited: {package_id} (source={existing.get('source')!r})"
         )
+    # 判重只拦截改名：显示名与自身 manifest 现值一致（含仅大小写变化）时跳过
+    # 校验。存量同名数据（本判重不追溯）不应导致「仅改描述/技能」无法保存。
+    own_manifest = read_package_manifest(pkg_dir)
+    own_names: set[str] = set()
+    if own_manifest is not None:
+        raw_name = own_manifest.get("name")
+        fallback = (
+            raw_name if isinstance(raw_name, str) and raw_name.strip() else package_id
+        )
+        own_names = {
+            value.strip().casefold()
+            for value in _i18n(own_manifest.get("display_name"), fallback).values()
+        }
+    if name.strip().casefold() not in own_names:
+        _assert_agent_template_name_available(name, exclude_package_id=package_id)
 
     # Failures in the in-place rewrite propagate to the caller unchanged; there
     # is no partial state to clean up here (unlike create, which removes a
@@ -4118,7 +4671,7 @@ def update_agent_template(params: dict) -> None:
     # when the entry is missing (e.g. edited before first install).
     installed = bool(existing.get("installed", False)) if existing else False
     upsert_agent_template_marketplace_entry(
-        package_id, installed=installed, source="local"
+        package_id, installed=installed, source="local", update_time=_current_time_ms()
     )
 
 
@@ -4201,9 +4754,9 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
             f"{role} agent_template is not Team-compatible: {package_id}",
             "AGENT_GROUP_MEMBER_INCOMPATIBLE",
         ) from exc
-    if role == "member" and (package_dir / "AGENT.md").exists():
+    if role == "member" and _agent_rule_markdown_paths(package_dir):
         raise AgentGroupPackageError(
-            f"member agent_template contains unsupported AGENT.md: {package_id}",
+            f"member agent_template contains unsupported AGENT.md / AGENT.*.md: {package_id}",
             "AGENT_GROUP_MEMBER_AGENT_MD",
         )
     return package_dir
@@ -4262,14 +4815,22 @@ def create_agent_group(params: dict) -> dict:
         for member_name, source in sources.items():
             _copytree_without_symlinks(source, agents_dir / member_name)
 
-        leader_rules = (
+        leader_rules_zh = (
             f"# {name}\n\n"
             "你是专家团 Leader。负责理解目标、拆解任务、协调成员、核验结论，"
             "并向用户提交完整的综合结果。\n"
         )
-        leader_rules_path = agents_dir / "leader" / "AGENT.md"
-        if not leader_rules_path.exists():
-            leader_rules_path.write_text(leader_rules, encoding="utf-8")
+        leader_rules_en = (
+            f"# {name}\n\n"
+            "You are the expert-group Leader. Clarify goals, break down work, "
+            "coordinate members, verify conclusions, and deliver the combined result.\n"
+        )
+        leader_dir = agents_dir / "leader"
+        # Seed bilingual leader rules when the template brought none; skip when any
+        # AGENT*.md already came from the leader template.
+        if not _agent_rule_markdown_paths(leader_dir):
+            (leader_dir / "AGENT.zh.md").write_text(leader_rules_zh, encoding="utf-8")
+            (leader_dir / "AGENT.en.md").write_text(leader_rules_en, encoding="utf-8")
         if skill_names:
             (stage / "skills").mkdir()
             for skill_name in skill_names:
@@ -4319,6 +4880,337 @@ def create_agent_group(params: dict) -> dict:
     return {"id": package_id}
 
 
+class PluginNotEditableError(ValueError):
+    """Raised when a plugin package is not a user-editable local package."""
+
+
+def _normalized_display_names(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return {
+            str(part).strip().casefold()
+            for part in value.values()
+            if isinstance(part, str) and part.strip()
+        }
+    if isinstance(value, str) and value.strip():
+        return {value.strip().casefold()}
+    return set()
+
+
+def _plugin_display_name_conflict(value: Any, *, exclude_id: str = "") -> bool:
+    wanted = _normalized_display_names(value)
+    if not wanted:
+        return False
+    for card in list_plugin_packages(None):
+        if str(card.get("id") or "") == exclude_id:
+            continue
+        if wanted & _normalized_display_names(card.get("displayName")):
+            return True
+    return False
+
+
+def _connector_installed(name: str) -> bool:
+    from jiuwenswarm.server.runtime.mcp.registry import resolve_package
+
+    return resolve_package(name) is not None or get_mcp_record(name) is not None
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    temp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        _write_json(temp_path, payload)
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def _replace_plugin_skills(pkg_dir: Path, skill_names: list[str]) -> None:
+    """Rebuild the package skills tree from workspace, keeping package-only skills."""
+    workspace_root = Path(extended_path(get_agent_skills_dir()))
+    skills_dir = Path(extended_path(pkg_dir)) / "skills"
+    staging = Path(extended_path(pkg_dir)) / ".skills.update"
+    backup = Path(extended_path(pkg_dir)) / ".skills.previous"
+    if staging.exists():
+        _rmtree(staging)
+    if backup.exists():
+        if skills_dir.exists():
+            _rmtree(backup)
+        else:
+            backup.rename(skills_dir)
+    staging.mkdir(parents=True, exist_ok=False)
+    try:
+        for name in skill_names:
+            workspace_skill = workspace_root / name
+            package_skill = skills_dir / name
+            source = workspace_skill if workspace_skill.is_dir() else package_skill
+            if not source.is_dir():
+                raise ValueError(f"skill not found: {name}")
+            shutil.copytree(extended_path(source), extended_path(staging / name))
+    except Exception:
+        _rmtree(staging)
+        raise
+
+    if skills_dir.exists():
+        skills_dir.rename(backup)
+    try:
+        staging.rename(skills_dir)
+    except Exception:
+        if skills_dir.exists():
+            _rmtree(skills_dir)
+        if backup.exists():
+            backup.rename(skills_dir)
+        _rmtree(staging)
+        raise
+    if backup.exists():
+        _rmtree(backup)
+
+
+def update_plugin_package(params: dict) -> dict[str, Any]:
+    """Edit identity, skills or connectors of a user local plugin package."""
+    if not isinstance(params, dict):
+        raise ValueError("invalid params")
+    package_id = reject_package_name(params.get("id"), "plugin")
+    resolved = _resolve_show_package_dir(
+        package_id,
+        kind_label="plugin",
+        local_root=get_local_root(_PLUGIN_PACKAGE_KIND),
+        built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
+        resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
+    )
+    if resolved is None:
+        raise KeyError(f"plugin package not found: {package_id}")
+    pkg_dir, source = resolved
+    record = hub_install_state_store(_PLUGIN_PACKAGE_KIND).get_by_package_id(package_id)
+    if source != "local" or record is not None:
+        raise PluginNotEditableError(f"plugin package is not editable: {package_id}")
+    manifest = read_package_manifest(pkg_dir)
+    if manifest is None:
+        raise ValueError(f"plugin package manifest is missing/corrupt: {package_id}")
+    original_manifest = dict(manifest)
+    has_skills = "skills" in params
+    has_mcps = "mcps" in params
+    has_identity = any(key in params for key in ("name", "description", "new_id"))
+    if not has_skills and not has_mcps and not has_identity:
+        raise ValueError("name, description, new_id, skills or mcps is required")
+
+    name = _require_nonempty_str(params, "name") if "name" in params else ""
+    description = (
+        _require_nonempty_str(params, "description") if "description" in params else ""
+    )
+    new_id = package_id
+    if "new_id" in params:
+        new_id = reject_package_name(params.get("new_id"), "plugin")
+        if new_id != package_id:
+            _assert_package_id_available(
+                new_id,
+                local_root=get_local_root(_PLUGIN_PACKAGE_KIND),
+                built_in_root=_built_in_root(_PLUGIN_PACKAGE_KIND),
+                kind="plugin",
+                resources_root=_resources_root(_PLUGIN_PACKAGE_KIND),
+            )
+    if name and _plugin_display_name_conflict(name, exclude_id=package_id):
+        raise ValueError(f"plugin display name already exists: {name}")
+
+    # Validate every input before touching the package: a bad connector name must
+    # not leave skills/ replaced while manifest.json still describes the old set.
+    mcp_names: list[str] | None = None
+    if has_mcps:
+        mcp_names = _require_mcp_names(params)
+        for mcp_name in mcp_names:
+            if not _connector_installed(mcp_name):
+                raise ValueError(f"connector is not installed: {mcp_name}")
+    if has_skills:
+        raw_skills = params.get("skills")
+        if not isinstance(raw_skills, list):
+            raise ValueError("missing or invalid skills")
+        skill_names: list[str] = []
+        for item in raw_skills:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("invalid skill name: empty")
+            skill_names.append(reject_package_name(item.strip(), "skill"))
+        skill_names = list(dict.fromkeys(skill_names))
+        manifest["skills"] = _skills_manifest_entries(skill_names)
+    if mcp_names is not None:
+        existing_mcps = manifest.get("mcps")
+        kept = (
+            [
+                spec
+                for spec in existing_mcps
+                if not (isinstance(spec, dict) and "connector" in spec)
+            ]
+            if isinstance(existing_mcps, list)
+            else []
+        )
+        merged_mcps = kept + [{"connector": mcp_name} for mcp_name in mcp_names]
+        if merged_mcps:
+            manifest["mcps"] = merged_mcps
+        else:
+            manifest.pop("mcps", None)
+    if name:
+        manifest["name"] = name
+        manifest["display_name"] = {"zh": name, "en": name}
+    if description:
+        manifest["description"] = description
+        manifest["display_description"] = {"zh": description, "en": description}
+    if new_id != package_id:
+        manifest["id"] = new_id
+
+    marketplace_entry = next(
+        (
+            entry
+            for entry in read_plugin_marketplace_entries()
+            if entry.get("id") == package_id
+        ),
+        None,
+    )
+    installed = bool(marketplace_entry.get("installed", False)) if marketplace_entry else False
+
+    def _rollback_ledger_rename() -> None:
+        try:
+            _rename_marketplace_entry(
+                _PLUGIN_PACKAGE_KIND,
+                new_id,
+                package_id,
+                fields={"installed": installed, "source": "local"},
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[extension_package_manager] failed to roll back marketplace entry: %s",
+                package_id,
+                exc_info=True,
+            )
+
+    # Move the marketplace entry before touching the package so a ledger failure
+    # cannot leave the files under a new id while the ledger still names the old one.
+    if new_id != package_id:
+        _rename_marketplace_entry(
+            _PLUGIN_PACKAGE_KIND,
+            package_id,
+            new_id,
+            fields={"installed": installed, "source": "local"},
+            update_time=_current_time_ms(),
+        )
+    target_dir = pkg_dir
+    renamed = False
+    if new_id != package_id:
+        target_dir = pkg_dir.parent / new_id
+        try:
+            pkg_dir.rename(target_dir)
+            renamed = True
+        except OSError as exc:
+            _rollback_ledger_rename()
+            raise ValueError(f"failed to rename plugin package: {package_id} -> {new_id}") from exc
+    manifest_written = False
+    try:
+        _write_json_atomic(target_dir / "manifest.json", manifest)
+        manifest_written = True
+        if has_skills:
+            _replace_plugin_skills(target_dir, skill_names)
+    except Exception:
+        if manifest_written:
+            try:
+                _write_json_atomic(target_dir / "manifest.json", original_manifest)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[extension_package_manager] failed to roll back manifest: %s",
+                    package_id,
+                    exc_info=True,
+                )
+        if renamed:
+            try:
+                target_dir.rename(pkg_dir)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[extension_package_manager] failed to roll back package rename: %s",
+                    package_id,
+                    exc_info=True,
+                )
+        if new_id != package_id:
+            _rollback_ledger_rename()
+        raise
+
+    if new_id == package_id:
+        try:
+            upsert_plugin_marketplace_entry(
+                new_id, installed=installed, source="local", update_time=_current_time_ms()
+            )
+        except Exception:  # noqa: BLE001
+            # The package itself is already updated; only its content timestamp is
+            # stale, which must not fail the request.
+            logger.warning(
+                "[extension_package_manager] failed to refresh marketplace entry: %s",
+                package_id,
+                exc_info=True,
+            )
+    entry = next(
+        (
+            item
+            for item in read_plugin_marketplace_entries()
+            if item.get("id") == new_id
+        ),
+        {},
+    )
+    item: dict[str, Any] = {"id": new_id, "update_time": entry.get("update_time", 0)}
+    if new_id != package_id:
+        item["previous_id"] = package_id
+    return {"type": "updated", "item": item}
+
+
+def uninstall_plugin_packages_bulk(params: dict) -> dict[str, Any]:
+    """Uninstall several plugin packages, returning per-id results."""
+    if not isinstance(params, dict):
+        raise ValueError("invalid params")
+    raw_ids = params.get("ids")
+    if raw_ids is None:
+        raw_ids = params.get("names")
+    if raw_ids is None and params.get("id"):
+        raw_ids = [params.get("id")]
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    if not isinstance(raw_ids, (list, tuple)) or not raw_ids:
+        raise ValueError("ids is required")
+    store = hub_install_state_store(_PLUGIN_PACKAGE_KIND)
+    results: list[dict[str, Any]] = []
+    notice = False
+    for identifier in raw_ids:
+        try:
+            package_id = resolve_equipment_runtime_id(_PLUGIN_PACKAGE_KIND, identifier)
+            record = store.get(package_id) or store.get_by_package_id(package_id)
+            local_present = (
+                _package_dir_if_present(get_local_root(_PLUGIN_PACKAGE_KIND), package_id)
+                is not None
+            )
+            source = "hub" if record is not None else ("local" if local_present else "builtin")
+            try:
+                connectors = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
+            except Exception:  # noqa: BLE001
+                connectors = []
+            uninstall_plugin_package({"id": identifier})
+            results.append(
+                {
+                    "id": str(identifier),
+                    "package_name": package_id,
+                    "source": source,
+                    "ok": True,
+                }
+            )
+            notice = notice or bool(connectors)
+        except Exception as exc:  # noqa: BLE001
+            results.append(
+                {
+                    "id": str(identifier),
+                    "ok": False,
+                    "code": "PLUGIN_BAD_REQUEST"
+                    if isinstance(exc, (KeyError, ValueError))
+                    else "PLUGIN_INTERNAL",
+                    "error": str(exc),
+                }
+            )
+    payload: dict[str, Any] = {"type": "uninstalled", "results": results}
+    if notice:
+        payload["notice"] = _CONNECTOR_UNINSTALL_NOTICE
+    return payload
+
+
 def create_plugin_package(params: dict) -> None:
     """Create a local plugin package."""
     if not isinstance(params, dict):
@@ -4326,6 +5218,8 @@ def create_plugin_package(params: dict) -> None:
     package_id = reject_package_name(params.get("id"), "plugin")
     name = _require_nonempty_str(params, "name")
     description = _require_nonempty_str(params, "description")
+    if _plugin_display_name_conflict(name, exclude_id=package_id):
+        raise ValueError(f"plugin display name already exists: {name}")
     skill_names = _require_skill_names(params)
     mcp_names = _require_mcp_names(params)
 
@@ -4361,7 +5255,7 @@ def create_plugin_package(params: dict) -> None:
             shutil.rmtree(pkg_dir, ignore_errors=True)
         raise
     upsert_plugin_marketplace_entry(
-        package_id, installed=False, source="local"
+        package_id, installed=False, source="local", update_time=_current_time_ms()
     )
 
 
@@ -4564,6 +5458,12 @@ def _commit_imported_package(
         _validate_manifest_import_skill_paths(manifest, pkg_root, kind_label="agent_template")
     if kind == _PLUGIN_PACKAGE_KIND:
         _validate_manifest_import_skill_paths(manifest, pkg_root, kind_label="plugin")
+        if _plugin_display_name_conflict(
+            manifest.get("display_name"), exclude_id=package_id
+        ):
+            raise ValueError(
+                f"plugin display name already exists: {manifest.get('display_name')}"
+            )
     if kind == _AGENT_GROUP_KIND:
         from openjiuwen.agent_teams.experts import load_agent_group_package
 
@@ -4586,6 +5486,13 @@ def _commit_imported_package(
         kind=kind_label,
         resources_root=_resources_root(kind),
     )
+    if kind == _AGENT_TEMPLATE_KIND:
+        # 显示名判重放在 id 判重之后：同 id 重导入应报 id 冲突，而不是
+        # 「显示名与自己冲突」；同名不同 id 的导出副本仍在此拦截。
+        for display_name in dict.fromkeys(
+            _i18n(manifest.get("display_name"), package_id).values()
+        ):
+            _assert_agent_template_name_available(display_name.strip())
     dest = local_root / package_id
     local_root.mkdir(parents=True, exist_ok=True)
     staging_parent = Path(
@@ -4596,14 +5503,16 @@ def _commit_imported_package(
         shutil.copytree(pkg_root, staged)
         staged.replace(dest)
         if kind == _PLUGIN_PACKAGE_KIND:
-            upsert_plugin_marketplace_entry(package_id, installed=False, source="local")
+            upsert_plugin_marketplace_entry(
+                package_id, installed=False, source="local", update_time=_current_time_ms()
+            )
         elif kind == _AGENT_GROUP_KIND:
             upsert_agent_group_marketplace_entry(
-                package_id, installed=False, source="local"
+                package_id, installed=False, source="local", update_time=_current_time_ms()
             )
         else:
             upsert_agent_template_marketplace_entry(
-                package_id, installed=False, source="local"
+                package_id, installed=False, source="local", update_time=_current_time_ms()
             )
     except Exception:
         if dest.exists():
@@ -4689,6 +5598,113 @@ def import_plugin_package(params: dict) -> dict:
     )
 
 
+# Leave headroom inside the web client's 15s RPC timeout for copy + round trip.
+_CONNECTOR_PROBE_BUDGET_S = 8.0
+
+
+async def import_plugin_package_checked(params: dict) -> dict:
+    """Import a plugin package, rolling the copy back when a connector is unknown.
+
+    The upload flow imports first and installs right after. An install blocked
+    by a connector no catalog can resolve would leave a package that
+    ``filter=mine`` hides while its id stays occupied, so the user could neither
+    use it nor upload it again. Validate the declared host connectors as soon as
+    the copy lands and drop the import instead.
+    """
+    result = import_plugin_package(params)
+    package_id = result.get("id")
+    if not isinstance(package_id, str) or not package_id:
+        return result
+    try:
+        names = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
+    except Exception:  # noqa: BLE001 - the install gate would fail on the same manifest
+        _discard_imported_plugin(package_id)
+        raise
+    try:
+        missing = await _unknown_plugin_connectors(names)
+    except asyncio.CancelledError:
+        # A dropped client or shutdown cancels this RPC task at its only suspension
+        # point; the caller will never run the install, so the copy must not stay.
+        _discard_imported_plugin(package_id)
+        raise
+    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+        logger.warning(
+            "[extension_package_manager] connector check failed for %s",
+            package_id,
+            exc_info=True,
+        )
+        return result
+    if not missing:
+        return result
+    _discard_imported_plugin(package_id)
+    raise ValueError(f"mcp '{missing[0]}' not found")
+
+
+async def _unknown_plugin_connectors(names: list[str]) -> list[str]:
+    """Return declared connectors that neither the registry nor the Hub resolves.
+
+    Only a definitive not-found counts: a registry/Hub failure, or an enterprise
+    catalog that needs a source_id this RPC does not carry, stays
+    unresolved-but-unknown so a flaky catalogue cannot delete a valid import.
+    The Hub probe is bounded by ``_CONNECTOR_PROBE_BUDGET_S`` so a slow Hub
+    cannot push the import past the web client's RPC timeout.
+    """
+    if not names:
+        return []
+    from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+    from jiuwenswarm.server.runtime.mcp.marketplace import show_mcp_with_hub
+    from jiuwenswarm.server.runtime.mcp.registry import get_mcp
+
+    missing: list[str] = []
+    deadline = time.monotonic() + _CONNECTOR_PROBE_BUDGET_S
+    for name in names:
+        if get_mcp(name) is not None:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "[extension_package_manager] connector probe budget exhausted before %r; keeping the import",
+                name,
+            )
+            break
+        try:
+            item = await asyncio.wait_for(show_mcp_with_hub(name), timeout=remaining)
+        except TimeoutError:
+            logger.warning(
+                "[extension_package_manager] connector probe for %r timed out; keeping the import",
+                name,
+            )
+            break
+        except HubNotFoundError:
+            missing.append(name)
+            continue
+        except Exception:  # noqa: BLE001 - unresolved is not the same as not-found
+            logger.warning(
+                "[extension_package_manager] connector %r could not be resolved; keeping the import",
+                name,
+                exc_info=True,
+            )
+            continue
+        if item is None:
+            missing.append(name)
+    return missing
+
+
+def _discard_imported_plugin(package_id: str) -> None:
+    """Remove a just-imported plugin copy whose connectors cannot be resolved."""
+    local_dir = Path(extended_path(get_local_root(_PLUGIN_PACKAGE_KIND))) / package_id
+    try:
+        if local_dir.is_dir():
+            _rmtree(local_dir)
+        remove_plugin_marketplace_entry(package_id)
+    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+        logger.warning(
+            "[extension_package_manager] failed to roll back imported plugin %s",
+            package_id,
+            exc_info=True,
+        )
+
+
 def _install_package(
     package_id: str,
     *,
@@ -4771,7 +5787,8 @@ def install_agent_group(params: dict) -> None:
         raise ValueError(f"agent_group package not found: {package_id}")
     package_dir, _ = resolved
     assert_no_symlinks(package_dir)
-    load_agent_group_package(Path(extended_path(package_dir)))
+    templates = load_agent_group_package(Path(extended_path(package_dir)))
+    already_installed = is_agent_group_installed(package_id)
     _install_package(
         package_id,
         kind=_AGENT_GROUP_KIND,
@@ -4779,6 +5796,17 @@ def install_agent_group(params: dict) -> None:
         package_type="agent_group",
         is_plugin=False,
     )
+    if not already_installed:
+        try:
+            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+            managed_memory_http.restore_group_members(package_id, templates)
+        except Exception as exc:
+            logger.warning(
+                "Installed agent group %s, but could not schedule memory restoration (%s). "
+                "After resolving the memory error, uninstall and reinstall the group to retry.",
+                package_id, type(exc).__name__,
+            )
 
 
 def ensure_builtin_agent_groups_installed() -> list[str]:
@@ -4795,12 +5823,8 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
     """
     if not _agent_group_catalog_bound():
         return []
-    marker_path = _kind_root(_AGENT_GROUP_KIND) / ".builtin_seeded"
-    try:
-        seeded = set(marker_path.read_text(encoding="utf-8").split())
-    except OSError:
-        seeded = set()
     installed: list[str] = []
+    seeded = builtin_package_seed_ids(_AGENT_GROUP_KIND)
     for resource_dir in _iter_resource_package_dirs(_AGENT_GROUP_KIND):
         package_id = resource_dir.name
         if package_id in seeded:
@@ -4811,13 +5835,11 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
             if not is_agent_group_installed(package_id):
                 install_agent_group({"id": package_id})
                 installed.append(package_id)
-            marker_path.parent.mkdir(parents=True, exist_ok=True)
-            with marker_path.open("a", encoding="utf-8") as stream:
-                stream.write(f"{package_id}\n")
+            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+            seeded.add(package_id)
         except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue
-        seeded.add(package_id)
     return installed
 
 
@@ -4868,7 +5890,10 @@ async def install_agent_group_with_hub(
             package_id_resolver=_hub_package_id_resolver(_AGENT_GROUP_KIND),
             conflict_validator=reject_conflict,
             on_committed=lambda value: upsert_agent_group_marketplace_entry(
-                value.package_id, installed=False, source="hub"
+                value.package_id,
+                installed=False,
+                source="hub",
+                update_time=value.update_time,
             ),
             on_rollback=remove_agent_group_marketplace_entry,
             hub_port=hub_port or create_package_hub_port("agent_group"),
@@ -4974,6 +5999,19 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
+    # The bundled memory plugin is seeded once per home; recording the id here
+    # keeps a later start from reinstalling what the user just uninstalled.
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    if package_id == MEMORY_PLUGIN_ID:
+        try:
+            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
+        except OSError as exc:
+            logger.warning(
+                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
+                "The next start may reinstall it.",
+                package_id, exc,
+            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:

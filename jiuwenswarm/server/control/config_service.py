@@ -9,11 +9,15 @@ Write/validate RPCs stay on the Runtime path.
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import Future
+from copy import deepcopy
 import json
 import logging
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,16 +28,84 @@ from jiuwenswarm.common.browser_settings import project_browser_decision
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.runtime_platform import get_runtime_os
+from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, configured_leader_harness
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
 from jiuwenswarm.common.utils import get_config_file, get_env_file
-from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.common.kv_cache_affinity_config import get_affinity_status
 from jiuwenswarm.server.control.a2ui_config import get_a2ui_config
 from jiuwenswarm.server.control.responses import build_error_response
 
 logger = logging.getLogger(__name__)
+
+_PANEL_READ_LOCK = threading.Lock()
+_PANEL_READS: dict[tuple, Future[dict[str, Any]]] = {}
+
+
+def _panel_read_scope() -> tuple:
+    """Identify concurrent reads by their live inputs and credential ownership."""
+    from jiuwenswarm.enterprise import is_enterprise
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    files = []
+    for getter in (get_config_file, get_env_file):
+        path = Path(getter())
+        try:
+            stamp = path.stat()
+            files.append((str(path), stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size, stamp.st_ino))
+        except OSError:
+            files.append((str(path), None))
+    tenant = None
+    if is_enterprise():
+        tenant = (TenantContext.current_tenant_key(), TenantContext.current_triple(),
+                  TenantContext.current_tenant_root(), TenantContext.current_agent_root(),
+                  TenantContext.current_agent_workspace_root())
+    return tuple(files), tuple(sorted(os.environ.items())), tenant
+
+
+def _get_panel_shared() -> dict[str, Any]:
+    """Coalesce in-flight reads only; completed reads never become a snapshot cache."""
+    try:
+        scope = _panel_read_scope()
+    except OSError:
+        return get_panel()
+    with _PANEL_READ_LOCK:
+        pending = _PANEL_READS.get(scope)
+        owner = False
+        if pending is None:
+            owner = True
+            pending = Future()
+            _PANEL_READS[scope] = pending
+    if owner:
+        try:
+            pending.set_result(get_panel())
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with _PANEL_READ_LOCK:
+                _PANEL_READS.pop(scope, None)
+    return deepcopy(pending.result())
+
+
+def get_runtime_version() -> str:
+    from jiuwenswarm.common.version import get_runtime_version as resolve
+
+    return resolve()
+
+
+def resolve_symphony_enabled(value: Any) -> bool:
+    from jiuwenswarm.common.symphony_config import resolve_symphony_enabled as resolve
+
+    return resolve(value)
+
+
+def resolve_symphony_evolution_enabled(value: Any) -> bool:
+    from jiuwenswarm.common.symphony_config import resolve_symphony_evolution_enabled as resolve
+
+    return resolve(value)
 
 _CONFIG_SET_ENV_MAP = {
     "jev_openrouter_api_key": "OPENROUTER_API_KEY",
@@ -140,7 +212,9 @@ def _read_raw_config() -> dict[str, Any]:
         return {}
     try:
         with path.open("r", encoding="utf-8") as handle:
-            loaded = yaml.safe_load(handle) or {}
+            from jiuwenswarm.common.yaml_utils import safe_yaml_load
+
+            loaded = safe_yaml_load(handle) or {}
     except Exception as exc:  # noqa: BLE001
         logger.warning("[config_service] failed to read config.yaml: %s", exc)
         return {}
@@ -208,8 +282,28 @@ def _affinity_enabled(raw: dict[str, Any]) -> bool:
 
 
 def _flatten_symphony(raw: dict[str, Any]) -> dict[str, str]:
-    from jiuwenswarm.common.config_panel.config_set_handlers import flatten_symphony_for_config_panel
-    return flatten_symphony_for_config_panel(raw)
+    """Project Front-safe Symphony switches without loading Runtime config code."""
+    symphony = raw.get("symphony") if isinstance(raw.get("symphony"), dict) else {}
+    orchestration = symphony.get("orchestration") if isinstance(symphony.get("orchestration"), dict) else {}
+    experience = orchestration.get("experience") if isinstance(orchestration.get("experience"), dict) else {}
+    retrieval = symphony.get("retrieval") if isinstance(symphony.get("retrieval"), dict) else {}
+    output = retrieval.get("output") if isinstance(retrieval.get("output"), dict) else {}
+
+    def value_or_default(source: dict[str, Any], key: str, default: Any) -> Any:
+        value = source.get(key)
+        return default if value is None else value
+
+    return {
+        "symphony_enabled": _bool_text(orchestration.get("enabled"), False),
+        "symphony_evolution_enabled": _bool_text(experience.get("enabled"), False),
+        "skill_retrieval_enabled": _bool_text(retrieval.get("enabled"), False),
+        "skill_retrieval_max_results": str(value_or_default(output, "max_results", 10)),
+        "skill_retrieval_max_output_chars": str(value_or_default(output, "max_chars", 12000)),
+        "skill_retrieval_max_list_entries": str(value_or_default(output, "max_list_entries", 40)),
+        "skill_retrieval_incremental_notice_max_chars": str(
+            value_or_default(output, "incremental_notice_max_chars", 4000)
+        ),
+    }
 
 
 def _flatten_recommendation(raw: dict[str, Any]) -> dict[str, str]:
@@ -392,7 +486,7 @@ def _browser_credential_environment() -> dict[str, str]:
     # Runtime writes credentials in another process; Front's startup env can be stale.
     environment = dict(os.environ)
     try:
-        for key, value in dotenv_values(get_env_file()).items():
+        for key, value in dotenv_values(get_env_file(), encoding="utf-8-sig").items():
             if value is not None:
                 environment[key] = value
     except OSError:
@@ -454,6 +548,7 @@ def get_panel() -> dict[str, Any]:
         (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     )
     payload["runtime_platform"] = runtime_platform
+    payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
     payload.update(cua_backend_settings())
     try:
@@ -482,6 +577,9 @@ def get_panel() -> dict[str, Any]:
         )
         ttse_cfg = react_cfg.get("ttse") or {}
         payload["ttse_enabled"] = _bool_text(ttse_cfg.get("enabled"), False)
+        from jiuwenswarm.common.config_panel.memory_config import flatten_memory_config
+
+        payload.update(flatten_memory_config(raw))
         memory_cfg = (raw.get("memory") or {}).get("forbidden_memory_definition") or {}
         payload["memory_forbidden_enabled"] = _bool_text(memory_cfg.get("enabled"), False)
         payload["memory_forbidden_description"] = memory_cfg.get("description") or {}
@@ -503,6 +601,9 @@ def get_panel() -> dict[str, Any]:
         payload["task_asr_enabled"] = _bool_text(
             experimental_cfg.get("task_asr_enabled"), False
         )
+        payload["team_message_delivery_enabled"] = _bool_text(
+            experimental_cfg.get("team_message_delivery_enabled"), False
+        )
         payload["team_organization_ui_enabled"] = _bool_text(
             experimental_cfg.get("team_organization_ui_enabled"), False
         )
@@ -521,6 +622,8 @@ def get_panel() -> dict[str, Any]:
         payload["team_scheduled_dispatch_enabled"] = (
             "true" if str(_nested(raw, _TEAM_DISPATCH_MODE_PATH, "autonomous")).strip() == "scheduled" else "false"
         )
+        # Default of the chat page's per-session leader harness selector.
+        payload["team_leader_harness"] = configured_leader_harness(raw)
         payload["team_task_verification_enabled"] = _bool_text(
             _nested(raw, _TEAM_TASK_VERIFICATION_PATH, False)
         )
@@ -550,7 +653,51 @@ def get_panel() -> dict[str, Any]:
         )
         # Runtime config_get_handler appends the same keys. This Front panel
         # is the payload the browser actually receives, so they have to be here too.
+        # Keep these fields in the packaged panel payload: the Web UI uses them
+        # to decide whether PTC belongs in the user-visible mode selector.
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload["ptc_enabled"] = (
+            "true" if is_ptc_enabled(_resolve_env_vars(raw)) else "false"
+        )
+        payload["ptc_requires_full_access"] = (
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false"
+        )
         payload.update(_design_generation_panel(raw))
+        # Authoritative swarmflow gate for the web landing page: the welcome
+        # session has no metadata snapshot to read, so the browser derives the
+        # toggle visibility from this key. request=None routes with an empty
+        # OwnerIdentity (unconditional policies only) — same semantics as the
+        # recovery path. Community editions never emit the key (clients treat
+        # a missing key as allowed). We are on a to_thread worker without a
+        # running loop, so asyncio.run is safe here.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            try:
+                from jiuwenswarm.enterprise.team.swarmflow_policy import (
+                    resolve_enterprise_swarmflow,
+                )
+
+                policy = asyncio.run(resolve_enterprise_swarmflow(None))
+                allowed = isinstance(policy, dict) and policy.get("allowed") is True
+                payload["swarmflow_allowed"] = "true" if allowed else "false"
+                # Landing-page default for the toggle: only an explicitly
+                # delivered default_enabled mirrors as "on"; an undelivered
+                # key keeps the toggle at its off default.
+                if isinstance(policy, dict) and "default_enabled" in policy:
+                    payload["swarmflow_default_enabled"] = (
+                        "true" if policy.get("default_enabled") is True else "false"
+                    )
+            except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+                logger.warning(
+                    "[config_service] swarmflow policy resolve failed; failing closed",
+                    exc_info=True,
+                )
+                payload["swarmflow_allowed"] = "false"
     except Exception as exc:  # noqa: BLE001
         logger.warning("[config_service] panel yaml merge failed: %s", exc)
         for key, value in flatten_moa_for_config_panel({}).items():
@@ -560,6 +707,16 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("permissions_profile", "full_access")
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload.setdefault("ptc_enabled", "true" if is_ptc_enabled({}) else "false")
+        payload.setdefault(
+            "ptc_requires_full_access",
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false",
+        )
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("setup_guide_enabled", "true")
@@ -570,13 +727,23 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("a2ui_enabled", "false")
         payload.setdefault("trajectory_ui_enabled", "false")
         payload.setdefault("trajectory_ui_diagnosis_enabled", "false")
+        payload.setdefault("team_message_delivery_enabled", "false")
         payload.setdefault("team_organization_ui_enabled", "false")
         payload.setdefault("task_full_duplex_enabled", "false")
         payload.setdefault("task_asr_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
+        # Enterprise deployments deny when the panel failed before the gate
+        # segment ran; community editions stay permissive.
+        try:
+            from jiuwenswarm.enterprise.edition import is_enterprise as _is_enterprise
+
+            payload.setdefault("swarmflow_allowed", "false" if _is_enterprise() else "true")
+        except Exception:  # noqa: BLE001
+            payload.setdefault("swarmflow_allowed", "true")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
+        payload.setdefault("team_leader_harness", NATIVE_LEADER_HARNESS)
         payload.setdefault("team_task_verification_enabled", "false")
         payload.setdefault("team_member_messaging_enabled", "false")
         payload.setdefault("team_member_subtasks_enabled", "false")
@@ -593,13 +760,18 @@ def get_panel() -> dict[str, Any]:
 
 
 async def handle_config_request(request: AgentRequest) -> AgentResponse:
+    """Read control configuration without blocking the Front event loop."""
+    return await asyncio.to_thread(_handle_config_request, request)
+
+
+def _handle_config_request(request: AgentRequest) -> AgentResponse:
     method = request.req_method
     if method == ReqMethod.CONFIG_GET:
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
-            payload=get_panel(),
+            payload=_get_panel_shared(),
             metadata=request.metadata,
         )
     raw = _read_raw_config()

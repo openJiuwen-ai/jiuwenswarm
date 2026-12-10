@@ -19,7 +19,7 @@ export function EnterpriseContextSwitcher() {
   const [customBotId, setCustomBotId] = useState('');
   const [customGroupId, setCustomGroupId] = useState('');
   const [customUserId, setCustomUserId] = useState('');
-  const [customJiuwenclawId, setCustomJiuwenclawId] = useState('');
+  const [customClusterId, setCustomClusterId] = useState('');
   const contextButtonRef = useRef<HTMLButtonElement>(null);
   const contextPanelRef = useRef<HTMLDivElement>(null);
 
@@ -34,13 +34,20 @@ export function EnterpriseContextSwitcher() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [contextOpen]);
 
+  // 只依赖选中上下文的字段值：父级 contextError/contextSwitching/语言变化
+  // 会重建 enterprise 对象，若依赖整个对象会用旧值覆盖用户正在填写的输入。
+  const selectedBotId = enterprise?.selected.bot_id;
+  const selectedGroupId = enterprise?.selected.group_id;
+  const selectedUserId = enterprise?.selected.user_id;
+  const selectedClusterId = enterprise?.selected.cluster_id;
+
   useEffect(() => {
-    if (!enterprise || !contextOpen) return;
-    setCustomBotId(enterprise.selected.bot_id);
-    setCustomGroupId(enterprise.selected.group_id);
-    setCustomUserId(enterprise.selected.user_id);
-    setCustomJiuwenclawId(enterprise.selected.jiuwenclaw_id);
-  }, [contextOpen, enterprise]);
+    if (!contextOpen) return;
+    setCustomBotId(selectedBotId ?? '');
+    setCustomGroupId(selectedGroupId ?? '');
+    setCustomUserId(selectedUserId ?? '');
+    setCustomClusterId(selectedClusterId ?? '');
+  }, [contextOpen, selectedBotId, selectedGroupId, selectedUserId, selectedClusterId]);
 
   const activeMode: ContextMode = useMemo(() => {
     if (!enterprise) return 'select';
@@ -83,23 +90,29 @@ export function EnterpriseContextSwitcher() {
         onClick={() => setContextOpen(open => !open)}
         aria-label={t('sessionSidebar.enterpriseContext.userContext')}
         title={t('sessionSidebar.enterpriseContext.userContext')}
-        data-testid="enterprise-context-button"
+        data-testid="session-sidebar-enterprise-context-button"
       >
         <span className="icon-rail-nav-item__icon">{displayName.slice(0, 1).toUpperCase()}</span>
         <span className="icon-rail-nav-item__label">{t('sessionSidebar.enterpriseContext.user')}</span>
       </button>
       {contextOpen && (
-        <div ref={contextPanelRef} className="enterprise-context-popover" data-testid="enterprise-context-popover">
+        <div ref={contextPanelRef} className="enterprise-context-popover" data-testid="session-sidebar-enterprise-context-popover">
           <div className="enterprise-context-popover__user">
             {displayName}
             <small>{enterprise.user.user_id}</small>
           </div>
-          <div className="enterprise-context-popover__modes" role="tablist" aria-label={t('sessionSidebar.enterpriseContext.modeAria')}>
+          <div
+            className="enterprise-context-popover__modes"
+            role="tablist"
+            aria-label={t('sessionSidebar.enterpriseContext.modeAria')}
+            data-testid="session-sidebar-enterprise-context-modes"
+          >
             <button
               type="button"
               role="tab"
               aria-selected={contextMode === 'select'}
               className={`enterprise-context-popover__mode${contextMode === 'select' ? ' enterprise-context-popover__mode--active' : ''}`}
+              data-testid="session-sidebar-enterprise-context-mode-select"
               disabled={enterprise.contextSwitching}
               onClick={() => {
                 if (activeMode === 'custom') setListSelectionKey('');
@@ -116,6 +129,7 @@ export function EnterpriseContextSwitcher() {
               role="tab"
               aria-selected={contextMode === 'custom'}
               className={`enterprise-context-popover__mode${contextMode === 'custom' ? ' enterprise-context-popover__mode--active' : ''}`}
+              data-testid="session-sidebar-enterprise-context-mode-custom"
               disabled={enterprise.contextSwitching}
               onClick={() => setContextMode('custom')}
             >
@@ -136,6 +150,8 @@ export function EnterpriseContextSwitcher() {
                 disabled={enterprise.contextSwitching}
                 options={agentContextOptions}
                 onChange={key => {
+                  // 选择模式只接受列表中的完整上下文；自由输入交给自定义模式。
+                  if (!agentContextOptions.some(option => option.value === key)) return;
                   setListSelectionKey(key);
                   enterprise.onContextChange(key);
                 }}
@@ -145,29 +161,58 @@ export function EnterpriseContextSwitcher() {
             <>
               <label>
                 {t('sessionSidebar.enterpriseContext.botId')}
-                <input className="enterprise-context-popover__input" value={customBotId} disabled={enterprise.contextSwitching} onChange={event => setCustomBotId(event.target.value)} aria-label={t('sessionSidebar.enterpriseContext.botId')} />
+                <input
+                  className="enterprise-context-popover__input"
+                  data-testid="session-sidebar-enterprise-context-bot-id"
+                  value={customBotId}
+                  disabled={enterprise.contextSwitching}
+                  onChange={event => setCustomBotId(event.target.value)}
+                  aria-label={t('sessionSidebar.enterpriseContext.botId')}
+                />
               </label>
               <label>
                 {t('sessionSidebar.enterpriseContext.groupId')}
-                <input className="enterprise-context-popover__input" value={customGroupId} disabled={enterprise.contextSwitching} onChange={event => setCustomGroupId(event.target.value)} aria-label={t('sessionSidebar.enterpriseContext.groupId')} />
+                <input
+                  className="enterprise-context-popover__input"
+                  data-testid="session-sidebar-enterprise-context-group-id"
+                  value={customGroupId}
+                  disabled={enterprise.contextSwitching}
+                  onChange={event => setCustomGroupId(event.target.value)}
+                  aria-label={t('sessionSidebar.enterpriseContext.groupId')}
+                />
               </label>
               <label>
                 {t('sessionSidebar.enterpriseContext.userId')}
-                <input className="enterprise-context-popover__input" value={customUserId} disabled={enterprise.contextSwitching} onChange={event => setCustomUserId(event.target.value)} aria-label={t('sessionSidebar.enterpriseContext.userId')} />
+                <input
+                  className="enterprise-context-popover__input"
+                  data-testid="session-sidebar-enterprise-context-user-id"
+                  value={customUserId}
+                  disabled={enterprise.contextSwitching}
+                  onChange={event => setCustomUserId(event.target.value)}
+                  aria-label={t('sessionSidebar.enterpriseContext.userId')}
+                />
               </label>
               <label>
-                {t('sessionSidebar.enterpriseContext.jiuwenclawId')}
-                <input className="enterprise-context-popover__input" value={customJiuwenclawId} disabled={enterprise.contextSwitching} onChange={event => setCustomJiuwenclawId(event.target.value)} aria-label={t('sessionSidebar.enterpriseContext.jiuwenclawId')} />
+                {t('sessionSidebar.enterpriseContext.clusterId')}
+                <input
+                  className="enterprise-context-popover__input"
+                  data-testid="session-sidebar-enterprise-context-cluster-id"
+                  value={customClusterId}
+                  disabled={enterprise.contextSwitching}
+                  onChange={event => setCustomClusterId(event.target.value)}
+                  aria-label={t('sessionSidebar.enterpriseContext.clusterId')}
+                />
               </label>
               <button
                 type="button"
                 className="enterprise-context-popover__apply"
+                data-testid="session-sidebar-enterprise-context-apply"
                 disabled={enterprise.contextSwitching}
                 onClick={() => enterprise.onCustomContextApply({
                   botId: customBotId,
                   groupId: customGroupId,
                   userId: customUserId,
-                  jiuwenclawId: customJiuwenclawId,
+                  clusterId: customClusterId,
                 })}
               >
                 {t('sessionSidebar.enterpriseContext.apply')}
@@ -175,10 +220,27 @@ export function EnterpriseContextSwitcher() {
             </>
           )}
           {enterprise.contextSwitching && (
-            <div className="enterprise-context-popover__status">{t('sessionSidebar.enterpriseContext.switching')}</div>
+            <div
+              className="enterprise-context-popover__status"
+              data-testid="session-sidebar-enterprise-context-status"
+            >
+              {t('sessionSidebar.enterpriseContext.switching')}
+            </div>
           )}
-          {enterprise.contextError && <div className="enterprise-context-popover__error">{enterprise.contextError}</div>}
-          <button type="button" className="enterprise-context-popover__logout" onClick={enterprise.onLogout}>
+          {enterprise.contextError && (
+            <div
+              className="enterprise-context-popover__error"
+              data-testid="session-sidebar-enterprise-context-error"
+            >
+              {enterprise.contextError}
+            </div>
+          )}
+          <button
+            type="button"
+            className="enterprise-context-popover__logout"
+            onClick={enterprise.onLogout}
+            data-testid="session-sidebar-enterprise-context-logout"
+          >
             {t('sessionSidebar.enterpriseContext.logout')}
           </button>
         </div>

@@ -15,7 +15,7 @@ from jiuwenswarm.server.personal_context import host_api as module
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "get_config", lambda: {})
-    monkeypatch.setattr(module, "get_default_models", lambda: [])
+    monkeypatch.setattr(module, "get_default_models", lambda _config=None: [])
     instance = module.PersonalContextHostAPI(home=tmp_path / "pcs")
     yield instance
     instance._personal_context.shutdown()

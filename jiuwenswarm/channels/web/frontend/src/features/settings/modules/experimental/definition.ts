@@ -77,6 +77,11 @@ export const experimentalModule: SettingsModuleDefinition = {
       ],
     },
     {
+      id: 'team-message-delivery',
+      titleKey: 'settingsPanel.experimental.teamMessageDelivery',
+      items: [{ id: 'team-message-delivery-enabled', component: 'switch', key: 'team_message_delivery_enabled' }],
+    },
+    {
       id: 'team-organization',
       titleKey: 'settingsPanel.experimental.teamOrganization',
       items: [{ id: 'team-organization-ui-enabled', component: 'switch', key: 'team_organization_ui_enabled' }],
@@ -109,18 +114,15 @@ export const experimentalModule: SettingsModuleDefinition = {
       titleKey: 'settingsPanel.experimental.multiModelCollaboration',
       items: [
         {
-          id: 'multi-model-collaboration-enabled',
-          component: 'switch',
-          key: 'multi_model_collaboration_enabled',
-          subItems: {
-            show: 'when-parent-checked',
-            disabled: 'never',
-            items: [
-              { id: 'collaboration-jev-enabled', component: 'switch', key: 'moa_jev_enabled', errorDisplay: 'inline' },
-              { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
-            ],
-          },
+          id: 'moa-execution-score-threshold', component: 'input',
+          key: 'moa_execution_score_threshold', errorDisplay: 'inline',
         },
+        {
+          id: 'moa-proposal-score-threshold', component: 'input',
+          key: 'moa_proposal_score_threshold', errorDisplay: 'inline',
+        },
+        { id: 'moa-persist-reference-proposals', component: 'switch', key: 'moa_persist_reference_proposals' },
+        { id: 'multi-model-verification', component: 'custom', render: CollaborationVerifierInterval },
       ],
     },
     {

@@ -4,7 +4,7 @@
 Quality layout (default, forward-only):
   Brief → Storyboard → character spec sheets
   → Scene specs per setting_id (room only, no people)
-  → Clips: every clip is Wan R2V from on-screen character specs plus scene specs
+  → Clips: the text-video route, with user uploads as extra reference images
   → optional Speech/Music → Film (ffmpeg assemble)
 
 ``scene_consistency_mode = scene_specs_plus_clips``. Character spec sheets are
@@ -40,6 +40,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import node_task
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.skills_loader import attach_skills_metadata
 
 _MAX_SPLIT_CHARS = 12
@@ -727,16 +728,15 @@ def _ensure_setting_ids(
             continue
         blob = f"{shot.get('action') or ''} {shot.get('clip_prompt') or ''} {shot.get('title') or ''}"
         if i > 0 and new_place_re.search(blob):
-            # Prefer next unused scene id from analysis; else synthesize.
+            # Prefer the next unused named scene id; never invent a scene-less
+            # one (an invented id has no named scene to draw the plate from).
             used = {
                 str(s.get("setting_id") or "")
                 for s in shots
                 if isinstance(s, dict) and s.get("setting_id")
             }
             candidate = next((x for x in scene_ids if x not in used and x != prev), "")
-            if not candidate:
-                candidate = f"set_{i + 1}"
-            sid = candidate
+            sid = candidate or prev
         else:
             sid = prev
         shot["setting_id"] = sid
@@ -763,22 +763,8 @@ def build_smart_video_graph(
     from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
         current_content_language,
     )
-    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-        build_reference_led_video_graph,
-        reference_led_active,
-    )
 
     content_language = current_content_language()
-    if reference_led_active(analysis):
-        graph = build_reference_led_video_graph(
-            project_id=project_id,
-            prompt=prompt_text,
-            analysis=analysis,
-            title=title,
-        )
-        graph = normalize_execution_graph(graph)
-        prune_non_contributing_nodes(graph)
-        return attach_skills_metadata(graph, prompt_text)
     from jiuwenswarm.server.runtime.designer.audio_locks import ensure_audio_locks_on_analysis
 
     analysis = ensure_audio_locks_on_analysis(dict(analysis or {}), prompt_text)
@@ -825,6 +811,8 @@ def build_smart_video_graph(
     shots = [item for item in (analysis.get("clips") or []) if isinstance(item, dict)]
     audio = dict(analysis.get("audio") or {})
     sections = (("characters", characters), ("scenes", scenes), ("clips", shots))
+    if classified_image_slots(analysis):
+        sections = (("clips", shots),)
     missing = [name for name, values in sections if not values]
     if missing:
         from jiuwenswarm.server.runtime.designer.model_tools import (
@@ -1096,20 +1084,17 @@ def build_smart_video_graph(
                 scene_by_id.setdefault(sid_k, sc)
 
     def _scene_name_for_setting(sid: str) -> str:
+        """The named place for a setting; "" when analysis named no scene for it.
+
+        A shot title is a beat name, not a place, and ``Scene N`` is a label,
+        not a place — neither may seed the scene plate prompt (the plate
+        composer fails closed instead).
+        """
         sc = scene_by_id.get(sid) or {}
         name = str(sc.get("scene_name") or sc.get("name") or sc.get("place") or "").strip()
         if name:
             return name
-        scene_text = str(setting_scene_names.get(sid) or "").strip()
-        if scene_text:
-            return scene_text
-        for sh in shots:
-            if str(sh.get("setting_id") or "") != sid:
-                continue
-            title = str(sh.get("title") or "").strip()
-            if title:
-                return title
-        return f"Scene {setting_num.get(sid, 1)}"
+        return str(setting_scene_names.get(sid) or "").strip()
 
     from jiuwenswarm.server.runtime.designer.script_analysis import (
         _cast_id_maps,
@@ -1152,7 +1137,7 @@ def build_smart_video_graph(
 
     scene_id_by_setting: dict[str, str] = {}
     scene_master_by_setting: dict[str, str] = {}
-    for sid in setting_order:
+    for sid in (setting_order if scenes else []):
         scene_num = setting_num.get(sid, 1)
         scene_nid = f"n_scene_{scene_num}"
         scene_id_by_setting[sid] = scene_nid
@@ -1192,14 +1177,15 @@ def build_smart_video_graph(
             (first_shot or {}).get("action") or (first_shot or {}).get("clip_prompt") or ""
         )[:280]
         opening_cast = ", ".join(ensemble_names) or "named cast"
+        from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
+            compose_scene_specs_prompt,
+            visual_place_name,
+        )
+
         tod: dict[str, str] = {}
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.axis_locks import (
                 infer_time_of_day_lock,
-            )
-            from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
-                compose_scene_specs_prompt,
-                visual_place_name,
             )
 
             tod = infer_time_of_day_lock(
@@ -1214,24 +1200,23 @@ def build_smart_video_graph(
                 tod["time_of_day"] = str(scene_specs_setting.get("time_of_day"))
             if isinstance(scene_specs_setting, dict) and scene_specs_setting.get("lighting"):
                 tod["lighting"] = str(scene_specs_setting.get("lighting"))
-            place_name = visual_place_name(
-                (scene_specs_setting or {}).get("scene_name")
-            ) or visual_place_name(env_desc)
-            seed_cfg = {
-                "role": NODE_ROLE_SCENE,
-                "setting_id": sid,
-                "scene_specs": {
-                    **(scene_specs_setting or {}),
-                    "scene_name": place_name,
-                },
-                "spatial_lock": shot_spatial_scene,
-                "time_of_day_lock": tod,
-                "style_lock": dict(film_style) if isinstance(film_style, dict) else {},
-            }
-            scene_prompt = compose_scene_specs_prompt(cfg=seed_cfg, graph=None, seed="")
         except Exception:  # noqa: BLE001
             tod = {}
-            scene_prompt = "One empty setting. The setting is empty. One clear image."
+        place_name = visual_place_name(
+            (scene_specs_setting or {}).get("scene_name")
+        ) or visual_place_name(env_desc)
+        seed_cfg = {
+            "role": NODE_ROLE_SCENE,
+            "setting_id": sid,
+            "scene_specs": {
+                **(scene_specs_setting or {}),
+                "scene_name": place_name,
+            },
+            "spatial_lock": shot_spatial_scene,
+            "time_of_day_lock": tod,
+            "style_lock": dict(film_style) if isinstance(film_style, dict) else {},
+        }
+        scene_prompt = compose_scene_specs_prompt(cfg=seed_cfg, graph=None, seed="")
         _ = (opening_cast, opening_action, ensemble_nids, lock_line_scene)
         scene_inputs = ["n_brief"]
         nodes.append(
@@ -1352,7 +1337,7 @@ def build_smart_video_graph(
             for nid in focus_char_nodes:
                 focus_names.extend(sheet_by_id.get(nid, {}).get("character_names") or [])
             focus_names = list(dict.fromkeys([n for n in focus_names if n]))
-        cast_who = ", ".join(focus_names) or "main cast"
+        cast_who = ", ".join(focus_names) or ("main cast" if characters else "no people")
         doing_line = "; ".join(
             f"{(next((c.get('name') for c in characters if str(c.get('id'))==cid), cid))}:"
             f" {cast_actions[cid]}"
@@ -1487,10 +1472,13 @@ def build_smart_video_graph(
         first_of_setting = int(shot_ord_by_setting.get(setting_id) or 0) == 0
         layout_bits = (
             f"Reference shot, setting {setting_id}: character sheets {solo_ref_list} "
-            f"for {cast_who}, then scene specs {scene_nid or 'scene'} as the room. "
-            "Place those people into that empty room for THIS storyboard shot. "
+            f"for {cast_who}, then scene specs {scene_nid or 'scene'} as the environment. "
+            "Place those people into that scene for THIS storyboard shot. "
+            "The image-number binding is appended to the video call by the system. "
             "Keep the film STYLE LOCK. "
         )
+        if not focus_cids or not scene_nid:
+            layout_bits = "Use the attached visual references for this shot. "
         if not first_of_setting:
             layout_bits += (
                 f"CONTINUATION of setting {setting_id}: same room, same faces, same clothing. "
@@ -1675,7 +1663,7 @@ def build_smart_video_graph(
             "tools": ["call_video_model", "read_upstream"],
             "delegate": "agent",
             "director_task": (
-                f"Shot {idx}: on-screen character sheets plus scene specs {scene_nid}. "
+                f"Shot {idx}: use the visual references supplied for this shot. "
                 "Write ONE positive story-form video prompt from THIS storyboard row "
                 "(start_state → action/camera/speech → end_state). "
                 "No LOCK banners, no negatives, no prior-shot paste. "

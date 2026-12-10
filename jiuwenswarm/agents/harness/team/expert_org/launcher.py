@@ -827,14 +827,16 @@ class JiuwenExpertTeamLauncher:
             _is_teammate_output,
             _truncate_team_tool_result_event,
         )
+        from jiuwenswarm.server.utils.stream_utils import decode_stream_chunk
         from jiuwenswarm.server.runtime.session.history_io import run_stream_parser
-        from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
         is_leader = _is_leader_output(chunk)
         is_teammate = _is_teammate_output(chunk)
         if not is_leader and not is_teammate:
             return None
-        parsed = await run_stream_parser(parse_stream_chunk, chunk)
+        parsed = await run_stream_parser(
+            decode_stream_chunk, chunk, projection_parent_session_id=session_id,
+        )
         if parsed is None or parsed.get("event_type") not in _TEAM_ATTRIBUTED_EVENT_TYPES:
             return None
 
@@ -1064,11 +1066,13 @@ class JiuwenExpertTeamLauncher:
         """Base Team Spec from config, then AgentGroup overlay via assembly."""
         from jiuwenswarm.agents.harness.team.team_manager import TeamManager
         from jiuwenswarm.agents.swarm.assembly import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
         from jiuwenswarm.server.runtime.extension_package_manager import (
             resolve_agent_group_display_identity,
         )
 
-        spec = TeamManager.load_default_team_spec(session_id)
+        config_base = await resolve_team_config(session_id)
+        spec = TeamManager.load_default_team_spec(session_id, config_base=config_base)
         updates: dict[str, Any] = {"team_name": team_id, "lifecycle": "persistent"}
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["agent_group_name"] = agent_group_name
@@ -1101,6 +1105,7 @@ class JiuwenExpertTeamLauncher:
             request_metadata={"mode": "team", "agent_group_name": agent_group_name},
             agent_group_name=agent_group_name,
             agent_group_package=agent_group_package,
+            config_base=config_base,
         )
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["capabilities"] = list(
