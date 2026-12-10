@@ -80,8 +80,6 @@ from jiuwenswarm.agents.harness.flash.prompt.content.skill import (
     _LOADING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
-    _REFERENCE_ON_DEMAND_CN,
-    _REFERENCE_ON_DEMAND_EN,
     _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import FLASH_TASK_SECTION
@@ -268,9 +266,6 @@ def _render_skill_protocol(ctx: PromptRenderContext) -> tuple[PromptSection, ...
         if neutralized is not None:
             execution = neutralized
     new_text = loading + "\n\n" + execution
-    # 改动7：参考按需读，追加到 skill_protocol 段末尾（纯提示词，不依赖 skill 文档改动）。
-    ref = _REFERENCE_ON_DEMAND_CN if ctx.is_cn else _REFERENCE_ON_DEMAND_EN
-    new_text = new_text + ref
     return (
         PromptSection(
             name="skill_protocol",

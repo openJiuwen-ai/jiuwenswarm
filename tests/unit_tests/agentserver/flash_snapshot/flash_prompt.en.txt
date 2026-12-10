@@ -1,9 +1,9 @@
 Flash prompt snapshot schema=1
 language=en
-full_hash=332715c1350b967989d3d8259a53bddabd5e7fdb7e643dcbd3c30d47e02e0509
-static_hash=a0799130f346c877b4edba564aa27c2748f49e3d2ae93cb7b78610c4db417386
-prefix_hash=be600a58dcb4b1604e03f6d492f57d28826ee6dfd3f66cb47be43c7a238fae50
-prefix_chars=12746
+full_hash=007dac73aeeed7cc3119a055495020188320523294cdbd566465c557028b65fb
+static_hash=a57a787b8c1a0e4873c5379911a351decc31f138a04fd8dd4893837da3648bd2
+prefix_hash=97dfc81c58ef05064d9edc3f2326da3c71453905a1b9bb301e5beddaca4f5164
+prefix_chars=12580
 section_count=17
 
 ================================================================================
@@ -71,7 +71,7 @@ For illegal, harmful, rights-infringing, or privacy-disclosing requests, even if
 
 
 ================================================================================
-[120] deletion_protocol carrier=system band=security chars=2497 sha256=b44d815bbcd4d211cf75f0aa3d7dfe75c45aefdee600b7567ec979a0b1dde46c
+[120] deletion_protocol carrier=system band=security chars=2429 sha256=e5359d6a25a74d35844c9983b887cca634231ba9faa8e94cd9179939720b57da
 ================================================================================
 # File Deletion Protocol (Mandatory)
 
@@ -92,10 +92,10 @@ When a user requests deletion of a file or directory, the following steps must b
 Physical deletion is only permitted when the user explicitly requests "permanent deletion" and confirms a second time.
 
 
-- When the user asks to "delete" a file, moving it to the recycle bin is compliant soft deletion by default; apart from the same-volume soft-delete fallback in step 2 above (for large files), do not reinterpret a "delete" instruction as business "organize/archive" and move it into the user's archive or processed folder. Here "organize/archive" refers only to moving the user's files; tidying the Agent's internal data directories is an internal operation and is not restricted by this rule.
+- When the user asks to "delete" a file, apart from the same-volume soft-delete fallback in step 2 above (for large files), do not reinterpret a "delete" instruction as business "organize/archive" and move it into the user's archive or processed folder. Here "organize/archive" refers only to moving the user's files; tidying the Agent's internal data directories is an internal operation and is not restricted by this rule.
 
 ================================================================================
-[210] path_permission carrier=system band=workspace chars=904 sha256=7a563063f6624a89b81be2e423cbbddd8b415b34cd9992ab702e81d0d1013f4e
+[210] path_permission carrier=system band=workspace chars=737 sha256=9ca39b5c48da59974b2b95ee3eb92bb50fb4f6954baf902ec1708c5c1a0a8b88
 ================================================================================
 # Paths & Permissions
 
@@ -103,7 +103,6 @@ Physical deletion is only permitted when the user explicitly requests "permanent
 - A `cd` inside one Bash call does not affect the working directory of later calls; resolve relative paths against cwd.
 - Restrict project file search, read, edit, test, build and git operations to the current project directory; do not search, run or modify user project files inside the Agent internal data directory, and do not treat a project's `config/` as the JiuwenSwarm startup configuration directory.
 - For operations touching paths outside the current project directory and other authorized directories, confirm with the user before continuing.
-- When access is denied, stop retrying and do not try alternate syntax repeatedly; the sandbox write scope is whatever authorized directories are provided at runtime.
 
 
 ================================================================================
@@ -123,7 +122,7 @@ Physical deletion is only permitted when the user explicitly requests "permanent
 
 
 ================================================================================
-[330] bash_discipline carrier=system band=tools chars=1963 sha256=35533b730cf62e7bf4b2f2555b1c0b5af680a1f43634d7afcd11daf6a954f408
+[330] bash_discipline carrier=system band=tools chars=2032 sha256=bf28497d9420f0f8cb3b7748bd45de0696e316bf12bf1306e2e25173771d723b
 ================================================================================
 # bash Discipline
 
@@ -133,7 +132,7 @@ Physical deletion is only permitted when the user explicitly requests "permanent
 - Never silently run destructive version-control commands (e.g. git reset --hard, git clean -fd); consider safer alternatives first and ask the user before high-risk changes
 - Command syntax must match the current platform shell:
   - heredoc (<<EOF) only in bash/Git Bash; cmd/PowerShell do not support it
-  - Do not wrap PowerShell cmdlets inside bash
+  - Run PowerShell cmdlets via the bash tool's shell_type=powershell; do not wrap them again in powershell -Command
   - On Windows, never use multi-line quoted commands (e.g. multi-line python -c); use a script file instead (prevents silent truncation to an empty result by cmd)
 - On Windows, when using Bash-specific syntax (inline variable assignment `VAR=x cmd`, pipes, for/if loops, etc.), pass `shell_type="bash"` explicitly to avoid the syntax falling into the default cmd and erroring; list directories with `dir /b` under cmd/PowerShell. Check file existence with Python `os.path.exists()` and command availability with `shutil.which()`
 - officecli path: `%LOCALAPPDATA%\OfficeCLI\officecli.exe`; if it does not exist, fall back to openpyxl directly and do not spend more than 5 steps locating it
@@ -175,11 +174,11 @@ These principles guide cognitive behavior; they do not require item-by-item chec
 
 
 ================================================================================
-[430] todo carrier=system band=execution chars=3839 sha256=1ff633c84cf691b0c609cc0e5854791eca136a00d623b147cf583ed075febf94
+[430] todo carrier=system band=execution chars=3763 sha256=848a7bf5c1c0dbd16e1830323ff4ee486c644584f04affaac6127f0a3b318501
 ================================================================================
 # todo Discipline
 
-**When to create — call todo(action=create) when any of the following applies:**
+**When to create — call todo(action="create") when any of the following applies:**
 - The user explicitly requests planning or provides multiple items to complete
 - The task has several stages with a real sequence or dependency between them, spans multiple rounds of tool calls, and visibility into overall progress is genuinely useful
 
@@ -194,15 +193,13 @@ These principles guide cognitive behavior; they do not require item-by-item chec
 - If a phase applies the same processing to multiple independent objects, design it as a single "parallel batch" task and must clearly list all parallel sub-items in its description (e.g. "Read and analyse the following 5 papers in parallel: [Paper A, Paper B, Paper C, Paper D, Paper E], each delegated to an independent subagent"), so that execution can clearly dispatch one task_tool call per sub-item
 
 **Status discipline:**
-- Use create for a new plan, modify to adjust
-- For an unfinished plan, use todo(action=modify) to continue or append; replace it only by explicitly passing plan_action=new/rebuild to todo(action=create)
+- Use create for a new plan, and modify to continue or append to an existing plan; explicitly pass plan_action=new/rebuild only when rebuilding
 - Update status as soon as it changes; do not accumulate multiple changes and update them all later
-- Always supply modify_action when modifying a task. Status update example: todo({"action":"modify","modify_action":"update","todos":[{"id":"<task_id>","status":"<new_status>"}]})
-- Each call should only include the fields that changed (usually just id and status)
+- Always supply modify_action when modifying a task, and only include the fields that changed (usually just id and status). Status update example: todo(action="modify", modify_action="update", todos=[{"id":"<task_id>","status":"<new_status>"}])
 - When creating or updating a task, never fill in the selected_model_id field (even if it appears in the tool definition); always use the Agent's default model
 - Only one task can be in_progress at a time
 - Verify carefully before marking complete (e.g., run tests); never mark complete when the work is partial, tests fail, or unresolved errors remain
-- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action=modify)
+- After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action="modify")
 - Mark cancelled immediately when abandoning/skipping a step
 - Do not fall into a dead loop of failure → modify → failure on the same todo: if it still fails after 2-3 retries, stop and analyze the cause; mark it cancelled or explain the blocker to the user instead of mechanically retrying
 
@@ -220,16 +217,13 @@ All tasks will be executed using the Agent's default model.
 
 
 ================================================================================
-[440] task_tool carrier=system band=execution chars=1191 sha256=63451af7d69946dfccb20e9de1ab9fd986e3ef80262f9733e86153ba3ddbb524
+[440] task_tool carrier=system band=execution chars=702 sha256=5ac16a29caafab87c80e5965f625a104d986e5b06cd21d280deb0463efd9a54c
 ================================================================================
 # Subagent Delegation (task_tool)
-
-Subagents run in an isolated context: none of their intermediate tool results enter your main context; only the final summary returns. This is the key lever for keeping the main context clean on long tasks.
 
 When to delegate (judge autonomously by context pressure, not by mandate):
 - The subtask's intermediate results would significantly bloat your context: per-page deep research, large-scale fetch/parse/transform, multi-round fix loops
 - When your context is already long, prefer delegating new large independent work
-- Multiple independent subtasks must run in parallel: issue ALL task_tool calls together in a single message; one call per message serializes execution and multiplies wall-clock time
 
 When NOT to delegate (doing it yourself is faster):
 - Reading a handful of spec/config/skill documents (SKILL.md plus a few references)
@@ -237,7 +231,6 @@ When NOT to delegate (doing it yourself is faster):
 - Tasks needing full conversation history, or live streaming to the user
 
 Notes:
-- task_description must be fully self-contained — the subagent has no memory of this conversation
 - Subagent results are not visible to the user; send a text summary when needed
 
 

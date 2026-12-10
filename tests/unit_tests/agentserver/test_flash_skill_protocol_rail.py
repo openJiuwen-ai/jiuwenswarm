@@ -23,8 +23,6 @@ from jiuwenswarm.agents.harness.flash.prompt.content.skill import (
     _LOADING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
-    _REFERENCE_ON_DEMAND_CN,
-    _REFERENCE_ON_DEMAND_EN,
     _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
@@ -112,7 +110,7 @@ def test_render_skill_protocol_uses_baked_content() -> None:
     assert len(sections) == 1
     assert sections[0].name == "skill_protocol"
     text = next(iter(sections[0].content.values()))
-    assert text == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN + _REFERENCE_ON_DEMAND_CN
+    assert text == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN
 
 
 def test_render_skill_protocol_no_source_returns_empty() -> None:
@@ -132,7 +130,7 @@ def test_render_skill_protocol_en() -> None:
     ctx = PromptRenderContext(lang="en", todo_disabled=False, source_texts={"skill_protocol": "src"})
     sections = _render_skill_protocol(ctx)
     text = next(iter(sections[0].content.values()))
-    assert text == _LOADING_EN + "\n\n" + _EXECUTION_RULES_EN + _REFERENCE_ON_DEMAND_EN
+    assert text == _LOADING_EN + "\n\n" + _EXECUTION_RULES_EN
 
 
 # ── 4. before_model_call 用 flash 自有正文替换 skill_protocol 段 ──────
@@ -146,7 +144,7 @@ async def test_before_model_call_replaces_with_baked_content() -> None:
     section = agent.system_prompt_builder.get_section("skill_protocol")
     assert section.priority == 45
     assert section.category == "cat-x"
-    assert section.content["cn"] == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN + _REFERENCE_ON_DEMAND_CN
+    assert section.content["cn"] == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN
 
 
 @pytest.mark.asyncio

@@ -238,7 +238,7 @@ FLASH_SECTION_REGISTRY: dict[int, SectionSpec] = {
                      plan="互斥组裁决；v1.2 起前置于加载（先选后加载）"),
     720: SectionSpec("技能加载规则", "system", "merged",
                      current=[("skills", 40, ":241/:307-311/:254/:279")],
-                     plan="加载入口统一 skill_tool；协议段「经验查询前置 + 加载 SKILL.md」两块并入（flash 720）"),
+                     plan="加载入口统一 skill_tool；协议段「加载 SKILL.md」块并入（flash 720）"),
     730: SectionSpec("技能执行规范", "system", "merged",
                      current=[("skill_protocol", 45, "SkillProtocolPromptRail 执行规范 9 条")],
                      plan=("执行纪律 9 条（声明步骤/必须建 todo/严格顺序/闸门/忠实/错误/降级/打断；"

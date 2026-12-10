@@ -8,6 +8,21 @@
 
 from __future__ import annotations
 
+# ── 改动7：参考按需读（治 A 技能仪式兔子洞，纯提示词层信号）。────────────────
+# 拼在 730 执行规范末尾：主路径（730 注入）与 45 段 fallback 两条路径都覆盖。
+_REFERENCE_ON_DEMAND_CN = (
+    "\n\n**参考按需读**：加载 skill 后，参考文档按当前步骤按需读取、不必在执行前一次全读。"
+    "按任务类型裁剪流程（如只读/提取任务无需走安装与交付校验），仅在生成或修改文件产物时执行必要的校验，禁止机械跑完无关流程。"
+)
+
+_REFERENCE_ON_DEMAND_EN = (
+    "\n\n**Read references on demand**: after loading a skill, read its reference documents "
+    "on demand as the current step requires, instead of reading them all up front. "
+    "Trim the flow by task type (read-only/extraction tasks do not need installation or "
+    "delivery validation); only run the necessary validation when generating or modifying a "
+    "file artifact, and do not mechanically run through unrelated steps."
+)
+
 _OVERVIEW_CN = """# 技能总则
 技能是针对特定领域任务的可复用流程包（SKILL.md + 资源）。本系统通过技能目录发现并加载技能。
 - 存在方式：下方「技能清单」列出当前已启用的技能；清单未列出的技能不常驻，需要时用 search_skill 检索。
@@ -105,6 +120,8 @@ _EXECUTION_RULES_CN = """随后按 SKILL 工作流执行；下列规范约束执
 
 ⚠️ 用户发 N 条消息 ≠ N 个并发任务；新消息**默认覆盖**旧任务，**不追加**。禁止措辞："让我先完成之前的"/"先把之前的收尾"/"两个都做"/"先 X 再 Y"（除非用户原话已明示并列）。仅凭 history 有两条任务消息就推断"用户想做两个"是错误推理。"""
 
+_EXECUTION_RULES_CN += _REFERENCE_ON_DEMAND_CN
+
 _EXECUTION_RULES_EN = """Then execute the workflow; the rules below govern execution.
 
 1. **Declare step**: By default, before each action, state your current step at the start of your reply. When a todo list exists, prefix the step name with its position in the list: `[Current Step: <index> <step name>]` (the index is the item's position in the todo list, e.g. `[Current Step: 3 Finalize style and prepare the template]`); without a todo list, use `[Current Step: <step name>]`. **You do NOT call any tool to "start" a step** — the declaration itself enters the step. If SKILL.md explicitly states that stage status and stage messages are emitted exclusively by tool events, follow that rule and you must not declare `[Current Step: ...]` or any other step message yourself.
@@ -127,6 +144,8 @@ _EXECUTION_RULES_EN = """Then execute the workflow; the rules below govern execu
    - Anything else (unrelated question, small talk, a new task, a new requirement for the same skill, explicit cancellation, unclear intent) → treat the original task as abandoned: first call `todo(action="modify")` to mark every `in_progress`/`pending` item `cancelled`, then respond to the new request. If the new request needs a skill, load it again via `skill_tool`; do not reuse the old todos.
 
 ⚠️ N user messages ≠ N parallel tasks; a new substantive message **replaces** the prior request by default — it does NOT stack. Forbidden phrasing: "let me finish the previous task first" / "let me wrap that up" / "let me do both" / "first X then Y" (unless the user's own words explicitly stated parallel intent). Inferring multiple parallel tasks purely from history is a **wrong inference** that MUST be avoided."""
+
+_EXECUTION_RULES_EN += _REFERENCE_ON_DEMAND_EN
 
 _CHOICE_CN = """# 技能选择
 - 如果需要加载技能，优先选择与当前任务情景最接近的单一技能。优先选择用户明确指定的技能。

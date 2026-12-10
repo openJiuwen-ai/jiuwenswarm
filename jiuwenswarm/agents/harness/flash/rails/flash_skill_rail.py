@@ -284,7 +284,7 @@ class FlashSkillRail(DeepAgentRail):
         # 与 manifest 无关、恒注入，只有 730 清单依赖 manifest（缺失时注入空清单提示）。
         builder.remove_section(SectionName.SKILLS)
 
-        # 720 技能加载：flash 自有完整正文（含经验查询前置，已从 shared skill_protocol 剥离）。
+        # 720 技能加载：flash 自有完整正文（已从 shared skill_protocol 剥离）。
         loading_base = _LOADING_CN if language == "cn" else _LOADING_EN
 
         # 730 技能执行规范：flash 自有 9 条执行纪律（⚠️ 已并入第 9 条）。
