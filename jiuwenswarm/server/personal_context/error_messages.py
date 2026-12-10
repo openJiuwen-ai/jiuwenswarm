@@ -9,6 +9,49 @@ import re
 from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
+_ORGANIZATION_MESSAGES = {
+    "PCS_ORGANIZATION_TIMEOUT": (
+        "整理请求超时，此错误不会触发降级。",
+        "The organization request timed out. This error does not trigger a downgrade.",
+    ),
+    "PCS_ORGANIZATION_REQUEST_FAILED": (
+        "整理请求失败，此错误不会触发降级。",
+        "The organization request failed. This error does not trigger a downgrade.",
+    ),
+    "PCS_ORGANIZATION_NO_BODY_CHANGE": (
+        "整理结果没有新增或实质修改正文。",
+        "The organization result did not add or materially edit a knowledge page.",
+    ),
+    "PCS_ORGANIZATION_EMPTY_BODY": ("整理后的正文为空。", "The organized knowledge page is empty."),
+    "PCS_ORGANIZATION_BODY_HEADING": ("整理后的正文一级标题不符合要求。", "The organized page has an invalid top-level heading count."),
+    "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION": (
+        "整理结果缺少有效的目录说明。",
+        "The organization result lacks a valid directory description.",
+    ),
+    "PCS_ORGANIZATION_DIRECTORY_NAVIGATION": ("整理后的目录导航不完整。", "The organized directory navigation is incomplete."),
+    "PCS_ORGANIZATION_DIRECTORY_CAPACITY": ("整理后的目录子项数量超出上限。", "The organized directory exceeds its child-item limit."),
+    "PCS_ORGANIZATION_MISSING_PAGE_TARGET": (
+        "正文引用的页面未生成，本轮未发布该正文。",
+        "A linked page was not generated. The referring page was not published.",
+    ),
+    "PCS_ORGANIZATION_BALANCED_RESPONSE": (
+        "补问后的整理结果仍有缺项或无效字段。",
+        "The corrected organization response still has missing or invalid entries.",
+    ),
+    "PCS_ORGANIZATION_UNASSIGNED_RESULT": (
+        "无法确认该资料对应的整理成果，本轮未发布。",
+        "The result could not be reliably assigned to this source and was not published.",
+    ),
+    "PCS_ORGANIZATION_FAILED": (
+        "整理失败，该项留待下轮重试。",
+        "Organization failed. This item remains eligible for the next collection.",
+    ),
+    "PCS_ORGANIZATION_CONFIG_INVALID": ("整理模型配置无效。", "The organization model configuration is invalid."),
+    "PCS_ORGANIZATION_AUTHORIZATION_FAILED": ("整理模型鉴权失败。", "Authentication for the organization model failed."),
+    "PCS_ORGANIZATION_RATE_LIMITED": ("整理模型请求受到限流。", "The organization model request was rate limited."),
+    "PCS_ORGANIZATION_IO_FAILED": ("整理时读写文件失败。", "A file could not be read or written during organization."),
+    "PCS_ORGANIZATION_PUBLICATION_FAILED": ("整理成果发布失败。", "The organized result could not be published."),
+}
 _MESSAGES = {
     "config_invalid": (
         "PersonalContext 配置无效，请检查来源、时间范围和采集参数。",
@@ -98,6 +141,7 @@ _MESSAGES = {
         "配置文件读写失败，请检查文件格式、磁盘空间和访问权限。",
         "Could not read or write the configuration file. Check its format, disk space and access permissions.",
     ),
+    **_ORGANIZATION_MESSAGES,
 }
 _CODE_REASONS = {
     "154000": "config_invalid",
@@ -144,6 +188,10 @@ _STAGE_BY_REASON = {
     "publish_error": "publish",
     "timeout": "timeout",
     "unknown": "unknown",
+    **dict.fromkeys(_ORGANIZATION_MESSAGES, "pipeline"),
+    "PCS_ORGANIZATION_TIMEOUT": "timeout",
+    "PCS_ORGANIZATION_CONFIG_INVALID": "config",
+    "PCS_ORGANIZATION_PUBLICATION_FAILED": "publish",
 }
 _EMPTY_DIAGNOSTICS = {"code": "", "stage": ""}
 
@@ -153,10 +201,14 @@ def _resolve_error_key(error: object, reason: str | None = None) -> str:
     if isinstance(error, Mapping):
         code = error.get("code")
         status = error.get("status")
+        message = error.get("message")
     else:
         code = getattr(error, "code", None)
         status = getattr(getattr(error, "status", None), "name", None)
         reason = reason or getattr(error, "pcs_reason", None)
+        message = error if isinstance(error, str) else getattr(error, "message", None)
+    if isinstance(message, str) and message in _ORGANIZATION_MESSAGES:
+        return message
     if isinstance(error, str):
         # BaseError.__str__ uses this exact wire-independent numeric prefix.
         match = re.match(r"^\[(\d+)\] ", error)
