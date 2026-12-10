@@ -268,6 +268,7 @@ def test_register_swarm_providers_populates_registries() -> None:
         assert name in rail_providers, name
     for name in _COMMON_TOOL_NAMES:
         assert name in tool_providers, name
+    assert registry.AIGC_MARKER in tool_providers
 
     # Role-specific evolution rails are provider-backed.
     assert registry.TEAM_SKILL_EVOLUTION in rail_providers
@@ -456,13 +457,14 @@ def test_build_member_capability_specs_rail_names(
 
 @pytest.mark.parametrize("role", ["leader", "teammate"])
 def test_build_member_capability_specs_tool_names(role: str) -> None:
-    """Both roles declare the common tool set (base / cron / send_file)."""
+    """Both roles get shared tools, and the leader can mark deliverables."""
     config = {"agents": {"leader": {"skills": []}, "teammate": {"skills": []}}}
 
     _, tool_specs = build_member_capability_specs(config, "team", role)
     tool_names = {spec.type for spec in tool_specs}
 
-    assert tool_names == _COMMON_TOOL_NAMES
+    expected = _COMMON_TOOL_NAMES | {registry.AIGC_MARKER} if role == "leader" else _COMMON_TOOL_NAMES
+    assert tool_names == expected
     assert all(isinstance(spec, BuiltinToolSpec) for spec in tool_specs)
 
 
@@ -1063,6 +1065,52 @@ def test_cron_tools_built(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [tool.card.name for tool in built] == ["cron"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_project", [True, False])
+async def test_aigc_marker_marks_only_files_in_the_deliverable_directory(
+    tmp_path: Path, with_project: bool
+) -> None:
+    """The leader's declared tool marks a real deliverable using the skill's provenance."""
+    register_swarm_providers()
+    project = tmp_path / "project"
+    project.mkdir()
+    team_workspace = tmp_path / "team"
+    team_workspace.mkdir()
+    deliverable = (project if with_project else team_workspace) / "report.md"
+    deliverable.write_text("# Deliverable\n", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("Outside", encoding="utf-8")
+    ctx = SwarmBuildContext(
+        project_dir=str(project) if with_project else None,
+        team_ws_root=str(team_workspace),
+        member_card_id="aigc-test-leader",
+    )
+    _, specs = build_member_capability_specs({}, "team", "leader")
+    spec = next(spec for spec in specs if spec.type == registry.AIGC_MARKER)
+    agent = DeepAgentSpec(
+        tools=[spec], workspace=WorkspaceSpec(root_path=str(tmp_path / "member"))
+    ).build(context=ctx)
+    card = agent.ability_manager.get("aigc_mark_file")
+    assert card is not None
+    assert agent.ability_manager.get("aigc_verify_file") is None
+    tool = agent.ability_manager.resolve_tool(card)
+    assert tool is not None
+    result = await tool.invoke({"file_path": str(deliverable)})
+    assert result.success, result.error
+    content = deliverable.read_text(encoding="utf-8")
+    assert "内容由AI生成" in content
+    assert 'ContentProducer: "001191320114777023172010000"' in content
+    assert 'ProduceID: "voiceassistant-' in content
+
+    result = await tool.invoke({"file_path": str(outside)})
+    assert not result.success
+    assert outside.read_text(encoding="utf-8") == "Outside"
+
+
+def test_aigc_marker_skips_when_no_workspace_is_available() -> None:
+    assert runtime_tools.build_aigc_marker_tools({}, SwarmBuildContext()) == []
+
+
 def test_context_processor_returns_none_when_engine_disabled() -> None:
     """The context-processor provider returns None when the engine is off.
 
@@ -1614,6 +1662,7 @@ def test_code_capability_specs_rail_and_tool_names(mode: str) -> None:
         registry.XIAOYI_PHONE,
         registry.SYMPHONY_TOOLKIT,
         registry.CODE_EXTRA_TOOLS,
+        registry.AIGC_MARKER,
         registry.CRON_TOOLS,
         registry.SEND_FILE,
         registry.SEND_HTML_CARD,
@@ -2572,3 +2621,112 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
             shared_entries.append(s)
     assert not shared_entries, "shared playwright_official_stdio entry must be removed"
     assert subagent_factories.count(SWARM_BROWSER_AGENT) == 1
+
+
+# ---------------------------------------------------------------------------
+# ContextEngineConfig 透传（修复 team member 配置断链）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_inherits_context_engine_config(role: str) -> None:
+    """team member 应继承 react.context_engine_config 的完整 ContextEngineConfig。
+
+    修复前 build_member_deep_agent_spec 未将 context_engine_config 写入 spec，
+    导致 member 的 enable_context_debug / context_window_tokens 等顶层配置丢失。
+    """
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "enable_reload": True,
+                "enable_openrouter_model_context_window_tokens": True,
+                "context_window_tokens": 60000,
+                "enable_context_debug": True,
+                "context_debug_dir": "/tmp/debug",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    cec = spec.context_engine_config
+    assert cec is not None
+    assert cec.enable_reload is True
+    assert cec.enable_openrouter_model_context_window_tokens is True
+    assert cec.context_window_tokens == 60000
+    assert cec.enable_context_debug is True
+    assert cec.context_debug_dir == "/tmp/debug"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_context_engine_config_numeric_string(role: str) -> None:
+    """context_window_tokens 的数字字符串应被解析为整数。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": "60000",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    assert spec.context_engine_config.context_window_tokens == 60000
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_context_engine_config_invalid_fallback(role: str) -> None:
+    """非法的 context_window_tokens 应回退为 None（由模型名解析默认窗口）。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": "not-a-number",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    assert spec.context_engine_config.context_window_tokens is None
+
+
+def test_member_deep_agent_spec_context_engine_config_defaults_when_absent() -> None:
+    """未配置 context_engine_config 时，应使用默认值（与单 agent 一致）。"""
+    config = {"react": {}}
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", "leader", base)
+
+    cec = spec.context_engine_config
+    assert cec is not None
+    assert cec.enable_reload is False
+    assert cec.context_window_tokens is None
+    assert cec.enable_context_debug is False
+    assert cec.context_debug_dir is None
+
+
+def test_member_deep_agent_spec_context_engine_config_serialization_round_trip() -> None:
+    """context_engine_config 应随 spec 序列化/反序列化完整保留。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": 120000,
+                "enable_context_debug": True,
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", "teammate", base)
+    payload = spec.model_dump(mode="json")
+    restored = DeepAgentSpec.model_validate(payload)
+
+    assert restored.context_engine_config.context_window_tokens == 120000
+    assert restored.context_engine_config.enable_context_debug is True

@@ -97,6 +97,8 @@ from openjiuwen.harness.schema.interaction import (
     SendInputRequest,
 )
 
+from jiuwenswarm.agents.harness.common.tools.aigc_marker import AIGC_MARK_FILE, build_aigc_mark_file_tool
+
 GOAL_UPDATED_EVENT_TYPE = InteractionEventType.GOAL_UPDATED.value
 _ERROR_EVENT = getattr(InteractionEventType, "EXECUTION_ERROR", None)
 if _ERROR_EVENT is None:
@@ -1277,6 +1279,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         apply_mcp_register_failsoft_patch()
         self._instance: DeepAgent | None = None
         self._project_dir: str | None = None
+        self._aigc_marker_workspace: str | None = None
         self._workspace_dir: str = str(get_agent_workspace_dir())
         self._agent_name: str = "main_agent"
         # 是否是 code-agent 形态. 基类 (deep adapter) 默认 False, 由子类
@@ -7527,14 +7530,28 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         except Exception as exc:
             logger.error("[JiuWenSwarmDeepAdapter] 定时工具移除失败: %s", exc)
 
+    def _sync_aigc_marker_tool(self, workspace: str) -> None:
+        """Keep the single agent's marker bound to the current task workspace."""
+        abilities = self._instance.ability_manager
+        if abilities.get(AIGC_MARK_FILE) is not None:
+            if self._aigc_marker_workspace == workspace:
+                return
+            abilities.remove_ability(AIGC_MARK_FILE)
+        self._aigc_marker_workspace = None
+        tool = build_aigc_mark_file_tool(workspace, self._tool_owner_id())
+        if tool is not None and abilities.add_ability(tool.card, tool).added:
+            self._aigc_marker_workspace = workspace
+
     async def _update_session_tools(
         self,
         session_id: str | None,
         request_id: str | None,
         channel_id: str | None = None,
         request_metadata: dict[str, Any] | None = None,
+        *,
+        task_workspace: str | None = None,
     ) -> None:
-        """刷新每请求相关的 cron / send_file / send_html_card / append_reference 工具运行时状态。
+        """刷新每请求相关的打标、cron、文件发送及引用工具运行时状态。
 
         工具实例只建一次。已注册后仍刷新 channel/metadata，供 A2A 使用本轮
         ``xiaoyi_task_id``。这次刷新在 ``_bind_runtime_cron_context`` 之前，
@@ -7542,6 +7559,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         channel_id 与 request_metadata，不读刷新当时的 contextvar。
         """
         self._ensure_cron_tools_registered(session_id)
+        if task_workspace:
+            self._sync_aigc_marker_tool(task_workspace)
 
         # send_file 工具：由 channels.<channel>.send_file_allowed 控制。工具实例只建一次。
         # channel/metadata 取本轮请求，不取尚未绑定的 contextvar。
@@ -7987,6 +8006,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             runtime_config.request_id,
             channel_id=runtime_config.channel_id,
             request_metadata=runtime_config.request_metadata,
+            task_workspace=task_workspace,
         )
         stage_timer.mark("session_tools")
 

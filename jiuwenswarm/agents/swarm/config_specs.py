@@ -59,6 +59,9 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
 from jiuwenswarm.agents.swarm import registry
 from jiuwenswarm.agents.swarm.providers import tools as _tools
 from jiuwenswarm.common.mode_profiles import member_profile_for_canonical
+from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+    _deep_agent_context_engine_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +85,20 @@ def _kv_cache_affinity_config(config: dict[str, Any]) -> KVCacheAffinityConfig:
         enable_kv_cache_release=bool(raw.get("enable_kv_cache_release", False)),
         enable_kv_cache_affinity=affinity_enabled,
     )
+
+
+def _member_context_engine_config(config: dict[str, Any]) -> Any:
+    """从 team 配置提取 member 的 ContextEngineConfig，复用单 agent 解析逻辑。
+
+    单 agent 路径通过 ``create_deep_agent(..., context_engine_config=...)``
+    将 ``react.context_engine_config`` 完整传入；team 路径此前只把该配置
+    作为 ``ContextProcessorRail`` 的 processor 参数，未写入 member 的
+    ``DeepAgentSpec.context_engine_config``，导致 ``context_window_tokens``、
+    ``enable_context_debug`` 等顶层字段丢失。本函数复用单 agent 的解析
+    函数，一次性补齐所有 ContextEngine 顶层配置。
+    """
+    react = _config_section(config, "react")
+    return _deep_agent_context_engine_config(react)
 
 
 # Rails common to both roles, in mount order. Each entry is a ``swarm.*``
@@ -658,8 +675,12 @@ def build_member_capability_specs(
         A ``(rails_specs, tool_specs)`` tuple of openjiuwen specs.
     """
     if _is_code_mode(mode) or _is_design_mode(mode):
-        return _build_code_capability_specs(config, mode, role, enable_permissions=enable_permissions)
-    return _build_team_capability_specs(config, role, enable_permissions=enable_permissions)
+        rails, tools = _build_code_capability_specs(config, mode, role, enable_permissions=enable_permissions)
+    else:
+        rails, tools = _build_team_capability_specs(config, role, enable_permissions=enable_permissions)
+    if role == "leader":
+        tools.append(BuiltinToolSpec(type=registry.AIGC_MARKER))
+    return rails, tools
 
 
 def _is_subagent_enabled(sub_cfg: Any) -> bool:
@@ -800,6 +821,7 @@ def build_member_deep_agent_spec(
         "tools": merged_tools,
         "mcps": merged_mcps,
         "kv_cache_affinity_config": _kv_cache_affinity_config(config),
+        "context_engine_config": _member_context_engine_config(config),
     }
     if role == "leader":
         # Leaders use the team task board (create_task / view_task / update_task).
