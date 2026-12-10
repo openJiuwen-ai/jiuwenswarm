@@ -350,7 +350,7 @@ _DESIGN_LEADER_SYSTEM_PROMPT = (
     "designer_node_run 返回 upstream not ready 也按这条如实告诉用户，不要说已启动。"
     "上游已有产出时，patch 完直接 designer_node_run 这个 BGM 节点（只跑它，不必再问）；"
     "BGM 要混进成片还需重跑成片节点，跑完 BGM 后询问用户是否重跑成片。"
-    "节点结果是静音占位（placeholder / no music API）说明音频生成没开，提示用户在 设置→实验功能→设计模式 打开「音频生成」并配置模型。"
+    "节点结果是静音占位（placeholder / no music API）说明音乐生成没开，提示用户在 设置→实验功能→设计模式 打开「音乐生成」并配置模型。"
     "\n详细创作规则见你的成员设定（team-context）。"
 )
 

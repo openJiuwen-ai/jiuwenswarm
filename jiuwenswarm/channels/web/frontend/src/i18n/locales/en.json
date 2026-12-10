@@ -537,7 +537,7 @@
       "generate": "Generate",
       "material": "Asset",
       "removeMaterial": "Remove asset",
-      "promptPlaceholder": "This clip's prompt; sent to the model with the reference images above",
+      "promptPlaceholder": "This node's content description; sent to the model",
       "promptHint": "Prompt for this node's subagent. You can optionally edit it before generating; the subagent may still refine it based on the project.",
       "sceneReferenceMissing": "The original scene card is gone; this run will generate without a scene reference, so the environment may differ between shots.",
       "editPlaceholder": "Edit text content…",
@@ -626,7 +626,7 @@
       "node": {
         "image": "Image",
         "video": "Video",
-        "audio": "Audio",
+        "audio": "Music",
         "comfyui": "ComfyUI"
       }
     },
@@ -1599,7 +1599,7 @@
       "videoConfigTitle": "Configure video understanding model",
       "videoGenConfigTitle": "Configure video generation model",
       "visualGenConfigTitle": "Configure visual generation model",
-      "musicGenConfigTitle": "Configure audio generation model",
+      "musicGenConfigTitle": "Configure music generation model",
       "toggleCapability": "Toggle {{name}} capability",
       "saveAndEnable": "Save and enable",
       "savedRestartRequired": "Saved; takes effect after restart.",
@@ -2007,7 +2007,7 @@
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
       },
       "music_gen_enabled": {
-        "title": "Audio generation",
+        "title": "Music generation",
         "description": "Generate background music (BGM) for the design canvas: planning adds a BGM node and compose mixes it in; disabling it keeps the saved model configuration."
       },
       "progressive_tool_optimize": {

@@ -537,7 +537,7 @@
       "generate": "生成",
       "material": "素材",
       "removeMaterial": "移除素材",
-      "promptPlaceholder": "本片段画面描述，将与上方参考图一起发给模型",
+      "promptPlaceholder": "本节点的内容描述，将发给模型",
       "promptHint": "发给该节点子代理的提示词。生成前可选编辑；子代理仍可能根据项目情况微调细节。",
       "sceneReferenceMissing": "原场景卡片已丢失，本次生成将不使用场景参考，环境可能与其他镜头不一致。",
       "editPlaceholder": "编辑文本内容…",
@@ -626,7 +626,7 @@
       "node": {
         "image": "图片",
         "video": "视频",
-        "audio": "音频",
+        "audio": "音乐",
         "comfyui": "ComfyUI"
       }
     },
@@ -1599,7 +1599,7 @@
       "videoConfigTitle": "配置视频理解模型",
       "videoGenConfigTitle": "配置视频生成模型",
       "visualGenConfigTitle": "配置图像生成模型",
-      "musicGenConfigTitle": "配置音频生成模型",
+      "musicGenConfigTitle": "配置音乐生成模型",
       "toggleCapability": "切换{{name}}能力",
       "saveAndEnable": "保存并启用",
       "savedRestartRequired": "配置已保存，重启后生效。",
@@ -2007,7 +2007,7 @@
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
       },
       "music_gen_enabled": {
-        "title": "音频生成",
+        "title": "音乐生成",
         "description": "为设计画布生成背景音乐（BGM）：规划时自动加入 BGM 节点，成片时混入；关闭后仍保留已保存的模型配置。"
       },
       "progressive_tool_optimize": {
