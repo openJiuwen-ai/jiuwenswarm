@@ -203,6 +203,7 @@
     "test:agent-editor-unsaved-tab-guard": "node --test tests/agentEditorUnsavedTabGuard.test.mjs",
     "test:skill-graph-panel": "esbuild tests/fixtures/skillGraphPanel.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} --outfile=node_modules/.cache/skill-graph-panel/panel.mjs && node --test tests/skillGraphPanel.test.mjs",
     "test:skill-card-export": "node --test tests/skillCardExport.test.mjs",
+    "test:request-id": "esbuild src/services/requestId.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/request-id/requestId.mjs && node --test tests/requestId.test.mjs",
     "test:skill-hub-endpoint": "node --test tests/skillHubEndpointContract.test.mjs",
     "test:enterprise-skill-source-install": "esbuild src/features/EnterpriseSkillSourcePanel/installMetadata.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/enterprise-skill-source-install/installMetadata.mjs && node --test tests/enterpriseSkillSourceInstallMetadata.test.mjs",
     "test:enterprise-skill-upload": "esbuild tests/fixtures/enterpriseSkillUploadExports.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/enterprise-skill-upload/exports.mjs --define:import.meta.env={} && node --import ./tests/fixtures/skillUploadGlobals.mjs --test tests/enterpriseSkillUpload.test.mjs",

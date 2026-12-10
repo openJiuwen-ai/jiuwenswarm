@@ -14,6 +14,7 @@ import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { buildRuntimeIdentityHeaders } from './runtimeScope';
 import { createSessionEventGate } from './sessionEventGate';
+import { createRequestIdGenerator } from './requestId';
 import { PauseBufferHook, PAUSABLE_STREAM_EVENTS } from './webClient';
 import { withExpertUiLanguage } from './expertUiLanguage';
 import { withSwarmChatSurface } from './swarmChatSurface';
@@ -738,7 +739,7 @@ export class WebHttpClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private streamEventFilter: ((event: WsEvent) => boolean) | null = null;
   private pauseBufferHook: PauseBufferHook | null = null;
   private readonly sessionEventGate = createSessionEventGate((event) => {
@@ -1719,8 +1720,7 @@ export class WebHttpClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    return `req_${Date.now().toString(36)}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(
