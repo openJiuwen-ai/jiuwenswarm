@@ -1381,7 +1381,8 @@ class DesignerGraphToolkit:
             waiting: list[str] = []
             completed: list[str] = []
             required = compose_required_predecessor_ids(
-                self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
+                self.ctx.graph if isinstance(self.ctx.graph, dict) else {},
+                self.ctx.node_id,
             )
             if not required:
                 required = [
