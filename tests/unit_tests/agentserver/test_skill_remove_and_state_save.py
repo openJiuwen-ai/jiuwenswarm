@@ -451,6 +451,36 @@ def test_remove_skill_installation_entity_raises_when_ledger_save_fails(
     assert manager.list_skill_installations() == []
 
 
+def test_marketplace_toggle_reports_persist_failure_and_rolls_back(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ledger write must not leave the toggle flipped in memory."""
+    assert manager._add_marketplace(
+        {"name": "mkt", "url": "https://example.invalid/mkt.git", "enabled": True}
+    ) is True
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    result = asyncio.run(
+        manager.handle_skills_marketplace_toggle({"name": "mkt", "enabled": False})
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == ERROR_SKILL_STATE_SAVE_FAILED
+    assert manager._get_marketplaces()[0]["enabled"] is True
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    retry = asyncio.run(
+        manager.handle_skills_marketplace_toggle({"name": "mkt", "enabled": False})
+    )
+    assert retry["success"] is True
+    assert manager._get_marketplaces()[0]["enabled"] is False
+
+
 def test_plugin_disable_reports_save_failure_instead_of_missing(
     manager: SkillManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
