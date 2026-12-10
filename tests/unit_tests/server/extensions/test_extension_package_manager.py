@@ -45,6 +45,47 @@ def _run(coro):
     return _asyncio.run(coro)
 
 
+def test_marketplace_status_updates_preserve_content_update_time(
+    extension_workspace: Path,
+) -> None:
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=False, source="local", update_time=123
+    )
+
+    catalog.upsert_plugin_marketplace_entry("demo", installed=True, source="local")
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 123
+
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=True, source="local", update_time=456
+    )
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 456
+
+
+def test_marketplace_zero_update_time_stays_unknown(extension_workspace: Path) -> None:
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=True, source="hub", update_time=0
+    )
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 0
+
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "demo"
+    pkg.mkdir(parents=True)
+    (pkg / "manifest.json").write_text(
+        json.dumps(
+            {
+                "package_type": "plugin",
+                "id": "demo",
+                "update_time": 1_700_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    card = next(card for card in catalog.list_plugin_packages({}) if card["id"] == "demo")
+    assert card["update_time"] == 1_700_000_000_000
+
+
 def test_package_avatar_thumbnail_stays_inside_package(tmp_path: Path) -> None:
     package_dir = tmp_path / "expert"
     package_dir.mkdir()
@@ -1597,7 +1638,7 @@ class TestCreateInstallUninstall:
         entry = next(e for e in marketplace_entries(kind) if e["id"] == "mine")
         assert entry["installed"] is False
         assert entry["source"] == "local"
-        assert set(entry) == {"id", "source", "installed"}
+        assert set(entry) == {"id", "source", "installed", "updated_at_ns", "update_time"}
         assert "mcps" not in manifest
 
     @pytest.mark.parametrize("kind", _KINDS)

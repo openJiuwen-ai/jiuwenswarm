@@ -58,10 +58,11 @@ def _rename_project(
         return None, "default project cannot be renamed", "FORBIDDEN"
     try:
         updated = project_store.rename_project(project_id, name)
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
+    except project_store.ProjectDirConflict:
+        # 可见项目不能与同目录的可见项目同名,否则与创建时的规则不一致
+        return None, "project name already exists in this directory", "CONFLICT"
     if updated is None:
         return None, "project not found", "NOT_FOUND"
     return {
@@ -97,6 +98,14 @@ def _pin_project(
     }, None, None
 
 
+def _remove_empty_dir(path: str) -> None:
+    """Remove *path* only while it is an empty directory; never raise."""
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
 def _create_project(
     params: dict[str, Any], channel_id: str
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -118,26 +127,36 @@ def _create_project(
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:
         return None, f"invalid work_mode: {params.get('work_mode')!r}", mode_error
+    generated_project_dir = False
     if not project_dir:
         try:
             project_dir = project_store.resolve_default_project_dir(name, work_mode)
         except ValueError as exc:
             return None, str(exc), "BAD_REQUEST"
         try:
+            # A directory left by an earlier failed request is reused as is.
+            generated_project_dir = not os.path.isdir(project_dir)
             os.makedirs(project_dir, exist_ok=True)
         except OSError as exc:
             return None, f"failed to create project directory: {exc}", "INTERNAL_ERROR"
 
+    registered = False
     try:
         project, restored = project_store.create_project_checked(
             name, project_dir, work_mode
         )
+        registered = True
     except project_store.ProjectDirConflict:
-        return None, "project_dir already exists", "CONFLICT"
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
+        # 仅剩「同 work_mode 下同名同目录的可见项目」这一种重复创建,提示换名
+        return None, "project name already exists in this directory", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
+    finally:
+        # A rejected registration must not leave the directory this request
+        # generated behind. A directory that already existed, or has since
+        # received files, is not ours to remove.
+        if generated_project_dir and not registered:
+            _remove_empty_dir(project_dir)
 
     if not restored and project.work_mode == "code":
         try:
@@ -396,12 +415,13 @@ def _restore_project(
     affected = _count_project_conversations(project_id)
     try:
         restored = project_store.restore_project(project_id)
-    except project_store.ProjectNameConflict:
-        # 与撤销归档的连带恢复(session_archive._restore_hidden_project)同码,
-        # 前端用同一套 i18n 文案提示"先重命名占用方再重试"。
+    except project_store.ProjectDirConflict:
+        # 同目录已有同名可见项目,恢复后会与它无法区分。与撤销归档的连带恢复
+        # (session_archive._restore_hidden_project)保持同一错误码,前端用同一套
+        # i18n 文案提示"先重命名占用方再重试"。
         return (
             None,
-            "a project with this name exists; rename it before restoring",
+            "a project with this name exists in this directory; rename it before restoring",
             "PROJECT_NAME_CONFLICT",
         )
     if restored is None:

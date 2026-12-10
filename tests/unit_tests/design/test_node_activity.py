@@ -4,7 +4,6 @@ from jiuwenswarm.common.schema.designer_graph import (
     ACTIVITY_KIND_STAGE,
     ACTIVITY_KIND_THINKING,
     ACTIVITY_KIND_TOOL_CALL,
-    LEADER_NODE_ID,
     NODE_STATUS_RUNNING,
     apply_node_activity,
     normalize_node_state,
@@ -75,11 +74,11 @@ def test_activity_publish_throttles() -> None:
     assert should_publish("run_a", "n_1", now=1400) is True
 
 
-def test_apply_run_activity_creates_leader_state() -> None:
+def test_apply_run_activity_updates_node_state() -> None:
     run = {"run_id": "run_1", "node_states": {}}
-    apply_run_activity(run, LEADER_NODE_ID, kind=ACTIVITY_KIND_STAGE, text="reading brief")
-    assert run["node_states"][LEADER_NODE_ID]["status"] == NODE_STATUS_RUNNING
-    assert run["node_states"][LEADER_NODE_ID]["activity"]["text"]
+    apply_run_activity(run, "n_brief", kind=ACTIVITY_KIND_STAGE, text="reading brief", status=NODE_STATUS_RUNNING)
+    assert run["node_states"]["n_brief"]["status"] == NODE_STATUS_RUNNING
+    assert run["node_states"]["n_brief"]["activity"]["text"]
 
 
 def test_tool_result_activity_text_keeps_progress_lines_readable() -> None:

@@ -17,6 +17,9 @@ class HubSearchRequest:
     query: str = ""
     page: int = 1
     page_size: int = 100
+    category_id: str = ""
+    order_by: str = ""
+    desc: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,14 @@ class HubAssetSummary:
     tags: tuple[str, ...]
     package_name: str = ""
     category_name: str = ""
+    category_id: str = ""
+    update_time: int = 0
+    publisher_name: str = ""
+    install_count: int = 0
+    view_count: int = 0
+    like_count: int = 0
+    star_count: int = 0
+    hot_score: float = 0.0
 
 
 def hub_asset_matches_visible_query(item: HubAssetSummary, query: str) -> bool:
@@ -95,6 +106,13 @@ class HubAssetDetail:
     permissions: tuple[str, ...] = ()
     has_server_script: bool | None = None
     checksum_sha256: str = ""
+    update_time: int = 0
+    publisher_name: str = ""
+    install_count: int = 0
+    view_count: int = 0
+    like_count: int = 0
+    star_count: int = 0
+    hot_score: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

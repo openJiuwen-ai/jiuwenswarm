@@ -39,13 +39,3 @@ export function resolveDesignerDisplayedModel(
     ?? usable[0]
     ?? null;
 }
-
-export function designerModelLabel(
-  models: ModelEntry[],
-  selectedModelName: string | null,
-  defaultModelName: string | null,
-  selectedModelId?: string | null,
-): string {
-  const hit = resolveDesignerDisplayedModel(models, selectedModelName, defaultModelName, selectedModelId);
-  return String(hit?.alias || hit?.model_name || '').trim();
-}

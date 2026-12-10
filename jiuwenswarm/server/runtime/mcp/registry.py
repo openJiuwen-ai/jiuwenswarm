@@ -145,6 +145,7 @@ def _validate_custom_name(name: str) -> str:
 _MCP_ROOT = "mcp"
 _PACKAGES_SUBDIR = "mcp_builtins"
 _HUB_PACKAGES_SUBDIR = "mcp_hub"
+_LOCAL_PACKAGES_SUBDIR = "mcp_local"
 
 # Thin re-exports so existing call sites (and tests that patch
 # registry._load_json) keep working after load_json moved to paths.py.
@@ -165,13 +166,32 @@ def _hub_packages_dir() -> Path:
     return _mcp_root() / _HUB_PACKAGES_SUBDIR
 
 
-def _package_roots() -> tuple[Path, Path]:
-    return _packages_dir(), _hub_packages_dir()
+def _local_packages_dir() -> Path:
+    return _mcp_root() / _LOCAL_PACKAGES_SUBDIR
+
+
+def local_packages_dir() -> Path:
+    """Return the directory holding user-imported MCP packages."""
+    return _local_packages_dir()
+
+
+def _package_roots() -> tuple[Path, Path, Path]:
+    return _packages_dir(), _hub_packages_dir(), _local_packages_dir()
 
 
 def resolve_package(name: str) -> McpPackageManifest | None:
     """Resolve a local MCP package for callers outside the registry."""
     return _resolve_package(name)
+
+
+def package_root_source(package: McpPackageManifest) -> str:
+    """Public source of a package, decided solely by its root directory."""
+    parent = package.root.parent.name
+    if parent == _HUB_PACKAGES_SUBDIR:
+        return "hub"
+    if parent == _LOCAL_PACKAGES_SUBDIR:
+        return "local"
+    return "builtin"
 
 
 def list_local_packages() -> list[McpPackageManifest]:
@@ -350,6 +370,50 @@ def _package_icon_url(package: McpPackageManifest) -> str | None:
     return url or None
 
 
+def _manifest_update_time(package: McpPackageManifest) -> int:
+    """Content update time: manifest value, else manifest.json mtime."""
+    raw_value = package.raw.get("update_time") if isinstance(package.raw, dict) else None
+    from jiuwenswarm.server.runtime.marketplace.listing import normalize_timestamp
+
+    value = normalize_timestamp(raw_value)
+    if value:
+        return value
+    try:
+        return (package.root / "manifest.json").stat().st_mtime_ns // 1_000_000
+    except OSError:
+        return 0
+
+
+def _manifest_tags(meta: dict[str, Any]) -> tuple[list[str], list[dict[str, str]]]:
+    raw_tags = meta.get("tags")
+    if not isinstance(raw_tags, list):
+        return [], []
+    plain: list[str] = []
+    localized: list[dict[str, str]] = []
+    for tag in raw_tags:
+        if isinstance(tag, dict):
+            zh = str(tag.get("zh") or "")
+            en = str(tag.get("en") or "")
+            if zh or en:
+                plain.append(zh or en)
+                localized.append({"zh": zh, "en": en})
+        elif isinstance(tag, str) and tag.strip():
+            plain.append(tag.strip())
+            localized.append({"zh": tag.strip(), "en": tag.strip()})
+    return plain, localized
+
+
+def normalize_record_update_time(record: dict[str, Any]) -> int:
+    """Normalize a state.json custom record's content update time."""
+    from jiuwenswarm.server.runtime.marketplace.listing import normalize_timestamp
+
+    for key in ("update_time", "updated_at_ms", "updated_at_ns"):
+        value = record.get(key)
+        if value not in (None, ""):
+            return normalize_timestamp(value)
+    return 0
+
+
 def _build_summary(
     name: str,
     package: McpPackageManifest,
@@ -374,15 +438,31 @@ def _build_summary(
     # Icon: source meta.icon is unreliable (mostly unset); resolve the
     # manifest-declared image to a signed HTTP URL so catalogs stay small.
     icon = _package_icon_url(package)
+    tags, tags_i18n = _manifest_tags(meta)
+    display_name = meta.get("display_name") or meta.get("name") or meta.get("name_zh") or name
+    display_name_i18n = meta.get("display_name_i18n")
+    if not isinstance(display_name_i18n, dict) or not display_name_i18n:
+        en_name = meta.get("display_name_en") or display_name
+        display_name_i18n = {"zh": display_name, "en": en_name}
     return {
+        "id": name,
+        "package_name": name,
         "name": name,
         # 中文名优先：display_name > name(中文) > name_zh > 包名
-        "display_name": meta.get("display_name") or meta.get("name") or meta.get("name_zh") or name,
-        "display_name_i18n": meta.get("display_name_i18n", {}),
+        "display_name": display_name,
+        "display_name_i18n": display_name_i18n,
         # 中文描述优先（索引里 description_zh 是干净中文，description 是英文）
         "description": meta.get("description_zh") or meta.get("description", ""),
+        "description_i18n": {
+            "zh": str(meta.get("description_zh") or meta.get("description") or ""),
+            "en": str(meta.get("description_en") or meta.get("description") or ""),
+        },
         "category": meta.get("category", ""),
         "integration_type": integration_type,
+        "editable": False,
+        "update_time": _manifest_update_time(package),
+        "tags": tags,
+        "tags_i18n": tags_i18n,
         "connection_state": connection_state,
         "has_bundled_skills": bool(bundled),
         "icon": icon,
@@ -391,7 +471,13 @@ def _build_summary(
         # button visibility — only customize MCPs are editable.
         # Manifest 中的 source 只用于资产描述，不决定运行时来源。目录是
         # 唯一可信来源，避免 Hub 包伪装成预置包或预置包被错误标成 Hub。
-        "source": "hub" if package.root.parent.name == _HUB_PACKAGES_SUBDIR else "built_in",
+        "source": (
+            "hub"
+            if package.root.parent.name == _HUB_PACKAGES_SUBDIR
+            else "local"
+            if package.root.parent.name == _LOCAL_PACKAGES_SUBDIR
+            else "builtin"
+        ),
         # 连接状态用 connection_state 单字段表达；会话级启用走 chat.send 的
         # ``mcp`` 字段（非持久 flag），不在此返回 enabled/connected 冗余字段。
     }
@@ -482,11 +568,11 @@ _MCP_LIST_FILTERS = ("builtin", "local")
 def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
     """List MCPs as summaries, scoped by ``mcp_filter``.
 
-    - ``builtin``: 全部预置（marketplace 包目录）MCP，含各自连接状态徽标。
-      列表页「预置」tab 用它。
-    - ``local``: 所有自定义 MCP（registered+connected，自定义默认已安装）+
-      已连接的预置 MCP。会话页 MCP 选择器用它——会话级启用只对 connected
-      有意义，且自定义 MCP 一旦创建即视为已安装。
+    - ``builtin``: 仅预置货架（marketplace 包目录，不含用户上传的 mcp_local），
+      含各自连接状态徽标。
+    - ``local``: 用户上传包（mcp_local）+ 已连接的预置/Hub MCP + 自定义 MCP
+      （registered+connected，自定义默认已安装）。「我的」与会话页选择器用它——
+      会话级启用只对 connected 有意义。
 
     其余值按 ``builtin`` 兜底。
     """
@@ -508,8 +594,12 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
             key=lambda item: (priority.get(item.package_id, 1), item.package_id),
         ):
             name = package.package_id
-            # local: 只返回已连接的预置 MCP（会话页只需可启用集合）。
-            if f == "local" and name not in connected:
+            is_local_package = package.root.parent.name == _LOCAL_PACKAGES_SUBDIR
+            # builtin scope is the preset shelf only; uploaded packages live in mine.
+            if f == "builtin" and is_local_package:
+                continue
+            # local: connected presets plus every uploaded package.
+            if f == "local" and not is_local_package and name not in connected:
                 continue
             meta = _index_entry_from_package(package)
             out.append(_build_summary(name, package, meta, connected, connecting))
@@ -535,15 +625,26 @@ def list_marketplace_mcps(mcp_filter: str = "builtin") -> list[dict[str, Any]]:
                 else:
                     connection_state = "disconnected"
                 out.append({
+                    "id": name,
+                    "package_name": name,
                     "name": name,
                     "display_name": name,
+                    "display_name_i18n": {"zh": name, "en": name},
                     "description": "User-defined custom MCP server",
-                    "category": "custom",
+                    "description_i18n": {
+                        "zh": "用户自定义的 MCP 服务",
+                        "en": "User-defined custom MCP server",
+                    },
+                    "category": "",
                     "integration_type": itype,
+                    "editable": True,
+                    "update_time": normalize_record_update_time(rec),
                     "connection_state": connection_state,
                     "has_bundled_skills": False,
                     "icon": None,
-                    "source": "customize",
+                    "source": "local",
+                    "tags": [],
+                    "tags_i18n": [],
                 })
                 seen_names.add(name)
         except Exception as exc:  # noqa: BLE001
@@ -594,16 +695,28 @@ def get_mcp(name: str) -> dict[str, Any] | None:
     # of these values; without them the edit dialog would show blank fields
     # and the user would have to retype everything.
     return {
+        "id": target,
+        "package_name": target,
         "name": target,
         "display_name": target,
-        "category": "custom",
+        "display_name_i18n": {"zh": target, "en": target},
+        "category": "",
         "integration_type": itype,
+        "editable": True,
+        "update_time": normalize_record_update_time(rec),
         "connection_state": connection_state,
         "has_bundled_skills": False,
         "icon": None,
-        "source": "customize",
+        "source": "local",
         "description": "User-defined custom MCP server",
+        "description_i18n": {
+            "zh": "用户自定义的 MCP 服务",
+            "en": "User-defined custom MCP server",
+        },
+        "tags": [],
+        "tags_i18n": [],
         "examples": [],
+        "examples_i18n": {"zh": [], "en": []},
         "mcp_spec": None,
         "cli_spec_present": False,
         "bundled_skills": [],
@@ -1615,10 +1728,19 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
     )
     prior = get_mcp_record(n)
     was_connected = bool(prior and prior.get("state") == "connected")
+    from time import time
+
+    update_time = int(time() * 1000)
     upsert_mcp_record(
         n, entry, state="registered",
         integration_type="remote-mcp" if transport != "stdio" else "stdio-mcp",
+        update_time=update_time,
     )
+    entry["id"] = n
+    entry["package_name"] = n
+    entry["source"] = "local"
+    entry["editable"] = True
+    entry["update_time"] = update_time
     entry["was_connected"] = was_connected
     return entry
 
@@ -1638,7 +1760,11 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
     n = str(name or "").strip()
     if not n:
         raise ValueError("mcp name is required")
-    if _resolve_package(n) is not None:
+    package = _resolve_package(n)
+    if package is not None:
+        package_root = getattr(package, "root", None)
+        if package_root is not None and package_root.parent.name == _LOCAL_PACKAGES_SUBDIR:
+            return delete_local_mcp_package(n)
         raise ValueError(f"MCP '{n}' is a built-in marketplace package and cannot be deleted")
     from jiuwenswarm.server.runtime.mcp.state_store import (
         get_mcp_record,
@@ -1660,6 +1786,44 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
         uninstall_mcp_skills(n)  # no-op when no skills dir exists
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] skill uninstall '%s' failed: %s", n, exc)
+    return {"name": n, "removed": True, "was_connected": was_connected}
+
+
+def delete_local_mcp_package(name: str) -> dict[str, Any]:
+    """Delete an uploaded MCP package under ``mcp_local`` and its local state."""
+    n = str(name or "").strip()
+    if not n:
+        raise ValueError("mcp name is required")
+    package = _resolve_package(n)
+    if package is None:
+        raise KeyError(f"mcp '{n}' not found")
+    if package.root.parent.name != _LOCAL_PACKAGES_SUBDIR:
+        raise ValueError(f"MCP '{n}' is not an uploaded local package")
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        get_mcp_record,
+        remove_mcp_record,
+    )
+
+    rec = get_mcp_record(n)
+    was_connected = bool(rec and rec.get("state") == "connected")
+    try:
+        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
+        CredentialStore().delete_mcp(n)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
+    try:
+        from jiuwenswarm.server.runtime.mcp.skill_installer import uninstall_mcp_skills
+        uninstall_mcp_skills(n)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[mcp.registry] skill uninstall '%s' failed: %s", n, exc)
+    import shutil
+
+    shutil.rmtree(package.root, ignore_errors=True)
+    # A leftover directory keeps blocking re-import; report the failure instead of
+    # dropping the record and claiming success.
+    if package.root.exists():
+        raise OSError(f"failed to delete MCP package directory: {n}")
+    remove_mcp_record(n)
     return {"name": n, "removed": True, "was_connected": was_connected}
 
 

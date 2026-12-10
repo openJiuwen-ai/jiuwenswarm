@@ -929,8 +929,8 @@ async def test_unarchive_restores_removed_project_and_pin(archive):
 
 
 @pytest.mark.asyncio
-async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
-    """项目名被占用时不恢复项目,也不把会话搬出归档区。"""
+async def test_unarchive_restores_project_with_same_name_in_other_dir(archive):
+    """项目名不再唯一:同名不同目录项目存在时,撤销归档仍恢复原项目。"""
     service, create, root, _ = archive
     project = project_store.create_project("taken", str(root / "work"))
     path = create("sess_a")
@@ -940,8 +940,7 @@ async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
     await service.session("sess_a", "archive", "web")
     assert project_store.hide_project(project.project_id) is not None
 
-    # 隐藏期间同名被占用(create_project_checked 会拒绝同名,这里直接改注册表
-    # 模拟旧数据/外部编辑造成的重名)。
+    # 另一目录的同名项目(模拟旧数据/外部编辑造成的同名共存)。
     def add_same_name(projects):
         other = dict(projects[0])
         other.update(
@@ -954,17 +953,49 @@ async def test_unarchive_reports_name_conflict_and_keeps_archive(archive):
     project_store._mutate(add_same_name)
     project_store.invalidate_cache()
 
-    with pytest.raises(lc.LifecycleError) as error:
-        await service.session("sess_a", "unarchive", "web")
+    await service.session("sess_a", "unarchive", "web")
 
-    assert error.value.code == "PROJECT_NAME_CONFLICT"
-    # 会话仍在归档区,项目仍隐藏;冲突需用户先改名,不自动重放
+    restored = project_store.get_project_by_id(project.project_id, cache_bust=True)
+    assert restored is not None and restored.hidden is False
+    assert restored.name == "taken"
+    other = project_store.get_project_by_id("proj_other", cache_bust=True)
+    assert other is not None and other.hidden is False
+    # 会话已搬出归档区
+    assert (root / "sessions" / "sess_a").exists()
+    assert not (root / "sessions_archived" / "sess_a").exists()
+
+
+@pytest.mark.asyncio
+async def test_unarchive_linked_restore_conflicts_with_same_name_in_same_dir(archive):
+    """同目录已有同名可见项目时,撤销归档的连带恢复报 PROJECT_NAME_CONFLICT。
+
+    项目名不再唯一,但「同名 + 同目录 + 可见」仍会制造两条无法区分的条目;
+    两条恢复入口(project.restore 与撤销归档的连带恢复)必须返回同一错误码,
+    前端才能共用一套本地化文案。
+    """
+    service, create, root, _ = archive
+    directory = root / "work"
+    project = project_store.create_project("dup", str(directory))
+    path = create("sess_a")
+    meta = lc.raw_metadata("sess_a")
+    meta.update(project_id=project.project_id, project_dir=project.project_dir)
+    lc.atomic_json(path / "metadata.json", meta)
+    await service.session("sess_a", "archive", "web")
+    assert project_store.hide_project(project.project_id) is not None
+
+    # 同目录新建一个项目,再改名成已移除项目的名字:改名守卫只拦"双方均可见"
+    # 的同名同目录,隐藏的 old 不阻断,因此这里能构造出恢复时会冲突的初态。
+    other, _ = project_store.create_project_checked("other", str(directory))
+    project_store.rename_project(other.project_id, "dup")
+
+    with pytest.raises(lc.LifecycleError) as failure:
+        await service.session("sess_a", "unarchive", "web")
+    assert failure.value.code == "PROJECT_NAME_CONFLICT"
+
+    # 项目保持隐藏,会话留在归档区,用户可以先把占用方改名再重试
+    assert project_store.get_project_by_id(project.project_id, cache_bust=True).hidden is True
     assert (root / "sessions_archived" / "sess_a").exists()
     assert not (root / "sessions" / "sess_a").exists()
-    assert project_store.get_project_by_id(project.project_id, cache_bust=True).hidden is True
-    operation = lc.state("session", "sess_a")["operation"]
-    assert operation["status"] == "failed"
-    assert operation["retryable"] is False
 
 
 def test_project_inventory_builds_legacy_lookup_once_per_scan(archive, monkeypatch):

@@ -718,8 +718,10 @@ def _summary(
         "displayName": _localized(display.get("name"), entry.package_id),
         "displayDescription": _localized(display.get("description"), ""),
         "tags": _localized_list(display.get("tags")),
+        "category": _category(display),
+        "update_time": _update_time(entry, origin_record, bundle_record),
         "avatar": _avatar(entry.root, display),
-        "source": "hub" if origin == "hub" else "local",
+        "source": _source(origin),
         "origin": origin,
         "kind": "bundle" if entry.is_bundle else "plugin",
         "membersCount": len(entry.members) if entry.is_bundle else 1,
@@ -728,6 +730,43 @@ def _summary(
         "active": active,
         "enabled": enabled,
     }
+
+
+def _source(origin: str) -> str:
+    """Map the precise install origin to the public 2.0 source enum."""
+
+    if origin == "hub":
+        return "hub"
+    if origin == "preset":
+        return "builtin"
+    return "local"
+
+
+def _category(display: Mapping[str, Any]) -> str:
+    value = display.get("category")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _update_time(
+    entry: MarketEntry,
+    origin_record: ExtensionInstallRecord | None = None,
+    bundle_record: ExtensionBundleRecord | None = None,
+) -> int:
+    """Content update time: Hub record first, then manifest value and file mtime."""
+
+    from jiuwenswarm.server.runtime.marketplace.listing import normalize_timestamp
+
+    for record in (origin_record, bundle_record):
+        value = getattr(record, "update_time", 0) if record is not None else 0
+        if isinstance(value, int) and value > 0:
+            return value
+    parsed = normalize_timestamp(entry.document.get("update_time"))
+    if parsed:
+        return parsed
+    try:
+        return (entry.root / "manifest.json").stat().st_mtime_ns // 1_000_000
+    except OSError:
+        return 0
 
 
 def _installed_containers(

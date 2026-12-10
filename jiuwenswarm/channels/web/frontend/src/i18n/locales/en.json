@@ -486,10 +486,8 @@
       "inputPlaceholder": "Describe what you want to create…",
       "collapse": "Collapse chat",
       "expand": "Expand chat",
-      "thinking": "Thinking about how to build your design workflow…",
       "updating": "Updating the workflow from your request…",
       "updateError": "Could not update the workflow. Please try again later.",
-      "bootstrapDone": "Your initial design workflow is ready.",
       "bootstrapError": "Failed to build the workflow. Please try again later.",
       "notImplemented": "Not implemented",
       "send": "Send",
@@ -537,7 +535,7 @@
       "generate": "Generate",
       "material": "Asset",
       "removeMaterial": "Remove asset",
-      "promptPlaceholder": "This clip's prompt; sent to the model with the reference images above",
+      "promptPlaceholder": "This node's content description; sent to the model",
       "promptHint": "Prompt for this node's subagent. You can optionally edit it before generating; the subagent may still refine it based on the project.",
       "sceneReferenceMissing": "The original scene card is gone; this run will generate without a scene reference, so the environment may differ between shots.",
       "editPlaceholder": "Edit text content…",
@@ -626,7 +624,7 @@
       "node": {
         "image": "Image",
         "video": "Video",
-        "audio": "Audio",
+        "audio": "Music",
         "comfyui": "ComfyUI"
       }
     },
@@ -1318,7 +1316,7 @@
         "sessionGone": "This conversation no longer exists and cannot be restored.",
         "requestFailed": "The operation failed. Please try again later.",
         "sessionRestoreFailed": "Failed to restore the conversation. Refresh and try again.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first."
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored along with the conversation. Rename that project first."
       },
       "designModeNote": "Design mode doesn't support archiving yet."
     },
@@ -1376,7 +1374,7 @@
       "tabsLabel": "Model settings categories",
       "modelsTab": "Models",
       "jevTab": "Decision models",
-      "jevTabHelp": "Optional. Enhances decision-making for browser subagents and multi-model collaboration in single-agent conversations.",
+      "jevTabHelp": "Single-agent chats with multi-member groups use JEV when configured and the primary model otherwise. Browser subagents can also use this connection.",
       "jevModels": "Jev models",
       "jevDeleteFailed": "Failed to clear the Jev configuration. Please try again.",
       "jevEmpty": "No Jev model configured",
@@ -1599,7 +1597,7 @@
       "videoConfigTitle": "Configure video understanding model",
       "videoGenConfigTitle": "Configure video generation model",
       "visualGenConfigTitle": "Configure visual generation model",
-      "musicGenConfigTitle": "Configure audio generation model",
+      "musicGenConfigTitle": "Configure music generation model",
       "toggleCapability": "Toggle {{name}} capability",
       "saveAndEnable": "Save and enable",
       "savedRestartRequired": "Saved; takes effect after restart.",
@@ -1632,8 +1630,8 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "Custom",
       "jevConfig": "Jev Model Configuration",
-      "jevKeyMissing": "Jev API key is not configured. Add a Jev model under Models > Decision models first.",
-      "clearSharedJevConfirm": "Clear the current Jev model's API key and display name? Connection settings will be retained. Browser decisions will return to LLM only, and JEV decision for multi-model collaboration will be disabled.",
+      "jevKeyMissing": "Configure a JEV connection in Settings → Models → Decision models first.",
+      "clearSharedJevConfirm": "Clear the current JEV API key and display name? Connection settings will be retained, and browser decisions will return to LLM only. Single-agent chats with multi-member groups will use the primary model for evaluation.",
       "jevBaseInvalid": "Enter an HTTPS API base URL without credentials, query parameters or fragments",
       "jevModelInvalid": "Enter a valid OpenRouter Jev model, such as typesafe/jev-1.13"
     },
@@ -1769,7 +1767,7 @@
       },
       "decision_mode": {
         "title": "Browser decisions",
-        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Models > Decision models."
+        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Settings → Models → Decision models."
       },
       "decision_provider": {
         "title": "Jev provider",
@@ -2007,7 +2005,7 @@
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
       },
       "music_gen_enabled": {
-        "title": "Audio generation",
+        "title": "Music generation",
         "description": "Generate background music (BGM) for the design canvas: planning adds a BGM node and compose mixes it in; disabling it keeps the saved model configuration."
       },
       "progressive_tool_optimize": {
@@ -2068,17 +2066,23 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI path"
       },
-      "multi_model_collaboration_enabled": {
-        "title": "Multi-model collaboration",
-        "description": "In a single-agent conversation, select a model group to let its default model combine suggestions from the other members."
+      "moa_execution_score_threshold": {
+        "title": "Execution quality threshold",
+        "description": "Consult reference models when execution quality is below this value. Range: 0–1; default: 0.5.",
+        "placeholder": "0.5"
       },
-      "moa_jev_enabled": {
-        "title": "JEV decision",
-        "description": "Use Jev configured under Models > Decision models to decide whether to consult reference models. When off, use the selected model group’s default model to verify execution progress."
+      "moa_proposal_score_threshold": {
+        "title": "Reference proposal quality threshold",
+        "description": "Keep proposals at or above this value and sort by quality. Range: 0–1; default: 0.7.",
+        "placeholder": "0.7"
+      },
+      "moa_persist_reference_proposals": {
+        "title": "Save reference proposals in conversation history",
+        "description": "Enabled by default. Active consultation returns tool results; periodic consultation appends internal messages. Disable for temporary injection; existing history is retained."
       },
       "moa_verifier_interval": {
         "title": "Verification interval (rounds)",
-        "description": "Verify every N agent execution rounds. One round includes a primary model decision and any tool execution, rather than a user conversation turn."
+        "description": "Run a periodic check every 10 complete tool rounds by default. Active consultation does not wait for this interval."
       },
       "moa_jev_api_base": {
         "title": "API URL",
@@ -2112,6 +2116,7 @@
       "clearKeyConfirm": "Clear the JEV key and turn off JEV decision? Subsequent verification will use the model group’s default model.",
       "errors": {
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
+        "scoreInvalid": "Enter a finite number between 0 and 1.",
         "intervalInvalid": "Enter an integer greater than 0."
       }
     }
@@ -3063,8 +3068,7 @@
       "selectionFailed": "Model selection could not be applied. Please choose again.",
       "empty": "No models available. Add a model in Settings first.",
       "placeholder": "Select Model",
-      "selectOrdinaryModel": "Select an individual model",
-      "collaborationDisabled": "Multi-model collaboration is off. Select an individual model before sending."
+      "jevConfigurationRequired": "Configure JEV in Settings → Models → Decision models, then try again."
     },
     "contextUsage": {
       "title": "Context usage",
@@ -6481,7 +6485,7 @@
         "archiveForbidden": "This task does not support archiving.",
         "archiveNotFound": "The resource no longer exists or has changed. Refresh and try again.",
         "archiveFailed": "The archive operation failed. Please try again later.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first.",
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored. Rename that project first.",
         "cronStopFailed": "Its cron jobs could not all be stopped, so the project stays visible and was not removed. Please try again.",
         "removeSessionBusy": "Some conversations in this project are still running, so it cannot be removed. Stop them first, then try again.",
         "archiveSessionFinalizing": "This conversation is still finishing up. Try archiving again shortly.",
@@ -6643,12 +6647,14 @@
       "Design": "Design",
       "other": "Other",
       "Office Productivity": "Office Productivity",
+      "Office & Productivity": "Office & Productivity",
       "Software Development": "Software Development",
       "Data Science & Research": "Data Science & Research",
       "Multimodal & Media": "Multimodal & Media",
       "Content Creation": "Content Creation",
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
+      "Finance & Wealth": "Finance & Wealth",
       "Compliance & Legal": "Compliance & Legal"
     },
     "search": {
@@ -6678,12 +6684,55 @@
       "custom": "Custom",
       "hub": "From marketplace"
     },
+    "sourceFilter": {
+      "builtin": "Built-in",
+      "hub": "Marketplace",
+      "installed": "Installed",
+      "uninstalled": "Not installed"
+    },
+    "sort": {
+      "popular": "Popular",
+      "downloads": "Most downloaded",
+      "updateDesc": "Recently updated",
+      "updateAsc": "Least recently updated",
+      "nameAsc": "Name A-Z",
+      "nameDesc": "Name Z-A"
+    },
+    "batch": {
+      "manage": "Batch actions",
+      "exit": "Done",
+      "selectItem": "Select {{name}}",
+      "selected": "{{count}} selected",
+      "selectAll": "Select all",
+      "clearAll": "Clear all",
+      "enable": "Enable",
+      "disable": "Disable",
+      "connect": "Connect",
+      "disconnect": "Disconnect",
+      "delete": "Delete",
+      "uninstall": "Uninstall",
+      "deleteTitle": "Delete selected items",
+      "deleteMessage": "Delete the selected {{count}} items? Built-in items are skipped.",
+      "deleteConnectedMessage": "Delete the selected {{count}} items? Connected items are disconnected before deletion; built-in items are skipped.",
+      "connectTitle": "Connect selected connectors",
+      "connectMessage": "Connect the selected {{count}} connectors? Already connected items are skipped.",
+      "disconnectTitle": "Disconnect selected connectors",
+      "disconnectMessage": "Disconnect the selected {{count}} connectors? Disconnected items are skipped.",
+      "uninstallSystemTitle": "Uninstall selected system plugins",
+      "uninstallSystemMessage": "Uninstall the selected {{count}} system plugins? All installed versions will be removed.",
+      "uninstallSystemEnabledMessage": "Uninstall the selected {{count}} system plugins? Enabled plugins are disabled first, then all installed versions are removed.",
+      "enableTitle": "Enable selected items",
+      "enableMessage": "Enable the selected {{count}} items? Items already enabled are skipped.",
+      "disableTitle": "Disable selected items",
+      "disableMessage": "Disable the selected {{count}} items? Items already disabled are skipped."
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
       "withSkill": "Create via chat",
       "withUpload": "Create from file",
       "registerMcp": "Configure connector",
+      "uploadMcp": "Upload connector package",
       "basicInfo": "Basic info",
       "uploadHint": "Supports png, jpeg, gif, jpg, up to 200Kb",
       "avatarNotPersisted": "Local preview only for now, can't be saved yet (awaiting backend support)",
@@ -6754,6 +6803,7 @@
     "detail": {
       "breadcrumbMy": "My Extensions",
       "breadcrumbPlugin": "Plugin details",
+      "updateTime": "Updated",
       "memoryConnection": {
         "edit": "Edit connection settings",
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
@@ -6835,11 +6885,14 @@
       "mcpConnected": "Connector connected successfully.",
       "mcpInstalled": "Connector installed. Connect it before use.",
       "mcpUninstalled": "Connector uninstalled successfully.",
+      "mcpUninstallFailed": "Failed to uninstall the connector.",
       "mcpUninstallPendingReload": "The package was removed, but the running service will finish refreshing on the next reload.",
+      "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
-      "pluginUninstalled": "Plugin uninstalled successfully."
+      "pluginUninstalled": "Plugin uninstalled successfully.",
+      "pluginUpdated": "Plugin updated."
     },
     "tokenModal": {
       "title": "Connect {{name}}",
@@ -6902,6 +6955,10 @@
       "webHint": "Click to upload a file",
       "invalidType": "Only .zip files are supported",
       "importSuccess": "Plugin imported successfully",
+      "mcpTitle": "Upload connector package",
+      "mcpHint": "Supports .zip connector packages, validated against manifest.json; connect it from “My MCP” after import.",
+      "mcpMissingManifest": "The connector package is missing manifest.json, or the file is corrupt.",
+      "mcpImportSuccess": "Connector package imported. Connect it from “My MCP”.",
       "missingManifest": "The plugin package is missing manifest.json, or the file is corrupt.",
       "missingReadme": "The plugin package is missing README.md.",
       "skillPathNotRelative": "Skill paths in the package must be relative to the package root (e.g. ./skills/xxx), not absolute host paths.",
@@ -6974,6 +7031,12 @@
       "uninstallFallbackEnable": "Uninstall and enable v{{version}}",
       "uninstallFallbackNone": "Uninstall only",
       "statusNotEffective": "Not active"
+    },
+    "plugin": {
+      "editTitle": "Edit plugin",
+      "updateError": "Failed to save. Please retry later.",
+      "connectorAuthIncomplete": "Connector setup did not finish; the plugin was not saved",
+      "packageMcps": "Package MCPs"
     },
     "common": {
       "back": "Back",

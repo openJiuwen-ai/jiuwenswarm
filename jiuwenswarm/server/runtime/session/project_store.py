@@ -366,6 +366,7 @@ def get_project_by_dir_and_mode(
     project_dir: str,
     work_mode: str,
     *,
+    include_hidden: bool = False,
     cache_bust: bool = False,
 ) -> Project | None:
     """按 ``(work_mode, normalized project_dir)`` 查找项目。
@@ -373,9 +374,21 @@ def get_project_by_dir_and_mode(
     用于跨模式隔离场景下的归属判断与冲突检测。同一 ``project_dir`` 在
     ``code`` / ``work`` 两个模式下可分别对应不同 ``project_id``。
 
+    同一模式内目录可被多个项目复用,此时多个项目都能命中。解析规则是
+    **取 ``projects.json`` 中记录顺序最靠前的匹配项**,这是目录复用后 TUI
+    目录解析与 cron 归属的 tie-break;调用方不传 ``project_id`` 时无法表达
+    "选哪一个",因此把这条规则固定下来并加用例覆盖,而不是让它随记录顺序
+    隐式漂移。
+
+    ``hidden`` 项目默认不参与匹配:目录复用后同目录可能同时存在可见项目和
+    已移除项目,若返回隐藏项,调用方(如 TUI 目录解析)拿到的 ``project_id``
+    会被会话绑定判定为 ``NOT_FOUND``。需要诊断隐藏记录时显式传
+    ``include_hidden=True``。
+
     Args:
         project_dir: 项目目录绝对路径。
         work_mode: 工作模式,``"code"`` / ``"work"``(非法值兜底为 ``"work"``)。
+        include_hidden: 是否把已移除项目纳入匹配,默认 ``False``。
         cache_bust: 是否强制读盘。
 
     Returns:
@@ -386,6 +399,8 @@ def get_project_by_dir_and_mode(
         return None
     norm = _normalize_path_for_match(project_dir)
     for p in _load_cache(cache_bust):
+        if p.get("hidden") and not include_hidden:
+            continue
         pdir = p.get("project_dir") or ""
         if not pdir:
             continue
@@ -405,8 +420,12 @@ def get_project_by_name_and_mode(
 ) -> Project | None:
     """按 ``(work_mode, name)`` 查找项目。
 
-    用于跨模式隔离场景下的名称冲突检测。同一 ``name`` 在 ``code`` / ``work``
-    两个模式下可分别对应不同 ``project_id``。
+    .. deprecated::
+        项目名不再唯一,同 ``work_mode`` 下可能有多个同名项目。本函数只返回
+        首个匹配项,不能再用于归属判定或冲突检测。归属判定应始终使用
+        ``project_id``;``get_project_by_dir_and_mode`` 同样按记录返回首个
+        匹配项,且目录复用后一个目录可对应多个项目,也不能作为唯一归属依据。
+        保留给 legacy/诊断路径。
 
     Args:
         name: 项目展示名。
@@ -414,7 +433,7 @@ def get_project_by_name_and_mode(
         cache_bust: 是否强制读盘。
 
     Returns:
-        命中的 :class:`Project`,未命中返回 ``None``。
+        命中的首个 :class:`Project`,未命中返回 ``None``。
     """
     mode = _normalize_work_mode_value(work_mode)
     for p in _load_cache(cache_bust):
@@ -511,6 +530,10 @@ def resolve_cron_project_id(
       3. ``project_dir`` 非空绝对路径 → 规范化后遍历全部项目(含隐藏),
          命中**同 work_mode 的可见项目**返回其 ``project_id``；
          命中隐藏项目 / 无命中返回 ``""``(默认项目兜底)。
+
+    同目录存在多个可见项目时(目录复用后可达),取记录顺序最靠前的一个,与
+    :func:`get_project_by_dir_and_mode` 的 tie-break 保持一致;调用方只给目录、
+    无法指定项目,因此这条规则是确定且被用例固定的,而不是随创建先后漂移。
 
     Args:
         project_dir: 项目目录绝对路径。
@@ -749,12 +772,19 @@ def get_project_dir_by_id(project_id: str) -> str:
 
 
 class ProjectDirConflict(Exception):
-    """``project_dir`` 与已有可见项目重复(由 ``create_project_checked`` 在锁内抛出)。"""
+    """同一 ``work_mode`` 下已存在同名同目录的可见项目。
+
+    目录本身可被多个项目复用,只有「同名 + 同目录 + 可见」才算重复创建同一个
+    项目:创建、重命名、恢复路径都会抛本异常,避免侧边栏出现两条无法区分的
+    条目。名称不同时复用目录不冲突。
+    """
 
 
 class ProjectNameConflict(Exception):
-    """``name`` 与已有项目重复(由 ``create_project_checked`` /
-    ``rename_project`` 在锁内抛出)。
+    """Legacy 名称冲突异常,保留以兼容既有 import。
+
+    项目名已不再要求唯一:创建/重命名/恢复均不再抛出本异常,同名项目靠
+    ``project_id`` 与各自的 ``project_dir`` 区分。
     """
 
 
@@ -906,25 +936,57 @@ def create_project(
     return _mutate(_do)
 
 
+def _find_visible_same_name_same_dir(
+    projects: list[dict[str, Any]],
+    name: str,
+    project_dir: str,
+    mode: str,
+    exclude_id: str,
+) -> dict[str, Any] | None:
+    """Return a visible project in ``mode`` that already owns ``name`` + ``project_dir``.
+
+    Used by rename/restore to keep the invariant enforced on create: a visible
+    project and another visible project must not share both name and directory,
+    otherwise the sidebar shows two entries that cannot be told apart.
+    """
+    if not project_dir:
+        return None
+    norm = _normalize_path_for_match(project_dir)
+    for p in projects:
+        if p.get("project_id") == exclude_id:
+            continue
+        if p.get("hidden") or _wm(p) != mode:
+            continue
+        if p.get("name") != name:
+            continue
+        pdir = p.get("project_dir") or ""
+        if pdir and _normalize_path_for_match(pdir) == norm:
+            return p
+    return None
+
+
 def create_project_checked(
     name: str,
     project_dir: str,
     work_mode: str = DEFAULT_WEB_WORK_MODE,
 ) -> tuple[Project, bool]:
-    """原子创建或恢复项目，同一 work_mode 内检查目录和名称冲突。
+    """原子创建或恢复项目；项目名可与已有项目重复,目录可复用。
 
-    冲突检测按 ``work_mode`` 隔离:同一 ``(work_mode, project_dir)`` /
-    ``(work_mode, name)`` 在同模式内才视为冲突;不同 ``work_mode`` 的同目录/同名
-    项目视为独立项目。
+    项目名:同 ``work_mode`` 下的同名不同目录项目可共存,靠 ``project_id`` 区分。
+    项目目录:同一 ``project_dir`` 可被不同名称的项目复用(同 ``work_mode`` 内也是),
+    此时新建一个独立项目——目录只是工作区,归属始终由 ``project_id`` 决定。
 
-    - ``project_dir`` 为空时:跳过路径匹配/恢复/冲突,直接新建(允许多个空路径
-      项目,靠 ``project_id`` + ``name`` + ``work_mode`` 区分,会话按 ``project_id`` 归属);
-    - ``project_dir`` 非空且命中同 work_mode 的隐藏项目 → 恢复原项目;
-    - ``project_dir`` 非空且命中**同 work_mode 的可见项目** → 抛 :class:`ProjectDirConflict`;
-    - ``name`` 与**同 work_mode 的其他项目**重复 →
-      抛 :class:`ProjectNameConflict`;
-    - ``name`` 含文件系统非法字符 / 为保留设备名 → 抛 ``ValueError``;
-    - 无匹配 → 新建(``project_id`` 锁内查重+重生成),返回 ``(proj, False)``。
+    - ``project_dir`` 为空时:跳过路径匹配/恢复,直接新建(允许多个空路径项目,
+      靠 ``project_id`` + ``name`` + ``work_mode`` 区分,会话按 ``project_id`` 归属);
+    - ``project_dir`` 非空时先收集同 work_mode、同目录的全部项目(含隐藏),
+      再按名字分三类判断——目录复用后同目录可能同时存在多个项目,不能只看
+      第一个匹配项;
+    - 其中存在**可见的同名同目录项目** → 抛 :class:`ProjectDirConflict`
+      (同一项目重复创建,无意义且无法在侧边栏区分);
+    - 其中存在**已移除(隐藏)的同名同目录项目** → 恢复原项目(``restored=True``),
+      让移除后重建能找回原项目的会话;
+    - 同目录下只有其他名字的项目 → 复用该目录,新建项目;
+    - ``name`` 含文件系统非法字符 / 为保留设备名 → 抛 ``ValueError``。
 
     整个操作在单次 ``_mutate`` 内完成,查重与写入同锁,无 check-then-use 窗口。
 
@@ -941,42 +1003,43 @@ def create_project_checked(
         project_dir = str(resolve_project_dir(project_dir))
 
     def _do(projects: list[dict[str, Any]]) -> tuple[Project, bool]:
-        # 空 project_dir: 不做路径匹配/恢复/冲突,直接走新建分支(允许多个空路径项目)
-        path_match = None
+        # 空 project_dir: 不做路径匹配/恢复,直接走新建分支(允许多个空路径项目)
+        same_dir: list[dict[str, Any]] = []
         if project_dir:
             norm_pd = _normalize_path_for_match(project_dir)
             for p in projects:
                 pdir = p.get("project_dir") or ""
                 if not pdir:
                     continue
-                # 同 work_mode + 规范化路径匹配
+                # 同 work_mode + 规范化路径匹配（含隐藏项目，用于移除后重建恢复）
                 if (
                     _wm(p) == mode
                     and _normalize_path_for_match(pdir) == norm_pd
                 ):
-                    path_match = p
-                    break
+                    same_dir.append(p)
 
-        # 名称唯一性: 与同 work_mode 的其他项目(含隐藏项目、非命中的待恢复项)的
-        # name 重复时冲突。不同 work_mode 的同名项目视为独立。
-        # 隐藏项目的名称同样保留,防止隐藏期间被新项目复用造成恢复后重名。
-        for p in projects:
-            if p is path_match:
-                continue
-            if _wm(p) != mode:
-                continue
-            if p.get("name") == name:
-                raise ProjectNameConflict(name)
+        # 目录可被多个项目复用,因此命中同目录的项目可能不止一个;必须按名字
+        # 挑出同名项再判断,否则「目录里已有差名项目」会让后面同名项目的
+        # 恢复/冲突判断被跳过。
+        same_name = [p for p in same_dir if p.get("name") == name]
 
-        if path_match is not None:
-            if path_match.get("hidden"):
-                path_match["hidden"] = False
-                path_match["name"] = name
-                path_match["updated_at"] = _now()
-                return Project.from_dict(path_match), True
-            # 命中同 work_mode 的可见项目 → 冲突
+        # 名称唯一性不约束:同名不同目录项目可共存,靠 project_id 区分。
+        # 「同目录 + 同名 + 未移除」才是重复创建同一个项目,仍然拒绝,
+        # 避免侧边栏出现两条无法区分的同名同目录项。
+        visible = [p for p in same_name if not p.get("hidden")]
+        if visible:
             raise ProjectDirConflict(project_dir)
-        # 无匹配 → 新建
+
+        # 已移除的同名同目录项目 → 恢复原项目,让移除后重建能找回原有会话。
+        # 同目录但改名则视为复用目录,继续走新建分支(旧项目保持隐藏)。
+        hidden = [p for p in same_name if p.get("hidden")]
+        if hidden:
+            target = hidden[0]
+            target["hidden"] = False
+            target["updated_at"] = _now()
+            return Project.from_dict(target), True
+
+        # 无匹配或复用已有目录 → 新建
         now = _now()
         proj = Project(
             project_id=_gen_unique_project_id(projects),
@@ -1013,13 +1076,15 @@ def save_project(project: Project) -> Project:
 
 
 def rename_project(project_id: str, name: str) -> Project | None:
-    """原子地重命名项目(锁内完成名称冲突检测与写入,关闭 TOCTOU 窗口)。
+    """原子地重命名项目(锁内完成写入,关闭 TOCTOU 窗口)。
 
-    冲突检测按 target 的 ``work_mode`` 隔离:仅与**同 work_mode 的其他项目**
-    (含隐藏项目、非自身)的 ``name`` 重复时抛 :class:`ProjectNameConflict`。
-    不同 ``work_mode`` 的同名项目视为独立,不视为冲突。
+    项目名不要求唯一:同 ``work_mode`` 下允许重命名为其他项目已使用的名称
+    (同名项目靠 ``project_id`` 与各自的 ``project_dir`` 区分)。
+    但可见项目不能改名成「同 ``work_mode`` + 同目录 + 同名」,否则与
+    ``create_project_checked`` 拒绝的重复项目无法区分,此时抛
+    :class:`ProjectDirConflict`。
     ``name`` 含文件系统非法字符 / 为保留设备名时抛 ``ValueError``。
-    隐藏项目的名称同样保留。项目不存在时返回 ``None``(调用方通常已预检存在性)。
+    项目不存在时返回 ``None``(调用方通常已预检存在性)。
     """
     # 统一校验 name 可作为目录名(含非法字符/保留名时抛 ValueError)
     validate_project_dir_name(name)
@@ -1032,16 +1097,16 @@ def rename_project(project_id: str, name: str) -> Project | None:
                 break
         if target is None:
             return None
-        # 名称唯一性: 仅与同 work_mode 的其他项目(含隐藏项目、非自身)的
-        # name 重复时冲突。不同 work_mode 的同名项目视为独立。
-        target_mode = _wm(target)
-        for p in projects:
-            if p is target:
-                continue
-            if _wm(p) != target_mode:
-                continue
-            if p.get("name") == name:
-                raise ProjectNameConflict(name)
+        if not target.get("hidden"):
+            duplicate = _find_visible_same_name_same_dir(
+                projects,
+                name,
+                target.get("project_dir") or "",
+                _wm(target),
+                project_id,
+            )
+            if duplicate is not None:
+                raise ProjectDirConflict(target.get("project_dir") or "")
         target["name"] = name
         target["updated_at"] = _now()
         return Project.from_dict(target)
@@ -1050,11 +1115,11 @@ def rename_project(project_id: str, name: str) -> Project | None:
 
 
 def restore_project(project_id: str) -> Project | None:
-    """原子地恢复已软删除项目(锁内完成名称冲突检测与恢复,关闭 TOCTOU 窗口)。
+    """原子地恢复已软删除项目(锁内完成写入,关闭 TOCTOU 窗口)。
 
-    冲突检测按 target 的 ``work_mode`` 隔离:仅与**同 work_mode 的其他项目**
-    (含隐藏项目、非自身)的 ``name`` 重复时抛 :class:`ProjectNameConflict`。
-    不同 ``work_mode`` 的同名项目视为独立,不视为冲突。
+    项目名不要求唯一,恢复不改变 ``name`` / ``project_dir``;但恢复后若同
+    ``work_mode`` 下已存在同名同目录的可见项目,会制造两条无法区分的条目,
+    此时抛 :class:`ProjectDirConflict`(由调用方决定提示或回退)。
     项目不存在或已是可见时返回 ``None``(调用方通常已预检存在性与隐藏状态)。
     """
     def _do(projects: list[dict[str, Any]]) -> Project | None:
@@ -1067,17 +1132,15 @@ def restore_project(project_id: str) -> Project | None:
             return None
         if not target.get("hidden"):
             return None
-        # 名称唯一性: 仅与同 work_mode 的其他项目(含隐藏项目、非自身)的
-        # name 重复时冲突。不同 work_mode 的同名项目视为独立。
-        target_mode = _wm(target)
-        target_name = target.get("name")
-        for p in projects:
-            if p is target:
-                continue
-            if _wm(p) != target_mode:
-                continue
-            if p.get("name") == target_name:
-                raise ProjectNameConflict(str(target_name or ""))
+        duplicate = _find_visible_same_name_same_dir(
+            projects,
+            target.get("name") or "",
+            target.get("project_dir") or "",
+            _wm(target),
+            project_id,
+        )
+        if duplicate is not None:
+            raise ProjectDirConflict(target.get("project_dir") or "")
         target["hidden"] = False
         target["updated_at"] = _now()
         return Project.from_dict(target)
@@ -1165,8 +1228,7 @@ def find_or_create_code_project_for_dir(project_dir: str) -> Project | None:
     project_id"的请求。因此 TUI 入口必须先固定 ``work_mode="code"`` 解析或
     创建 code 项目,再把真实 ``project_id`` 注入 ``session.create``。
 
-    同名不同目录冲突时(``ProjectNameConflict``),用目录路径哈希后缀重试一次,
-    保证 TUI 会话创建不因项目命名冲突而失败。
+    项目名不要求唯一,同名不同目录的 code 项目可以共存,无需为冲突加后缀。
 
     Args:
         project_dir: 候选项目目录;必须为非空绝对路径,否则返回 ``None``。
@@ -1177,8 +1239,6 @@ def find_or_create_code_project_for_dir(project_dir: str) -> Project | None:
     Raises:
         创建失败时向上抛出(目录冲突/非法名等),由调用方决定回退策略。
     """
-    import hashlib
-
     pd = str(project_dir or "").strip()
     if not pd or not os.path.isabs(pd):
         return None
@@ -1190,16 +1250,9 @@ def find_or_create_code_project_for_dir(project_dir: str) -> Project | None:
         return proj
 
     name = os.path.basename(pd.rstrip("/\\")) or "untitled"
-    restored = False
-    try:
-        proj, restored = create_project_checked(
-            name=name, project_dir=pd, work_mode=DEFAULT_TUI_WORK_MODE,
-        )
-    except ProjectNameConflict:
-        suffix = hashlib.sha1(pd.encode("utf-8", errors="replace")).hexdigest()[:6]
-        proj, restored = create_project_checked(
-            name=f"{name}-{suffix}", project_dir=pd, work_mode=DEFAULT_TUI_WORK_MODE,
-        )
+    proj, restored = create_project_checked(
+        name=name, project_dir=pd, work_mode=DEFAULT_TUI_WORK_MODE,
+    )
     # TUI 会为当前工作目录隐式登记 code 项目。这不是用户显式创建项目的操作，
     # 因此只刷新 Git 快照，不得在空目录中自动执行 git init。
     from jiuwenswarm.server.runtime.session.project_git import get_project_git_service

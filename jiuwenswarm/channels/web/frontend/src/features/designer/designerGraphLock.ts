@@ -73,13 +73,12 @@ export function isDesignerModelMenuLocked(params: {
  * actually active.
  */
 export function isDesignerGraphEditingLocked(params: {
-  bootstrapInProgress: boolean;
   leaderBusy?: boolean;
   graph: DesignerExecutionGraph | null | undefined;
   nodeStates: Record<string, DesignerNodeState>;
   runStatus?: string | null;
 }): boolean {
-  if (params.bootstrapInProgress || params.leaderBusy) return true;
+  if (params.leaderBusy) return true;
   const graph = params.graph;
   if (!graph) return false;
   if (isDesignerPreviewGraph(graph)) return true;

@@ -595,7 +595,13 @@ class TestPackageCatalogReqMethodRouting:
         )
 
         assert response.ok is True
-        assert response.payload == {envelope: expected}
+        if envelope == "packages":
+            # Plugin list carries the paged catalogue envelope; both aliases mirror the cards.
+            assert response.payload["items"] == expected
+            assert response.payload["packages"] == expected
+            assert response.payload["total"] == 1
+        else:
+            assert response.payload == {envelope: expected}
         wrapper.assert_awaited_once_with({"filter": "builtin+hub"})
 
     @pytest.mark.parametrize(

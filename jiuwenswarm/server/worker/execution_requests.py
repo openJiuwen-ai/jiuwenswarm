@@ -802,6 +802,9 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.MCP_UNINSTALL:
                 await self._handle_mcp_uninstall(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.MCP_IMPORT_LOCAL:
+                await self._handle_mcp_import_local(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.MCP_CONNECT:
                 await self._handle_mcp_connect(ws, request, send_lock)
                 return

@@ -1,6 +1,5 @@
 import type { MediaItem } from '../../types/message';
 import { designerAssetPreviewUrl } from './designerAssetUrl';
-import type { DesignerExecutionGraph } from './executionGraphTypes';
 
 export type DesignerReferenceKind = 'image' | 'video' | 'audio';
 
@@ -55,35 +54,6 @@ export function designerReferenceKindFromMime(
 export function designerReferencePreviewUrl(ref: Pick<DesignerStoredReference, 'uri' | 'path' | 'kind'>): string | null {
   if (ref.kind !== 'image') return null;
   return designerAssetPreviewUrl(ref.uri || ref.path || '');
-}
-
-export function extractDesignerGraphReferences(
-  graph: Pick<DesignerExecutionGraph, 'metadata'> | null | undefined,
-): DesignerStoredReference[] {
-  const raw = graph?.metadata?.user_references;
-  if (!Array.isArray(raw)) return [];
-  const out: DesignerStoredReference[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const record = item as Record<string, unknown>;
-    const filename = String(record.filename || '').trim();
-    const kind = designerReferenceKindFromMime(
-      String(record.mime_type || record.kind || ''),
-      filename || String(record.path || record.uri || ''),
-    );
-    if (!kind) continue;
-    out.push({
-      id: String(record.id || '').trim() || undefined,
-      kind,
-      filename: filename || `${kind}-${out.length + 1}`,
-      mime_type: String(record.mime_type || ''),
-      path: String(record.path || '').trim() || undefined,
-      uri: String(record.uri || '').trim() || undefined,
-      role: String(record.role || 'reference'),
-      order: Number.isFinite(Number(record.order)) ? Number(record.order) : out.length + 1,
-    });
-  }
-  return out;
 }
 
 export function mediaItemsToBootstrapReferences(

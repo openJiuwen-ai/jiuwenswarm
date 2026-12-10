@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import chatOrbIcon from '../../../assets/designer/xiaoyi-app-icon.png';
 import { collectDesignerMaterials } from '../designerMaterials';
-import { useDesignerChatStore } from '../designerChatStore';
 import { seedDesignerChatHistory } from '../designerEntry';
 import { bindDesignerRuntime, useDesignerRunStore } from '../designerRunStore';
 import { isDesignerModerationError } from '../designerRunView';
@@ -90,7 +89,6 @@ export function DesignerPage({
   const loadError = useDesignerStore((state) => state.loadError);
   const domainGraph = useDesignerStore((state) => state.domainGraph);
   const graphId = useDesignerStore((state) => state.graphId);
-  const bootstrapInProgress = useDesignerStore((state) => state.bootstrapInProgress);
   const resetForGraph = useDesignerRunStore((state) => state.resetForGraph);
   const boundGraphId = useDesignerRunStore((state) => state.boundGraphId);
   const run = useDesignerRunStore((state) => state.run);
@@ -128,7 +126,7 @@ export function DesignerPage({
   useEffect(() => bindDesignerRuntime(), []);
 
   useEffect(() => {
-    if (!effectiveProjectId || bootstrapInProgress) return;
+    if (!effectiveProjectId) return;
     const requestedKey = `${effectiveProjectId}:${sessionId || ''}`;
     if (sessionId && loadedKeyRef.current === requestedKey) return;
     const loadSeq = ++workspaceLoadSeqRef.current;
@@ -148,10 +146,6 @@ export function DesignerPage({
         const newer = current?.graph_id === workspace.graph.graph_id
           && (current.updated_at ?? 0) > (workspace.graph.updated_at ?? 0);
         if (!newer) useDesignerStore.getState().applyGraph(workspace.graph);
-        useDesignerChatStore.getState().replaceMessages(
-          workspace.graph.graph_id,
-          workspace.messages,
-        );
         if (opened) seedDesignerChatHistory(opened, workspace.messages);
         if (opened && opened !== sessionId) {
           onOpenSessionRef.current?.(effectiveProjectId, opened, { replace: true });
@@ -160,7 +154,7 @@ export function DesignerPage({
       .catch((reason) => {
         if (workspaceLoadSeqRef.current !== loadSeq) return;
         const message = reason instanceof Error ? reason.message : String(reason);
-        useDesignerStore.getState().failBootstrapEntry(message);
+        useDesignerStore.getState().failWorkspaceLoad(message);
       });
     return () => {
       if (workspaceLoadSeqRef.current === loadSeq) {
@@ -168,7 +162,6 @@ export function DesignerPage({
       }
     };
   }, [
-    bootstrapInProgress,
     effectiveProjectId,
     sessionId,
   ]);
@@ -178,14 +171,8 @@ export function DesignerPage({
     if (nextId !== boundGraphId) {
       resetUi();
       resetForGraph(domainGraph);
-      useDesignerChatStore.getState().bindGraph(nextId);
     }
-    if (domainGraph && !isDesignerPreviewGraph(domainGraph)) {
-      useDesignerChatStore.getState().ensureGraphPrompt(domainGraph, {
-        doneText: t('designer.chat.bootstrapDone'),
-      });
-    }
-  }, [boundGraphId, domainGraph, resetForGraph, resetUi, t]);
+  }, [boundGraphId, domainGraph, resetForGraph, resetUi]);
 
   useEffect(() => {
     if (!effectiveProjectId) return;
@@ -205,7 +192,7 @@ export function DesignerPage({
   const showError = !showCanvas && loadStatus === 'error';
   const showLoading =
     !showCanvas &&
-    (loadStatus === 'loading' || loadStatus === 'idle' || loadStatus === 'bootstrapping');
+    (loadStatus === 'loading' || loadStatus === 'idle');
 
   const projectTitle =
     domainGraph?.title?.trim() ||
@@ -216,7 +203,7 @@ export function DesignerPage({
     t('designer.toolbar.yesterday'),
   );
   const canvasInteractive =
-    showCanvas && !bootstrapInProgress && !isDesignerPreviewGraph(domainGraph);
+    showCanvas && !isDesignerPreviewGraph(domainGraph);
   // The canvas has three independent players (node cards, the material viewer
   // which autoplays, the revision chooser). Keep exactly one of them audible so
   // opening the viewer never overlaps a running node preview (#5411).
@@ -330,8 +317,8 @@ export function DesignerPage({
             <div className="designer-page__state" data-testid="designer-loading-state">
               <div className="designer-page__state-card">
                 <Loader2 className="mx-auto mb-3 animate-spin" size={24} aria-hidden />
-                <p className="designer-page__state-desc">
-                  {loadStatus === 'bootstrapping' ? t('designer.chat.thinking') : t('designer.loading')}
+                <p className="designer-page__state-desc" data-testid="designer-loading-label">
+                  {t('designer.loading')}
                 </p>
               </div>
             </div>

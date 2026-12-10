@@ -169,8 +169,6 @@ const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamS
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
-const { isMultiModelCollaborationEnabled, setMultiModelCollaborationEnabled } =
-  await import('../node_modules/.cache/input-area-permission-merge/features/multiModelCollaboration/featureConfig.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
 const { clearAttachmentDrafts } =
   await import('../node_modules/.cache/input-area-permission-merge/features/sessionAssets/attachmentDraftRegistry.js');
@@ -529,8 +527,6 @@ async function mount(
   useChatStore.getState().ensureRuntime(sessionId);
   useChatStore.getState().setActiveSessionId(sessionId);
   const previousWorkspace = useWorkspaceStore.getState();
-  const previousCollaboration = isMultiModelCollaborationEnabled();
-  setMultiModelCollaborationEnabled(false);
   useWorkspaceStore.setState({ workMode: 'work', projects: [], selectedProject: null });
   await i18n.changeLanguage(language);
   const saved = [];
@@ -577,7 +573,6 @@ async function mount(
     useSessionStore.getState().removeRuntime(sessionId);
     usePlanStore.getState().removeRuntime(sessionId);
     useWorkspaceStore.setState(previousWorkspace, true);
-    setMultiModelCollaborationEnabled(previousCollaboration);
   }
 }
 
@@ -1673,6 +1668,50 @@ test('enterprise swarmflow gate hides the attach menu entry when denied', async 
   });
 });
 
+test('enterprise edition hides the swarmflow budget config entry', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]');
+      assert.ok(entry, 'the swarmflow toggle itself stays available in enterprise');
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+        'budget config gear is hidden in enterprise: the in-session budget cap is managed by the control plane',
+      );
+      // 拨开开关后同样没有配置入口可点。
+      await act(async () => entry.querySelector('.chat-mode-select__option-main').click());
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+      );
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('community edition keeps the swarmflow budget config panel', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    const configBtn = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]');
+    assert.ok(configBtn, 'community keeps the budget config entry');
+    assert.ok(configBtn.disabled, 'config stays disabled while the toggle is off');
+    await act(async () => {
+      document
+        .querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"] .chat-mode-select__option-main')
+        .click();
+    });
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+    await click(configBtn);
+    const panel = document.querySelector('[data-testid="chat-panel-swarmflow-config-panel"]');
+    assert.ok(panel, 'budget config panel opens after the toggle is on');
+    assert.ok(panel.querySelector('input'), 'the token budget input is rendered');
+  });
+});
+
 test('touching the swarmflow toggle marks the session as expressed', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
@@ -1710,36 +1749,24 @@ test('plan mutual exclusion turns swarmflow off while keeping the touched mark',
 });
 
 for (const workMode of ['design', 'work', 'code']) {
-  for (const enabled of [false, true]) {
-    test(`${workMode} composer respects its routing with a model group and collaboration=${enabled}`, async () => {
-      await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
-        const sent = [];
-        const selection = { type: 'model_group', id: 'saved-group' };
-        props.onSubmit = (...args) => sent.push(args);
-        await act(async () => {
-          useWorkspaceStore.setState({ workMode });
-          useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
-          setMultiModelCollaborationEnabled(enabled);
-        });
-        await render();
-        await typeInput('send this draft');
-        const blocked = workMode !== 'design' && !enabled;
-        assert.equal(byId('chat-panel-input-send').disabled, blocked);
-        await click(byId('chat-panel-input-send'));
-        if (blocked) {
-          await act(async () => byId('chat-panel-input').dispatchEvent(
-            new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-          ));
-          assert.deepEqual(sent, []);
-          assert.equal(byId('chat-panel-input').textContent, 'send this draft');
-        } else {
-          assert.equal(sent.length, 1);
-          assert.equal(sent[0][0], 'send this draft');
-        }
-        assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, selection);
+  test(`${workMode} composer submits normally with a selected model group`, async () => {
+    await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
+      const sent = [];
+      const selection = { type: 'model_group', id: 'saved-group' };
+      props.onSubmit = (...args) => sent.push(args);
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
       });
+      await render();
+      await typeInput('send this draft');
+      assert.equal(byId('chat-panel-input-send').disabled, false);
+      await click(byId('chat-panel-input-send'));
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0][0], 'send this draft');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, selection);
     });
-  }
+  });
 }
 
 test('design landing with a saved model group hides stop and refuses a follow-up prompt', async () => {

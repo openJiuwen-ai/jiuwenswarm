@@ -101,7 +101,7 @@ function DesignerNodeResizeHandle({ nodeId }: { nodeId: string }) {
   const { t } = useTranslation();
   const updateNodeLayoutSize = useDesignerStore((state) => state.updateNodeLayoutSize);
   const locked = useDesignerStore(
-    (state) => state.bootstrapInProgress || isDesignerPreviewGraph(state.domainGraph),
+    (state) => isDesignerPreviewGraph(state.domainGraph),
   );
   const editingLocked = useDesignerGraphEditingLocked();
   const handMode = useDesignerUiStore((state) => state.canvasTool === 'hand');

@@ -294,14 +294,20 @@ class TestCreateProjectChecked:
 
 
     @staticmethod
-    def test_path_conflict_on_visible(project_store_dir):
+    def test_reuse_visible_dir_creates_new_project(project_store_dir):
+        # 目录可复用:同目录再次创建 → 新建独立项目,不再抛冲突。
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project_checked, ProjectDirConflict,
+            create_project_checked, get_project_by_id,
         )
 
-        create_project_checked("P1", "E:\\p")
-        with pytest.raises(ProjectDirConflict):
-            create_project_checked("P2", "E:\\p")
+        first, _ = create_project_checked("P1", "E:\\p")
+        second, restored = create_project_checked("P2", "E:\\p")
+        assert restored is False
+        assert second.project_id != first.project_id
+        assert second.project_dir == first.project_dir
+        # 原项目不受影响
+        kept = get_project_by_id(first.project_id, cache_bust=True)
+        assert kept is not None and kept.hidden is False and kept.name == "P1"
 
     @staticmethod
     @pytest.mark.skipif(os.name != "nt", reason="Windows trailing-dot/space alias semantics")
@@ -309,6 +315,8 @@ class TestCreateProjectChecked:
     def test_windows_alias_conflicts_after_canonicalization(
         project_store_dir, tmp_path, suffix
     ):
+        # 目录可复用后,冲突判定依赖目录 canonicalize 后是否相同;
+        # 尾点/尾空格别名仍须归一到同一目录,同名同目录可见 → 仍判冲突。
         from jiuwenswarm.server.runtime.session.project_store import (
             ProjectDirConflict,
             create_project_checked,
@@ -321,45 +329,189 @@ class TestCreateProjectChecked:
         assert restored is False
         assert project.project_dir == str(project_dir.resolve())
         with pytest.raises(ProjectDirConflict):
-            create_project_checked("P2", str(project_dir) + suffix)
+            create_project_checked("P1", str(project_dir) + suffix)
         assert _read_projects(project_store_dir) == [project.to_dict()]
 
     @staticmethod
-    def test_name_conflict_on_create(project_store_dir):
+    def test_same_name_different_dir_allowed(project_store_dir):
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project_checked, ProjectNameConflict,
+            create_project_checked, list_projects,
         )
 
-        create_project_checked("P1", "E:\\p1")
-        with pytest.raises(ProjectNameConflict):
-            create_project_checked("P1", "E:\\p2")
+        p1, restored1 = create_project_checked("P1", "E:\\p1")
+        p2, restored2 = create_project_checked("P1", "E:\\p2")
+        assert restored1 is False and restored2 is False
+        assert p1.project_id != p2.project_id
+        ids = {p.project_id for p in list_projects()}
+        assert {p1.project_id, p2.project_id} <= ids
 
     @staticmethod
-    def test_name_conflict_with_existing_project_on_create(project_store_dir):
+    def test_same_name_different_dir_allowed_with_legacy_records(project_store_dir):
+        # 旧注册表已有同名不同目录记录时,新目录仍可创建同名项目。
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project, save_project, create_project_checked,
-            ProjectNameConflict,
         )
 
         proj = create_project("P", "E:\\p1")
         save_project(proj)
-        with pytest.raises(ProjectNameConflict):
-            create_project_checked("P", "E:\\p2")
-
+        created, restored = create_project_checked("P", "E:\\p3")
+        assert restored is False
+        assert created.project_id != proj.project_id
 
     @staticmethod
-    def test_name_conflict_with_duplicate_legacy_records(project_store_dir):
-        # 底层可导入旧记录；公开创建接口仍须检查名称冲突。
+    def test_same_name_same_dir_visible_conflict(project_store_dir):
+        # 同名 + 同目录 + 未移除 = 重复创建同一个项目 → 拒绝
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project, save_project, create_project_checked,
-            ProjectNameConflict,
+            create_project_checked, ProjectDirConflict,
         )
 
-        proj = create_project("P", "E:\\p")
-        save_project(proj)
-        create_project("P", "E:\\p2")
-        with pytest.raises(ProjectNameConflict):
+        create_project_checked("P", "E:\\p")
+        with pytest.raises(ProjectDirConflict):
             create_project_checked("P", "E:\\p")
+
+    @staticmethod
+    def test_same_name_same_dir_hidden_restored(project_store_dir):
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, hide_project,
+        )
+
+        proj, _ = create_project_checked("P", "E:\\p")
+        hide_project(proj.project_id)
+        restored, was_restored = create_project_checked("P", "E:\\p")
+        assert was_restored is True
+        assert restored.project_id == proj.project_id
+        assert restored.name == "P"
+        assert get_project_by_id(proj.project_id, cache_bust=True).hidden is False
+
+    @staticmethod
+    def test_same_dir_different_name_hidden_reuses_dir(project_store_dir):
+        # 隐藏项目只对「同名重建」保留恢复语义;改名复用同目录则新建项目,
+        # 隐藏项目保持隐藏,不被恢复也不阻塞。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, hide_project,
+        )
+
+        proj, _ = create_project_checked("P", "E:\\p")
+        hide_project(proj.project_id)
+        created, restored = create_project_checked("Other", "E:\\p")
+        assert restored is False
+        assert created.project_id != proj.project_id
+        assert get_project_by_id(proj.project_id, cache_bust=True).hidden is True
+
+    @staticmethod
+    def test_same_name_same_dir_hidden_restored_not_new(project_store_dir):
+        # 已移除的同名同目录项目 → 恢复原项目而非新建
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, hide_project, list_projects,
+        )
+
+        proj, _ = create_project_checked("P", "E:\\p")
+        hide_project(proj.project_id)
+        restored, was_restored = create_project_checked("P", "E:\\p")
+        assert was_restored is True
+        assert restored.project_id == proj.project_id
+        assert restored.hidden is False
+        assert [p.project_id for p in list_projects()] == [proj.project_id]
+
+    @staticmethod
+    def test_same_name_different_dir_does_not_restore_hidden(project_store_dir):
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, hide_project,
+        )
+
+        hidden, _ = create_project_checked("P", "E:\\old")
+        hide_project(hidden.project_id)
+        created, restored = create_project_checked("P", "E:\\new")
+        assert restored is False
+        assert created.project_id != hidden.project_id
+        assert get_project_by_id(hidden.project_id, cache_bust=True).hidden is True
+
+    @staticmethod
+    def test_same_dir_multiple_projects_restores_same_name_hidden(project_store_dir):
+        # 目录复用后同目录可同时有可见项目 A 和已移除的同名项目 B;
+        # 重建 B 必须恢复 B,不能被列表中更靠前的 A 挡掉而新建第三个项目。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, hide_project, list_projects,
+        )
+
+        first, _ = create_project_checked("A", "E:\\p")
+        target, _ = create_project_checked("B", "E:\\p")
+        hide_project(target.project_id)
+
+        restored, was_restored = create_project_checked("B", "E:\\p")
+        assert was_restored is True
+        assert restored.project_id == target.project_id
+        assert restored.hidden is False
+        assert get_project_by_id(first.project_id, cache_bust=True).hidden is False
+        # 没有新建第三个项目
+        assert {p.project_id for p in list_projects(include_hidden=True)} == {
+            first.project_id, target.project_id,
+        }
+
+    @staticmethod
+    def test_same_dir_multiple_projects_conflicts_on_same_name_visible(project_store_dir):
+        # 同目录先有已移除的 A、后有可见的 B;再用 B 重建必须判冲突,
+        # 不能因为列表中先命中隐藏的 A 就放行新建第二个可见 B。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, hide_project, list_projects, ProjectDirConflict,
+        )
+
+        removed, _ = create_project_checked("A", "E:\\p")
+        hide_project(removed.project_id)
+        visible, _ = create_project_checked("B", "E:\\p")
+
+        with pytest.raises(ProjectDirConflict):
+            create_project_checked("B", "E:\\p")
+        assert [p.project_id for p in list_projects(include_hidden=True)].count(visible.project_id) == 1
+        assert {p.name for p in list_projects()} == {"B"}
+
+    @staticmethod
+    def test_get_project_by_dir_and_mode_skips_hidden(project_store_dir):
+        # 同目录存在已移除项目和可见项目时,目录解析必须返回可见项目,
+        # 否则调用方拿到隐藏项目 ID 会被会话绑定判为 NOT_FOUND。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_dir_and_mode, hide_project,
+        )
+
+        removed, _ = create_project_checked("Old", "E:\\p", work_mode="code")
+        hide_project(removed.project_id)
+        visible, _ = create_project_checked("New", "E:\\p", work_mode="code")
+
+        found = get_project_by_dir_and_mode("E:\\p", "code", cache_bust=True)
+        assert found is not None and found.project_id == visible.project_id
+        # 诊断需要时仍可取到隐藏记录
+        found_hidden = get_project_by_dir_and_mode(
+            "E:\\p", "code", include_hidden=True, cache_bust=True,
+        )
+        assert found_hidden is not None and found_hidden.project_id == removed.project_id
+
+    @staticmethod
+    def test_shared_directory_resolution_tie_break_is_first_record(project_store_dir):
+        # 目录复用后同一 (dir, mode) 可有多条可见项目。TUI 目录解析与 cron 归属
+        # 都只拿目录、无法指定项目,必须给出确定的 tie-break:取记录顺序最靠前的
+        # 那个(即先创建的项目)。这条新可达路径此前没有任何用例固定。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_dir_and_mode,
+            resolve_cron_project_id,
+        )
+
+        project_dir = str(project_store_dir.parent / "shared")
+        Path(project_dir).mkdir()
+        first, _ = create_project_checked("App", project_dir, work_mode="code")
+        second, _ = create_project_checked("App2", project_dir, work_mode="code")
+        assert first.project_id != second.project_id
+
+        found = get_project_by_dir_and_mode(project_dir, "code", cache_bust=True)
+        assert found is not None and found.project_id == first.project_id
+        assert resolve_cron_project_id(project_dir, work_mode="code") == first.project_id
+
+        # 隐藏记录顺序最靠前的那个后,解析落到仍可见的第二个项目
+        from jiuwenswarm.server.runtime.session.project_store import hide_project
+
+        hide_project(first.project_id)
+        found_after = get_project_by_dir_and_mode(project_dir, "code", cache_bust=True)
+        assert found_after is not None and found_after.project_id == second.project_id
+        assert resolve_cron_project_id(project_dir, work_mode="code") == second.project_id
 
 
 class TestRenameProject:
@@ -387,27 +539,29 @@ class TestRenameProject:
         assert updated.name == "P"
 
     @staticmethod
-    def test_rename_conflict_with_other_visible(project_store_dir):
+    def test_rename_to_name_used_by_other_visible(project_store_dir):
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project, rename_project, ProjectNameConflict,
+            create_project, rename_project,
         )
 
         create_project("P1", "E:\\p1")
         p2 = create_project("P2", "E:\\p2")
-        with pytest.raises(ProjectNameConflict):
-            rename_project(p2.project_id, "P1")
+        updated = rename_project(p2.project_id, "P1")
+        assert updated is not None
+        assert updated.name == "P1"
 
     @staticmethod
-    def test_rename_conflicts_with_existing_project(project_store_dir):
+    def test_rename_to_name_of_existing_project(project_store_dir):
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project, save_project, rename_project, ProjectNameConflict,
+            create_project, save_project, rename_project,
         )
 
         p1 = create_project("P", "E:\\p1")
         save_project(p1)
         p2 = create_project("P2", "E:\\p2")
-        with pytest.raises(ProjectNameConflict):
-            rename_project(p2.project_id, "P")
+        updated = rename_project(p2.project_id, "P")
+        assert updated is not None
+        assert updated.name == "P"
 
     @staticmethod
     def test_rename_not_found_returns_none(project_store_dir):
@@ -415,15 +569,47 @@ class TestRenameProject:
 
         assert rename_project("proj_nope", "X") is None
 
+    @staticmethod
+    def test_rename_to_same_name_same_dir_visible_conflicts(project_store_dir):
+        # 重命名不能制造创建路径拒绝的「同名同目录可见项目」
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, rename_project, ProjectDirConflict,
+        )
 
-class TestCrossModeCoexistence:
-    """work/code 双模式隔离:同名同路径可在两模式各自独立存在,同模式内仍冲突。"""
+        create_project_checked("A", "E:\\p")
+        other, _ = create_project_checked("B", "E:\\p")
+
+        with pytest.raises(ProjectDirConflict):
+            rename_project(other.project_id, "A")
+        assert get_project_by_id(other.project_id, cache_bust=True).name == "B"
 
     @staticmethod
-    def test_cross_mode_coexist_and_same_mode_conflict(project_store_dir):
+    def test_restore_conflicts_when_visible_same_name_same_dir(project_store_dir):
+        # 已移除项目恢复后若与同目录同名可见项目重复,必须拒绝恢复
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id, hide_project,
+            rename_project, restore_project, ProjectDirConflict,
+        )
+
+        removed, _ = create_project_checked("A", "E:\\p")
+        hide_project(removed.project_id)
+        visible, _ = create_project_checked("B", "E:\\p")
+        # A 已移除,改名为 A 不构成两个可见项目重名,允许
+        assert rename_project(visible.project_id, "A") is not None
+
+        with pytest.raises(ProjectDirConflict):
+            restore_project(removed.project_id)
+        assert get_project_by_id(removed.project_id, cache_bust=True).hidden is True
+        assert get_project_by_id(visible.project_id, cache_bust=True).hidden is False
+
+
+class TestCrossModeCoexistence:
+    """work/code 双模式隔离:同目录/同名均可在两模式各自独立存在,同模式内目录也可复用。"""
+
+    @staticmethod
+    def test_cross_mode_coexist_and_same_mode_dir_reuse(project_store_dir):
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project_checked, list_projects,
-            ProjectDirConflict, ProjectNameConflict,
         )
 
         # 同名同路径、不同 work_mode → 两个独立项目
@@ -434,12 +620,14 @@ class TestCrossModeCoexistence:
         ids = {p.project_id for p in list_projects()}
         assert proj_work.project_id in ids and proj_code.project_id in ids
 
-        # 同模式同路径 → 冲突;同模式同名不同路径 → 冲突
-        with pytest.raises(ProjectDirConflict):
-            create_project_checked("P2", "E:\\proj", work_mode="work")
-        create_project_checked("P", "E:\\d1", work_mode="work")
-        with pytest.raises(ProjectNameConflict):
-            create_project_checked("P", "E:\\d2", work_mode="work")
+        # 同模式同路径 → 复用目录新建独立项目(不再冲突);同模式同名不同路径 → 允许
+        proj_work2, restored_w2 = create_project_checked("P2", "E:\\proj", work_mode="work")
+        assert restored_w2 is False
+        assert proj_work2.project_id != proj_work.project_id
+        p1, restored1 = create_project_checked("P", "E:\\d1", work_mode="work")
+        p2, restored2 = create_project_checked("P", "E:\\d2", work_mode="work")
+        assert restored1 is False and restored2 is False
+        assert p1.project_id != p2.project_id
 
     @staticmethod
     def test_mode_isolation_for_get_rename_delete(project_store_dir):
@@ -447,7 +635,6 @@ class TestCrossModeCoexistence:
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project_checked, get_project_by_dir_and_mode,
             rename_project, get_project_by_id, hide_project,
-            save_project, create_project, ProjectNameConflict,
         )
 
         proj_work, _ = create_project_checked("App", "E:\\proj", work_mode="work")
@@ -457,13 +644,12 @@ class TestCrossModeCoexistence:
         assert get_project_by_dir_and_mode("E:\\proj", "work").project_id == proj_work.project_id
         assert get_project_by_dir_and_mode("E:\\proj", "code").project_id == proj_code.project_id
 
-        # rename 跨模式不冲突:work 已有 "AppB",code 改名 "AppB" 应成功
+        # rename 不再受名称唯一约束:同名可跨模式/同模式存在
         create_project_checked("AppB", "E:\\wb", work_mode="work")
         assert rename_project(proj_code.project_id, "AppB") is not None
-        # 同模式内冲突:再创建一个 code 项目,改名为 "AppB" → 冲突
         proj_code_c, _ = create_project_checked("AppC", "E:\\cc", work_mode="code")
-        with pytest.raises(ProjectNameConflict):
-            rename_project(proj_code_c.project_id, "AppB")
+        renamed = rename_project(proj_code_c.project_id, "AppB")
+        assert renamed is not None and renamed.name == "AppB"
 
         # Deleting one mode leaves the project in the other mode untouched.
         hide_project(proj_work.project_id)
@@ -519,6 +705,38 @@ class TestTuiCodeProjectResolution:
         assert project.work_mode == "code"
         assert calls == [("probe", str(project_dir))]
         assert not (project_dir / ".git").exists()
+
+    @staticmethod
+    def test_shared_directory_resolves_visible_not_hidden(project_store_dir, tmp_path, monkeypatch):
+        # 目录被已移除项目和可见项目共用时,TUI 解析必须拿到可见项目,
+        # 否则后续 session 绑定会以 NOT_FOUND 拒绝隐藏项目的 ID。
+        from jiuwenswarm.server.runtime.session import project_git
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked,
+            find_or_create_code_project_for_dir,
+            hide_project,
+            resolve_session_project_binding,
+        )
+
+        project_dir = str(tmp_path / "repo")
+        Path(project_dir).mkdir()
+        removed, _ = create_project_checked("Old", project_dir, work_mode="code")
+        hide_project(removed.project_id)
+        visible, _ = create_project_checked("New", project_dir, work_mode="code")
+
+        monkeypatch.setattr(
+            project_git,
+            "get_project_git_service",
+            lambda: type("G", (), {"probe": staticmethod(lambda _p: None)})(),
+        )
+
+        project = find_or_create_code_project_for_dir(project_dir)
+        assert project is not None
+        assert project.project_id == visible.project_id
+        assert project.hidden is False
+
+        _, _, error, code = resolve_session_project_binding(project.project_id, project_dir)
+        assert error is None and code is None
 
 
 # ===========================================================================
