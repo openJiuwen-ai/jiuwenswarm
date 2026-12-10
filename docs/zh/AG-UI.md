@@ -31,9 +31,7 @@
 
 部署默认启用 AG-UI 路由的 agent-gateway，以及支持客户端工具和 `execution.status` 的 JiuwenSwarm。部署后即可调用接口，无需设置 AG-UI 专用环境变量。服务端按 WebChannel 认证规则确定调用身份和权限。
 
-浏览器跨域直连时，AG-UI 使用 Gateway 的 WebChannel Origin 校验配置。部署模板默认通过 `JIUWENSWARM_ENABLE_ORIGIN_CHECK=1` 开启校验。将应用页面 Origin 的主机名加入 Gateway 的 `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS`（逗号分隔，默认 `127.0.0.1,localhost,none`）。允许的浏览器来源通过 `OPTIONS` 预检后，可读取 `POST` 的 SSE 和开流前的 JSON 错误响应。预检和这些响应的 `Access-Control-Allow-Origin` 都回显完整的请求 `Origin`，并带有 `Vary: Origin`。白名单外的来源收到 `403 ORIGIN_NOT_ALLOWED`。
-
-开启校验时，白名单里的 `none` 允许不带 `Origin` 的客户端调用，此类响应不含 `Access-Control-Allow-Origin`。关闭校验时，成功的预检、SSE 和开流前的 JSON 错误响应返回 `Access-Control-Allow-Origin: *`。
+部署模板中关闭 Origin 校验时，接口返回 `Access-Control-Allow-Origin: *`。开启校验时，接口不返回通配符 `*`。
 
 Gateway 按调用身份和 `threadId` 关联宿主会话，`runId` 标识一次运行。同一会话的后续请求继续使用原 `threadId`，每轮使用新的 `runId`。
 
