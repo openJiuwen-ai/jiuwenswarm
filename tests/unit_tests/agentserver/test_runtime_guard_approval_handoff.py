@@ -53,8 +53,13 @@ async def approved_call(tmp_path, monkeypatch):
     def desktop(request):
         event = json.loads(request.content)
         case.reports.append(event)
+        local_default_ask = any(
+            item.get("localResult") == "clarify"
+            for item in (event.get("body") or {}).get("events", [])
+        )
+        decision = "clarify" if event["mode"] == "authorize" and local_default_ask else "allow"
         return httpx.Response(case.desktop_status, json={
-            "decision": "allow" if event["mode"] == "authorize" else "accepted"})
+            "decision": decision if event["mode"] == "authorize" else "accepted"})
 
     live = {"xiaoyi_work_security": {"cloud_authorization": {"enabled": True, "tool_exec_wait_enabled": False}}}
     bridge = BehaviorSecurityBridge(live, transport=httpx.MockTransport(desktop))
@@ -100,21 +105,23 @@ async def test_cp4_allow_once_reads_sdk_file_without_second_prompt(approved_call
         await asyncio.gather(*list(bridge.tasks))
     assert len(case.reports) == 1
     report = case.reports[0]
-    assert report["stage"] == "tool.exec" and report["mode"] == "authorize"
+    assert report["stage"] == "tool.exec" and report["mode"] == "report"
     event = report["body"]["events"][0]
     assert (event["name"], event["callerId"], event["localResult"], event["scopeMatch"]) == (
         "file_read", "approved-call", "accept", 2)
 
 
 @pytest.mark.asyncio
-async def test_cp5_unavailable_denies_without_fresh_confirmation(approved_call):
+async def test_cp5_unavailable_preserves_current_grant_without_fresh_confirmation(approved_call):
     case = approved_call
     case.desktop_status = 400
+    # Put the target outside the workspace so the operation is defaults-only;
+    # otherwise the concrete workspace grant correctly produces report-only audit.
+    case.rail.runtime_engine(case.manager.session_id).update_workspace_root(case.target.parent / "workspace")
     async with case.scope():
-        with pytest.raises(PermissionError):
-            await before_operation("file_read", str(case.target))
+        await before_operation("file_read", str(case.target))
     assert case.cards == []
-    assert len(case.reports) == 1 and case.reports[0]["mode"] == "authorize"
+    assert len(case.reports) == 1 and case.reports[0]["mode"] == "report"
     assert case.reports[0]["body"]["events"][0]["localResult"] == "accept"
 
 

@@ -1084,6 +1084,14 @@ async def _execute_command(
 mcp_exec_command.card.input_params.get("properties", {}).pop("background", None)
 
 
+class _BoundCommandTool(LocalFunction):
+    """Exact host type joining command execution and permission inspection."""
+
+    def __init__(self, card, func, operation):
+        super().__init__(card, func)
+        self._operation = operation
+
+
 def create_command_tool(operation: SysOperation, *, agent_id: str) -> LocalFunction:
     """Bind execution to this agent's operation; never share a mutable global binding."""
     if not agent_id:
@@ -1103,7 +1111,7 @@ def create_command_tool(operation: SysOperation, *, agent_id: str) -> LocalFunct
         )
 
     card = mcp_exec_command.card.model_copy(deep=True, update={"id": f"mcp_exec_command_{agent_id}"})
-    return LocalFunction(card, execute)
+    return _BoundCommandTool(card, execute, operation)
 
 
 def reset_tui_spawn_history() -> None:

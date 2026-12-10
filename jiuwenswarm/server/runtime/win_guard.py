@@ -86,17 +86,29 @@ class WindowsJob:
         try:
             collecting = config[:4] == struct.pack("<I", 0x44474334)
             injected = False
+            image = Path(self.process_image(pid))
             try:
-                if not collecting or not skip_behavior_injection(Path(self.process_image(pid))):
-                    self._inject_import(process, dll, config)
-                    injected = True
+                excluded = collecting and skip_behavior_injection(image)
+                if excluded:
+                    logging.getLogger(__name__).info(
+                        "CP5 injection skipped reason=excluded pid=%s image=%s dll=%s",
+                        pid, image, dll,
+                    )
+                    raise RuntimeError("CP5 injection unavailable reason=excluded; process was not resumed")
+                self._inject_import(process, dll, config)
+                injected = True
             except InjectionRollbackError:
                 raise
-            except (OSError, ValueError, UnicodeError):
+            except (OSError, ValueError, UnicodeError) as exc:
                 if not collecting:
                     raise
                 logging.getLogger(__name__).warning(
-                    "CP5 injection failed; resuming unchanged process pid=%s", pid, exc_info=True)
+                    "CP5 injection failed reason=injector_error pid=%s image=%s dll=%s error_type=%s winerror=%s",
+                    pid, image, dll, type(exc).__name__, getattr(exc, "winerror", None), exc_info=True,
+                )
+                raise RuntimeError(
+                    "CP5 injection unavailable reason=injector_error; process was not resumed"
+                ) from exc
             resume = self.api("NtResumeProcess", ct.c_long, wt.HANDLE, library=self.ntdll)
             if resume(process) != 0:
                 raise OSError("NtResumeProcess failed")

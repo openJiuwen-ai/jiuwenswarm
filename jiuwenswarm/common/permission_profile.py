@@ -4,10 +4,12 @@
 
 对齐桌面客户端 src/core/framework/jiuwenswarm/permission-profile.ts 的档位映射：
   - 默认权限(default)：permissions.enabled=true + permission_mode=strict
-    + bash/网络工具 ask + file_guard 工作区外读写 ask；chat.send 带 trusted_dirs
+    + bash/网络工具 ask + file_guard 工作区外读写 ask、执行 allow；chat.send 带 trusted_dirs
     + 注入工作空间约束指令
-  - 替我审批(auto_approve)：enabled=true + normal + bash/网络/文件 allow
+  - 替我审批(auto_approve)：enabled=true + normal + bash/网络 allow
+    + file_guard 工作区外读取/执行 allow、写入 ask
   - 完全访问权限(full_access)：permissions.enabled=false（与 Jiuwen Web full_access 相同）
+    + file_guard 三个操作轴 allow
 
 手机端经 A2A data part 的 variables.clientVariables 携带：
   - workspace：工作空间路径（WorkspaceQuery 应答里的 path；兼容 {"name","path"} 对象）
@@ -112,7 +114,11 @@ def resolve_permission_profile_rules(permissions: dict[str, Any]) -> dict[str, A
         else:
             tools.update(patch["tools"])
         defaults = resolved.setdefault("file_guard", {}).setdefault("defaults", {})
-        defaults.update(read=patch["file_guard_rw"], write=patch["file_guard_rw"])
+        defaults.update(
+            read=patch["file_guard_read"],
+            write=patch["file_guard_write"],
+            exec=patch["file_guard_exec"],
+        )
     profile = "full_access" if resolved.get("enabled") is False else "default"
     if isinstance(rules, list):
         for rule in rules:
@@ -150,20 +156,26 @@ def permission_profile_config_patch(profile: Optional[str]) -> Optional[dict[str
             "enabled": False,
             "permission_mode": "normal",
             "tools": {"bash": "allow", **{t: "allow" for t in _NETWORK_TOOLS}},
-            "file_guard_rw": "allow",
+            "file_guard_read": "allow",
+            "file_guard_write": "allow",
+            "file_guard_exec": "allow",
         }
     if pid == PERMISSION_PROFILE_AUTO_APPROVE:
         return {
             "enabled": True,
             "permission_mode": "normal",
             "tools": {"bash": "allow", **{t: "allow" for t in _NETWORK_TOOLS}},
-            "file_guard_rw": "allow",
+            "file_guard_read": "allow",
+            "file_guard_write": "ask",
+            "file_guard_exec": "allow",
         }
     return {
         "enabled": True,
         "permission_mode": "strict",
         "tools": {"bash": "ask", **{t: "ask" for t in _NETWORK_TOOLS}},
-        "file_guard_rw": "ask",
+        "file_guard_read": "ask",
+        "file_guard_write": "ask",
+        "file_guard_exec": "allow",
     }
 
 

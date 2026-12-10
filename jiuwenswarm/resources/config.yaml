@@ -1172,7 +1172,7 @@ permissions:
     enabled: true
     defaults:
       read: allow
-      write: allow
+      write: ask
       exec: allow
     workspace:
       read: allow

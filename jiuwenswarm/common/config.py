@@ -1006,7 +1006,7 @@ def update_permission_profile_in_config(profile: str) -> bool:
     """按权限档位补丁更新 permissions 段（跨进程互斥），返回是否有实际变更。
 
     档位映射见 jiuwenswarm/common/permission_profile.py（与桌面端三档对齐）：
-    enabled / permission_mode / tools.bash / 网络工具 / file_guard.defaults.read+write。
+    enabled / permission_mode / tools.bash / 网络工具 / file_guard.defaults.read+write+exec。
     只动这些已知键，保留 rules / approval_overrides / file_guard.paths 等其余配置。
     档位未识别时返回 False 且不写盘。调用方据返回值决定是否触发 agent.reload_config。
     """
@@ -1047,8 +1047,9 @@ def update_permission_profile_in_config(profile: str) -> bool:
         if not isinstance(defaults, dict):
             defaults = {}
             file_guard["defaults"] = defaults
-        _set(defaults, "read", patch["file_guard_rw"])
-        _set(defaults, "write", patch["file_guard_rw"])
+        _set(defaults, "read", patch["file_guard_read"])
+        _set(defaults, "write", patch["file_guard_write"])
+        _set(defaults, "exec", patch["file_guard_exec"])
         return data
 
     update_config(mutator)

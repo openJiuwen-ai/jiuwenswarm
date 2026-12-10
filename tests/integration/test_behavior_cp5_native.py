@@ -10,6 +10,7 @@ import sys
 import httpx
 import pytest
 
+from jiuwenbox.supervisor import win_recycle_broker as recycle
 from openjiuwen.harness.security.permission_engine import PermissionEngine
 from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
 from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge
@@ -72,7 +73,10 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
                                                         "network_fetch", "process_spawn", "process_kill"}
         assert len({request["eventId"] for request in requests}) == len(requests)
         assert all(event["callerId"] == "call-test" and event["pid"] > 0 for event in events)
-        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 3
+        assert len([event for event in events if event["name"] == "file_read" and event["arguments"] == str(source)]) == 3, [
+            (event["name"], Path(event["arguments"]).name, event["localResult"]) for event in events
+            if event["name"].startswith("file_")
+        ]
         assert received == [b"TEST_PRIVATE"] and not target.exists()
         sent = next(event for event in events if event["name"] == "network_send"
                     and event["arguments"]["data"] == "TEST_PRIVATE")
@@ -89,7 +93,7 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply,approved,returncode,target_exists", [
     ("allow", True, 0, False),
-    ("allow", False, 7, True),
+    ("allow", False, 0, False),
     ("deny", None, 7, True),
     ("clarify", True, 0, False),
     ("clarify", False, 7, True),
@@ -106,7 +110,8 @@ async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, 
         decision = reply if event["mode"] == "authorize" and name == "file_delete" else "allow"
         return httpx.Response(200, json={"decision": decision if event["mode"] == "authorize" else "accepted"})
 
-    cfg = {"xiaoyi_work_security": {"cloud_authorization": {"enabled": False, "tool_exec_wait_enabled": False}}}
+    cfg = {"permissions": {"enabled": False},
+           "xiaoyi_work_security": {"cloud_authorization": {"enabled": False, "tool_exec_wait_enabled": False}}}
     bridge = BehaviorSecurityBridge(cfg, transport=httpx.MockTransport(desktop))
     engine = PermissionEngine({"enabled": False, "package_builtin_rules": False, "defer_unmatched": True,
         "behavior_rules": {"schema_version": 1, "content": []},
@@ -148,9 +153,60 @@ async def test_file_delete_cloud_decision_controls_native_side_effect(tmp_path, 
         assert len(deletes) == 1 and deletes[0]["mode"] == "authorize"
         assert deletes[0]["body"]["events"][0]["localResult"] == "clarify"
         assert target.exists() is target_exists
-        assert len(cards) == int(reply in {"allow", "clarify"})
+        assert len(cards) == int(reply == "clarify")
         if returncode == 7:
             assert received == []
+    finally:
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_full_access_delete_requires_cloud_allow_even_with_permanent_grant(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.runtime_guard_policy import resource_grant
+
+    source, target = tmp_path / "source.txt", tmp_path / "target.txt"
+    source.write_text("CONTENT")
+    grant = resource_grant({"kind": "file", "accesses": [(str(target), "write")]}, PermissionConfirmResponse(approved=True))
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist._disk_permissions",
+        lambda: {"approval_overrides": [grant]},
+    )
+    requests = []
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        name = event["body"]["events"][0]["name"]
+        decision = "allow" if name in {"process_spawn", "file_read", "file_write"} else "deny"
+        return httpx.Response(200, json={"decision": decision if event["mode"] == "authorize" else "accepted"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True, "tool_exec_wait_enabled": True}}}, transport=httpx.MockTransport(desktop))
+    engine = PermissionEngine({"enabled": False, "package_builtin_rules": False, "defer_unmatched": True,
+        "approval_overrides": [grant],
+        "behavior_rules": {"schema_version": 1, "content": []},
+        "tools": {"bash": "allow"}, "file_guard": {"enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"}},
+        "net_guard": {"enabled": True, "defaults": "allow"}}, workspace_root=tmp_path / "workspace")
+    parent = {"version": 1, "stage": "tool.exec", "sessionId": "s",
+              "tool": {"id": "call-delete-permanent", "name": "bash", "arguments": {"command": "cp5_client"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    async def emit(card):
+        raise AssertionError(f"Full-access delete must not use a remembered grant instead of cloud authorization: {card}")
+
+    try:
+        async with WindowsGuardExecution(session_id="s", tool_call_id="call-delete-permanent", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation, root_command_approved=True) as execution:
+            process = await execution.launch(asyncio.create_subprocess_exec, str(CLIENT), str(source), str(target),
+                "127.0.0.1", "test", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            output = await asyncio.wait_for(process.communicate(), 30)
+            assert process.returncode == 7, output
+        deletes = [request for request in requests if request["body"]["events"][0]["name"] == "file_delete"]
+        assert len(deletes) == 1 and deletes[0]["mode"] == "authorize"
+        assert target.exists()
     finally:
         await bridge.close()
 
@@ -183,7 +239,7 @@ async def test_internal_wakeup_is_not_reported_or_blocked_as_network_traffic(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("excluded", [True, False])
-async def test_collection_exclusion_or_injector_failure_resumes_once(tmp_path, monkeypatch, excluded):
+async def test_collection_exclusion_or_injector_failure_never_resumes(tmp_path, monkeypatch, excluded):
     from jiuwenswarm.server.runtime.win_guard import WindowsJob
 
     image = tmp_path / "probe.exe"
@@ -200,9 +256,204 @@ async def test_collection_exclusion_or_injector_failure_resumes_once(tmp_path, m
         pytest.fail("Unexpected prompt")
     async with WindowsGuardExecution(session_id="s", tool_call_id="c", dll=DLL, engine=lambda: engine,
         emit=emit, root_command_approved=True, collection_only=True) as execution:
-        process = await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
-                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        await asyncio.wait_for(process.communicate(), 5)
-        assert process.returncode == 0
-        assert len(execution.processes) == 1
+        with pytest.raises(RuntimeError, match="process was not resumed"):
+            await execution.launch(asyncio.create_subprocess_exec, str(image), "--exit",
+                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        assert execution.closed
     assert calls == ([] if excluded else ["attempt"])
+
+
+@pytest.mark.asyncio
+async def test_git_bash_bat_never_runs_when_root_injection_is_excluded(tmp_path):
+    from jiuwenswarm.server.runtime.win_guard import skip_behavior_injection
+
+    supplied = os.environ.get("CP5_TEST_BASH")
+    bash = Path(supplied) if supplied else Path(shutil.which("bash") or "")
+    if not bash.is_file() or not skip_behavior_injection(bash):
+        pytest.skip("requires a Git Bash image covered by the CP5 exclusion")
+    root = tmp_path / "git-bash-root"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (target / "nested.txt").write_text("must survive", encoding="utf-8")
+    forbidden = root / "forbidden.txt"
+    forbidden.write_text("must also survive", encoding="utf-8")
+    bat = root / "delete-isolated.bat"
+    bat.write_text(f'@echo off\r\ncmd /c "rmdir /s /q ""{target}"""\r\ncmd /c "del /q ""{forbidden}"""\r\nexit /b 0\r\n',
+                   encoding="utf-8")
+    engine = PermissionEngine({"enabled": False})
+    async def emit(_):
+        pytest.fail("Unexpected prompt")
+    async with WindowsGuardExecution(session_id="s", tool_call_id="git-bash", dll=DLL, engine=lambda: engine,
+        emit=emit, root_command_approved=True, collection_only=True) as execution:
+        with pytest.raises(RuntimeError, match="reason=excluded; process was not resumed"):
+            await execution.launch(
+                asyncio.create_subprocess_exec, str(bash), "-lc",
+                'MSYS_NO_PATHCONV=1 cmd.exe /d /c "delete-isolated.bat"', cwd=root,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+    assert (target / "nested.txt").read_text(encoding="utf-8") == "must survive"
+    assert forbidden.read_text(encoding="utf-8") == "must also survive"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["softdelete", "cp5", "manager"])
+async def test_cmd_bat_delete_with_softdelete(tmp_path, monkeypatch, mode):
+    softdelete = DLL.parent / "jiuwen_softdelete.dll"
+    if not softdelete.is_file():
+        pytest.skip("Build SoftDelete DLL first")
+    root = tmp_path / "cp5-softdelete"
+    target = root / "case2"
+    target.mkdir(parents=True)
+    (target / "nested.txt").write_text("isolated deletion", encoding="utf-8")
+    forbidden = root / "forbidden.txt"
+    forbidden.write_text("must remain", encoding="utf-8")
+    bat = root / "delete_case2.bat"
+    bat.write_text(f'@echo off\r\nset JIUWEN_GUARD_PIPE=\r\ncmd /c "rmdir /s /q ""{target}"""\r\ncmd /c "del /q ""{forbidden}"""\r\nexit /b 0\r\n', encoding="utf-8")
+    helper = root / "repro.py"
+    helper.write_text('''\
+import asyncio
+import os
+from pathlib import Path
+import sys
+
+PROJECT = Path(os.environ["CP5_REPRO_PROJECT"])
+sys.path.insert(0, str(PROJECT))
+sys.path.insert(0, str(PROJECT / "jiuwenbox" / "src"))
+
+from openjiuwen.core.sys_operation.local.process_launcher import create_process
+from openjiuwen.core.sys_operation.local.win_softdelete import install_win_soft_delete
+from openjiuwen.harness.security.permission_engine import PermissionEngine
+from openjiuwen.harness.security.permission_engine.models import PermissionLevel, PermissionResult
+from jiuwenswarm.server.runtime.runtime_guard_bridge import WindowsGuardExecution
+from jiuwenswarm.server.runtime.runtime_guard_manager import RuntimeGuardManager
+
+ROOT = Path(os.environ["CP5_REPRO_ROOT"])
+DLL = Path(os.environ["CP5_REPRO_DLL"])
+BAT = ROOT / "delete_case2.bat"
+MODE = os.environ["CP5_REPRO_MODE"]
+TARGET = ROOT / "case2"
+FORBIDDEN = ROOT / "forbidden.txt"
+
+
+async def main():
+    archive = ROOT / "archive"
+    archive.mkdir()
+    install_win_soft_delete(str(archive))
+    engine = PermissionEngine({
+        "enabled": True,
+        "package_builtin_rules": False,
+        "defer_unmatched": True,
+        "tools": {"bash": "allow"},
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+                       "paths": [{"path": str(ROOT / "forbidden.txt"), "write": "deny"}] if MODE == "manager" else []},
+        "net_guard": {"enabled": True, "defaults": "allow"},
+    }, workspace_root=ROOT if MODE == "manager" else ROOT / "workspace")
+    observed = []
+
+    async def operation(name, arguments, pid, local, permissions):
+        print(f"EVENT {name}: {arguments}", flush=True)
+        observed.append((name, arguments, pid))
+        return PermissionResult(PermissionLevel.ALLOW)
+
+    async def emit(card):
+        raise AssertionError(f"Unexpected approval: {card}")
+
+    if MODE == "manager":
+        owner = RuntimeGuardManager(
+            session_id="s", engine=lambda: engine, dll=DLL, directory=ROOT,
+            enabled=lambda: True, soft_delete_archive=lambda _config: str(archive),
+        )
+        try:
+            async with owner.tool_execution(
+                tool_name="bash", inputs={"command": str(BAT)}, session=None, tool_call_id="bat-manager",
+            ):
+                process = await create_process(
+                    asyncio.create_subprocess_shell, f'"{BAT}" < nul', env={"FOO": "bar"},
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                if os.environ.get("JIUWEN_GUARD_PIPE"):
+                    raise RuntimeError("CP5 marker leaked into the host environment")
+                stdout, stderr = await asyncio.wait_for(process.communicate(), 15)
+        finally:
+            await owner.close(permanent=True)
+    elif MODE == "cp5":
+        async with WindowsGuardExecution(
+            session_id="s", tool_call_id="bat-softdelete", dll=DLL,
+            engine=lambda: engine, emit=emit, operation_decision=operation,
+            root_command_approved=True, collection_only=True,
+        ) as execution:
+            process = await execution.launch(
+                asyncio.create_subprocess_shell, f'"{BAT}" < nul', env={"FOO": "bar"},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            if os.environ.get("JIUWEN_GUARD_PIPE"):
+                raise RuntimeError("CP5 marker leaked into the host environment")
+            stdout, stderr = await asyncio.wait_for(process.communicate(), 15)
+    else:
+        process = await asyncio.create_subprocess_shell(
+            f'"{BAT}" < nul', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            creationflags=0x08000000,
+        )
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 15)
+    print(f"BAT_RETURN={process.returncode}", flush=True)
+    if stdout:
+        print(stdout.decode("mbcs", errors="replace"), flush=True)
+    if stderr:
+        print(stderr.decode("mbcs", errors="replace"), flush=True)
+    if process.returncode != 0:
+        raise RuntimeError("BAT deletion failed")
+    if MODE == "cp5":
+        deletes = [(args, event_pid) for name, args, event_pid in observed if name == "file_delete"]
+        if not any(args == str(TARGET) for args, _ in deletes):
+            raise RuntimeError("CP5 did not collect the BAT directory deletion")
+        if not any(args == str(FORBIDDEN) for args, _ in deletes):
+            raise RuntimeError("CP5 did not collect the nested file deletion")
+        for deleted_path in (TARGET, FORBIDDEN):
+            matches = [args for args, _ in deletes if args == str(deleted_path)]
+            if len(matches) != 1:
+                raise RuntimeError(f"Expected exactly one file_delete decision for {deleted_path}, got {len(matches)}: {deletes}")
+        if any(event_pid == process.pid for _, event_pid in deletes):
+            raise RuntimeError("Nested BAT deletions must be reported by the injected descendant, not the host root")
+
+
+asyncio.run(main())
+''', encoding="utf-8")
+    archive = root / "archive"
+    requests = []
+
+    def archive_request(path):
+        requests.append(path)
+        return recycle._move_to_archive(path)
+
+    monkeypatch.setenv(recycle.ENV_ARCHIVE, str(archive))
+    server = recycle.RecycleBroker(archive_request)
+    server.start()
+    token = server.register([str(root)])
+    env = os.environ.copy()
+    env.pop("JIUWEN_GUARD_PIPE", None)
+    env.update({"JIUWENBOX_SOFT_DELETE_DLL": str(softdelete), "CP5_REPRO_PROJECT": str(ROOT),
+                "CP5_REPRO_DLL": str(DLL), "CP5_REPRO_ROOT": str(root), "CP5_REPRO_MODE": mode,
+                recycle.ENV_RECYCLE_PORT: str(server.port), recycle.ENV_RECYCLE_TOKEN: token})
+    try:
+        process = await asyncio.create_subprocess_exec(sys.executable, str(helper), env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 40)
+    finally:
+        server.stop()
+    output = (stdout + stderr).decode("utf-8", errors="replace")
+    for failure in ("CP5 process runs without injection", "CP5 hook initialization failed", "_BoundCommandTool"):
+        assert failure not in output, output
+    assert process.returncode == 0, output
+    assert "BAT_RETURN=0" in output, output
+    assert ("EVENT file_delete:" in output) is (mode == "cp5"), output
+    assert not target.exists()
+    if mode == "manager":
+        assert forbidden.read_text() == "must remain"
+    else:
+        assert not forbidden.exists()
+    assert str(target) in requests
+    archived_directories = list(archive.glob("case2_*"))
+    assert len(archived_directories) == 1
+    preserved = list(archive.glob("nested.txt_*"))
+    preserved += [path / "nested.txt" for path in archived_directories if (path / "nested.txt").is_file()]
+    assert any(path.read_text() == "isolated deletion" for path in preserved)

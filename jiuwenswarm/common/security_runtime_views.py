@@ -29,8 +29,9 @@ def compile_runtime_views(
         patch = permission_profile_config_patch(profile)
         permissions.update(enabled=patch["enabled"], permission_mode=patch["permission_mode"])
         permissions.setdefault("file_guard", {}).setdefault("defaults", {}).update(
-            read=patch["file_guard_rw"],
-            write=patch["file_guard_rw"],
+            read=patch["file_guard_read"],
+            write=patch["file_guard_write"],
+            exec=patch["file_guard_exec"],
         )
         selected_sources = deepcopy(sources)
         group_profile = "full_access" if profile == "full_access" else "default"

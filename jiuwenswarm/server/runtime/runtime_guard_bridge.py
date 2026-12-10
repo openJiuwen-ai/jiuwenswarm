@@ -191,8 +191,12 @@ class _PipeRequest(asyncio.Protocol):
             elif action in (16, 17):
                 paths = resource.split("\0")
                 if len(paths) == 2:
-                    allowed = await self.owner.check_file_batch(self.pid, [(paths[0], 8 if action == 16 else 2),
-                                                                          (paths[1], 2)])
+                    event_name = "file_delete" if action == 16 else "file_write"
+                    event_arguments = paths[0] if action == 16 else paths[1]
+                    allowed = await self.owner.check_file_batch(
+                        self.pid, [(paths[0], 8 if action == 16 else 2), (paths[1], 2)],
+                        event_name=event_name, event_arguments=event_arguments,
+                    )
             elif action == 32:
                 allowed = await self.owner.check_resource(self.pid, {"kind": "url", "url": resource})
             elif action in (35, 36):
@@ -282,10 +286,12 @@ class WindowsGuardExecution:
         self._ready_wait: asyncio.Task | None = None
         self.connections: set[_PipeRequest] = set()
         self.pending: dict[str, asyncio.Task[str | None]] = {}
+        self.native_decision_grants: dict[tuple[int, str, str], str] = {}
         self.processes: list[asyncio.subprocess.Process] = []
         self.launch_lock = asyncio.Lock()
         self.close_lock = asyncio.Lock()
         self.closed = False
+        self.pipe_name = None
 
     async def __aenter__(self):
         if sys.platform != "win32" or struct.calcsize("P") != 8:
@@ -326,6 +332,11 @@ class WindowsGuardExecution:
         if not self.context.active or self.job is None:
             raise RuntimeError("Guard execution is not active")
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x4 | 0x08000000
+        if self.pipe_name is not None:
+            env = kwargs.get("env")
+            key = "JIUWEN_GUARD_PIPE"
+            kwargs["env"] = {k: v for k, v in (os.environ if env is None else env).items() if k.upper() != key}
+            kwargs["env"][key] = self.pipe_name
         process = await factory(*args, **kwargs)
         if not self.context.active:
             try:
@@ -356,24 +367,41 @@ class WindowsGuardExecution:
             self.job.check_result(reset(self.ready), "ResetEvent")
             injected = self.job.inject_and_resume(process.pid, self.dll, self.bootstrap)
             if injected is False:
-                logging.getLogger(__name__).warning("CP5 process runs without injection pid=%s image=%s",
-                                                    process.pid, executable)
+                logging.getLogger(__name__).warning(
+                    "CP5 process runs without injection role=launched_root host_pid=%s root_pid=%s image=%s "
+                    "dll=%s session=%s tool_call=%s execution=%s",
+                    os.getpid(), process.pid, executable, self.dll,
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id,
+                )
                 return process
             wait = self.job.api("WaitForSingleObject", wt.DWORD, wt.HANDLE, wt.DWORD)
-            self._ready_wait = asyncio.create_task(asyncio.to_thread(wait, self.ready, 5000))
-            if await asyncio.shield(self._ready_wait) != 0:
+
+            def wait_for_native_ready():
+                result = wait(self.ready, 5000)
+                return result, ct.get_last_error() if result == 0xFFFFFFFF else 0
+
+            self._ready_wait = asyncio.create_task(asyncio.to_thread(wait_for_native_ready))
+            wait_result, wait_error = await asyncio.shield(self._ready_wait)
+            if wait_result != 0:
                 if not self.collection_only:
-                    raise RuntimeError("DLL Guard did not initialize before startup deadline")
-                logging.getLogger(__name__).warning("CP5 hook initialization failed; process continues pid=%s", process.pid)
+                    raise RuntimeError(
+                        f"DLL Guard did not initialize before startup deadline: "
+                        f"wait_result={wait_result} wait_error={wait_error} dll={self.dll}"
+                    )
+                logging.getLogger(__name__).warning(
+                    "CP5 hook initialization failed; process continues pid=%s wait_result=%s wait_error=%s dll=%s",
+                    process.pid, wait_result, wait_error, self.dll,
+                )
             if not self.context.active:
                 raise RuntimeError("Guard execution was closed during startup")
             if process.returncode is not None and process.returncode != 0:
                 raise RuntimeError("Protected process failed during startup")
-            logging.getLogger(__name__).info(
-                "DLL Guard ready session=%s tool_call=%s execution=%s pid=%s collection_only=%s",
-                self.context.session_id, self.context.tool_call_id, self.context.execution_id, process.pid,
-                self.collection_only,
-            )
+            if wait_result == 0:
+                logging.getLogger(__name__).info(
+                    "DLL Guard ready session=%s tool_call=%s execution=%s pid=%s collection_only=%s",
+                    self.context.session_id, self.context.tool_call_id, self.context.execution_id, process.pid,
+                    self.collection_only,
+                )
             return process
         except BaseException:
             await self.close()
@@ -556,7 +584,36 @@ class WindowsGuardExecution:
         return Path(drive + tail.split(":", 1)[0]).resolve()
 
     async def check_access(self, pid: int, raw_path: str, action: int) -> bool:
-        return await self.check_file_batch(pid, [(raw_path, action)])
+        # Legacy native access masks are real operations too. Without an event
+        # identity they bypass the cloud decision and prompt again after ACCEPT.
+        if not self.context.active or not self.job.contains(pid):
+            return False
+        path = str(self.file_path(raw_path))
+        engine, version = self._policy()
+        remaining = action
+        for bit, operation in ((8, "delete"), (2, "write"), (1, "read")):
+            key = (pid, path, operation)
+            if action & bit and self.native_decision_grants.get(key) == version:
+                # One native operation can raise a typed event and then a legacy
+                # mask check. Consume that same cloud grant once, never persist it.
+                self.native_decision_grants.pop(key, None)
+                remaining &= ~bit
+        if not remaining:
+            return True
+        if not remaining & 10:
+            # Opening an already-allowed file for reading is not another content
+            # read. The typed NtReadFile event performs the actual cloud audit.
+            accesses = [(path, operation) for bit, operation in
+                        ((1, "read"), (4, "exec")) if remaining & bit]
+            local = await self._evaluate_resource(engine, {"kind": "file", "accesses": accesses})
+            if local.is_allowed:
+                return await self.check_file_batch(pid, [(path, remaining)])
+        event_name = next((name for bit, name in
+                           ((8, "file_delete"), (2, "file_write"), (1, "file_read")) if remaining & bit), None)
+        return await self.check_file_batch(
+            pid, [(path, remaining)],
+            **({"event_name": event_name, "event_arguments": path} if event_name is not None else {}),
+        )
 
     def _file_access_snapshot(self, resources):
         accesses, identities = set(), {}
@@ -684,9 +741,75 @@ class WindowsGuardExecution:
             )
         return allowed
 
+    def _remembered_grant_kind(self, engine, subject, version, result, force_once, outside_workspace_delete):
+        """Resolve one resource's remembered grant without granting its neighbours."""
+        from jiuwenswarm.server.runtime.runtime_guard_policy import (
+            has_permanent_resource_grant, remembered_resource,
+        )
+
+        if result.is_denied or result.is_allowed:
+            return None
+        if outside_workspace_delete:
+            return "execution_delete_grant" if self.outside_delete_grants.matches(subject, version) else None
+        if not force_once and remembered_resource(engine.config, subject):
+            return "permanent_grant" if has_permanent_resource_grant(engine.config, subject) else "persisted_grant"
+        if not force_once and self.session_grants is not None and self.session_grants.matches(subject, version):
+            return "session_grant"
+        if self.context.matches(subject, execution_id=self.context.execution_id,
+                                policy_version=version, exact_only=force_once):
+            return "execution_grant"
+        return None
+
+    async def _split_remembered_file_accesses(self, pid, engine, subject, version, result, force_once,
+                                              outside_workspace_delete, event_name, event_arguments):
+        """Split mixed remembered/default file resources before any cloud decision or prompt."""
+        if subject.get("kind") != "file" or len(subject.get("accesses", [])) <= 1 or result.is_denied:
+            return None
+        remaining = []
+        remembered_results = []
+        for path, action in subject["accesses"]:
+            single = {**subject, "accesses": [(path, action)]}
+            single_result = await self._evaluate_resource(engine, single)
+            single_result = require_outside_workspace_delete_approval(
+                engine, single, single_result, event_name=event_name,
+            )
+            single_outside = is_outside_workspace_delete(single_result)
+            remembered = self._remembered_grant_kind(
+                engine, single, version, single_result, force_once, single_outside,
+            )
+            if remembered is None:
+                remaining.append((path, action))
+                continue
+            from openjiuwen.harness.security.permission_engine import PermissionLevel, PermissionMatch, PermissionResult
+
+            single_result = PermissionResult(PermissionLevel.ALLOW, remembered, matches=(
+                PermissionMatch("file", "", PermissionLevel.ALLOW, remembered, "user"),
+            ))
+            if self.operation_decision is not None and event_name is not None:
+                single_result = await self.operation_decision(
+                    event_name, event_arguments, pid, single_result, engine.config,
+                )
+                if single_result.is_denied:
+                    return False
+            remembered_results.append(single_result)
+        if not remembered_results:
+            return None
+        if not remaining:
+            return True
+        return (
+            {**subject, "accesses": remaining},
+            await self._evaluate_resource(
+                engine, {**subject, "accesses": remaining},
+            ),
+        )
+
     async def check_resource(self, pid, subject, *, _transport=False, event_name=None, event_arguments=None,
                              actor_pid=None, socket_id=None, connecting=False):
         if not self.context.active or not self.job.contains(pid):
+            logging.getLogger(__name__).warning(
+                "CP5 program startup resource check failed before evaluation session=%s execution=%s active=%s contains=%s",
+                self.context.session_id, self.context.execution_id, self.context.active, self.job.contains(pid),
+            )
             return False
         engine, version = self._policy()
         result = await self._evaluate_resource(engine, subject)
@@ -706,6 +829,19 @@ class WindowsGuardExecution:
         force_once = (bool(subject.get(LINKED_FILE_IDENTITIES))
                       or result.matched_rule == "immutable_project_execution_config"
                       or "del_guard" in (result.matched_rule or "") or subject["kind"] == "process")
+        if subject.get("kind") == "file" and len(subject.get("accesses", [])) > 1:
+            split = await self._split_remembered_file_accesses(
+                pid, engine, subject, version, result, force_once, outside_workspace_delete,
+                event_name, event_arguments,
+            )
+            if split is False:
+                return False
+            if split is True:
+                return self._resource_decision(pid, subject, version, result, True, "permanent_grant")
+            if split is not None:
+                subject, result = split
+                result = require_outside_workspace_delete_approval(engine, subject, result, event_name=event_name)
+                outside_workspace_delete = is_outside_workspace_delete(result)
         git_key = None
         # Previously remembered local grants must be part of the local result
         # before CP5 reports it or asks the cloud. Outside-workspace deletion is
@@ -723,7 +859,11 @@ class WindowsGuardExecution:
                         if engine.check_file_accesses([(Path(path), "write" if action == "delete" else action)]).needs_approval
                     ]}
                 if not force_once and remembered_resource(engine.config, matching_subject):
-                    remembered = "persisted_grant"
+                    from jiuwenswarm.server.runtime.runtime_guard_policy import has_permanent_resource_grant
+
+                    remembered = "permanent_grant" if has_permanent_resource_grant(
+                        engine.config, matching_subject,
+                    ) else "persisted_grant"
                 elif not force_once and self.session_grants is not None and self.session_grants.matches(matching_subject, version):
                     remembered = "session_grant"
                 elif self.context.matches(matching_subject, execution_id=self.context.execution_id,
@@ -751,6 +891,12 @@ class WindowsGuardExecution:
 
         if subject["kind"] == "program":
             event_name, event_arguments = "process_spawn", subject["exe"]
+        if subject["kind"] == "file" and event_name == "file_delete" and not result.is_denied:
+            keys = [(pid, path, operation) for path, operation in subject["accesses"]]
+            if keys and all(self.native_decision_grants.get(key) == version for key in keys):
+                for key in keys:
+                    self.native_decision_grants.pop(key, None)
+                return self._resource_decision(pid, subject, version, result, True, "native_decision_reuse")
         if self.operation_decision is not None and event_name is not None:
             # Each real operation is observed once, before confirmation. Rechecks
             # inside _approve deliberately do not create a second event.
@@ -760,11 +906,24 @@ class WindowsGuardExecution:
             if local_result.is_denied and not result.is_denied:
                 result = local_result
             if version != self._policy()[1]:
+                logging.getLogger(__name__).warning(
+                    "CP5 program startup decision became stale session=%s execution=%s version=%s current_version=%s result=%s",
+                    self.context.session_id, self.context.execution_id, version, self._policy()[1], result.permission.value,
+                )
                 return False
-        if not self.context.active or not self.job.contains(pid):
-            return False
+            if not self.context.active or not self.job.contains(pid):
+                logging.getLogger(__name__).warning(
+                    "CP5 program startup decision could not be finalized session=%s execution=%s active=%s contains=%s result=%s",
+                    self.context.session_id, self.context.execution_id, self.context.active, self.job.contains(pid),
+                    result.permission.value,
+                )
+                return False
         if _transport and result.matched_rule == "net_guard:defaults":
             return self._resource_decision(pid, subject, version, result, True, "transport_default")
+        if (subject["kind"] == "file" and event_name is not None
+                and result.is_allowed and self.operation_decision is not None):
+            for path, operation in subject["accesses"]:
+                self.native_decision_grants[(pid, path, operation)] = version
         if result.is_denied:
             return self._resource_decision(pid, subject, version, result, False, via)
         if result.is_allowed:

@@ -11,7 +11,7 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
-from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult
+from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, InterruptResult, RejectResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 from openjiuwen.harness.security.permission_engine.host import (
     PermissionConfirmationRequest,
@@ -66,7 +66,9 @@ class DesktopPermissionInterruptRail(PermissionInterruptRail):
             if isinstance(external, PermissionResult):
                 if external.permission == PermissionLevel.DENY:
                     effective = external
-                elif external.permission == PermissionLevel.ASK and external.matched_rule == "cloud:clarify":
+                elif external.matched_rule in {"cloud:allow", "cloud:clarify", "cloud:reject", "cloud:unavailable"}:
+                    # Only the defaults branch produces cloud:allow; concrete local guards
+                    # and permanent grants never enter this replacement path.
                     effective = external
         if isinstance(effective, PermissionResult) and effective.matched_rule in {
             "cloud:clarify", "cloud:reject",
@@ -85,6 +87,16 @@ class DesktopPermissionInterruptRail(PermissionInterruptRail):
         cloud = ctx.extra.get(_CLOUD_DECISION)
         if not isinstance(cloud, PermissionResult):
             return decision
+        if (
+            (user_input is not None or ctx.extra.get(_HOSTED_CONFIRMATION))
+            and isinstance(decision, (ApproveResult, RejectResult))
+        ):
+            from jiuwenswarm.common.behavior_security import ACTIVE_BEHAVIOR, _event_id
+
+            active = ACTIVE_BEHAVIOR.get()
+            if active is not None:
+                active[0].consume_decision(_event_id(ctx, "tool.before"))
+            ctx.extra.pop(_CLOUD_DECISION, None)
 
         # Scene hooks and remembered approvals must not discard a cloud decision.
         # A real hosted/user answer, however, is the clarification's resolution.

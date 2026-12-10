@@ -141,8 +141,8 @@ async def test_cp5_legacy_wait_switch_does_not_change_authorization():
         second = await bridge.on_execution(PARENT, "process_kill", "222", 111,
                                            PermissionResult(PermissionLevel.UNDETERMINED), {})
         assert [request["mode"] for request in requests] == ["authorize", "authorize"]
-        assert first.needs_approval and second.needs_approval
-        assert first.matched_rule == second.matched_rule == "local:undetermined"
+        assert first.is_allowed and second.is_allowed
+        assert first.matched_rule == second.matched_rule == "cloud:allow"
         assert len(requests) == 2
     finally:
         await bridge.close()
@@ -266,8 +266,7 @@ async def test_cp5_legacy_switches_do_not_change_mode_or_local_snapshot(wait, cl
         assert requests[0]["stage"] == "tool.exec"
         assert requests[0]["body"]["events"][0]["localResult"] == {
             "allow": "accept", "ask": "clarify", "deny": "reject", "undetermined": "unknown"}[level.value]
-        expected = PermissionLevel.ALLOW if level == PermissionLevel.ALLOW else (
-            PermissionLevel.DENY if level == PermissionLevel.DENY else PermissionLevel.ASK)
+        expected = PermissionLevel.DENY if level == PermissionLevel.DENY else PermissionLevel.ALLOW
         assert result.permission == expected
     finally:
         await bridge.close()
@@ -279,14 +278,14 @@ async def test_cp5_legacy_switches_do_not_change_mode_or_local_snapshot(wait, cl
     (PermissionLevel.ALLOW, "allow", PermissionLevel.ALLOW),
     (PermissionLevel.ALLOW, "clarify", PermissionLevel.ASK),
     (PermissionLevel.ALLOW, "deny", PermissionLevel.DENY),
-    (PermissionLevel.ASK, "allow", PermissionLevel.ASK),
+    (PermissionLevel.ASK, "allow", PermissionLevel.ALLOW),
     (PermissionLevel.ASK, "clarify", PermissionLevel.ASK),
     (PermissionLevel.ASK, "deny", PermissionLevel.DENY),
-    (PermissionLevel.UNDETERMINED, "allow", PermissionLevel.ASK),
+    (PermissionLevel.UNDETERMINED, "allow", PermissionLevel.ALLOW),
     (PermissionLevel.UNDETERMINED, "clarify", PermissionLevel.ASK),
     (PermissionLevel.UNDETERMINED, "deny", PermissionLevel.DENY),
 ])
-async def test_cp5_conservative_merge_for_all_operations(name, level, reply, expected):
+async def test_cp5_cloud_result_controls_default_decision_for_all_operations(name, level, reply, expected):
     requests = []
     async def desktop(request):
         requests.append(json.loads(request.content))
@@ -299,8 +298,6 @@ async def test_cp5_conservative_merge_for_all_operations(name, level, reply, exp
         assert result.permission == expected
         assert len(requests) == 1 and requests[0]["mode"] == "authorize"
         assert requests[0]["body"]["events"][0]["name"] == name
-        if level == PermissionLevel.ASK and reply == "allow":
-            assert result is local
     finally:
         await bridge.close()
 
@@ -374,7 +371,7 @@ async def test_cp5_ignores_legacy_timeout_and_all_operations_authorize():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply,expected", [("allow", "ask"), ("deny", "deny"),
+@pytest.mark.parametrize("reply,expected", [("allow", "allow"), ("deny", "deny"),
                                           ("clarify", "ask"), ("unavailable", "deny")])
 async def test_cp5_reuses_cp4_reply_and_failure_behavior(reply, expected):
     bridge = BehaviorSecurityBridge({"security": {"fail_closed": {"enabled": True}},

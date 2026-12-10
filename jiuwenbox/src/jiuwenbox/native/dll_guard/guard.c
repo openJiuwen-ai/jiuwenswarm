@@ -77,6 +77,9 @@ cleanup:
     return allowed;
 }
 static int decide(DWORD action,LPCWSTR resource) {return decide_fields(action,&resource,1);}
+__declspec(dllexport) int WINAPI jiuwen_runtime_guard_decide(DWORD action,LPCWSTR resource) {
+    return decide(action,resource);
+}
 static int decide_pair(DWORD action,LPCWSTR first,LPCWSTR second) {
     LPCWSTR fields[2]={first,second}; return decide_fields(action,fields,2);
 }
@@ -161,6 +164,7 @@ static void trace_status(LPCWSTR api,LPCWSTR path,NTSTATUS status,ACCESS_MASK ac
 #else
 #define trace_status(api,path,status,access) ((void)0)
 #endif
+static int softdelete_decision_delegated(void);
 static NTSTATUS NTAPI hook_create(PHANDLE h,ACCESS_MASK a,POBJECT_ATTRIBUTES o,PIO_STATUS_BLOCK io,
                                  PLARGE_INTEGER z,ULONG at,ULONG sh,ULONG disp,ULONG op,PVOID ea,ULONG el) {
     if(busy()) return original_create(h,a,o,io,z,at,sh,disp,op,ea,el);
@@ -171,7 +175,7 @@ static NTSTATUS NTAPI hook_create(PHANDLE h,ACCESS_MASK a,POBJECT_ATTRIBUTES o,P
         /* Creation/truncation and delete-on-close can mutate without a later
            NtWriteFile/DeleteFile call. Each is a separate single-target event. */
         if(disp!=1)allowed=decide(65,path);
-        if(allowed&&(op&0x1000))allowed=decide(66,path);
+        if(allowed&&(op&0x1000)&&!softdelete_decision_delegated())allowed=decide(66,path);
         if(allowed)allowed=decide(action(a,disp,op,directory_object(o,op)),path);
     }
     NTSTATUS status=!allowed?
@@ -224,11 +228,15 @@ static BOOL WINAPI hook_movefileex(LPCWSTR source,LPCWSTR target,DWORD flags) {
     return original_movefileex(source,target,flags);
 }
 
+static int softdelete_decision_delegated(void) {
+    HMODULE module=GetModuleHandleW(L"jiuwen_softdelete.dll");
+    return module&&GetProcAddress(module,"jiuwen_softdelete_decision_available")!=NULL;
+}
 static BOOL checked_delete(LPCWSTR path,BOOL (WINAPI *original)(LPCWSTR)) {
     if(busy()) return original(path);
     guard(1);wchar_t absolute[2048];
     DWORD size=path?GetFullPathNameW(path,2048,absolute,NULL):0;
-    int allowed=size>0&&size<2048&&decide(66,absolute);
+    int allowed=size>0&&size<2048&&(softdelete_decision_delegated()||decide(66,absolute));
     BOOL result=allowed?original(path):FALSE;
     DWORD error=allowed?GetLastError():ERROR_ACCESS_DENIED;
     guard(0);SetLastError(error);return result;
@@ -238,7 +246,7 @@ static BOOL WINAPI hook_removedir(LPCWSTR path){return checked_delete(path,origi
 static NTSTATUS NTAPI hook_delete(POBJECT_ATTRIBUTES attrs) {
     if(busy()) return original_delete(attrs);
     guard(1); wchar_t path[2048];
-    NTSTATUS status=object_path(attrs,path,2048)&&decide(66,path)?original_delete(attrs):(NTSTATUS)0xc0000022L;
+    NTSTATUS status=object_path(attrs,path,2048)&&(softdelete_decision_delegated()||decide(66,path))?original_delete(attrs):(NTSTATUS)0xc0000022L;
     guard(0); return status;
 }
 static NTSTATUS NTAPI hook_setinfo(HANDLE file,PIO_STATUS_BLOCK io,PVOID data,ULONG size,FILE_INFORMATION_CLASS kind) {
@@ -267,7 +275,9 @@ static NTSTATUS NTAPI hook_setinfo(HANDLE file,PIO_STATUS_BLOCK io,PVOID data,UL
                 if(allowed)allowed=decide_pair((kind==10||kind==65)?16:17,source,target);
             }
         }
-    } else if(allowed) allowed=decide((kind==13||kind==64)?66:65,source);
+    } else if(allowed) {
+        if((kind==13||kind==64)?!softdelete_decision_delegated():1) allowed=decide((kind==13||kind==64)?66:65,source);
+    }
     NTSTATUS status=allowed?original_setinfo(file,io,data,size,kind):denied(NULL,io);
     guard(0); return status;
 }
@@ -292,11 +302,13 @@ static BOOL WINAPI hook_process(HANDLE tok,LPCWSTR app,LPWSTR cmd,LPSECURITY_ATT
         LPCWSTR fields[3]={executable,cmd?cmd:executable,directory};
         int allowed=ready&&decide_fields(40,fields,3);
         if(allowed) {
-            int injected=(config.magic==0x44474334&&child_skip_behavior(executable))?1:inject_import_child(pi->hProcess);
-            if(injected!=1) {
-                if(config.magic==0x44474334 && injected==0)
-                    OutputDebugStringW(L"CP5 child injection failed; unchanged child continues\n");
-                else allowed=0;
+            if(config.magic==0x44474334 && child_skip_behavior(executable)) {
+                OutputDebugStringW(L"CP5 child injection excluded; suspended child was terminated\n");
+                allowed=0;
+            } else if(inject_import_child(pi->hProcess)!=1) {
+                if(config.magic==0x44474334)
+                    OutputDebugStringW(L"CP5 child injection failed; suspended child was terminated\n");
+                allowed=0;
             }
         }
         if(!allowed) {

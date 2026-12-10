@@ -656,6 +656,21 @@ def remembered_resource(config: dict, subject: dict) -> bool:
                for grant in config.get("approval_overrides", []) or [])
 
 
+def remembered_resource_grants(config: dict, subject: dict) -> list[dict]:
+    """Return the actual matching grants so lifetime is not inferred from a label."""
+    return [grant for grant in config.get("approval_overrides", []) or []
+            if isinstance(grant, dict) and resource_grant_matches(grant, subject)]
+
+
+def has_permanent_resource_grant(config: dict, subject: dict) -> bool:
+    """Only grants present in the disk snapshot are permanent; session overlays are excluded."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import _disk_permissions
+
+    permanent_ids = {str(grant.get("id") or "") for grant in _disk_permissions().get("approval_overrides", [])}
+    return any(str(grant.get("id") or "") in permanent_ids
+               for grant in remembered_resource_grants(config, subject))
+
+
 def persist_resource_grant(session_id: str, config: dict, grant: dict, *, permanent: bool) -> bool:
     """Persist only the approved delta; never promote another session's grants."""
     from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (

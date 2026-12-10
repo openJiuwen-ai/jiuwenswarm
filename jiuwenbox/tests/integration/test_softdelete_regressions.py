@@ -69,8 +69,8 @@ def broker(tmp_path, monkeypatch, dll):
 
 
 def run_child(args, env):
-    return subprocess.run(args, env=env, capture_output=True, text=True, timeout=30,
-                          creationflags=subprocess.CREATE_NO_WINDOW)
+    return subprocess.run(args, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 @pytest.mark.parametrize("hooked", [False, True], ids=["native-control", "soft-delete"])
