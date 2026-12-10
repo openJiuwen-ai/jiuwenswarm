@@ -14,6 +14,14 @@ directories use ASCII-only ``chat-<n>`` names; the original query/title is
 stored in ``metadata.json`` instead of being included in the path.  Registry
 metadata is kept in JiuwenSwarm's private agent workspace rather than beside
 user-facing task directories.
+
+When the task tree is shared across uids (host service + sandbox processes,
+e.g. NFS-synced deployments), ``JIUWENSWARM_TASKS_DIR_MODE`` relaxes the
+permissions of the platform-created directories (date dir, ``chat-<n>``,
+``work``/``outputs``): 3-4 octal digits, may carry setgid (e.g. ``2775``).
+Unset or invalid values keep the umask-derived defaults — zero behavior
+change.  Combine with a shared group and a sandbox-side umask so directories
+created by other uids inside ``outputs/`` stay group-writable.
 """
 
 from __future__ import annotations
@@ -32,6 +40,7 @@ from pathlib import Path
 
 
 _TASKS_DIR_ENV = "JIUWENSWARM_TASKS_DIR"
+_TASKS_DIR_MODE_ENV = "JIUWENSWARM_TASKS_DIR_MODE"
 _LEGACY_REGISTRY_DIR = ".jiuwenswarm"
 _CHAT_DIR_PREFIX = "chat"
 _METADATA_FILENAME = "metadata.json"
@@ -174,11 +183,51 @@ def get_projectless_task_workspace(
     outputs_dir = registered_root / "outputs"
     work_dir.mkdir(parents=True, exist_ok=True)
     outputs_dir.mkdir(parents=True, exist_ok=True)
+    # Re-applied on every call: a reused task directory whose mode drifted
+    # (e.g. an external tool tightened it) is self-healed on the next turn.
+    _apply_tasks_dir_mode(registered_root)
+    _apply_tasks_dir_mode(work_dir)
+    _apply_tasks_dir_mode(outputs_dir)
     return ProjectlessTaskWorkspace(
         root_dir=registered_root,
         work_dir=work_dir,
         outputs_dir=outputs_dir,
     )
+
+
+def _configured_tasks_dir_mode() -> int | None:
+    """Return the shared-tree directory mode from ``JIUWENSWARM_TASKS_DIR_MODE``.
+
+    Accepts 3-4 octal digits and may carry setgid (e.g. ``2775``) so a task
+    tree shared between the host service and sandbox processes keeps one
+    group with group-write.  Unset or invalid values keep the historical
+    umask-derived mode (zero behavior change, same opt-in style as
+    ``JIUWENSWARM_NORMALIZE_ZIP_PERMS`` in issue #7553's fix).
+    """
+    raw = os.environ.get(_TASKS_DIR_MODE_ENV, "").strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"[0-7]{3,4}", raw) is None:
+        logger.warning(
+            "Ignoring invalid %s=%r (expected 3-4 octal digits)",
+            _TASKS_DIR_MODE_ENV,
+            raw,
+        )
+        return None
+    return int(raw, 8)
+
+
+def _apply_tasks_dir_mode(path: Path) -> None:
+    """Best-effort chmod of one platform-created task directory."""
+    mode = _configured_tasks_dir_mode()
+    if mode is None:
+        return
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        logger.warning(
+            "Cannot apply %s=%o to %s", _TASKS_DIR_MODE_ENV, mode, path
+        )
 
 
 def _slugify(value: str | None, *, fallback: str) -> str:
@@ -216,6 +265,7 @@ def _allocate_task_root(
 ) -> Path:
     date_dir = tasks_dir / task_date
     date_dir.mkdir(parents=True, exist_ok=True)
+    _apply_tasks_dir_mode(date_dir)
     index = 1
     while True:
         candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
@@ -229,6 +279,7 @@ def _allocate_task_root(
         except FileExistsError:
             continue
         _write_session_marker(candidate, safe_session)
+        _apply_tasks_dir_mode(candidate)
         return candidate.resolve()
 
 

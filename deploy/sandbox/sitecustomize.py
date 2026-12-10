@@ -1,16 +1,31 @@
-"""sitecustomize: patch Python zipfile default permissions 0600 -> 0644.
+"""sitecustomize: sandbox-wide permission defaults (zipfile perms + umask).
 
-Problem: Python stdlib ``zipfile.ZipFile.writestr()`` defaults
+Problem 1: Python stdlib ``zipfile.ZipFile.writestr()`` defaults
 ``external_attr`` to ``0o600 << 16`` when called with a plain filename
 string. Files created this way (python-docx, agent scripts, skill tools)
 become mode 0600 on extraction, making them unreadable by NFS sync tools,
 backup agents, and any process running as a different user.
 
-Fix: This module patches only PUBLIC zipfile APIs (no protected member
+Fix 1: This module patches only PUBLIC zipfile APIs (no protected member
 access, per G.CLS.11):
 
   1. ``writestr()`` defaults to 0o644 for regular files (0o755 for dirs)
   2. ``extractall()`` normalizes extracted files from 0600 to 0644
+
+Problem 2: the projectless task tree
+(``jiuwenswarm.common.projectless_workspace``) is created by the host
+service while agents/delivery layers
+run inside the sandbox as another uid; directories they create below
+``outputs/`` (e.g. ``round-N/item-N``) come out 0755 with the sandbox's
+umask, so host-side post-processing that atomically writes ``<file>.tmp``
+next to an artifact fails with EACCES (issue class of #7553).
+
+Fix 2: ``JIUWENSWARM_SANDBOX_UMASK`` (3-4 octal digits, e.g. ``0002``)
+sets the interpreter umask so every file/dir created in the sandbox stays
+group-writable. Combined with ``JIUWENSWARM_TASKS_DIR_MODE=2775`` on the
+host and a shared group, the whole task tree is writable by both sides.
+
+Both features are env-var gated and OFF by default (zero behavior change).
 
 Verified on 2026-12-01 (master00, Python 3.11.6, python-docx 1.2.0):
   - zip entries: 0o644 (was 0o600)
@@ -23,7 +38,29 @@ Deployment: COPY into jiuwenbox container image at
 import zipfile as _zf
 import os as _os
 import stat as _stat
+import sys as _sys
 import time as _time
+
+
+def _apply_sandbox_umask():
+    """Apply ``JIUWENSWARM_SANDBOX_UMASK`` (e.g. ``0002``) when set.
+
+    Invalid values are reported to stderr and ignored — a bad deployment
+    override must not break interpreter startup.
+    """
+    raw = _os.environ.get("JIUWENSWARM_SANDBOX_UMASK", "").strip()
+    if not raw:
+        return
+    if len(raw) > 4 or any(c not in "01234567" for c in raw):
+        print(
+            "[sitecustomize] ignoring invalid JIUWENSWARM_SANDBOX_UMASK=%r" % raw,
+            file=_sys.stderr,
+        )
+        return
+    _os.umask(int(raw, 8))
+
+
+_apply_sandbox_umask()
 
 
 def _normalize_enabled():
