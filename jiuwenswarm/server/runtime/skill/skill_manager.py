@@ -1734,8 +1734,8 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
-        # (monotonic_ts, skills) 短 TTL 缓存，见 _collect_listed_skills。
-        self._skills_list_cache: tuple[float, list[dict]] | None = None
+        # (monotonic_ts, skills, is_enterprise) 短 TTL 缓存，见 _collect_listed_skills。
+        self._skills_list_cache: tuple[float, list[dict], bool] | None = None
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -1869,7 +1869,11 @@ class SkillManager:
         # reload_state()/安装/市场刷新等写路径主动失效缓存。
         if not refresh_marketplaces:
             cached = self._skills_list_cache
-            if cached is not None and (time.monotonic() - cached[0]) < _SKILLS_LIST_CACHE_TTL:
+            if (
+                cached is not None
+                and cached[2] == is_enterprise()
+                and (time.monotonic() - cached[0]) < _SKILLS_LIST_CACHE_TTL
+            ):
                 return [dict(skill) for skill in cached[1]]
         await asyncio.to_thread(self._register_unmanaged_local_skills)
         language = _knowledge_skill_language()
@@ -1883,7 +1887,9 @@ class SkillManager:
             return local + builtin + marketplace
 
         skills = await asyncio.to_thread(_scan_all)
-        self._skills_list_cache = (time.monotonic(), skills)
+        # 缓存校验带 edition 维度：企业版与开源版候选集不同，模式翻转后
+        # 不得命中旧模式的缓存（企业版跳过 builtin/marketplace 扫描）。
+        self._skills_list_cache = (time.monotonic(), skills, is_enterprise())
         return [dict(skill) for skill in skills]
 
     async def handle_skills_installed(self, params: dict) -> dict:
