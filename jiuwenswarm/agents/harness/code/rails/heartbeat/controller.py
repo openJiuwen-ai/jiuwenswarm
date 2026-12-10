@@ -28,6 +28,7 @@ from jiuwenswarm.agents.harness.code.rails.heartbeat.models import (
     DEFAULT_TIMEZONE,
     HEARTBEAT_CONCURRENCY_POLICIES,
     HEARTBEAT_NAME_MAX_LENGTH,
+    DEFAULT_BUSY_SKIP_RETRY_SECONDS,
     HEARTBEAT_PROMPT_MAX_LENGTH,
     HEARTBEAT_SCHEDULE_TYPES,
     HEARTBEAT_SESSION_DELETED_POLICIES,
@@ -77,6 +78,7 @@ _DEFAULT_LIMITS: dict[str, Any] = {
     "default_session_deleted_policy": DEFAULT_SESSION_DELETED_POLICY,
     "execution_timeout_seconds": DEFAULT_EXECUTION_TIMEOUT_SECONDS,
     "user_preemption_timeout_seconds": DEFAULT_USER_PREEMPTION_TIMEOUT_SECONDS,
+    "busy_skip_retry_seconds": DEFAULT_BUSY_SKIP_RETRY_SECONDS,
 }
 
 
@@ -130,6 +132,7 @@ class HeartbeatController:
         for key in (
             "execution_timeout_seconds",
             "user_preemption_timeout_seconds",
+            "busy_skip_retry_seconds",
         ):
             try:
                 normalized[key] = float(normalized.get(key))
@@ -161,6 +164,7 @@ class HeartbeatController:
         for key in (
             "execution_timeout_seconds",
             "user_preemption_timeout_seconds",
+            "busy_skip_retry_seconds",
         ):
             if float(limits.get(key)) <= 0:
                 raise ValueError(f"{key} must be greater than zero")

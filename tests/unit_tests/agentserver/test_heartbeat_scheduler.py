@@ -700,6 +700,51 @@ async def test_due_heartbeat_skips_current_run_after_session_busy_timeout(setup)
     assert current.next_run_at == 181.0
 
 
+async def test_busy_skip_retries_after_short_backoff_for_long_interval(setup) -> None:
+    # 长周期 job：忙等 60s 超时后只退避 busy_skip_retry_seconds（默认 300s），
+    # 而不是白等到下一个完整 interval（旧行为会丢 7200s）。
+    store, mh, sched = setup
+    mh.busy_sessions.add("s1")
+    job = await store.create_job(
+        name="n", channel_id="web", session_id="s1", prompt="p",
+        schedule=HeartbeatSchedule.from_dict(
+            {"type": "interval", "interval_seconds": 7200}
+        ),
+        source="agent_tool", concurrency_policy="queue",
+        next_run_at=1.0, now=1.0,
+    )
+    sched._now_fn = lambda: 61.0
+
+    await sched._tick_once()
+
+    current = await store.get_job(job.id)
+    assert mh.messages == []
+    assert current.run_state.last_run_status == "skipped"
+    assert current.run_state.last_error == "session_busy_timeout"
+    # 61 + 300（默认短退避）而非 61 + 7200（整周期）
+    assert current.next_run_at == 361.0
+
+
+async def test_busy_skip_retry_interval_is_configurable(setup) -> None:
+    store, mh, sched = setup
+    sched.set_limits({"busy_skip_retry_seconds": 30})
+    mh.busy_sessions.add("s1")
+    job = await store.create_job(
+        name="n", channel_id="web", session_id="s1", prompt="p",
+        schedule=HeartbeatSchedule.from_dict(
+            {"type": "interval", "interval_seconds": 600}
+        ),
+        source="agent_tool", concurrency_policy="queue",
+        next_run_at=1.0, now=1.0,
+    )
+    sched._now_fn = lambda: 61.0
+
+    await sched._tick_once()
+
+    current = await store.get_job(job.id)
+    assert current.next_run_at == 91.0
+
+
 async def test_once_heartbeat_expires_after_session_busy_timeout(setup) -> None:
     store, mh, sched = setup
     mh.busy_sessions.add("s1")

@@ -51,6 +51,7 @@ def _load_limits() -> dict[str, Any]:
             "default_session_deleted_policy",
             "execution_timeout_seconds",
             "user_preemption_timeout_seconds",
+            "busy_skip_retry_seconds",
         ):
             if key in jobs:
                 limits[key] = jobs[key]
@@ -73,6 +74,7 @@ def _load_limits() -> dict[str, Any]:
         "user_preemption_timeout_seconds": os.getenv(
             "HEARTBEAT_JOBS_USER_PREEMPTION_TIMEOUT"
         ),
+        "busy_skip_retry_seconds": os.getenv("HEARTBEAT_JOBS_BUSY_SKIP_RETRY"),
     }
     for key, value in env_limits.items():
         if value not in (None, ""):
