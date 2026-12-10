@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import jiuwenswarm.server.runtime.agent_adapter.interface_code as code_mod
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
 )
@@ -39,7 +38,6 @@ def _bare(tmp_path) -> JiuwenSwarmCodeAdapter:
 @pytest.mark.asyncio
 async def test_code_runtime_config_syncs_sandbox_workspace(monkeypatch, tmp_path) -> None:
     adapter = _bare(tmp_path)
-    monkeypatch.setattr(code_mod, "get_sandbox_runtime", lambda: {"enabled": False})
     for name in (
         "_seed_runtime_cwd",
         "_remote_sandbox_workspace",
@@ -76,8 +74,7 @@ async def test_code_runtime_config_syncs_sandbox_workspace(monkeypatch, tmp_path
 
     await adapter._update_runtime_config_with_path_context(cfg)
 
-    # 以解析后的会话工作区调用同步（projectless 首轮把 isolation key 从
-    # 组卡回退值重新分槽到 chat-N 工作区，S_04 N20）。
+    # 以解析后的会话工作区同步沙箱隔离键。
     assert synced and Path(synced[0]).resolve() == tmp_path.resolve()
 
     # 同步失败 best-effort：只记 warning，不阻断 runtime config。

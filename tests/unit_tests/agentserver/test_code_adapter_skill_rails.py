@@ -220,7 +220,6 @@ def test_update_runtime_config_refreshes_skill_rail_sessions_root(monkeypatch, t
     monkeypatch.setattr(
         _ic_mod, "get_default_project_session_workspace_dir", lambda _: tmp_path / "ws"
     )
-    monkeypatch.setattr(_ic_mod, "get_sandbox_runtime", lambda: {"enabled": False})
     adapter = JiuwenSwarmCodeAdapter()
     _prepare_full_call(adapter)
 
