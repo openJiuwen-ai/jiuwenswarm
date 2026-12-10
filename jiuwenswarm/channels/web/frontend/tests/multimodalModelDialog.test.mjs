@@ -810,8 +810,8 @@ test('RPC confirmed cache retains successful saves, not failed writes or local d
   function Harness(){source=useRpcSettingsSource('settings.get','settings.update',fields);seen.push({...source.values});return null;}
   const root=createRoot(document.getElementById('root'));
   t.after(async()=>{await act(async()=>root.unmount());});
-  const render=(visible,key='same')=>root.render(createElement(SettingsServicesProvider,
-    {key,isConnected:true,connectionState:'connected',request},visible?createElement(Harness):null));
+  const render=(visible,key='same',rpc=request)=>root.render(createElement(SettingsServicesProvider,
+    {key,isConnected:true,connectionState:'connected',request:rpc},visible?createElement(Harness):null));
   await act(async()=>render(true));
   await act(async()=>finishRead.resolve({values:{model_id:'initial'}}));
   await act(async()=>{source.patchLocal({draftA:'a'});source.patchLocal({draftB:'b'});});
@@ -833,6 +833,13 @@ test('RPC confirmed cache retains successful saves, not failed writes or local d
   await act(async()=>finishRead.reject(new Error('background unavailable')));
   assert.equal(source.values.selection,'saved');
   assert.match(source.error,/background unavailable/);
+  // Changing the RPC identity keeps the hook mounted, but uses a new cache source.
+  await act(async()=>render(true,'same',(...args)=>request(...args)));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
+  await act(async()=>finishRead.reject(new Error('new source unavailable')));
+  assert.equal(source.loading,false);
+  assert.match(source.error,/new source unavailable/);
   await act(async()=>render(true,'new-provider'));
   assert.equal(source.values.selection,undefined);
   assert.equal(source.loading,true);
