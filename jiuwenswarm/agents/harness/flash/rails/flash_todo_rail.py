@@ -280,7 +280,16 @@ class FlashTodoRail(DeepAgentRail):
 
     async def before_invoke(self, ctx) -> None:
         reset_todo_binding()
-        if "create" in self.engines and ctx.session is not None:
+        # HITL 交互续跑（InteractiveInput 且 raw_inputs is None）在前端属于同一条回复气泡，
+        # 不重置 _created_in_invoke，防止续跑后再次 todo(action="create") 整表替换任务 ID。
+        # raw_inputs 非空的首次交互与普通文本消息（含“继续”/“重新推进”）都会开启新气泡，照常重置。
+        query = getattr(getattr(ctx, "inputs", None), "query", None)
+        is_hitl_resume = isinstance(query, InteractiveInput) and query.raw_inputs is None
+        if (
+            "create" in self.engines
+            and ctx.session is not None
+            and not is_hitl_resume
+        ):
             self.engines["create"].reset_invoke_marker(ctx.session.get_session_id())
         self._close_gate.reset()
         self._refusal_scrub.reset()
