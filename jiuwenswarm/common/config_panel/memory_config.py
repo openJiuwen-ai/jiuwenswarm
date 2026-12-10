@@ -27,12 +27,17 @@ def save_memory_updates(updates: dict[str, Any]) -> list[str]:
         return []
     from jiuwenswarm.common import config
 
-    data = config.load_yaml_round_trip(config.CONFIG_YAML_PATH)
-    section = data
-    for key in ("memory", "builtin", "jiuwen", "portal"):
-        if not isinstance(section.get(key), dict):
-            section[key] = {}
-        section = section[key]
-    section["enabled"] = updates["memory_portal_enabled"]
-    config.dump_yaml_round_trip(config.CONFIG_YAML_PATH, data)
+    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+        section = data
+        for key in ("memory", "builtin", "jiuwen", "portal"):
+            if not isinstance(section.get(key), dict):
+                section[key] = {}
+            section = section[key]
+        section["enabled"] = updates["memory_portal_enabled"]
+        return data
+
+    # Route through the global write boundary: an unlocked load→mutate→dump
+    # races other config writers and the last dump silently drops every
+    # update written before it.
+    config.update_config(_mutate)
     return ["memory_portal_enabled"]

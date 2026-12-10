@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -369,3 +370,175 @@ def test_concurrent_model_add_no_lost_update(patched_config):
     got = {e["model_client_config"]["model_name"] for e in data["models"]["defaults"] if isinstance(e, dict)}
     expected = set(names) | {"seed-model"}
     assert got == expected, f"_command_model add 并发丢条目: 缺 {expected - got}"
+
+
+def test_direct_section_writers_serialize_through_write_boundary(patched_config, monkeypatch):
+    """绕过 update_config 的直写函数也必须串行通过全局写边界。
+
+    基线缺陷：一批 ``update_xxx_in_config`` 函数直接 ``load → mutate → dump``，
+    不经过 ``update_config``/``config_write_lock``。两个线程并发写不同配置节时
+    交错读改写，后落盘者整文件覆盖先落盘者，先写者的更新被静默丢弃
+    （丢的不是同一个字段，而是先完成 dump 的那个线程的全部改动）。
+    """
+    real_dump = cfg_mod.dump_yaml_round_trip
+    state = {"active": 0, "overlaps": 0}
+    state_lock = threading.Lock()
+
+    def tracking_dump(config_path, data):
+        with state_lock:
+            state["active"] += 1
+            if state["active"] > 1:
+                state["overlaps"] += 1
+        try:
+            # 扩大落盘窗口，让无锁并发下的重叠可观测
+            time.sleep(0.1)
+            real_dump(config_path, data)
+        finally:
+            with state_lock:
+                state["active"] -= 1
+
+    monkeypatch.setattr(cfg_mod, "dump_yaml_round_trip", tracking_dump)
+
+    errors: list[BaseException] = []
+
+    def _browser_writer() -> None:
+        try:
+            cfg_mod.update_browser_in_config({"chrome_path": "tracked"})
+        except BaseException as e:
+            errors.append(e)
+
+    def _decision_writer() -> None:
+        try:
+            cfg_mod.update_browser_decision_in_config({"threshold": 1})
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=_browser_writer), threading.Thread(target=_decision_writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"并发写入出现异常: {errors}"
+    assert state["overlaps"] == 0, (
+        "两个直写函数的落盘发生了并发重叠（全局写边界未生效），"
+        "先落盘线程的更新会被后落盘线程整文件覆盖"
+    )
+    # 可观察契约：并发结束后两节更新都必须仍在文件中（无丢更新）——
+    # 仅断言 dump 互斥守护不住"load→mutate 在临界区外"的实现回归
+    data = cfg_mod.load_yaml_round_trip(patched_config)
+    assert data["browser"]["chrome_path"] == "tracked", "browser.chrome_path 被并发写覆盖丢失"
+    assert data["browser"]["decision"]["threshold"] == 1, "browser.decision.threshold 被并发写覆盖丢失"
+
+
+def test_nested_config_write_lock_fails_fast(patched_config):
+    """同线程嵌套获取写边界立即抛 RuntimeError（而非静默等满 lock_timeout）。
+
+    装饰器与 update_config 共用同一不可重入锁。若未来有人在被装饰函数体内
+    或 mutator 里嵌套调用写边界，必须当场报错并指向嵌套调用，而不是阻塞
+    10 秒后以 TimeoutError 表现为一次莫名其妙的配置写超时。
+    """
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="not reentrant"):
+        with cfg_mod.config_write_lock():
+            cfg_mod.update_browser_in_config({"chrome_path": "nested"})
+    assert time.monotonic() - started < 5.0, "嵌套调用应快速失败而非等满 lock_timeout"
+
+    # 锁状态完好：嵌套失败后正常路径仍可用
+    cfg_mod.update_browser_in_config({"chrome_path": "after"})
+    assert cfg_mod.load_yaml_round_trip(patched_config)["browser"]["chrome_path"] == "after"
+
+
+def test_direct_section_writer_persists_and_lock_releases(patched_config):
+    """直写函数在写边界内行为不变：逐个顺序调用后全部字段落盘、锁正常释放。"""
+    cfg_mod.update_browser_in_config({"chrome_path": "tracked"})
+    cfg_mod.update_browser_decision_in_config({"threshold": 1})
+    cfg_mod.set_auto_memory_enabled(True)
+
+    data = cfg_mod.load_yaml_round_trip(patched_config)
+    assert data["browser"]["chrome_path"] == "tracked"
+    assert data["browser"]["decision"]["threshold"] == 1
+    assert data["auto_memory_enabled"] is True
+
+    # 锁已释放：同一事务原语可立即再次进入（不可重入锁的回归守护）
+    cfg_mod.update_browser_in_config({"headless": True})
+    assert cfg_mod.load_yaml_round_trip(patched_config)["browser"]["headless"] is True
+
+
+def test_memory_panel_and_rpc_writers_serialize_through_write_boundary(
+    patched_config, monkeypatch
+):
+    """config.yaml 的两处无锁整文件读改写也必须纳入全局写边界。
+
+    基线缺陷（检视补充）：``save_memory_updates``（config.set 流程）与
+    ``_update_mode_memory_config``（memory RPC toggle）直接 load → mutate →
+    dump，不经 update_config/config_write_lock。它们与边界内的写者并发时
+    交错读改写，后落盘者整文件覆盖先落盘者——先写者的更新被静默丢弃，
+    "消除并发丢更新"在这些路径上没有达成。
+    """
+    from jiuwenswarm.agents.harness.common.memory_rpc import _update_mode_memory_config
+    from jiuwenswarm.common.config_panel.memory_config import save_memory_updates
+
+    real_dump = cfg_mod.dump_yaml_round_trip
+    state = {"active": 0, "overlaps": 0}
+    state_lock = threading.Lock()
+
+    def tracking_dump(config_path, data):
+        with state_lock:
+            state["active"] += 1
+            if state["active"] > 1:
+                state["overlaps"] += 1
+        try:
+            # 扩大落盘窗口，让无锁并发下的重叠可观测
+            time.sleep(0.1)
+            real_dump(config_path, data)
+        finally:
+            with state_lock:
+                state["active"] -= 1
+
+    monkeypatch.setattr(cfg_mod, "dump_yaml_round_trip", tracking_dump)
+
+    errors: list[BaseException] = []
+
+    def _panel_writer() -> None:
+        try:
+            save_memory_updates({"memory_portal_enabled": True})
+        except BaseException as e:
+            errors.append(e)
+
+    def _rpc_writer() -> None:
+        try:
+            _update_mode_memory_config("code", "enabled", True)
+        except BaseException as e:
+            errors.append(e)
+
+    def _boundary_writer() -> None:
+        try:
+            cfg_mod.set_auto_memory_enabled(True)
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [
+        threading.Thread(target=_panel_writer),
+        threading.Thread(target=_rpc_writer),
+        threading.Thread(target=_boundary_writer),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"并发写入出现异常: {errors}"
+    assert state["overlaps"] == 0, (
+        "三个写者的落盘发生了并发重叠（全局写边界未覆盖全部写者），"
+        "先落盘线程的更新会被后落盘线程整文件覆盖"
+    )
+    # 可观察契约：并发结束后三处更新都必须仍在文件中（无丢更新）
+    data = cfg_mod.load_yaml_round_trip(patched_config)
+    assert data["memory"]["builtin"]["jiuwen"]["portal"]["enabled"] is True, (
+        "memory.portal.enabled 被并发写覆盖丢失"
+    )
+    assert data["modes"]["code"]["memory"]["enabled"] is True, (
+        "modes.code.memory.enabled 被并发写覆盖丢失"
+    )
+    assert data["auto_memory_enabled"] is True, "auto_memory_enabled 被并发写覆盖丢失"
