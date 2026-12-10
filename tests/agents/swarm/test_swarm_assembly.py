@@ -2325,7 +2325,8 @@ def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
     class FakeSymphonyToolkit:
         @staticmethod
-        def get_tools(config_base):
+        def get_tools(config_base, *, team_mode: bool = False):
+            assert team_mode is True
             seen_configs.append(config_base)
             return [fake_tool] if config_base["symphony"]["enabled"] else []
 
