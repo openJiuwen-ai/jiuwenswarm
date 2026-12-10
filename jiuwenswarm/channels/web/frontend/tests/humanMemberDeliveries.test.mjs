@@ -243,11 +243,63 @@ test('apostrophes in artifact filenames survive quoted and team event references
 
 test('punctuation inside artifact filenames and directories stays in the path', () => {
   inEdition('enterprise', () => {
-    for (const name of ['report.v1。final.txt', '报告、终稿.txt']) {
+    for (const name of ['report.v1。final.txt', '报告、终稿.txt', '报告“终稿”.md', '报告‘终稿’.md', '报告《终稿》.md', '报告—终稿.md', '报告｜终稿.md']) {
       const path = `/home/报告。目录/team-workspace/artifacts/day/outputs/${name}`;
       const result = withArtifactReferences({ id: 'filename', role: 'assistant', timestamp: '', content: `文件：${path}` });
       assert.equal(result.content, `文件：${name}`);
       assert.equal(result.fileItems[0].path, path);
+    }
+  });
+});
+
+
+test('Chinese quotes and title brackets preserve artifact paths and surrounding text', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/profile/team-workspace/artifacts/day/outputs/报告.md';
+    for (const [open, close] of [['“', '”'], ['‘', '’'], ['《', '》']]) {
+      const content = `文件已生成：${open}${path}${close}。`;
+      const expected = `文件已生成：${open}报告.md${close}。`;
+      const ordinary = withArtifactReferences({ id: 'quoted', role: 'assistant', timestamp: '', content });
+      assert.equal(ordinary.content, expected);
+      assert.deepEqual(ordinary.fileItems.map(file => file.path), [path]);
+      assert.deepEqual(buildArtifacts([ordinary]).map(file => file.path), [path]);
+      assert.equal(withArtifactReferences(ordinary), ordinary);
+
+      const team = withArtifactReferences({
+        id: 'team-quoted', role: 'system', timestamp: '',
+        content: `team.event:${JSON.stringify({ event: { type: 'team.message.p2p', content } })}`,
+      });
+      assert.equal(eventPayload(team).content, expected);
+      assert.deepEqual(team.fileItems.map(file => file.path), [path]);
+      assert.deepEqual(buildArtifacts([team]).map(file => file.path), [path]);
+    }
+  });
+});
+
+test('Chinese dashes and fullwidth pipes separate prose from complete artifact paths', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/team-workspace/artifacts/day/outputs/test_2.txt';
+    for (const prefix of ['—', '——', '｜']) {
+      const message = withArtifactReferences({
+        id: 'fullwidth-boundary', role: 'assistant', timestamp: '', content: `文件${prefix}${path}`,
+      });
+      assert.equal(message.content, `文件${prefix}test_2.txt`);
+      assert.deepEqual(message.fileItems.map(file => file.path), [path]);
+    }
+  });
+});
+
+test('Chinese wrappers do not turn incomplete or URL paths into artifact cards', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/team-workspace/artifacts/day/outputs/test_2.txt';
+    for (const [open, close] of [['“', '”'], ['‘', '’'], ['《', '》']]) {
+      for (const fragment of [`...${path}`, `partial${path}`, `残缺目录${path}`, `https://example.test${path}`]) {
+        const message = {
+          id: 'quoted-fragment', role: 'assistant', timestamp: '', content: `${open}${fragment}${close}`,
+        };
+        assert.equal(withArtifactReferences(message), message, message.content);
+        assert.equal(message.fileItems, undefined);
+      }
     }
   });
 });
