@@ -7936,7 +7936,11 @@ class SkillManager:
                     return {"success": False, "name": name, "enabled": False, "detail": "git clone 失败"}
                 detail = "已启用并执行 git clone"
 
-            self._set_marketplace_enabled(name, True)
+            saved = self._set_marketplace_enabled(name, True)
+            if saved is False:
+                return self._skill_state_save_failed_result(name)
+            if saved is None:
+                return {"success": False, "detail": f"marketplace 不存在: {name}"}
             self._set_marketplace_last_updated(name)
             return {"success": True, "name": name, "enabled": True, "detail": detail}
 
@@ -7948,7 +7952,11 @@ class SkillManager:
             if not cache_removed:
                 return {"success": False, "name": name, "enabled": True, "detail": "删除本地缓存失败"}
 
-        self._set_marketplace_enabled(name, False)
+        saved = self._set_marketplace_enabled(name, False)
+        if saved is False:
+            return self._skill_state_save_failed_result(name)
+        if saved is None:
+            return {"success": False, "detail": f"marketplace 不存在: {name}"}
         self._set_marketplace_last_updated(name)
         return {
             "success": True,
@@ -10936,19 +10944,30 @@ class SkillManager:
                 return False
             return True
 
-    def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool:
+    def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool | None:
+        """Set one marketplace's enabled flag.
+
+        Returns ``None`` when no record matches, ``False`` when the flag was
+        changed in memory but could not be persisted (memory is rolled back),
+        and ``True`` on success.
+        """
         with _get_local_state_lock(self._state_file):
-            marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
+            raw = self._state.get("marketplaces", [])
+            before = list(raw) if isinstance(raw, list) else []
+            marketplaces = self.normalize_marketplaces(raw)
             updated = False
             for marketplace in marketplaces:
                 if marketplace.get("name") == name:
                     marketplace["enabled"] = bool(enabled)
                     updated = True
                     break
-            if updated:
-                self._state["marketplaces"] = marketplaces
-                self._save_state()
-            return updated
+            if not updated:
+                return None
+            self._state["marketplaces"] = marketplaces
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
+            return True
 
     def _set_marketplace_last_updated(self, name: str) -> bool:
         with _get_local_state_lock(self._state_file):
