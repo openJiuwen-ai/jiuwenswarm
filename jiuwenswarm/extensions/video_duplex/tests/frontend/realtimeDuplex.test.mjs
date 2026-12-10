@@ -1433,34 +1433,7 @@ test('tool responses retain their own job id after another result is queued', ()
 
 test('session update includes Gateway-provided tools', async () => {
   const tools = [{ type: 'function', function: { name: 'jiuwen_delegate' } }];
-  let socket;
-  class StartupSocket {
-    static OPEN = 1;
-    constructor() {
-      socket = this;
-      this.readyState = StartupSocket.OPEN;
-      this.sent = [];
-    }
-    close() {}
-    send(message) {
-      this.sent.push(JSON.parse(message));
-    }
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = StartupSocket;
-  const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime', tools },
-    {
-      getVideoFrame: () => null,
-      onAssistantText: () => undefined,
-      onUserText: () => undefined,
-      onState: () => undefined,
-      onFailure: () => undefined,
-    },
-  );
-
-  const opening = session.openSocket();
-  socket.onopen();
+  const { socket, opening } = openSocketSession({ tools });
   await opening;
 
   assert.deepEqual(socket.sent[0].session.tools, tools);
@@ -1498,32 +1471,7 @@ test('decoded response chunks stay ordered before the playback drain', async () 
 });
 
 test('session.closed before session.created rejects startup with the backend reason', async () => {
-  const diagnostics = [];
-  let socket;
-  class StartupSocket {
-    static OPEN = 1;
-    constructor() {
-      socket = this;
-      this.readyState = StartupSocket.OPEN;
-    }
-    close() {}
-    send() {}
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = StartupSocket;
-  const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime' },
-    {
-      getVideoFrame: () => null,
-      onAssistantText: () => undefined,
-      onUserText: () => undefined,
-      onState: () => undefined,
-      onFailure: () => undefined,
-      onDiagnostic: (event) => diagnostics.push(event),
-    },
-  );
-
-  const opening = session.openSocket();
+  const { socket, opening, diagnostics } = openSocketSession({}, {}, false);
   socket.onmessage({ data: JSON.stringify({ type: 'session.closed', reason: 'backend_error' }) });
 
   await assert.rejects(opening, /Realtime 会话初始化失败：backend_error/);
@@ -1531,28 +1479,7 @@ test('session.closed before session.created rejects startup with the backend rea
 });
 
 test('upstream startup error is not overwritten by the relay normal close', async () => {
-  let socket;
-  const errors = [];
-  class StartupSocket {
-    static OPEN = 1;
-    constructor() { socket = this; this.readyState = 1; }
-    close() { this.readyState = 3; }
-    send() {}
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = StartupSocket;
-  const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime' },
-    {
-      getVideoFrame: () => null,
-      onAssistantText: () => undefined,
-      onUserText: () => undefined,
-      onState: () => undefined,
-      onFailure: failure => errors.push(failure.detail),
-    },
-  );
-  const opening = session.openSocket();
-  socket.onopen();
+  const { socket, opening, errors } = openSocketSession();
   await opening;
   socket.onmessage({ data: JSON.stringify({
     type: 'error', error: { code: 'realtime_gateway_upstream_error', message: 'HTTP 403: Workspace endpoint access denied.' },
@@ -1564,35 +1491,8 @@ test('upstream startup error is not overwritten by the relay normal close', asyn
 });
 
 test('remote disconnect releases media resources and pending receipts without losing received text', async () => {
-  let socket;
-  class ClosingSocket {
-    static OPEN = 1;
-    readyState = 1;
-    constructor() {
-      socket = this;
-    }
-    close() {
-      this.readyState = 3;
-    }
-    send() {}
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = ClosingSocket;
-  const texts = [];
-  const states = [];
   const released = [];
-  const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime' },
-    {
-      getVideoFrame: () => null,
-      onAssistantText: (text) => texts.push(text),
-      onUserText() {},
-      onFailure() {},
-      onState: (state) => states.push(state),
-    },
-  );
-  const opening = session.openSocket();
-  socket.onopen();
+  const { session, socket, opening, texts, states } = openSocketSession();
   await opening;
   session.sessionReady = true;
   session.handleEvent({ type: 'response.created', response: { id: 'received-answer' } });
@@ -1668,26 +1568,13 @@ for (const sample of contractCases) {
 
 
 async function createConnectedSocketSession() {
-  let socket;
-  class FakeSocket {
-    static OPEN = 1;
-    readyState = 1;
-    constructor() { socket = this; }
-    send() {}
-    close() { this.readyState = 3; }
-  }
-  globalThis.window = globalThis;
-  globalThis.WebSocket = FakeSocket;
   const errors = [];
-  const session = new RealtimeDuplexSession({ url: 'ws://example.test/realtime' }, {
-    getVideoFrame: () => null, onAssistantText() {}, onUserText() {}, onState() {},
+  const context = openSocketSession({}, {
     onFailure: failure => { if (!failure.revision) errors.push(failure.detail); },
   });
-  const opening = session.openSocket();
-  socket.onopen();
-  await opening;
-  session.sessionReady = true;
-  return { session, socket, errors };
+  await context.opening;
+  context.session.sessionReady = true;
+  return { ...context, errors };
 }
 
 for (const code of [1000, 1006, 1011]) {
@@ -1758,7 +1645,7 @@ test('invalid realtime event reports processing stage and native exception witho
   assert.equal(session.socket, socket);
 });
 
-function contextSocket(config = {}, callbacks = {}) {
+function openSocketSession(config = {}, callbacks = {}, autoOpen = true) {
   let socket;
   class Socket {
     static OPEN = 1;
@@ -1766,25 +1653,29 @@ function contextSocket(config = {}, callbacks = {}) {
     sent = [];
     constructor() { socket = this; }
     send(message) { this.sent.push(JSON.parse(message)); }
-    close() {}
+    close() { this.readyState = 3; }
   }
   globalThis.window = globalThis;
   globalThis.WebSocket = Socket;
-  const texts = [], calls = [], states = [];
-  const session = new RealtimeDuplexSession({
-    url: 'ws://example.test/realtime',
-    restoreInstructions: 'Do not acknowledge this background\n' + JSON.stringify({ session_id: 'conversation-a', memory: [{ role: 'user', text: 'My name is Alice' }] }),
-    ...config,
-  }, {
+  const texts = [], calls = [], states = [], errors = [], diagnostics = [];
+  const session = new RealtimeDuplexSession({ url: 'ws://example.test/realtime', ...config }, {
     getVideoFrame: () => null, onAssistantText: text => texts.push(text),
-    onUserText() {}, onFailure() {}, onState: state => states.push(state),
-    onFunctionCall: call => calls.push(call),
+    onUserText() {}, onState: state => states.push(state),
+    onFailure: failure => errors.push(failure.detail),
+    onDiagnostic: event => diagnostics.push(event), onFunctionCall: call => calls.push(call),
     ...callbacks,
   });
   const opening = session.openSocket();
-  socket.onopen();
+  if (autoOpen) socket.onopen();
   const event = value => socket.onmessage({data: JSON.stringify(value)});
-  return { session, socket, opening, event, texts, calls, states };
+  return { session, socket, opening, event, texts, calls, states, errors, diagnostics };
+}
+
+function contextSocket(config = {}, callbacks = {}) {
+  return openSocketSession({
+    restoreInstructions: 'Do not acknowledge this background\n' + JSON.stringify({ session_id: 'conversation-a', memory: [{ role: 'user', text: 'My name is Alice' }] }),
+    ...config,
+  }, callbacks);
 }
 
 async function readyContextSocket(config = {}, callbacks = {}) {
