@@ -79,7 +79,7 @@ agents/harness/common/rails/               ← 本模块管辖（8 文件）
 ├── skill_authorization_rail.py        # SkillAuthorizationRail（core 子类）：授权门禁的文件存储适配（薄子类）
 ├── skill_sleep_rail.py                # SkillSleepRail（26）：使用计数 + 休眠训练触发（counter/runner 在 skill_sleep/）
 ├── skill_protocol_prompt_rail.py      # SkillProtocolPromptRail（8）：9 条执行规范注入（仅 agent 模式）
-├── skill_read_only_prompt_rail.py     # RemoteSkillReadOnlyPromptRail（7）：只读的沙箱技能目录提示（扩展经 SkillMeta.read_only 声明时注入）
+├── skill_read_only_prompt_rail.py     # RemoteSkillReadOnlyPromptRail（7）：只读的沙箱技能目录提示（列出全部沙箱技能，脑手分离下默认只读）
 ├── skill_retrieval_prompt_rail.py     # SkillRetrievalPromptRail（94 动态）：树检索提示 + 单窗口隐藏 list_skill
 └── subagent_skill_authorization_rail.py # SubagentSkillAuthorizationRail：子代理委托授权（父会话发卡 / Grant 落 local）
 
@@ -99,7 +99,7 @@ agents/harness/common/tools/               ← 本模块管辖（2 文件）
 以下 12 条从各 spec 不变量提炼（全量不变量以 spec 为准，条目可被 code review 单条引用）：
 
 1. **SkillManager 是技能状态唯一真相源**（[[S_02]] N1/N6）。账本一律临时文件 + `os.replace` + fsync 原子写；**落盘与落账必须在同一事务内**——只动盘不动账 = 对账时状态漂移。任何 rail / tool 层不得另建安装状态副本。
-2. **core 认目录与显式元数据条目，swarm 管目录内容**（[[S_01]] N2）。agent-core 原语不感知账本，技能来自本地 skills 目录扫描，或来自装配层注入的远端（沙箱）技能元数据；swarm 对 skills 目录的每次变更（安装 / 卸载 / 预置同步 / builtin 清理）必须同步落账并触发 `SkillUseRail` 刷新或 Agent 重载。远端技能不是安装在脑侧的技能，不进入账本（[[S_01]] N1）。
+2. **core 认目录与显式元数据条目，swarm 管目录内容**（[[S_01]] N2）。agent-core 原语不感知账本，技能来自本地 skills 目录扫描，或来自装配层注入的沙箱技能元数据（name + description，目录按技能根目录推导、经 sys_operation 读取）；swarm 对 skills 目录的每次变更（安装 / 卸载 / 预置同步 / builtin 清理）必须同步落账并触发 `SkillUseRail` 刷新或 Agent 重载。沙箱技能不是安装在脑侧的技能，不进入账本（[[S_01]] N1）。
 3. **fail-closed 三处**（[[S_01]] N3）：工作区不可用即抛 `SkillWorkspaceUnavailable`（无 fallback）；下载白名单空即拒绝下载；产物验证（SHA-256 / HMAC）任一失败即拒绝安装。**不得为"可用性"放宽任何一处**。
 4. **状态即文件 + 双路径失败语义**（[[S_05]] N2）。活跃状态与 Grant 走 `FileSkillGrantStore` 会话文件（portalocker + 原子写），无进程内缓存；存储不可用按写入路径分类——**授权关键路径**（激活 / 切换 / 完成 / 复活）抛 `SkillStateUnavailable`（`AbortError`）中止本轮；**纯记账路径**（过期计数 / 显式清理）降级放行：mark degraded 后 `get_session_active_skill` 短路返回 None，凭据窗口关闭，**不带旧凭据继续**（fail-safe：少授权）。绕过 degraded 短路直接读盘取旧 active_skill 的"带旧状态继续"兜底仍是违规。default 会话只读不收养（[[S_05]] N3）。任务终止（interrupt cancel/abort / 合规停用）熔断 main scope 拦截迟到回调；新 skill_tool 激活只能在**激活持久化的同一事务内**解除熔断（[[S_05]] N9）。
 5. **单激活凭据语义**（[[S_05]] N1）。同一时刻只注入一个技能的凭据；跨技能执行硬拦（显式自带凭据的逃生口下**停注** active 凭据）；多技能复合命令指引拆分。改 SKILL_GATE 前先读 [[S_05]] 执行位判定的已知漏拦面声明。

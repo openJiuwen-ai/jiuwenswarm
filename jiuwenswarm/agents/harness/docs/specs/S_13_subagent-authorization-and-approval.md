@@ -8,8 +8,8 @@
 | 编号 / slug | S_13 / subagent-authorization-and-approval |
 | 关联模块（agent-core 仓） | `openjiuwen/harness/security/skill_authorization/subagent_approval_registry.py`（`SubagentApprovalRegistry` 单例 / Future 审批）、`openjiuwen/harness/security/skill_authorization/`（Grant store / generation / `is_skill_authorization_enabled`）、`openjiuwen/harness/rails/skills/skill_authorization_rail.py`（模板钩子 / `MAIN_AGENT_SCOPE_ID` / `_resolve_session_id`）、`openjiuwen/harness/rails/skills/skill_lifecycle_events.py`、`openjiuwen/harness/rails/interrupt/confirm_rail.py`（`ConfirmInterruptRail` 基类）、`openjiuwen/harness/security/core.py`（`PermissionEngine`） |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/tools/subagent_executor/authorization.py`（wiring 装配层）、`context_vars.py`（`_subagent_parent_session`）、`common/rails/subagent_skill_authorization_rail.py`（委托门禁）、`common/rails/subagent_permission_rail.py`（执行期权限裁决）、`common/rails/permissions/config_loader.py`、`owner_scopes.py`；装配点 `interface_deep.py`（`_bind_subagent_authorization_wiring` @7193） |
-| 最近一次修订日期 | 2026-12-03 |
-| 关联 feature | server 模块 `docs/features/F_07_skill-tool-sandbox-unification.md`（委托门禁对远端技能的显式放行分支） |
+| 最近一次修订日期 | 2026-12-05 |
+| 关联 feature | server 模块 `docs/features/F_08_skill-sysop-read-unification.md`（委托门禁对沙箱技能的无声明放行） |
 
 ## 范围 / 边界
 
@@ -85,7 +85,7 @@
 
 ### `SubagentSkillAuthorizationRail`（jiuwenswarm）
 
-委托门禁（Skill 加载授权）——骨架由 agent-core `SkillAuthorizationRail` 模板钩子传导；scope 判定 N3；审批下发 N9。scope 与 sender 共享 `_resolve_subagent_scope` / `build_context_*_sender`。远端（沙箱）技能：闸门可选配置 `remote_skill_detector`。探测器由 server 装配层构造，经 `install_subagent_authorization_wiring` / `attach_subagent_authorization` / `build_subagent_authorization_rails` 的 `remote_skill_detector_builder` 参数传入（`interface_deep.py` 提供 `remote_skills.build_remote_skill_detector`）；harness 层不导入 server 层。不传该参数时闸门仍按 core 骨架裁决：core 的 `build_skill_registry_resolver` 对 `remote` 条目返回 `None`，远端技能同样按无声明放行（日志 `reason=manifest_unresolved`），沙箱路径不会被当作宿主路径读取，也不会建立 Grant，差别只在日志原因与是否跳过加载前的身份校准；构造函数抛异常只记告警，授权链照常装配。命中时在 DENY 预判之后、Manifest 解析之前按"无声明"放行（沿用 `_claim_gate` / `_proceed_tool_call` 模板钩子，日志 `reason=remote_skill_no_overlay`），不发起子代理审批。
+委托门禁（Skill 加载授权）——骨架由 agent-core `SkillAuthorizationRail` 模板钩子传导；scope 判定 N3；审批下发 N9。scope 与 sender 共享 `_resolve_subagent_scope` / `build_context_*_sender`。沙箱技能：闸门无远端特判，统一经 core `build_skill_registry_resolver` 解析技能目录；脑手分离下脑侧读不到沙箱技能的清单（`skill_permissions.json` 只在沙箱），落入 `manifest_unresolved` 分支按无声明放行（不解析 Manifest、不建立 Grant、不发起子代理审批），后续工具调用照常经过通用权限裁决。构造函数抛异常只记告警，授权链照常装配。
 
 ## 数据结构
 
