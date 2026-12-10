@@ -100,7 +100,7 @@ else:
                 if time.monotonic() >= deadline:
                     # 保留原始 BlockingIOError 的调用栈,便于排查锁竞争来源
                     raise OSError("timeout acquiring projects.json lock") from exc
-                time.sleep(0.05)
+                time.sleep(0.002)
 
     def _release(fd: int) -> None:
         try:
