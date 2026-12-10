@@ -22,7 +22,9 @@ def deep_agent_timeout_kwargs(react: dict[str, Any]) -> dict[str, Any]:
                 value = settings.get(key)
                 if value is not None:
                     if key not in SubagentTimeouts.model_fields:
-                        raise ValueError(f"browser_agent.{key} requires an openjiuwen SDK with browser deadline support")
+                        raise ValueError(
+                            f"browser_agent.{key} requires an openjiuwen SDK with browser deadline support"
+                        )
                     values[key] = value
         if values:
             runtime_name = "general-purpose" if name == "general_agent" else name
