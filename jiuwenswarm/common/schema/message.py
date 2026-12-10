@@ -508,6 +508,9 @@ class ReqMethod(Enum):
     PERMISSIONS_OWNER_SCOPES_SET = "permissions.owner_scopes.set"
     PERMISSIONS_POLICY_GET = "permissions.policy.get"
     PERMISSIONS_POLICY_SET = "permissions.policy.set"
+    # 企业版会话级「默认权限 / 完全授权」：模式只驻留 Agent 进程内存并随会话目录持久化。
+    PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET = "permissions.session.authorization_mode.set"
+    PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET = "permissions.session.authorization_mode.get"
 
     MEMORY_FORBIDDEN_GET = "memory.forbidden.get"
     MEMORY_FORBIDDEN_SET = "memory.forbidden.set"

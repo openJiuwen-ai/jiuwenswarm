@@ -53,6 +53,7 @@ generated: true
 | [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
 | [jiuwenswarm/runtime/tool_calls](#module-jiuwenswarm-runtime-tool_calls) |
+| [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
 | [jiuwenswarm/server/ipc](#module-jiuwenswarm-server-ipc) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
@@ -128,6 +129,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_multimodal-tool-loading](jiuwenswarm/server/runtime/agent_adapter/S_01_multimodal-tool-loading.md) | S | Work / Code 多模态工具加载契约 | 待确认 | — |
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 | [S_01_tool-discovery-language](jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
@@ -210,6 +212,7 @@ generated: true
 | [S_01_app-agent-interaction](mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_iframe-message-bridge](jiuwenswarm/channels/web/frontend/webui/S_01_iframe-message-bridge.md) | S | 插件 Iframe 消息桥与轨迹选区归属规约 | wangcan103 | — |
 | [S_01_plugin-marketplace](jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 | [S_02_app-market-stop-and-page-lifecycle](jiuwenswarm/extensions/app_market/app-market-lifecycle.md) | S | 应用停止协议与页面联动 | kdgmpw | — |
 | [S_02_colleague-swarmchat](jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
 | [S_02_skill-batch-uninstall](jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
@@ -324,6 +327,7 @@ generated: true
 |---|---|---|---|---|
 | [S_02_skill-batch-uninstall](jiuwenswarm/server/runtime/skill/S_02_skill-batch-uninstall.md) | S | 技能批量卸载规约 | william9200000 | — |
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 
 <a id="module-jiuwenswarm-extensions-sdk"></a>
 
@@ -414,6 +418,13 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_vllm-omni-duplex](jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md) | S | vLLM-Omni 受管双工会话与工具调用契约 | chickeyton | — |
+<a id="module-jiuwenswarm-server"></a>
+
+## jiuwenswarm/server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_session-authorization-mode](jiuwenswarm/agents/harness/common/rails/permissions/S_01_session-authorization-mode.md) | S | 企业版会话授权模式与定时任务无人值守派生 | wudawei | — |
 
 <a id="module-jiuwenswarm-server-control"></a>
 

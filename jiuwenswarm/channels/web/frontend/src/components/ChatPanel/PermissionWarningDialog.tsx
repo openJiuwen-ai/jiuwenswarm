@@ -2,12 +2,20 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 interface PermissionWarningDialogProps {
+  /** 企业版：展示「会话级全量授权」文案与仍会拦截的高危操作清单。 */
+  enterprise?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarningDialogProps) {
+export function PermissionWarningDialog({
+  enterprise = false,
+  onConfirm,
+  onCancel,
+}: PermissionWarningDialogProps) {
   const { t } = useTranslation();
+  const risksValue = enterprise ? t('chat.config.permission.enterpriseWarning.risks', { returnObjects: true }) : [];
+  const risks = Array.isArray(risksValue) ? (risksValue as string[]) : [];
 
   return createPortal(
     <div className="perm-warning-backdrop" data-testid="chat-panel-perm-warning-backdrop" onClick={onCancel}>
@@ -27,7 +35,7 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
             </svg>
           </div>
           <span className="perm-warning-title" data-testid="chat-panel-perm-warning-title">
-            {t('chat.config.permission.fullAccessWarning.title')}
+            {t(enterprise ? 'chat.config.permission.enterpriseWarning.title' : 'chat.config.permission.fullAccessWarning.title')}
           </span>
           <button
             type="button"
@@ -43,11 +51,21 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
         </div>
         <div className="perm-warning-body" data-testid="chat-panel-perm-warning-body">
           <p data-testid="chat-panel-perm-warning-body-paragraph" data-variant="1">
-            {t('chat.config.permission.fullAccessWarning.body1')}
+            {t(enterprise ? 'chat.config.permission.enterpriseWarning.body1' : 'chat.config.permission.fullAccessWarning.body1')}
           </p>
           <p data-testid="chat-panel-perm-warning-body-paragraph" data-variant="2">
-            {t('chat.config.permission.fullAccessWarning.body2')}
+            {t(enterprise ? 'chat.config.permission.enterpriseWarning.body2' : 'chat.config.permission.fullAccessWarning.body2')}
           </p>
+          {enterprise && risks.length > 0 && (
+            <div className="perm-warning-risks" data-testid="chat-panel-perm-warning-risks">
+              <p className="perm-warning-risks-title">{t('chat.config.permission.enterpriseWarning.risksTitle')}</p>
+              <ul className="perm-warning-risks-list">
+                {risks.map((risk, index) => (
+                  <li key={index}>{risk}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
         <div className="perm-warning-footer" data-testid="chat-panel-perm-warning-footer">
           <button
@@ -56,7 +74,7 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
             data-testid="chat-panel-perm-warning-cancel"
             onClick={onCancel}
           >
-            {t('chat.config.permission.fullAccessWarning.cancel')}
+            {t(enterprise ? 'chat.config.permission.enterpriseWarning.cancel' : 'chat.config.permission.fullAccessWarning.cancel')}
           </button>
           <button
             type="button"
@@ -64,7 +82,7 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
             data-testid="chat-panel-perm-warning-confirm"
             onClick={onConfirm}
           >
-            {t('chat.config.permission.fullAccessWarning.confirm')}
+            {t(enterprise ? 'chat.config.permission.enterpriseWarning.confirm' : 'chat.config.permission.fullAccessWarning.confirm')}
           </button>
         </div>
       </div>

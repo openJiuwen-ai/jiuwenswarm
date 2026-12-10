@@ -264,6 +264,10 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.file_guard.workspace.rw_enabled.set", "PUT", "/permissions/file-guard/workspace"),
     ("permissions.file_guard.workspace.access.get", "GET", "/permissions/file-guard/workspace/access"),
     ("permissions.file_guard.workspace.access.set", "PUT", "/permissions/file-guard/workspace/access"),
+    # 企业版会话级授权模式：与 Gateway 北向 mapped 路径对齐。session_id 经
+    # X-Session-Id / query / body 进入 params，由 handle_permissions_config 校验归属。
+    ("permissions.session.authorization_mode.get", "GET", "/permissions/session-authorization-mode"),
+    ("permissions.session.authorization_mode.set", "POST", "/permissions/session-authorization-mode"),
     ("config.cache_clear", "POST", "/config/actions/cache-clear"),
     ("hub.expert_packages.catalog", "GET", "/hub/expert-packages/catalog"),
     ("agent.reload_config", "POST", "/config/actions/agent-reload"),

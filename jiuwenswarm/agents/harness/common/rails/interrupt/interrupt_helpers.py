@@ -539,6 +539,72 @@ def build_permission_rail(
                     ),
                 )
 
+            def _reject_cron_unattended(reason: str) -> PermissionConfirmResponse | None:
+                """Unattended rejection of a cron red line: enterprise rejects non-interactively
+                with an audit record, the standard edition keeps the A4P response."""
+                if is_enterprise():
+                    from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+                        reject_unattended_ask,
+                    )
+
+                    reject_unattended_ask(
+                        session_id=session_id or host_session_id or "",
+                        tool_name=tool_name,
+                        tool_args=tool_args_raw,
+                        result=getattr(req, "result", None),
+                        audit_logger=logger,
+                    )
+                    return None
+                return _deny_cron_scope(reason)
+
+            # Enterprise full access / unattended scheduled task: a routine tool baseline ASK is
+            # granted once by the host (auto_confirm=False, no authorization memory is written);
+            # red lines such as explicit rules, built-in high-risk commands, sensitive paths,
+            # defaults.* or arbitrary-command tools keep the confirmation. A cron red line never
+            # waits on an approval card: it goes to the A4P branch below (a valid token may still
+            # grant it), otherwise it is rejected non-interactively with an audit record.
+            if is_enterprise():
+                from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+                    is_routine_session_ask,
+                )
+                from jiuwenswarm.agents.harness.common.rails.permissions.session_authorization import (
+                    get_session_authorization_mode,
+                )
+                from jiuwenswarm.common.cron_session import is_cron_execution_session
+
+                unattended = bool(
+                    is_cron
+                    or is_cron_execution_session(session_id)
+                    or is_cron_execution_session(host_session_id)
+                )
+                full_access = (
+                    get_session_authorization_mode(host_session_id or session_id) == "full_access"
+                )
+                if unattended or full_access:
+                    result = getattr(req, "result", None)
+                    if is_routine_session_ask(result, tool_name):
+                        return PermissionConfirmResponse(
+                            approved=True,
+                            auto_confirm=False,
+                            persist_allow=False,
+                            feedback="",
+                        )
+                    if unattended and not is_cron:
+                        # is_cron falls through to the A4P branch below: a valid intent token may
+                        # still grant the red line.
+                        from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+                            reject_unattended_ask,
+                        )
+
+                        reject_unattended_ask(
+                            session_id=session_id or host_session_id or "",
+                            tool_name=tool_name,
+                            tool_args=tool_args_raw,
+                            result=result,
+                            audit_logger=logger,
+                        )
+                        return None
+
             if is_cron or is_interactive_web:
                 try:
                     from jiuwenswarm.agents.harness.common.a4p.runtime import (
@@ -597,13 +663,13 @@ def build_permission_rail(
                                     feedback="",
                                 )
                             if is_cron:
-                                return _deny_cron_scope(
+                                return _reject_cron_unattended(
                                     "没有匹配当前 action 和实际参数的有效 A4P cron intent token，"
                                     "或 token 已过期、agent 绑定不匹配"
                                 )
 
                         if is_cron:
-                            return _deny_cron_scope(
+                            return _reject_cron_unattended(
                                 "请求 metadata.cron.job_id 缺失，无法定位 job 授权"
                             )
 
@@ -639,7 +705,7 @@ def build_permission_rail(
                         exc,
                     )
                     if is_cron:
-                        return _deny_cron_scope(f"A4P token 校验异常：{exc}")
+                        return _reject_cron_unattended(f"A4P token 校验异常：{exc}")
                     attempt = _matching_a4p_attempt()
                     if attempt is not None:
                         return _deny_a4p_attempt(
@@ -652,7 +718,7 @@ def build_permission_rail(
                 # permissions.mode — cron sessions do not install a Smart Approval
                 # LLM rail, so "auto" cannot decide; waiting for HITL would hang.
                 if is_cron:
-                    return _deny_cron_scope(
+                    return _reject_cron_unattended(
                         "定时任务无法使用交互式审批；"
                         "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
                     )

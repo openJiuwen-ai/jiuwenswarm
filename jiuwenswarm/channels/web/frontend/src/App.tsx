@@ -174,6 +174,7 @@ import {
   type ModelSelection,
   type Session,
   type WebError,
+  Permission,
 } from './types';
 import { parseModelGroups, parseModelSelection } from './features/settings/modules/models/modelGroupAdapters';
 import {
@@ -211,6 +212,12 @@ import {
 } from './stores';
 import { useAuthStore } from './stores/authStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
+import {
+  EnterprisePermissionRequestGate,
+  parseEnterprisePermissionMode,
+  resolveEnterprisePermissionForNewConversation,
+} from './features/enterprisePermission/enterprisePermissionState';
+import { getRuntimeScope } from './services/runtimeScope';
 import {
   alignDesignModelGate,
   designSessionPendingRestore,
@@ -702,6 +709,28 @@ function isBackendRestartWindow(isConnected: boolean, restartModalOpen: boolean)
   return !isConnected || restartModalOpen || browserClientCapabilities.isAwaitingDeclarations();
 }
 
+/** 企业版「新建会话默认授权模式」的本地偏好键：按用户 / 群组 / 机器人隔离。 */
+function enterprisePermissionPreferenceKey(): string {
+  const scope = getRuntimeScope();
+  return `jiuwenclaw-enterprise-permission:${scope.userId || ''}:${scope.groupId || ''}:${scope.botId || ''}`;
+}
+
+function readEnterprisePermissionPreference(): Permission {
+  try {
+    return localStorage.getItem(enterprisePermissionPreferenceKey()) === 'full_access' ? 'full_access' : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+function writeEnterprisePermissionPreference(value: Permission): void {
+  try {
+    localStorage.setItem(enterprisePermissionPreferenceKey(), value);
+  } catch {
+    // Storage unavailable; keep current-session state.
+  }
+}
+
 function AppContent({
   settingsPageDefinition,
   resolveSettingsRequest,
@@ -920,6 +949,149 @@ function AppContent({
   const historyAutoRetryRef = useRef(new Map<string, number>());
   const [historyRecoveryRevision, setHistoryRecoveryRevision] = useState(0);
   const sessionIdRef = useRef(sessionId);
+  const enterpriseMode = isEnterprise();
+  const [enterprisePermission, setEnterprisePermission] = useState<Permission>(() => {
+    // 已存在会话的授权模式必须以后端为准（进入会话时由 loadEnterprisePermissionForSession 拉取）；
+    // localStorage 只作为“新建会话”的默认值，避免首帧显示已失效的缓存状态。
+    if (route.kind === 'chat-session') return 'default';
+    return readEnterprisePermissionPreference();
+  });
+  // 授权模式是否“未知”：进入会话时后端查询失败或响应非法即为未知。未知态下选择器显示
+  // “权限模式未知”并提供重试，而不是静默显示“默认权限”造成 UI 与后端实际判定不一致。
+  const [enterprisePermissionUnknown, setEnterprisePermissionUnknown] = useState(
+    () => enterpriseMode && route.kind === 'chat-session',
+  );
+  const enterprisePermissionRef = useRef<Permission>(enterprisePermission);
+  const enterprisePermissionUnknownRef = useRef(enterprisePermissionUnknown);
+  // 在途请求顺序守卫：旧会话的 GET 响应、早于新一轮设置的失败回滚都不得覆盖当前状态。
+  const enterprisePermissionGateRef = useRef(new EnterprisePermissionRequestGate());
+  // 已发起（或已完成）授权模式加载的会话，供 sessionId effect 判断是否还需补拉取。
+  const enterprisePermissionLoadedForRef = useRef<string | null>(null);
+  const [enterprisePermissionNotice, setEnterprisePermissionNotice] = useState<{ title: string; message: string } | null>(null);
+  const updateEnterprisePermission = useCallback((value: Permission, unknown: boolean) => {
+    enterprisePermissionRef.current = value;
+    enterprisePermissionUnknownRef.current = unknown;
+    setEnterprisePermission(value);
+    setEnterprisePermissionUnknown(unknown);
+  }, []);
+  const setEnterprisePermissionForSession = useCallback(async (value: Permission) => {
+    const sid = sessionIdRef.current;
+    const previous = { value: enterprisePermissionRef.current, unknown: enterprisePermissionUnknownRef.current };
+    // 作废在途 GET：切换会话时较早发出的 GET 若晚于本次设置返回，不得把界面改回旧模式。
+    const ticket = enterprisePermissionGateRef.current.invalidate();
+    // 乐观更新 UI；后端设置失败时回滚，避免前端显示与后端实际模式不一致。
+    updateEnterprisePermission(value, false);
+    writeEnterprisePermissionPreference(value);
+    if (!enterpriseMode || !sid || sid === NEW_CONVERSATION_ID) return;
+    try {
+      const result = await webRequest<{ mode?: Permission; persisted?: boolean }>(
+        'permissions.session.authorization_mode.set',
+        { session_id: sid, mode: value },
+      );
+      if (result?.persisted === false) throw new Error('authorization mode was not persisted');
+    } catch (error) {
+      // 期间若已有新一轮设置或会话切换，本次失败不得覆盖其结果。
+      if (!enterprisePermissionGateRef.current.accept(ticket, sid, sessionIdRef.current)) return;
+      console.error('Failed to set enterprise session permission:', error);
+      // 本地缓存一并回滚，否则下次刷新 / 新建会话会把失败的目标值当作默认偏好。
+      updateEnterprisePermission(previous.value, previous.unknown);
+      writeEnterprisePermissionPreference(previous.value);
+      setEnterprisePermissionNotice({
+        title: t('chat.config.permission.enterpriseSetFailedTitle'),
+        message: t('chat.config.permission.enterpriseSetFailed'),
+      });
+    }
+  }, [enterpriseMode, t, updateEnterprisePermission]);
+  /**
+   * 新建会话后、发送首条消息前，把当前授权模式写入会话（await 完成）。
+   * 返回是否真正生效；失败时以后端状态为准回滚 UI，避免“前端显示完全授权、
+   * 后端仍按默认权限执行”或反之。
+   */
+  const applyPermissionToNewSession = useCallback(async (newSid: string): Promise<boolean> => {
+    if (!enterpriseMode) return true;
+    // 新会话的授权态由本函数决定，sessionId effect 不必再补一次 GET。
+    enterprisePermissionLoadedForRef.current = newSid;
+    const permission = enterprisePermissionRef.current;
+    // 服务端对新会话默认即 default（未设置 ≡ default），只有完全授权才需要写入；
+    // 否则每个新会话都会落一个仅含 {"mode":"default"} 的占位文件。
+    if (permission !== 'full_access') {
+      updateEnterprisePermission('default', false);
+      return true;
+    }
+    const ticket = enterprisePermissionGateRef.current.invalidate();
+    try {
+      const result = await webRequest<{ mode?: Permission; persisted?: boolean }>(
+        'permissions.session.authorization_mode.set',
+        { session_id: newSid, mode: permission },
+      );
+      if (result?.persisted === false) throw new Error('authorization mode was not persisted');
+      updateEnterprisePermission(permission, false);
+      return true;
+    } catch (error) {
+      // 期间若用户又切换了会话或改了模式，交由那一轮决定状态，这里不再回填。
+      if (!enterprisePermissionGateRef.current.isCurrent(ticket)) return false;
+      console.error('Failed to apply enterprise permission to new session:', error);
+      // 响应可能丢失：再查一次服务端状态，以服务端为准。
+      let serverPermission: Permission | null = null;
+      try {
+        const serverState = await webRequest<unknown>(
+          'permissions.session.authorization_mode.get',
+          { session_id: newSid },
+        );
+        serverPermission = parseEnterprisePermissionMode(serverState);
+      } catch {
+        serverPermission = null;
+      }
+      if (!enterprisePermissionGateRef.current.isCurrent(ticket)) return false;
+      if (serverPermission === null) {
+        // 服务端状态也拿不到：进入未知态；ref 回到本地偏好，仅作为新建会话的默认值。
+        updateEnterprisePermission(readEnterprisePermissionPreference(), true);
+        setEnterprisePermissionNotice({
+          title: t('chat.config.permission.enterpriseLoadFailedTitle'),
+          message: t('chat.config.permission.enterpriseLoadFailed'),
+        });
+        return false;
+      }
+      // ref 与本地缓存一并以服务端为准，否则下一次新建会话仍会沿用失败的目标值。
+      updateEnterprisePermission(serverPermission, false);
+      writeEnterprisePermissionPreference(serverPermission);
+      if (serverPermission !== permission) {
+        setEnterprisePermissionNotice({
+          title: t('chat.config.permission.enterpriseSetFailedTitle'),
+          message: t('chat.config.permission.enterpriseSetFailed'),
+        });
+      }
+      return serverPermission === permission;
+    }
+  }, [enterpriseMode, t, updateEnterprisePermission]);
+  /** 以后端为准加载指定会话的授权模式；失败或响应非法时进入“未知”态并提示。 */
+  const loadEnterprisePermissionForSession = useCallback(async (sid: string): Promise<Permission | null> => {
+    if (!enterpriseMode || !sid || sid === NEW_CONVERSATION_ID) return null;
+    enterprisePermissionLoadedForRef.current = sid;
+    const ticket = enterprisePermissionGateRef.current.invalidate();
+    try {
+      const payload = await webRequest<unknown>('permissions.session.authorization_mode.get', { session_id: sid });
+      // 期间若已切换会话或发起设置，丢弃这份过期响应。
+      if (!enterprisePermissionGateRef.current.accept(ticket, sid, sessionIdRef.current)) return null;
+      const mode = parseEnterprisePermissionMode(payload);
+      if (mode === null) throw new Error('invalid session authorization mode payload');
+      updateEnterprisePermission(mode, false);
+      return mode;
+    } catch (error) {
+      if (!enterprisePermissionGateRef.current.accept(ticket, sid, sessionIdRef.current)) return null;
+      console.error('Failed to load enterprise session permission:', error);
+      // 未知态：界面显示“权限模式未知”并提供重试；ref 回到本地偏好，仅作为新建会话的默认值。
+      updateEnterprisePermission(readEnterprisePermissionPreference(), true);
+      setEnterprisePermissionNotice({
+        title: t('chat.config.permission.enterpriseLoadFailedTitle'),
+        message: t('chat.config.permission.enterpriseLoadFailed'),
+      });
+      return null;
+    }
+  }, [enterpriseMode, t, updateEnterprisePermission]);
+  const retryEnterprisePermissionLoad = useCallback(() => {
+    void loadEnterprisePermissionForSession(sessionIdRef.current);
+  }, [loadEnterprisePermissionForSession]);
   useEffect(() => webClient.on('runtime.history_required', (event) => {
     const targetSessionId = event.payload.session_id;
     if (typeof targetSessionId !== 'string' || !targetSessionId) return;
@@ -3793,6 +3965,16 @@ function AppContent({
     startBackgroundHistoryPrefetch,
   ]);
 
+  // 未经 performSessionRestore 进入会话的路径（首屏直开、浏览器前进 / 后退）同样以后端为准：
+  // 拉取完成前显示“未知”，不沿用上一个会话的模式或本地缓存的偏好。
+  useEffect(() => {
+    if (!enterpriseMode || !isConnected) return;
+    if (!sessionId || sessionId === NEW_CONVERSATION_ID) return;
+    if (enterprisePermissionLoadedForRef.current === sessionId) return;
+    updateEnterprisePermission(enterprisePermissionRef.current, true);
+    void loadEnterprisePermissionForSession(sessionId);
+  }, [enterpriseMode, isConnected, loadEnterprisePermissionForSession, sessionId, updateEnterprisePermission]);
+
   useEffect(() => {
     if (!isConnected || !sessionId || sessionId === NEW_CONVERSATION_ID) return;
     restoreSubagentHistory(sessionId);
@@ -3946,6 +4128,17 @@ function AppContent({
       ? pendingNewRuntime.agentGroupSelectionIntent
       : null;
     resetNewConversationRuntime({ mode: nextMode, selectedModelName, selectedModelSelection, projectDir });
+    // 新建会话页展示的是“本地偏好”，尚未关联任何服务端会话，不存在未知态。
+    // 不得沿用上一会话 GET 写入的 ref：服务端模式不会回写 localStorage。
+    if (enterpriseMode) {
+      updateEnterprisePermission(
+        resolveEnterprisePermissionForNewConversation(
+          readEnterprisePermissionPreference(),
+          enterprisePermissionRef.current,
+        ),
+        false,
+      );
+    }
     if (pendingAgentSelection) {
       useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, pendingAgentSelection);
     }
@@ -3991,7 +4184,7 @@ function AppContent({
     );
     setActiveNav('chat');
     requestComposerFocus();
-  }, [disposeInFlightHistoryHandles, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject]);
+  }, [disposeInFlightHistoryHandles, enterpriseMode, mode, navigate, requestComposerFocus, setCurrentSession, setSelectedProject, updateEnterprisePermission]);
 
   // 监听从 SkillPanel 发来的"新建会话并插入技能"事件
   useEffect(() => {
@@ -4225,6 +4418,7 @@ function AppContent({
 
       const created = await createConversationSession(request, createParams);
       const newSid = created.session_id;
+      await applyPermissionToNewSession(newSid);
       const createdSession = registerCreatedConversation(
         newSid,
         { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
@@ -4329,7 +4523,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [composerPermissionProfile, mode, navigate, request, t]);
+  }, [applyPermissionToNewSession, composerPermissionProfile, mode, navigate, request, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4468,6 +4662,8 @@ function AppContent({
           if (enterpriseFirstMessage) setStartingFirstConversation(false);
         });
         const newSid = created.session_id;
+        // 必须在发送首条消息前完成授权模式设置，否则首条消息可能按默认权限执行。
+        await applyPermissionToNewSession(newSid);
         const createdSession = registerCreatedConversation(
           created.session_id,
           { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
@@ -4642,7 +4838,7 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [applyPermissionToNewSession, composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -4915,6 +5111,11 @@ function AppContent({
       // 导致从会话页签恢复后前端 mode 不会切换到目标会话对应的 mode。
       ensureSessionRuntimes(targetSessionId);
       sessionIdRef.current = targetSessionId;
+      if (enterpriseMode) {
+        // 每次切换会话都以服务端为准：本地偏好只用于新建会话的默认值，不能作为已存在
+        // 会话的状态来源（Pod 重启 / 会话迁移后会与后端不一致）。失败时进入“未知”态。
+        await loadEnterprisePermissionForSession(targetSessionId);
+      }
       setSessionId(targetSessionId);
       if (targetSession) {
         upsertSessionMetadata(targetSession, { setCurrent: true });
@@ -4955,6 +5156,7 @@ function AppContent({
       clearMessages,
       clearTodos,
       disposeInFlightHistoryHandles,
+      loadEnterprisePermissionForSession,
       mode,
       navigate,
       loadSessionMetadata,
@@ -6062,6 +6264,10 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}
                         onToggleHeartbeatPanel={handleToggleHeartbeatPanel}
+                        enterprisePermission={enterprisePermission}
+                        enterprisePermissionUnknown={enterprisePermissionUnknown}
+                        onEnterprisePermissionChange={setEnterprisePermissionForSession}
+                        onRetryEnterprisePermission={retryEnterprisePermissionLoad}
                         onSavePermission={savePermissionSilent}
                         historyPager={chatHistoryPager}
                         isHistoryRestoring={isRestoringHistorySession}
@@ -6466,6 +6672,14 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
             requestOpenWorkspaceExpand();
           }}
           onClose={() => setCreateErrorNotice(null)}
+        />
+      )}
+
+      {enterprisePermissionNotice && (
+        <NoticeDialog
+          title={enterprisePermissionNotice.title}
+          message={enterprisePermissionNotice.message}
+          onClose={() => setEnterprisePermissionNotice(null)}
         />
       )}
 

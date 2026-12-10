@@ -193,30 +193,30 @@ const typeInput = async (value) => act(async () => {
   editor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 });
 
-test('enterprise composer keeps only upload, skills and plan, with single Agent locked', async () => {
+test('enterprise composer retains Agent, extensions, skills and mode switching', async () => {
   window.__JIUWENSWARM_EDITION__ = 'enterprise';
   try {
     await mount({ sessionId: 'new', mode: 'team' }, async ({ props, render, switched }) => {
       props.onSetGoal = () => {};
       await render();
-      assert.deepEqual(switched, ['agent']);
+      assert.deepEqual(switched, []);
       const mode = byId('chat-panel-mode-select-trigger');
       assert.ok(mode.closest('.chat-input-container--enterprise'));
-      assert.equal(mode.dataset.variant, 'agent');
-      assert.equal(mode.disabled, true);
-      assert.equal(mode.querySelector('.chat-mode-select__chevron'), null);
-      await click(mode);
+      assert.equal(mode.dataset.variant, 'team');
+      assert.equal(mode.disabled, false);
       assert.equal(document.querySelector('[data-testid="chat-panel-mode-select-menu"]'), null);
+      await click(byId('chat-panel-mode-select-trigger'));
+      await click(byId('chat-panel-mode-select-option', 'agent'));
+      assert.deepEqual(switched, ['agent']);
       assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-root"]'), null);
       assert.equal(document.querySelector('[data-testid="chat-panel-work-context-wrapper"]'), null);
       assert.equal(document.querySelector('[data-testid="chat-panel-work-select-trigger"]'), null);
       await click(byId('chat-panel-input-attach-trigger'));
       assert.deepEqual(
         [...byId('chat-panel-input-attach-menu').querySelectorAll('[role="menuitem"]')].map((node) => node.dataset.testid),
-        ['chat-panel-input-attach-menu-file', 'chat-panel-input-attach-menu-skill', 'chat-panel-input-attach-menu-plan'],
+        ['chat-panel-input-attach-menu-file', 'chat-panel-input-attach-menu-agent', 'chat-panel-input-attach-menu-skill', 'chat-panel-input-attach-menu-extension'],
       );
-      await click(byId('chat-panel-input-attach-menu-plan'));
-      assert.equal(usePlanStore.getState().isActive('new'), true);
+      await click(byId('chat-panel-input-attach-menu-extension'));
     });
   } finally {
     delete window.__JIUWENSWARM_EDITION__;
@@ -1963,7 +1963,13 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
       shouldKeepLocalCronProcessing,
       request: async () => ({ session_id: sessionId, is_processing: true, status: 'processing' }),
       sessionIdRef: { current: 'other-session' },
+      isAuthRequiredError: () => false,
+      sessionAuthRequiredRef: { current: new Set() },
+      requestWithClientContextRetry: (request, ...args) => request(...args),
+      setMissingSessionId() {},
       upsertSessionMetadata() {},
+      useSessionStore,
+      isTeamAgentMode: value => value === 'team',
       useWorkspaceStore,
       setProcessing: (id, value) => { chat.setProcessing(id, value); props.isProcessing = value; },
       setThinking: chat.setThinking,
@@ -2389,6 +2395,60 @@ test('enterprise default_enabled mirrors the welcome toggle on (untouched)', asy
   useSessionStore.getState().setSwarmflowDefaultEnabled(false);
   if (previousMode === null) localStorage.removeItem('jiuwenclaw_mode');
   else localStorage.setItem('jiuwenclaw_mode', previousMode);
+});
+
+test('enterprise session selector keeps only two modes and guards full access', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ mode: 'team' }, async ({ props, saved, render }) => {
+      const changed = [];
+      props.enterprisePermission = 'default';
+      props.onEnterprisePermissionChange = value => changed.push(value);
+      await render();
+      assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'default');
+      await click(byId('chat-panel-permission-selector-trigger'));
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')]
+          .map(option => option.dataset.variant),
+        ['default', 'full_access'],
+      );
+      await click(byId('chat-panel-permission-selector-option', 'full_access'));
+      assert.deepEqual(changed, [], 'full access requires confirmation before a session RPC');
+      assert.ok(byId('chat-panel-perm-warning-modal'));
+      await click(byId('chat-panel-perm-warning-confirm'));
+      assert.deepEqual(changed, ['full_access']);
+      assert.deepEqual(saved, [], 'enterprise selection must not overwrite the personal global profile');
+
+      props.enterprisePermission = 'full_access';
+      await render();
+      await click(byId('chat-panel-permission-selector-trigger'));
+      await click(byId('chat-panel-permission-selector-option', 'default'));
+      assert.deepEqual(changed, ['full_access', 'default']);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('enterprise unknown session permission retries instead of opening a stale menu', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ mode: 'team' }, async ({ props, render }) => {
+      let retries = 0;
+      props.enterprisePermission = 'full_access';
+      props.enterprisePermissionUnknown = true;
+      props.onRetryEnterprisePermission = () => { retries += 1; };
+      await render();
+      const trigger = byId('chat-panel-permission-selector-trigger');
+      assert.equal(trigger.dataset.variant, 'unknown');
+      assert.equal(trigger.title, i18n.t('chat.config.permission.enterpriseUnknownRetry'));
+      await click(trigger);
+      assert.equal(retries, 1);
+      assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-menu"]'), null);
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
 });
 
 test('Team drafts allow selecting Smart Approval with HITT enabled', async () => {

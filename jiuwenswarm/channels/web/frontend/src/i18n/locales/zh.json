@@ -3249,12 +3249,38 @@
         "automaticDesc": "结合当前任务和权限规则，帮你处理每次工具审批；不确定时仍会询问你",
         "fullAccess": "完全访问权限",
         "fullAccessDesc": "可不受限制地访问互联网和您电脑上的任何文件",
+        "enterpriseFullAccess": "会话级全量授权",
+        "enterpriseFullAccessDesc": "本会话内常规操作不再弹窗确认，高危操作仍会拦截",
+        "enterpriseSetFailedTitle": "授权设置失败",
+        "enterpriseSetFailed": "会话授权模式未能生效，已恢复为服务端当前的权限模式，请重试。",
+        "enterpriseUnknown": "权限模式未知",
+        "enterpriseUnknownRetry": "未能获取当前会话的权限模式，点击重试",
+        "enterpriseLoadFailedTitle": "权限模式获取失败",
+        "enterpriseLoadFailed": "无法获取当前会话的权限模式，已按“未知”显示。请检查网络连接后点击权限选择器重试。",
+        "enterpriseDefaultDesc": "常规操作按权限规则逐次弹窗确认",
         "fullAccessWarning": {
           "title": "告警",
           "body1": "在完全访问模式下，Jiuwen无需你的批准即可编辑你电脑上的任何文件，并执行可联网的命令。",
           "body2": "启用完全访问权限前请谨慎评估。此操作将显著增加数据丢失、泄露或异常行为的风险。",
           "cancel": "取消",
           "confirm": "仍然继续"
+        },
+        "enterpriseWarning": {
+          "title": "开启完全授权",
+          "body1": "完全授权会减少本会话普通操作的重复确认，但权限护栏不会关闭。",
+          "body2": "该选择会作为新会话默认值并直接生效；切回\"默认权限\"将立即恢复逐次确认，换个会话将重新确认。",
+          "risksTitle": "以下危险操作仍会弹窗确认：",
+          "risks": [
+            "高危命令（如删除系统文件、修改注册表等）",
+            "文件删除、覆盖等破坏性操作",
+            "递归或强制删除裸相对路径目录（如 rm -rf build）",
+            "访问敏感文件路径（如 .ssh、.env、密钥文件等）",
+            "违反网络安全规则的操作",
+            "管理员配置的拒绝规则",
+            "无法明确判定风险的操作"
+          ],
+          "cancel": "取消",
+          "confirm": "确认开启"
         }
       }
     },
