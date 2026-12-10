@@ -960,7 +960,6 @@ from jiuwenswarm.common.utils import (
     load_yaml_dict,
     resolve_shipped_template_config_path,
 )
-from jiuwenswarm.common.runtime_workspace import resolve_runtime_workspace_paths
 from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
 load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
@@ -11978,7 +11977,6 @@ class JiuWenSwarmDeepAdapter:
         cwd: str | None = None
         workspace: str | None = None
         project_dir: str | None = None
-        task_name: str | None = None
         supports_user_interaction: bool = True
         eternal_conversation_enabled: bool = False
         interaction_resume: bool = False
@@ -11988,34 +11986,6 @@ class JiuWenSwarmDeepAdapter:
         # 工具复制到 inputs["files"]，流水线 intent_classify 据此设 has_documents。
         files: Any = None
 
-
-    @staticmethod
-    def _extract_task_request_text(value: Any) -> str | None:
-        if isinstance(value, dict):
-            for key in ("content", "text", "query", "message"):
-                nested = value.get(key)
-                if isinstance(nested, str) and nested.strip():
-                    return nested.strip()
-            return None
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return None
-
-    @staticmethod
-    def _resolve_request_task_name(request: AgentRequest, inputs: dict[str, Any]) -> str | None:
-        params = request.params if isinstance(request.params, dict) else {}
-        metadata = request.metadata if isinstance(request.metadata, dict) else {}
-        for source in (params, inputs, metadata):
-            for key in ("task_name", "title"):
-                value = source.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-        for source in (params, metadata):
-            for key in ("query", "content", "message"):
-                candidate = JiuWenSwarmDeepAdapter._extract_task_request_text(source.get(key))
-                if candidate is not None:
-                    return candidate
-        return JiuWenSwarmDeepAdapter._extract_task_request_text(inputs.get("query"))
 
     async def configure_session_runtime(
         self,
@@ -12108,8 +12078,8 @@ class JiuWenSwarmDeepAdapter:
             runtime_config: Per-request runtime parameters for this turn.
             stage_timer: Timer marked at each stage boundary.
         """
-        # The supervisor round task needs the trusted session path. Do not
-        # carry request-scoped authorization data into that task.
+        # Request tenant bindings do not survive the supervisor round task.
+        # Carry only the trusted session path, never cached authorization data.
         from jiuwenswarm.common.utils import get_agent_sessions_dir
 
         sessions_root = get_agent_sessions_dir()
@@ -12118,17 +12088,14 @@ class JiuWenSwarmDeepAdapter:
             if rail is not None:
                 rail.set_sessions_root(sessions_root)
 
-        runtime_paths = resolve_runtime_workspace_paths(
-            internal_workspace_dir=self._workspace_dir,
-            project_dir=runtime_config.project_dir or self._project_dir,
-            workspace_dir=runtime_config.workspace,
-            cwd=runtime_config.cwd,
-            session_id=runtime_config.session_id,
-            task_name=runtime_config.task_name,
-            bind_request=bind_request,
+        task_workspace = (
+            runtime_config.workspace
+            or runtime_config.project_dir
+            or self._project_dir
+            or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
-        host_workspace_root = str(runtime_paths.runtime_workspace_root)
-        host_cwd = str(runtime_paths.cwd)
+        host_workspace_root = task_workspace
+        host_cwd = runtime_config.cwd or host_workspace_root
         # 远端工作区（E2B）：agent 的 cwd / workspace 是沙箱机器上的远端路径
         # （sandbox_workspace，如 /workspace）。policy 不写 bind_mounts——host_path 由
         # 插件 launch 时确定；_sync_sandbox_workspace 只负责维护 isolation key 分槽
@@ -12219,7 +12186,6 @@ class JiuWenSwarmDeepAdapter:
         stage_timer.mark("eternal_conversation")
 
         if self._runtime_prompt_rail:
-            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             self._runtime_prompt_rail.set_language(resolved_language)
             self._runtime_prompt_rail.set_channel(resolved_channel)
             self._runtime_prompt_rail.set_trusted_dirs(
@@ -12230,21 +12196,19 @@ class JiuWenSwarmDeepAdapter:
                 cwd=agent_cwd,
                 project_dir=runtime_config.project_dir or self._project_dir,
                 workspace_dir=self._workspace_dir,
-                task_workspace_root=agent_workspace if runtime_paths.is_projectless else None,
-                task_work_dir=str(runtime_paths.work_dir) if runtime_paths.work_dir else None,
-                task_outputs_dir=str(runtime_paths.outputs_dir) if runtime_paths.outputs_dir else None,
             )
             self._runtime_prompt_rail.set_execution_paths(
                 cwd=agent_cwd,
                 project_root=(
                     # 远端模式下同为远端路径，理由同 StreamEventRail 侧。
-                    remote_ws if remote_ws else str(runtime_paths.project_root)
+                    remote_ws if remote_ws else host_workspace_root
                 ),
                 workspace=agent_workspace,
                 remote=bool(remote_ws),
             )
             self._runtime_prompt_rail.set_model_name(self._resolve_model_name())
             self._runtime_prompt_rail.set_mode(runtime_config.mode)
+            self._runtime_prompt_rail.set_session_id(runtime_config.session_id)
             self._runtime_prompt_rail.set_request_system_prompt(
                 runtime_config.request_system_prompt if bind_request else None
             )
@@ -12261,10 +12225,7 @@ class JiuWenSwarmDeepAdapter:
         if permission_rail is not None and bind_request:
             try:
                 self._sync_permission_workspace(permission_rail)
-                trusted_dirs = list(runtime_config.trusted_dirs or ())
-                if runtime_paths.is_projectless:
-                    trusted_dirs.append(host_workspace_root)
-                permission_rail.set_trusted_dirs(trusted_dirs)
+                permission_rail.set_trusted_dirs(runtime_config.trusted_dirs)
             except Exception:
                 logger.debug(
                     "[JiuWenSwarmDeepAdapter] permission_rail.set_trusted_dirs failed",
@@ -17212,7 +17173,6 @@ class JiuWenSwarmDeepAdapter:
                     cwd=inputs.get("cwd"),
                     workspace=inputs.get("workspace_dir"),
                     project_dir=inputs.get("project_dir"),
-                    task_name=self._resolve_request_task_name(request, inputs),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
@@ -18052,7 +18012,6 @@ class JiuWenSwarmDeepAdapter:
                         trusted_dirs=inputs.get("trusted_dirs"),
                         cwd=inputs.get("cwd"),
                         project_dir=inputs.get("project_dir"),
-                        task_name=self._resolve_request_task_name(request, inputs),
                         supports_user_interaction=inputs.get(
                             "supports_user_interaction", True
                         ),
@@ -18579,7 +18538,6 @@ class JiuWenSwarmDeepAdapter:
                     cwd=inputs.get("cwd"),
                     workspace=inputs.get("workspace_dir"),
                     project_dir=inputs.get("project_dir"),
-                    task_name=self._resolve_request_task_name(request, inputs),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),

@@ -815,9 +815,10 @@ class TenantAgentPool:
             await agent_manager.get_agent(
                 channel_id=channel_id,
                 mode="agent",
-                session_id=warmup_session,
             )
-            await agent_manager.cleanup_session(channel_id, "agent", warmup_session)
+            await agent_manager.cleanup_session_runtime(
+                channel_id=channel_id, session_id=warmup_session,
+            )
             return {"ok": True, "error": None}
         except Exception as exc:
             logger.exception(
@@ -1541,7 +1542,6 @@ class TenantAgentPool:
                     project_dir=project_dir,
                     sub_mode=None,
                     request=request,
-                    session_id=session_id,
                 )
                 if agent is None:
                     if tracked:

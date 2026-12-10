@@ -127,7 +127,7 @@ async def _todo_snapshot_for_history(ctx: RequestContext, session_id: str) -> Fr
                     return None
                 agent = await manager.get_agent(
                     channel_id=channel, mode=mode, sub_mode=resolved.sub_mode,
-                    project_dir=metadata.get("project_dir"), session_id=session_id, request=ctx.request,
+                    project_dir=metadata.get("project_dir"), request=ctx.request,
                 )
         adapter = ctx.services.resolve_adapter(agent)
         reader = getattr(adapter, "read_todo_snapshot", None)
