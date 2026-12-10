@@ -75,7 +75,9 @@ def test_remote_member_invoke_loop_owns_run_root_lifecycle() -> None:
 
     The engine requires the host to open the run root before invoke and close
     it afterwards; the remote teammate loop has no wire request, so it must
-    call the helpers explicitly.
+    call the helpers explicitly. Structural checks: the finally closes the
+    span with the round's loop_error, releases the tracing bridge, and a
+    cancelled round is re-raised (never recorded as success).
     """
     loop = next(
         node
@@ -105,6 +107,37 @@ def test_remote_member_invoke_loop_owns_run_root_lifecycle() -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     ]
     assert "_close_member_run_root_span" in close_calls
+    assert "_release_member_run_tracing" in close_calls
+
+    # 失败轮次必须把异常传给 close：否则引擎默认把根 span 记成 OK。
+    close_call_nodes = [
+        node
+        for handler in finally_handlers
+        for node in ast.walk(handler)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_close_member_run_root_span"
+    ]
+    assert close_call_nodes
+    for close_call in close_call_nodes:
+        assert "exception" in {keyword.arg for keyword in close_call.keywords}
+
+    # 取消不是成功完成：显式捕获 asyncio.CancelledError 并重抛。
+    cancelled_handlers = [
+        handler
+        for handler in ast.walk(loop)
+        if isinstance(handler, ast.ExceptHandler)
+        and (
+            (isinstance(handler.type, ast.Attribute) and handler.type.attr == "CancelledError")
+            or (isinstance(handler.type, ast.Name) and handler.type.id == "CancelledError")
+        )
+    ]
+    assert cancelled_handlers
+    assert any(
+        isinstance(stmt, ast.Raise) and stmt.exc is None
+        for cancelled_handler in cancelled_handlers
+        for stmt in cancelled_handler.body
+    )
 
 
 def test_bind_agent_run_trace_attributes_backfills_and_inherits(monkeypatch):
@@ -249,6 +282,12 @@ def test_run_span_parent_session_kwargs_degrades_on_legacy_engine(monkeypatch, c
     helpers = _observability_helpers()
     monkeypatch.setattr(helpers, "_RUN_SPAN_PARENT_SESSION_SUPPORTED", False)
     monkeypatch.setattr(helpers, "_PARENT_SESSION_UNSUPPORTED_WARNED", False)
+    # jiuwenswarm 根 logger propagate=False（common/utils.py setup_logger）时，
+    # 告警止步于父 logger，caplog 挂在 root 的捕获 handler 收不到；而 setup_logger
+    # 未运行的进程里默认 propagate=True，同一条记录会经两条路径进 caplog（2 条）。
+    # 把捕获 handler 直接挂到目标 logger 并关掉其传播：两种环境下都恰好捕获 1 条。
+    monkeypatch.setattr(helpers.logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(helpers.logger, "propagate", False)
     with caplog.at_level("WARNING", logger=helpers.__name__):
         assert helpers._run_span_parent_session_kwargs("parent-1") == {}
         assert helpers._run_span_parent_session_kwargs("parent-2") == {}
@@ -319,3 +358,222 @@ def test_run_span_call_compatible_with_installed_engine():
         **kwargs,
     )
     close_agent_run_span(handle, session_id="compat-s-1")
+
+
+def _agent_observability_module():
+    import jiuwenswarm.agents.harness.agent_observability as agent_observability
+
+    return agent_observability
+
+
+def test_acquire_member_run_tracing_bridges_when_team_holds_provider(monkeypatch):
+    """评审意见 1 修复：仅 team 持有 provider 时，桥接 acquire 单 agent tracing。"""
+    import openjiuwen.harness.observability as engine_module
+
+    module = _agent_observability_module()
+    calls: list[str] = []
+
+    monkeypatch.setattr(engine_module, "is_tracing_enabled", lambda: False)
+    monkeypatch.setattr(engine_module, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        engine_module,
+        "acquire_observability",
+        lambda config: calls.append("acquire") or True,
+    )
+    monkeypatch.setattr(
+        engine_module,
+        "release_observability",
+        lambda: calls.append("release"),
+    )
+
+    assert module.acquire_member_run_tracing() is True
+    assert calls == ["acquire"]
+    module.release_member_run_tracing(True)
+    assert calls == ["acquire", "release"]
+
+
+def test_acquire_member_run_tracing_skips_when_tracing_already_enabled(monkeypatch):
+    """开关已开 = 别人持有单 agent tracing：不重复 acquire，也不参与 release。"""
+    import openjiuwen.harness.observability as engine_module
+
+    module = _agent_observability_module()
+    calls: list[str] = []
+
+    monkeypatch.setattr(engine_module, "is_tracing_enabled", lambda: True)
+    monkeypatch.setattr(
+        engine_module,
+        "acquire_observability",
+        lambda config: calls.append("acquire"),
+    )
+    monkeypatch.setattr(
+        engine_module,
+        "release_observability",
+        lambda: calls.append("release"),
+    )
+
+    assert module.acquire_member_run_tracing() is False
+    assert calls == []
+    module.release_member_run_tracing(False)  # 未持有：不得动引擎状态
+    assert calls == []
+
+
+def test_acquire_member_run_tracing_skips_when_provider_down(monkeypatch):
+    """全局观测未启用（provider 未起）时，成员运行不得强拉 provider。"""
+    import openjiuwen.harness.observability as engine_module
+
+    module = _agent_observability_module()
+    calls: list[str] = []
+
+    monkeypatch.setattr(engine_module, "is_tracing_enabled", lambda: False)
+    monkeypatch.setattr(engine_module, "is_initialized", lambda: False)
+    monkeypatch.setattr(
+        engine_module,
+        "acquire_observability",
+        lambda config: calls.append("acquire"),
+    )
+
+    assert module.acquire_member_run_tracing() is False
+    assert calls == []
+
+
+def test_acquire_member_run_tracing_degrades_when_acquire_fails(monkeypatch):
+    """acquire 抛异常时桥接降级为 False，成员执行不因此失败。"""
+    import openjiuwen.harness.observability as engine_module
+
+    module = _agent_observability_module()
+
+    def raising_acquire(config):
+        raise RuntimeError("provider init refused")
+
+    monkeypatch.setattr(engine_module, "is_tracing_enabled", lambda: False)
+    monkeypatch.setattr(engine_module, "is_initialized", lambda: True)
+    monkeypatch.setattr(engine_module, "acquire_observability", raising_acquire)
+
+    assert module.acquire_member_run_tracing() is False
+
+
+def test_member_run_close_exception_kwargs_passes_when_engine_supports(monkeypatch):
+    module = _agent_observability_module()
+    monkeypatch.setattr(module, "_MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED", True)
+    exc = RuntimeError("boom")
+    assert module._member_run_close_exception_kwargs(exc) == {"exception": exc}
+
+
+def test_member_run_close_exception_kwargs_empty_without_exception(monkeypatch):
+    module = _agent_observability_module()
+    monkeypatch.setattr(module, "_MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED", True)
+    assert module._member_run_close_exception_kwargs(None) == {}
+
+
+def test_member_run_close_exception_kwargs_degrades_on_legacy_engine(monkeypatch, caplog):
+    """评审意见 2 降级路径：旧引擎丢参告警一次，span 仍正常关闭。"""
+    module = _agent_observability_module()
+    monkeypatch.setattr(module, "_MEMBER_RUN_CLOSE_EXCEPTION_SUPPORTED", False)
+    monkeypatch.setattr(module, "_MEMBER_RUN_CLOSE_EXCEPTION_WARNED", False)
+    # 同 parent_session 降级测试：捕获 handler 挂到目标 logger 并关传播，
+    # 与根 logger 是否 setup_logger 无关，恰好捕获 1 条。
+    monkeypatch.setattr(module.logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(module.logger, "propagate", False)
+    with caplog.at_level("WARNING", logger=module.__name__):
+        assert module._member_run_close_exception_kwargs(RuntimeError("boom")) == {}
+        assert module._member_run_close_exception_kwargs(ValueError("boom")) == {}
+    warned = [record for record in caplog.records if "close_agent_run_span" in record.getMessage()]
+    assert len(warned) == 1  # 告警一次，不随成员轮次放大
+
+
+def test_member_run_close_call_compatible_with_installed_engine():
+    """Real-engine contract: close kwargs must bind to the installed close signature.
+
+    降级参数若与安装引擎签名不匹配（合入即 TypeError），这里直接复现。
+    """
+    import inspect
+
+    from openjiuwen.harness.observability import close_agent_run_span
+
+    module = _agent_observability_module()
+    kwargs = module._member_run_close_exception_kwargs(RuntimeError("compat-boom"))
+    signature = inspect.signature(close_agent_run_span)
+    signature.bind(None, session_id="compat-s-1", **kwargs)
+    close_agent_run_span(None, session_id="compat-s-1", **kwargs)
+
+
+def test_member_run_root_span_covers_team_only_observability():
+    """评审意见 1+2 复现：仅 team 观测开启、无先前单 agent 请求的冷启动成员。
+
+    team 初始化只起共享 provider、不打开单 agent tracing 开关；不桥接时
+    ``open_agent_run_span`` 直接短路（agent_tracing=false、member_root_created=
+    false）。桥接 acquire 后：失败轮次带异常关闭 → 根 span ERROR + error.type，
+    正常轮次 → OK。
+    """
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import StatusCode
+
+    import openjiuwen.harness.observability as agent_engine
+    from openjiuwen.agent_teams.observability import (
+        ObservabilityConfig,
+        init_observability,
+        shutdown_observability,
+    )
+    from openjiuwen.harness.observability import (
+        close_agent_run_span,
+        open_agent_run_span,
+    )
+
+    module = _agent_observability_module()
+
+    # 归一化全局状态：其他用例可能已动过 team/agent 观测生命周期。
+    shutdown_observability()
+    if agent_engine.is_tracing_enabled():
+        try:
+            agent_engine.release_observability()
+        except Exception:  # noqa: BLE001 - 归一化兜底，失败不阻断用例
+            pass
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    init_observability(
+        ObservabilityConfig(enabled=True, backend="otlp"),
+        tracer_provider_override=provider,
+        owns_provider=False,
+    )
+    tracing_bridged = False
+    try:
+        # 复现前提：team 初始化不打开单 agent tracing 开关。
+        assert not agent_engine.is_tracing_enabled()
+        # 复现短路：不桥接时成员根 span 静默缺失。
+        assert open_agent_run_span(session_id="member-s-1", mode="agent") is None
+
+        tracing_bridged = module.acquire_member_run_tracing()
+        assert tracing_bridged is True
+
+        failed_span = open_agent_run_span(session_id="member-s-err", mode="agent")
+        assert failed_span is not None
+        close_agent_run_span(
+            failed_span,
+            session_id="member-s-err",
+            **module._member_run_close_exception_kwargs(RuntimeError("member run failed")),
+        )
+
+        ok_span = open_agent_run_span(session_id="member-s-ok", mode="agent")
+        assert ok_span is not None
+        close_agent_run_span(ok_span, session_id="member-s-ok")
+
+        roots = {
+            span.name: span
+            for span in exporter.get_finished_spans()
+            if span.name.startswith("agent.")
+        }
+        failed_root = roots["agent.agent.member-s-err"]
+        assert failed_root.status.status_code == StatusCode.ERROR
+        assert failed_root.attributes.get("error.type") == "RuntimeError"
+        assert failed_root.attributes.get("openjiuwen.trace.complete") is True
+        ok_root = roots["agent.agent.member-s-ok"]
+        assert ok_root.status.status_code == StatusCode.OK
+    finally:
+        if tracing_bridged:
+            module.release_member_run_tracing(True)
+        shutdown_observability()
+        provider.shutdown()
