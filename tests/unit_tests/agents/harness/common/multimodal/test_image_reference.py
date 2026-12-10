@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from jiuwenswarm.agents.harness.common.multimodal.image_reference import (
+    _READ_FILE_IMAGE_TEXT_RE,
     augment_message_with_reference_lines,
     build_image_reference_line,
     extract_multimodal_image_files,
@@ -99,6 +100,23 @@ def test_parse_reference_line_with_spaces_in_path_and_filename():
 def test_parse_ignores_non_reference_text():
     # 正文里的普通路径不得被当成图片引用（过度解析会把用户提问切成假引用）。
     assert parse_image_references("普通文本 /data/image/x.png") == []
+
+
+def test_read_file_source_line_accepts_legacy_and_current_wording():
+    """read_file 说明行两种文案都要识别，且字面量 ``\\n`` 元信息不得混进路径。"""
+
+    cases = [
+        ("Image loaded from read_file: E:\\imgs\\a.png", "E:\\imgs\\a.png"),
+        ("Image file read: E:\\imgs\\a.png", "E:\\imgs\\a.png"),
+        (
+            "Image file read: E:\\imgs\\a.png\\nformat: png\\nsize_bytes: 12",
+            "E:\\imgs\\a.png",
+        ),
+    ]
+    for line, expected in cases:
+        match = _READ_FILE_IMAGE_TEXT_RE.match(line)
+        assert match is not None, line
+        assert match.group(1) == expected
 
 
 # ---------------------------------------------------------------------------

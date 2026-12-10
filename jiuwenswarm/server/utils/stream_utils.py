@@ -96,8 +96,11 @@ def build_tool_result_payload(result_info: Any) -> dict[str, Any]:
 
 _PLACEHOLDER_FINISH_REASONS = frozenset({"", "null", "none"})
 
-# 图片被上游内容安全拦截的识别词法：与 harness 域 MultimodalImageRail 的判定一致，
-# 给 chat.error 帧补结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。
+# 图片被上游内容安全拦截的识别词法（AgentArts 400 措辞），仅用于错误帧浮出时补
+# 结构化 code，供下游分类器映射（缺 code 会落到 unknown/OA.05000090）。图片审核类
+# 错误在错误帧浮出前由 MultimodalImageRail 摘图降级并纯文本重试；这里不扩展 MaaS
+# 措辞，避免 ``image_url_unsafe`` 覆盖上游 ModelArts.81011 结构化码（宿主错误分类
+# 与审计依赖它）。
 _IMAGE_UNSAFE_MARKERS = ("image_url", "unsafe")
 _LOCAL_MEMORY_ERROR_CODE = "local_memory_exhausted"
 _LOCAL_MEMORY_ERROR_MESSAGE_ZH = (
