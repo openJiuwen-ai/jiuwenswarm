@@ -755,6 +755,13 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
+  const composerPermissionProfile = (
+    serverConfig?.permissions_profile === 'automatic'
+      ? 'automatic'
+      : serverConfig?.permissions_enabled === 'false'
+        ? 'full_access'
+        : 'default'
+  );
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [configReady, setConfigReady] = useState(false);
@@ -4383,7 +4390,7 @@ function AppContent({
       const newSid = created.session_id;
       const createdSession = registerCreatedConversation(
         newSid,
-        { ...runtimeSettings, persistSession: created.persist_session },
+        { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
         Date.now(),
         initialTitle,
         {
@@ -4483,7 +4490,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [mode, navigate, request, t]);
+  }, [composerPermissionProfile, mode, navigate, request, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4624,7 +4631,7 @@ function AppContent({
         const newSid = created.session_id;
         const createdSession = registerCreatedConversation(
           created.session_id,
-          { ...runtimeSettings, persistSession: created.persist_session },
+          { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
           Date.now(),
           messageContent,
           {
@@ -4795,7 +4802,7 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -6228,13 +6235,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onNavigateToAgents={handleNavigateToAgentManagement}
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
-                        permissionProfile={
-                          serverConfig?.permissions_profile === 'automatic'
-                            ? 'automatic'
-                            : serverConfig?.permissions_enabled === 'false'
-                              ? 'full_access'
-                              : 'default'
-                        }
+                        permissionProfile={composerPermissionProfile}
                         ptcEnabled={serverConfig?.ptc_enabled === 'true'}
                         ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}

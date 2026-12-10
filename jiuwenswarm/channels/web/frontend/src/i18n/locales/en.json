@@ -3257,7 +3257,8 @@
         "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
-        "teamHittFallback": "Human-in-the-Team is enabled, so this Team uses ordinary approval. Disable it to use Smart Approval; other mixed capabilities are checked by the server.",
+        "teamProfileLabel": "Profile not recorded",
+        "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
         "automatic": "Smart Approval",

@@ -65,7 +65,7 @@ import {
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
-import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
+import { effectivePermissionProfile, getTeamPermissionSelection, permissionOptionsForMode } from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
@@ -1254,6 +1254,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
   const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
@@ -5686,17 +5687,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   </span>
                 ) : null}
                 {!enterprise && (
-                  !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                  !isTeamMode || showTeamPermissionStatus ||
+                  (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
                 ) && (
                   <PermissionSelector
+                    key={isTeamMode ? activeSessionId : undefined}
                     mode={mode}
-                    teamSmartSupported={isTeamMode && !teamEnableHitt}
-                    unsupportedReason={
-                      isTeamMode && teamEnableHitt && permissionProfile === 'automatic'
-                        ? t('chat.config.permission.teamHittFallback')
-                        : undefined
-                    }
+                    teamStatusOnly={showTeamPermissionStatus && (
+                      activeSessionId !== NEW_CONVERSATION_ID || teamDispatchScheduled || planActive
+                    )}
+                    teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
+                    selectedTeamPermission={activeSessionId
+                      ? getTeamPermissionSelection(activeSessionId)
+                      : null}
                     onSavePermission={onSavePermission}
                   />
                 )}
@@ -6824,13 +6828,15 @@ function ComposerSuggestionMenu({
 
 function PermissionSelector({
   teamSmartSupported = false,
-  unsupportedReason,
+  teamStatusOnly = false,
+  selectedTeamPermission = null,
   mode,
   permissionProfile,
   onSavePermission,
 }: {
   teamSmartSupported?: boolean;
-  unsupportedReason?: string;
+  teamStatusOnly?: boolean;
+  selectedTeamPermission?: Permission | null;
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
@@ -6838,8 +6844,11 @@ function PermissionSelector({
   ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
-  const permission = effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
-  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported);
+  const permission = teamStatusOnly
+    ? selectedTeamPermission
+    : effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
+  const unavailableReason = teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -6861,22 +6870,22 @@ function PermissionSelector({
   const handleSelect = useCallback(
     (value: Permission) => {
       setIsOpen(false);
-      if (value === permission) return;
+      if (teamStatusOnly || value === permission) return;
       if (value === 'full_access') {
         setPendingPermission('full_access');
       } else {
         onSavePermission({ permissions_profile: value });
       }
     },
-    [permission, onSavePermission],
+    [permission, onSavePermission, teamStatusOnly],
   );
 
   const handleConfirm = useCallback(() => {
-    if (pendingPermission) {
+    if (pendingPermission && !teamStatusOnly) {
       onSavePermission({ permissions_profile: pendingPermission });
     }
     setPendingPermission(null);
-  }, [pendingPermission, onSavePermission]);
+  }, [pendingPermission, onSavePermission, teamStatusOnly]);
 
   const currentPerm = PERMISSION_OPTIONS.find((o) => o.value === permission) ?? PERMISSION_OPTIONS[0];
 
@@ -6894,8 +6903,8 @@ function PermissionSelector({
             permission === 'full_access' && 'chat-mode-select__trigger--danger',
           )}
           data-testid="chat-panel-permission-selector-trigger"
-          title={unsupportedReason}
-          data-variant={permission}
+          title={unavailableReason}
+          data-variant={permission ?? 'unknown'}
           onClick={() => {
             if (!isOpen && menuRef.current) {
               const rect = menuRef.current.getBoundingClientRect();
@@ -6911,7 +6920,7 @@ function PermissionSelector({
             <span className="chat-mode-select__icon" aria-hidden="true">
               <currentPerm.icon className="w-4 h-4" />
             </span>
-            <span className="chat-mode-select__label">{t(currentPerm.i18nKey)}</span>
+            <span className="chat-mode-select__label">{permission ? t(currentPerm.i18nKey) : t('chat.config.permission.teamProfileLabel')}</span>
           </span>
           <svg
             className="chat-mode-select__chevron"
@@ -6956,6 +6965,7 @@ function PermissionSelector({
                   )}
                   role="menuitemradio"
                   aria-checked={permission === opt.value}
+                  disabled={teamStatusOnly}
                   data-testid="chat-panel-permission-selector-option"
                   data-variant={opt.value}
                 >
@@ -6965,7 +6975,11 @@ function PermissionSelector({
                     </span>
                     <span className="perm-select__text">
                       <span className="chat-mode-select__label">{t(opt.i18nKey)}</span>
-                      {opt.descriptionI18nKey && <span className="perm-select__desc">{t(opt.descriptionI18nKey)}</span>}
+                      {unavailableReason ? (
+                        <span className="perm-select__desc">{unavailableReason}</span>
+                      ) : opt.descriptionI18nKey && (
+                        <span className="perm-select__desc">{t(opt.descriptionI18nKey)}</span>
+                      )}
                     </span>
                   </span>
                   {permission === opt.value && (
@@ -6987,7 +7001,7 @@ function PermissionSelector({
           )}
       </div>
 
-      {pendingPermission === 'full_access' && (
+      {pendingPermission === 'full_access' && !teamStatusOnly && (
         <PermissionWarningDialog onConfirm={handleConfirm} onCancel={() => setPendingPermission(null)} />
       )}
     </>
