@@ -93,6 +93,7 @@ export function buildRuntimeIdentityHeaders(
   requestId: string,
   params: Record<string, unknown>,
   scope: RuntimeScope = getRuntimeScope(),
+  includeFederationToken = true,
 ): Record<string, string> {
   const headers: Record<string, string> = { 'X-Request-Id': requestId };
   const userId = scope.userId ?? pickString(params.user_id);
@@ -112,7 +113,7 @@ export function buildRuntimeIdentityHeaders(
   if (runtimeTemplateId && isByteString(runtimeTemplateId)) headers['X-Runtime-Template-Id'] = runtimeTemplateId;
   if (agentTemplateId && isByteString(agentTemplateId)) headers['X-Agent-Template-Id'] = agentTemplateId;
   if (token && isByteString(token)) headers.Authorization = `Bearer ${token}`;
-  const userToken = userId ? federatedTokenForRequest(userId) : null;
+  const userToken = includeFederationToken && userId ? federatedTokenForRequest(userId) : null;
   if (userToken && isByteString(userToken)) headers['X-User-Token'] = `Bearer ${userToken}`;
   if (sessionId && isByteString(sessionId)) headers['X-Session-Id'] = sessionId;
   return headers;
