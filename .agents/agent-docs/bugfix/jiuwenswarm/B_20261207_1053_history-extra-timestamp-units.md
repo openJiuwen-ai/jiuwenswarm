@@ -28,21 +28,25 @@ live 通道的 `chat.*` 载荷（自 2ce28c07 起）在 `extra` 中携带 `times
 
 ## 修复决策
 
-在 `prepare_history_record()` 中、`item.update(serialized_extra)` 之前执行 `serialized_extra.pop("timestamp", None)`，把流时钟从 extra 中剥掉，只保留记录自身维护的秒级 `timestamp`：
+在 `prepare_history_record()` 中、`item.update(serialized_extra)` 之前对 `extra` 中的 `timestamp` 做**条件剥离**：仅当值为数值型毫秒（`isinstance(v, (int, float)) and not isinstance(v, bool) and v > 1e11`）时 `pop` 丢弃，其余类型原样透传：
 
+- 阈值依据：秒级时间戳约 `1.7e9`，毫秒级约 `1.7e12`；以 `1e11` 为界可将毫秒/微秒/纳秒级数值全部覆盖，且不影响秒级数值；
+- ISO-8601 字符串例外：extensions_v2 平台契约允许 str 型 ISO-8601 `timestamp` 覆盖记录时间戳（`test_platform_display_timestamp_and_json_object_keys_remain_compatible` 锁定该行为），必须透传不可剥除；
 - `_serialize_value_with_flag()` 对 dict 逐键重建副本，`pop` 不会变异调用方传入的 `extra`；
 - 存量已落库的混单位记录不做迁移，由使用方按需另行处理。
 
 ## 回归证据与适用范围
 
 ```text
-PYTHONPATH=/root/agent-core-src/.worktrees/ut-lockrev python -m pytest tests/unit_tests/server/test_beta3_extension_merge_compatibility.py -o addopts="" -p no:cacheprovider
-21 passed
+PYTHONPATH=<openjiuwen checkout> python -m pytest \
+  tests/unit_tests/server/test_beta3_extension_merge_compatibility.py -o addopts=""
+22 passed
 ```
 
-新增 2 个用例：
+新增 3 个用例：
 
 - `test_prepare_history_record_drops_millisecond_extra_timestamp`：`extra={'timestamp': 1733568000000.0, 'completed_at': 1733568001.0}`，断言合并后记录顶层 `timestamp == 1733568000.0`（秒级保留），`completed_at` 正常合并，且调用方 `extra` 字典未被变异。该用例在修复前稳定失败（毫秒值覆盖秒级）。
 - `test_prepare_history_record_keeps_plain_extra_fields`：不含 `timestamp` 键的 `extra` 正常合并，确认剥除逻辑不误伤其他字段。
+- `test_prepare_history_record_keeps_iso_string_extra_timestamp`：`extra={'timestamp': '2026-10-27T10:00:00Z'}` 断言 ISO-8601 字符串透传并覆盖记录时间戳；红绿对照实锤旧版无条件 pop 会把它丢掉（`assert 123.0 == '2026-10-27T10:00:00Z'` 失败），收窄后通过。
 
 覆盖范围：仅验证 `prepare_history_record` 合并语义，未在完整 live 会话回放链路中联调验证。
