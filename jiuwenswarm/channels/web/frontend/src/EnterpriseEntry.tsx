@@ -39,6 +39,12 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
   };
 }
 
+async function loadAgentContexts(provider: EnterpriseAuthProvider): Promise<EnterpriseAgentContext[]> {
+  const listed = await provider.listAgentContexts();
+  const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
+  return rawContexts.map(normalizeContext).filter((item): item is EnterpriseAgentContext => item !== null);
+}
+
 function chooseAgentContext(
   contexts: EnterpriseAgentContext[],
   preferred: { botId?: string; groupId?: string; userId?: string; clusterId?: string },
@@ -126,11 +132,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           setPhase('error');
           return;
         }
-        const listed = await provider.listAgentContexts();
-        const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
-        const contexts = rawContexts
-          .map((item) => normalizeContext(item))
-          .filter((item): item is EnterpriseAgentContext => item !== null);
+        const contexts = await loadAgentContexts(provider);
         if (cancelled) return;
         let selected = debug
           ? normalizeContext({
@@ -185,6 +187,21 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
     return maintainBrowserSession();
   }, [enterprise, simulateLogin]);
 
+  const refreshContexts = useCallback(async (signal: AbortSignal) => {
+    if (!provider) return;
+    try {
+      const contexts = await loadAgentContexts(provider);
+      if (!signal.aborted) {
+        setContext(current => current && { ...current, contexts });
+        setContextError('');
+      }
+    } catch (refreshError) {
+      if (!signal.aborted) {
+        setContextError(refreshError instanceof Error ? refreshError.message : t('auth.manager.contextFailed'));
+      }
+    }
+  }, [provider, t]);
+
   const contextValue = useMemo<EnterpriseContextValue | null>(() => {
     if (!context || !provider) return null;
     // Manager uses a reserved group ID for users without an organization.
@@ -198,6 +215,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       selected,
       contextError,
       contextSwitching,
+      refreshContexts,
       onContextChange: (key) => {
         if (contextSwitching) return;
         const selected = context.contexts.find((item) => agentContextKey(item) === key);
@@ -246,7 +264,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       },
       onLogout: logout,
     };
-  }, [context, contextError, contextSwitching, logout, provider, t]);
+  }, [context, contextError, contextSwitching, logout, provider, refreshContexts, t]);
 
   if (!enterprise) return <>{children}</>;
   if (phase === 'ready' && contextValue) {
