@@ -418,6 +418,13 @@ class FinancialParser:
         """转换为 JSON"""
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
 
+    @staticmethod
+    def _sanitize_csv_cell(value: object) -> object:
+        """Neutralize leading spreadsheet formula characters (CWE-1236)."""
+        if isinstance(value, str) and value and value.lstrip()[0:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return f"'{value}"
+        return value
+
     def to_csv(self, output_path: Optional[str] = None) -> str:
         """导出为 CSV"""
         final_path: str = output_path if output_path else str(self.file_path.with_suffix('.csv'))
@@ -428,10 +435,10 @@ class FinancialParser:
 
             for item in self.doc.line_items:
                 writer.writerow([
-                    self.doc.date,
-                    self.doc.vendor_name,
-                    item.description,
-                    item.category,
+                    self._sanitize_csv_cell(self.doc.date),
+                    self._sanitize_csv_cell(self.doc.vendor_name),
+                    self._sanitize_csv_cell(item.description),
+                    self._sanitize_csv_cell(item.category),
                     item.total,
                     'Yes' if item.category != 'Other' else 'No'
                 ])
