@@ -24,6 +24,40 @@ export interface SelectedTranscriptEntries {
 }
 
 export function selectTranscriptEntries(snapshot: AppSnapshot): SelectedTranscriptEntries {
+  // 渲染热点：每次按键/动画帧都会走 buildTranscriptLines → 这里对全部
+  // entries 重建+过滤+多次反向扫描（长会话 85ms/键）。函数只读下列字段，
+  // 引用均随不可变更新变化，按引用比较即可安全命中。
+  if (
+    memoResult !== null &&
+    memoEntries === snapshot.entries &&
+    memoToolExecutions === snapshot.toolExecutions &&
+    memoMode === snapshot.transcriptMode &&
+    memoFoldMode === snapshot.transcriptFoldMode &&
+    memoIsProcessing === snapshot.isProcessing &&
+    memoCancellableWork === snapshot.cancellableWork
+  ) {
+    return memoResult;
+  }
+  const result = computeSelectTranscriptEntries(snapshot);
+  memoEntries = snapshot.entries;
+  memoToolExecutions = snapshot.toolExecutions;
+  memoMode = snapshot.transcriptMode;
+  memoFoldMode = snapshot.transcriptFoldMode;
+  memoIsProcessing = snapshot.isProcessing;
+  memoCancellableWork = snapshot.cancellableWork;
+  memoResult = result;
+  return result;
+}
+
+let memoEntries: AppSnapshot["entries"] | null = null;
+let memoToolExecutions: AppSnapshot["toolExecutions"] | null = null;
+let memoMode: AppSnapshot["transcriptMode"] | null = null;
+let memoFoldMode: AppSnapshot["transcriptFoldMode"] | null = null;
+let memoIsProcessing = false;
+let memoCancellableWork = false;
+let memoResult: SelectedTranscriptEntries | null = null;
+
+function computeSelectTranscriptEntries(snapshot: AppSnapshot): SelectedTranscriptEntries {
   let entries =
     snapshot.transcriptMode === "compact"
       ? buildTranscriptEntries(snapshot.entries, snapshot.toolExecutions)

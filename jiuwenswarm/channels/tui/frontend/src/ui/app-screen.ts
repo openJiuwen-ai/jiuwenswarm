@@ -1773,6 +1773,12 @@ export class AppScreen implements Component, Focusable {
   private questionTextMaxOffset = 0;
   private questionTextScrollKey = "";
   private questionCheckboxList: CheckboxList | null = null;
+  // 现象一自愈：question 卡片被截断时键盘路由仍被 questionList 占据，
+  // 吞键且重绘同一帧。用「连续按键但标题行不在上屏行中」判定该状态，
+  // 达到阈值后自动执行 ESC 同款退出，把输入焦点还给编辑器。
+  private questionKeyStuckCount = 0;
+  private questionTitleOnScreen = false;
+  private questionFirstLinePlain = "";
   private questionDetailsMap: Map<string, string[]> | null = null;
   private questionPreviewMap: Map<string, string> | null = null;
   private questionOptionRows: QuestionOptionRowHit[] = [];
@@ -9704,12 +9710,14 @@ export class AppScreen implements Component, Focusable {
   ): string[] {
     const pendingQuestion = snapshot.pendingQuestion;
     if (!pendingQuestion) {
+      this.questionTitleOnScreen = false;
       return [];
     }
 
     const question =
       pendingQuestion.questions[this.activeQuestionIndex] ?? pendingQuestion.questions[0];
     if (!question) {
+      this.questionTitleOnScreen = false;
       return [];
     }
 
@@ -9898,6 +9906,9 @@ export class AppScreen implements Component, Focusable {
     if (this.questionTextMaxOffset > 0) {
       lines.push(padToWidth(palette.text.dim("… PgUp/PgDn: read question"), width));
     }
+    if (lines.length > 0) {
+      this.questionFirstLinePlain = stripAnsi(lines[0]).trim();
+    }
     return lines;
   }
 
@@ -9949,6 +9960,24 @@ export class AppScreen implements Component, Focusable {
         this.tui.requestRender();
         return true;
       }
+      // 自愈检测：标题行没渲染上屏（卡片被截断）时，questionList.handleInput
+      // 吞掉的按键全部无效。连续 4 次无效按键说明用户在被吞键，自动执行
+      // ESC 同款退出恢复输入；标题行在屏上时正常交互不受影响。
+      const isActionKey =
+        printableChar !== undefined ||
+        matchesKey(data, "enter") ||
+        matchesKey(data, "up") ||
+        matchesKey(data, "down");
+      if (isActionKey && !this.questionTitleOnScreen) {
+        this.questionKeyStuckCount++;
+        if (this.questionKeyStuckCount >= 4) {
+          this.questionKeyStuckCount = 0;
+          this.questionList.onCancel?.();
+          return true;
+        }
+      } else {
+        this.questionKeyStuckCount = 0;
+      }
       this.questionList.handleInput(data);
       return true;
     }
@@ -9974,7 +10003,18 @@ export class AppScreen implements Component, Focusable {
   ): void {
     this.questionOptionRows = [];
     if (!snapshot.pendingQuestion || !this.questionList) {
+      this.questionTitleOnScreen = false;
       return;
+    }
+    // 自愈判定：question 卡片首行（标题行）是否出现在最终上屏行中。
+    // screen-layout 在 fixedLines 超高时 slice(-height) 从顶部截断，
+    // 标题行不在屏上即说明卡片被截断、按键正被 questionList 吞掉。
+    if (this.questionFirstLinePlain.length > 0) {
+      this.questionTitleOnScreen = screenLines.some(
+        (line) => stripAnsi(line).trim() === this.questionFirstLinePlain,
+      );
+    } else {
+      this.questionTitleOnScreen = true;
     }
 
     const question =

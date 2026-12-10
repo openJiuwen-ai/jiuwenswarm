@@ -2349,6 +2349,9 @@ export class CliPiAppState {
       },
     ];
     this.setStreamingStateInternal(StreamingState.Responding);
+    // 追加输入需要先协作式停止上一轮（等待在途 LLM 请求返回），期间可能
+    // 有数秒界面无任何变化，先给出受理提示避免用户误以为按键无效。
+    this.addItem(addInfo(this.sessionId, "已提交，正在停止上一轮任务…", "i"));
     this.emitChange();
     return requestId;
   }
