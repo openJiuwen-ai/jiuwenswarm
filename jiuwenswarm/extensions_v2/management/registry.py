@@ -433,38 +433,64 @@ class ExtensionManager:
             )
             if report.status != "SUCCESS":
                 return report
-        if stored.is_dir():
-            context = context_for(self._bus)
-            report = await _enable_installed_package(
-                context,
-                self._bus,
-                load_manifest(stored, require_domain=False),
-                stored,
-                skip_dependencies=skip_dependencies,
-            )
-        else:
-            if source is None:
-                raise ExtensionFailure(
-                    StatusCode.EXTENSION_PACKAGE_NOT_INSTALLED,
-                    package_id=package_id,
-                    reason=f"install store has no {package_id} {version}",
+        try:
+            if stored.is_dir():
+                context = context_for(self._bus)
+                report = await _enable_installed_package(
+                    context,
+                    self._bus,
+                    load_manifest(stored, require_domain=False),
+                    stored,
+                    skip_dependencies=skip_dependencies,
                 )
-            reports = list(await self.install([source]))
-            report = reports[0] if reports else None
-            if report is not None and report.status == "SUCCESS":
-                if self._registry.runtime.get_active(package_id) is None and stored.is_dir():
-                    context = context_for(self._bus)
-                    report = await _enable_installed_package(
-                        context,
-                        self._bus,
-                        load_manifest(stored, require_domain=False),
-                        stored,
+            else:
+                if source is None:
+                    raise ExtensionFailure(
+                        StatusCode.EXTENSION_PACKAGE_NOT_INSTALLED,
+                        package_id=package_id,
+                        reason=f"install store has no {package_id} {version}",
                     )
+                reports = list(await self.install([source]))
+                report = reports[0] if reports else None
+                if report is not None and report.status == "SUCCESS":
+                    if self._registry.runtime.get_active(package_id) is None and stored.is_dir():
+                        context = context_for(self._bus)
+                        report = await _enable_installed_package(
+                            context,
+                            self._bus,
+                            load_manifest(stored, require_domain=False),
+                            stored,
+                        )
+        except Exception:
+            # The previous version was already disabled above. A raised failure
+            # (e.g. the target version is missing from the store) must go
+            # through the same restore path as a FAILED report; otherwise one
+            # failed switch attempt leaves the user's active extension
+            # permanently unloaded.
+            if previous:
+                try:
+                    await self._restore_version(
+                        package_id, previous, skip_dependencies=skip_dependencies,
+                    )
+                except Exception:  # noqa: BLE001 - keep the original switch failure
+                    # A restore failure must never mask the real enable failure:
+                    # log it and re-raise the original exception below.
+                    logger.warning(
+                        "[ExtensionsV2] failed to restore %s@%s after a raised enable failure",
+                        package_id, previous, exc_info=True,
+                    )
+            raise
         if report is None or report.status != "SUCCESS":
             if previous:
-                await self._restore_version(
-                    package_id, previous, skip_dependencies=skip_dependencies,
-                )
+                try:
+                    await self._restore_version(
+                        package_id, previous, skip_dependencies=skip_dependencies,
+                    )
+                except Exception:  # noqa: BLE001 - keep the FAILED report as the outcome
+                    logger.warning(
+                        "[ExtensionsV2] failed to restore %s@%s after a FAILED enable report",
+                        package_id, previous, exc_info=True,
+                    )
             return report or ActivationReport(
                 plan_id="",
                 package_id=package_id,
