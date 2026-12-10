@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -743,26 +745,46 @@ async def test_lru_cap_never_evicts_the_requested_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_agent_enforces_session_agent_cap_on_entry() -> None:
+async def test_get_agent_reuses_shared_root_and_trims_legacy_session_agents() -> None:
     manager = _SlowCreateAgentManager()
     manager._session_agent_max_live = 2
     manager.allow_create.set()
-    first = await manager.get_agent("web", "agent", None, session_id="session-a")
-    second = await manager.get_agent("web", "agent", None, session_id="session-b")
-    third = await manager.get_agent("web", "agent", None, session_id="session-c")
+    first = _seed_session_agent(manager, "web", "agent:::session:session-a", last_used=1.0)
+    second = _seed_session_agent(manager, "web", "agent:::session:session-b", last_used=2.0)
+    third = _seed_session_agent(manager, "web", "agent:::session:session-c", last_used=3.0)
 
-    # 第三次创建后池内 3 个；下一次进入 get_agent 时先驱逐最久未用的 session-a。
-    fourth = await manager.get_agent("web", "agent", None, session_id="session-d")
+    shared = await manager.get_agent("web", "agent")
+    assert await manager.get_agent("web", "agent") is shared
 
     assert first.cleaned is True
     assert second.cleaned is False
     assert third.cleaned is False
-    assert fourth.cleaned is False
     assert set(manager.agents["web"]) == {
         "agent:::session:session-b",
         "agent:::session:session-c",
-        "agent:::session:session-d",
+        "agent::",
     }
+
+
+@pytest.mark.asyncio
+async def test_disk_only_evolution_looks_up_explicit_project_root(monkeypatch) -> None:
+    manager = AgentManager()
+    agent = SimpleNamespace(process_message=AsyncMock(return_value="handled"))
+    lookup = Mock(return_value=agent)
+    monkeypatch.setattr(manager, "get_agent_nowait", lookup)
+    request = SimpleNamespace(
+        channel_id="web",
+        params={
+            "mode": "agent",
+            "project_dir": "/selected/project",
+            "workspace_dir": "/internal/workspace",
+        },
+        metadata={},
+    )
+
+    assert await manager._process_disk_only_evolution(request) == "handled"
+    lookup.assert_called_once_with("web", "agent", project_dir="/selected/project")
+    agent.process_message.assert_awaited_once_with(request)
 
 
 @pytest.mark.asyncio

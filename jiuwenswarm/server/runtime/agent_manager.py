@@ -2169,6 +2169,7 @@ class AgentManager:
         Prefer a warm agent if one already exists; otherwise use an ephemeral
         JiuWenSwarm that only needs DeepAdapter + EvolutionStore.
         """
+        from jiuwenswarm.server.handlers._shared import resolve_request_project_dir
         from jiuwenswarm.server.runtime.agent_adapter.evolution_version import (
             disk_only_evolution_skill_dirs,
         )
@@ -2182,7 +2183,7 @@ class AgentManager:
         params = getattr(request, "params", {}) if isinstance(getattr(request, "params", {}), dict) else {}
         mode_full = params.get("mode", "agent")
         mode = str(mode_full).split(".")[0] if mode_full else "agent"
-        workspace_dir = params.get("workspace_dir")
+        project_dir = resolve_request_project_dir(request)
 
         bound_skill_dirs = disk_only_evolution_skill_dirs(params)
         skill_dirs_token = None
@@ -2194,7 +2195,7 @@ class AgentManager:
             existing = self.get_agent_nowait(
                 channel_id,
                 mode,
-                project_dir=workspace_dir,
+                project_dir=project_dir,
             )
             if existing is not None:
                 return await existing.process_message(request)
