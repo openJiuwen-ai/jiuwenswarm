@@ -122,9 +122,7 @@ advisory 中英双语且锚点不翻译。
 
 ## 二轮修复：检视意见 + CI 回归（2026-12-02）
 
-检视复核（`dev-local/temp/issue/7491/review-1-fix-plan.md`）与 CI 全量 UT 失败归因
-（`UT-failure-attribution.md`，任务 `j_NjoYRVLt`：3 failed / 31536 passed）合并后的修复，
-合并方案见 `dev-local/temp/issue/7491/merged-fix-plan.md`：
+检视复核与 CI 全量 UT 失败归因（任务 `j_NjoYRVLt`：3 failed / 31536 passed）合并后的修复：
 
 1. **入口解析只读**：`_resolve_session_language()` 去掉「解析即写盘」副作用。
    无状态 RPC（assets export/import/stage）与 retry / control-input / management

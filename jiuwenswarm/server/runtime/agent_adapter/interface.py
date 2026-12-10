@@ -3992,6 +3992,7 @@ class JiuWenSwarm:
         )
 
         # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
+        # 预取偏好在每个 chunk 上经 preference_language 重新绑定。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
             resolved = _resolved_turn(request, preferred_lang)
@@ -4004,6 +4005,7 @@ class JiuWenSwarm:
                         user_id=preferred_user_id,
                         language=resolved.language,
                         session_language=resolved.session,
+                        preference_language=preferred_lang,
                     ):
                         try:
                             chunk = await anext(stream)

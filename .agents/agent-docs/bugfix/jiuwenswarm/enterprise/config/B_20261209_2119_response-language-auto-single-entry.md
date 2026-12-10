@@ -33,8 +33,6 @@ files:
 
 ## 关联设计与当前契约
 
-方案：`dev-local/i18n-analysis/20261208225600-回复语言决议-单入口auto与思考自由.md`。
-
 本记录替代 `B_20261128_1501_thinking-language-match-content` 的「思考与回复同语」，并更新 `B_20261201_2100_turn-language-follows-query` 的入口约定。两份旧记录保留。
 
 契约：

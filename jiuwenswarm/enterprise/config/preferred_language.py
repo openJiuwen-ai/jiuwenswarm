@@ -161,6 +161,23 @@ def configured_preferred_language() -> str:
     return _PREFERENCE_CV.get() or resolve_preferred_language()
 
 
+def resolve_team_notice_language(request: Any | None = None) -> str:
+    """Language for user-facing team quota notices (not turn/session copy).
+
+    Prefers ``params.ui_language`` from the user-facing Web chat.send, then
+    ``configured_preferred_language`` (settings preference). Does not read the
+    turn memo overwritten by query detection / session lock.
+    """
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+
+    params = getattr(request, "params", None) if request is not None else None
+    if isinstance(params, dict):
+        ui_language = try_normalize_preferred_language(params.get("ui_language"))
+        if ui_language is not None:
+            return ui_language
+    return configured_preferred_language()
+
+
 def session_turn_language() -> str | None:
     """本会话首轮确定的语言（会话级属性），未绑定返回 ``None``。
 
@@ -325,24 +342,33 @@ def bind_preferred_language_memo(
     user_id: str | None,
     language: str,
     session_language: str | None = None,
+    preference_language: str | None = None,
 ) -> Iterator[None]:
     """测试/同步路径：直接注入已解析语言。
 
     ``session_language``：会话级语言（团队建队用）。缺省表示"尚未确定"，
     不能拿偏好语言顶替 —— 否则纯偏好绑定会被误当成首轮语言固化下来。
+
+    ``preference_language``：配置偏好。只在规范成 ``zh`` / ``en`` 时写入
+    ``_PREFERENCE_CV``，供流式路径在预取退出后仍能回落；与本函数其它
+    token 同一生命周期，``reset`` 恢复外层值。
     """
     uid = str(user_id or "").strip()
     lang = _normalize(language) or "en"
     session_lang = _normalize(session_language)
+    preference = _normalize(preference_language)
     memo = {DEFAULT_USER_ID: lang}
     if uid:
         memo[uid] = lang
     token_user = _USER_ID_CV.set(uid or None)
     token_memo = _MEMO_CV.set(memo)
     token_session = _SESSION_LANGUAGE_CV.set(session_lang)
+    token_pref = _PREFERENCE_CV.set(preference) if preference is not None else None
     try:
         yield
     finally:
+        if token_pref is not None:
+            _PREFERENCE_CV.reset(token_pref)
         _SESSION_LANGUAGE_CV.reset(token_session)
         _USER_ID_CV.reset(token_user)
         _MEMO_CV.reset(token_memo)
@@ -363,6 +389,7 @@ __all__ = (
     "resolve_preferred_language",
     "resolve_preferred_language_async",
     "resolve_runtime_language",
+    "resolve_team_notice_language",
     "resolve_turn_language_state",
     "session_turn_language",
     "try_normalize_response_language",

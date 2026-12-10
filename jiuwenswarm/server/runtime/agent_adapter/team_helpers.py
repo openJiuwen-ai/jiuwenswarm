@@ -1847,6 +1847,15 @@ def _resolve_request_language(request: Any) -> str:
     ).language
 
 
+def _resolve_team_notice_language(request: Any | None = None) -> str:
+    """Language for user-facing team quota notices (not turn/session copy)."""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_team_notice_language,
+    )
+
+    return resolve_team_notice_language(request)
+
+
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
     return preview_text(query, limit)
 
@@ -3465,7 +3474,12 @@ def _enterprise_prereserve_team_slot(
             on_existing="skip",
         )
     except TeamQuotaExceeded as exc:
-        return team_quota_user_message(exc), None
+        return (
+            team_quota_user_message(
+                exc, language=_resolve_team_notice_language(request)
+            ),
+            None,
+        )
     if getattr(lease, "noop", False):
         return None, None
     return None, lease
@@ -3608,13 +3622,11 @@ async def _apply_enterprise_runtime_ready_hooks(
                 team_id = ""
             max_teammates = 0
             from jiuwenswarm.enterprise.edition import is_enterprise
-            from jiuwenswarm.enterprise.config.preferred_language import (
-                resolve_preferred_language,
-            )
 
-            # Capture while still under request bind; deferred exceed callbacks
-            # may run after memo reset and would otherwise fall back to yaml.
-            notice_language = resolve_preferred_language()
+            # Capture UI/preference language while still under request bind;
+            # deferred exceed callbacks may run after memo reset. Do not use
+            # resolve_preferred_language(): the turn memo is query/session lock.
+            notice_language = _resolve_team_notice_language(request)
 
             # Personal edition keeps its historical guard behavior. The owner
             # fallback and platform member cap are enterprise-only.
@@ -3901,7 +3913,11 @@ def _explicit_team_size_refusal(
     requested = requested_team_size_over_limit(text, limit, enterprise=is_enterprise())
     if requested is None:
         return None
-    content = requested_team_size_user_message(requested, limit)
+    content = requested_team_size_user_message(
+        requested,
+        limit,
+        language=_resolve_team_notice_language(request),
+    )
     return content, {
         "kind": KIND_REQUESTED_TEAM_SIZE,
         "used": requested,

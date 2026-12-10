@@ -55,14 +55,24 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 - **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
 - **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
-- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **`chat.notice` 等前端原样展示的 `content`**：当前由 AgentServer 按正确语种拼句后再下发；配额 / 操作反馈跟界面语（`resolve_team_notice_language`），不要在回合 memo 重绑后仍读 `resolve_preferred_language()`。长期可迁 `detail_key` + 前端 i18n，未迁前勿当 `chat.error` 处理。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`；`language=` 跟回合/会话锁，勿用 `resolve_team_notice_language`。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **模型可见 prompt / rail / tool description / 上传头与引用块等协议展示句**：跟回合/会话锁，不跟界面语；catalog `t(language=)` 或模块内 cn/en 字典 + `resolved_runtime_language()`，同变更集双语。解析方与发出方同改；只约束本次触及，非全仓迁移。
 - **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
 
-本仓当前强制范围是 Web UI、AgentServer catalog 与插件双语字段。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+### 语言分轨（选错入口即串语）
 
-不强制走双语栈：品牌 / 产品专有名、协议与哨兵字面量、面向模型的 prompt / tool description、内部日志与诊断串、测试夹具、非展示常量。
+- **界面语**：只驱动 Web UI 与原样展示的配额 / 操作反馈 notice；来源 `ui_language` / 设置偏好（`configured_preferred_language`）。**不参与** `resolve_turn_language_state`。
+- **回合 / 会话锁**：`resolve_turn_language_state`（显式 `preferred_response_language` → query 检测 → 偏好链；首轮写入会话锁后团队文案沿用）。供 lead-in、会话正文旁白、模型可见句、信封。
+- **系统类回合**（cron / heartbeat / 跨会话无用户原文）：信封与相关文案用 `configured_preferred_language`，不被本轮检测盖掉。
+- **码表**：界面 / 偏好 / catalog / 回合决议用 `zh`/`en`；harness / rail / agent-core 运行时用 `cn`/`en`。跨过去必须经 `to_runtime_language()`（`zh`→`cn`），禁止混写。
+- 入口重绑回合 memo 后，`resolve_preferred_language()` 读到的是回合语，**不能**再当「界面/配置偏好」用。
 
-验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`。
+本仓当前强制范围是 Web UI、AgentServer catalog、插件双语字段，以及本次触及的模型可见 prompt / rail / tool 描述与协议展示句（非全仓迁移）。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+
+不强制走双语栈：品牌 / 产品专有名、协议**码**（如 `[PERMISSION_DENIED]`，码后说明句仍跟决议语）、内部日志与诊断串、测试夹具、非展示常量。上传头 / 引用块等哨兵展示句不在此列。
+
+验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`；触及语种决议 / notice 语种时跑 `tests/unit_tests/enterprise/test_preferred_language_memo.py`（或更窄 `-k`）。
 
 ## 运行时数据位置
 
