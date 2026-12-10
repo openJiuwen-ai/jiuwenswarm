@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from importlib import import_module
 import threading
 import time
@@ -2846,6 +2847,7 @@ class TestIdentityPreservation:
         }
         empties: list[str] = []
         stop = threading.Event()
+        first_read = threading.Event()
 
         def reader():
             while not stop.is_set():
@@ -2860,14 +2862,22 @@ class TestIdentityPreservation:
                     continue
                 if not raw.strip():
                     empties.append("empty")
+                first_read.set()
+                if os.name == "nt":
+                    # A pathlib reader denies rename while its handle is open.
+                    # Give the writer a turn before reopening the same file.
+                    stop.wait(0.001)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
-        for i in range(60):
-            big["message_count"] = i
-            sm._write_metadata_sync("sess_identity", big)
-        stop.set()
-        t.join(timeout=3)
+        try:
+            assert first_read.wait(timeout=3)
+            for i in range(60):
+                big["message_count"] = i
+                sm._write_metadata_sync("sess_identity", big)
+        finally:
+            stop.set()
+            t.join(timeout=3)
 
         assert empties == [], f"observed {len(empties)} empty/missing reads: write is not atomic"
 

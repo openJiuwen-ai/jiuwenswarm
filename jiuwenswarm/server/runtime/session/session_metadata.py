@@ -588,13 +588,11 @@ def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
         return
     if metadata.get("channel_id") == "web" and not is_default_project_id(project_id):
         snapshot = metadata.get("workspace_snapshot")
-        if snapshot is None and metadata.get("project_dir"):
-            # A pre-snapshot chat can attest only to its own saved primary directory.
-            primary = metadata["project_dir"]
-            snapshot = {"cwd": primary, "workspace_roots": [primary]}
-            metadata["workspace_snapshot"] = snapshot
         if snapshot:
             metadata["project_dir"] = snapshot["cwd"]
+            return
+        if metadata.get("project_dir"):
+            # Legacy snapshots are inferred on read, not by unrelated partial writes.
             return
     project_dir = ""
     if not is_default_project_id(project_id):
@@ -823,9 +821,9 @@ def _apply_metadata_defaults_with_inference(
                         changed_fields.add("project_id")
                         break
 
-    if (metadata.get("channel_id") == "web" and metadata.get("project_id")
-            and not is_default_project_id(metadata["project_id"]) and metadata.get("project_dir")
-            and "workspace_snapshot" not in metadata):
+    project_id = metadata.get("project_id")
+    bound_web_project = metadata.get("channel_id") == "web" and project_id and not is_default_project_id(project_id)
+    if bound_web_project and metadata.get("project_dir") and "workspace_snapshot" not in metadata:
         primary = metadata["project_dir"]
         metadata["workspace_snapshot"] = {"cwd": primary, "workspace_roots": [primary]}
         changed = True
@@ -1287,9 +1285,16 @@ def _write_metadata_unfenced(
 
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
-        if (current and current.get("workspace_snapshot") and options.merge_fields is None
-                and current.get("project_id") == to_write.get("project_id")):
-            to_write["workspace_snapshot"] = current["workspace_snapshot"]
+        if current:
+            same_project = current.get("project_id") == to_write.get("project_id")
+            if same_project and options.merge_fields is None and current.get("workspace_snapshot"):
+                to_write["workspace_snapshot"] = current["workspace_snapshot"]
+            elif (
+                not same_project
+                and options.merge_fields is not None
+                and "workspace_snapshot" not in options.merge_fields
+            ):
+                to_write.pop("workspace_snapshot", None)
         _repair_session_project_dir(to_write)
 
         # A stale ordinary-chat snapshot must never downgrade a persistent group.
@@ -1370,6 +1375,8 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"):
         if field in current:
             merged[field] = current[field]
+    if "workspace_snapshot" not in current:
+        merged.pop("workspace_snapshot", None)
     return merged
 
 
@@ -2753,7 +2760,9 @@ def rebind_session_project(
         from jiuwenswarm.server.runtime.session import project_store
 
         project = project_store.get_project_by_id(metadata["project_id"], cache_bust=True)
-        metadata["workspace_snapshot"] = project_store.project_workspace_snapshot(project) if project and project.project_dir else None
+        metadata["workspace_snapshot"] = (
+            project_store.project_workspace_snapshot(project) if project and project.project_dir else None
+        )
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
     current_mode = normalize_switchable_session_mode(metadata.get("mode"))
@@ -2790,7 +2799,9 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"}),
+        merge_fields=frozenset({
+            "project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot",
+        }),
     )
     return metadata
 
