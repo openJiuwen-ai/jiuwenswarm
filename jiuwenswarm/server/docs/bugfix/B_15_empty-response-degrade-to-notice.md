@@ -6,7 +6,7 @@
 | 编号 / slug | B_15 / empty-response-degrade-to-notice |
 | 日期 | 2026-12-10 |
 | 严重程度 | 中（长程多轮任务收尾模型吐空时，端上误报「模型服务繁忙或暂不可用」错误卡片） |
-| 范围 | `jiuwenswarm/server/utils/stream_utils.py`、`jiuwenswarm/server/runtime/agent_adapter/interface.py`、`tests/unit_tests/server/test_stream_utils_error_code.py`、`tests/unit_tests/agentserver/test_reasoning_only_empty_reply_fallback.py` |
+| 范围 | `jiuwenswarm/server/utils/stream_utils.py`、`jiuwenswarm/server/runtime/agent_adapter/interface.py`、`tests/unit_tests/server/test_stream_utils_error_code.py`、`tests/unit_tests/agentserver/test_reasoning_only_empty_reply_fallback.py`、`tests/unit_tests/agentserver/test_interface_deep_stream_outbound.py` |
 | 测试基线 | 2026-12-10：定向 3 文件 54 项通过；扩大回归（`tests/unit_tests/server` 除 `skill_turbo` 外全量 + 2 个 agentserver 文件）590 项通过、1 项跳过；联动 `agent-core` `tests/unit_tests/agent/react_agent` 205 项通过 |
 | 关联问题单 | `BUG20261208434153` |
 | 关联 bugfix | `B_13_chat-error-request-too-large-code.md`、`B_13_error-terminal-outbound-guard.md` |
