@@ -764,11 +764,12 @@ test('RPC settings source shares save queue, preserves failed values and refresh
   let saved = 'first';
   let fail = true;
   let queued = 0;
+  let reads = 0;
   const enqueue = SettingsSaveQueue.prototype.enqueue;
   SettingsSaveQueue.prototype.enqueue = function (...args) { queued += 1; return enqueue.apply(this, args); };
   t.after(() => { SettingsSaveQueue.prototype.enqueue = enqueue; });
   const request = async (method, params) => {
-    if (method === 'settings.get') return { values: { model_id: saved } };
+    if (method === 'settings.get') { reads += 1; return { values: { model_id: saved } }; }
     assert.equal(method, 'settings.update');
     if (fail) throw new Error('write failed');
     saved = params.values.model_id;
@@ -787,6 +788,7 @@ test('RPC settings source shares save queue, preserves failed values and refresh
   await act(async () => { await assert.rejects(source.save({ selection: 'second' }, 'selection'), /write failed/); });
   assert.equal(source.values.selection, 'first');
   assert.match(source.error, /write failed/);
+  assert.equal(reads, 2);
   fail = false;
   await act(async () => { await source.save({ selection: 'second' }, 'selection'); });
   assert.equal(source.values.selection, 'second');
@@ -813,7 +815,9 @@ test('RPC confirmed cache retains successful saves, not failed writes or local d
   const render=(visible,key='same',rpc=request)=>root.render(createElement(SettingsServicesProvider,
     {key,isConnected:true,connectionState:'connected',request:rpc},visible?createElement(Harness):null));
   await act(async()=>render(true));
+  await act(async()=>source.patchLocal({selection:'initial-draft'}));
   await act(async()=>finishRead.resolve({values:{model_id:'initial'}}));
+  assert.equal(source.values.selection,'initial-draft');
   await act(async()=>{source.patchLocal({draftA:'a'});source.patchLocal({draftB:'b'});});
   assert.equal(source.values.draftA,'a');
   assert.equal(source.values.draftB,'b');
@@ -821,7 +825,10 @@ test('RPC confirmed cache retains successful saves, not failed writes or local d
   assert.equal(source.values.draftA,'a');
   assert.equal(source.values.draftB,'b');
   // Complete the refresh issued after the successful save.
+  await act(async()=>source.patchLocal({selection:'late-draft'}));
   await act(async()=>finishRead.resolve({values:{model_id:'saved'}}));
+  assert.equal(source.values.selection,'late-draft');
+  assert.equal(source.values.draftA,'a');
   failWrite=true;
   await act(async()=>{await assert.rejects(source.save({selection:'failed'},'selection'),/write rejected/);});
   await act(async()=>source.patchLocal({selection:'draft'}));
@@ -860,8 +867,10 @@ test('a shared reader cannot confirm an old snapshot while another consumer is s
     createElement(Harness,{id:'writer'}),createElement(Harness,{id:'reader'}))));
   let saving;
   await act(async()=>{saving=sources.writer.save({selection:'new'},'selection');});
+  await act(async()=>sources.writer.patchLocal({selection:'newer-draft'}));
   // The reader has its own local revision: only the shared version guard rejects this reply.
   await act(async()=>reads[1]({values:{model_id:'old'}}));
   assert.equal(sources.reader.values.selection,undefined);
   await act(async()=>{finishWrite({});await saving;});
+  assert.equal(sources.writer.values.selection,'newer-draft');
 });
