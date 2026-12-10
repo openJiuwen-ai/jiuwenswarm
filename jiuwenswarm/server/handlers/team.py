@@ -280,13 +280,12 @@ async def _find_team_session_ids(
         session_id = session_dir.name
         if resolve_session_subdir(session_id, sessions_root=sessions_dir) is None:
             continue
-        if sessions_root is None:
-            metadata = get_session_metadata(session_id)
-        else:
-            metadata = get_session_metadata(
-                session_id,
-                sessions_root=sessions_dir,
-            )
+        # A queued metadata migration can recreate a directory after deletion.
+        metadata = get_session_metadata(
+            session_id,
+            enable_writeback=False,
+            sessions_root=sessions_dir,
+        )
         if not _is_team_metadata_mode(metadata):
             continue
 
