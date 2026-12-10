@@ -97,6 +97,14 @@ def _pin_project(
     }, None, None
 
 
+def _remove_empty_dir(path: str) -> None:
+    """Remove *path* only while it is an empty directory; never raise."""
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
 def _create_project(
     params: dict[str, Any], channel_id: str
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -118,26 +126,37 @@ def _create_project(
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:
         return None, f"invalid work_mode: {params.get('work_mode')!r}", mode_error
+    generated_project_dir = False
     if not project_dir:
         try:
             project_dir = project_store.resolve_default_project_dir(name, work_mode)
         except ValueError as exc:
             return None, str(exc), "BAD_REQUEST"
         try:
+            # A directory left by an earlier failed request is reused as is.
+            generated_project_dir = not os.path.isdir(project_dir)
             os.makedirs(project_dir, exist_ok=True)
         except OSError as exc:
             return None, f"failed to create project directory: {exc}", "INTERNAL_ERROR"
 
+    registered = False
     try:
         project, restored = project_store.create_project_checked(
             name, project_dir, work_mode
         )
+        registered = True
     except project_store.ProjectDirConflict:
         return None, "project_dir already exists", "CONFLICT"
     except project_store.ProjectNameConflict:
         return None, "project name already exists", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
+    finally:
+        # A rejected registration must not leave the directory this request
+        # generated behind. A directory that already existed, or has since
+        # received files, is not ours to remove.
+        if generated_project_dir and not registered:
+            _remove_empty_dir(project_dir)
 
     if not restored and project.work_mode == "code":
         try:
