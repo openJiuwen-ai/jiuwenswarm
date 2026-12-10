@@ -10,6 +10,14 @@ const start = appSource.indexOf(startMarker) + startMarker.length;
 const end = appSource.indexOf('}, [request, t]);', start);
 assert.ok(start >= startMarker.length && end > start, 'App configuration callback is present');
 const callback = appSource.slice(start, end + 1);
+const dismissGuideNames = ['skipModelSetupGuide', 'acknowledgeModelSetupGuide'];
+const dismissGuideCallbacks = dismissGuideNames.map((name) => {
+  const marker = `const ${name} = useCallback(`;
+  const callbackStart = appSource.indexOf(marker) + marker.length;
+  const callbackEnd = appSource.indexOf('}, [request]);', callbackStart);
+  assert.ok(callbackStart >= marker.length && callbackEnd > callbackStart, `${name} callback is present`);
+  return `${name}: ${appSource.slice(callbackStart, callbackEnd + 1)}`;
+});
 
 const dependencyNames = [
   'request', 'setA2UIFeatureEnabled', 'normalizeA2UIEnabled', 'setRSIFeatureEnabled',
@@ -17,11 +25,11 @@ const dependencyNames = [
   'browserClientCapabilities', 'waitForFirstDeclarations',
   'normalizeTrajectoryDiagnosisEnabled', 'setTrajectoryDiagnosisEnabled',
   'setTeamOrganizationUiEnabled', 'setComfyuiWorkflowEnabled', 'setTeamScheduledDispatchEnabled', 'setServerConfig', 'setConfigError',
-  'modelSetupGuideEvaluatedRef', 'shouldPreviewModelSetupGuide', 'isSetupGuideEnabled',
+  'modelSetupGuideEvaluatedRef', 'shouldPreviewModelSetupGuide',
   'isEnterprise',
   'setActiveNav', 'setModelSetupGuideStep', 'setAvailableModels', 'setAvailableModelGroups',
   'parseModelGroups', 't',
-  'configRequestRevisionRef', 'setConfigReady', 'setModelSetupGuideAvailable',
+  'configRequestRevisionRef', 'setConfigReady',
   'getMemoryRevision', 'applyMemorySnapshot',
 ];
 const updateAnchor = appSource.indexOf('startupUpdateCheckRef.current = true;');
@@ -35,8 +43,12 @@ await build({
       import { parseSwarmflowGate, parseSwarmflowDefaultEnabled, useSessionStore } from './src/stores/sessionStore';
       import { NEW_CONVERSATION_ID } from './src/multi-session/state/newConversationLifecycle';
       import { setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig } from './src/features/teamDispatch/leaderHarness';
+      import { isSetupGuideEnabled } from './src/features/modelSetupGuide/modelSetupGuideState';
       export { useSessionStore, setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig };
       export function createAppFetchConfig({ ${dependencyNames.join(', ')} }) { return ${callback}; }
+      export function createAppGuideDismissals({ request, setModelSetupGuideStep, setServerConfig }) {
+        return { ${dismissGuideCallbacks.join(', ')} };
+      }
       export function createAppStartupUpdateEffect({ isEnterprise, FEATURE_APP_UPDATER_UI, isConnected,
         startupUpdateCheckRef, window, request, CustomEvent }) { return ${updateCallback}; }
     `,
@@ -52,6 +64,7 @@ await build({
 });
 const {
   createAppFetchConfig,
+  createAppGuideDismissals,
   createAppStartupUpdateEffect,
   useSessionStore,
   setTeamLeaderHarnessConfig,
@@ -71,7 +84,7 @@ function deferred() {
 function appFixture(reads, { enterprise = false, preview = false, guideEvaluated = true, ...overrides } = {}) {
   const serverConfigs = [];
   const dispatchSnapshots = [];
-  const methods = [], ready = [], errors = [], guide = [], guideSteps = [];
+  const methods = [], ready = [], errors = [], guideSteps = [], navigations = [];
   const noop = () => {};
   const dependencies = Object.fromEntries(dependencyNames.map((name) => [name, noop]));
   let index = 0;
@@ -90,9 +103,8 @@ function appFixture(reads, { enterprise = false, preview = false, guideEvaluated
     configRequestRevisionRef: { current: 0 },
     setConfigReady: (value) => ready.push(value),
     setConfigError: (value) => errors.push(value),
-    setModelSetupGuideAvailable: (value) => guide.push(value),
     setModelSetupGuideStep: (value) => guideSteps.push(value),
-    isSetupGuideEnabled: (value) => value !== false,
+    setActiveNav: (value) => navigations.push(value),
     shouldPreviewModelSetupGuide: () => preview,
     t: (key) => key,
     modelSetupGuideEvaluatedRef: { current: guideEvaluated },
@@ -100,7 +112,7 @@ function appFixture(reads, { enterprise = false, preview = false, guideEvaluated
     ...overrides,
   });
   return { fetchConfig: createAppFetchConfig(dependencies), serverConfigs, dispatchSnapshots,
-    methods, ready, errors, guide, guideSteps, dependencies };
+    methods, ready, errors, guideSteps, navigations, dependencies };
 }
 
 test('App config reads retain scheduled dispatch, leader harness and SwarmFlow settings', async () => {
@@ -127,15 +139,21 @@ test('App config reads retain scheduled dispatch, leader harness and SwarmFlow s
 
 for (const enterprise of [false, true]) {
   for (const preview of [false, true]) {
-    test(`explicit model setup preview: enterprise=${enterprise}, preview=${preview}`, async () => {
-      const read = deferred();
-      const app = appFixture([read], { enterprise, preview, guideEvaluated: false });
-      const pending = app.fetchConfig();
-      read.resolve({ setup_guide_enabled: !preview });
-      await pending;
-      assert.deepEqual(app.guideSteps, !enterprise && preview ? [1] : []);
-      assert.equal(app.serverConfigs.length, 1);
-    });
+    for (const [value, enabled] of [[undefined, true], [true, true], ['true', true], [1, true],
+      [false, false], ['false', false], [0, false]]) {
+      test(`model setup on entry: enterprise=${enterprise}, preview=${preview}, enabled=${value}`, async () => {
+        const read = deferred();
+        const app = appFixture([read], { enterprise, preview, guideEvaluated: false });
+        const pending = app.fetchConfig();
+        assert.deepEqual(app.guideSteps, [], 'the guide waits for the real configuration');
+        read.resolve({ setup_guide_enabled: value });
+        assert.equal(await pending, true);
+        const opens = !enterprise && (preview || enabled);
+        assert.deepEqual(app.guideSteps, opens ? [1] : []);
+        assert.deepEqual(app.navigations, opens ? ['chat'] : []);
+        assert.equal(app.serverConfigs.length, 1);
+      });
+    }
   }
 }
 
@@ -190,7 +208,7 @@ for (const enterprise of [false, true]) {
   });
 }
 
-test('real configuration completion does not request a model catalogue or open an automatic guide', async () => {
+test('real configuration completion opens the enabled guide without requesting a model catalogue', async () => {
   const read = deferred();
   const app = appFixture([read], { modelSetupGuideEvaluatedRef: { current: false } });
   const loading = app.fetchConfig();
@@ -198,31 +216,86 @@ test('real configuration completion does not request a model catalogue or open a
   assert.equal(await loading, true);
   assert.deepEqual(app.methods, ['config.get']);
   assert.deepEqual(app.ready, [true]);
-  assert.deepEqual(app.guide, [true]);
-  assert.deepEqual(app.guideSteps, []);
+  assert.deepEqual(app.guideSteps, [1]);
+  assert.deepEqual(app.navigations, ['chat']);
 });
+
+for (const enabled of [false, true]) {
+  test(`configuration refresh does not reevaluate the startup guide: enabled=${enabled}`, async () => {
+    const first = deferred(), refresh = deferred();
+    const app = appFixture([first, refresh], { guideEvaluated: false });
+    const loading = app.fetchConfig();
+    first.resolve({ setup_guide_enabled: enabled });
+    assert.equal(await loading, true);
+    const refreshing = app.fetchConfig();
+    refresh.resolve({ setup_guide_enabled: true });
+    assert.equal(await refreshing, true);
+    assert.deepEqual(app.guideSteps, enabled ? [1] : []);
+    assert.deepEqual(app.navigations, enabled ? ['chat'] : []);
+  });
+}
+
+test('a failed initial configuration read still allows the guide after a successful retry', async () => {
+  const failed = deferred(), retry = deferred();
+  const app = appFixture([failed, retry], { guideEvaluated: false });
+  const loading = app.fetchConfig();
+  failed.reject(new Error('injected initial config failure'));
+  assert.equal(await loading, false);
+  assert.deepEqual(app.guideSteps, []);
+  assert.equal(app.dependencies.modelSetupGuideEvaluatedRef.current, false);
+  const retrying = app.fetchConfig();
+  retry.resolve({ setup_guide_enabled: true });
+  assert.equal(await retrying, true);
+  assert.deepEqual(app.guideSteps, [1]);
+});
+
+for (const name of dismissGuideNames) {
+  test(`${name} persists the disabled flag so the next visit does not reopen the guide`, async () => {
+    let savedConfig = { setup_guide_enabled: true };
+    const calls = [], steps = [];
+    const dismissals = createAppGuideDismissals({
+      request: async (method, params) => { calls.push({ method, params }); },
+      setModelSetupGuideStep: (step) => steps.push(step),
+      setServerConfig: (update) => { savedConfig = update(savedConfig); },
+    });
+    dismissals[name]();
+    await Promise.resolve();
+    assert.deepEqual(steps, [null]);
+    assert.deepEqual(calls, [{ method: 'config.set', params: { setup_guide_enabled: 'false' } }]);
+    assert.equal(savedConfig.setup_guide_enabled, 'false');
+    const read = deferred();
+    const nextVisit = appFixture([read], { guideEvaluated: false });
+    const loading = nextVisit.fetchConfig();
+    read.resolve(savedConfig);
+    assert.equal(await loading, true);
+    assert.deepEqual(nextVisit.guideSteps, []);
+  });
+}
 
 test('a newer configuration read wins when responses complete in reverse order', async () => {
   const first = deferred(), second = deferred();
-  const app = appFixture([first, second]);
+  const app = appFixture([first, second], { guideEvaluated: false });
   const old = app.fetchConfig(), current = app.fetchConfig();
-  second.resolve({ marker: 'current', multi_model_collaboration_enabled: false });
+  second.resolve({ marker: 'current', multi_model_collaboration_enabled: false, setup_guide_enabled: false });
   assert.equal(await current, true);
-  first.resolve({ marker: 'stale', multi_model_collaboration_enabled: true });
+  first.resolve({ marker: 'stale', multi_model_collaboration_enabled: true, setup_guide_enabled: true });
   assert.equal(await old, false);
   assert.deepEqual(app.serverConfigs.map((v) => v.marker), ['current']);
   assert.deepEqual(app.ready, [true]);
   assert.equal(app.serverConfigs[0].multi_model_collaboration_enabled, false);
+  assert.deepEqual(app.guideSteps, []);
 });
 
 test('invalidating a disconnected request prevents late configuration application', async () => {
-  const read = deferred(), app = appFixture([read]);
+  const read = deferred(), app = appFixture([read], { guideEvaluated: false });
   const loading = app.fetchConfig();
   app.dependencies.configRequestRevisionRef.current += 1;
   read.resolve({ marker: 'old-connection' });
   assert.equal(await loading, false);
   assert.deepEqual(app.serverConfigs, []);
   assert.deepEqual(app.ready, []);
+  assert.deepEqual(app.guideSteps, []);
+  assert.equal(app.dependencies.modelSetupGuideEvaluatedRef.current, false);
 });
 
 test('configuration failure preserves the last projection and allows a successful retry', async () => {
