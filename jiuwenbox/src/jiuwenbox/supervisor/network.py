@@ -803,6 +803,58 @@ def resolve_uplink_subnet(subnet: str) -> str:
     return str(_resolve_uplink_pools(subnet)[0])
 
 
+def uplink_subnets_compatible(template_subnet: str, request_subnet: str) -> bool:
+    """True when a slot parked under ``template_subnet`` can serve ``request_subnet``.
+
+    Equal strings match. Otherwise the pool the parked template would allocate
+    from must lie inside the pool the request would allocate from. Neither side
+    reserves an address. A route lookup or CIDR failure keeps the string
+    comparison, so the caller leaves the create on the cold path.
+    """
+    template_subnet = template_subnet.strip()
+    request_subnet = request_subnet.strip()
+    if template_subnet == request_subnet:
+        return True
+    try:
+        routes = _route_networks()
+        template_pool = _first_allocatable_pool(template_subnet, routes)
+        request_pool = _first_allocatable_pool(request_subnet, routes)
+    except (NetworkSetupError, OSError, ValueError):
+        return False
+    if template_pool is None or request_pool is None:
+        return False
+    return template_pool.subnet_of(request_pool)
+
+
+def _first_allocatable_pool(
+    subnet: str,
+    routes: list[ipaddress.IPv4Network],
+) -> ipaddress.IPv4Network | None:
+    """Return the first candidate pool that can still yield a ``/30``.
+
+    The scan does not reserve the block. A pool covered by one existing route
+    is skipped without walking its blocks.
+    """
+    for pool in _resolve_uplink_pools(subnet):
+        if _pool_has_free_block(pool, routes):
+            return pool
+    return None
+
+
+def _pool_has_free_block(
+    pool: ipaddress.IPv4Network,
+    routes: list[ipaddress.IPv4Network],
+) -> bool:
+    if any(pool.subnet_of(route) for route in routes):
+        return False
+    if pool.subnet_of(_LINK_LOCAL_NETWORK):
+        return False
+    for slot in range(64):
+        if _select_uplink_block([pool], routes, "_uplink_pool_probe", slot) is not None:
+            return True
+    return False
+
+
 _cached_uplink_interface: str | None = None
 
 
