@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -278,6 +278,17 @@ class TeamBindingStore:
             data[normalized_name] = updated
             self._write_unlocked(data)
             return updated
+
+    def clear_team_selection(self, team_name: str) -> None:
+        """Forget the stable model selection of a Team; a Team without one is left alone."""
+        normalized = str(team_name or "").strip()
+        with self._lock:
+            data = self._read_unlocked()
+            binding = data.get(normalized)
+            if binding is None or binding.model_selection is None:
+                return
+            data[normalized] = replace(binding, model_selection=None, updated_at=time.time())
+            self._write_unlocked(data)
 
     def unbind_session(self, *, session_id: str, team_name: str | None = None) -> TeamBinding | None:
         normalized_session = str(session_id or "").strip()

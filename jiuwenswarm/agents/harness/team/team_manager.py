@@ -99,6 +99,7 @@ from jiuwenswarm.common.config import (
     get_evolution_auto_save_enabled,
     get_skill_evolution_enabled,
     get_symphony_evolution_enabled,
+    selects_login_model,
 )
 from jiuwenswarm.common.observability_config import (
     is_observability_enabled,
@@ -2543,7 +2544,11 @@ class TeamManager:
         # A persisted selection is a business reference, not a runtime
         # snapshot.  Re-resolve it on every cold build so config/credentials
         # and permissions are current.
-        restored_selection = model_selection is None
+        # A login model is a choice of its own; a stored selection would
+        # silently put the Team back on the user's configured model.
+        restored_selection = model_selection is None and not selects_login_model(
+            requested_model_name, has_login_auth=login_model_entry is not None, config=config_base,
+        )
         if restored_selection:
             metadata = get_session_metadata(session_id, cache_bust=True)
             team_name = str(metadata.get("team_name") or "").strip()

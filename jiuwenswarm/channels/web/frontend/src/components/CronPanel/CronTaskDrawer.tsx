@@ -16,6 +16,7 @@ import { isDefaultLikeProject } from './cronProjectDisplay';
 import { modelNameForSelection, resolveCronDefaultHint } from './cronModelSelection';
 import type { CronTaskUI, CronTemplateUI } from '../../types/cron';
 import type { ProjectInfo, WorkMode } from '../../features/workspace/projectTypes';
+import { findModelBySelectionName, stripLoginModelSuffix } from '../../features/free-models/loginModelName';
 import { getProjectDisplayName } from '../../stores/workspaceStore';
 import { isEnterprise } from '../../edition';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -212,10 +213,13 @@ export default function CronTaskDrawer({
     modelsLoaded && !form.modelName && !form.modelSelection
       ? resolveCronDefaultHint(models, defaultModelName)
       : null;
+  // 只按名字选的任务（登录免费模型无 model_id）归一到目录里当前的选择名再展示和提交
+  const namedModel = form.modelSelection ? undefined : findModelBySelectionName(models, form.modelName);
+  const modelName = namedModel?.model_name ?? form.modelName;
   // 有稳定选择按 model_id 核对（重名模型也能正确判定可用性）；旧数据退回名字核对
   const modelUnavailable = modelsLoaded && (form.modelSelection
     ? !models.some((model) => model.model_id === form.modelSelection?.id)
-    : Boolean(form.modelName) && !models.some((model) => model.model_name === form.modelName));
+    : Boolean(form.modelName) && !namedModel);
   // 修复"在名称/描述输入框里选中文字、拖动选区移出抽屉后松开鼠标，抽屉被误关"：
   // 该手势的 mousedown 在抽屉内、mouseup 在遮罩上，浏览器会把产生的 click 派发到
   // 两者的最近公共祖先（即遮罩层本身），click 不经过抽屉冒泡，抽屉上的
@@ -227,7 +231,7 @@ export default function CronTaskDrawer({
     setForm((current) => ({ ...current, mode: nextMode }));
   };
 
-  const submittedForm = form;
+  const submittedForm = { ...form, modelName };
 
   const title =
     mode === 'edit'
@@ -451,8 +455,8 @@ export default function CronTaskDrawer({
                     <ModeSelector value={form.mode} onChange={handleModeChange} />
                     <ModelPicker
                       testIdPrefix="cron-model-picker"
-                      value={form.modelName}
-                      onChange={(modelName) => setForm({ ...form, modelSelection: null, modelName })}
+                      value={modelName}
+                      onChange={(nextName) => setForm({ ...form, modelSelection: null, modelName: nextName })}
                       selection={form.modelSelection}
                       onSelectionChange={(modelSelection) => {
                         // 稳定选择与展示名同源：按 model_id 反查展示名（重名目录下
@@ -485,7 +489,7 @@ export default function CronTaskDrawer({
                       role="status"
                       data-testid="cron-drawer-model-unavailable-hint"
                     >
-                      {t('cron.drawer.modelUnavailable', { model: form.modelName })}
+                      {t('cron.drawer.modelUnavailable', { model: stripLoginModelSuffix(form.modelName ?? '') })}
                     </p>
                   )}
                 </div>

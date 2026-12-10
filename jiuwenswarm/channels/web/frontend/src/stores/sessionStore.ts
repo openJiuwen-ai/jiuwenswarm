@@ -10,6 +10,7 @@ import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+import { findModelBySelectionName } from '../features/free-models/loginModelName';
 import {
   buildConversationModelPayload,
 } from '../multi-session/state/conversationModelSelection';
@@ -231,11 +232,11 @@ function restoreNewConversationSelection(
   // changes it. Historical sessions heal via ChatModelSelector / session restore.
   if (runtime.selectedModelSelection?.type === 'model_group') return runtime;
   const legacyName = loadLastLegacyModelName();
-  const legacyModel = models.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(models, legacyName);
   if (legacyName && (legacyModel || models.length === 0)) {
     return {
       ...runtime,
-      selectedModelName: legacyName,
+      selectedModelName: legacyModel?.model_name ?? legacyName,
       selectedModelSelection: legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null,
     };
   }
@@ -502,6 +503,7 @@ export function resolveEffectiveModel(
       (m) => m.alias === displayed || m.model_name === displayed,
     ) ??
     chatAvailableModels.find((m) => (m.alias || m.model_name) === displayed) ??
+    findModelBySelectionName(chatAvailableModels, displayed) ??
     chatAvailableModels[0]
   );
 }
@@ -835,7 +837,7 @@ function createEmptyRuntime(
   availableModelGroups: ModelGroup[] = [],
 ): SessionRuntime {
   const legacyName = sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadLastLegacyModelName() : null;
-  const legacyModel = availableModels.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(availableModels, legacyName);
   const restoreLegacyName = Boolean(legacyName && (legacyModel || availableModels.length === 0));
   const restoredSelection = sessionId === TRANSIENT_NEW_CONVERSATION_ID
     ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection())
@@ -847,7 +849,9 @@ function createEmptyRuntime(
     // Only the new-conversation draft inherits the last selected mode.
     // Existing Sessions restore their own mode from backend metadata.
     mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
-    selectedModelName: restoreLegacyName ? legacyName : restoredModel?.model_name ?? null,
+    selectedModelName: restoreLegacyName
+      ? legacyModel?.model_name ?? legacyName
+      : restoredModel?.model_name ?? null,
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,

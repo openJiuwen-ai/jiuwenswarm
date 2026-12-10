@@ -351,6 +351,35 @@ def test_cold_restore_reads_stable_selection_and_forwards_it_to_team_loader(
     assert "compiled_model_selection" not in captured
 
 
+@pytest.mark.parametrize(
+    ("model_name", "restored"), [("kimi", False), ("glm-5#login", False), ("glm-5", True)],
+)
+def test_cold_build_restores_the_saved_selection_only_for_configured_names(
+    monkeypatch: pytest.MonkeyPatch, model_name: str, restored: bool,
+) -> None:
+    manager = TeamManager()
+    captured: dict = {}
+    saved = {"type": "model", "id": "mdl-paid"}
+    config = {"models": {"defaults": [{"model_id": "mdl-paid", "model_client_config": {"model_name": "glm-5"}}]}}
+    monkeypatch.setattr(TeamManager, "_default_if_deleted", staticmethod(lambda selection: selection))
+    monkeypatch.setattr(TeamManager, "_stored_model_selection", staticmethod(lambda *_args: saved))
+    monkeypatch.setattr(manager, "_lookup_bound_team_identity", lambda _sid, **_kwargs: (None, None, None))
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.get_session_metadata", lambda _sid, cache_bust=False: {}
+    )
+    monkeypatch.setattr(
+        TeamManager, "_load_team_spec",
+        staticmethod(lambda _sid, **kwargs: captured.update(kwargs) or SimpleNamespace(team_name="team")),
+    )
+
+    manager._load_session_team_spec(
+        "session", config_base=config, requested_model_name=model_name,
+        login_model_entry={"model_client_config": {"model_name": model_name.split("#")[0]}},
+    )
+
+    assert captured.get("model_selection") == (saved if restored else None)
+
+
 def test_cold_restore_prefers_team_binding_selection_over_session_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
