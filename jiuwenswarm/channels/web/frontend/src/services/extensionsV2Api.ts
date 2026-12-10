@@ -164,9 +164,13 @@ export const systemPluginApi = {
     refresh = false,
     params: CatalogListParams = {},
   ): Promise<PagedCatalogItems<SystemPluginSummary>> {
+    // sourceId is a connector-only parameter; the system catalogue rejects
+    // unknown keys outright.
+    const catalogParams: CatalogListParams = { ...params };
+    delete catalogParams.sourceId;
     const result = await readPluginState('extensions.v2.catalog', {
       scope,
-      ...params,
+      ...catalogParams,
       ...(refresh ? { refresh: true } : {}),
     });
     const payload = result as SystemPluginCatalogPayload | null;

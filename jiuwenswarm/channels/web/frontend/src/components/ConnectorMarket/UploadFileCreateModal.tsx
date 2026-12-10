@@ -157,7 +157,9 @@ export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConf
   const displayError = error
     ? mapLocalPackageImportError(error, t, {
         readme: 'connectorMarket.upload.missingReadme',
-        manifest: 'connectorMarket.upload.missingManifest',
+        manifest: kind === 'mcp'
+          ? 'connectorMarket.upload.mcpMissingManifest'
+          : 'connectorMarket.upload.missingManifest',
         skillPathNotRelative: 'connectorMarket.upload.skillPathNotRelative',
         alreadyInstalled: 'connectorMarket.upload.alreadyInstalled',
       })

@@ -647,13 +647,14 @@ async def _resolve_container_source(
     if version:
         stored = install_dir / package_id / version
         if stored.is_dir():
-            origin = current.origin if current is not None else "preset"
-            asset_id = current.asset_id if current is not None else ""
+            # The content timestamp belongs to this version, not to the active one.
+            version_record = store.get(package_id, version)
+            owner = version_record or current
             return _ResolvedContainerSource(
                 stored,
-                origin,
-                asset_id,
-                update_time=int(getattr(current, "update_time", 0) or 0),
+                owner.origin if owner is not None else "preset",
+                owner.asset_id if owner is not None else "",
+                update_time=int(getattr(version_record, "update_time", 0) or 0),
                 package_id=package_id,
                 version=version,
             )
@@ -667,13 +668,17 @@ async def _resolve_container_source(
         in_examples = source.resolve().is_relative_to(examples_dir.resolve())
         origin = current.origin if current is not None else ("preset" if in_examples else "user")
         asset_id = current.asset_id if current is not None else ""
+        resolved_version = version or (entry.version if entry is not None else "")
+        stamp_record = (
+            store.get(package_id, resolved_version) if resolved_version else current
+        )
         return _ResolvedContainerSource(
             source,
             origin,
             asset_id,
-            update_time=int(getattr(current, "update_time", 0) or 0),
+            update_time=int(getattr(stamp_record or current, "update_time", 0) or 0),
             package_id=package_id,
-            version=version or (entry.version if entry is not None else ""),
+            version=resolved_version,
         )
     except PackageNotFound:
         pass
@@ -774,12 +779,20 @@ async def _batch_uninstall(
             if card is None:
                 raise PackageNotFound(package_id)
             if bool(card.get("enabled")):
-                await _dispatch(
+                disable_payload = await _dispatch(
                     manager,
                     ReqMethod.EXTENSIONS_V2_SET_ENABLED.value,
                     _Request(package_id=package_id, enable=False),
                     require_all_members=require_all_members,
                 )
+                disable_reports = list(disable_payload.get("reports") or ())
+                reports.extend(disable_reports)
+                # A failed disable answers with FAILED reports instead of raising;
+                # uninstalling on top of it would report the item as removed.
+                disable_result = _batch_result(package_id, disable_reports)
+                if not disable_result["ok"]:
+                    results.append(disable_result)
+                    continue
             payload = await _dispatch(
                 manager,
                 ReqMethod.EXTENSIONS_V2_UNINSTALL.value,
@@ -1032,10 +1045,11 @@ def _parse_request(method: object, params: object) -> _Request:
             "scope", "filter", "source", "category", "query",
             "page", "page_size", "sort_by", "order", "refresh", "installed",
         }
-        if set(params) - allowed:
+        rejected = set(params) - allowed
+        if rejected:
             raise ValueError(
-                "catalog accepts scope/filter, source, category, "
-                "query, page, page_size, sort, order, refresh and installed"
+                "catalog accepts scope/filter, source, category, query, page, "
+                f"page_size, sort_by, order, refresh and installed; got {sorted(rejected)}"
             )
         scope = _catalog_scope(params)
         sources = _catalog_sources(params.get("source"))
@@ -1237,7 +1251,8 @@ def _package_id(value: object) -> str:
 def _package_ids(value: object) -> list[str]:
     if not isinstance(value, list) or not value:
         raise ValueError("package_ids must be a nonempty array of string ids")
-    return [_package_id(item) for item in value]
+    # Duplicates would run the same package twice and report a bogus failure.
+    return list(dict.fromkeys(_package_id(item) for item in value))
 
 
 def _zip_paths(value: object) -> list[Path]:

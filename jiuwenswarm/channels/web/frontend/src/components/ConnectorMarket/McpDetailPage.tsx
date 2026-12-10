@@ -422,7 +422,9 @@ export function McpDetailPage({
     let ok = false;
     try {
       ok = isHub
-        ? await uninstallPackage(connectorId, { sourceId: detailSourceId })
+        // Only a source the card itself declares may narrow the uninstall: the
+        // plaza's selected source is unrelated to a connector installed from "mine".
+        ? await uninstallPackage(connectorId, { sourceId: connectorSourceId })
         : await deleteConnectorAction(runtimeName);
     } finally {
       confirmActionRef.current = false;

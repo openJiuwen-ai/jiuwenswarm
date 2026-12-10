@@ -151,9 +151,11 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
     set((state) => ({ busyIds: { ...state.busyIds, [id]: busy } }));
 
   const refresh = async () => {
+    // Keep the pages the user already appended: a non-silent reload of page N
+    // would replace the whole catalogue with that single page.
     await Promise.all([
-      get().loadCatalog({ reuseParams: true }),
-      get().loadMine({ reuseParams: true }),
+      get().loadCatalog({ silent: true, reuseParams: true }),
+      get().loadMine({ silent: true, reuseParams: true }),
     ]);
   };
 
@@ -202,7 +204,16 @@ export const useSystemPluginStore = create<SystemPluginState>((set, get) => {
     };
     if (!silent) {
       pendingLoads += 1;
-      set({ loading: true });
+      set((state) => ({
+        loading: true,
+        // A pending page 1 must not be raced by an append against the old window.
+        ...(append ? {} : {
+          listMeta: {
+            ...state.listMeta,
+            [scope]: { ...EMPTY_SYSTEM_PLUGIN_LIST_META },
+          },
+        }),
+      }));
     }
     try {
       const result = await systemPluginApi.catalog(scope, options?.refresh === true, requestParams);

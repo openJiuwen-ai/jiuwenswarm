@@ -66,7 +66,9 @@ async def execute_list(
             "cache_mode": params.get("cache_mode"),
             "refresh": params.get("refresh") is True,
             "query": query,
-            "category_id": category_id,
+            # With a keyword the Hub would return one category only, which also
+            # shrinks the facets; filter the category locally instead.
+            "category_id": "" if query else category_id,
             "order_by": (
                 sort_by
                 if sort_by in {"update_time", "hot_score", "install_count"}

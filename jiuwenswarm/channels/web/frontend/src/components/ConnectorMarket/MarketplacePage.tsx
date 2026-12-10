@@ -45,7 +45,7 @@ import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingCon
 import { PageToolbarSearch, PageHeader, CategoryTabs, Tabs, EmptyState } from '../ui';
 import { OfficeSuiteCard } from '../../features/officeAddins/OfficeSuite';
 import {
-  SUITE_CATEGORY,
+  isOfficeSuiteCategory,
   type SuiteId,
   type SuiteStatus,
   type Suites,
@@ -91,6 +91,8 @@ interface MarketplacePageProps {
   onRefresh: () => Promise<void>;
   /** 点击刷新时递增，用于重跑带搜索词的直连查询。 */
   refreshNonce: number;
+  /** False while the socket is down or the client declaration is not ready yet. */
+  canLoad?: boolean;
   /** Enterprise multi-source catalogue tabs (D-08). Personal edition leaves empty. */
   connectorSources?: ConnectorSourceProvider[];
   selectedConnectorSourceId?: string;
@@ -139,6 +141,7 @@ export function MarketplacePage({
   onRegisterCustomMcp,
   onRefresh,
   refreshNonce,
+  canLoad = true,
   connectorSources = [],
   selectedConnectorSourceId = '',
   onConnectorSourceChange,
@@ -479,6 +482,7 @@ export function MarketplacePage({
   useEffect(() => {
     setSourceFilter('all');
     setSortValue(DEFAULT_CATALOG_SORT);
+    setCategory('all');
   }, [topTab, myKind, pluginKind]);
 
   // Agent and system catalogues have different category sets; do not carry a
@@ -520,7 +524,7 @@ export function MarketplacePage({
       if (topTab === 'my' && !status.installed) return false;
       if (topTab !== 'my' && pluginCategory !== 'all') {
         // Office suites carry a fixed named category; the "other" bucket means uncategorized.
-        if (pluginCategory === 'other' || SUITE_CATEGORY !== pluginCategory) return false;
+        if (pluginCategory === 'other' || !isOfficeSuiteCategory(pluginCategory)) return false;
       }
       return matchesAssetName(query, [t(`officeAddins.suites.${suite}.title`), t(`officeAddins.suites.${suite}.what`)]);
     });
@@ -631,7 +635,13 @@ export function MarketplacePage({
     && !selectedConnectorSourceId;
 
   useEffect(() => {
-    if ((!isMcpList && !isAgentPluginList && !isSystemPluginList) || enterpriseCatalogBlocked) return;
+    // A request sent while the socket is down or the declaration is pending can
+    // only fail; the effect re-runs once `canLoad` turns true.
+    if (
+      !canLoad
+      || (!isMcpList && !isAgentPluginList && !isSystemPluginList)
+      || enterpriseCatalogBlocked
+    ) return;
     const refresh = isSystemPluginList
       ? refreshNonce !== systemRefreshNonceRef.current
       : refreshNonce !== refreshNonceRef.current;
@@ -657,6 +667,7 @@ export function MarketplacePage({
     isSystemPluginList,
     enterpriseCatalogBlocked,
     refreshNonce,
+    canLoad,
     mcpListFilter,
     pluginListFilter,
     enterpriseEdition,

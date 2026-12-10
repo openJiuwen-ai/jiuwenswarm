@@ -124,6 +124,7 @@ test('uninstallPackages removes successful items and reports skipped ones', asyn
   assert.equal(state.builtinConnectors.find((item) => item.id === 'a').installed, false);
   assert.equal(state.builtinConnectors.find((item) => item.id === 'b').installed, true);
   assert.equal(state.myConnectors.some((item) => item.id === 'a'), false);
-  assert.ok(state.noticeMessage.includes('built-in cannot be removed'));
-  assert.equal(state.successMessage, 'connectorMarket.toast.mcpUninstalled');
+  assert.ok(state.error.includes('built-in cannot be removed'));
+  assert.equal(state.noticeMessage, null);
+  assert.equal(state.successMessage, null);
 });

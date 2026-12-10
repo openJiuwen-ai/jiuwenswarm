@@ -449,6 +449,7 @@ export function ConnectorMarketPanel({
           }}
           onRefresh={handleRefresh}
           refreshNonce={refreshNonce}
+          canLoad={connected && clientContextReady}
           connectorSources={enterpriseEdition ? connectorSources : []}
           selectedConnectorSourceId={selectedConnectorSourceId}
           onConnectorSourceChange={setSelectedConnectorSourceId}

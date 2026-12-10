@@ -514,7 +514,17 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           }
         : {}),
     };
-    if (!silent && !append) set({ isLoading: true, error: null });
+    if (!silent && !append) {
+      set((state) => ({
+        isLoading: true,
+        error: null,
+        // A pending page 1 must not be raced by an append against the old window.
+        listMeta: {
+          ...state.listMeta,
+          [bucket]: { ...EMPTY_CONNECTOR_LIST_META },
+        },
+      }));
+    }
     try {
       const response = await connectorApi.list(requestParams, '', {
         sourceId,
@@ -721,7 +731,9 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       }
       const assetId = response.item?.id ?? result?.id ?? identifier;
       const runtimeName = response.item?.name ?? result?.package_name ?? identifier;
-      const applied = response.applied ?? (result ? result.ok : true);
+      // The payload flag covers the whole request; a per-item applied=false means the
+      // runtime still holds the old MCP even though the package is gone.
+      const applied = response.applied !== false && result?.applied !== false;
       const keepCatalogCard = (item: ConnectorSummary) =>
         item.id === assetId || item.runtimePackageName === runtimeName
           ? { ...item, installed: false, connectionState: 'disconnected' as const }
@@ -742,7 +754,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           successMessage: successKey.mcpUninstalled,
           noticeMessage: applied
             ? null
-            : response.error || i18n.t('connectorMarket.toast.mcpUninstallPendingReload'),
+            : result?.error || response.error || i18n.t('connectorMarket.toast.mcpUninstallPendingReload'),
         };
       });
       void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
@@ -778,6 +790,18 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       }
       const isRemoved = (item: ConnectorSummary) => removed.has(item.id) || removed.has(item.runtimePackageName);
       const failed = results.filter((entry) => !entry.ok);
+      const pendingRuntime = results.filter((entry) => entry.ok && entry.applied === false);
+      // Failures must surface as errors, not as the green "uninstalled" toast.
+      const failureText = failed.length
+        ? failed
+            .map((entry) => `${entry.package_name || entry.id}: ${entry.error || entry.code || ''}`)
+            .join('; ')
+        : null;
+      const pendingText = pendingRuntime.length
+        ? pendingRuntime
+            .map((entry) => `${entry.package_name || entry.id}: ${entry.error || ''}`)
+            .join('; ')
+        : null;
       const keepCatalogCard = (item: ConnectorSummary) =>
         isRemoved(item)
           ? { ...item, installed: false, connectionState: 'disconnected' as const }
@@ -797,12 +821,9 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           myConnectors: state.myConnectors.filter((item) => !isRemoved(item)),
           detailCache,
           busyMap,
-          successMessage: removed.size ? successKey.mcpUninstalled : null,
-          noticeMessage: failed.length
-            ? failed
-                .map((entry) => `${entry.package_name || entry.id}: ${entry.error || entry.code || ''}`)
-                .join('; ')
-            : null,
+          successMessage: removed.size && !failed.length ? successKey.mcpUninstalled : null,
+          error: failureText,
+          noticeMessage: pendingText,
         };
       });
       void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
@@ -918,6 +939,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       } else {
         results.push({ id: name, ok: response.type === 'connected' });
       }
+    }
+    // Batch connect has no per-card auth modal; surface the unfinished items once.
+    const failed = results.filter((entry) => !entry.ok);
+    if (failed.length) {
+      set({
+        error: i18n.t('connectorMarket.toast.batchConnectIncomplete', {
+          names: failed.map((entry) => entry.id).join(', '),
+        }),
+      });
     }
     return results;
   },

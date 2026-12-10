@@ -817,6 +817,7 @@ class ManagementRequests:
                 if not isinstance(raw_ids, (list, tuple)):
                     raw_ids = [params.get("id")] if isinstance(params, dict) and params.get("id") else []
                 unload_live = getattr(self._host, "_unload_live_equipment", None)
+                blocked: dict[str, str] = {}
                 if unload_live is not None:
                     for identifier in raw_ids:
                         try:
@@ -825,11 +826,32 @@ class ManagementRequests:
                             )
                             await unload_live("plugin_packages", runtime_name)
                         except Exception as unload_exc:  # noqa: BLE001
-                            logger.warning(
-                                "[extension_package_manager] unload before uninstall failed: %s",
-                                unload_exc,
-                            )
-                payload = package_manager.uninstall_plugin_packages_bulk(params)
+                            # A package still loaded in a live session must not be
+                            # deleted; report it as a failed item instead.
+                            blocked[str(identifier)] = str(unload_exc)
+                if not blocked:
+                    payload = package_manager.uninstall_plugin_packages_bulk(params)
+                else:
+                    remaining = [item for item in raw_ids if str(item) not in blocked]
+                    payload = (
+                        package_manager.uninstall_plugin_packages_bulk({"ids": remaining})
+                        if remaining
+                        else {"type": "uninstalled", "results": []}
+                    )
+                    merged = {
+                        str(result.get("id")): result
+                        for result in payload.get("results", [])
+                    }
+                    payload["results"] = [
+                        merged.get(str(item))
+                        or {
+                            "id": str(item),
+                            "ok": False,
+                            "code": "PLUGIN_INTERNAL",
+                            "error": blocked[str(item)],
+                        }
+                        for item in raw_ids
+                    ]
             elif method == ReqMethod.AGENT_TEMPLATES_IMPORT_LOCAL:
                 payload = package_manager.import_agent_template(params)
             elif method == ReqMethod.AGENT_TEMPLATES_UPDATE:
@@ -860,13 +882,9 @@ class ManagementRequests:
                 )
                 unload_live = getattr(self._host, "_unload_live_equipment", None)
                 if unload_live is not None:
-                    try:
-                        await unload_live("plugin_packages", runtime_name)
-                    except Exception as unload_exc:  # noqa: BLE001
-                        logger.warning(
-                            "[extension_package_manager] unload before plugin update failed: %s",
-                            unload_exc,
-                        )
+                    # Unload errors propagate: editing a package a live session still
+                    # holds would rewrite files under it.
+                    await unload_live("plugin_packages", runtime_name)
                 payload = package_manager.update_plugin_package(params)
             else:
                 # lifecycle: create → ok + {}

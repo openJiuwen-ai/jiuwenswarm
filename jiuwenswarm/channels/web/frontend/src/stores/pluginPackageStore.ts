@@ -320,7 +320,17 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
           }
         : {}),
     };
-    if (!silent && !append) set({ isLoading: true, error: null });
+    if (!silent && !append) {
+      set((state) => ({
+        isLoading: true,
+        error: null,
+        // A pending page 1 must not be raced by an append against the old window.
+        listMeta: {
+          ...state.listMeta,
+          [seqKey]: { ...EMPTY_PLUGIN_LIST_META },
+        },
+      }));
+    }
     try {
       const freshPackages = await pluginPackagesApi.list(requestParams, '', { refresh: options?.refresh === true });
       if (requestScope !== catalogScope()) return true;
@@ -541,7 +551,14 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   uninstall: async (id: string) => {
     set({ busyId: id, error: null, successMessage: null });
     try {
-      const { notice } = await pluginPackagesApi.uninstall(id);
+      const { notice, results } = await pluginPackagesApi.uninstall(id);
+      // The bulk route answers ok=true with per-item results; a failed item must
+      // not be reported as a successful uninstall.
+      const failure = results?.find((entry) => !entry.ok);
+      if (failure) {
+        set({ busyId: null, error: failure.error || failure.code || '' });
+        return;
+      }
       set((state) => {
         const nextInstalled = { ...state.installed, [id]: false };
         persistLocalState({ installed: nextInstalled });
@@ -566,6 +583,9 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
       const results = response.results ?? [];
       const removed = new Set(results.filter((entry) => entry.ok).map((entry) => entry.id));
       const failed = results.filter((entry) => !entry.ok);
+      const failureText = failed.length
+        ? failed.map((entry) => `${entry.id}: ${entry.error || entry.code || ''}`).join('; ')
+        : null;
       set((state) => {
         const nextInstalled = { ...state.installed };
         const nextDetailCache = { ...state.detailCache };
@@ -579,10 +599,9 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
           packages: state.packages.filter((item) => !removed.has(item.id)),
           localPackages: state.localPackages.filter((item) => !removed.has(item.id)),
           detailCache: nextDetailCache,
-          successMessage: removed.size ? successKey.pluginUninstalled : null,
-          noticeMessage: failed.length
-            ? failed.map((entry) => `${entry.id}: ${entry.error || entry.code || ''}`).join('; ')
-            : response.notice ?? null,
+          successMessage: removed.size && !failed.length ? successKey.pluginUninstalled : null,
+          error: failureText,
+          noticeMessage: failed.length ? null : response.notice ?? null,
         };
       });
       scheduleQuickRefresh();
@@ -620,7 +639,12 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   deletePackage: async (id: string) => {
     set({ busyId: id, error: null, successMessage: null });
     try {
-      const { notice } = await pluginPackagesApi.uninstall(id);
+      const { notice, results } = await pluginPackagesApi.uninstall(id);
+      const failure = results?.find((entry) => !entry.ok);
+      if (failure) {
+        set({ busyId: null, error: failure.error || failure.code || '' });
+        return false;
+      }
       set((state) => {
         const nextInstalled = { ...state.installed, [id]: false };
         const nextDetailCache = { ...state.detailCache };
@@ -658,7 +682,14 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
       };
     });
     try {
-      await pluginPackagesApi.uninstall(id);
+      const { results } = await pluginPackagesApi.uninstall(id);
+      const failure = results?.find((entry) => !entry.ok);
+      if (failure) {
+        // Keep the marker so a later discard can retry the still-present copy.
+        set((state) => ({ importedIds: { ...state.importedIds, [id]: true } }));
+        if (!options?.silent) set({ error: failure.error || failure.code || '' });
+        return;
+      }
       set((state) => {
         const nextInstalled = { ...state.installed, [id]: false };
         persistLocalState({ installed: nextInstalled });

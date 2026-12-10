@@ -908,6 +908,10 @@ async def list_mcps_with_hub(
                 desc=desc,
             )
         except Exception:
+            logger.warning(
+                "[mcp] hub catalogue unavailable; serving builtin cards only",
+                exc_info=True,
+            )
             return CatalogResult(cards.values(), degraded=True)
     fetched_remote = len(remote_items)
     if normalized_query:
@@ -1006,20 +1010,37 @@ def import_local_mcp(path: str) -> dict[str, str]:
         if dest.exists():
             raise ValueError(f"MCP package directory already exists: {package_id}")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            _copytree_without_symlinks(package_root, dest)
-        except Exception:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise
-        from time import time
-
-        upsert_mcp_record(
-            package_id,
-            {},
-            state="registered",
-            integration_type=manifest.integration_type,
-            update_time=int(time() * 1000),
+        # Copy into a hidden staging dir first: a visible half-copied package or a
+        # failed concurrent import must never delete the other request's package.
+        staging_parent = Path(
+            tempfile.mkdtemp(prefix=f".{package_id}.staging-", dir=dest.parent)
         )
+        committed = False
+        try:
+            _copytree_without_symlinks(package_root, staging_parent / package_id)
+            try:
+                (staging_parent / package_id).replace(dest)
+            except OSError as exc:
+                raise ValueError(
+                    f"MCP package directory already exists: {package_id}"
+                ) from exc
+            committed = True
+            from time import time
+
+            upsert_mcp_record(
+                package_id,
+                {},
+                state="registered",
+                integration_type=manifest.integration_type,
+                update_time=int(time() * 1000),
+            )
+        except Exception:
+            # Only the copy this request committed is ours to remove.
+            if committed and dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
+        finally:
+            shutil.rmtree(staging_parent, ignore_errors=True)
     return {"id": package_id, "package_name": package_id}
 
 

@@ -1806,7 +1806,6 @@ def delete_local_mcp_package(name: str) -> dict[str, Any]:
 
     rec = get_mcp_record(n)
     was_connected = bool(rec and rec.get("state") == "connected")
-    remove_mcp_record(n)
     try:
         from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
         CredentialStore().delete_mcp(n)
@@ -1820,6 +1819,11 @@ def delete_local_mcp_package(name: str) -> dict[str, Any]:
     import shutil
 
     shutil.rmtree(package.root, ignore_errors=True)
+    # A leftover directory keeps blocking re-import; report the failure instead of
+    # dropping the record and claiming success.
+    if package.root.exists():
+        raise OSError(f"failed to delete MCP package directory: {n}")
+    remove_mcp_record(n)
     return {"name": n, "removed": True, "was_connected": was_connected}
 
 

@@ -1836,3 +1836,37 @@ async def test_reconcile_failure_does_not_block_the_install(
 
     assert response.ok
     assert (manager.install_dir / "demo.fresh" / "1.0.0").is_dir()
+
+
+@pytest.mark.asyncio
+async def test_batch_uninstall_stops_an_item_whose_disable_failed(monkeypatch) -> None:
+    calls: list[str] = []
+
+    async def fake_cards(_manager):
+        return {"demo.pkg": {"enabled": True}}
+
+    async def fake_dispatch(_manager, method, _parsed, **_kwargs):
+        calls.append(method)
+        if method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value:
+            return {
+                "reports": [
+                    ActivationReport("", "demo.pkg", "set_enabled", "FAILED", None, None)
+                ]
+            }
+        return {"reports": []}
+
+    monkeypatch.setattr(adapter_module, "_system_cards", fake_cards)
+    monkeypatch.setattr(adapter_module, "_dispatch", fake_dispatch)
+
+    payload = await adapter_module._batch_uninstall(
+        SimpleNamespace(),
+        adapter_module._Request(package_ids=("demo.pkg",)),
+        require_all_members=False,
+    )
+
+    assert payload["results"][0]["ok"] is False
+    assert ReqMethod.EXTENSIONS_V2_UNINSTALL.value not in calls
+
+
+def test_package_ids_are_deduplicated_in_order() -> None:
+    assert adapter_module._package_ids(["b", "a", "b"]) == ["b", "a"]

@@ -155,6 +155,12 @@ def reject_package_name(name: Any, kind: str) -> str:
         if kind == "agent_group":
             raise AgentGroupPackageError(error, "AGENT_GROUP_NAME_INVALID")
         raise ValueError(error)
+    # "C:name" is drive-relative on Windows and replaces the base path on join.
+    if PureWindowsPath(raw).drive:
+        error = f"invalid {kind} name (drive): {raw}"
+        if kind == "agent_group":
+            raise AgentGroupPackageError(error, "AGENT_GROUP_NAME_INVALID")
+        raise ValueError(error)
     return raw
 
 
@@ -5048,6 +5054,41 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
     if new_id != package_id:
         manifest["id"] = new_id
 
+    marketplace_entry = next(
+        (
+            entry
+            for entry in read_plugin_marketplace_entries()
+            if entry.get("id") == package_id
+        ),
+        None,
+    )
+    installed = bool(marketplace_entry.get("installed", False)) if marketplace_entry else False
+
+    def _rollback_ledger_rename() -> None:
+        try:
+            _rename_marketplace_entry(
+                _PLUGIN_PACKAGE_KIND,
+                new_id,
+                package_id,
+                fields={"installed": installed, "source": "local"},
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[extension_package_manager] failed to roll back marketplace entry: %s",
+                package_id,
+                exc_info=True,
+            )
+
+    # Move the marketplace entry before touching the package so a ledger failure
+    # cannot leave the files under a new id while the ledger still names the old one.
+    if new_id != package_id:
+        _rename_marketplace_entry(
+            _PLUGIN_PACKAGE_KIND,
+            package_id,
+            new_id,
+            fields={"installed": installed, "source": "local"},
+            update_time=_current_time_ms(),
+        )
     target_dir = pkg_dir
     renamed = False
     if new_id != package_id:
@@ -5056,6 +5097,7 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
             pkg_dir.rename(target_dir)
             renamed = True
         except OSError as exc:
+            _rollback_ledger_rename()
             raise ValueError(f"failed to rename plugin package: {package_id} -> {new_id}") from exc
     manifest_written = False
     try:
@@ -5082,29 +5124,23 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
                     package_id,
                     exc_info=True,
                 )
+        if new_id != package_id:
+            _rollback_ledger_rename()
         raise
 
-    marketplace_entry = next(
-        (
-            entry
-            for entry in read_plugin_marketplace_entries()
-            if entry.get("id") == package_id
-        ),
-        None,
-    )
-    installed = bool(marketplace_entry.get("installed", False)) if marketplace_entry else False
-    if new_id != package_id:
-        _rename_marketplace_entry(
-            _PLUGIN_PACKAGE_KIND,
-            package_id,
-            new_id,
-            fields={"installed": installed, "source": "local"},
-            update_time=_current_time_ms(),
-        )
-    else:
-        upsert_plugin_marketplace_entry(
-            new_id, installed=installed, source="local", update_time=_current_time_ms()
-        )
+    if new_id == package_id:
+        try:
+            upsert_plugin_marketplace_entry(
+                new_id, installed=installed, source="local", update_time=_current_time_ms()
+            )
+        except Exception:  # noqa: BLE001
+            # The package itself is already updated; only its content timestamp is
+            # stale, which must not fail the request.
+            logger.warning(
+                "[extension_package_manager] failed to refresh marketplace entry: %s",
+                package_id,
+                exc_info=True,
+            )
     entry = next(
         (
             item

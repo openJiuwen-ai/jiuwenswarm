@@ -177,3 +177,37 @@ def test_bulk_uninstall_reports_each_item(
     assert by_id["shelf"]["source"] == "builtin"
     assert not (extension_workspace / "plugins" / "plugin_packages" / "local" / "mine").exists()
     assert not shelf.exists()
+
+
+def test_update_plugin_package_rejects_drive_relative_new_id(
+    extension_workspace: Path,
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": []}
+    )
+    root = extension_workspace / "plugins" / "plugin_packages" / "local"
+
+    with pytest.raises(ValueError, match="drive"):
+        catalog.update_plugin_package({"id": "mine", "new_id": "C:escaped", "mcps": []})
+
+    assert (root / "mine").is_dir()
+
+
+def test_update_plugin_package_keeps_files_when_the_ledger_write_fails(
+    extension_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": []}
+    )
+    root = extension_workspace / "plugins" / "plugin_packages" / "local"
+
+    def fail_rename(*_args, **_kwargs):
+        raise OSError("ledger unavailable")
+
+    monkeypatch.setattr(catalog, "_rename_marketplace_entry", fail_rename)
+
+    with pytest.raises(OSError, match="ledger unavailable"):
+        catalog.update_plugin_package({"id": "mine", "new_id": "renamed", "mcps": []})
+
+    assert (root / "mine").is_dir()
+    assert not (root / "renamed").exists()
