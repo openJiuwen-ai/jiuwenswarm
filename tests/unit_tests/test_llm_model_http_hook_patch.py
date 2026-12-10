@@ -683,8 +683,21 @@ def test_model_credential_fingerprint_prefers_request_level_auth() -> None:
     assert source == "scheduletask"
 
 
-def test_model_credential_fingerprint_reports_missing_auth() -> None:
+def test_model_credential_fingerprint_reports_bearer_api_key() -> None:
+    """Real api_key models auth via the SDK's Bearer header, not custom_headers."""
     mcc = SimpleNamespace(custom_headers={}, api_key="real-key-not-maas")
+    fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
+        mcc, {}
+    )
+    assert fp == patch_mod.credential_fingerprint("real-key-not-maas")
+    assert (scheme, source) == ("Bearer", "")
+
+
+def test_model_credential_fingerprint_reports_missing_auth() -> None:
+    """Only a placeholder key without scoped overlay is genuinely missing auth."""
+    mcc = SimpleNamespace(
+        custom_headers={}, api_key=patch_mod._HUAWEI_MAAS_PLACEHOLDER_API_KEY
+    )
     fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
         mcc, {}
     )

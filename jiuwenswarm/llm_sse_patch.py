@@ -1005,11 +1005,38 @@ def _model_credential_fingerprint(
         auth = _resolve_model_client_authorization(model_client_config)
 
     request_source = str(headers.get("x-request-source") or "")
-    if auth is None:
-        return "none", "", request_source
-    value = auth[1]
-    scheme = value.split(" ", 1)[0] if " " in value else ""
-    return credential_fingerprint(value), scheme, request_source
+    if not request_source:
+        # The scoped MaaS fallback carries X-Request-Source next to
+        # Authorization; read it so scheduled traffic stays attributable even
+        # when only the overlay (not custom_headers) holds the tip headers.
+        try:
+            from jiuwenswarm.common.local_env_config import read_default_headers
+
+            scoped_headers = read_default_headers() or {}
+            request_source = next(
+                (
+                    str(value)
+                    for key, value in scoped_headers.items()
+                    if str(key).lower() == "x-request-source"
+                ),
+                "",
+            )
+        except Exception:  # noqa: BLE001 - observability must not block the call
+            request_source = ""
+
+    if auth is not None:
+        value = auth[1]
+        scheme = value.split(" ", 1)[0] if " " in value else ""
+        return credential_fingerprint(value), scheme, request_source
+
+    # Real api_key models (third-party OpenAI-compatible endpoints) send
+    # ``Authorization: Bearer <api_key>`` via the SDK; the Authorization
+    # header itself is never in custom_headers. Fingerprint the key so these
+    # calls are not misreported as "credential missing".
+    api_key = str(getattr(model_client_config, "api_key", "") or "").strip()
+    if api_key and api_key != _HUAWEI_MAAS_PLACEHOLDER_API_KEY:
+        return credential_fingerprint(api_key), "Bearer", request_source
+    return "none", "", request_source
 
 
 async def _trigger_before_model_http(client: Any, kwargs: dict) -> None:
