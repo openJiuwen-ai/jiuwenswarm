@@ -1428,6 +1428,27 @@ class AgentRuntime:
         )
         return is_single_agent_mode(deprecate_mode(canonical))
 
+    @staticmethod
+    def _durable_session_exists(session_id: str | None) -> bool:
+        """Read-only durable existence probe for ownership-loss recovery.
+
+        A supervisor worker restart wipes the in-memory ownership while the
+        durable Session stays valid; this distinguishes an orphaned real
+        Session (safe to re-adopt / degrade) from a fabricated session_id
+        (must keep the rejection semantics — never spin up an agent for it).
+        """
+        if not str(session_id or "").strip():
+            return False
+        try:
+            from jiuwenswarm.server.runtime.session.session_metadata import (
+                get_session_metadata,
+            )
+
+            metadata = get_session_metadata(session_id, enable_writeback=False)
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(metadata)
+
     async def _prepare_chat_turn(
         self,
         request: AgentRequest,
@@ -2713,6 +2734,14 @@ class AgentRuntime:
             set_runtime_context,
         )
 
+        # Ownership is a *pre-claim* fact: `_normalize_chat_after_claim` claims the
+        # Session into this Runtime, after which `snapshot_session` is always
+        # non-None and the orphaned-input degradation below could never trigger.
+        orphaned_at_entry = bool(
+            request.session_id
+            and self._is_session_input_request(request)
+            and self._session_coordinator.snapshot_session(request.session_id) is None
+        )
         request, metadata = await self._normalize_chat_after_claim(request)
 
         refusal = self._swarm_npc_chat_refusal(request, metadata)
@@ -2726,6 +2755,7 @@ class AgentRuntime:
         self._validate_permission_answer(request)
         self._validate_answer_source(request)
         is_session_input = self._is_session_input_request(request)
+        degraded_from_session_input = False
         is_team_session_message = (
             self._request_targets_team(request)
             and self._team_session_message_id(request) is not None
@@ -2740,12 +2770,49 @@ class AgentRuntime:
             ):
                 raise ValueError("session input requires a supported single-agent Session")
             snapshot = self._session_coordinator.snapshot_session(request.session_id)
-            if snapshot is None:
+            if orphaned_at_entry and self._durable_session_exists(request.session_id):
+                # A supervisor-managed worker restart wipes this Runtime's
+                # in-memory ownership while the durable Session stays valid;
+                # the gateway keeps labelling the next message steer/follow_up
+                # because its busy bookkeeping outlives the worker. A
+                # supplemental input with no live execution is meaningless —
+                # deliver it as an ordinary turn of the same session instead
+                # of failing with a bare RuntimeError (#6860).
+                params = dict(request.params)
+                params.pop("input_mode", None)
+                params.pop("runtime_mode", None)
+                request = replace(request, params=params)
+                is_session_input = False
+                degraded_from_session_input = True
+                logger.warning(
+                    "[AgentRuntime] orphaned session input degraded to an ordinary turn "
+                    "session=%s request_id=%s",
+                    request.session_id,
+                    request.request_id,
+                )
+            elif snapshot is None:
                 raise RuntimeStateError("session is not owned by this Runtime")
             if snapshot and snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
         await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
+        if degraded_from_session_input and request.is_stream:
+            from jiuwenswarm.runtime.events import RuntimeEvent
+
+            # Mirror the idle session-input disposition: tell the stream client the
+            # supplemental input was accepted as an ordinary chat turn before any
+            # ordinary output arrives.
+            yield RuntimeEvent(
+                request_id=request.request_id,
+                channel_id=request.channel_id or "default",
+                session_id=request.session_id,
+                payload={
+                    "event_type": "runtime.accepted",
+                    "request_id": request.request_id,
+                    "session_id": request.session_id,
+                    "input_delivery": "chat",
+                },
+            )
         if (
             work_kind is SessionWorkKind.CONTROL_INPUT
             and self._defer_stale_ask_user_to_chat(request)
