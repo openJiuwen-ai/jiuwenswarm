@@ -51,11 +51,11 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ArtifactsPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ChatPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket](#module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket) |
+| [jiuwenswarm/channels/web/frontend/src/components/CronPanel](#module-jiuwenswarm-channels-web-frontend-src-components-CronPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/DesktopBrowserPane](#module-jiuwenswarm-channels-web-frontend-src-components-DesktopBrowserPane) |
 | [jiuwenswarm/channels/web/frontend/src/components/InteractionSlot](#module-jiuwenswarm-channels-web-frontend-src-components-InteractionSlot) |
 | [jiuwenswarm/channels/web/frontend/src/components/PersonalContext/AddContentDrawer.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-PersonalContext-AddContentDrawer-tsx) |
 | [jiuwenswarm/channels/web/frontend/src/components/SkillGraphPanel/index.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-SkillGraphPanel-index-tsx) |
-| [jiuwenswarm/channels/web/frontend/src/components/CronPanel](#module-jiuwenswarm-channels-web-frontend-src-components-CronPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/SkillPanel](#module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/UpdatePanel](#module-jiuwenswarm-channels-web-frontend-src-components-UpdatePanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/teamArea/SwarmflowGraphView.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-teamArea-SwarmflowGraphView-tsx) |
@@ -238,6 +238,7 @@ generated: true
 | [B_20261128_1329_group-reinstall-team-memory](jiuwenswarm/server/runtime/agent_adapter/B_20261128_1329_group-reinstall-team-memory.md) | B | 专家团重装后恢复团队记忆访问 | zhengpeng | 无独立 D：沿用稳定团队身份和显式成员管理契约。 |
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-plugins"></a>
 
@@ -343,6 +344,7 @@ generated: true
 | [B_20261208_0913_7871-team-stream-cleanup](jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
 | [B_20261208_1446_team-pause-mailbox-round-fence](jiuwenswarm/B_20261208_1446_team-pause-mailbox-round-fence.md) | B | 团队暂停被回合围栏误拒：mailbox 驱动轮不在围栏快照口径内 | zhanglongmin | 无独立 D：无独立设计文档；依据运行日志时间线与代码逐跳核实定位。围栏机制来源于 B_20261121_1545_team-pause-teardown-admission-race（e4ce18dedd），本次不改变其防误杀语义，仅补全围栏快照对"回合世界"的采集口径。 |
 | [B_20261208_2127_enterprise-team-model-selection](jiuwenswarm/server/runtime/agent_adapter/B_20261208_2127_enterprise-team-model-selection.md) | B | 企业版 Team 模型选择被本地目录 restore 成幽灵模型 | zmingh | 无独立 D：无独立 D；修复分两半：网关侧见 agent-gateway 仓 B_20261208_2134（企业模型目录，前端拿到正确模板 UUID）；本仓承担服务端选择透传主体修复。 |
+| [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 
 <a id="module-jiuwenswarm-agents-swarm"></a>
 
@@ -514,6 +516,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1126_file-size-unit-carry-residual](jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-ArtifactsPanel"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel
@@ -540,6 +543,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261126_1055_file-size-unit-rounding](jiuwenswarm/channels/web/B_20261126_1055_file-size-unit-rounding.md) | B | 文件大小在单位边界显示为 1024K/1024M | openjiuwen_ai | 无独立 D：前端展示层单位进位缺陷，无独立设计方案，按 Issue |
 | [B_20261130_1129_plugin-uninstall-confirm-busy](jiuwenswarm/channels/web/frontend/B_20261130_1129_plugin-uninstall-confirm-busy.md) | B | 插件卸载确认弹窗飞行中可重复提交 | gunner_beat | 无独立 D：对既有确认弹窗契约的局部补齐（busy 透传对齐 MCP 详情页同款），无跨模块契约变化，无独立设计。 |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-components-CronPanel"></a>
+
+## jiuwenswarm/channels/web/frontend/src/components/CronPanel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261201_1753_cron-expression-tab-draft](jiuwenswarm/channels/web/frontend/B_20261201_1753_cron-expression-tab-draft.md) | B | 定时任务切换执行计划标签时恢复手写 Cron 表达式 | taozhenyu | 无独立 D：补齐执行计划编辑器的标签页草稿行为，沿用已有表单和调度协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-DesktopBrowserPane"></a>
 
@@ -573,14 +584,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261208_1104_panel-misc-batch6](jiuwenswarm/channels/web/frontend/B_20261208_1104_panel-misc-batch6.md) | B | 批6 面板杂项四缺陷（日期 RangeError、图视图懒拉正文、页签丢草稿、rAF 空转） | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批6）执行，无新增设计文档。 |
-
-<a id="module-jiuwenswarm-channels-web-frontend-src-components-CronPanel"></a>
-
-## jiuwenswarm/channels/web/frontend/src/components/CronPanel
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [B_20261201_1753_cron-expression-tab-draft](jiuwenswarm/channels/web/frontend/B_20261201_1753_cron-expression-tab-draft.md) | B | 定时任务切换执行计划标签时恢复手写 Cron 表达式 | taozhenyu | 无独立 D：补齐执行计划编辑器的标签页草稿行为，沿用已有表单和调度协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
@@ -736,12 +739,9 @@ generated: true
 | [B_20261203_1615_rea-linux-runtime-and-entry](jiuwenswarm/common/B_20261203_1615_rea-linux-runtime-and-entry.md) | B | REA 在 Linux 使用兼容的受管 Node 运行时并隐藏未验证入口 | zhongxiaotian | 无独立 D：小范围修复现有 REA 安装清单、宿主平台配置契约与入口可见性，无独立设计。 |
 | [B_20261207_1815_file-project-rail-boundaries](jiuwenswarm/B_20261207_1815_file-project-rail-boundaries.md) | B | URL 导入、项目授权根与 Rail 扩展执行边界修复 | wudawei | 无独立 D：本次依据外部 POC F-002、F-003、F-006、F-015、F-016 对现有文件与扩展入口作安全修复，无独立设计文档。 |
 | [B_20261207_2317_ptc-ci-runtime-boundaries](jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
-| [B_20261209_1453_enterprise_export_download_routing_triple](jiuwenswarm/common/B_20261209_1453_enterprise_export_download_routing_triple.md) | B | 企业版资产导出签发 verified 下载并补齐路由三元组 | whds5279 | 无独立 D：与 agent-gateway B_20261209_1436_enterprise_export_download 配套。企业导出避开 AgentOS 路径根，并把 group/bot/user 写入短效 URL。 |
-| [B_20261128_1100_legacy-skill-graph-migration](jiuwenswarm/runtime/B_20261128_1100_legacy-skill-graph-migration.md) | B | 升级后导入旧版技能图谱 | lin-xiaoyu | 无独立 D：恢复技能图谱的升级兼容，由现有 Core 发布流程维护新版图谱。 |
-| [B_20261129_1726_builtin-skill-duplicate-install](jiuwenswarm/server/runtime/skill/B_20261129_1726_builtin-skill-duplicate-install.md) | B | 外部技能可与内置子技能同名安装 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](../designs/active/D-20261103-1123-builtin-skill-catalog/design.md) |
-| [B_20261130_1120_rea-assigned-issue-closure](jiuwenswarm/channels/web/B_20261130_1120_rea-assigned-issue-closure.md) | B | 负责人名下 REA issue 批次核验与残留修复 | zhongxiaotian | 无独立 D：批次内均为既有 REA 安装、状态投影和输入协议缺陷修复，不改变能力卡分组、安装模式或平台支持规则。 |
-| [B_20261130_1528_rea-macos-clean-install-and-empty-ask](jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
 | [B_20261208_1704_login-model-same-name](jiuwenswarm/common/B_20261208_1704_login-model-same-name.md) | B | 登录免费模型与自配模型同名时并存 | zhangfuzhi | 无独立 D：局部修复登录模型与自配模型的合并规则，沿用按名字选登录模型、请求级凭据的既有契约，没有独立设计。 |
+| [B_20261209_1453_enterprise_export_download_routing_triple](jiuwenswarm/common/B_20261209_1453_enterprise_export_download_routing_triple.md) | B | 企业版资产导出签发 verified 下载并补齐路由三元组 | whds5279 | 无独立 D：与 agent-gateway B_20261209_1436_enterprise_export_download 配套。企业导出避开 AgentOS 路径根，并把 group/bot/user 写入短效 URL。 |
+| [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -754,6 +754,7 @@ generated: true
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261207_2317_ptc-ci-runtime-boundaries](jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
+| [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 
 <a id="module-jiuwenswarm-common-credentials"></a>
 
@@ -1102,6 +1103,7 @@ generated: true
 | [B_20261207_2317_ptc-ci-runtime-boundaries](jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [B_20261208_0913_7871-team-stream-cleanup](jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
 | [B_20261208_2127_enterprise-team-model-selection](jiuwenswarm/server/runtime/agent_adapter/B_20261208_2127_enterprise-team-model-selection.md) | B | 企业版 Team 模型选择被本地目录 restore 成幽灵模型 | zmingh | 无独立 D：无独立 D；修复分两半：网关侧见 agent-gateway 仓 B_20261208_2134（企业模型目录，前端拿到正确模板 UUID）；本仓承担服务端选择透传主体修复。 |
+| [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 

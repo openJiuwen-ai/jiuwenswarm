@@ -68,6 +68,47 @@ def test_resolver_new_session_falls_back_to_yaml_without_policy_default(monkeypa
     assert result["enable_swarmflow"] is True
 
 
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_config_yaml_string_false_disables(monkeypatch, value) -> None:
+    """A quoted YAML ``"false"`` must switch swarmflow off, not on."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    config = {"modes": {"team": {"jiuwen_team": {"enable_swarmflow": value}}}}
+    result = team_helpers._resolve_session_swarmflow_config({}, config, session_id="s1")
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_request_params_string_false_disables(monkeypatch, value) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {"enable_swarmflow": value}, _config_base(), session_id="s1",
+    )
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_resolver_persisted_string_false_disables(monkeypatch, value) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(
+        team_helpers,
+        "restore_session_swarmflow_config",
+        lambda sid: {"enable_swarmflow": value},
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {}, _config_base(enable_swarmflow=True), session_id="s1",
+    )
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is False
+
+
 def test_resolver_gate_forces_disable_when_forbidden(monkeypatch) -> None:
     """企业 allowed=false 时,即使请求要求开启也强制关闭,但保留用户意图。"""
     monkeypatch.setattr(

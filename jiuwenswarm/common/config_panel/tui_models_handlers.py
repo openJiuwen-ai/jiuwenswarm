@@ -42,6 +42,7 @@ from openjiuwen.rsi.harness_rsi.auto_harness.schema import load_auto_harness_con
 from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _duplicate_api_key_matches,
+    coerce_config_bool,
     get_available_models,
     get_config,
     get_config_raw,
@@ -988,7 +989,7 @@ async def config_validate_model_handler(
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
     verify_ssl: bool | None = None
     if "verify_ssl" in params:
-        verify_ssl = bool(params.get("verify_ssl"))
+        verify_ssl = coerce_config_bool(params.get("verify_ssl"), False)
     # 与 Web 侧同口径：草稿方言优先，无草稿时按 api_base host 推断已知自建
     # 网关（同保存路径），仍未命中则回退持久化条目的方言，保证探测与
     # 保存后的对话走同一条 core 路由。

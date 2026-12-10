@@ -45,6 +45,21 @@ def test_add_new_lands_in_state_json(tmp_path: Path) -> None:
         assert all(s.get("name") != "new-mcp" for s in servers)
 
 
+def test_add_string_false_enabled_stays_disabled(tmp_path: Path) -> None:
+    """An RPC string ``"false"`` must disable the record, not enable it."""
+    with (
+        patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path),
+        patch("jiuwenswarm.common.config.CONFIG_YAML_PATH", tmp_path / "config.yaml"),
+    ):
+        cfg.dump_yaml_round_trip(tmp_path / "config.yaml", {"mcp": {"servers": []}})
+        entry, created = cfg.upsert_mcp_server(
+            {**_entry("string-false"), "enabled": "false"}
+        )
+        assert created is True
+        assert entry["enabled"] is False
+        assert ss.get_mcp_record("string-false")["enabled"] is False
+
+
 def test_add_existing_in_config_yaml_updates_in_place(tmp_path: Path) -> None:
     """A name already in config.yaml (legacy stock) is updated in place — it
     does NOT migrate to state.json. The source stays where the user put it."""

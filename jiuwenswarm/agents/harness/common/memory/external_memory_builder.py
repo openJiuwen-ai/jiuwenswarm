@@ -16,6 +16,8 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
+from jiuwenswarm.common.config import coerce_config_bool
+
 from .external_memory_config import (
     build_openjiuwen_provider_config,
     get_external_memory_config,
@@ -105,7 +107,7 @@ def _build_mem0_provider(ext_cfg: Dict[str, Any]):
     api_key = mem0_cfg.get("api_key") or os.environ.get("MEM0_API_KEY", "")
     user_id = mem0_cfg.get("user_id") or os.environ.get("MEM0_USER_ID", "jiuwenswarm-user")
     agent_id = mem0_cfg.get("agent_id") or os.environ.get("MEM0_AGENT_ID", "jiuwenswarm")
-    rerank = bool(mem0_cfg.get("rerank", True))
+    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), True)
 
     provider = Mem0MemoryProvider(
         api_key=api_key,
@@ -240,8 +242,8 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     mode = str(j_cfg.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "server")).strip().lower()
     tenant_id = j_cfg.get("tenant_id") or os.environ.get("JIUWEN_MEMORY_TENANT_ID", "default")
     user_id = j_cfg.get("user_id") or os.environ.get("JIUWEN_MEMORY_USER_ID", "")
-    infer_turns = bool(j_cfg.get("infer_turns", True))
-    save_assistant_turns = bool(j_cfg.get("save_assistant_turns", False))
+    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), True)
+    save_assistant_turns = coerce_config_bool(j_cfg.get("save_assistant_turns", False), False)
 
     if mode == "sdk":
         # jiuwen.sdk holds the flat kv/vector/db backend selection; LLM and
