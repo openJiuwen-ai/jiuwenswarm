@@ -8,6 +8,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ from openjiuwen.core.session.agent_team import create_agent_team_session
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.inmemory import InMemoryCheckpointer
 from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointer
+from openjiuwen.core.session.checkpointer.step_delta import build_step_snapshot, restore_full_state
 from openjiuwen.core.session.internal.agent_team import AgentTeamSession as NativeTeamSession
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
@@ -36,6 +38,7 @@ from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
     team_spawn_tasks_drained,
 )
 from jiuwenswarm.common.tool_display import extract_call_goal
+from jiuwenswarm.runtime.context_checkpointer import ContextCheckpointer
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
     _SUPERSEDED, _permission_entries, _same_restored_tool_calls,
     discard_pending_permission_interrupt_for_target, discard_restored_permission_batch,
@@ -54,6 +57,31 @@ CUTOVER_KEY = "jiuwenswarm_team_permission_cutover_v1"
 PROOF_KEY = "jiuwenswarm_team_permission_cutover_proof_v1"
 
 MemberBatches = Mapping[str, tuple[str, Sequence[ToolInvocationKeyV1]]]
+
+
+@dataclass(frozen=True)
+class _ColdFinalStep:
+    member_name: str
+    key: tuple[str, str]
+    generation: int | None
+    writer: Any
+    track: Any
+    baseline: dict
+    sequence: int
+    last_kind: str | None
+    prepared: dict
+    pending: frozenset[str]
+
+    def writer_is_unchanged(self) -> bool:
+        track = self.writer._step_storage._tracks.get(self.key)  # pylint: disable=protected-access
+        if track is not self.track:
+            return False
+        return track.baseline is self.baseline and track.next_seq == self.sequence and track.last_kind == self.last_kind
+
+
+def _member_writer(child):
+    checkpointer = child._inner.checkpointer()  # pylint: disable=protected-access
+    return checkpointer.delegate if isinstance(checkpointer, ContextCheckpointer) else checkpointer
 
 
 async def prepare_team_permission_recovery(
@@ -94,7 +122,7 @@ async def prepare_team_permission_recovery(
             def assert_cold_owner() -> None:
                 if current_state() is not state or state.paused_intent is not None:
                     raise ValueError("team_permission_recovery_session_changed")
-                if not state.recover_checkpoints or request_id not in state.request_ids:
+                if not state.recover_checkpoints or request_id not in state.request_ids or state.team_name != team_name:
                     raise ValueError("team_permission_recovery_session_changed")
 
             await retire_abandoned_teammate_approvals(state, team_spec, assert_cold_owner=assert_cold_owner)
@@ -165,12 +193,15 @@ async def retire_abandoned_teammate_approvals(state, team_spec, *,
                                              assert_cold_owner: Callable[[], None] | None = None) -> None:
     """Use the same member checkpoint and context boundary as SDK startup."""
     session_id, team_name = state.session_id, state.team_name
+    witness = getattr(state, "cold_final_step", None)
     token = set_session_id(session_id)
     try:
         db = get_shared_db(team_spec.resolve_db_config())
         await db.initialize()
         team = await db.team.get_team(team_name)
         if team is None:
+            if witness is not None:
+                raise ValueError("team_permission_recovery_checkpoint_changed")
             # Core can stop a Leader before BuildTeam creates any teammate rows.
             _pending_create_leader(await _read_team_namespace(session_id, team_name), team_name)
             return
@@ -178,9 +209,17 @@ async def retire_abandoned_teammate_approvals(state, team_spec, *,
         counts = Counter(card.id for _, card in cards)
         parent = create_agent_team_session(session_id=session_id)
         await parent.pre_run()
+        reconciled = None
+        if witness is not None:
+            if assert_cold_owner is None or witness.generation != state.generation:
+                raise ValueError("team_permission_recovery_session_changed")
+            reconciled = await _reconcile_final_step(state, witness, cards, counts, parent, db,
+                                                    team.leader_member_name, assert_cold_owner)
         for member, card in cards:
             # SDK stores the leader's roster row as a teammate in autonomous Teams.
             if member.role != TeamRole.TEAMMATE or member.member_name == team.leader_member_name:
+                continue
+            if (member.member_name, card.id) == reconciled:
                 continue
             child = parent.create_agent_session(card=card, member_name=member.member_name, share_stream_writer=False)
             await child.pre_run()
@@ -204,14 +243,16 @@ async def retire_abandoned_teammate_approvals(state, team_spec, *,
                 continue
             if counts[card.id] != 1 or not _is_retirable_batch(interruption, card.id) or smart_calls & answerable:
                 raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
-            await _discard_checkpoint(child, session_id, assert_cold_owner=assert_cold_owner)
+            await _discard_checkpoint(child, session_id, assert_cold_owner=assert_cold_owner,
+                                      cold_state=state, member_name=member.member_name)
             logger.info("Retired abandoned Team member Smart approval batch")
     finally:
         reset_session_id(token)
 
 
 async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prepare_commit=None,
-                              assert_cold_owner: Callable[[], None] | None = None) -> None:
+                              assert_cold_owner: Callable[[], None] | None = None,
+                              cold_state: TeamSmartPermissionSession | None = None, member_name: str = "") -> None:
     engine = ContextEngine()
     for context_id in child.get_state("context") or ():
         await engine.create_context(session=child, context_id=context_id)
@@ -239,7 +280,7 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
             raise ValueError("team_permission_recovery_context_unavailable")
         bind_recovery_boundary(context, snapshot.cursor, snapshot.covered_requests)
     if partial:
-        await _retire_partially_completed_batch(wrapper, context, session_id, assert_cold_owner)
+        await _retire_partially_completed_batch(wrapper, context, session_id, assert_cold_owner, cold_state, member_name)
         return
     await discard_restored_permission_batch(wrapper, session_id, session_id)
     if prepare_commit is None:
@@ -295,7 +336,8 @@ def _completed_batch_tail(interruption, messages: list, session_id: str) -> list
 
 
 async def _retire_partially_completed_batch(wrapper, context, session_id: str,
-                                            assert_owner: Callable[[], None]) -> None:
+                                            assert_owner: Callable[[], None], cold_state: TeamSmartPermissionSession,
+                                            member_name: str) -> None:
     child = wrapper.loop_session
     interruption = child.get_state(INTERRUPTION_KEY)
     preserved = _completed_batch_tail(interruption, list(context.get_messages() or ()), session_id)
@@ -311,7 +353,10 @@ async def _retire_partially_completed_batch(wrapper, context, session_id: str,
     if not await discard_pending_permission_interrupt_for_target(wrapper, session_id, session_id):
         raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
 
+    witness = None
+
     def prepare_commit() -> None:
+        nonlocal witness
         assert_owner()
         messages = child.get_state("context")[context.context_id()]["messages"]
         tail = messages[-(len(preserved) + len(pending)):]
@@ -320,9 +365,23 @@ async def _retire_partially_completed_batch(wrapper, context, session_id: str,
                 or {m.tool_call_id for m in cancelled
                     if isinstance(m, ToolMessage) and m.content == _SUPERSEDED} != pending):
             raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+        if witness is None:
+            writer = _member_writer(child)
+            if isinstance(writer, PersistenceCheckpointer):
+                key = (session_id, agent_id)
+                track = writer._step_storage._tracks.get(key)  # pylint: disable=protected-access
+                if track is not None and track.baseline is not None and track.last_kind != "final":
+                    prepared = build_step_snapshot(child._inner.state().get_state())  # pylint: disable=protected-access
+                    witness = _ColdFinalStep(member_name, key, cold_state.generation, writer, track, track.baseline,
+                                             track.next_seq, track.last_kind, prepared, frozenset(pending))
 
-    saved = await save_context_snapshot(context_engine=wrapper.react_agent.context_engine, session=child,
-                                        finish_agent_steps=True, prepare_commit=prepare_commit)
+    try:
+        saved = await save_context_snapshot(context_engine=wrapper.react_agent.context_engine, session=child,
+                                            finish_agent_steps=True, prepare_commit=prepare_commit)
+    except BaseException:
+        if witness is not None and cold_state.recover_checkpoints and witness.writer_is_unchanged():
+            cold_state.cold_final_step = witness
+        raise
     if not saved:
         raise ValueError("team_permission_recovery_checkpoint_unavailable")
     durable = await _read_member_state(session_id, agent_id)
@@ -344,8 +403,6 @@ def _digest(value: Any) -> str:
 
 def _checkpoint_reader(*, allow_memory: bool = False, readonly: bool = False):
     """Read the effective store with fresh native storage/step readers."""
-    from jiuwenswarm.runtime.context_checkpointer import ContextCheckpointer
-
     writer = CheckpointerFactory.get_checkpointer()
     delegate = writer.delegate if isinstance(writer, ContextCheckpointer) else writer
     if isinstance(delegate, PersistenceCheckpointer):
@@ -367,13 +424,17 @@ def _checkpoint_reader(*, allow_memory: bool = False, readonly: bool = False):
     raise ValueError("team_permission_recovery_persistent_reader_required")
 
 
-async def _read_member_state(
-    session_id: str, agent_id: str, *, allow_memory: bool = False, readonly: bool = False,
-) -> dict[str, Any]:
+async def _read_member_state(session_id: str, agent_id: str, *, allow_memory: bool = False,
+                             readonly: bool = False) -> dict[str, Any]:
+    reader = _checkpoint_reader(allow_memory=allow_memory, readonly=readonly)
+    native = await _replay_member(reader, session_id, agent_id, readonly=readonly)
+    return deepcopy(native.state().get_global(None))
+
+
+async def _replay_member(reader, session_id: str, agent_id: str, *, readonly: bool = False):
     from openjiuwen.core.session import Config
     from openjiuwen.core.session.internal.agent import AgentSession
 
-    reader = _checkpoint_reader(allow_memory=allow_memory, readonly=readonly)
     native = AgentSession(session_id=session_id, config=Config(), checkpointer=reader,
                           card=AgentCard(id=agent_id, name=agent_id))
     if readonly and isinstance(reader, PersistenceCheckpointer):
@@ -385,7 +446,54 @@ async def _read_member_state(
         ):
             raise ValueError("team_permission_recovery_member_checkpoint_invalid")
     await reader.pre_agent_execute(native, None)
-    return deepcopy(native.state().get_global(None))
+    return native
+
+
+async def _reconcile_final_step(state, witness, cards, counts, parent, db, leader_name,
+                                assert_owner) -> tuple[str, str] | None:
+    session_id, agent_id = witness.key
+    changed = "team_permission_recovery_checkpoint_changed"
+    matches = [(member, card) for member, card in cards if member.member_name == witness.member_name]
+    if len(matches) != 1 or session_id != state.session_id or counts[agent_id] != 1:
+        raise ValueError(changed)
+    member, card = matches[0]
+    if card.id != agent_id or member.role != TeamRole.TEAMMATE or member.member_name == leader_name:
+        raise ValueError(changed)
+    child = parent.create_agent_session(card=card, member_name=member.member_name, share_stream_writer=False)
+    assert_owner()
+    if _member_writer(child) is not witness.writer or not witness.writer_is_unchanged():
+        raise ValueError(changed)
+    reader = _checkpoint_reader(readonly=True)
+    native = await _replay_member(reader, session_id, agent_id, readonly=True)
+    track = reader._step_storage._tracks.get(witness.key)  # pylint: disable=protected-access
+    assert_owner()
+    if track is None or not witness.writer_is_unchanged():
+        raise ValueError(changed)
+    replayed = restore_full_state(track.baseline)
+    if track.next_seq == witness.sequence and track.last_kind == witness.last_kind:
+        if replayed != restore_full_state(witness.baseline):
+            raise ValueError(changed)
+        state.cold_final_step = None
+        return None
+    if track.next_seq != witness.sequence + 1 or track.last_kind != "final" or track.status != "idle":
+        raise ValueError(changed)
+    persisted = native.state().get_global(None)
+    if track.resume is not None or persisted.get(INTERRUPTION_KEY) is not None:
+        raise ValueError(changed)
+    if replayed != restore_full_state(witness.prepared):
+        raise ValueError(changed)
+    snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, persisted.get(SNAPSHOT_KEY))
+    delivered = await _delivered_answers(db, state.team_name, member.member_name, leader_name)
+    scope = state.members.get(card.id)
+    live = scope.queue.snapshot_scope(root_session_id=session_id) if scope is not None else ()
+    assert_owner()
+    if snapshot is None or not witness.writer_is_unchanged() or witness.pending & delivered:
+        raise ValueError(changed)
+    if any(key.tool_call_id in witness.pending for key in live):
+        raise ValueError(changed)
+    witness.writer._step_storage._tracks[witness.key] = track  # pylint: disable=protected-access
+    state.cold_final_step = None
+    return member.member_name, agent_id
 
 
 async def _read_team_state(session_id: str) -> dict[str, Any]:

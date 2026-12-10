@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -110,15 +111,16 @@ async def partial_checkpoint(request, monkeypatch, sqlite_checkpoint):
     async def read():
         return await recovery._read_member_state(session_id, agent_id)
 
-    async def prepare():
+    async def prepare(request_id="continue"):
         async with manager.get_startup_lock(session_id):
-            return await recovery.prepare_team_permission_recovery(manager, session_id, team_name, spec, "continue")
+            return await recovery.prepare_team_permission_recovery(manager, session_id, team_name, spec, request_id)
 
     original = await read()
     assert original[INTERRUPTION_KEY].interrupted_tools.keys() == entries.keys()
     return SimpleNamespace(
         read=read, prepare=prepare, session_id=session_id, manager=manager, writer=writer,
         original=original, assistant=assistant, result=result, wait_id=waiting.id,
+        state=state, card=card, agent_id=agent_id, db=db, answer=answer,
     )
 
 
@@ -224,3 +226,112 @@ async def test_cold_start_reads_final_step_after_blob_failure(partial_checkpoint
     committed = await _assert_cleaned(harness)
     await harness.prepare()
     assert await _assert_cleaned(harness) == committed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial_checkpoint", ["steps"], indirect=True)
+@pytest.mark.parametrize("outcome", ["before_write", "after_write", "late_answer", "missing_member",
+                                     "missing_snapshot", "different_sequence", "different_state",
+                                     "ownership_changed", "read_failure"])
+async def test_cold_start_reconciles_only_the_attempted_final_step(partial_checkpoint, monkeypatch, outcome):
+    harness = partial_checkpoint
+    writer = harness.writer
+    store = writer._kv_store
+    steps = writer._step_storage
+    key = (harness.session_id, harness.agent_id)
+    set_value = store.set
+
+    async def fail_final_step(name, value):
+        if name != steps._key(*key, steps._tracks[key].next_seq) or steps._deserialize(value).kind != "final":
+            return await set_value(name, value)
+        if outcome != "before_write":
+            await set_value(name, value)
+        raise OSError("final step acknowledgement lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "set", fail_final_step)
+        with pytest.raises(OSError, match="final step acknowledgement lost"):
+            await harness.prepare()
+
+    witness = harness.state.cold_final_step
+    assert witness.track is steps._tracks[key]
+    assert witness.track.next_seq == witness.sequence
+    prefix = steps._prefix(*key)
+    saved_steps = await store.get_by_prefix(prefix)
+    sibling_key = (harness.session_id, "sibling")
+    sibling_track = type(witness.track)(next_seq=7)
+    monkeypatch.setitem(steps._tracks, sibling_key, sibling_track)
+    committed = await harness.read()
+    if outcome == "before_write":
+        assert committed == harness.original
+    else:
+        assert committed == await _assert_cleaned(harness)
+
+    harness.state.request_ids.append("retry")
+    harness.state.revision += 1
+    with monkeypatch.context() as patch:
+        if outcome == "late_answer":
+            patch.setattr(harness.db.message.get_messages, "return_value", [harness.answer])
+        if outcome == "missing_member":
+            patch.setattr(harness.db.member.get_team_members, "return_value", [])
+        if outcome == "missing_snapshot":
+            patch.setattr(recovery, "load_checkpoint_snapshot", lambda *_: None)
+        if outcome == "different_sequence":
+            final = steps._deserialize(saved_steps[steps._key(*key, witness.sequence)])
+            await set_value(steps._key(*key, witness.sequence + 1), steps._serialize(final))
+            saved_steps = await store.get_by_prefix(prefix)
+        if outcome == "different_state":
+            final_key = steps._key(*key, witness.sequence)
+            final = steps._deserialize(saved_steps[final_key])
+            final.state_full = deepcopy(witness.prepared["state"])
+            final.state_full["global_state"]["unrelated_state"] = "different"
+            await set_value(final_key, steps._serialize(final))
+            saved_steps = await store.get_by_prefix(prefix)
+        if outcome == "ownership_changed":
+            read_member = recovery._replay_member
+
+            async def lose_owner(*args, **kwargs):
+                native = await read_member(*args, **kwargs)
+                harness.manager.bind_generation(harness.session_id, 2)
+                return native
+
+            patch.setattr(recovery, "_replay_member", lose_owner)
+            with pytest.raises(ValueError, match="session_changed"):
+                await harness.prepare("retry")
+            assert harness.state.cold_final_step is None
+            assert steps._tracks[key] is witness.track
+            assert await store.get_by_prefix(prefix) == saved_steps
+            return
+        if outcome == "read_failure":
+            patch.setattr(recovery, "_replay_member", AsyncMock(side_effect=OSError("read failed")))
+            with pytest.raises(OSError, match="read failed"):
+                await harness.prepare("retry")
+        elif outcome not in {"before_write", "after_write"}:
+            with pytest.raises(ValueError, match="checkpoint_changed"):
+                await harness.prepare("retry")
+        if outcome not in {"before_write", "after_write"}:
+            assert harness.state.cold_final_step is witness
+            assert steps._tracks[key] is witness.track
+            assert await store.get_by_prefix(prefix) == saved_steps
+        if outcome not in {"before_write", "after_write", "read_failure"}:
+            return
+
+    await harness.prepare("retry")
+    assert harness.state.cold_final_step is None
+    assert steps._tracks[sibling_key] is sibling_track
+    assert sibling_track.next_seq == 7
+    cleaned = await _assert_cleaned(harness)
+    if outcome == "before_write":
+        return
+    assert cleaned == committed
+    await harness.prepare("retry")
+    assert await store.get_by_prefix(prefix) == saved_steps
+    parent = create_agent_team_session(session_id=harness.session_id)
+    await parent.pre_run()
+    restored = parent.create_agent_session(card=harness.card, member_name="member", share_stream_writer=False)
+    await restored.pre_run()
+    assert restored.get_state(INTERRUPTION_KEY) is None
+    native = restored._inner
+    assert writer.begin_agent_steps(native) is None
+    await writer.save_agent_step(native, iteration=2, query="New round")
+    assert steps._key(*key, witness.sequence + 1) in await store.get_by_prefix(prefix)
