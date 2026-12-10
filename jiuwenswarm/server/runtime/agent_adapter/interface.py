@@ -27,6 +27,7 @@ from jiuwenswarm.common.local_env_config import promote_staged_env
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
     mcp_app_context_fields,
+    normalize_mcp_app_contexts,
     turn_metadata_with_mcp_app_context,
 )
 from jiuwenswarm.perf.interface_hooks import mark_request_stage
@@ -166,11 +167,29 @@ def _is_a2ui_client_event_request(request: AgentRequest) -> bool:
     return is_a2ui_client_event(params.get("content"))
 
 
+def _request_carries_mcp_app_context(request: AgentRequest) -> bool:
+    """True when the rendered envelope for this request carries MCP App snapshot fields.
+
+    与挂载座同判定：读取座（turn_metadata_with_mcp_app_context）把
+    params.metadata.mcp_app_contexts 并入后，归一化结果非空才算携带。
+    键存在但全部无效时不豁免——envelope 本就不携带快照字段，raw_query
+    覆写无损。
+    """
+    params = request.params if isinstance(request.params, dict) else {}
+    merged = turn_metadata_with_mcp_app_context(request.metadata, params)
+    if not isinstance(merged, dict):
+        return False
+    return bool(normalize_mcp_app_contexts(merged.get("mcp_app_contexts")))
+
+
 def _should_skip_team_raw_override(inputs: dict[str, Any], request: AgentRequest) -> bool:
     """team raw_query 覆写的豁免判定（可单测纯函数）。
 
-    豁免两类结构化请求：
+    豁免三类结构化请求：
     - InteractiveInput：ask_user/HITL 续答（既有先例）
+    - MCP App 快照请求：query 已是携带归一化快照+不可信标注的成品
+      envelope，raw_query 覆写会整体丢弃（快照→模型链路在 team 流式
+      路径断裂）
     - A2UI client_event：query 已是转换后 a2ui prompt（str），但 raw_query 取自
       params.content（dict），raw_query = query if isinstance(query, str) else ""
       为空字符串——不豁免时用空串覆写转换后成品 prompt。
@@ -178,6 +197,8 @@ def _should_skip_team_raw_override(inputs: dict[str, Any], request: AgentRequest
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
     if isinstance(inputs.get("query"), InteractiveInput):
+        return True
+    if _request_carries_mcp_app_context(request):
         return True
     return _is_a2ui_client_event_request(request)
 
@@ -3690,7 +3711,8 @@ class JiuWenSwarm:
             from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
             team_query_is_interactive_input = isinstance(inputs.get("query"), InteractiveInput)
-            # a2ui client_event / InteractiveInput 请求豁免 raw_query 覆写（判定见纯函数）
+            # a2ui client_event / InteractiveInput / MCP App 快照请求豁免
+            # raw_query 覆写（判定见纯函数）
             skip_raw_override = _should_skip_team_raw_override(inputs, request)
             if not skip_raw_override:
                 inputs["query"] = raw_query
@@ -3701,7 +3723,7 @@ class JiuWenSwarm:
             else:
                 # 豁免分支：query 是成品 prompt，单独文案避免与原始 query 混淆
                 logger.info(
-                    "[JiuWenSwarm] Team模式豁免raw_query覆写(a2ui client_event/InteractiveInput)，保留转换后query: type=%s",
+                    "[JiuWenSwarm] Team模式豁免raw_query覆写(a2ui client_event/InteractiveInput/mcp app context)，保留转换后query: type=%s",
                     type(inputs.get("query")).__name__,
                 )
 

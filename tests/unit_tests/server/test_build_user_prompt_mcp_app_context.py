@@ -13,7 +13,11 @@ import json
 
 import pytest
 
-from jiuwenswarm.server.runtime.agent_adapter.interface import build_user_prompt
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.server.runtime.agent_adapter.interface import (
+    _should_skip_team_raw_override,
+    build_user_prompt,
+)
 from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
     MCP_APP_CONTEXT_POLICY,
     turn_metadata_with_mcp_app_context,
@@ -98,7 +102,9 @@ def test_prompt_bounds_mcp_app_context_depth_and_total_size():
 
 def test_turn_metadata_carries_mcp_app_context_for_team_routing():
     """team 成员收到的即 build_user_prompt 渲染的 envelope：读取座把
-    params.metadata 的快照并入 turn metadata 后，路由改写不丢上下文。"""
+    params.metadata 的快照并入 turn metadata 后，路由改写不丢上下文——
+    携带快照的请求经 _should_skip_team_raw_override 豁免 team raw_query
+    覆写，envelope 原样投递（豁免判定回归见本文件末组用例）。"""
     context = {
         "app_instance_id": "call-1",
         "server": "map",
@@ -141,3 +147,53 @@ def test_turn_metadata_without_mcp_app_contexts_is_untouched():
     envelope = _envelope(_prompt(metadata=metadata))
     assert "mcp_app_contexts" not in envelope
     assert envelope["content"] == "总结这份文档"
+
+
+_VALID_CONTEXT = {
+    "app_instance_id": "call-1",
+    "server": "map",
+    "tool": "show_map",
+    "resource_uri": "ui://map/app.html",
+    "structured_content": {"place": "Paris"},
+}
+
+
+def _team_req(params: dict) -> AgentRequest:
+    return AgentRequest(
+        request_id="r", channel_id="officeclaw", session_id="s", params=params
+    )
+
+
+def test_team_raw_override_skipped_for_snapshot_request():
+    """携带有效快照的 team 请求豁免 raw_query 覆写：interface.py 覆写分支
+    依此判定保留 envelope，最终 inputs["query"] 即挂载快照后的成品
+    envelope（快照→模型链路在 team 流式路径由此接通）。"""
+    inputs = {"query": _prompt(metadata={"mcp_app_contexts": [_VALID_CONTEXT]})}
+    params = {
+        "query": "$researcher use the selection",
+        "mode": "team.plan",
+        "metadata": {"mcp_app_contexts": [_VALID_CONTEXT]},
+    }
+    assert _should_skip_team_raw_override(inputs, _team_req(params)) is True
+    # 豁免分支不再覆写，inputs["query"]（即上面的成品 envelope）携带快照字段。
+    assert "mcp_app_contexts" in inputs["query"]
+    assert "mcp_app_context_policy" in inputs["query"]
+
+
+def test_team_raw_override_not_skipped_when_snapshots_all_invalid():
+    """键存在但全部无效：envelope 不携带快照字段，覆写无损，不豁免
+    （与挂载座同判定，归一化非空才算携带）。"""
+    inputs = {"query": "你收到一条消息：\n{\"content\": \"开会\"}"}
+    params = {
+        "query": "开会",
+        "mode": "team.plan",
+        "metadata": {"mcp_app_contexts": [{"server": "map"}]},
+    }
+    assert _should_skip_team_raw_override(inputs, _team_req(params)) is False
+
+
+def test_team_raw_override_not_skipped_for_plain_team_text():
+    """无快照的普通 team 文本请求维持既有覆写行为（基座路径零改动）。"""
+    inputs = {"query": "包装后的 prompt"}
+    params = {"query": "开会", "mode": "team.plan"}
+    assert _should_skip_team_raw_override(inputs, _team_req(params)) is False
