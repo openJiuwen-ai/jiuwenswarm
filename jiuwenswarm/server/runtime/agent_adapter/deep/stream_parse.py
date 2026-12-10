@@ -15,6 +15,9 @@ from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_h
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     convert_interactions_to_ask_user_question,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TURN_COMPLETE_STREAM_TYPE,
+)
 from jiuwenswarm.server.runtime.agent_adapter.subagent_stream import try_handle_subagent_chunk
 from jiuwenswarm.server.utils.stream_utils import (
     build_chat_error_event,
@@ -708,6 +711,17 @@ def _parse_stream_chunk(
                 if isinstance(payload, dict):
                     return {
                         "event_type": "chat.file",
+                        **payload,
+                    }
+                return None
+
+            # TurnFinalizerRail 的回合终态帧（S3 契约 §5.2）：透传 outcome 与
+            # payload。钩子在 answer 帧之前写入，适配层流循环先暂存、待本回合
+            # chat.final（失败回合为错误终态帧）出站后再转发（J12）。
+            if chunk_type == TURN_COMPLETE_STREAM_TYPE:
+                if isinstance(payload, dict):
+                    return {
+                        "event_type": TURN_COMPLETE_STREAM_TYPE,
                         **payload,
                     }
                 return None

@@ -163,6 +163,11 @@ from jiuwenswarm.telemetry.attributes import (
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
     TOOL_PERMISSION_CONTEXT,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TurnFinalizerRail,
+    TurnTodoCompleter,
+    TurnTodoLoader,
+)
 
 logger = logging.getLogger(__name__)
 _FLASH_TURBO_TOOL_NAME = "skill_acceleration_exec"
@@ -311,6 +316,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 归一在 artifact rail(85)/TaskExecution(85) 之后、stream_event(80) 之前，
         # 与 deep 主链顺序一致；skill_turbo 防重占位经 __ 前缀键跳过。
         "_tool_result_normalize_rail",
+        # 回合级终态 turn.complete（S3 契约 §5.2）：由父类 _build_agent_rails 入表，
+        # 本类覆写 _build_turn_finalizer_rail 改走 FlashTodoRail 的 todo 引擎。
+        "_turn_finalizer_rail",
         
         # 普通工具导出也需触发产物扩展（水印等），独立于 todo / TaskPlan。
         "_flash_artifact_post_process_rail",
@@ -1011,6 +1019,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             "_skill_protocol_prompt_rail",
             _build_skill_protocol_prompt_rail,
         ))
+        # 回合级终态帧（S3 契约 §5.2，改造点 J2）：父类 _build_agent_rails 已入表，
+        # 经 _FLASH_RAIL_KEEP 白名单保留，构建走本类覆写的 _build_turn_finalizer_rail
+        # （待办读盘复用 FlashTodoRail 的 todo 引擎）。
         rails = super()._instantiate_rails(rail_infos, config_base)
         selection = self._build_flash_skill_selection_rail(config_base)
         if selection is not None:
@@ -1025,6 +1036,45 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         )
 
         return CodingArtifactPostProcessRail(coauthor_header_enabled=False)
+
+    def _build_turn_finalizer_rail(self) -> TurnFinalizerRail:
+        """回合收尾 rail；待办读盘复用 FlashTodoRail 的 todo 引擎（磁盘权威）。
+
+        loader 在 invoke 收尾时才解析 ``_task_planning_rail``，不依赖装配顺序；
+        FlashTodoRail 缺席（todo 工具被禁用）时返回 None，rail 不发终态帧。
+        """
+        async def _load_todo_rows(ctx: Any) -> list[Any] | None:
+            todo_rail = getattr(self, "_task_planning_rail", None)
+            session = getattr(ctx, "session", None)
+            list_engine = getattr(todo_rail, "engines", {}).get("list") if todo_rail else None
+            if list_engine is None or session is None:
+                return None
+            try:
+                return await list_engine.load_todos(session.get_session_id())
+            except Exception as exc:  # noqa: BLE001
+                # 会话还没有待办文件等于空表：新会话的首个回合同样要发终态帧，
+                # 只有真正的读盘失败才返回 None（不编造判定）。
+                if "not found" in str(exc).lower():
+                    return []
+                raise
+
+        async def _complete_todo_rows(ctx: Any, todo_ids: list[str]) -> Any:
+            # 收尾核对判 completed 的项经修改引擎落盘（磁盘权威）；执行契约的
+            # 完成检查在引擎内，拒绝即抛错，由 rail 改记 unconfirmed。
+            todo_rail = getattr(self, "_task_planning_rail", None)
+            session = getattr(ctx, "session", None)
+            engine = getattr(todo_rail, "engines", {}).get("modify") if todo_rail else None
+            if engine is None or session is None:
+                raise RuntimeError("modify engine unavailable")
+            return await engine.invoke(
+                {"action": "update", "todos": [{"id": todo_id, "status": "completed"} for todo_id in todo_ids]},
+                session=session,
+            )
+
+        return TurnFinalizerRail(
+            todo_loader=TurnTodoLoader(load=_load_todo_rows),
+            todo_completer=TurnTodoCompleter(complete=_complete_todo_rows),
+        )
 
     def _flash_config(self, key: str, default: Any = None) -> Any:
         """双读 flash.* 优先、react.* 兜底。
