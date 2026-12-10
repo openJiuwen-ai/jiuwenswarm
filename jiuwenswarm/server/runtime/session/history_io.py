@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Callable
+
+
+_SKIP_EVAL_PROCESS_HISTORY = os.getenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY") == "1"
+_EVAL_PROCESS_EVENTS = frozenset({"context.usage", "chat.llm_call_end", "chat.usage_metadata"})
 
 
 async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -14,6 +19,8 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
     from jiuwenswarm.server.runtime.session.session_history import append_history_record
 
     if fn is append_history_record and not args:
+        if _SKIP_EVAL_PROCESS_HISTORY and kwargs.get("event_type") in _EVAL_PROCESS_EVENTS:
+            return None
         from jiuwenswarm.server.runtime.session.history_events import try_append_platform_history
         from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
 

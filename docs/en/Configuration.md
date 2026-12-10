@@ -656,3 +656,7 @@ When the SQLite schema is incompatible, the SQLite backup API first saves the ol
 ## Remote ADX tools
 
 AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, rootfs template, mounts and network policy; AgentServer binds the current node endpoint and credentials. Tool user/group names are resolved to numeric IDs in AgentServer before ADX dispatch. Existing files and workspace ownership are preserved.
+
+### Dataset evaluation
+
+Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to skip appending `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata` to session history through the async history writer. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained. The option is disabled by default.
