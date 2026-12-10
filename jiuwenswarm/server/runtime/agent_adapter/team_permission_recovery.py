@@ -280,7 +280,9 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
             raise ValueError("team_permission_recovery_context_unavailable")
         bind_recovery_boundary(context, snapshot.cursor, snapshot.covered_requests)
     if partial:
-        await _retire_partially_completed_batch(wrapper, context, session_id, assert_cold_owner, cold_state, member_name)
+        await _retire_partially_completed_batch(
+            wrapper, context, session_id, assert_cold_owner, cold_state, member_name,
+        )
         return
     await discard_restored_permission_batch(wrapper, session_id, session_id)
     if prepare_commit is None:
