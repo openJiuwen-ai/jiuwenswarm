@@ -359,6 +359,7 @@ class SessionMessagingToolkit:
     def __init__(self, service: Any | None = None) -> None:
         self._service = service
         self._tools: list[Tool] | None = None
+        self._tools_language: str | None = None
 
     def set_service(self, service: Any | None) -> None:
         """Refresh the host service after an AgentServer Runtime rebuild."""
@@ -479,7 +480,7 @@ class SessionMessagingToolkit:
         if language is None and self._tools is not None:
             return list(self._tools)
         runtime = to_runtime_language(language) or "cn"
-        if self._tools is not None and getattr(self, "_tools_language", None) == runtime:
+        if self._tools is not None and self._tools_language == runtime:
             return list(self._tools)
 
         def phrase(cn: str, en: str) -> str:

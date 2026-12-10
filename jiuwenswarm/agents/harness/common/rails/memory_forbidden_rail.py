@@ -76,6 +76,7 @@ _MEMORY_FILE_NAMES = frozenset(
 
 _MEMORY_PATH_PARTS = frozenset({"memory", "coding_memory"})
 
+
 def _denial_message(language: object | None) -> str:
     """Protocol code stays fixed; the sentence follows the rail language."""
     from jiuwenswarm.common.i18n import resolved_runtime_language, t, to_runtime_language

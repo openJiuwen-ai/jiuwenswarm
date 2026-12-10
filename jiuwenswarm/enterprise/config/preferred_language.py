@@ -170,6 +170,20 @@ def session_turn_language() -> str | None:
     return _SESSION_LANGUAGE_CV.get()
 
 
+def resolve_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
+
+    Session language wins once locked; otherwise the preference chain (not the
+    interface language). Unrecognized values become ``en``.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
+
+    mapped = to_runtime_language(
+        session_turn_language() or configured_preferred_language()
+    )
+    return mapped or "en"
+
+
 @dataclass(frozen=True)
 class TurnLanguage:
     """One turn's reply-language decision.
@@ -228,8 +242,9 @@ def resolve_turn_language_state(
 ) -> TurnLanguage:
     """唯一回复语言决议。
 
-    显式 ``zh`` / ``en`` 约束最终回复；已有会话锁时 ``session`` 保持原锁，
-    中途改语言不重建团队。省略和显式 ``auto`` 在已有会话锁时保持 lead-in 与
+    显式 ``zh`` / ``en`` 只写入 ``envelope``（最终回复）；已有会话锁时
+    ``language`` 与 ``session`` 保持原锁，中途改语言不重建团队、不混排
+    lead-in / catalog。省略和显式 ``auto`` 在已有会话锁时保持 lead-in 与
     会话锁，信封为 ``auto``，让模型跟随本轮 content。没有会话锁时检测 query。
     界面语言不参与。
     """
@@ -243,7 +258,7 @@ def resolve_turn_language_state(
 
     if requested in {"zh", "en"}:
         return TurnLanguage(
-            language=requested,
+            language=locked or requested,
             session=locked or requested,
             envelope=requested,
             source=f"explicit_{requested}",
@@ -333,6 +348,11 @@ def bind_preferred_language_memo(
         _MEMO_CV.reset(token_memo)
 
 
+from jiuwenswarm.common.i18n import register_runtime_language_provider
+
+register_runtime_language_provider(resolve_runtime_language)
+
+
 __all__ = (
     "DEFAULT_USER_ID",
     "bind_preferred_language",
@@ -342,6 +362,7 @@ __all__ = (
     "TurnLanguage",
     "resolve_preferred_language",
     "resolve_preferred_language_async",
+    "resolve_runtime_language",
     "resolve_turn_language_state",
     "session_turn_language",
     "try_normalize_response_language",

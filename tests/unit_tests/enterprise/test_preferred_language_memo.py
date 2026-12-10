@@ -248,7 +248,7 @@ def test_resolve_turn_language_does_not_mutate_request_params():
 
 
 def test_turn_language_state_locks_language_for_omitted_and_auto():
-    """省略和显式 auto 在已有会话锁时不重检 lead-in。"""
+    """省略和显式 auto 在已有会话锁时不重检 lead-in；显式 zh/en 只改 envelope。"""
     from types import SimpleNamespace
 
     from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
@@ -258,7 +258,17 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
     )
     forced = resolve_turn_language_state(explicit, "en", session_language="en")
     assert (forced.language, forced.session, forced.envelope, forced.source) == (
-        "zh", "en", "zh", "explicit_zh",
+        "en", "en", "zh", "explicit_zh",
+    )
+
+    explicit_en = SimpleNamespace(
+        params={"preferred_response_language": "en", "content": "hello"},
+    )
+    forced_en = resolve_turn_language_state(
+        explicit_en, "en", session_language="zh",
+    )
+    assert (forced_en.language, forced_en.session, forced_en.envelope, forced_en.source) == (
+        "zh", "zh", "en", "explicit_en",
     )
 
     for token in (None, "auto"):

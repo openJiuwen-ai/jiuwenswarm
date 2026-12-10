@@ -2289,7 +2289,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             query = withUploadDocumentBlock(
               uploadSource,
               toUploadDocumentHints(documents.media_items),
-              detectQueryLanguage(uploadSource)
+              detectQueryLanguage(
+                stripAssetReferenceNotes(stripUploadDocumentBlocks(uploadSource)),
+              )
                 ?? normalizePreferenceLanguage(i18n.resolvedLanguage ?? i18n.language),
             );
           }
@@ -2476,7 +2478,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       try {
         let outgoingContent = content.replace(/\{\{skill:([^}]+)\}\}/g, '$1');
-        const headerLanguage = detectQueryLanguage(outgoingContent)
+        const headerLanguage =
+          detectQueryLanguage(
+            stripAssetReferenceNotes(stripUploadDocumentBlocks(outgoingContent)),
+          )
           ?? normalizePreferenceLanguage(i18n.resolvedLanguage ?? i18n.language);
         let outgoingMediaItems: Record<string, unknown>[] | undefined;
         let outgoingFiles: Record<string, unknown> | undefined;

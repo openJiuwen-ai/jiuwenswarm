@@ -4,6 +4,7 @@
 from jiuwenswarm.common.i18n.translate import (
     detect_query_language,
     normalize_preferred_language,
+    register_runtime_language_provider,
     resolved_runtime_language,
     strip_turn_protocol_blocks,
     t,
@@ -14,6 +15,7 @@ from jiuwenswarm.common.i18n.translate import (
 __all__ = (
     "detect_query_language",
     "normalize_preferred_language",
+    "register_runtime_language_provider",
     "resolved_runtime_language",
     "strip_turn_protocol_blocks",
     "t",

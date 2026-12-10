@@ -1,13 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Message catalog lookup for AgentServer user-facing tool copy.
 
-``t()`` takes an explicit ``language`` that maps to ``zh`` / ``en``. Missing or
-illegal values resolve to ``en``. ``t()`` itself does not read the enterprise
-memo or yaml.
+Callers pass an explicit ``language`` that maps to ``zh`` / ``en``. Missing or
+illegal values resolve to ``en``. This module does not look up preferred
+language from enterprise memo / yaml.
 
-``resolved_runtime_language()`` is the exception: model-visible copy on a turn
-reads the locked session language, then the preference chain (not the
-interface language), and returns harness ``cn`` / ``en``.
+``resolved_runtime_language()`` returns harness ``cn`` / ``en`` for model-visible
+copy when a provider has been registered (enterprise registers the session-lock
+then preference chain). With no provider it falls back to ``en``.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -27,6 +28,7 @@ _EN_ALIASES = frozenset({"en", "en_us", "en-us"})
 _CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, dict[str, str]] | None = None
+_runtime_language_provider: Callable[[], str] | None = None
 
 
 def try_normalize_preferred_language(raw: object) -> str | None:
@@ -49,21 +51,23 @@ def normalize_preferred_language(raw: object) -> str:
     return try_normalize_preferred_language(raw) or "en"
 
 
+def register_runtime_language_provider(provider: Callable[[], str]) -> None:
+    """Let enterprise (or tests) supply harness ``cn`` / ``en`` for this turn."""
+
+    global _runtime_language_provider
+    _runtime_language_provider = provider
+
+
 def resolved_runtime_language() -> str:
     """Harness ``cn`` / ``en`` for model-visible copy on this turn.
 
-    Session language wins once a conversation has locked it. Otherwise the
-    preference chain (not the interface language). Unrecognized values become
-    ``en``, matching :func:`t`.
+    Uses the registered provider when present. Unrecognized or missing values
+    become ``en``, matching :func:`t`. This helper does not import enterprise.
     """
-    from jiuwenswarm.enterprise.config.preferred_language import (
-        configured_preferred_language,
-        session_turn_language,
-    )
-
-    mapped = to_runtime_language(
-        session_turn_language() or configured_preferred_language()
-    )
+    provider = _runtime_language_provider
+    if provider is None:
+        return "en"
+    mapped = to_runtime_language(provider())
     return mapped or "en"
 
 

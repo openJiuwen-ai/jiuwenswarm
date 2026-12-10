@@ -151,6 +151,17 @@ def test_plan_approval_feedback_follows_session_then_preference():
         assert feedback("plan.approval.rejected") == "The user rejected this"
 
 
+def test_resolved_runtime_language_uses_enterprise_provider():
+    """Importing enterprise registers the provider; session lock drives harness codes."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+
+    with bind_preferred_language_memo(user_id=None, language="zh", session_language="en"):
+        assert resolved_runtime_language() == "en"
+    with bind_preferred_language_memo(user_id=None, language="en", session_language="zh"):
+        assert resolved_runtime_language() == "cn"
+
+
 def test_prefer_mcp_does_not_pin_chinese_when_turn_language_is_missing():
     from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 

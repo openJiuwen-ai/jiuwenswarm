@@ -10,15 +10,15 @@ from jiuwenswarm.agents.harness.common.prompt.prompt_builder import _input_promp
     [
         (
             "cn",
-            "最终回复使用该语言，不因为 `content` 的语种而改写",
-            "值为 `auto` 时跟随本轮用户用语",
+            "非 `auto` 时用该语种，不要跟随 `content`",
+            "为 `auto` 时跟随 `content`",
             "思考与推理不必与最终回复使用同一语言",
             "可见推理与回复同语",
         ),
         (
             "en",
-            "write the final reply in that language even when `content` uses another language",
-            "When it is `auto`, follow the user's current message",
+            "When it is not `auto`, use that language and do not follow `content`",
+            "When it is `auto`, follow `content`",
             "Reasoning need not use the same language as the final reply",
             "Match visible reasoning",
         ),
