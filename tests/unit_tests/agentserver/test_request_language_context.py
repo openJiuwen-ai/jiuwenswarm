@@ -128,7 +128,7 @@ async def test_cron_envelope_keeps_configured_preference(facade, monkeypatch):
 
 
 def test_app_role_turn_carries_explicit_envelope(facade, monkeypatch):
-    """app_role 提前构造的 UserTurn 也带上显式信封，会话锁仍留给团队文案。"""
+    """app_role 提前构造的 UserTurn：显式语言进信封，language 仍跟 session_language。"""
     monkeypatch.setattr(edition, "is_enterprise", lambda: False)
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
@@ -151,5 +151,10 @@ def test_app_role_turn_carries_explicit_envelope(facade, monkeypatch):
         },
     )
     _inputs, _memory, turn = facade._build_inputs(request, render_prompt=False)
-    assert turn.language == "zh"
+    # lead-in / catalog 跟会话锁；显式 zh 只进信封（R2 / resolve_turn_language_state）
+    assert turn.language == "en"
     assert turn.envelope_response_language == "zh"
+    rendered = turn.render()
+    envelope = json.loads(rendered[rendered.index('{"'):])
+    assert envelope["preferred_response_language"] == "zh"
+    assert rendered.startswith("You receive a new message")
