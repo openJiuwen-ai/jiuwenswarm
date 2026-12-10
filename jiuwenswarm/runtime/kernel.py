@@ -357,6 +357,16 @@ class ResourceKernel:
             await self._drain_disposals()
         return lease
 
+    def is_closed(self) -> bool:
+        """Whether this kernel has already been closed by its owner."""
+        with self._lock:
+            return self._closed
+
+    def has_active_leases(self) -> bool:
+        """Whether any caller still holds a lease on this kernel."""
+        with self._lock:
+            return self._active_references > 0
+
     async def close(self) -> None:
         """Called by the application owner after all session leases drain."""
         with self._lock:
@@ -429,6 +439,34 @@ _PROCESS_KERNEL = ResourceKernel()
 
 
 def process_kernel() -> ResourceKernel:
+    return _PROCESS_KERNEL
+
+
+def reset_process_kernel() -> ResourceKernel:
+    """Replace the process kernel after its owner closed it.
+
+    A worker host closes the process kernel during shutdown; the close is
+    terminal by design (a kernel that keeps serving after ``close()`` would hide
+    lifecycle bugs). A process that starts a new owner afterwards — a restarted
+    worker in the same process, or a test suite sharing one interpreter — still
+    needs a usable kernel, and until now the only way back was to poke the
+    private ``_PROCESS_KERNEL`` global.
+
+    Refused while leases are still active: dropping a live kernel would leak the
+    resources its owners still hold and would hide the very lifecycle bug this
+    guard exists for.
+    """
+    global _PROCESS_KERNEL
+    current = _PROCESS_KERNEL
+    if not current.is_closed():
+        raise RuntimeError(
+            "cannot reset the process kernel before its owner closed it"
+        )
+    if current.has_active_leases():
+        raise RuntimeError(
+            "cannot reset the process kernel while it has an active resource lease"
+        )
+    _PROCESS_KERNEL = ResourceKernel()
     return _PROCESS_KERNEL
 
 
