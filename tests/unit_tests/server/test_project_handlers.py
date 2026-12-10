@@ -824,38 +824,29 @@ class TestProjectCreate:
     @staticmethod
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scenario", [
-        pytest.param("visible_dup", id="conflict_on_visible_duplicate"),
-        pytest.param("dup_name", id="conflict_on_duplicate_name"),
-        pytest.param("hidden_name", id="conflict_on_hidden_project_name"),
+        pytest.param("reuse_dir", id="reuse_visible_duplicate_dir"),
+        pytest.param("same_name_same_dir", id="conflict_on_same_name_same_dir"),
         pytest.param("non_absolute", id="bad_request_non_absolute_path"),
         pytest.param("empty_name", id="bad_request_empty_name"),
     ])
-    async def test_conflict_and_bad_request(registered_channel, tmp_path, scenario):
-        """各类 CONFLICT 与 BAD_REQUEST 场景。"""
-        if scenario == "visible_dup":
-            # 同路径已有可见项目 → CONFLICT
-            _make_project("P1", _abspath(tmp_path, "dup"))
+    async def test_reuse_dir_and_bad_request(registered_channel, tmp_path, scenario):
+        """同目录复用新建 + 同名同目录重复创建 + 各类 BAD_REQUEST 场景。"""
+        if scenario == "reuse_dir":
+            # 同路径已有可见项目 → 复用目录,新建独立项目
+            first = _make_project("P1", _abspath(tmp_path, "dup"))
             resp = await _call(
                 registered_channel, "project.create",
                 {"name": "P2", "project_dir": _abspath(tmp_path, "dup")},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-        elif scenario == "dup_name":
-            # 不同路径、同名 → CONFLICT
-            _make_project("P1", _abspath(tmp_path, "a"))
+            assert resp["ok"] is True
+            assert resp["payload"]["restored"] is False
+            assert resp["payload"]["project_id"] != first.project_id
+        elif scenario == "same_name_same_dir":
+            # 同名 + 同目录 + 未移除 → 重复创建同一项目,拒绝
+            _make_project("P1", _abspath(tmp_path, "dup2"))
             resp = await _call(
                 registered_channel, "project.create",
-                {"name": "P1", "project_dir": _abspath(tmp_path, "b")},
-            )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-        elif scenario == "hidden_name":
-            # 新项目复用隐藏项目名称 → CONFLICT(隐藏项目名称保留)
-            _make_project("P", _abspath(tmp_path, "a"), hidden=True)
-            resp = await _call(
-                registered_channel, "project.create",
-                {"name": "P", "project_dir": _abspath(tmp_path, "b")},
+                {"name": "P1", "project_dir": _abspath(tmp_path, "dup2")},
             )
             assert resp["ok"] is False
             assert resp["code"] == "CONFLICT"
@@ -870,6 +861,31 @@ class TestProjectCreate:
                 {"name": "", "project_dir": _abspath(tmp_path, "x")},
             )
             assert resp["code"] == "BAD_REQUEST"
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_same_name_different_dir_allowed(registered_channel, tmp_path):
+        """同 work_mode 下同名不同目录可共存;已移除的同名项目不会被恢复。"""
+        from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
+        first = _make_project("P1", _abspath(tmp_path, "a"))
+        resp = await _call(
+            registered_channel, "project.create",
+            {"name": "P1", "project_dir": _abspath(tmp_path, "b")},
+        )
+        assert resp["ok"] is True
+        assert resp["payload"]["restored"] is False
+        assert resp["payload"]["project_id"] != first.project_id
+
+        # 移除旧项目后,同名不同目录新建仍是新建,不会恢复隐藏项目
+        await _call(registered_channel, "project.remove", {"project_id": first.project_id})
+        resp2 = await _call(
+            registered_channel, "project.create",
+            {"name": "P1", "project_dir": _abspath(tmp_path, "c")},
+        )
+        assert resp2["ok"] is True
+        assert resp2["payload"]["restored"] is False
+        assert get_project_by_id(first.project_id, cache_bust=True).hidden is True
 
     @staticmethod
     @pytest.mark.asyncio
@@ -902,7 +918,7 @@ class TestProjectCreate:
 
 
 # ===========================================================================
-# project.rename + 名称唯一性
+# project.rename + 名称可重复
 # ===========================================================================
 class TestProjectRename:
     @staticmethod
@@ -928,12 +944,32 @@ class TestProjectRename:
 
     @staticmethod
     @pytest.mark.asyncio
+    async def test_rename_to_same_name_in_same_dir_conflicts(registered_channel, tmp_path):
+        """重命名为同目录可见项目的名称 → CONFLICT(与创建路径规则一致)。"""
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id,
+        )
+
+        pa = _abspath(tmp_path, "shared")
+        create_project_checked("P1", pa)
+        p2, _ = create_project_checked("P2", pa)
+
+        resp = await _call(
+            registered_channel, "project.rename",
+            {"project_id": p2.project_id, "name": "P1"},
+        )
+        assert resp["ok"] is False
+        assert resp["code"] == "CONFLICT"
+        assert get_project_by_id(p2.project_id, cache_bust=True).name == "P2"
+
+    @staticmethod
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("scenario", [
-        pytest.param("duplicate", id="conflict_on_duplicate_name"),
-        pytest.param("hidden", id="conflict_with_hidden_project"),
+        pytest.param("duplicate", id="duplicate_visible_name"),
+        pytest.param("hidden", id="hidden_project_name"),
     ])
-    async def test_rename_conflict(registered_channel, tmp_path, scenario):
-        """重命名为已占用名称(可见项目 / 隐藏项目)→ CONFLICT。"""
+    async def test_rename_to_taken_name_allowed(registered_channel, tmp_path, scenario):
+        """重命名为其他项目(可见 / 隐藏)已使用的名称 → 成功,名称不再唯一。"""
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
         if scenario == "duplicate":
             _make_project("P1", _abspath(tmp_path, "a"))
@@ -942,10 +978,8 @@ class TestProjectRename:
                 registered_channel, "project.rename",
                 {"project_id": p2.project_id, "name": "P1"},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-            # 原名不变
-            assert get_project_by_id(p2.project_id, cache_bust=True).name == "P2"
+            assert resp["ok"] is True
+            assert get_project_by_id(p2.project_id, cache_bust=True).name == "P1"
         elif scenario == "hidden":
             _make_project("P", _abspath(tmp_path, "a"), hidden=True)
             p2 = _make_project("P2", _abspath(tmp_path, "b"))
@@ -953,8 +987,7 @@ class TestProjectRename:
                 registered_channel, "project.rename",
                 {"project_id": p2.project_id, "name": "P"},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
+            assert resp["ok"] is True
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1886,7 +1919,7 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_restore_happy_and_conflict(registered_channel, tmp_path):
-        """restore: 重新归属会话;冲突(可见项目 / 同名占用)时不恢复。"""
+        """restore: 重新归属会话;可见项目拒绝恢复;同名不同目录可共存。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
@@ -1913,22 +1946,45 @@ class TestProjectRemoveRestore:
         )
         assert resp_v["code"] == "CONFLICT"
 
-        # 冲突 2:name 被其他可见项目占用 → PROJECT_NAME_CONFLICT
-        # (与撤销归档连带恢复同码,前端共用同一套"先重命名占用方"文案)
+        # 同名不同目录可共存:隐藏期间已有同名可见项目,仍能恢复
         pa_c = _abspath(tmp_path, "a3")
         pb_c = _abspath(tmp_path, "b3")
         proj_c = _make_project("P3", pa_c)
         await _call(registered_channel, "project.remove", {"project_id": proj_c.project_id})
-        # 隐藏期间,另一个可见项目占用同名 "P3"
         _make_project("P3", pb_c)
         resp_c = await _call(
             registered_channel, "project.restore", {"project_id": proj_c.project_id}
         )
-        assert resp_c["ok"] is False
-        assert resp_c["code"] == "PROJECT_NAME_CONFLICT"
-        # 仍处于隐藏状态(未恢复)
+        assert resp_c["ok"] is True
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
-        assert get_project_by_id(proj_c.project_id, cache_bust=True).hidden is True
+        assert get_project_by_id(proj_c.project_id, cache_bust=True).hidden is False
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_restore_conflicts_when_same_name_visible_in_same_dir(registered_channel, tmp_path):
+        """恢复后会同目录同名可见重复 → PROJECT_NAME_CONFLICT,项目保持隐藏。"""
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id,
+        )
+
+        pa = _abspath(tmp_path, "dup")
+        removed, _ = create_project_checked("P", pa)
+        await _call(registered_channel, "project.remove", {"project_id": removed.project_id})
+
+        # 另一个项目复用同目录并改名成 P(此时 P 已移除,不构成两个可见项目重名)
+        visible, _ = create_project_checked("Other", pa)
+        await _call(
+            registered_channel, "project.rename",
+            {"project_id": visible.project_id, "name": "P"},
+        )
+
+        resp = await _call(
+            registered_channel, "project.restore", {"project_id": removed.project_id}
+        )
+        assert resp["ok"] is False
+        # 与撤销归档的连带恢复同码,前端共用 multiSession.project.errors.projectNameConflict
+        assert resp["code"] == "PROJECT_NAME_CONFLICT"
+        assert get_project_by_id(removed.project_id, cache_bust=True).hidden is True
 
 
 # ===========================================================================
