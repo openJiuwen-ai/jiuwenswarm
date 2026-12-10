@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const root = new URL('..', import.meta.url);
-// Keep generated modules under the frontend dependency tree so bare imports
-// such as React resolve exactly as they do in the source modules.
-const tempParent = fileURLToPath(new URL('../node_modules/.cache/', import.meta.url));
-await mkdir(tempParent, { recursive: true });
-const tempDir = await mkdtemp(join(tempParent, 'a2ui-interaction-guards-'));
+const tempDir = await mkdtemp(join(tmpdir(), 'a2ui-interaction-guards-'));
 
 const moduleMap = new Map([
   ['src/features/a2ui/a2uiContent.ts', 'a2uiContent.mjs'],
