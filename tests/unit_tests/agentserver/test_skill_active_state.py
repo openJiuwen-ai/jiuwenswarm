@@ -3,6 +3,7 @@
 """Tests for skill active-state lifecycle: activation, switch, completion, teardown."""
 
 import asyncio
+import json
 import logging
 import unittest
 from pathlib import Path
@@ -192,7 +193,7 @@ async def test_degraded_blocks_credential_injection_even_when_reads_work(monkeyp
     )
     bash_ctx.extra = {}
     await inject.before_tool_call(bash_ctx)
-    assert "env" not in bash_ctx.inputs.tool_args  # 未注入旧凭据
+    assert "env" not in json.loads(bash_ctx.inputs.tool_args)  # 未注入旧凭据
 
 
 @pytest.mark.asyncio
@@ -491,7 +492,7 @@ async def test_stale_degraded_marker_survives_eviction_and_blocks_credentials(
     )
     bash_ctx.extra = {}
     await inject.before_tool_call(bash_ctx)
-    assert "env" not in bash_ctx.inputs.tool_args  # 未注入旧凭据
+    assert "env" not in json.loads(bash_ctx.inputs.tool_args)  # 未注入旧凭据
 
 
 @pytest.mark.asyncio
@@ -813,7 +814,7 @@ class TestSkillActiveLifecycle(unittest.TestCase):
         )
         bash_ctx.extra = {}
         asyncio.run(inject.before_tool_call(bash_ctx))
-        assert bash_ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert json.loads(bash_ctx.inputs.tool_args)["env"]["HWOCR_AK"] == "ak"
 
     def test_skill_complete_clears(self):
         rail = self._rail()
@@ -1014,7 +1015,7 @@ class TestCredentialInjectionUsesPreset(unittest.TestCase):
         )
         bash_ctx.extra = {}
         asyncio.run(inject.before_tool_call(bash_ctx))
-        env = bash_ctx.inputs.tool_args["env"]
+        env = json.loads(bash_ctx.inputs.tool_args)["env"]
         assert env["HWOCR_AK"] == "ak"
         assert env["HWOCR_SK"] == "sk"
 
@@ -1154,7 +1155,7 @@ class TestAdoptDefaultActiveSkill(unittest.TestCase):
         )
         bash_ctx.extra = {}
         asyncio.run(inject.before_tool_call(bash_ctx))
-        assert "env" not in bash_ctx.inputs.tool_args
+        assert "env" not in json.loads(bash_ctx.inputs.tool_args)
         assert get_session_active_skill(_DEFAULT_SESSION_ID) is None
         assert get_session_active_skill("officeclaw_adopt_sess") is None
 
@@ -1192,7 +1193,7 @@ class TestAdoptDefaultActiveSkill(unittest.TestCase):
         )
         bash_ctx.extra = {}
         asyncio.run(inject.before_tool_call(bash_ctx))
-        assert "env" not in bash_ctx.inputs.tool_args
+        assert "env" not in json.loads(bash_ctx.inputs.tool_args)
 
 
 class TestCancelledScopeRevival(unittest.TestCase):
@@ -1277,7 +1278,7 @@ class TestCancelledScopeRevival(unittest.TestCase):
         )
         bash_ctx = self._bash_ctx()
         asyncio.run(inject.before_tool_call(bash_ctx))
-        assert bash_ctx.inputs.tool_args["env"]["HWOCR_AK"] == "ak"
+        assert json.loads(bash_ctx.inputs.tool_args)["env"]["HWOCR_AK"] == "ak"
 
     def test_late_callback_between_fresh_before_and_after_stays_dropped(self):
         # SF-1 regression: a late after-callback from the cancelled round
