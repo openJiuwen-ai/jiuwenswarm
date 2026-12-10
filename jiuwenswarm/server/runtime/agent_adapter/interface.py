@@ -3723,7 +3723,9 @@ class JiuWenSwarm:
             else:
                 # 豁免分支：query 是成品 prompt，单独文案避免与原始 query 混淆
                 logger.info(
-                    "[JiuWenSwarm] Team模式豁免raw_query覆写(a2ui client_event/InteractiveInput/mcp app context)，保留转换后query: type=%s",
+                    "[JiuWenSwarm] Team模式豁免raw_query覆写"
+                    "(a2ui client_event/InteractiveInput/mcp app context)，"
+                    "保留转换后query: type=%s",
                     type(inputs.get("query")).__name__,
                 )
 
