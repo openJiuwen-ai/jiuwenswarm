@@ -495,6 +495,10 @@ def _pop_flag(flag: str) -> bool:
 
 
 def main() -> int | str | None:
+    extension_runtime = os.environ.pop("WORKSWARM_EXTENSION_RUNTIME_PATH", "")
+    if extension_runtime and (Path(extension_runtime) / ".." / "manifest.json").is_file():
+        sys.path[:0] = [extension_runtime]
+        os.environ["WORKSWARM_EXTENSION_RUNTIME_PATH"] = extension_runtime
     if _CORE_POSIX_HELPER_ERROR is not None:
         return _CORE_POSIX_HELPER_ERROR
     if _IS_EMAIL_MCP_CLEANUP:

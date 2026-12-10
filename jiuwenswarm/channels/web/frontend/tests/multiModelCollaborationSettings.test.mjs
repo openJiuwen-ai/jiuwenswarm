@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
 import { build } from 'esbuild';
-import { createInstance } from 'i18next';
 import { JSDOM } from 'jsdom';
 
 // Initialize the browser before ReactDOM loads so controlled input events use its browser path.
@@ -244,67 +243,6 @@ const configured = {
   jev_typesafe_api_key: 'shared-synthetic-key',
 };
 
-for (const available of [undefined, 'false', false, 'true', true]) {
-  test(`computer control remains visible and respects backend availability: ${available}`, async () => {
-    await mount(
-      {
-        section: 'computer-control',
-        config: {
-          cua_backend_available: available,
-          cua_backend_unavailable_reason: 'native_build_failed',
-          cua_agent_enabled: 'true',
-        },
-      },
-      async ({ get, saves, click, config }) => {
-        const toggle = get('settings-switch', 'cua-agent-enabled');
-        if (available !== true && available !== 'true') {
-          assert.equal(toggle.getAttribute('aria-checked'), 'true');
-          assert.equal(toggle.disabled, true);
-          assert.match(document.body.textContent, /cua_agent_enabled\.unavailableDescription/);
-          assert.match(
-            get('settings-unavailable-switch').getAttribute('data-tooltip'),
-            /cua_agent_enabled\.unavailableReasons\.native_build_failed/,
-          );
-          await click('settings-switch', 'cua-agent-enabled');
-          assert.deepEqual(saves, []);
-          assert.equal(config().cua_agent_enabled, 'true');
-          return;
-        }
-        assert.equal(toggle.disabled, false);
-        assert.equal(toggle.getAttribute('aria-checked'), 'true');
-        await click('settings-switch', 'cua-agent-enabled');
-        assert.equal(toggle.getAttribute('aria-checked'), 'false');
-        await click('settings-switch', 'cua-agent-enabled');
-        assert.equal(toggle.getAttribute('aria-checked'), 'true');
-        assert.deepEqual(saves, [{ cua_agent_enabled: 'false' }, { cua_agent_enabled: 'true' }]);
-      },
-    );
-  });
-}
-
-test('computer control localizes backend errors and falls back for unknown reasons', async () => {
-  for (const language of ['en', 'zh']) {
-    const translation = JSON.parse(fs.readFileSync(`src/i18n/locales/${language}.json`, 'utf8'));
-    const messages = translation.settingsPanel.fields.cua_agent_enabled;
-    const i18n = createInstance();
-    await i18n.init({ lng: language, resources: { [language]: { translation } } });
-    for (const [reason, expected] of [
-      ['native_build_failed', messages.unavailableReasons.native_build_failed],
-      ['backend_missing', messages.unavailableReasons.backend_missing],
-      ['unsupported_platform', messages.unavailableReasons.unsupported_platform],
-      ['future_reason', messages.unavailableDescription],
-    ]) {
-      await mount({
-        section: 'computer-control',
-        config: { cua_backend_available: 'false', cua_backend_unavailable_reason: reason },
-        translate: i18n.getFixedT(language),
-      }, async ({ get }) => {
-        assert.equal(get('settings-unavailable-switch').getAttribute('data-tooltip'), expected);
-      });
-    }
-  }
-});
-
 test('feature flag defaults off and accepts backend booleans', () => {
   setMultiModelCollaborationEnabled(undefined);
   assert.equal(isMultiModelCollaborationEnabled(), false);
@@ -314,7 +252,7 @@ test('feature flag defaults off and accepts backend booleans', () => {
   assert.equal(isMultiModelCollaborationEnabled(), false);
 });
 
-test('experimental sections retain their order with a single computer control section', () => {
+test('experimental sections retain their order', () => {
   assert.deepEqual(experimentalSectionIds, [
     'external-cli-custom-agents',
     'rsi',
@@ -329,7 +267,6 @@ test('experimental sections retain their order with a single computer control se
     'team-scheduled-dispatch',
     'multi-model-collaboration',
     'tool-optimize',
-    'computer-control',
     'design-mode',
   ]);
 });

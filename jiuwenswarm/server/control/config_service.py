@@ -25,7 +25,6 @@ import yaml
 from dotenv import dotenv_values
 
 from jiuwenswarm.common.browser_settings import project_browser_decision
-from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
@@ -550,7 +549,6 @@ def get_panel() -> dict[str, Any]:
     payload["runtime_platform"] = runtime_platform
     payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
-    payload.update(cua_backend_settings())
     try:
         raw = _read_raw_config()
         payload.update(_experimental_entry_flags(raw))
@@ -560,9 +558,6 @@ def get_panel() -> dict[str, Any]:
             setup_guide_cfg.get("enabled", True), True
         )
         react_cfg = raw.get("react") or {}
-        payload["cua_agent_enabled"] = (
-            "true" if is_cua_agent_enabled(_nested(raw, ("react", "subagents", "cua_agent"), {})) else "false"
-        )
         ctx_cfg = react_cfg.get("context_engine_config") or {}
         payload["context_engine_enabled"] = _bool_text(ctx_cfg.get("enabled"), False)
         affinity = get_affinity_status(_resolve_env_vars(raw))
@@ -703,7 +698,6 @@ def get_panel() -> dict[str, Any]:
         for key, value in flatten_moa_for_config_panel({}).items():
             payload.setdefault(key, value)
         payload.setdefault("context_engine_enabled", "false")
-        payload.setdefault("cua_agent_enabled", "true" if is_cua_agent_enabled(None) else "false")
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("permissions_profile", "full_access")

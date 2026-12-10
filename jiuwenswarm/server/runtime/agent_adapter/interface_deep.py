@@ -154,7 +154,6 @@ from agent_gateway.common.mode_matrix import (
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import SubagentToolActivityRail
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiError
 from jiuwenswarm.agents.harness.common.tools.tool_discovery_catalog import apply_discovery_metadata
-from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.mcp_dynamic_token_patch import SSL_VERIFY_ENTRY_KEY
 from jiuwenswarm.common.mcp_dynamic_token_patch import _registry_token_url
 from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
@@ -244,13 +243,6 @@ from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
 from jiuwenswarm.agents.harness.common.session_browser import apply_session_browser_settings
-from jiuwenswarm.agents.harness.common.cua_defaults import (
-    DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-    build_cua_agent_card,
-    cua_model_rejects_images,
-    resolve_cua_factory_options,
-)
-from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import CronRuntimeBridge
 from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (  # noqa: E402
     SessionMessagingRouteRail,
@@ -406,7 +398,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import build_server_pus
 from jiuwenswarm.server.runtime.session.session_history import (
     append_history_record,
     load_history_records,
-    persist_cua_cancellation_in_parent_history,
+    persist_subagent_cancellation_in_parent_history,
 )
 from jiuwenswarm.server.runtime.session.history_context import history_context_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
@@ -496,6 +488,7 @@ from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
 from jiuwenswarm.agents.harness.common.tools.spreadsheet_tools import read_spreadsheet
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import get_tools as get_acp_output_tools
 from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
+from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
 from jiuwenswarm.common.config import (
     get_config,
     get_available_models,
@@ -2725,7 +2718,7 @@ class JiuWenSwarmDeepAdapter:
         # at module import) so importing this adapter has no global side
         # effects; idempotent, and guaranteed to run before any
         # DeepAgent/TaskTool is created below.
-        apply_task_tool_event_patch(self._persist_cua_cancelled_roster_history)
+        apply_task_tool_event_patch(self._persist_subagent_cancelled_roster_history)
         apply_mcp_dynamic_token_patch()
         self._instance: DeepAgent | None = None
         self._process_cli_run_options = None
@@ -6224,33 +6217,6 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] browser_agent config detected but browser runtime is not enabled; "
                 "skipping browser subagent registration"
             )
-
-        # cua_agent (desktop automation via screenshots + real input) — 按配置启用。
-        cua_agent_cfg = (
-            subagents_cfg.get("cua_agent") if isinstance(subagents_cfg, dict) else None
-        )
-        cua_agent_cfg = cua_agent_cfg if isinstance(cua_agent_cfg, dict) else {}
-        if is_cua_agent_enabled(cua_agent_cfg) and cua_model_rejects_images(model):
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] cua_agent skipped: the model rejects image input "
-                "and cua_agent sees the screen only through screenshots"
-            )
-        elif is_cua_agent_enabled(cua_agent_cfg):
-            cua_spec = build_cua_agent_config(
-                model,
-                card=build_cua_agent_card(resolved_language),
-                workspace=workspace,
-                sys_operation=sys_operation,
-                language=resolved_language,
-                max_iterations=parse_int(
-                    cua_agent_cfg.get("max_iterations"),
-                    DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-                ),
-                rails=[SubagentToolActivityRail()],
-                **resolve_cua_factory_options(cua_agent_cfg),
-            )
-            if cua_spec is not None:
-                subagents.append(cua_spec)
 
         # ── 加载自定义 agent（.jiuwenswarm/agents/*.md）──
         try:
@@ -10948,13 +10914,8 @@ class JiuWenSwarmDeepAdapter:
 
         enable_runtime = self._resolve_enable_subagent_runtime(config_base)
         try:
-            subagents_cfg = ((config_base or {}).get("react") or {}).get("subagents")
-            cua_agent_enabled = is_cua_agent_enabled(
-                subagents_cfg.get("cua_agent") if isinstance(subagents_cfg, dict) else None
-            )
             subagent_rail = BrowserTaskPromptRail(
                 enable_subagent_runtime=enable_runtime,
-                cua_agent_enabled=cua_agent_enabled,
                 symphony_tasks_enabled=(
                     None if is_team_mode(getattr(self, "_session_instance_mode", "agent"))
                     else symphony_tasks_enabled
@@ -10962,9 +10923,8 @@ class JiuWenSwarmDeepAdapter:
             )
             logger.info(
                 "[JiuWenSwarmDeepAdapter] SubagentRail create success "
-                "(load-aware browser policy, subagent_runtime=%s cua_agent_enabled=%s)",
+                "(load-aware browser policy, subagent_runtime=%s)",
                 enable_runtime,
-                cua_agent_enabled,
             )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] SubagentRail create failed: %s", exc)
@@ -11989,10 +11949,7 @@ class JiuWenSwarmDeepAdapter:
                 self._build_subagent_rail,
                 {"config_base": config_base},
             )]),
-            _RailBuildInfo(
-                "_cua_delegation_approval_rail",
-                self._build_cua_delegation_approval_rail,
-            ),
+            _RailBuildInfo("_plugin_subagent_rail", PluginSubagentRail),
             *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
               if group is not None else self._permission_interrupt_rail_infos(config_base)),
             _RailBuildInfo(
@@ -22057,10 +22014,10 @@ class JiuWenSwarmDeepAdapter:
         SUBAGENT_PROJECTION.persist_transcript(projection)
 
     @staticmethod
-    def _persist_cua_cancelled_roster_history(projection: dict[str, Any]) -> dict[str, Any] | None:
+    def _persist_subagent_cancelled_roster_history(projection: dict[str, Any]) -> dict[str, Any] | None:
         payload = SUBAGENT_PROJECTION.consume(SubagentStreamEvent(SUBAGENT_UPDATED_EVENT_TYPE, projection))
-        if payload is not None and persist_cua_cancellation_in_parent_history(payload):
-            return {**payload, "_cua_cancel_history_persisted": True}
+        if payload is not None and persist_subagent_cancellation_in_parent_history(payload):
+            return {**payload, "_subagent_cancel_history_persisted": True}
         return payload
 
     @staticmethod
@@ -25134,34 +25091,6 @@ class JiuWenSwarmDeepAdapter:
         return Path(self._workspace_dir) if self._workspace_dir else get_agent_workspace_dir()
 
 
-    def _build_cua_delegation_approval_rail(self) -> Any | None:
-        """Ask the user before ``task_tool`` hands a task to cua_agent.
-
-        Cron runs have no interactive approval, the same as the permission
-        rail, so they are left without it.
-        """
-        if self._is_cron_execution:
-            return None
-        try:
-            from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
-                CuaDelegationApprovalRail,
-            )
-
-            return CuaDelegationApprovalRail(language=self._resolve_cua_card_language)
-        except Exception as exc:
-            logger.warning(
-                "[%s] CuaDelegationApprovalRail create failed: %s", type(self).__name__, exc
-            )
-            return None
-
-
-    def _resolve_cua_card_language(self) -> str:
-        """Resolve user-facing approval language independently of Work runtime."""
-        if self._is_personal_work_mode():
-            return "en" if self._resolve_user_facing_prompt_language() == "en" else "cn"
-        return self._resolve_runtime_language()
-
-
     async def _load_enterprise_config(
         self, request: AgentRequest | None, *, base: dict | None = None,
     ):
@@ -25606,9 +25535,3 @@ def _load_custom_subagents(
         result.append(custom_spec)
         _logger.info("loaded custom agent '%s' from %s", agent_def.name, agent_def.source)
     return result
-
-
-def build_cua_agent_config(*args, **kwargs):
-    from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config as build
-
-    return build(*args, **kwargs)

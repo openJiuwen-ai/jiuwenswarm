@@ -39,8 +39,8 @@ from typing import TYPE_CHECKING, Any
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 
 from .managed_subagent_control import (
-    register_cua_execution,
-    unregister_cua_execution,
+    register_subagent_execution,
+    unregister_subagent_execution,
 )
 
 if TYPE_CHECKING:
@@ -342,19 +342,23 @@ async def _invoke_with_event_forwarding(
         subagent_id=sub_session_id,
     )
     heartbeat = asyncio.create_task(_run_roster_heartbeat(emit_status))
-    cua_execution = (
-        register_cua_execution(
+    from jiuwenswarm.extensions_v2.subagents import contribution_binding
+
+    binding = contribution_binding(getattr(task_tool, "parent_agent", None), normalized_type)
+    managed = binding is not None and binding.contribution.managed_cancellation
+    subagent_execution = (
+        register_subagent_execution(
             parent_session_id=parent_session_id,
             sub_session_id=sub_session_id,
         )
-        if normalized_type == "cua_agent"
+        if managed
         else None
     )
-    if cua_execution is not None:
+    if subagent_execution is not None:
         _logger.info(
-            "[task-tool-events] registered managed CUA execution request=%s "
+            "[task-tool-events] registered managed subagent execution request=%s "
             "parent_session=%s sub_session=%s",
-            cua_execution.request_id,
+            subagent_execution.request_id,
             parent_session_id,
             sub_session_id,
         )
@@ -365,9 +369,9 @@ async def _invoke_with_event_forwarding(
             **kwargs,
         )
     except BaseException as exc:
-        unregister_cua_execution(cua_execution)
+        unregister_subagent_execution(subagent_execution)
         await _stop_heartbeat(heartbeat)
-        if normalized_type == "cua_agent" and isinstance(exc, asyncio.CancelledError):
+        if managed and isinstance(exc, asyncio.CancelledError):
             notification = asyncio.create_task(
                 emit_status(SubagentStatus.interrupted(), include_avatar=True, persist_history=True),
             )
@@ -379,7 +383,7 @@ async def _invoke_with_event_forwarding(
         else:
             await emit_status(SubagentStatus.errored(str(exc) or "subagent failed"), include_avatar=True)
         raise
-    unregister_cua_execution(cua_execution)
+    unregister_subagent_execution(subagent_execution)
     await _stop_heartbeat(heartbeat)
     await emit_status(SubagentStatus.completed(), include_avatar=True)
     return result
@@ -411,9 +415,20 @@ def apply_task_tool_event_patch(
         return
 
     async def _invoke_created_subagent_with_events(self: Any, subagent: Any, **kwargs: Any) -> Any:
-        return await _invoke_with_event_forwarding(
-            self, original_invoke, subagent, kwargs, persist_roster_history=persist_roster_history,
-        )
+        from jiuwenswarm.extensions_v2.subagents import contribution_binding
+
+        binding = contribution_binding(getattr(self, "parent_agent", None), kwargs.get("normalized_type", ""))
+        task = asyncio.current_task()
+        if binding is not None and task is not None:
+            binding.tasks.add(task)
+        try:
+            return await _invoke_with_event_forwarding(
+                self, original_invoke, subagent, kwargs, persist_roster_history=persist_roster_history,
+            )
+        finally:
+            if binding is not None and task is not None:
+                binding.tasks.discard(task)
+
 
     setattr(TaskTool, "_invoke_created_subagent", _invoke_created_subagent_with_events)
     TaskTool.roster_event_patch_applied = True

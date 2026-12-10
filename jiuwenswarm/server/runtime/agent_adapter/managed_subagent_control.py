@@ -14,8 +14,8 @@ _MANAGED_TASK_REQUEST: ContextVar[str] = ContextVar(
 
 
 @dataclass(frozen=True)
-class ActiveCuaExecution:
-    """The exact synchronous CUA delegation running for a managed task."""
+class ActiveSubagentExecution:
+    """The exact synchronous subagent delegation running for a managed task."""
 
     request_id: str
     parent_session_id: str
@@ -31,7 +31,7 @@ class ManagedTaskSession:
     request_id: str
 
 
-_ACTIVE_CUA_EXECUTIONS: dict[str, list[ActiveCuaExecution]] = {}
+_ACTIVE_SUBAGENT_EXECUTIONS: dict[str, list[ActiveSubagentExecution]] = {}
 _MANAGED_TASK_SESSIONS: dict[str, ManagedTaskSession] = {}
 
 
@@ -65,12 +65,12 @@ def unbind_managed_task_session(binding: ManagedTaskSession) -> None:
         _MANAGED_TASK_SESSIONS.pop(binding.session_id, None)
 
 
-def register_cua_execution(
+def register_subagent_execution(
     *,
     parent_session_id: str,
     sub_session_id: str,
-) -> ActiveCuaExecution | None:
-    """Register a CUA delegation only when it belongs to a managed task."""
+) -> ActiveSubagentExecution | None:
+    """Register a subagent delegation only when it belongs to a managed task."""
     session_binding = _MANAGED_TASK_SESSIONS.get(parent_session_id)
     request_id = (
         session_binding.request_id
@@ -80,41 +80,41 @@ def register_cua_execution(
     task = asyncio.current_task()
     if not request_id or task is None:
         return None
-    execution = ActiveCuaExecution(
+    execution = ActiveSubagentExecution(
         request_id=request_id,
         parent_session_id=parent_session_id,
         sub_session_id=sub_session_id,
         task=task,
     )
-    _ACTIVE_CUA_EXECUTIONS.setdefault(request_id, []).append(execution)
+    _ACTIVE_SUBAGENT_EXECUTIONS.setdefault(request_id, []).append(execution)
     return execution
 
 
-def unregister_cua_execution(execution: ActiveCuaExecution | None) -> None:
+def unregister_subagent_execution(execution: ActiveSubagentExecution | None) -> None:
     """Remove one registration without deleting a newer replacement."""
     if execution is None:
         return
-    remaining = [item for item in _ACTIVE_CUA_EXECUTIONS.get(execution.request_id, [])
+    remaining = [item for item in _ACTIVE_SUBAGENT_EXECUTIONS.get(execution.request_id, [])
                  if item is not execution]
     if remaining:
-        _ACTIVE_CUA_EXECUTIONS[execution.request_id] = remaining
+        _ACTIVE_SUBAGENT_EXECUTIONS[execution.request_id] = remaining
     else:
-        _ACTIVE_CUA_EXECUTIONS.pop(execution.request_id, None)
+        _ACTIVE_SUBAGENT_EXECUTIONS.pop(execution.request_id, None)
 
 
-def active_cua_executions(request_id: str) -> tuple[ActiveCuaExecution, ...]:
+def active_subagent_executions(request_id: str) -> tuple[ActiveSubagentExecution, ...]:
     """Return every live execution owned by this managed request."""
-    executions = tuple(_ACTIVE_CUA_EXECUTIONS.get(str(request_id or "").strip(), []))
+    executions = tuple(_ACTIVE_SUBAGENT_EXECUTIONS.get(str(request_id or "").strip(), []))
     for execution in executions:
         if execution.task.done():
-            unregister_cua_execution(execution)
+            unregister_subagent_execution(execution)
     return tuple(item for item in executions if not item.task.done())
 
 
-def cancel_cua_execution(request_id: str) -> bool:
+def cancel_subagent_execution(request_id: str) -> bool:
     """Request cancellation without interrupting cleanup a second time."""
     requested = False
-    for execution in active_cua_executions(request_id):
+    for execution in active_subagent_executions(request_id):
         task = execution.task
         if task is asyncio.current_task():
             continue
@@ -124,12 +124,12 @@ def cancel_cua_execution(request_id: str) -> bool:
     return requested
 
 
-def active_cua_execution(request_id: str) -> ActiveCuaExecution | None:
+def active_subagent_execution(request_id: str) -> ActiveSubagentExecution | None:
     """Return the most recent live execution for compatibility."""
-    executions = active_cua_executions(request_id)
+    executions = active_subagent_executions(request_id)
     return executions[-1] if executions else None
 
 
-def has_active_cua(request_id: str) -> bool:
-    """Return whether this request still owns CUA work, including cleanup."""
-    return bool(active_cua_executions(request_id))
+def has_active_subagent(request_id: str) -> bool:
+    """Return whether this request still owns delegated work, including cleanup."""
+    return bool(active_subagent_executions(request_id))

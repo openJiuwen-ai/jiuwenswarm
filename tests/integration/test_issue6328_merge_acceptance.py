@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Production Runtime, CUA approval rail, adapter input guard and locked SDK.
+"""Production Runtime, delegated tool approval, adapter input guard and locked SDK.
 
 The model is deterministic and desktop delegation is a gated test tool.
 No real desktop application or external model is invoked.
@@ -21,7 +21,7 @@ from openjiuwen.harness import create_deep_agent
 from openjiuwen.harness.schema.interaction import SendInputRequest
 
 from tests.integration.test_session_steering_sdk import ScriptedModel
-from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import CuaDelegationApprovalRail
+from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmInterruptRail
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.service import AgentRuntime
@@ -30,7 +30,7 @@ from jiuwenswarm.runtime.session_input import SessionInputRejectedError
 from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-TOKEN = 'SUPPLEMENT_AFTER_CUA_APPROVAL_6328'
+TOKEN = 'SUPPLEMENT_AFTER_DELEGATION_APPROVAL_6328'
 
 async def collect(stream):
     async with aclosing(stream):
@@ -71,8 +71,8 @@ class ApprovalModel(ScriptedModel):
         self.messages.append(copy.deepcopy(messages))
         count = len(self.messages)
         if count == 1:
-            calls = [ToolCall(id='cua-call', type='function', name='task_tool', arguments=json.dumps({
-                'subagent_type': 'cua_agent', 'task_description': 'Open Notepad and type hello',
+            calls = [ToolCall(id='delegate-call', type='function', name='task_tool', arguments=json.dumps({
+                'subagent_type': 'test_subagent', 'task_description': 'Open Notepad and type hello',
             }))]
         elif count == 2:
             value = 'supplement-consumed' if TOKEN in str(messages) else 'supplement-missing'
@@ -85,12 +85,12 @@ class ApprovalModel(ScriptedModel):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('binding', [None, 'root', 'control'])
-async def test_cua_approval_then_bound_queue_input_reaches_model_and_tool(tmp_path, monkeypatch, binding):
+async def test_delegation_approval_then_bound_queue_input_reaches_model_and_tool(tmp_path, monkeypatch, binding):
     await Runner.start()
     gate, result = DesktopGate(), RecordResult(tmp_path / 'observed-result.txt')
     model = ApprovalModel()
     sdk = create_deep_agent(model=model, tools=[gate, result], workspace=str(tmp_path),
-        rails=[CuaDelegationApprovalRail(language='en')], enable_task_loop=True, max_iterations=5,
+        rails=[ConfirmInterruptRail(tool_names=['task_tool'])], enable_task_loop=True, max_iterations=5,
         enable_model_anomaly_detection_rail=False, enable_read_image_multimodal=False)
     sid = f'issue6328-{uuid.uuid4().hex}'
     session = create_agent_session(session_id=sid, card=sdk.card)

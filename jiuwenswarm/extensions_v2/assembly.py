@@ -100,10 +100,15 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                 del reason
                 assembly.authorization.revoke_package(package_id, generation)
 
+            async def cleanup_package_subagents(package_id: str, generation: int, reason: str) -> None:
+                from jiuwenswarm.extensions_v2.subagents import detach_plugin_subagents
+
+                await detach_plugin_subagents(package_id)
+
             await assembly.manager.init(
                 assembly.bus,
                 host_version=_host_version(),
-                cleanup_callbacks=(cleanup_package_views, cleanup_package_authorization),
+                cleanup_callbacks=(cleanup_package_views, cleanup_package_authorization, cleanup_package_subagents),
                 host_event_types=lambda bus: bootstrap.register_event_types(bus, assembly.webui),
                 host_handlers=lambda bus: bootstrap.register_handlers(
                     bus,

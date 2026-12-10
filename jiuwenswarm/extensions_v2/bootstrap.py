@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from jiuwenswarm.extensions_v2.subagents import register_subagent_contribution_event
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
 from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
@@ -38,6 +39,7 @@ def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
 
     webui.register_event_types(bus)
     register_context_usage_events(bus)
+    register_subagent_contribution_event(bus)
     register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)
     register_session_history_events(bus)

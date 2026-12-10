@@ -65,7 +65,6 @@ from jiuwenswarm.common.config import (
     replace_teams_in_config,
     update_a2ui_in_config,
     update_context_engine_enabled_in_config,
-    update_cua_agent_enabled_in_config,
     update_default_model_provider_in_config,
     update_enable_free_models_in_config,
     update_external_cli_agents_in_config,
@@ -103,7 +102,6 @@ from jiuwenswarm.common.recommendation_switches import (
     flatten_recommendation_for_config_panel,
     save_recommendation_switches,
 )
-from jiuwenswarm.common.config_panel.cua_permission_guide import open_macos_cua_permission_guide
 from jiuwenswarm.common.config_panel.external_cli_read import (
     EXTERNAL_CLI_AGENT_KEY_SUFFIXES,
     EXTERNAL_CLI_AGENT_KINDS,
@@ -119,7 +117,6 @@ from jiuwenswarm.common.config_panel.models_handlers import (
     build_models_defaults_from_frontend,
 )
 from jiuwenswarm.common.context_window import parse_positive_int
-from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
 from jiuwenswarm.common.moa_config import (
     MOA_CONFIG_KEYS,
     build_moa_config_from_frontend,
@@ -292,7 +289,6 @@ class ConfigApplyResult:
     canonical_config: dict[str, str] | None = None
     pending_permission_profile: str | None = None
     pending_permission_key: str | None = None
-    cua_agent_just_enabled: bool = False
 
 
 # .env 路径（调用方可 monkeypatch 本模块属性以隔离测试）
@@ -421,7 +417,6 @@ CONFIG_YAML_KEYS = frozenset({
     "a2ui_enabled",
     "rea_enabled",
     "rsi_enabled",
-    "cua_agent_enabled",
     "trajectory_ui_diagnosis_enabled",
     "task_full_duplex_enabled",
     "team_message_delivery_enabled",
@@ -1584,10 +1579,6 @@ def apply_config_payload(
         raise ConfigPanelBadRequest(
             "permissions_profile and permissions_enabled are mutually exclusive"
         )
-    if "cua_agent_enabled" in params:
-        value = params["cua_agent_enabled"]
-        if value is not None and not isinstance(value, bool) and value not in ("true", "false"):
-            raise ConfigPanelBadRequest("cua_agent_enabled must be true, false or null")
     if "team_leader_goal_enabled" in params:
         value = params["team_leader_goal_enabled"]
         if not isinstance(value, bool) and value not in ("true", "false"):
@@ -1622,7 +1613,6 @@ def apply_config_payload(
     params = encrypt_config_params({key: value for key, value in params.items() if key not in MOA_CONFIG_KEYS})
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
-    cua_agent_just_enabled = False
     codex_dependency_install: dict[str, Any] | None = None
     external_cli_dependency_installs: dict[str, dict[str, Any]] = {}
     canonical_config: dict[str, str] | None = None
@@ -1729,8 +1719,6 @@ def apply_config_payload(
                 update_rsi_enabled_in_config(parsed)
             elif param_key == "rea_enabled":
                 update_rea_enabled_in_config(parsed)
-            elif param_key == "cua_agent_enabled":
-                cua_agent_just_enabled = update_cua_agent_enabled_in_config(None if val is None else parsed)
             elif param_key == "enable_free_models":
                 update_enable_free_models_in_config(parsed)
             elif param_key == "memory_forbidden_enabled":
@@ -1879,8 +1867,6 @@ def apply_config_payload(
             raise
         except Exception as e:  # noqa: BLE001
             logger.warning("[config.set] 写回 config.yaml 失败 %s: %s", param_key, e)
-            if param_key == "cua_agent_enabled":
-                raise ConfigPanelInternalError("failed to update cua_agent.enabled") from e
             if param_key == "swarmflow_enabled":
                 raise ConfigPanelInternalError("failed to update enable_swarmflow") from e
             if is_external_cli_agent_config_key(param_key):
@@ -1962,7 +1948,6 @@ def apply_config_payload(
             if "permissions_enabled" in params
             else None
         ),
-        cua_agent_just_enabled=cua_agent_just_enabled,
     )
 
 
@@ -2043,7 +2028,6 @@ async def config_get_handler(
     payload["runtime_platform"] = runtime_platform
     payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
-    payload.update(cua_backend_settings())
     # 合并 config.yaml 中的配置项
     try:
         raw = get_config_raw()
@@ -2066,11 +2050,6 @@ async def config_get_handler(
                     payload[key] = crypto_provider.decrypt(val)
         payload.update(flatten_moa_for_config_panel(raw, resolve_value=resolve_env_vars))
         react_cfg = raw.get("react") or {}
-        payload["cua_agent_enabled"] = (
-            "true" if is_cua_agent_enabled(
-                get_nested_config_value(raw, ("react", "subagents", "cua_agent"), {})
-            ) else "false"
-        )
         ctx_cfg = react_cfg.get("context_engine_config") or {}
         payload["context_engine_enabled"] = "true" if ctx_cfg.get("enabled", False) else "false"
         status = get_affinity_status(resolve_env_vars(raw))
@@ -2157,7 +2136,6 @@ async def config_get_handler(
         payload.setdefault("ptc_requires_full_access", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("rsi_enabled", "true")
-        payload.setdefault("cua_agent_enabled", "true" if is_cua_agent_enabled(None) else "false")
         payload.setdefault("permissions_profile", "full_access")
         payload.setdefault("setup_guide_enabled", "true")
         payload.setdefault("skill_evolution", "false")
@@ -2240,8 +2218,6 @@ async def config_set_handler(
     env_updates = apply_result.env_updates
     yaml_updated = apply_result.yaml_updated
     change_set = ConfigChangeSet(env_updates, yaml_updated)
-    if apply_result.cua_agent_just_enabled:
-        await asyncio.to_thread(open_macos_cua_permission_guide)
     try:
         applied_without_restart = await apply_config_change_set(
             change_set,
@@ -2385,8 +2361,6 @@ async def config_save_all_handler(
         commit_pending_permission_profile(apply_result)
         yaml_updated.extend(apply_result.yaml_updated)
 
-        if apply_result.cua_agent_just_enabled:
-            await asyncio.to_thread(open_macos_cua_permission_guide)
         change_set = ConfigChangeSet(
             env_updates,
             yaml_updated,

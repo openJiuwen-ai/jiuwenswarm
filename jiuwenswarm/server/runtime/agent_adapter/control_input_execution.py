@@ -120,10 +120,10 @@ class ControlInputExecutionService:
                             )
                     if (
                         payload.get("event_type") == "chat.subtask_update"
-                        and payload.get("_cua_cancel_history_persisted")
+                        and payload.get("_subagent_cancel_history_persisted")
                     ):
                         payload = dict(payload)
-                        payload.pop("_cua_cancel_history_persisted")
+                        payload.pop("_subagent_cancel_history_persisted")
                         chunk = replace(chunk, payload=payload)
                     else:
                         await self.history.commit_assistant_event(payload)
