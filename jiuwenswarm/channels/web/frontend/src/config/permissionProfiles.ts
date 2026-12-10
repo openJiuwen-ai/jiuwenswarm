@@ -17,3 +17,26 @@ export function effectivePermissionProfile(
   if (persistedProfile === 'automatic' && mode !== 'agent' && !(mode === 'team' && teamSmartSupported)) return 'default';
   return persistedProfile;
 }
+
+const TEAM_PERMISSION_SELECTION_KEY = 'jiuwenswarm.teamPermissionSelection.';
+
+/** An initial WebUI preference, used only for displaying the read-only picker. */
+export function getTeamPermissionSelection(sessionId: string): Permission | null {
+  try {
+    const stored = window.localStorage.getItem(TEAM_PERMISSION_SELECTION_KEY + sessionId);
+    if (stored === 'default' || stored === 'automatic' || stored === 'full_access') return stored;
+  } catch {
+    // Browsers can block storage in private or embedded contexts.
+  }
+  return null;
+}
+
+export function rememberTeamPermissionSelection(sessionId: string, profile: Permission): void {
+  try {
+    if (!getTeamPermissionSelection(sessionId)) {
+      window.localStorage.setItem(TEAM_PERMISSION_SELECTION_KEY + sessionId, profile);
+    }
+  } catch {
+    // The stored preference is display-only.
+  }
+}
