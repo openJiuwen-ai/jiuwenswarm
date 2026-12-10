@@ -16885,6 +16885,26 @@ class JiuWenSwarmDeepAdapter:
         if self._instance is None:
             raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
 
+        # 企业 MCP：每轮开始前把 config 新增/变更的 enabled server 同步进运行时
+        # （TTL 刷新只遍历已注册集合，发现不了新 server）。对账基准与
+        # create_instance/reload 同源：企业配置源叠加企业 MCP 策略，yaml 配置源
+        # 与注册侧一致不叠加（叠加会摘掉本地 server）。失败不阻塞对话，契约见 B_06。
+        try:
+            from jiuwenswarm.common.config_provider import (
+                ConfigSource,
+                apply_enterprise_mcp,
+                resolve_config_source,
+            )
+
+            base = get_config()
+            if resolve_config_source() is ConfigSource.ENTERPRISE:
+                base = apply_enterprise_mcp(base, self._enterprise_config)[0]
+            await self._sync_mcp_servers_for_runtime(base, tag="agent.chat")
+        except Exception as exc:  # noqa: BLE001 — never block the user turn
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] agent.chat MCP sync failed: %s", exc
+            )
+
         # 企业 MCP：按 TTL 重新 list_tools，使会话中途新增的远端工具对本轮可见。
         await self._refresh_stale_mcp_tool_lists()
 
@@ -17761,6 +17781,25 @@ class JiuWenSwarmDeepAdapter:
 
         if self._instance is None:
             raise RuntimeError("JiuWenSwarmDeepAdapter 未初始化，请先调用 create_instance()")
+
+        # 企业 MCP：与 process_message_impl 对齐，每轮 chat 前同步 config 里
+        # 新增/变更的 enabled server（对账基准按配置源分流，见该处注释）；
+        # 失败不阻塞对话，契约见 B_06。
+        try:
+            from jiuwenswarm.common.config_provider import (
+                ConfigSource,
+                apply_enterprise_mcp,
+                resolve_config_source,
+            )
+
+            base = get_config()
+            if resolve_config_source() is ConfigSource.ENTERPRISE:
+                base = apply_enterprise_mcp(base, self._enterprise_config)[0]
+            await self._sync_mcp_servers_for_runtime(base, tag="agent.chat")
+        except Exception as exc:  # noqa: BLE001 — never block the user turn
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] agent.chat MCP sync failed: %s", exc
+            )
 
         # 企业 MCP：按 TTL 重新 list_tools，使会话中途新增的远端工具对本轮可见。
         await self._refresh_stale_mcp_tool_lists()
