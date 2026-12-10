@@ -36,13 +36,13 @@ from openjiuwen.harness.rails import (
 from openjiuwen.harness_protocol.state import HarnessState
 
 from agent_gateway.common.cron_team_completion import (
-    _cron_solo_harness_end_pending,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
@@ -1414,7 +1414,7 @@ class TeamManager:
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
             if (
-                _cron_solo_harness_end_pending(current_round.completion_state)
+                cron_solo_harness_end_pending(current_round.completion_state)
                 or is_enterprise()
             )
             else 0.0

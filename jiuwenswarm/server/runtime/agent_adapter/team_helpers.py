@@ -44,13 +44,13 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.session_message import with_cross_session_history_metadata
 from agent_gateway.common.cron_team_completion import (
-    _cron_solo_harness_end_pending,
     _drain_cron_delegation_grace_events,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
 
+from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.server.runtime.session.history_io import (
     run_history_io, run_stream_parser, stream_chunk_writes_history,
 )
@@ -2722,7 +2722,7 @@ async def _wait_for_bounded_team_round_events(
             continue
         apply_cron_team_round_event(round_state, event)
         if cron_team_round_should_end(round_state):
-            if _cron_solo_harness_end_pending(round_state):
+            if cron_solo_harness_end_pending(round_state):
                 for grace_event in await _drain_cron_delegation_grace_events(
                     request_queue=request_queue,
                     round_state=round_state,
@@ -2838,7 +2838,7 @@ def _try_finish_cron_team_stream(
     if cron_team_round_should_end(completion) and not completion.get("finish_scheduled"):
         completion["finish_scheduled"] = True
         round_id = completion.get("round_id")
-        if _cron_solo_harness_end_pending(completion):
+        if cron_solo_harness_end_pending(completion):
             asyncio.create_task(
                 _finish_cron_team_stream_after_delegation_grace(
                     channel_id,
