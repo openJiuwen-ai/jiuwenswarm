@@ -5,8 +5,10 @@ version: 1
 name: "server-lite"
 
 # Lite runtime: one-shot isolated process per command. This file is a full
-# copy of enterprise-policy.yaml except name/runtime; configure `network`
-# for outbound access before OCP validation and keep `cgroup` empty.
+# copy of enterprise-policy.yaml except name/runtime/network.mode; keep
+# `cgroup` empty. Network uses host mode: the sandbox shares the pod network
+# with no policy-level egress control, so isolation relies on the container
+# boundary. Keep in sync with enterprise-policy.yaml when it changes.
 runtime: lite
 
 # Environment variables injected into every process running inside the sandbox.
@@ -111,6 +113,9 @@ process:
   # Must match a user that exists in Dockerfile.sandbox (``app`` uid 1000).
   # ``sandbox`` is absent there → resolve fails → uid 65534 (nobody) →
   # Permission denied on /home/app/... (HTTP 409). Aligned with origin/dev-stable.
+  # OCP caveat: restricted-v2 assigns a random non-root UID; this fixed uid 1000
+  # must be validated on site. Do not blank this field — the default ``sandbox``
+  # also fails to resolve and falls back to nobody.
   run_as_user: app
 
   # Same as run_as_user.
@@ -232,9 +237,13 @@ syscall:
 # Network policy. Egress controls outbound traffic; ingress controls inbound traffic.
 network:
   # mode:
-  #   isolated: create a dedicated network namespace and apply these rules
-  #   host: use host networking and skip namespace firewall setup
-  mode: isolated
+  #   isolated: dedicated netns with a positive egress allow-list; the Lite
+  #     engine rejects an empty allow-list at create time
+  #   host: share the pod network with no namespace firewall; egress/ingress
+  #     rules below are not applied by the Lite engine in this mode
+  # Lite on OCP uses host mode: the restricted pod/container boundary provides
+  # isolation, and outbound access follows the pod network by default.
+  mode: host
 
   # Uplink for isolated network namespaces. Each sandbox gets a veth pair,
   # a default route, and optional NAT through the host/container default route.

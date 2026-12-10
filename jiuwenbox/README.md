@@ -405,8 +405,18 @@ not enabled.
 | `version` | `1` | Policy schema version. Only `1` is supported today. |
 | `name` | `"default"` | Human-readable name shown by the policy API. |
 | `runtime` | `process` | Execution backend: `process` (default, long-lived daemon per sandbox) or `lite` (fresh one-shot process per command). See [Lite runtime](#lite-runtime). |
-| `lite-policy.yaml` | — | Bundled Lite policy: full copy of `enterprise-policy.yaml` with `runtime: lite`; configure `network` for egress and keep `cgroup` empty. Selected by `SANDBOX_TYPE=jiuwenbox-lite` on OCP; userns / permissions / bwrap still require on-site validation. |
 | `environment` | `{}` | Environment variables injected into every process inside the sandbox. |
+
+#### Bundled Lite policy
+
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
+full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
+`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
+pod network and the Lite engine installs no egress/ingress firewall rules (see
+[Network modes](#network-policy)), so isolation relies on the container
+boundary. Keep `cgroup` empty. Deployment packages select this file with
+`SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
+bwrap still require on-site validation.
 
 #### `filesystem_policy`
 

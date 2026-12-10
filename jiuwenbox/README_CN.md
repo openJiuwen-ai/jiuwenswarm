@@ -380,8 +380,16 @@ ls /tmp/jiuwenbox-logs
 | `version` | `1` | Policy schema 版本，当前仅支持 `1`。 |
 | `name` | `"default"` | 可读名称，供 policy API 展示。 |
 | `runtime` | `process` | 执行后端：`process`（默认，每个沙箱保留常驻 daemon）或 `lite`（每条命令一次性进程）。见 [Lite 运行时](#lite-运行时)。 |
-| `lite-policy.yaml` | — | 内置 Lite 策略：`enterprise-policy.yaml` 完整副本加 `runtime: lite`；`network` 按出网需求配置、`cgroup` 保持空。OCP 上由 `SANDBOX_TYPE=jiuwenbox-lite` 选中；userns / 权限 / bwrap 仍待现场验证。 |
 | `environment` | `{}` | 注入到沙箱内每个进程的环境变量键值对。 |
+
+#### 内置 Lite 策略
+
+`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略：`enterprise-policy.yaml`
+的完整副本，仅 `name` 为 `server-lite`、顶层 `runtime: lite`、`network.mode: host`
+三处不同。host 模式下沙箱共享 Pod 网络，Lite 引擎不安装 egress/ingress
+防火墙规则（见[网络策略](#网络策略)），隔离依赖容器边界；`cgroup` 保持为空。
+部署包通过 `SANDBOX_TYPE=jiuwenbox-lite` 选中该文件；user namespace、非 root
+UID 权限与 bwrap 仍待现场验证。
 
 #### `filesystem_policy`
 
