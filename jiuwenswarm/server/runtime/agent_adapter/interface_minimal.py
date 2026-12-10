@@ -48,6 +48,7 @@ from jiuwenswarm.agents.harness.minimal.spec import (
     RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec, register_minimal_spec_providers,
 )
 from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
+from jiuwenswarm.common.eval_mode import is_eval_mode
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
@@ -65,6 +66,28 @@ from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
 def _normalize_session_id(session_id: str | None) -> str:
     return str(session_id or "").strip()
+
+
+def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
+    """Build the Minimal tool set.
+
+    Evaluation mode keeps only the bash/read pair: the skill tool belongs to
+    the skill library, which unattended dataset runs do not use.
+
+    Args:
+        operation: Resolved system operation bound to this session.
+        get_skills: Callable returning the enabled skill list for SkillTool.
+    """
+    tools = [BashTool(operation, language="en"),
+             ReadFileTool(operation, language="en", enable_image_multimodal=not is_eval_mode())]
+    tools[0].card.description = BASH_DESCRIPTION
+    tools[1].card.description = READ_FILE_DESCRIPTION
+    tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
+    if not is_eval_mode():
+        skill_tool = SkillTool(operation, get_skills=get_skills, language="en")
+        skill_tool.card.description = SKILL_TOOL_DESCRIPTION
+        tools.append(skill_tool)
+    return tools
 
 
 @dataclass
@@ -350,27 +373,33 @@ class MinimalAdapter:
                 else "auto (PowerShell or Git Bash on Windows)" if os.name == "nt"
                 else "auto (POSIX shell; use bash.shell_type for Bash)"
             ), platform_name="sandbox" if sandboxed else None)
-            tools = [BashTool(operation, language="en"),
-                     ReadFileTool(operation, language="en", enable_image_multimodal=True),
-                     SkillTool(operation, get_skills=self._skills, language="en")]
-            tools[0].card.description = BASH_DESCRIPTION
-            tools[1].card.description = READ_FILE_DESCRIPTION
-            tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
-            tools[2].card.description = SKILL_TOOL_DESCRIPTION
-            try:
-                permission = self._permission_rail(model=model, sid=sid, paths=paths, operation=operation,
-                                                   channel=request.channel_id or "web")
-            except BaseException:
-                Runner.resource_mgr.remove_sys_operation(card.id)
-                raise
+            tools = _build_session_tools(operation, self._skills)
+            permission = None
+            if not is_eval_mode():
+                try:
+                    permission = self._permission_rail(
+                        model=model, sid=sid, paths=paths, operation=operation,
+                        channel=request.channel_id or "web",
+                    )
+                except BaseException:
+                    Runner.resource_mgr.remove_sys_operation(card.id)
+                    raise
             queue = RootPermissionQueue()
-            rails = [attachments, self._compression_rail(),
-                     RootPermissionQueueRail(queue),
-                     RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
-                     RootPermissionCompletionRail(queue),
-                     JiuSwarmStreamEventRail(root_permission_queue=queue, project_interruption_snapshots=True)]
-            if permission is not None:
-                rails.append(permission)
+            if is_eval_mode():
+                # Evaluation runs are unattended: no approval rails or
+                # permission gate; the stream rail keeps the queue object but
+                # never has to drain it.
+                rails = [attachments, self._compression_rail(),
+                         JiuSwarmStreamEventRail(root_permission_queue=queue,
+                                                 project_interruption_snapshots=True)]
+            else:
+                rails = [attachments, self._compression_rail(),
+                         RootPermissionQueueRail(queue),
+                         RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
+                         RootPermissionCompletionRail(queue),
+                         JiuSwarmStreamEventRail(root_permission_queue=queue, project_interruption_snapshots=True)]
+                if permission is not None:
+                    rails.append(permission)
             spec = build_minimal_spec(
                 model=model, card=AgentCard(id="jiuwenswarm.minimal", name="JiuwenSwarm"),
                 sys_operation=op_spec, cwd=cwd, context_engine_config=self._context_config(model),

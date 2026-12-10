@@ -573,6 +573,7 @@ from jiuwenswarm.common.config import (
     resolve_read_image_multimodal,
 )
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
+from jiuwenswarm.common.eval_mode import is_eval_mode
 from jiuwenswarm.common.mcp_config import (
     build_mcp_credential_resolver,
     build_mcp_server_config,
@@ -1659,6 +1660,15 @@ class _RailBuildInfo:
 
 
 _AGENT_BUILD_CONCURRENCY = 1
+_EVAL_WORK_RAILS = frozenset({
+    "_runtime_prompt_rail",
+    "_filesystem_rail",
+    "_stream_event_rail",
+    "_context_processor_rail",
+})
+_EVAL_FILESYSTEM_TOOLS = frozenset({
+    "bash", "powershell", "read_file", "write_file", "edit_file", "glob", "grep", "list_files",
+})
 _WORK_SHARED_TOOLS = (read_pdf, read_docx, read_spreadsheet, read_pptx, inspect_archive, extract_archive, diff_files)
 _AGENT_BUILD_SLOTS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]
@@ -3685,6 +3695,11 @@ class JiuWenSwarmDeepAdapter:
 
         mode = str(params.get("mode") or "").strip() or "agent"
         if mode in self._SKIP_EXTENSION_MODES or is_team_mode(mode):
+            return None
+        if is_eval_mode():
+            # Evaluation runs are unattended and single-purpose: skip the memory
+            # plugin, external template and marketplace/connector equipment
+            # pipeline (including its config reads) on the first-message path.
             return None
 
         app_package = self._client_app_package(request.session_id)
@@ -6816,7 +6831,7 @@ class JiuWenSwarmDeepAdapter:
     ) -> list[Any] | None:
         """Use develop's Core injector while keeping root permission owners out of children."""
 
-        if self._leaves_out(Capability.SUBAGENTS):
+        if is_eval_mode() or self._leaves_out(Capability.SUBAGENTS):
             # Any subagent would make create_deep_agent() add its own SubagentRail.
             return []
         subagents, add_general = self._build_configured_subagents(
@@ -7757,7 +7772,10 @@ class JiuWenSwarmDeepAdapter:
             )
         ):
             return
-        needed_set = {str(n).strip() for n in (needed or []) if isinstance(n, str) and str(n).strip()}
+        eval_mode = is_eval_mode()
+        needed_set = (
+            set() if eval_mode else {str(n).strip() for n in (needed or []) if isinstance(n, str) and str(n).strip()}
+        )
         session_adapter_kwargs: dict[str, Any] = {
             "model_name": model_name,
             "pending_mcp_scan_names": needed_set,
@@ -7775,6 +7793,8 @@ class JiuWenSwarmDeepAdapter:
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
+        if eval_mode:
+            return
         # Enterprise: refresh the routed Agent policy cache, then union template
         # MCPs with the per-message / marketplace selection (chat.send ``mcp`` /
         # session equipment). Do not replace the picker set — connector market
@@ -9331,6 +9351,9 @@ class JiuWenSwarmDeepAdapter:
 
     def _sync_symphony_tools_for_runtime(self, config_base: dict[str, Any]) -> None:
         """Reconcile discovery tools without replacing unchanged Symphony tools."""
+        if is_eval_mode():
+            # Orchestration tools are not mounted in evaluation mode.
+            return
         try:
             enabled = load_symphony_config(config_base).orchestration.enabled
             desired = mark_stateless(SymphonyToolkit().get_tools(config_base)) if enabled else []
@@ -13379,6 +13402,9 @@ class JiuWenSwarmDeepAdapter:
                     setattr(self, info.attr_name, None)
                 logger.warning("%s Rail %s build returned None", log_prefix, info.attr_name)
 
+        if is_eval_mode():
+            return rails_list
+
         # 用户配置的 hooks（UserHookRail）
         try:
             hooks_config = load_hooks_config(config_base)
@@ -13519,7 +13545,8 @@ class JiuWenSwarmDeepAdapter:
     ) -> bool:
         """Resolve Auto activation from config and the immutable profile capability."""
         return bool(
-            isinstance(permission_config, dict)
+            not is_eval_mode()
+            and isinstance(permission_config, dict)
             and is_auto_permission_enabled(permission_config)
             and composition_scope == "single_agent"
             and self._auto_permission_capability_enabled()
@@ -13571,8 +13598,11 @@ class JiuWenSwarmDeepAdapter:
             and getattr(self, "_session_instance_agent_definition", None) is None
         )
         permission_config = config_base.get("permissions", {})
-        self._enable_auto_permission = self._auto_permission_enabled_for_config(
-            permission_config, composition_scope=composition_scope,
+        self._enable_auto_permission = (
+            not is_eval_mode()
+            and self._auto_permission_enabled_for_config(
+                permission_config, composition_scope=composition_scope,
+            )
         )
         group = None
         if self._enable_auto_permission:
@@ -13724,6 +13754,12 @@ class JiuWenSwarmDeepAdapter:
                 "_root_permission_completion_rail", lambda: group["_root_permission_completion_rail"],
             ))
 
+        if is_eval_mode():
+            rail_infos = [
+                info for info in rail_infos
+                if info.attr_name in _EVAL_WORK_RAILS
+            ]
+
         rails = self._instantiate_rails(rail_infos, config_base)
         if group is not None:
             if group["_stream_event_rail"] is None or group["_permission_rail"] is None:
@@ -13797,7 +13833,7 @@ class JiuWenSwarmDeepAdapter:
             True if task-loop should be enabled, False otherwise.
         """
         config_base = config_base or get_config()
-        evolution_enabled = get_skill_evolution_enabled(config_base)
+        evolution_enabled = not is_eval_mode() and get_skill_evolution_enabled(config_base)
         configured_value = config.get("enable_task_loop", True)
 
         if evolution_enabled:
@@ -13839,7 +13875,8 @@ class JiuWenSwarmDeepAdapter:
         normalized_tool_cards = [
             apply_discovery_metadata(card) for card in normalized_tool_cards
         ]
-        configured_subagents = self._build_subagents_with_general_purpose(
+        eval_mode = is_eval_mode()
+        configured_subagents = [] if eval_mode else self._build_subagents_with_general_purpose(
             model=model,
             config=config,
             config_base=config_base,
@@ -13891,9 +13928,11 @@ class JiuWenSwarmDeepAdapter:
             context_engine_config=context_engine_config,
             kv_cache_affinity_config=kv_cache_affinity_config,
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
-            enable_subagent_runtime=self._resolve_enable_subagent_runtime(config_base),
+            enable_subagent_runtime=(
+                False if eval_mode else self._resolve_enable_subagent_runtime(config_base)
+            ),
             max_iterations=parse_optional_int(config.get("max_iterations")),
-            subagents=subagent_registration_plan.static_subagents,
+            subagents=[] if eval_mode else subagent_registration_plan.static_subagents,
             add_general_purpose_agent=False,
             tools=normalized_tool_cards,
             workspace=workspace_obj,
@@ -14052,7 +14091,7 @@ class JiuWenSwarmDeepAdapter:
         self, config_base: dict[str, Any], target_sid: str | None = None,
     ) -> bool:
         """A router publishes D for children without acquiring their capability."""
-        if self._is_session_scoped_adapter:
+        if is_eval_mode() or self._is_session_scoped_adapter:
             return False
         permissions = config_base.get("permissions")
         return (
@@ -14700,6 +14739,8 @@ class JiuWenSwarmDeepAdapter:
 
     def _get_tool_cards_sync(self, agent_id: str):
         """Synchronous tool discovery and registration implementation."""
+        if is_eval_mode():
+            return []
         tool_cards = self._prepare_work_shared_tool_cards()
 
         # 付费搜索工具：有任意一个付费 key 就注册
@@ -15334,6 +15375,7 @@ class JiuWenSwarmDeepAdapter:
         self._instance_overrides = dict(config or {}) if isinstance(config, dict) else {}
         if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
             raise ValueError("moa_enabled must be a boolean")
+        eval_mode = is_eval_mode()
         config_base = await self._load_instance_config()
         # 企业版：create_instance 可带 request，按 routing 读库并合并 model/mcp/permissions
         bootstrap_request = None
@@ -15356,8 +15398,9 @@ class JiuWenSwarmDeepAdapter:
                 **(config_base.get("permissions") or {}), "enabled": True,
             }
         self._config_base_cache = config_base.copy()
-        self._freeze_skill_retrieval_session_enabled(config_base)
-        self._refresh_multimodal_configs(config_base)
+        if not eval_mode:
+            self._freeze_skill_retrieval_session_enabled(config_base)
+            self._refresh_multimodal_configs(config_base)
         config = config_base.get("react", {}).copy()
         self._config_cache = config.copy()
         self._agent_name = self._instance_overrides.get(
@@ -15369,7 +15412,8 @@ class JiuWenSwarmDeepAdapter:
             "project_dir", config.get("project_dir")
         )
         self._workspace_dir = config.get("workspace_dir", str(get_agent_workspace_dir()))
-        await self._sync_enterprise_skill_prebuilt()
+        if not eval_mode:
+            await self._sync_enterprise_skill_prebuilt()
         if self._uses_smart_permission_lifecycle(config_base):
             self._prepare_permission_workspace_binding()
         self._permission_workspace_root = self._resolve_permission_workspace_root()
@@ -15381,14 +15425,16 @@ class JiuWenSwarmDeepAdapter:
                 for language in ("en", "cn"):
                     build_agent_identity_prompt(language)
                     build_agent_identity_prompt(language, localize_progress=True)
-                async with _agent_build_registry_guard():
-                    await run_history_io(self._prepare_work_shared_tool_cards)
+                if not eval_mode:
+                    async with _agent_build_registry_guard():
+                        await run_history_io(self._prepare_work_shared_tool_cards)
             # Root adapter 只做 router/template holder，不建 DeepAgent instance。
             # web channel 在此后台预热 connected MCP 的进程级连接缓存——首轮对话
             # reconcile 在 session child 注册时命中缓存不重 spawn。不阻塞 create
             # instance（fire-and-forget），不挂任何会话（不碰 _session_selected_mcp）。
             if (
-                getattr(self, "_channel_id", "") == "web"
+                not eval_mode
+                and getattr(self, "_channel_id", "") == "web"
                 and not self._is_session_scoped_adapter
             ):
                 self._start_mcp_prewarm()
@@ -15396,11 +15442,12 @@ class JiuWenSwarmDeepAdapter:
 
         model = await self._prepare_moa_for_build(config_base)
         if (
-            self._is_session_scoped_adapter
+            not eval_mode
+            and self._is_session_scoped_adapter
             and self._skill_retrieval_tools_enabled_for_runtime(config_base)
         ):
             self._freeze_skill_retrieval_context_window(config_base, model)
-        if self._is_session_scoped_adapter:
+        if self._is_session_scoped_adapter and not eval_mode:
             await self._try_init_a2x_client(config_base)
         agent_card = (
             AgentCard(
@@ -15410,7 +15457,7 @@ class JiuWenSwarmDeepAdapter:
             else AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         )
 
-        tool_cards = await self._get_tool_cards(self._tool_owner_id())
+        tool_cards = [] if eval_mode else await self._get_tool_cards(self._tool_owner_id())
         self._tool_cards = tool_cards
         await asyncio.sleep(0)
 
@@ -15458,13 +15505,13 @@ class JiuWenSwarmDeepAdapter:
             system_prompt=system_prompt,
             system_prompt_sections=prompt_sections,
             tools=tool_cards if tool_cards else [],
-            skills=list(agent_definition.get("skills") or ()) if agent_definition else None,
+            skills=list(agent_definition.get("skills") or ()) if agent_definition and not eval_mode else None,
             # Enables AbilityManager deferred-tool assignment (whitelist-based).
             # The bundled ProgressiveToolRail this also mounts is replaced in
             # create_instance with our ToolRetrievalPromptRail.
-            progressive_tool_enabled=get_progressive_tool_enabled(config_base),
+            progressive_tool_enabled=not eval_mode and get_progressive_tool_enabled(config_base),
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
-            enable_subagent_runtime=self._resolve_enable_subagent_runtime(config_base),
+            enable_subagent_runtime=not eval_mode and self._resolve_enable_subagent_runtime(config_base),
             add_general_purpose_agent=False,
             max_iterations=(agent_definition.get("max_iterations") if agent_definition
                             and agent_definition.get("max_iterations") is not None
@@ -15497,7 +15544,7 @@ class JiuWenSwarmDeepAdapter:
                 composition_scope=composition_scope,
                 event_loop=build_loop,
             )
-            if agent_definition is not None and agent_definition.get("tools") != "*":
+            if eval_mode or (agent_definition is not None and agent_definition.get("tools") != "*"):
                 # Do not build delegates with a broader tool set than the root.
                 configured_subagents = []
             else:
@@ -15536,8 +15583,9 @@ class JiuWenSwarmDeepAdapter:
                 kv_cache_affinity_config=kv_cache_affinity_config,
                 vision_model_config=self._vision_model_config,
                 audio_model_config=self._audio_model_config,
-                enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config),
-                enable_model_anomaly_detection_rail=(
+                enable_read_image_multimodal=not eval_mode and self._resolve_enable_read_image_multimodal(config),
+                **({"enable_security_rail": False, "enable_tool_resilience_rail": False} if eval_mode else {}),
+                enable_model_anomaly_detection_rail=not eval_mode and (
                     (config_base.get("execution_guard") or {})
                     .get("model_anomaly_detection_rail") or {}
                 ).get("enabled", False),
@@ -15559,8 +15607,9 @@ class JiuWenSwarmDeepAdapter:
         # session-scoped ToolRetrievalPromptRail. Drop it from the
         # pending queue before ensure_initialized() runs rail init, so its
         # meta tools are never registered and no cleanup is needed.
-        self._drop_pending_progressive_tool_rail()
-        self._register_tool_retrieval_prompt_rail()
+        if not eval_mode:
+            self._drop_pending_progressive_tool_rail()
+            self._register_tool_retrieval_prompt_rail()
 
         # Group attachments only for the built-in Work Normal prompt.
         if prompt_sections is not None:
@@ -15609,7 +15658,8 @@ class JiuWenSwarmDeepAdapter:
         self._sync_a2x_runtime_state()
         # Cron tools belong to the agent's standing toolset, not to any one
         # request; build them here so the first turn does not pay for it either.
-        await self._ensure_cron_tools_registered_off_loop(self._parent_session_id)
+        if not eval_mode:
+            await self._ensure_cron_tools_registered_off_loop(self._parent_session_id)
         self._registered_mcp_server_ids.clear()
         self._registered_mcp_servers.clear()
         # MCP load strategy by channel: the TUI channel loads its global-
@@ -15619,26 +15669,22 @@ class JiuWenSwarmDeepAdapter:
         # from chat.send's ``mcp`` field via reconcile_session_mcp (None and
         # [] both mean "no MCP this turn"). Skipping init keeps web's
         # default-False contract.
-        if getattr(self, "_channel_id", "") not in {"web", "process_cli"}:
+        if not eval_mode and getattr(self, "_channel_id", "") not in {"web", "process_cli"}:
             await self._register_mcp_servers_from_config(config_base, tag=f"agent.{mode}")
         logger.info(
             "[JiuWenSwarmDeepAdapter] 初始化完成: agent_name=%s, mode=%s, sub_mode=%s", self._agent_name, mode, sub_mode
         )
 
-        # 加载已激活的 packages（skills, rails, tools）
-        await self._load_active_packages()
-        await self._load_rsi_active_harness()
-        await asyncio.sleep(0)
-
-        # 动态加载用户自定义的 Rail 扩展
-        await self.load_user_rails()
+        if not eval_mode:
+            await self._load_active_packages()
+            await self._load_rsi_active_harness()
+            await asyncio.sleep(0)
+            await self.load_user_rails()
 
         # All host-level startup providers have now registered their tools.
         # Initialize the DeepAgent only after that point; its normal startup
         # path builds the initial BM25 snapshot after all pending rails.
-        if agent_definition is not None and agent_definition.get("tools") != "*":
-            from jiuwenswarm.runtime.tool_allowlist import install_tool_allowlist
-            install_tool_allowlist(self._instance.ability_manager, agent_definition["tools"])
+        self._install_startup_tool_allowlist(agent_definition)
         # Startup rails build discovery indexes and prompts from the ability
         # manager. Apply the boundary first, including to tools added by rails.
         await self._ensure_instance_initialized_off_loop()
@@ -15658,6 +15704,18 @@ class JiuWenSwarmDeepAdapter:
             if self._capture_permission_version()[0] != self._permission_state.permission_epoch:
                 await self.reload_agent_config(config_base, reload_scopes={"permissions"})
         self._permission_state.clear_pending_permission()
+
+    def _install_startup_tool_allowlist(self, agent_definition: dict[str, Any] | None) -> None:
+        """Apply the requested tool boundary before initializing startup rails."""
+        tools = "*" if agent_definition is None else agent_definition["tools"]
+        if is_eval_mode():
+            # Core needs its completion rail for the interaction loop. Its
+            # goal tools are not part of the evaluation model's tool set.
+            tools = _EVAL_FILESYSTEM_TOOLS if tools == "*" else _EVAL_FILESYSTEM_TOOLS.intersection(tools)
+        if tools != "*":
+            from jiuwenswarm.runtime.tool_allowlist import install_tool_allowlist
+
+            install_tool_allowlist(self._instance.ability_manager, tools)
 
     async def load_user_rails(self) -> None:
         """动态加载用户自定义的 Rail 扩展."""
@@ -16216,7 +16274,11 @@ class JiuWenSwarmDeepAdapter:
             if self._is_code_agent
             else {NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN}
         )
-        return deprecate_mode(mode) in supported_modes and self._personal_context_runtime_enabled
+        return (
+            not is_eval_mode()
+            and deprecate_mode(mode) in supported_modes
+            and self._personal_context_runtime_enabled
+        )
 
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store the Host switch snapshot for this adapter and future sessions."""
@@ -16309,7 +16371,7 @@ class JiuWenSwarmDeepAdapter:
         """Expose ``ask_user`` only when the requesting client can answer it."""
         attr_name = self._user_interaction_rail_attribute()
         rail = getattr(self, attr_name, None)
-        if enabled:
+        if enabled and not is_eval_mode():
             if rail is None:
                 rail = self._build_structured_ask_user_rail()
                 if rail is not None:
@@ -16331,12 +16393,12 @@ class JiuWenSwarmDeepAdapter:
 
     async def _update_agent_rails(self, *, config_base: dict[str, Any] | None = None) -> None:
         """agent 模式：注册 agent 专属 rails（原 plan 档能力并集）。"""
-        if self._task_planning_rail is None:
+        if self._task_planning_rail is None and not is_eval_mode():
             self._task_planning_rail = self._build_task_planning_rail()
             if self._task_planning_rail is not None:
                 await self._instance.register_rail(self._task_planning_rail)
                 logger.debug("[JiuWenSwarmDeepAdapter] TaskPlanningRail registered for agent mode")
-        if self._ask_user_rail is None:
+        if self._ask_user_rail is None and not is_eval_mode():
             self._ask_user_rail = self._build_structured_ask_user_rail()
             if self._ask_user_rail is not None:
                 await self._instance.register_rail(self._ask_user_rail)
@@ -16345,10 +16407,15 @@ class JiuWenSwarmDeepAdapter:
         for existing in list(self._instance.ability_manager.list() or []):
             if getattr(existing, "name", "") in {"session_new", "session_cancel"}:
                 self._instance.ability_manager.remove(existing.name)
-        # agent 模式，根据config选择是否注册或者卸载memory rail（固定被动记忆）
-        await self._handle_memory_rail_by_config("agent")
-        # 外接记忆 rail（mode-independent，注册一次，跨 reload 持久）
-        await self._handle_external_memory_rail_by_config()
+        if is_eval_mode():
+            # Evaluation runs are unattended: no passive/external memory and no
+            # self-evolution, so these dynamic mounts are skipped entirely.
+            self._memory_entry_mode = "agent"
+        else:
+            # agent 模式，根据config选择是否注册或者卸载memory rail（固定被动记忆）
+            await self._handle_memory_rail_by_config("agent")
+            # 外接记忆 rail（mode-independent，注册一次，跨 reload 持久）
+            await self._handle_external_memory_rail_by_config()
         # 上下文 rail
         context_enabled = self._config_cache.get("context_engine_config", {}).get("enabled", False)
 
@@ -16387,7 +16454,10 @@ class JiuWenSwarmDeepAdapter:
         # SkillEvolutionRail runtime configure creates/reuses and registers its
         # rail-owned tools/review subagent.  A disabled switch tears down the
         # entire stack, including pending watcher state.
-        evolution_enabled = get_skill_evolution_enabled(self._config_base_cache or self._config_cache)
+        evolution_enabled = (
+            not is_eval_mode()
+            and get_skill_evolution_enabled(self._config_base_cache or self._config_cache)
+        )
         if evolution_enabled:
             await self._ensure_active_evolution_rails_registered()
         else:
@@ -16399,7 +16469,7 @@ class JiuWenSwarmDeepAdapter:
             logger.debug("[JiuWenSwarmDeepAdapter] evolution stack unregistered (skill_evolution=false)")
 
         ttse_wrap = {"react": {"ttse": self._resolved_ttse_config(config_base=config_base)}}
-        if get_ttse_enabled(ttse_wrap):
+        if get_ttse_enabled(ttse_wrap) and not is_eval_mode():
             if self._ttse_rail is None:
                 await self._ensure_ttse_rail_registered()
             else:
@@ -16515,6 +16585,11 @@ class JiuWenSwarmDeepAdapter:
                 inside a cron run is fully forbidden — manage cron jobs from a
                 normal chat session instead.
         """
+        if is_eval_mode():
+            # Evaluation runs do not schedule work and must not pay cron tool
+            # registration on the first-message path.
+            self._cron_tools_registered_language = None
+            return
         scheduler_session = bool(
             session_id and session_id.startswith(("heartbeat", "health_check", "cron"))
         )
@@ -16697,6 +16772,8 @@ class JiuWenSwarmDeepAdapter:
         方法注册，send_file 首次注册后改走 ``update_runtime_context``。
         这里每次请求只做幂等检查和运行时上下文更新。
         """
+        if is_eval_mode():
+            return
         self._ensure_session_messaging_tools_registered(session_id, channel_id)
 
         # send_file 工具：由 channels.<channel>.send_file_allowed 控制。工具实例只建一次，

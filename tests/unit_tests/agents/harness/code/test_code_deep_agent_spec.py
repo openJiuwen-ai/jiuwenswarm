@@ -223,14 +223,20 @@ def test_code_spec_forces_task_loop_for_skill_evolution(tmp_path):
 
 
 @pytest.mark.parametrize("reuse_owned_config", [False, True])
-def test_code_spec_materializes_through_registered_providers(tmp_path, reuse_owned_config):
+@pytest.mark.parametrize("eval_mode", [False, True])
+def test_code_spec_materializes_through_registered_providers(
+    tmp_path, monkeypatch, reuse_owned_config, eval_mode,
+):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
     adapter = _FakeCodeAdapter()
     config_base = {
         "react": {
             "enable_task_loop": False,
+            "subagent_runtime": {"enabled": True},
             "max_iterations": 3,
             "subagents": {"code_agent": {"enabled": False}},
         },
+        "progressive_tool_enabled": True,
         "modes": {"code": {"rails": ["SkillUseRail"], "tools": []}},
     }
     sysop_card = SysOperationCard(
@@ -271,9 +277,23 @@ def test_code_spec_materializes_through_registered_providers(tmp_path, reuse_own
 
         agent = spec.build(context)
 
-        assert adapter.calls == ["rails", "subagents"]
-        assert adapter.rail_names == ["SkillUseRail"]
-        assert adapter.subagent_config == {"code_agent": {"enabled": False}}
+        if eval_mode:
+            assert adapter.calls == ["rails"]
+            assert spec.tools == []
+            assert spec.subagents == []
+            assert not spec.enable_security_rail
+            assert not spec.enable_model_anomaly_detection_rail
+            assert not spec.enable_tool_resilience_rail
+            assert not spec.enable_subagent_runtime
+            assert not spec.progressive_tool.enabled
+        else:
+            assert adapter.calls == ["rails", "subagents"]
+            assert adapter.rail_names == ["SkillUseRail"]
+            assert adapter.subagent_config == {"code_agent": {"enabled": False}}
+            assert spec.enable_security_rail
+            assert spec.enable_model_anomaly_detection_rail
+            assert spec.enable_subagent_runtime
+            assert spec.progressive_tool.enabled
         assert context.artifacts.rails == []
         assert context.artifacts.tools == []
         assert context.artifacts.subagents == []

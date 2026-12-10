@@ -659,4 +659,9 @@ AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, r
 
 ### Dataset evaluation
 
-Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to skip appending `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata` to session history through the async history writer. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained. The option is disabled by default.
+Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
+
+- The async history writer skips `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata`. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained.
+- In evaluation mode, new single-agent sessions use the base prompts, filesystem and shell tools, streaming, and context compression. Minimal exposes `bash` and `read_file`. Work and Code use the built-in filesystem and shell tools. The first request skips optional plugins, MCP and user Rails, tool discovery, subagents, memory, review and approval, and multimodal file tools. Set up the evaluation workspace and its execution boundary before starting the agent.
+
+Evaluation mode changes the prompts and tool set the model sees and does not support image input, project instructions, or permission approval, so results cannot be compared directly with production behaviour. The option is disabled by default.
