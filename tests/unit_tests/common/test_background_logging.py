@@ -12,6 +12,33 @@ import pytest
 from jiuwenswarm.common.background_logging import BackgroundLogWriter
 
 
+@pytest.mark.parametrize("location,message", [
+    ("callback/framework.py", "Registered callback: sample"),
+    ("resources_manager/tag_manager.py", "Added GLOBAL tag to resource. sample"),
+])
+def test_core_assembly_details_are_debug_only(location, message):
+    from jiuwenswarm.common.background_logging import _CoreAssemblyDiagnostics
+
+    logger = logging.Logger("runner", logging.INFO)
+    rule = _CoreAssemblyDiagnostics(logger)
+    source = f"D:/sdk/openjiuwen/core/runner/{location}"
+    record = logging.LogRecord("runner", logging.INFO, source, 1, message, (), None)
+    assert not rule.filter(record)
+
+    rule = _CoreAssemblyDiagnostics(logging.Logger("runner", logging.DEBUG))
+    assert rule.filter(record)
+    assert record.levelno == logging.DEBUG
+
+    for filename, level, text in [
+        (source, logging.WARNING, message),
+        (source, logging.INFO, "Permission audit"),
+        ("D:/extension/framework.py", logging.INFO, message),
+    ]:
+        record = logging.LogRecord("runner", level, filename, 1, text, (), None)
+        assert rule.filter(record)
+        assert record.levelno == level
+
+
 def test_late_sdk_logger_and_reconfigured_handlers_use_background_queue(monkeypatch):
     from types import SimpleNamespace
 

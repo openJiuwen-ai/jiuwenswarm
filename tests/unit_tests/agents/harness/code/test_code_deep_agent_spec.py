@@ -222,7 +222,8 @@ def test_code_spec_forces_task_loop_for_skill_evolution(tmp_path):
     assert "max_iterations" not in spec.subagents[0].factory_kwargs
 
 
-def test_code_spec_materializes_through_registered_providers(tmp_path):
+@pytest.mark.parametrize("reuse_owned_config", [False, True])
+def test_code_spec_materializes_through_registered_providers(tmp_path, reuse_owned_config):
     adapter = _FakeCodeAdapter()
     config_base = {
         "react": {
@@ -259,6 +260,7 @@ def test_code_spec_materializes_through_registered_providers(tmp_path):
             kv_cache_affinity_config=None,
             enable_read_image_multimodal=False,
             completion_timeout=45.0,
+            reuse_owned_config=reuse_owned_config,
         )
 
         # The converted spec/context is a snapshot. Later config mutations are

@@ -273,14 +273,14 @@ def build_permission_rail(
             raise ValueError("installed_permissions_requires_enabled_auto_mode")
     if enable_auto_permission and not is_auto_permission_enabled(inline_permissions):
         raise ValueError("auto_permission_activation_requires_enabled_auto_mode")
-    logger.info(
+    logger.debug(
         "[InterruptHelpers] build_permission_rail called: enabled=%s session_id=%s",
         inline_permissions.get("enabled", False),
         session_id,
     )
 
     if not inline_permissions.get("enabled", False):
-        logger.info("[InterruptHelpers] Permission system is disabled, returning None")
+        logger.debug("[InterruptHelpers] Permission system is disabled, returning None")
         return None
 
     bound_session_id = str(session_id).strip() if session_id else None

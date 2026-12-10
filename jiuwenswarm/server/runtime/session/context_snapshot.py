@@ -301,18 +301,22 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
         published_hint = directory / "checkpoint-hint.json"
         staged_hint = False
         while True:
+            if not staged_hint and not published_hint.is_file():
+                # Only the native checkpoint reference is durable state. This
+                # optional hint merely avoids a speculative history read.
+                with hint.open("xb") as stream:
+                    stream.write(b'{"version": 1}')
+                staged_hint = True
             with lc.resource_lock("session", session_id):
-                _validate_snapshot_publication(session_id, value)
                 hint_exists = published_hint.is_file()
-                if hint_exists or staged_hint:
-                    directory.mkdir(parents=True, exist_ok=True)
-                    os.replace(temporary, directory / name)
-                    if not hint_exists:
-                        os.replace(hint, published_hint)
-                    break
-            # The hint is constant. Only stage a missing hint, outside the fence.
-            lc.atomic_json(hint, {"version": 1})
-            staged_hint = True
+                if not hint_exists and not staged_hint:
+                    continue
+                _validate_snapshot_publication(session_id, value)
+                directory.mkdir(parents=True, exist_ok=True)
+                os.replace(temporary, directory / name)
+                if not hint_exists:
+                    os.replace(hint, published_hint)
+                break
         return {"version": 1, "file": name, "sha256": digest.hexdigest(), "bytes": size}
     finally:
         temporary.unlink(missing_ok=True)
@@ -478,7 +482,10 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
     keep = {current["file"]}
     if isinstance(previous, dict):
         keep.add(previous.get("file"))
-    candidates = sorted(directory.glob(owner + "-*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    candidates = list(directory.glob(owner + "-*.json"))
+    if len(candidates) <= 4:
+        return
+    candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
     keep.update(path.name for path in candidates[:4])
     for path in candidates:
         if path.name not in keep and _NAME.fullmatch(path.name):

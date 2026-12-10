@@ -101,8 +101,6 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
     }]}, "permissions": permissions or {"enabled": False},
         "react": {"max_iterations": 5, "context_engine_config": {"enable_tiktoken_counter": False}}}
     monkeypatch.setattr(minimal, "get_config", lambda: config)
-    monkeypatch.setattr(minimal, "get_sandbox_endpoint", lambda: {})
-    monkeypatch.setattr(minimal, "get_sandbox_runtime", lambda: {"enabled": False})
     monkeypatch.setattr(minimal, "get_agent_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(minimal, "ensure_persistent_checkpointer", AsyncMock())
     from jiuwenswarm.server.runtime.session import model_selection_store
