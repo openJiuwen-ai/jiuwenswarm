@@ -54,6 +54,13 @@ def install_http(monkeypatch, handler):
     ))
 
 
+async def call_and_settle(rail):
+    """一次模型调用，并等后台拉取结束。"""
+    await rail.before_model_call(None)
+    if (task := rail._fetcher._refresh_state.task) is not None:
+        await asyncio.wait({task}, timeout=1)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cloud", [False, True])
 async def test_cold_profile_is_available_to_first_model_and_fresh_cache_skips_network(
@@ -119,16 +126,16 @@ async def test_no_profile_uses_normal_interval_and_preserves_old_content(
 
     install_http(monkeypatch, handle)
     for _ in range(5):
-        await rail.before_model_call(None)
+        await call_and_settle(rail)
     assert len(calls) == 1
     assert "old profile" in builder.sections[SECTION_NAME].content["cn"]
     assert rail._fetcher.cache_path.read_text(encoding="utf-8") == "old profile"
     assert rail._fetcher.cache_path.stat().st_mtime == 0
     clock.now += 599
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 1
     clock.now += 1
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 2
 
 
@@ -197,13 +204,72 @@ async def test_timeout_preserves_stale_profile_and_does_not_repeat_next_round(ha
 
     install_http(monkeypatch, handle)
     await rail.before_model_call(None)
+    assert not rail._fetcher._refresh_state.task.done()  # 有旧画像时不等网络。
     assert "old profile" in builder.sections[SECTION_NAME].content["cn"]
     for _ in range(5):
-        await rail.before_model_call(None)
+        await call_and_settle(rail)
     assert len(calls) == 1
     clock.now += 30
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_unresponsive_cloud_costs_one_bounded_wait_and_recovers(harness, monkeypatch):
+    build, clock = harness
+    monkeypatch.setattr(module, "_COLD_WAIT_SECONDS", 0.05)
+    rail, builder = build(timeout_seconds=0.2)
+    waits, calls, healthy = [], [], []
+
+    async def handle(request):
+        calls.append(request)
+        if not healthy:
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={"content": "recovered"})
+
+    async def counted_wait(tasks, timeout):
+        waits.append(timeout)
+        return await original_wait(tasks, timeout=timeout)
+
+    original_wait = asyncio.wait
+    install_http(monkeypatch, handle)
+    monkeypatch.setattr(module.asyncio, "wait", counted_wait)
+    for round_no in range(1, 4):
+        await rail.before_model_call(None)
+        clock.now += 10  # 拉取还在进行，后面的调用不再等
+        await rail.before_model_call(None)
+        await original_wait({rail._fetcher._refresh_state.task}, timeout=1)
+        assert len(calls) == round_no
+        clock.now += 30
+    assert waits == [pytest.approx(0.05)]
+    assert SECTION_NAME not in builder.sections
+
+    healthy.append(True)
+    await rail.before_model_call(None)
+    await original_wait({rail._fetcher._refresh_state.task}, timeout=1)
+    await rail.before_model_call(None)
+    assert "recovered" in builder.sections[SECTION_NAME].content["cn"]
+    assert len(waits) == 1 and not rail._fetcher._refresh_state.slow
+
+
+@pytest.mark.asyncio
+async def test_slow_profile_is_used_by_a_later_call(harness, monkeypatch):
+    build, _ = harness
+    monkeypatch.setattr(module, "_COLD_WAIT_SECONDS", 0.01)
+    rail, builder = build()
+    release = asyncio.Event()
+
+    async def handle(_request):
+        await release.wait()
+        return httpx.Response(200, json={"content": "late profile"})
+
+    install_http(monkeypatch, handle)
+    await rail.before_model_call(None)
+    assert SECTION_NAME not in builder.sections
+    release.set()
+    await asyncio.wait({rail._fetcher._refresh_state.task}, timeout=1)
+    await rail.before_model_call(None)
+    assert "late profile" in builder.sections[SECTION_NAME].content["cn"]
 
 
 @pytest.mark.asyncio
@@ -281,6 +347,8 @@ async def test_stale_profile_refreshes_and_keeps_prompt_size_limit(harness, monk
         return httpx.Response(200, json={"content": "new profile"})
 
     install_http(monkeypatch, handle)
+    await call_and_settle(rail)
+    assert "old p\n\n[...已截断...]" in builder.sections[SECTION_NAME].content["cn"]
     await rail.before_model_call(None)
     assert len(calls) == 1
     assert "new p\n\n[...已截断...]" in builder.sections[SECTION_NAME].content["cn"]
@@ -333,8 +401,9 @@ async def test_network_failure_cooldown_keeps_existing_retry_budget(harness, mon
     install_http(monkeypatch, handle)
     # 替换 fetcher 的 asyncio 引用，不改动事件循环本身的 sleep。
     monkeypatch.setattr(module, "asyncio", SimpleNamespace(
-        get_running_loop=asyncio.get_running_loop, Lock=asyncio.Lock,
-        wait_for=asyncio.wait_for, sleep=no_backoff,
+        get_running_loop=asyncio.get_running_loop, create_task=asyncio.create_task,
+        wait=asyncio.wait, wait_for=asyncio.wait_for, TimeoutError=asyncio.TimeoutError,
+        sleep=no_backoff,
     ))
     for _ in range(5):
         await rail.before_model_call(None)
@@ -368,13 +437,13 @@ async def test_interval_floor_is_shared_by_file_freshness_and_empty_result_coold
     assert not calls
     clock.now += 1
     assert not rail._fetcher.is_cache_fresh()
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 1
     clock.now += 59
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 1
     clock.now += 1
-    await rail.before_model_call(None)
+    await call_and_settle(rail)
     assert len(calls) == 2
 
 
@@ -440,6 +509,51 @@ async def test_failed_atomic_write_still_injects_and_reuses_profile_in_memory(ha
     clock.now += 1
     await rail.before_model_call(None)
     assert len(calls) == len(writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_write_does_not_fall_back_to_older_file(harness, monkeypatch):
+    build, _ = harness
+    rail, builder = build()
+    rail._fetcher.cache_path.write_text("old profile", encoding="utf-8")
+    os.utime(rail._fetcher.cache_path, (0, 0))
+
+    def fail_write(path, text):
+        raise PermissionError("simulated read-only cache directory")
+
+    install_http(monkeypatch, lambda request: httpx.Response(200, json={"content": "new profile"}))
+    monkeypatch.setattr(module.UserProfileFetcher, "_atomic_write_text", staticmethod(fail_write))
+    await call_and_settle(rail)
+    await rail.before_model_call(None)
+    assert "new profile" in builder.sections[SECTION_NAME].content["cn"]
+
+
+@pytest.mark.asyncio
+async def test_expired_local_update_wins_over_older_memory_content(harness, monkeypatch):
+    build, clock = harness
+    rail, builder = build()
+    cloud = SimpleNamespace(content="profile v1", ready=asyncio.Event())
+    cloud.ready.set()
+
+    async def handle(request):
+        await cloud.ready.wait()
+        return httpx.Response(200, json={"content": cloud.content})
+
+    install_http(monkeypatch, handle)
+    await call_and_settle(rail)
+
+    rail._fetcher.cache_path.write_text("profile v2 by local sync", encoding="utf-8")
+    os.utime(rail._fetcher.cache_path, (0, 0))
+    clock.now += 600
+    cloud.content = "profile v3"
+    cloud.ready.clear()
+    await rail.before_model_call(None)
+    assert "profile v2 by local sync" in builder.sections[SECTION_NAME].content["cn"]
+
+    cloud.ready.set()
+    await call_and_settle(rail)
+    await rail.before_model_call(None)
+    assert "profile v3" in builder.sections[SECTION_NAME].content["cn"]
 
 
 @pytest.mark.asyncio

@@ -143,6 +143,40 @@ def warmup_tiktoken_counter() -> None:
         logger.warning("[Prewarm] stage=0.5 tiktoken warm-up failed", exc_info=True)
 
 
+_skill_index_warmup_task: asyncio.Task | None = None
+
+
+def _warm_skill_index_sync() -> None:
+    from openjiuwen.harness.rails.skills.skill_use_rail import (
+        warmup_process_skill_index,
+    )
+
+    from jiuwenswarm.common.utils import resolve_agent_registered_skill_dirs
+
+    dirs = [str(p) for p in resolve_agent_registered_skill_dirs()]
+    if dirs:
+        warmup_process_skill_index(dirs)
+
+
+def warmup_skill_index_in_background() -> None:
+    global _skill_index_warmup_task
+
+    async def _run() -> None:
+        t0 = time.perf_counter()
+        try:
+            await asyncio.to_thread(_warm_skill_index_sync)
+        except Exception:
+            logger.warning("[Prewarm] stage=0.6 skill_index failed", exc_info=True)
+            return
+        logger.info(
+            "[Prewarm] stage=0.6 name=skill_index elapsed_ms=%.1f",
+            (time.perf_counter() - t0) * 1000,
+        )
+
+    if _skill_index_warmup_task is None or _skill_index_warmup_task.done():
+        _skill_index_warmup_task = asyncio.create_task(_run(), name="startup-warmup-skill-index")
+
+
 async def _warm_config_and_runtime() -> None:
     from jiuwenswarm.server.agent_ws_server import (
         _warm_interface_deep_module,
@@ -166,6 +200,9 @@ async def _warm_config_and_runtime() -> None:
 
     # 阶段0.5：tiktoken 词表预热。后台线程立即返回，不延后阶段1/2 的完成时间。
     warmup_tiktoken_counter()
+
+    # 阶段0.6：技能索引预热（后台线程，不延后阶段1/2）。
+    warmup_skill_index_in_background()
 
     # 阶段1：interface_deep import（原 _warm_interface_deep_module 职责）。
     # 其内部已有 ``interface_deep_warmup cache=miss ok elapsed_ms=`` 埋点。

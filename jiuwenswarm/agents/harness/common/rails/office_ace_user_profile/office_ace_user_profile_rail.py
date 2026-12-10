@@ -3,9 +3,9 @@
 """OfficeAceUserProfileRail -- jiuwenswarm product-side rail.
 
 每轮 ``before_model_call`` 从本地缓存读取云端用户画像概览，注入
-``office_ace_user_profile`` prompt 段。缓存文件不存在时同步触发一次拉取
-（等待受超时约束，失败降级）。空结果按同步周期缓存，失败短暂冷却，
-同一画像身份的并发请求合并；无后台周期任务。
+``office_ace_user_profile`` prompt 段。缓存过期时先用旧内容，拉取在后台完成；
+缓存文件不存在时最多等 1 秒，等不到就本次不注入。空结果按同步周期缓存，
+失败短暂冷却，同一画像身份的并发请求合并；无后台周期任务。
 
 本 rail 住在 jiuwenswarm（非 agent-core），与 ProjectMemoryRail 同构。
 """
@@ -37,7 +37,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
     """Inject the cloud-side user profile (memory overview) into the system prompt.
 
     Loaded source: ``~/.office-claw/users/<userId>/user-profile.md``, written
-    by :class:`UserProfileFetcher` (on-demand sync fetch in ``before_model_call``
+    by :class:`UserProfileFetcher` (on-demand fetch triggered in ``before_model_call``
     when the local cache is missing or stale).
 
     Priority 130 — higher than ProjectMemoryRail (120), lower than runtime prompt
@@ -61,7 +61,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     def init(self, agent: "DeepAgent") -> None:
-        """绑定 system_prompt_builder；画像按需拉取，无后台任务。"""
+        """绑定 system_prompt_builder；画像按需拉取，无后台周期任务。"""
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         if self._system_prompt_builder is None:
             logger.warning(
@@ -87,7 +87,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
             return
 
         # 先读本地缓存。缓存新鲜（距上次拉取 < interval）直接用，不拉云端。
-        # 缓存不存在或已过期才同步触发一次拉取（带超时和跨轮冷却）。
+        # 缓存不存在或已过期才触发一次拉取（过期先用旧内容，不存在时限时等待）。
         # 拉取失败/业务态无内容时降级用过期缓存（可能略旧）而非清空，零阻断。
         content = self._fetcher.read_cache()
         if content is None or not self._fetcher.is_cache_fresh():

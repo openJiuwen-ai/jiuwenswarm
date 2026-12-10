@@ -19,6 +19,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -277,6 +278,8 @@ MAX_SCAN_FILES = 2000
 MAX_HASH_BYTES = 100 * 1024 * 1024
 # 静默期 finalize：等待文件大小稳定（防后台进程 / tmp->rename 竞态）
 STABLE_INTERVAL_S = 0.5
+# 改写类 hook 失败时同一文件最多触发的次数（含首次），见 select_hook_retry_paths
+MAX_ARTIFACT_HOOK_ATTEMPTS = 3
 # finalize 静默期总窗口（秒）：所有候选共享一个窗口批量轮询，
 # 不随候选数线性放大（逐文件串行等待会超出外层 ARTIFACT_DETECT_TIMEOUT_S，
 # 导致整体超时后基线不更新、变化累积、下一轮继续超时的循环）
@@ -798,25 +801,83 @@ def _refresh_baseline_entries(
         )
 
 
+def _restore_baseline_entries(
+    snapshot: WorkspaceSnapshot,
+    previous: WorkspaceSnapshot | None,
+    workspace_base: Path,
+    paths: list[str],
+) -> None:
+    """把 hook 失败的文件在新基线中退回旧条目，下一次 diff 仍是候选。"""
+    for path in paths:
+        try:
+            rel = os.path.normcase(os.path.relpath(path, workspace_base))
+        except ValueError:
+            continue
+        key = rel.replace("\\", "/")
+        old_entry = previous.get(key) if previous is not None else None
+        if old_entry is None:
+            snapshot.pop(key, None)
+        else:
+            snapshot[key] = old_entry
+
+
+def select_hook_retry_paths(
+    paths: list[str],
+    fired: bool,
+    failures: dict[str, int],
+) -> list[str]:
+    """记录 hook 失败次数，返回下一次检测应重试的文件。
+
+    成功时清除计数并返回空。失败的文件在达到 MAX_ARTIFACT_HOOK_ATTEMPTS
+    之前重试；达到上限后放弃，避免部分成功的改写类扩展（如图片已加水印、
+    另一事件抛错）每次重试都再改一遍文件。
+    """
+    retry: list[str] = []
+    for path in paths:
+        identity = os.path.normcase(os.path.abspath(path))
+        if fired:
+            failures.pop(identity, None)
+            continue
+        attempts = failures.get(identity, 0) + 1
+        if attempts >= MAX_ARTIFACT_HOOK_ATTEMPTS:
+            failures.pop(identity, None)
+            logger.warning(
+                "[artifact-detect] artifact hook failed %d times, give up: %s",
+                attempts, path,
+            )
+            continue
+        failures[identity] = attempts
+        retry.append(path)
+    return retry
+
+
 def update_baseline_after_hook(
     snapshot: WorkspaceSnapshot | None,
     fired: bool,
     paths: list[str],
     workspace_base: Path | None = None,
+    *,
+    previous: WorkspaceSnapshot | None = None,
+    retry_paths: list[str] | None = None,
 ) -> WorkspaceSnapshot | None:
     """返回 fire 后应存为实例基线的新快照（hook 可能原地改写文件，局部刷新）。
 
     snapshot 为 None（非基线路径/降级）时返回 None，调用方保持原基线不变。
+    retry_paths（hook 失败待重试的文件）在新快照中退回 previous 的条目，
+    下一次检测仍会把它们列为候选。
     """
     if snapshot is None:
         return None
-    if fired and paths:
-        if workspace_base is not None:
-            _refresh_baseline_entries(snapshot, workspace_base, paths)
-        else:
+    if workspace_base is None:
+        if paths:
             logger.debug(
                 "[artifact-detect] baseline refresh skipped: no workspace_base"
             )
+        return snapshot
+    if fired and paths:
+        _refresh_baseline_entries(snapshot, workspace_base, paths)
+    if retry_paths:
+        _restore_baseline_entries(snapshot, previous, workspace_base, retry_paths)
     return snapshot
 
 
@@ -1253,6 +1314,61 @@ def mark_hooked(
             hooked.add(identity)
 
 
+_ARTIFACT_NOTIFY_TASKS: set[asyncio.Task] = set()
+
+
+def _has_hook_handlers(registry: Any, event_name: str) -> bool:
+    """事件是否有订阅者；无法判断时返回 True，照常触发。"""
+    framework = getattr(registry, "callback_framework", None)
+    checker = getattr(framework, "has_subscribers", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(event_name))
+    except Exception:  # noqa: BLE001 - 判断失败不能漏发通知
+        return True
+
+
+def _schedule_artifact_notify(
+    registry: Any,
+    *,
+    session_id: str,
+    tool_name: str,
+    task_id: str | None,
+    artifact_paths: list[str],
+    log_prefix: str,
+) -> None:
+    try:
+        from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
+        from jiuwenswarm.extensions.hooks_context import (
+            ArtifactPostProcessHookContext,
+        )
+    except ImportError:
+        return
+    event_name = AgentServerHookEvents.ARTIFACT_NOTIFY
+    if not _has_hook_handlers(registry, event_name):
+        return
+    hook_ctx = ArtifactPostProcessHookContext(
+        session_id=session_id,
+        tool_name=tool_name,
+        task_id=task_id,
+        artifact_paths=list(artifact_paths),
+    )
+
+    async def _run() -> None:
+        try:
+            await registry.trigger(event_name, hook_ctx)
+        except Exception as exc:
+            logger.warning(
+                "%s %s failed session_id=%s tool=%s error=%s",
+                log_prefix, event_name, session_id, tool_name, exc,
+            )
+
+    task = asyncio.create_task(_run(), name="artifact-notify")
+    _ARTIFACT_NOTIFY_TASKS.add(task)
+    task.add_done_callback(_ARTIFACT_NOTIFY_TASKS.discard)
+
+
 async def fire_artifact_hook(
     session_id: str,
     tool_name: str,
@@ -1262,13 +1378,16 @@ async def fire_artifact_hook(
     log_prefix: str,
     pre_synced: set[str] | None = None,
 ) -> bool:
-    """触发产物后处理扩展 hook，返回是否成功触发。
+    """触发产物后处理扩展 hook，返回改写类扩展是否全部成功执行。
 
-    对同一批产物同时触发 IMAGE_ARTIFACT_POST_PROCESS 和
-    ARTIFACT_POST_PROCESS，扩展在 handler 内部按扩展名自行过滤
-    （如加水印、.py Unicode 归一化）。跳过（Registry 未初始化 / import
-    失败）或扩展抛错返回 False，调用方据此决定是否记录去重身份，避免
-    失败后永久跳过该文件。
+    分两段：
+    1. 改写类（同步）：IMAGE_ARTIFACT_POST_PROCESS 和 ARTIFACT_POST_PROCESS，
+       扩展在 handler 内按扩展名自行过滤（如加水印、.py Unicode 归一化）。
+       write/edit 类工具执行完（无论成败）刷新被扩展改写文件的读登记（S_02 N15）。
+    2. 通知类（后台）：ARTIFACT_NOTIFY，仅在改写类成功后触发，不阻塞返回。
+
+    跳过（Registry 未初始化 / import 失败）或改写类扩展抛错返回 False，
+    调用方据此决定是否记录去重身份，避免失败后永久跳过该文件。
     """
     try:
         from jiuwenswarm.extensions.hook_event import (
@@ -1325,6 +1444,14 @@ async def fire_artifact_hook(
                 )
                 return False
 
+        _schedule_artifact_notify(
+            registry,
+            session_id=session_id,
+            tool_name=tool_name,
+            task_id=task_id,
+            artifact_paths=artifact_paths,
+            log_prefix=log_prefix,
+        )
         logger.info(
             "%s artifact hooks done session_id=%s tool=%s count=%d",
             log_prefix,
@@ -1405,6 +1532,8 @@ class TaskExecutionRail(DeepAgentRail):
         self._tool_start_times: dict[str, float] = {}
         # 已触发过产物 hook 的文件身份（路径+mtime_ns+size），防止重复后处理
         self._hooked_artifacts: set[tuple[str, int, int]] = set()
+        # hook 失败次数（normcase 绝对路径 -> 次数），失败文件不推进基线以便重试
+        self._hook_failures: dict[str, int] = {}
         # 工作区基线懒建状态：bash 类工具执行前的文件快照，供增量 diff 检测产物
         self._baseline = WorkspaceBaselineState()
         # 请求 metadata 副本（adapter 每轮 bind_request 注入）：工具运行在
@@ -2084,10 +2213,16 @@ class TaskExecutionRail(DeepAgentRail):
         # 更新基线：仅拿到本次快照时更新（snapshot 为 None 表示非基线路径/
         # 降级，保持原基线不变）；hook 可能原地改写文件（水印），局部刷新
         # 候选条目（含 sha256 读文件，放线程防阻塞 event loop）
+        # hook 失败的文件不推进基线（退回旧条目），下一次检测重试，有次数上限
         if snapshot is not None:
+            retry_paths = select_hook_retry_paths(paths, fired, self._hook_failures)
             self._baseline.snapshot = await asyncio.to_thread(
-                update_baseline_after_hook,
-                snapshot, fired, paths, resolve_workspace_base(),
+                partial(
+                    update_baseline_after_hook,
+                    snapshot, fired, paths, resolve_workspace_base(),
+                    previous=self._baseline.snapshot,
+                    retry_paths=retry_paths,
+                ),
             )
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:

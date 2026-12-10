@@ -1351,6 +1351,8 @@ class ProgressiveToolRail(DeepAgentRail):
     # Rail hooks
     # ------------------------------------------------------------------
 
+    _last_filter_log_key: tuple | None = None
+
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         """Register meta tools when active; cache deferred tools for navigation."""
         extra = getattr(ctx, "extra", None)
@@ -1483,7 +1485,10 @@ class ProgressiveToolRail(DeepAgentRail):
             eager_tool_names.add(str(getattr(tool, "name", "") or ""))
         removed = sorted(input_tool_names - eager_tool_names)
 
-        logger.info(
+        filter_log_key = (tuple(sorted(eager_tool_names)), tuple(removed), disabled)
+        log = logger.debug if filter_log_key == self._last_filter_log_key else logger.info
+        self._last_filter_log_key = filter_log_key
+        log(
             "%s filter tools %s -> %s removed=%s disabled=%s",
             _LOG_PREFIX,
             original_count,

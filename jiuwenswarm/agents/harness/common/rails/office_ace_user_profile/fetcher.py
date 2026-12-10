@@ -15,6 +15,9 @@
 * 400/401/403 等异常响应 → 失败冷却 30 秒；保留旧缓存或跳过
 * 网络异常 → 指数退避、最多 3 次尝试；失败或超时后冷却 30 秒并降级
 * 内容 >256KB → 拒绝写，失败冷却 30 秒，用旧缓存或跳过
+
+模型调用前的等待：有旧缓存时直接用，刷新在后台完成；没有缓存时最多等 1 秒，
+等不到就本次不注入，拉取继续在后台进行，之后的调用使用结果。
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ import logging
 import os
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Literal, Optional
@@ -39,6 +42,8 @@ logger = logging.getLogger(__name__)
 # 设计文档约束：画像大小硬上限 256KB
 _MAX_CONTENT_BYTES = 256 * 1024
 _FAILURE_RETRY_SECONDS = 30.0
+# 没有本地缓存时，模型调用前最多等待一次拉取的时间
+_COLD_WAIT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -51,11 +56,16 @@ class _FetchOutcome:
 
 @dataclass
 class _ProfileRefreshState:
-    """同一事件循环、画像身份的在途锁与冷却；随最后一个 fetcher 释放。"""
+    """同一事件循环、画像身份的在途拉取与冷却；随最后一个 fetcher 释放。"""
 
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task: asyncio.Task | None = None
+    wait_until: float = 0.0
+    # 上次拉取超过等待上限且未成功：恢复前只在后台重试，不再让模型调用等待
+    slow: bool = False
     next_fetch_at: float = 0.0
     content: str | None = None
+    # 上次拉取结束时缓存文件的 mtime，用来识别其他同步方之后的更新
+    cache_mtime_ns: int | None = None
 
 
 _refresh_states: WeakValueDictionary[tuple, _ProfileRefreshState] = WeakValueDictionary()
@@ -133,7 +143,7 @@ class UserProfileFetcher:
     # ------------------------------------------------------------------
 
     async def fetch_if_needed(self) -> Optional[str]:
-        """新鲜缓存直接用；冷缓存首次等待，后续按有效期/失败冷却刷新。
+        """新鲜缓存直接用；过期缓存先用旧内容并后台刷新；冷缓存限时等待。
 
         空响应/404 保留既有旧画像降级语义，不用空文件覆盖旧画像。
         身份、部署接口、凭据或缓存目录变化会选择新的刷新状态。
@@ -152,29 +162,62 @@ class UserProfileFetcher:
             _refresh_states[key] = state
         self._refresh_state = state
 
-        # 锁内重读：另一个 Agent 或 relay 同步可能已经更新了文件。
-        async with state.lock:
-            content = self.read_cache()
-            if content is not None and self.is_cache_fresh():
-                return content
+        # 重读文件：另一个 Agent 或 relay 同步可能已经更新。
+        content = self.read_cache()
+        if content is not None and self.is_cache_fresh():
+            return content
+        content = self._latest_content(state, content)
+
+        task = state.task
+        if task is None or task.done():  # done：任务未启动就被取消
             if monotonic() < state.next_fetch_at:
-                return state.content if state.content is not None else content
+                return content
+            task = state.task = asyncio.create_task(self._refresh(state))
+            state.wait_until = monotonic() + (0.0 if state.slow else _COLD_WAIT_SECONDS)
+        if content is not None:
+            return content
 
-            outcome = _FetchOutcome("error")
-            state.content = None
-            try:
-                outcome = await asyncio.wait_for(
-                    self._fetch_outcome(), timeout=self.config.timeout_seconds,
-                )
-                state.content = outcome.content
-            finally:
-                # 包含 wait_for 超时/取消；下一轮不能立即重复等待失败请求。
-                cooldown = (
-                    self._interval_seconds() if outcome.kind != "error" else _FAILURE_RETRY_SECONDS
-                )
-                state.next_fetch_at = monotonic() + cooldown
+        # 同一次拉取的所有等待者共用一个截止时间；取消等待不取消拉取。
+        remaining = state.wait_until - monotonic()
+        if remaining > 0:
+            await asyncio.wait({task}, timeout=remaining)
+            if not task.done():
+                state.slow = True
+        return self._latest_content(state, self.read_cache())
 
-            return outcome.content if outcome.content is not None else self.read_cache()
+    def _latest_content(self, state: _ProfileRefreshState, cached: str | None) -> str | None:
+        """内存正文只在文件读不到，或拉取后文件没再变过（含写盘失败）时使用。"""
+        if state.content is not None and (cached is None or self._cache_mtime_ns() == state.cache_mtime_ns):
+            return state.content
+        return cached
+
+    def _cache_mtime_ns(self) -> int | None:
+        try:
+            return self.cache_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    async def _refresh(self, state: _ProfileRefreshState) -> None:
+        """执行一次共享拉取并记录冷却。"""
+        outcome = _FetchOutcome("error")
+        try:
+            outcome = await asyncio.wait_for(
+                self._fetch_outcome(), timeout=self.config.timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            logger.info("[UserProfileFetcher] fetch timed out (user=%s)", self.config.user_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[UserProfileFetcher] refresh failed (user=%s): %s", self.config.user_id, exc)
+        finally:
+            # 包含超时/取消；下一轮不能立即重复失败请求。
+            failed = outcome.kind == "error"
+            state.task = None
+            state.content = outcome.content
+            state.cache_mtime_ns = self._cache_mtime_ns()
+            state.slow = state.slow and failed
+            state.next_fetch_at = monotonic() + (
+                _FAILURE_RETRY_SECONDS if failed else self._interval_seconds()
+            )
 
     async def fetch_once(self) -> Optional[str]:
         """拉取一次。成功返回画像正文（字符串）；失败返回 None。

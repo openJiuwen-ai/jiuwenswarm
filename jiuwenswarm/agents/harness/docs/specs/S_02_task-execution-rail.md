@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_02 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-03 |
+| 修订日期 | 2026-12-09 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/common/rails/artifact_state_sync.py`（产物后处理读登记再观测，N15）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（串行 overlay + 前端快照，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
 | 装配点 | deep 侧：`server/runtime/agent_adapter/interface_deep.py` `_build_task_execution_rail` + `_RailBuildInfo("_task_execution_rail", ...)`，config 门控 `enable_task_execution_rail`（默认 **False**），切换需重启实例（by design）；每轮 `bind_request` 经 `set_skill_turbo_request_metadata(meta)` 注入请求 metadata 副本。code 侧：`interface_code.py` 与 `swarm/providers/code_rails.py` 各返回一个 `CodeTaskPlanningRail()` |
 
@@ -57,13 +57,20 @@
 `init()` 把传入 agent 绑到 `self._deep_agent`；子代理的 `_ensure_initialized` 会用 **child** 重跑 `init_rail`，把共享实例永久重绑到子代理——此后 `_get_todo_workspace_path` 解析到 child 的空 workspace，`_load_todo_from_json` 恒为空，父侧所有 task.start 永久失联（历史上 PPT stage4+ 从 history.json 消失的根因）。有测试锚定：`test_inherit_to_subagents_is_false`。
 
 **N9 产物检测永不阻塞 event loop**
-同步 stat/正则全部移入线程（`asyncio.to_thread`）+ `ARTIFACT_DETECT_TIMEOUT_S = 2.0` 超时 + `cancel_event` 协作取消；超时/异常返回 None 跳过本次检测（fail-open，不阻断 rail 回调链）。超大正文（>64K）直接跳过正则扫描；只读内部工具（`READONLY_INNER_TOOLS`，12 个：evaluate_script/list_pages/snapshot/screenshot 等）短路返回空（防 633s stat 风暴）。
+同步 stat/正则全部移入线程（`asyncio.to_thread`）+ `ARTIFACT_DETECT_TIMEOUT_S = 2.0` 超时 + `cancel_event` 协作取消；超时/异常返回 None 跳过本次检测（fail-open，不阻断 rail 回调链）。超大正文（>64K）直接跳过正则扫描；只读内部工具（`READONLY_INNER_TOOLS`，12 个：evaluate_script/list_pages/snapshot/screenshot 等）短路返回空（防 633s stat 风暴）。`CodingArtifactPostProcessRail`（code / flash 侧）同样走 `detect_artifact_paths_safe`，署名头写入也放线程。
+
+**N9a 静默期与 hook 失败重试**
+`_finalize_candidates` 对所有候选从当前观测起至少等一个完整 `STABLE_INTERVAL_S` 再比较大小，不按文件 mtime 或当前命令文本跳过——写入者可能是之前命令留下、仍持有写句柄的后台进程（Windows 句柄未关闭时最后写入时间不保证及时更新），最后一条工具调用是 ls 时也要检测到它写完的文件。
+改写类 hook 失败（`fire_artifact_hook` 返回 False）时，失败文件在新基线中退回旧条目（`update_baseline_after_hook(previous=, retry_paths=)`），下一次检测仍是候选；同一文件最多触发 `MAX_ARTIFACT_HOOK_ATTEMPTS = 3` 次（`select_hook_retry_paths`），之后放弃并推进基线，避免部分成功的扩展（图片已加水印、另一事件抛错）每次重试都再改一遍文件。TaskExecutionRail 与 SkillTurboArtifactRail 同此规则；SkillTurboArtifactRail 按文件身份（路径 + mtime + size）记录已发射的 `artifact.generated`，重试轮文件未变时不重复发射。
 
 **N10 基线 diff 懒建 + 会话级禁用 + 工作区切换重置**
 `WorkspaceBaselineState`：首个 bash 类工具执行前经双检锁 `ensure()` 建工作区快照（`MAX_SCAN_FILES = 2000` 超限放弃）；快照超时（`BASELINE_SNAPSHOT_TIMEOUT_S = 2.0`）或失败**一次即 disabled**（本会话降级文本提取，不重试）；状态本质 per-workspace，`ensure()` 发现 base 切换（ACP 请求级 workspace_dir 可变）时重置 snapshot/disabled 重建。hash 受 `_HASH_BUDGET_S = 0.3` 累计预算约束，耗尽保守判变更。
 
 **N11 hook 去重与失败可重试**
 已触发 hook 且 `(normcase abspath, mtime_ns, size)` 未变的文件跳过（防水印叠盖）；`fire_artifact_hook` 返回 False（Registry 未初始化/扩展抛错）时**不**记录去重身份，下轮可重试。
+
+**N11a 后处理扩展分"改写"和"通知"两类**
+`IMAGE_ARTIFACT_POST_PROCESS` / `ARTIFACT_POST_PROCESS` 视为可能原地改写文件，同步执行，执行完按 N15 刷新读登记。只做上报 / 通知的扩展注册 `ARTIFACT_NOTIFY`：仅在改写类全部成功后由 `asyncio.create_task` 后台触发（模块级强引用集合防 GC），失败只记 warning，不影响返回值和去重。未声明的扩展按改写类处理。
 
 **N12 skill_complete 阻断**
 `_todo_map` 存在未完成项（状态不在 `_TODO_DONE_STATUSES`）时，skill_complete 被 `_skip_tool` 拦截，tool_result 置提示文本要求先 todo_modify 收口。
@@ -101,8 +108,8 @@
 | `detect_artifact_paths(tool_name, tool_args, tool_result, *, tool_start_time, workspace_base, cancel_event, baseline)` → `ArtifactDetection` | 统一产物检测入口：invoke_tool 解包 → 按工具类型分策略（image 权威路径 / write 从 args / send_file 从 args / code-exec 基线 diff 优先降级文本）→ 统一校验（UNC 排除 + 黑名单 + 存在性 + mtime ≥ start−2s 容差 + 工作区内） |
 | `detect_artifact_paths_safe(ctx, session_id, tool_start_time, *, log_prefix, baseline)` → `ArtifactDetection \| None` | 线程 + 超时包装（N9） |
 | `WorkspaceBaselineState.ensure(tool_name, tool_args, *, log_prefix, workspace_base)` | 基线懒建（N10） |
-| `update_baseline_after_hook(snapshot, fired, paths, workspace_base)` | hook 原地改写后局部刷新基线条目 |
-| `filter_unhooked` / `mark_hooked` / `fire_artifact_hook` | 去重身份维护 / 双事件触发（`IMAGE_ARTIFACT_POST_PROCESS` + `ARTIFACT_POST_PROCESS`） |
+| `update_baseline_after_hook(snapshot, fired, paths, workspace_base, *, previous, retry_paths)` / `select_hook_retry_paths(paths, fired, failures)` | hook 原地改写后局部刷新基线条目；hook 失败的文件退回旧条目以便重试，最多 3 次（N9a） |
+| `filter_unhooked` / `mark_hooked` / `fire_artifact_hook` | 去重身份维护 / 改写类双事件同步触发（`IMAGE_ARTIFACT_POST_PROCESS` + `ARTIFACT_POST_PROCESS`）→ 读登记再观测（N15）→ 通知类 `ARTIFACT_NOTIFY` 后台触发（N11a） |
 | `resync_artifact_read_state(paths, only_paths=None)` / `collect_synced_paths(paths)` | 产物后处理后再观测（N15）：进入 hook 前快照登记与磁盘一致的路径，只刷新白名单内被 hook 改写且已完整登记的本地文本文件 |
 | `resolve_workspace_base()` / `extract_effective_project_dir(metadata)` / `pop_tool_start_times` | 工作区解析（ContextVar 回退） |
 | `is_todo_close_nudge(tool_call)` / `get_current_task_id()` | **S_03** 使用 |
@@ -145,7 +152,7 @@
 
 **P5 串行补发**：flush 在每次非 create 的 todo sync 尾部触发；跨请求经 rebuild 恢复（N4）；UI 一致性由 overlay 保证（N3）。
 
-**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10）→ after 阶段 `detect_artifact_paths_safe`（N9）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（双事件 + N15 再观测）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
+**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10）→ after 阶段 `detect_artifact_paths_safe`（N9；静默期，N9a）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（改写类同步 → N15 再观测 → 通知类后台，N11a）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
 
 **P7 ContextVar 绑定链路**：`before_invoke` / `before_model_call` / `before_tool_call`（工作工具）三处 rebind；`_emit_task_start_event` / `_emit_task_complete_event` 内部也 set/clear。`get_current_task_id()`（模块级）供 stream 侧归因。
 
@@ -162,7 +169,7 @@
 | auto_advance 读写失败 | return / warning，不推进、不发 start | 状态留在 pending，模型下轮可显式 todo_modify |
 | 产物检测超时/异常 | 返回 None 跳过（N9） | 产物 hook 漏一次，不阻塞 |
 | 基线快照超时/超限 | `disabled = True`，降级文本提取（N10） | 检测精度降级，行为与基线引入前一致 |
-| hook 触发失败 | 返回 False，不 mark_hooked（N11） | 下轮重试 |
+| hook 触发失败 | 返回 False，不 mark_hooked（N11）；失败文件不推进基线（N9a） | 下一次检测重试，同一文件最多 3 次 |
 | 读登记刷新失败 | warning 后继续（N15） | 退化为修复前的“外部修改”误报，不阻断产物投递 |
 | workspace 路径解析失败 | `_get_todo_workspace_path` 返回 None，下游短路 | rail 静默失效（日志 debug） |
 | CodeTodo* 注册异常 | warning 后继续（已注册的保留） | code 模式缺 todo 工具 |
@@ -185,6 +192,7 @@
 | inherit 标志 | False | `test_inherit_to_subagents_is_false` |
 | 基线：新增/未变/touch/变更/临时文件排除/metadata 解析/hook 刷新/None 透传/无 base | 各自语义 | `test_task_execution_baseline.py` 18 个（`test_detect_via_baseline_*` / `test_diff_snapshot_touch_*` / `test_update_baseline_after_hook_*` 等） |
 | 产物：write 优先 args / py 回退 / 非_py 忽略 / 图像白名单 / 弱键回退正文 / 结构化短路 / 只读内部工具短路 / 超大文本跳过 / 正常 stdout 命中 | 各自语义 | `test_task_execution_artifact_paths.py` 9 个 |
+| ls / cat 收尾仍检测后台写完的文件 / 只读样式命令照常建基线 / 旧 mtime 也等满静默期、文件仍在变大时继续轮询 / hook 失败文件仍是候选、重试上限 / 改写类同步 + 通知类后台 / 订阅者判断走 `has_subscribers` | 各自语义 | `test_artifact_post_process_overhead.py` |
 | 水印/unicode 后处理改写后 edit/write | 不再误判外部修改；部分读 edit 通过而 write 仍拒绝；pre-hook 已失配不刷新；再观测后的真实外部修改仍拒绝 | `test_artifact_state_sync.py` 17 个（含多段读覆盖、部分读 stat-only、Office/沙箱/二进制跳过、bash 通道不刷新、pre-hook 失配、write_file 回归、安全边界负向） |
 | code rail：progress_repeat 强制关 / 阈值前不注入 / 阈值后注入 / todo 工具清零 / 模型选择保留 / fresh todos / 非正值钳 1 / 状态上限 / 父类清理失败仍清 | 各自语义 | `test_code_task_planning_rail.py` 10 个 |
 
@@ -196,6 +204,7 @@
 4. 改打分/绑定规则 → 跑 `test_task_execution_parallel_todo_start.py`；注意"匹配不开新行"约束
 5. 改产物检测工具白名单/黑名单 → `SkillTurboArtifactRail`（skill_turbo 域）共享同名常量，两边同步
 6. 改基线机制 → 超时禁用、工作区切换重置、hash 预算三者的语义别丢（见 N10）
+6b. 新增产物扩展 → 会改写文件的注册 `ARTIFACT_POST_PROCESS`，只通知的注册 `ARTIFACT_NOTIFY`；改写类之后的读登记再观测不能去掉（N11a / N15）
 7. 改 CodeTodo* 注册 → 保持 isinstance 复用幂等；确认 teardown 回收路径
 8. 改 reminder 阈值 → 双阈值是 AND 语义（since_management 与 between_reminders 各自计数）
 9. `inherit_to_subagents` 若要放开 → 必须先解决 N8 的重绑问题
