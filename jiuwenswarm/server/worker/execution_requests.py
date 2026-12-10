@@ -645,6 +645,9 @@ class ExecutionRequests:
                     ReqMethod.CHAT_ANSWER,
                 }
                 and request.session_id
+                # An empty Team attachment is a subscription. While it is
+                # setting up, it must not make a concurrent prompt's mode switch busy.
+                and not AgentRuntime._is_passive_chat_attachment(request)
             ):
                 if request.req_method == ReqMethod.CHAT_SEND:
                     await self._wait_for_routed_prompts(request)

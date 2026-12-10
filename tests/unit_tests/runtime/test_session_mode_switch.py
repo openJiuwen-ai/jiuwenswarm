@@ -2263,6 +2263,63 @@ async def test_untargeted_steer_waits_for_the_prompt_route_decision(
         assert prompt.params["mode"] == "team.code.normal"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attach_first", [False, True])
+async def test_first_prompt_can_route_while_the_page_attaches(mode_session, session_channel, monkeypatch, attach_first):
+    _isolate_history(monkeypatch)
+    _store_metadata({"mode": "team.code.normal"})
+    changes = _record_mode_changes(monkeypatch)
+    attached, release_attach = asyncio.Event(), asyncio.Event()
+    routing, release_route = asyncio.Event(), asyncio.Event()
+    if attach_first:
+        release_route.set()
+
+    async def decide(event, _next_handler):
+        routing.set()
+        await release_route.wait()
+        assert event.event_input.first_prompt
+        return _result(decision="switch", route="agent")
+
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, _responses = await _route_worker(monkeypatch, runtime, decide, wire=True)
+    _dispatching_worker(server)
+    modes = []
+
+    async def handle_stream(_ws, request, _lock):
+        if request.request_id == "page-attach":
+            attached.set()
+            await release_attach.wait()
+        else:
+            modes.append(request.params["mode"])
+
+    server._handle_stream = handle_stream
+    attach = _web(_prompt(
+        "team.code.normal", request_id="page-attach", channel_id=session_channel, content="", attach_only=True,
+    ))
+    prompt = _web(_prompt("team.code.normal", channel_id=session_channel, content="1+1"))
+    socket, lock = _Socket(), asyncio.Lock()
+    tasks = []
+    try:
+        if not attach_first:
+            tasks.append(asyncio.create_task(server.dispatch_parsed_request(socket, prompt, lock)))
+            await asyncio.wait_for(routing.wait(), 2)
+        tasks.append(asyncio.create_task(server.dispatch_parsed_request(socket, attach, lock)))
+        await asyncio.wait_for(attached.wait(), 2)
+        if attach_first:
+            tasks.append(asyncio.create_task(server.dispatch_parsed_request(socket, prompt, lock)))
+        release_route.set()
+        await asyncio.wait_for(tasks[-1 if attach_first else 0], 2)
+        assert modes == ["agent.code.normal"]
+        assert seen[0][0].blocker == ""
+        assert len(seen) == len(changes) == 1
+        assert server.send_push.await_args.args[0]["payload"]["mode"] == "agent.code.normal"
+    finally:
+        release_attach.set()
+        release_route.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await runtime.close()
+
+
 class _Socket:
     def __init__(self) -> None:
         self.sent: list[dict] = []

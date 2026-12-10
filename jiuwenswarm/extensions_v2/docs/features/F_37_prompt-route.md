@@ -136,6 +136,8 @@ flowchart TD
   `prepare_team_plan_switch` 接受 `ignore_request_id`，只排除这一条请求，其他执行中的工作仍然拒绝切换。
 - 代价与成立条件：`mode.set` 不传该参数，行为不变。
 - 实现体现：`AgentRuntime` 的 `ignore_request_id` 参数链。
+- 首轮竞态回归：页面可在第一条提示等待路由时发起无输入 Team 订阅。订阅原先在注册观察流前被计入挂起聊天，
+  导致宿主拒绝已选定的切换。Web 分发只为实际聊天登记挂起请求；回归用例覆盖订阅先到及路由等待期间到达。
 
 #### D-08：从 Team 切走的提示自己结束 Team 回合
 
