@@ -1101,6 +1101,7 @@ def create_sandbox_sysop_card(
                 else:
                     mounts.append({"host_path": str(source), "target": str(leaf), "options": [mode]})
                 consultation_mount = (str(source), str(leaf), mode)
+            # ADX uses a project-independent default when no explicit isolation ID is supplied.
             custom_id = _entry_custom_id(
                 isolation_custom_id or "default",
                 project_dir,

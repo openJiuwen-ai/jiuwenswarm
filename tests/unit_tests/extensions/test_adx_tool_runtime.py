@@ -16,7 +16,6 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setattr(builder, '_resolve_workspace_dir', lambda: workspace)
     monkeypatch.setattr(builder, 'get_projectless_tasks_dir', lambda: tasks)
-    monkeypatch.setattr(builder, '_sandbox_isolation_custom_id', lambda _: 'project-test')
     source = {'type': 'adx-environment', 'url': 'https://adx.example', 'image': 'tools:v1',
               'runtime': runtime, 'idle_timeout': 60, 'user': '1000', 'group': '1000',
               'cpu': 750, 'memory': 1024, 'restart_policy': None,
@@ -27,7 +26,7 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     monkeypatch.setattr(builder, 'get_sandbox_endpoint', lambda: source)
     card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment')
     assert card is not None
-    assert card.gateway_config.isolation.custom_id == 'project-test'
+    assert card.gateway_config.isolation.custom_id == 'default'
     launch = card.gateway_config.launcher_config
     assert launch.sandbox_type == 'adx-environment'
     extra = launch.extra_params
@@ -49,6 +48,18 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
         {'host_path': '/home/agentos/users/alice/Documents/JiuwenSwarm',
          'target': str(tasks), 'options': ['rw']},
     ]
+
+
+def test_adx_tool_card_uses_same_default_id_across_projects(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.agent_adapter import sysop_builder as builder
+
+    monkeypatch.setattr(builder, '_build_adx_extra_params', lambda: {'image': 'tools:v1', 'mounts': []})
+    for name in ('project-a', 'project-b'):
+        project_dir = tmp_path / name
+        project_dir.mkdir()
+        card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment', project_dir=project_dir)
+        assert card is not None
+        assert card.gateway_config.isolation.custom_id == 'default'
 
 
 @pytest.mark.parametrize('user_dir', ['', '/', 'relative/path', '/home/users/../other'])
