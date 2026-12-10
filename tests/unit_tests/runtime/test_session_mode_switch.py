@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from unittest.mock import AsyncMock
 from weakref import WeakValueDictionary
 
@@ -14,6 +15,7 @@ import psutil
 import pytest
 
 from agent_gateway.channel_manager.web import app_web_handlers
+from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.service import AgentRuntime, SessionModeSwitchError
@@ -1394,3 +1396,904 @@ async def test_unbound_team_permission_get_reports_assembly_pending(mode_session
     ), commit=False)
     assert result["permission_selection"] == selected
     assert not result["ready"] and result["reason"] == "team_not_bound"
+
+
+# --- prompt.route: packages keep, switch or deny a Web prompt's route -----------------
+
+
+def _prompt(mode, *, request_id="prompt-1", channel_id="web", **params):
+    """A Web chat.send for the fixture Session."""
+    return AgentRequest(
+        request_id=request_id, channel_id=channel_id, session_id="one-session", user_id="user-1",
+        req_method=ReqMethod.CHAT_SEND,
+        params={"session_id": "one-session", "content": "hi", "mode": mode, **params},
+    )
+
+
+def _record_mode_changes(monkeypatch):
+    changes = []
+    monkeypatch.setattr(session_history, "append_session_mode_changed", lambda **item: changes.append(item))
+    return changes
+
+
+def _isolate_history(monkeypatch):
+    """Point history reads at the fixture's sessions folder and return it."""
+    sessions = session_metadata.get_agent_sessions_dir()
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: sessions)
+    return sessions
+
+
+def _store_metadata(fields):
+    path = session_metadata.get_agent_sessions_dir() / "one-session" / "metadata.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored.update(fields)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+
+def _route_facts(request, runtime=None, *, expert_chat=False):
+    from jiuwenswarm.server.runtime.session import prompt_route
+
+    runtime = runtime or AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    return prompt_route.build_prompt_route_input(request, runtime, expert_chat=expert_chat)
+
+
+@pytest.mark.parametrize("changes, applicable", [
+    ({}, True),
+    ({"params": {"query": "from the gateway", "content": ""}}, True),
+    ({"channel_id": "tui"}, False),
+    ({"req_method": ReqMethod.CHAT_RESUME}, False),
+    ({"session_id": ""}, False),
+    ({"params": {"is_supplement": True}}, False),
+    ({"params": {"attach_only": True}}, False),
+    ({"params": {"type": "group_chat"}}, False),
+    ({"params": {"group_id": "group-1"}}, False),
+    ({"params": {"input_mode": "steer"}}, False),
+    ({"params": {"input_mode": "follow_up"}}, False),
+    ({"params": {"input_mode": "steer", "runtime_mode": "follow_up"}}, False),
+    ({"params": {"mode": "auto_harness"}}, False),
+    ({"params": {"source": "proactive_recommendation"}}, False),
+    ({"params": {"log_as_user": False}}, False),
+    ({"params": {"attach_goal": True}}, False),
+    ({"params": {"content": ""}}, False),  # media only
+    ({"params": {"content": "   "}}, False),
+    ({"params": {"content": {"type": "a2ui_event"}}}, False),
+    # A scheduled task's run carries the scheduler's marker; nobody typed it.
+    ({"params": {"cron": {"job_id": "daily", "run_id": "run-1"}}}, False),
+    ({"metadata": {"cron": {"job_id": "daily", "run_id": "run-1"}}}, False),
+    ({"params": {"cron_id": "daily"}}, True),  # a user's own prompt in that conversation
+    ({"params": {"automation": {"kind": "heartbeat"}}}, False),
+    ({"metadata": {SESSION_MESSAGE_INTERNAL_KEY: {"message_id": "m-1"}}}, False),
+])
+def test_prompt_route_fires_only_for_web_user_prompts(changes, applicable):
+    from jiuwenswarm.server.runtime.session.prompt_route import is_prompt_route_applicable
+
+    request = _prompt("agent.code.normal")
+    request.params.update(changes.get("params", {}))
+    request = replace(request, **{key: value for key, value in changes.items() if key != "params"})
+
+    assert is_prompt_route_applicable(request) is applicable
+
+
+def test_prompt_route_facts_mark_the_first_prompt(mode_session, session_channel, monkeypatch):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteInput
+
+    sessions = _isolate_history(monkeypatch)
+    prompt = _prompt("agent.work.plan", channel_id=session_channel, query="Plan the release")
+
+    assert _route_facts(prompt) == PromptRouteInput(
+        query="Plan the release", requested_mode="agent.work.plan", stored_mode="agent.code.normal",
+        blocker="", first_prompt=True,
+    )
+    (sessions / "one-session" / "history.jsonl").write_text('{"role": "user"}\n', encoding="utf-8")
+    assert _route_facts(prompt).first_prompt is False
+
+
+@pytest.mark.parametrize("stored_fields, params, expert_chat, blocker", [
+    ({"agent_group_name": "research-experts"}, {}, False, "agent_group"),
+    ({"team_group_identity": {"name": "research-experts"}}, {}, False, "agent_group"),
+    ({"session_runtime_binding": {"agent": "claude"}}, {}, False, "external_agent"),
+    ({"cron_id": "daily-report"}, {}, False, "scheduled_task"),
+    ({"execution_profile": "app_role", "role_instructions": "You are the village chief."}, {}, False, "app_role"),
+    ({}, {"agent_group_name": "research-experts"}, False, "agent_group"),
+    ({}, {"agent_template_name": "reviewer"}, False, "agent_template"),
+    ({}, {"agent_template_name": " "}, False, ""),
+    ({}, {}, True, "expert_chat"),
+])
+def test_prompt_route_names_what_keeps_a_prompt_from_switching(
+    mode_session, session_channel, stored_fields, params, expert_chat, blocker,
+):
+    _store_metadata(stored_fields)
+    prompt = _prompt("agent.code.normal", channel_id=session_channel, **params)
+
+    assert _route_facts(prompt, expert_chat=expert_chat).blocker == blocker
+
+
+@pytest.mark.parametrize("stored, requested, content, blocker", [
+    ("agent.code.normal", "team.code.normal", "@coder fix the failing test", "expert_chat"),
+    ("team.code.normal", "agent.code.normal", "$coder fix the failing test", "expert_chat"),
+    ("team.code.normal", "team.code.normal", "@all report your status", "expert_chat"),
+    ("team.code.normal", "team.code.normal", "fix the failing test", ""),
+    ("agent.code.normal", "agent.code.normal", "@coder fix the failing test", ""),
+])
+def test_a_team_prompt_that_names_members_keeps_its_mode(
+    mode_session, session_channel, monkeypatch, stored, requested, content, blocker,
+):
+    """Team delivers @member, $member and @all text to those members, not to the Team as a whole."""
+    _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    if stored != "agent.code.normal":
+        _switch(runtime, session_channel, stored, "agent.code.normal")
+    prompt = _prompt(requested, channel_id=session_channel, content=content)
+
+    assert _route_facts(prompt, runtime).blocker == blocker
+
+
+def test_prompt_route_counts_other_work_but_not_the_prompt(mode_session, session_channel, monkeypatch):
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    runtime.begin_chat_request("one-session", prompt.request_id)
+    assert _route_facts(prompt, runtime).blocker == ""
+
+    runtime.begin_chat_request("one-session", "earlier-request")
+    assert _route_facts(prompt, runtime).blocker == "busy"
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    assert _route_facts(prompt, runtime).blocker == "enterprise"
+
+
+@pytest.mark.parametrize("mode, stored_mode, user_id", [
+    ("ptc.code.normal", None, "user-1"),
+    ("minimal", None, "user-1"),
+    ("team.design", None, "user-1"),
+    ("agent.code.normal", "ptc.code.normal", "user-1"),
+    ("agent.code.normal", "unknown", "user-1"),
+    ("agent.code.normal", None, "user-2"),
+])
+def test_prompt_route_skips_modes_and_sessions_it_cannot_route(
+    mode_session, session_channel, mode, stored_mode, user_id,
+):
+    if stored_mode is not None:
+        _store_metadata({"mode": stored_mode})
+    prompt = replace(_prompt(mode, channel_id=session_channel), user_id=user_id)
+
+    assert _route_facts(prompt) is None
+
+
+@pytest.mark.parametrize("route, requested, stored, target", [
+    ("team", "agent.code.normal", "agent.code.normal", "team.code.normal"),
+    ("team", "agent.work.plan", "agent.code.normal", "team.code.plan"),
+    ("agent", "team.code.normal", "team.work.normal", "agent.work.normal"),
+    ("agent", "agent.code.plan", "agent.code.normal", None),
+])
+def test_prompt_route_target_keeps_the_environment_and_takes_plan_state(route, requested, stored, target):
+    from jiuwenswarm.server.runtime.session.prompt_route import prompt_route_target
+
+    assert prompt_route_target(route, requested, stored) == target
+
+
+async def _route_worker(monkeypatch, runtime, decide, *, wire=False):
+    """A worker whose prompt.route bus holds one USER handler; returns (server, seen facts, responses).
+
+    With ``wire`` the real response encoding and socket sending stay in place.
+    """
+    from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, ExtensionEventBus, HandlerLevel
+
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PROMPT_ROUTE_EVENT, register_prompt_route_events
+    from jiuwenswarm.server import agent_ws_server
+    from jiuwenswarm.server.runtime.session import prompt_route
+
+    bus = ExtensionEventBus()
+    register_prompt_route_events(bus)
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    seen = []
+
+    async def handler(event, ops, next_handler):
+        seen.append((event.event_input, dict(ops.session_context.metadata)))
+        return await decide(event, next_handler)
+
+    bus.register_event_handler(PROMPT_ROUTE_EVENT, handler, {}, HandlerLevel.USER)
+    monkeypatch.setattr(prompt_route, "_get_extension_bus", lambda: bus)
+    responses = []
+
+    async def send_wire(_ws, payload):
+        responses.append(payload)
+
+    server = object.__new__(agent_ws_server.AgentWebSocketServer)
+    server._mode_request_locks = WeakValueDictionary()
+    server._session_stream_tasks = {}
+    server.send_push = AsyncMock(return_value=True)
+    monkeypatch.setattr(server, "_execution_runtime", lambda: runtime)
+    if not wire:
+        monkeypatch.setattr(agent_ws_server, "send_wire_payload", send_wire)
+        monkeypatch.setattr(
+            agent_ws_server, "encode_agent_response_for_wire", lambda response, response_id=None: response,
+        )
+    return server, seen, responses
+
+
+def _decide(result):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteResult
+
+    async def decide(_event, _next_handler):
+        return PromptRouteResult(**result)
+
+    return decide
+
+
+async def _route(server, runtime, prompt):
+    runtime.begin_chat_request("one-session", prompt.request_id)
+    try:
+        return await server._route_chat_prompt(None, prompt, asyncio.Lock())
+    finally:
+        runtime.end_chat_request("one-session", prompt.request_id)
+
+
+@pytest.mark.asyncio
+async def test_a_switch_commits_before_the_prompt_runs_and_tells_the_page(mode_session, session_channel, monkeypatch):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteInput
+
+    _isolate_history(monkeypatch)
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "team"}),
+    )
+    prompt = _prompt("agent.code.normal", channel_id=session_channel, ui_language="en")
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    assert seen == [(
+        PromptRouteInput(query="hi", requested_mode="agent.code.normal", stored_mode="agent.code.normal",
+                         blocker="", first_prompt=True),
+        {"request_id": "prompt-1", "channel_id": session_channel, "ui_language": "en"},
+    )]
+    assert prompt.params["mode"] == "team.code.normal"
+    assert _persisted_mode() == ("team.code.normal", 1)
+    assert [(item["previous_mode"], item["mode"]) for item in changes] == [("agent.code.normal", "team.code.normal")]
+    server.send_push.assert_awaited_once_with({
+        "channel_id": session_channel,
+        "session_id": "one-session",
+        "payload": {"event_type": "session.updated", "session_id": "one-session", "mode": "team.code.normal"},
+    })
+    assert responses == []
+
+
+@pytest.mark.asyncio
+async def test_a_deny_answers_the_prompt_and_changes_nothing(mode_session, session_channel, monkeypatch):
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, _seen, responses = await _route_worker(monkeypatch, runtime, _decide({
+        "decision": "deny", "code": "MODE_ROUTER_ERROR", "message": "The router failed.",
+    }))
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is True
+    finally:
+        await runtime.close()
+
+    assert len(responses) == 1
+    assert (responses[0].ok, responses[0].request_id) == (False, "prompt-1")
+    assert responses[0].payload == {"code": "MODE_ROUTER_ERROR", "error": "The router failed."}
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+    server.send_push.assert_not_awaited()
+
+
+async def _keep_by_next(event, next_handler):
+    return await next_handler(event)
+
+
+async def _raise(_event, _next_handler):
+    raise RuntimeError("router down")
+
+
+def _invalid(_event, _next_handler):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteResult
+
+    async def invalid():
+        return PromptRouteResult(decision="keep", route="team")
+
+    return invalid()
+
+
+async def _too_slow(_event, _next_handler):
+    await asyncio.sleep(10)
+
+
+async def _ignores_the_deadline(_event, _next_handler):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteResult
+
+    try:
+        await asyncio.sleep(10)
+    except asyncio.CancelledError:
+        await asyncio.sleep(0.05)  # keeps going after the host stopped waiting
+    return PromptRouteResult(decision="switch", route="team")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decide", [
+    _keep_by_next, _decide({"decision": "keep"}), _raise, _invalid, _too_slow, _ignores_the_deadline,
+])
+async def test_keep_timeouts_and_broken_handlers_leave_the_prompt_alone(
+    mode_session, session_channel, monkeypatch, decide,
+):
+    from jiuwenswarm.server.runtime.session import prompt_route
+
+    monkeypatch.setattr(prompt_route, "PROMPT_ROUTE_TIMEOUT_SECONDS", 0.05)
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, responses = await _route_worker(monkeypatch, runtime, decide)
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+        await asyncio.sleep(0.2)  # a late result must not commit anything either
+    finally:
+        await runtime.close()
+
+    assert len(seen) == 1
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+    assert responses == []
+    server.send_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_bus_or_unreadable_facts_keep_the_prompt(mode_session, session_channel, monkeypatch):
+    from jiuwenswarm.server.runtime.session import prompt_route
+
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "team"}),
+    )
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("metadata unreadable")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(prompt_route, "get_session_metadata", unreadable)
+            assert await _route(server, runtime, prompt) is False
+        monkeypatch.setattr(prompt_route, "_get_extension_bus", lambda: None)
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    assert seen == [] and changes == []
+    assert _persisted_mode() == ("agent.code.normal", None)
+
+
+@pytest.mark.asyncio
+async def test_a_switch_is_ignored_while_other_work_runs(mode_session, session_channel, monkeypatch):
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "team"}),
+    )
+    runtime.begin_chat_request("one-session", "earlier-request")
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    assert seen[0][0].blocker == "busy"
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+    server.send_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("smart", [False, True])
+async def test_a_switch_into_team_plan_gets_its_proof_with_the_prompt_pending(
+    mode_session, session_channel, monkeypatch, smart,
+):
+    """The Team Plan proof ignores the prompt's own entry; a refused proof keeps the prompt's mode."""
+    from jiuwenswarm.runtime import team_plan_admission
+
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    monkeypatch.setattr(runtime, "_team_plan_generation", lambda _sid: 1)
+    lookup = AsyncMock(side_effect=(
+        team_plan_admission.TeamPlanAdmissionError("Finish Team Smart approvals before entering Plan.")
+        if smart else None
+    ))
+    monkeypatch.setattr(team_plan_admission, "_check_approval_mode", lookup)
+    monkeypatch.setattr(team_plan_admission, "get_existing_team_manager", lambda: None)
+    server, _seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "team"}),
+    )
+    prompt = _prompt("agent.code.plan", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    lookup.assert_awaited_once()
+    if smart:
+        assert prompt.params["mode"] == "agent.code.plan"
+        assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+        server.send_push.assert_not_awaited()
+    else:
+        assert prompt.params["mode"] == "team.code.plan"
+        assert _persisted_mode() == ("team.code.plan", 1)
+        assert [(item["previous_mode"], item["mode"]) for item in changes] == [("agent.code.normal", "team.code.plan")]
+        server.send_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_passes_a_parked_team_stream(mode_session, session_channel, monkeypatch):
+    """A Team request parked on a released round plus the prompt itself is not busy."""
+    from jiuwenswarm.agents.harness.team import team_manager
+
+    _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    _switch(runtime, session_channel, "team.work.normal", "agent.code.normal")
+    manager = team_manager.TeamManager()
+    monkeypatch.setattr(team_manager, "_team_manager", manager)
+    stream = asyncio.get_running_loop().create_future()
+    manager._stream_tasks["one-session"] = stream
+    runtime.begin_chat_request("one-session", "turn")
+    manager.begin_round("one-session", "turn")
+    assert await manager.release_round("one-session", "turn")
+    server, seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "agent"}),
+    )
+    prompt = _prompt("team.work.normal", channel_id=session_channel)
+    runtime.begin_chat_request("one-session", prompt.request_id)
+    try:
+        # mode.set from the page would count the prompt as a mixed, unparked request.
+        with pytest.raises(SessionModeSwitchError) as busy:
+            _switch(runtime, session_channel, "agent.work.normal", "team.work.normal")
+        assert busy.value.code == "SESSION_BUSY"
+        assert await server._route_chat_prompt(None, prompt, asyncio.Lock()) is False
+    finally:
+        stream.cancel()
+        await runtime.close()
+
+    assert seen[0][0].blocker == ""
+    assert prompt.params["mode"] == "agent.work.normal"
+    assert _persisted_mode()[0] == "agent.work.normal"
+    # The Gateway took the prompt as a Team chat.send; its run owes the Team round end.
+    assert server._prompt_route_round_end_ids() == {prompt.request_id}
+
+
+_TO_AGENT = {"decision": "switch", "route": "agent"}
+_TO_TEAM = {"decision": "switch", "route": "team"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "requested", "result", "busy", "mode"),
+    [
+        # Only this prompt ends in a single-agent mode after the Gateway took it as a Team chat.send.
+        ("team.work.normal", "team.work.normal", _TO_AGENT, False, "agent.work.normal"),
+        ("team.work.normal", "team.work.normal", _TO_AGENT, True, "team.work.normal"),
+        ("team.work.normal", "team.work.normal", _TO_TEAM, False, "team.work.normal"),
+        ("team.work.normal", "team.work.normal", {"decision": "keep"}, False, "team.work.normal"),
+        ("team.work.normal", "team.work.normal",
+         {"decision": "deny", "code": "MODE_ROUTER_ERROR", "message": "The router failed."}, False,
+         "team.work.normal"),
+        ("agent.code.normal", "agent.code.normal", _TO_TEAM, False, "team.code.normal"),
+        # A page that still shows Team on an Agent Session: the switch lands in Team again.
+        ("agent.code.normal", "team.work.normal", _TO_TEAM, False, "team.code.normal"),
+    ],
+)
+async def test_only_a_team_prompt_moved_out_of_team_owes_the_round_end(
+    mode_session, session_channel, monkeypatch, stored, requested, result, busy, mode,
+):
+    _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    if stored != "agent.code.normal":
+        _switch(runtime, session_channel, stored, "agent.code.normal")
+    server, _seen, _responses = await _route_worker(monkeypatch, runtime, _decide(result))
+    if busy:
+        runtime.begin_chat_request("one-session", "earlier-request")
+    prompt = _prompt(requested, channel_id=session_channel)
+    try:
+        await _route(server, runtime, prompt)
+    finally:
+        await runtime.close()
+
+    assert prompt.params["mode"] == mode
+    owed = {prompt.request_id} if mode == "agent.work.normal" else set()
+    assert server._prompt_route_round_end_ids() == owed
+
+
+def _event(request_id="prompt-1", **fields):
+    from jiuwenswarm.runtime.events import RuntimeEvent
+
+    return RuntimeEvent(request_id=request_id, channel_id="web", session_id="one-session", **fields)
+
+
+_TEAM_ROUND_END = {
+    "event_type": "chat.processing_status", "session_id": "one-session", "is_processing": False, "is_complete": True,
+}
+
+
+async def _events(*events, closed=None):
+    try:
+        for event in events:
+            yield event
+    finally:
+        if closed is not None:
+            closed.append(True)
+
+
+@pytest.mark.asyncio
+async def test_a_switched_stream_ends_the_team_round_once_before_it_completes():
+    from jiuwenswarm.server.worker.execution_requests import _end_prompt_route_round
+
+    prompt = _prompt("agent.work.normal")
+    delta = _event(payload={"event_type": "chat.delta", "content": "a"})
+    final = _event(payload={"event_type": "chat.final", "content": "answer"})
+    marker = _event(payload={"is_complete": True}, is_complete=True)
+
+    async def payloads(*events):
+        return [
+            (event.payload, event.is_complete)
+            async for event in _end_prompt_route_round(_events(*events), prompt)
+        ]
+
+    assert await payloads(delta, final, marker) == [
+        (delta.payload, False), (final.payload, False), (_TEAM_ROUND_END, False), (marker.payload, True),
+    ]
+    # A failure that completes the stream gets the round end before it, too.
+    failure = _event(payload={"event_type": "chat.error", "error": "boom"}, is_complete=True, ok=False)
+    assert [payload for payload, _ in await payloads(delta, failure)] == [
+        delta.payload, _TEAM_ROUND_END, failure.payload,
+    ]
+    # A stream that ends the round itself gets no second end.
+    own_end = _event(payload=dict(_TEAM_ROUND_END))
+    assert await payloads(final, own_end, marker) == [
+        (final.payload, False), (_TEAM_ROUND_END, False), (marker.payload, True),
+    ]
+    # A stream that stops without completing still ends the round.
+    assert [payload for payload, _ in await payloads(delta)] == [delta.payload, _TEAM_ROUND_END]
+
+
+@pytest.mark.asyncio
+async def test_closing_a_switched_stream_closes_the_runtime_stream():
+    from jiuwenswarm.server.worker.execution_requests import _end_prompt_route_round
+
+    closed = []
+    stream = _end_prompt_route_round(
+        _events(_event(payload={"event_type": "chat.delta"}), _event(payload={"event_type": "chat.final"}),
+                closed=closed),
+        _prompt("agent.work.normal"),
+    )
+    assert (await anext(stream)).payload == {"event_type": "chat.delta"}
+    await stream.aclose()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owed", [True, False])
+async def test_the_stream_sends_the_owed_round_end_before_its_end_marker(monkeypatch, owed):
+    from jiuwenswarm.server import agent_ws_server
+    from jiuwenswarm.server.worker import execution_requests
+
+    prompt = replace(_prompt("agent.work.normal"), is_stream=True)
+    final = _event(payload={"event_type": "chat.final", "content": "answer"})
+    marker = _event(payload={"is_complete": True}, is_complete=True)
+
+    class _Runtime:
+        def stream(self, request, **_kwargs):
+            return _events(final, marker)
+
+    sent = []
+
+    async def send(_ws, event, _lock, *, streaming, sequence):
+        sent.append((sequence, event.payload, event.is_complete))
+        return True
+
+    server = agent_ws_server.AgentWebSocketServer.__new__(agent_ws_server.AgentWebSocketServer)
+    server._session_message_service = None
+    server._session_stream_tasks = {}
+    server._execution_runtime = lambda: _Runtime()
+    server._send_runtime_event = send
+    monkeypatch.setattr(execution_requests, "enqueue_history_request_completion", lambda *a, **k: None)
+    if owed:
+        server._prompt_route_round_end_ids().add(prompt.request_id)
+
+    await server._handle_stream_impl(object(), prompt, asyncio.Lock())
+
+    expected = [(0, final.payload, False), (1, _TEAM_ROUND_END, False), (2, marker.payload, True)]
+    if not owed:
+        expected = [(0, final.payload, False), (1, marker.payload, True)]
+    assert sent == expected
+
+
+@pytest.mark.asyncio
+async def test_dispatch_forgets_the_owed_round_end_when_the_prompt_ends(
+    mode_session, session_channel, monkeypatch,
+):
+    """Through the full dispatch: the stream sees the mark, and nothing is left after the request."""
+    _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    _switch(runtime, session_channel, "team.work.normal", "agent.code.normal")
+    server, _seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "agent"}), wire=True,
+    )
+    server._session_message_service = None
+    server._session_stream_tasks = {}
+    server._trigger_before_chat_request_hook = AsyncMock()
+    server._ensure_auto_team_binding_for_chat = AsyncMock()
+    marks = []
+
+    async def handle_stream(_ws, request, _lock):
+        marks.append((request.params["mode"], set(server._prompt_route_round_end_ids())))
+
+    server._handle_stream = handle_stream
+    prompt = replace(
+        _prompt("team.work.normal", channel_id=session_channel), metadata={"ws_id": "ws-1"}, is_stream=True,
+    )
+    try:
+        await server.dispatch_parsed_request(_Socket(), prompt, asyncio.Lock())
+    finally:
+        await runtime.close()
+
+    assert marks == [("agent.work.normal", {prompt.request_id})]
+    assert server._prompt_route_round_end_ids() == set()
+
+
+def _result(**fields):
+    from jiuwenswarm.extensions_v2.event_types.prompt_route import PromptRouteResult
+
+    return PromptRouteResult(**fields)
+
+
+@pytest.mark.asyncio
+async def test_a_switch_is_refused_when_work_starts_during_the_event(mode_session, session_channel, monkeypatch):
+    """The commit checks the Session again; only the prompt's own pending entry is ignored."""
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+
+    async def decide(_event, _next_handler):
+        runtime.begin_chat_request("one-session", "other-request")
+        return _result(decision="switch", route="team")
+
+    server, seen, _responses = await _route_worker(monkeypatch, runtime, decide)
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    assert seen[0][0].blocker == ""
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+    server.send_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_is_refused_when_the_mode_changes_during_the_event(mode_session, session_channel, monkeypatch):
+    """Another writer that does not see the prompt changes the mode first: the switch must not overwrite it."""
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    other = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+
+    async def decide(_event, _next_handler):
+        _switch(other, session_channel, "agent.work.normal", "agent.code.normal")
+        return _result(decision="switch", route="team")
+
+    server, _seen, _responses = await _route_worker(monkeypatch, runtime, decide)
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+        await other.close()
+
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode()[0] == "agent.work.normal"
+    assert [(item["previous_mode"], item["mode"]) for item in changes] == [("agent.code.normal", "agent.work.normal")]
+    server.send_push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params, expert_chat", [
+    ({"agent_template_name": "reviewer"}, False),
+    ({"agent_group_name": "research-experts"}, False),
+    ({}, True),
+])
+async def test_a_switch_is_ignored_for_a_prompt_that_binds_its_own_agents(
+    mode_session, session_channel, monkeypatch, params, expert_chat,
+):
+    changes = _record_mode_changes(monkeypatch)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, _responses = await _route_worker(
+        monkeypatch, runtime, _decide({"decision": "switch", "route": "team"}),
+    )
+    monkeypatch.setattr(server, "_is_targeted_expert_chat", lambda _request: expert_chat)
+    prompt = _prompt("agent.code.normal", channel_id=session_channel, **params)
+    try:
+        assert await _route(server, runtime, prompt) is False
+    finally:
+        await runtime.close()
+
+    assert seen[0][0].blocker in {"agent_template", "agent_group", "expert_chat"}
+    assert prompt.params["mode"] == "agent.code.normal"
+    assert _persisted_mode() == ("agent.code.normal", None) and changes == []
+    server.send_push.assert_not_awaited()
+
+
+def _cancellable(entered, cancelled):
+    async def decide(_event, _next_handler):
+        entered.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    return decide
+
+
+@pytest.mark.asyncio
+async def test_the_host_cancels_a_handler_it_stopped_waiting_for(mode_session, session_channel, monkeypatch):
+    from jiuwenswarm.server.runtime.session import prompt_route
+
+    monkeypatch.setattr(prompt_route, "PROMPT_ROUTE_TIMEOUT_SECONDS", 0.05)
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, _seen, _responses = await _route_worker(monkeypatch, runtime, _cancellable(entered, cancelled))
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    try:
+        assert await _route(server, runtime, prompt) is False
+        await asyncio.wait_for(cancelled.wait(), 1)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_prompt_cancels_its_handler(mode_session, session_channel, monkeypatch):
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, _seen, _responses = await _route_worker(monkeypatch, runtime, _cancellable(entered, cancelled))
+    prompt = _prompt("agent.code.normal", channel_id=session_channel)
+    routing = asyncio.create_task(_route(server, runtime, prompt))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        routing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await routing
+        await asyncio.wait_for(cancelled.wait(), 1)
+    finally:
+        await runtime.close()
+
+    assert server._session_stream_tasks == {} and server._routing_prompts() == {}
+
+
+def _dispatching_worker(server):
+    """Let full dispatches reach the stream handler; returns the request ids that ran."""
+    server._session_message_service = None
+    server._trigger_before_chat_request_hook = AsyncMock()
+    server._ensure_auto_team_binding_for_chat = AsyncMock()
+    server._handle_cancel = AsyncMock(return_value=None)
+    ran = []
+
+    async def handle_stream(_ws, request, _lock):
+        ran.append(request.request_id)
+
+    server._handle_stream = handle_stream
+    return ran
+
+
+def _web(request, **params):
+    request.params.update(params)
+    return replace(request, metadata={"ws_id": "ws-1"}, is_stream=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_during_the_prompt_route_wait_ends_the_prompt(mode_session, session_channel, monkeypatch):
+    """The page's Stop is a Session-wide cancel; the prompt has no execution yet and must not run later."""
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, _seen, _responses = await _route_worker(
+        monkeypatch, runtime, _cancellable(entered, cancelled), wire=True,
+    )
+    ran = _dispatching_worker(server)
+    prompt = _web(_prompt("agent.code.normal", channel_id=session_channel))
+    stop = AgentRequest(
+        request_id="stop-1", channel_id=session_channel, session_id="one-session", user_id="user-1",
+        req_method=ReqMethod.CHAT_CANCEL, params={"intent": "cancel", "session_id": "one-session"},
+        metadata={"ws_id": "ws-1"},
+    )
+    routing = asyncio.create_task(server.dispatch_parsed_request(_Socket(), prompt, asyncio.Lock()))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await server.dispatch_parsed_request(_Socket(), stop, asyncio.Lock())
+        # The Stop itself ends the prompt; asyncio.wait does not cancel it on timeout.
+        done, _pending = await asyncio.wait({routing}, timeout=1)
+        assert routing in done and cancelled.is_set()
+    finally:
+        routing.cancel()
+        await runtime.close()
+
+    assert ran == []
+    assert server._session_stream_tasks == {} and server._routing_prompts() == {}
+    assert "one-session" not in runtime._pending_chat_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("targeted", [False, True])
+async def test_untargeted_steer_waits_for_the_prompt_route_decision(
+    mode_session, session_channel, monkeypatch, targeted,
+):
+    """Steer input sent before the routed prompt runs joins it instead of starting a turn of its own."""
+    _record_mode_changes(monkeypatch)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def decide(_event, _next_handler):
+        entered.set()
+        await release.wait()
+        return _result(decision="switch", route="team")
+
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, _seen, _responses = await _route_worker(monkeypatch, runtime, decide, wire=True)
+    ran = _dispatching_worker(server)
+    prompt = _web(_prompt("agent.code.normal", channel_id=session_channel))
+    steer = _web(
+        _prompt("agent.code.normal", request_id="steer-1", channel_id=session_channel, content="also this"),
+        input_mode="steer", **({"expected_execution_id": "exec-1"} if targeted else {}),
+    )
+    routing = asyncio.create_task(server.dispatch_parsed_request(_Socket(), prompt, asyncio.Lock()))
+    steering = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        steering = asyncio.create_task(server.dispatch_parsed_request(_Socket(), steer, asyncio.Lock()))
+        await asyncio.sleep(0.05)
+        assert ran == (["steer-1"] if targeted else [])
+        release.set()
+        await asyncio.wait_for(asyncio.gather(routing, steering), 2)
+    finally:
+        release.set()
+        for task in (routing, steering):
+            if task is not None:
+                task.cancel()
+        await runtime.close()
+
+    assert ran == (["steer-1", "prompt-1"] if targeted else ["prompt-1", "steer-1"])
+    if not targeted:
+        # A held steer is not pending work yet, so the routed switch was not refused as busy.
+        assert prompt.params["mode"] == "team.code.normal"
+
+
+class _Socket:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send(self, data) -> None:
+        self.sent.append(json.loads(data))
+
+
+@pytest.mark.asyncio
+async def test_a_denied_prompt_ends_its_request_without_running(mode_session, session_channel, monkeypatch):
+    """Through the full dispatch: one refusal frame, and the prompt's pending entry is released."""
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    server, seen, _responses = await _route_worker(monkeypatch, runtime, _decide({
+        "decision": "deny", "code": "MODE_ROUTER_ERROR", "message": "The router failed.",
+    }), wire=True)
+    server._session_message_service = None
+    server._session_stream_tasks = {}
+    server._trigger_before_chat_request_hook = AsyncMock()
+    server._handle_stream = AsyncMock()  # how a prompt runs
+    server._handle_unary = AsyncMock()
+    socket = _Socket()
+    prompt = replace(_prompt("agent.code.normal", channel_id=session_channel), metadata={"ws_id": "ws-1"})
+    try:
+        await server.dispatch_parsed_request(socket, prompt, asyncio.Lock())
+    finally:
+        await runtime.close()
+
+    assert len(seen) == 1 and len(socket.sent) == 1
+    refusal = socket.sent[0]
+    assert (refusal["status"], refusal["body"]["details"]["code"]) == ("failed", "MODE_ROUTER_ERROR")
+    assert refusal["body"]["message"] == "The router failed."
+    assert "one-session" not in runtime._pending_chat_requests
+    server._handle_stream.assert_not_awaited()  # the prompt never ran
+    server._handle_unary.assert_not_awaited()

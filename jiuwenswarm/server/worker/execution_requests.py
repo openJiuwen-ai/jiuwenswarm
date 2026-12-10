@@ -7,6 +7,7 @@ import asyncio
 import datetime as _dt
 import logging
 import sys
+from collections.abc import AsyncIterator
 from typing import Any, Optional
 from weakref import WeakValueDictionary
 
@@ -44,6 +45,7 @@ from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
 from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
 from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+from jiuwenswarm.runtime.session_input import resolve_session_input_mode
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -151,6 +153,60 @@ _TRAJECTORY_REQ_METHODS = frozenset(
         ReqMethod.TRAJECTORY_BLOB_CLOSE,
     },
 )
+
+
+def _ends_team_round(event: RuntimeEvent) -> bool:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    return (
+        payload.get("event_type") == "chat.processing_status"
+        and payload.get("is_processing") is False
+        and payload.get("is_complete") is True
+    )
+
+
+async def _end_prompt_route_round(
+    stream: AsyncIterator[RuntimeEvent], request: AgentRequest,
+) -> AsyncIterator[RuntimeEvent]:
+    """Yield a switched prompt's stream with the Team round end it owes.
+
+    The page sent the prompt in a Team mode and ``prompt.route`` moved it to a
+    single-agent mode. The Gateway accepted it as a Team chat.send: while the
+    Session's parked Team stream lives, it withholds this stream's plain end
+    and passes only a Team round end (``is_complete`` in the processing status).
+
+    Args:
+        stream: The runtime stream of the switched prompt.
+        request: The switched prompt's request.
+
+    Yields:
+        The stream's events, with one Team round end before the first event
+        that completes the stream, unless the stream ends the round itself.
+    """
+    due = True
+    round_end = RuntimeEvent(
+        request_id=request.request_id,
+        channel_id=request.channel_id or "default",
+        session_id=request.session_id,
+        payload={
+            "event_type": "chat.processing_status",
+            "session_id": request.session_id,
+            "is_processing": False,
+            "is_complete": True,
+        },
+    )
+    try:
+        async for event in stream:
+            if due and (event.is_complete or _ends_team_round(event)):
+                due = False
+                if not _ends_team_round(event):
+                    yield round_end
+            yield event
+        if due:
+            yield round_end
+    finally:
+        close_stream = getattr(stream, "aclose", None)
+        if callable(close_stream):
+            await close_stream()
 
 
 class ExecutionRequests:
@@ -590,6 +646,8 @@ class ExecutionRequests:
                 }
                 and request.session_id
             ):
+                if request.req_method == ReqMethod.CHAT_SEND:
+                    await self._wait_for_routed_prompts(request)
                 runtime = self._execution_runtime()
                 runtime.begin_chat_request(request.session_id, request.request_id)
                 pending_chat_request = (runtime, request.session_id, request.request_id)
@@ -598,6 +656,13 @@ class ExecutionRequests:
             # automatic team binding or any other request-side effect. Runtime
             # execution below is told not to trigger this hook a second time.
             await self._trigger_before_chat_request_hook(request)
+
+            # Packages may keep, switch or deny a Web prompt's route before the
+            # prompt's mode is settled (prompt.route); a deny ends the request.
+            if request.req_method == ReqMethod.CHAT_SEND and await self._route_chat_prompt(
+                ws, request, send_lock,
+            ):
+                return
 
             if request.req_method == ReqMethod.HEARTBEAT_JOB:
                 await self._handle_heartbeat_job(ws, request, send_lock)
@@ -1273,6 +1338,7 @@ class ExecutionRequests:
             if pending_chat_request is not None:
                 runtime, session_id, request_id = pending_chat_request
                 runtime.end_chat_request(session_id, request_id)
+                self._prompt_route_round_end_ids().discard(request_id)
             _tenant_cm.__exit__(None, None, None)
 
     @staticmethod
@@ -2551,6 +2617,8 @@ class ExecutionRequests:
                     trigger_hook=False,
                     on_control_event=_send_control_event,
                 )
+                if request.request_id in self._prompt_route_round_end_ids():
+                    runtime_stream = _end_prompt_route_round(runtime_stream, request)
             keepalive.start()
             async for event in runtime_stream:
                 # Runtime control events normally use the callback above. Keep
@@ -4619,6 +4687,202 @@ class ExecutionRequests:
         )
         async with send_lock:
             await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+
+    async def _route_chat_prompt(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> bool:
+        """Run ``prompt.route`` for a Web prompt and apply its decision.
+
+        Returns:
+            True only after a deny was answered; the caller then stops. Every
+            other outcome, including any failure, lets the prompt run.
+        """
+        from jiuwenswarm.server.runtime.session.prompt_route import (
+            build_prompt_route_input,
+            is_prompt_route_applicable,
+        )
+
+        if not is_prompt_route_applicable(request):
+            return False
+        try:
+            runtime = self._execution_runtime()
+            await runtime.start()
+            event_input = build_prompt_route_input(
+                request, runtime, expert_chat=self._is_targeted_expert_chat(request),
+            )
+        except Exception:  # noqa: BLE001 - routing is fail-open
+            logger.warning(
+                "[ExtensionsV2] prompt.route skipped; host facts unavailable: session=%s request_id=%s",
+                request.session_id, request.request_id, exc_info=True,
+            )
+            return False
+        if event_input is None:
+            return False
+        result = await self._wait_for_prompt_route(event_input, request)
+        if result is None or result.decision == "keep":
+            return False
+        if result.decision == "deny":
+            await self._deny_chat_prompt(ws, request, send_lock, code=result.code, message=result.message)
+            return True
+        await self._switch_chat_prompt(request, event_input, result.route)
+        return False
+
+    async def _wait_for_prompt_route(self, event_input: Any, request: AgentRequest) -> Any:
+        """Wait for the packages' decision while a Session stop can still end the prompt.
+
+        The prompt has no execution yet. During the wait it is one of the
+        Session's stream tasks, so a Session-wide cancel stops it before it
+        runs, and untargeted session input waits for it.
+        """
+        from jiuwenswarm.server.runtime.session.prompt_route import dispatch_prompt_route
+
+        task = asyncio.current_task()
+        stream_key = self._organization_stream_key(request)
+        session_id = request.session_id.strip()
+        decided = asyncio.Event()
+        self._routing_prompts().setdefault(session_id, set()).add(decided)
+        if task is not None:
+            self._session_stream_tasks.setdefault(stream_key, {})[task] = asyncio.Event()
+        try:
+            return await dispatch_prompt_route(event_input, request)
+        finally:
+            decided.set()
+            waits = self._routing_prompts().get(session_id)
+            if waits is not None:
+                waits.discard(decided)
+                if not waits:
+                    self._routing_prompts().pop(session_id, None)
+            entries = self._session_stream_tasks.get(stream_key)
+            if entries is not None and task is not None:
+                entries.pop(task, None)
+                if not entries:
+                    self._session_stream_tasks.pop(stream_key, None)
+
+    async def _wait_for_routed_prompts(self, request: AgentRequest) -> None:
+        """Hold untargeted session input until its Session's prompts leave prompt.route.
+
+        Steer and follow-up input join the running turn. A prompt that still
+        waits for prompt.route has no execution: input sent ahead of it would
+        start a turn of its own, run first, and make the routed switch busy.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        if params.get("expected_execution_id"):
+            return
+        waits = self._routing_prompts().get(str(request.session_id or "").strip())
+        if not waits:
+            return
+        try:
+            if resolve_session_input_mode(params) is None:
+                return
+        except ValueError:
+            return
+        await asyncio.gather(*(decided.wait() for decided in list(waits)))
+
+    def _routing_prompts(self) -> dict[str, set[asyncio.Event]]:
+        """Return, per Session, the decisions that prompts still wait for."""
+        routing = getattr(self, "_prompt_route_waits", None)
+        if routing is None:
+            routing = self._prompt_route_waits = {}
+        return routing
+
+    async def _deny_chat_prompt(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, *, code: str, message: str,
+    ) -> None:
+        """Answer a prompt that ``prompt.route`` denied, like a lifecycle refusal."""
+        logger.info(
+            "[ExtensionsV2] prompt.route denied the prompt: session=%s request_id=%s code=%s",
+            request.session_id, request.request_id, code,
+        )
+        response = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"code": code, "error": message},
+            metadata=request.metadata,
+        )
+        async with send_lock:
+            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+
+    async def _switch_chat_prompt(self, request: AgentRequest, event_input: Any, route: str) -> None:
+        """Commit a ``prompt.route`` switch with mode.set's rules, or keep the stored mode.
+
+        The switch runs under the Session's mode request lock. The prompt's own
+        pending entry is not busy work; anything else running refuses it. A
+        committed switch rewrites the prompt's mode and tells the page with
+        ``session.updated``; a refusal is logged and the prompt keeps its mode.
+        """
+        from agent_gateway.common.mode_matrix import is_team_plan_mode
+
+        from jiuwenswarm.runtime.service import SessionModeSwitchError
+        from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+        from jiuwenswarm.server.runtime.session.prompt_route import prompt_route_target
+
+        session_id = request.session_id.strip()
+        target = prompt_route_target(route, event_input.requested_mode, event_input.stored_mode)
+        if target is None:
+            return
+        if event_input.blocker:
+            logger.info(
+                "[ExtensionsV2] prompt.route switch ignored: session=%s request_id=%s target=%s blocker=%s",
+                session_id, request.request_id, target, event_input.blocker,
+            )
+            return
+        user_id = str(request.user_id or "").strip()
+        try:
+            async with self._mode_request_lock(session_id):
+                runtime = self._execution_runtime()
+                await runtime.start()
+                plan_proof = {}
+                if is_team_plan_mode(target):
+                    plan_proof["recheck_team_plan"] = await runtime.prepare_team_plan_switch(
+                        session_id=session_id, target_mode=target, channel_id=request.channel_id,
+                        user_id=user_id, ignore_request_id=request.request_id,
+                    )
+                result = runtime.switch_session_mode(
+                    session_id=session_id,
+                    target_mode=target,
+                    expected_mode=event_input.stored_mode,
+                    channel_id=request.channel_id,
+                    user_id=user_id,
+                    ignore_request_id=request.request_id,
+                    **plan_proof,
+                )
+        except (SessionModeSwitchError, LifecycleError) as exc:
+            logger.info(
+                "[ExtensionsV2] prompt.route switch refused: session=%s request_id=%s target=%s code=%s reason=%s",
+                session_id, request.request_id, target, exc.code, exc,
+            )
+            return
+        except Exception:  # noqa: BLE001 - routing is fail-open
+            logger.warning(
+                "[ExtensionsV2] prompt.route switch failed: session=%s request_id=%s target=%s",
+                session_id, request.request_id, target, exc_info=True,
+            )
+            return
+        request.params["mode"] = result["mode"]
+        if is_team_mode(event_input.requested_mode) and not is_team_mode(result["mode"]):
+            # The Gateway registered this chat.send as a Team stream from the
+            # page's mode. It withholds its own end of the round while the
+            # Session's parked Team stream lives, so the run sends the Team end.
+            self._prompt_route_round_end_ids().add(request.request_id)
+        if not result["changed"]:
+            return
+        await self.send_push(
+            {
+                "channel_id": request.channel_id or "default",
+                "session_id": session_id,
+                "payload": {
+                    "event_type": "session.updated",
+                    "session_id": session_id,
+                    "mode": result["mode"],
+                },
+            }
+        )
+
+    def _prompt_route_round_end_ids(self) -> set[str]:
+        """Return the request ids whose stream must end a Team round itself."""
+        ids = getattr(self, "_prompt_route_round_ends", None)
+        if ids is None:
+            ids = self._prompt_route_round_ends = set()
+        return ids
 
     def _mode_request_lock(self, session_id: str) -> asyncio.Lock:
         """Serialize mode reads after in-flight writes for one Session."""

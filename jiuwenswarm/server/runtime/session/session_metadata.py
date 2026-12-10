@@ -346,25 +346,43 @@ def mode_switch_session_visible_to(
     return stored_user_id == str(user_id or "").strip()
 
 
-def session_mode_switch_blocker(metadata: dict[str, Any]) -> str | None:
-    """Return why a Session's executor is fixed, or None when mode.set may route it.
+_MODE_SWITCH_BLOCKER_TEXT = {
+    "agent_group": "agent group sessions cannot switch mode",
+    "external_agent": "external agent sessions cannot switch mode",
+    "scheduled_task": "scheduled task sessions cannot switch mode",
+    "app_role": "application role sessions cannot switch mode",
+}
+
+
+def session_mode_switch_blocker_code(metadata: dict[str, Any]) -> str | None:
+    """Return the code of what fixes a Session's executor, or None when it may switch.
 
     Agent groups, external CLI harnesses, and scheduled tasks bind one executor
     for the Session's whole life; changing its mode would orphan that binding.
     An application role fixes its form at creation: a single character, a lead
     consulting member Sessions, or a native Team roster selected by its mode.
+
+    Returns:
+        ``agent_group``, ``external_agent``, ``scheduled_task``, ``app_role``
+        or None.
     """
     if str(metadata.get("agent_group_name") or "").strip() or isinstance(
         metadata.get("team_group_identity"), dict
     ):
-        return "agent group sessions cannot switch mode"
+        return "agent_group"
     if metadata.get("session_runtime_binding") is not None:
-        return "external agent sessions cannot switch mode"
+        return "external_agent"
     if str(metadata.get("cron_id") or "").strip():
-        return "scheduled task sessions cannot switch mode"
+        return "scheduled_task"
     if metadata.get("execution_profile") == "app_role":
-        return "application role sessions cannot switch mode"
+        return "app_role"
     return None
+
+
+def session_mode_switch_blocker(metadata: dict[str, Any]) -> str | None:
+    """Return why a Session's executor is fixed, or None when mode.set may route it."""
+    code = session_mode_switch_blocker_code(metadata)
+    return None if code is None else _MODE_SWITCH_BLOCKER_TEXT[code]
 
 
 def compare_and_set_session_mode(

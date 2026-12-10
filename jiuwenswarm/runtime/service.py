@@ -3793,7 +3793,13 @@ class AgentRuntime:
 
     async def prepare_team_plan_switch(
         self, *, session_id: str, target_mode: str, channel_id: str, user_id: str,
+        ignore_request_id: str | None = None,
     ) -> Callable[[], None] | None:
+        """Prove a Team Plan target may be entered, or return None when no proof is due.
+
+        ``ignore_request_id`` names a pending chat request that is not counted
+        as busy work, as in :meth:`switch_session_mode`.
+        """
         from jiuwenswarm.enterprise.edition import is_enterprise
         from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
         from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -3811,7 +3817,9 @@ class AgentRuntime:
             return None
         if normalize_switchable_session_mode(metadata.get("mode")) == target_mode:
             return None
-        if session_mode_switch_blocker(metadata) is not None or self._session_mode_switch_busy_reason(session_id):
+        if session_mode_switch_blocker(metadata) is not None or self._session_mode_switch_busy_reason(
+            session_id, ignore_request_id=ignore_request_id,
+        ):
             return None
         try:
             return await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
@@ -3907,8 +3915,13 @@ class AgentRuntime:
         channel_id: str,
         user_id: str,
         recheck_team_plan: Callable[[], None] | None = None,
+        ignore_request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Synchronously commit a Session route while retaining project ownership."""
+        """Synchronously commit a Session route while retaining project ownership.
+
+        ``ignore_request_id`` names a pending chat request that is not counted
+        as busy work: the prompt whose ``prompt.route`` decision asks for the switch.
+        """
         from jiuwenswarm.enterprise.edition import is_enterprise
         from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError
         from jiuwenswarm.server.runtime.session.session_history import (
@@ -3941,7 +3954,9 @@ class AgentRuntime:
         if blocker is not None:
             raise SessionModeSwitchError(blocker, code="BAD_REQUEST")
         already_current = normalize_switchable_session_mode(metadata.get("mode")) == target_mode
-        busy_reason = None if already_current else self._session_mode_switch_busy_reason(session_id)
+        busy_reason = None if already_current else self._session_mode_switch_busy_reason(
+            session_id, ignore_request_id=ignore_request_id,
+        )
         if busy_reason is not None:
             # SESSION_BUSY alone cannot be diagnosed; name the signal that refused.
             logger.info(
@@ -4006,10 +4021,27 @@ class AgentRuntime:
             "project_id": metadata.get("project_id"),
         }
 
-    def _session_mode_switch_busy_reason(self, session_id: str) -> str | None:
+    def session_mode_switch_busy_reason(
+        self, session_id: str, *, ignore_request_id: str | None = None,
+    ) -> str | None:
+        """Name the work that keeps a Session from switching mode now, or None when idle.
+
+        Args:
+            session_id: The Session to check.
+            ignore_request_id: A pending chat request not counted as busy work,
+                such as the prompt that is about to switch.
+
+        Returns:
+            A diagnostic description of the busy signal, or None.
+        """
+        return self._session_mode_switch_busy_reason(session_id, ignore_request_id=ignore_request_id)
+
+    def _session_mode_switch_busy_reason(
+        self, session_id: str, *, ignore_request_id: str | None = None,
+    ) -> str | None:
         """Name the signal that keeps a Session busy for mode.set, or None when idle."""
-        pending = self._pending_chat_requests.get(session_id)
-        if pending and not self.has_parked_team_streams(session_id):
+        pending = self._pending_chat_requests.get(session_id, set()) - {ignore_request_id}
+        if pending and not self.has_parked_team_streams(session_id, ignore_request_id=ignore_request_id):
             return f"pending_chat_requests={sorted(pending)}"
         controller = self._admission_controller
         for name in ("is_user_active", "is_heartbeat_active", "has_pending_interaction"):
@@ -4018,7 +4050,9 @@ class AgentRuntime:
                 return f"admission.{name}"
         snapshot = self._session_coordinator.snapshot_session(session_id)
         for execution in snapshot.executions if snapshot else ():
-            if self._execution_blocks_mode_switch(session_id, execution):
+            if ignore_request_id is not None and execution.request_id == ignore_request_id:
+                continue
+            if self._execution_blocks_mode_switch(session_id, execution, ignore_request_id=ignore_request_id):
                 return (
                     f"execution request={execution.request_id} kind={execution.work_kind.value} "
                     f"state={execution.state.value}"
@@ -4033,6 +4067,7 @@ class AgentRuntime:
 
     def _execution_blocks_mode_switch(
         self, session_id: str, execution: SessionExecutionSnapshot,
+        *, ignore_request_id: str | None = None,
     ) -> bool:
         """Whether one coordinator execution still owns work that mode.set must not interrupt."""
         if execution.state.terminal:
@@ -4053,7 +4088,7 @@ class AgentRuntime:
         }:
             return True
         # WAITING_FOR_INPUT: a request parked on a released Team round owns no turn either.
-        return not self.has_parked_team_streams(session_id)
+        return not self.has_parked_team_streams(session_id, ignore_request_id=ignore_request_id)
 
     def is_session_running(
         self, session_id: str, *, ignore_heartbeats: bool = False
@@ -4084,7 +4119,7 @@ class AgentRuntime:
 
         return is_team_session_running(session_id)
 
-    def has_parked_team_streams(self, session_id: str) -> bool:
+    def has_parked_team_streams(self, session_id: str, *, ignore_request_id: str | None = None) -> bool:
         """Whether pending chat requests only observe or park on released rounds.
 
         A Team first-request handler stays alive for the whole persistent
@@ -4094,8 +4129,9 @@ class AgentRuntime:
         preparing or mid-round has no released-round marker, so mixed states
         keep the Session running. Registered attach-only subscriptions never
         own a round and do not require a released-round marker.
+        ``ignore_request_id`` leaves one pending request out of the check.
         """
-        requests = getattr(self, "_pending_chat_requests", {}).get(session_id)
+        requests = getattr(self, "_pending_chat_requests", {}).get(session_id, set()) - {ignore_request_id}
         if not requests:
             return False
         from jiuwenswarm.agents.harness.team.team_manager import (
