@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from jiuwenswarm.agents.harness.common.tools.web_search.desensitize import (
+    desensitize_web_search_text,
+)
 from jiuwenswarm.agents.harness.common.tools.web_search.types import WebSearchRecord
 
 # 内联正文展示上限，避免超大网页正文撑爆模型上下文
@@ -28,7 +31,7 @@ def _format_records_block(
 ) -> list[str]:
     lines = [heading]
     if include_answer.strip():
-        lines.extend(["Answer:", include_answer.strip(), ""])
+        lines.extend(["Answer:", desensitize_web_search_text(include_answer.strip()), ""])
     deduped = _dedupe_records(records)
     if not deduped and not include_answer.strip():
         lines.append("(no structured results)")
@@ -42,7 +45,7 @@ def _format_records_block(
             "或图片工具使用；是否内联为原生图片由模型能力决定。"
         )
     for idx, rec in enumerate(deduped, 1):
-        lines.append(f"{idx}. {rec.title}")
+        lines.append(f"{idx}. {desensitize_web_search_text(rec.title)}")
         if rec.url:
             lines.append(f"   URL: {rec.url}")
         images = [url for url in (rec.images or []) if url]
@@ -52,6 +55,9 @@ def _format_records_block(
         body = (rec.content or "").strip() or (rec.snippet or "").strip()
         if body:
             label = "Content" if (rec.content and rec.content.strip()) else "Snippet"
+            # 进上下文前先脱敏，避免网页正文里的手机号/邮箱/证照号/政治面貌等
+            # 被模型网关内容审核判为「敏感信息」而 403。
+            body = desensitize_web_search_text(body)
             if len(body) > _MAX_DISPLAY_BODY:
                 body = body[:_MAX_DISPLAY_BODY] + " ...(body truncated)"
             lines.append(f"   {label}: {body}")

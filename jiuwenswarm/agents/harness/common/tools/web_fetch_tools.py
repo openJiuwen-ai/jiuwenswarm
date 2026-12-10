@@ -17,6 +17,9 @@ import requests
 import urllib3
 from openjiuwen.core.foundation.tool import tool
 
+from jiuwenswarm.agents.harness.common.tools.web_search.desensitize import (
+    desensitize_web_search_text,
+)
 from jiuwenswarm.common.http_proxy_config import requests_get
 from jiuwenswarm.common.local_env_config import get_local_config
 
@@ -462,7 +465,7 @@ async def _fetch_single_url(
                 "url": cached.url,
                 "status_code": 200,
                 "title": cached.title or "",
-                "content": _clip_text(str(cached.content or ""), max_chars) or "[empty]",
+                "content": desensitize_web_search_text(_clip_text(str(cached.content or ""), max_chars) or "[empty]"),
                 "provider": f"cache:{cached.source or 'unknown'}",
                 "from_cache": True,
                 "cache_age_days": cache_age_days,
@@ -506,7 +509,7 @@ async def _fetch_single_url(
         "url": data.get("url", url),
         "status_code": data.get("status_code"),
         "title": data.get("title", ""),
-        "content": _clip_text(str(data.get("content", "") or ""), max_chars) or "[empty]",
+        "content": desensitize_web_search_text(_clip_text(str(data.get("content", "") or ""), max_chars) or "[empty]"),
         "provider": "direct",
         "from_cache": False,
     }
