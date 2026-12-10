@@ -19,7 +19,7 @@ export function withMemberExecutionState(
   members: { member_id: string; execution_status?: string | null }[],
 ): TeamTask[] {
   const inactive = new Set(members.filter(member =>
-    ['idle', 'cancelled', 'completed', 'failed', 'timed_out'].includes((member.execution_status ?? '').toLowerCase()),
+    ['idle', 'cancelled', 'completed', 'failed', 'interrupted', 'stopped', 'timed_out'].includes((member.execution_status ?? '').toLowerCase()),
   ).map(member => member.member_id));
   return tasks.map(task => !task.workflow_run_id && !task.task_id.startsWith('application:') &&
     (task.status === 'planning' || task.status === 'in_progress') && !task.progress_frozen && inactive.has(task.assignee ?? '')
