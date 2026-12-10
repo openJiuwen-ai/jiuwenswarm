@@ -35,7 +35,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
     resolve_declared_auto_workspace,
     supports_phase_auto_root,
 )
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
     is_interrupt_resume_payload,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
@@ -727,7 +727,7 @@ class AgentManager:
             sub_mode_key or None,
             project_dir or None,
         )
-        agent = agent_class()
+        agent = agent_class(_defer_skill_manager=True) if mode_key == "minimal" else agent_class()
         agent.set_heartbeat_service(self._heartbeat_service)
         setter = getattr(agent, "set_personal_context_runtime_enabled", None)
         if callable(setter):
