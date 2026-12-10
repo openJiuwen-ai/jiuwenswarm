@@ -527,7 +527,7 @@ def _xml_record(parent: ElementTree.Element, tag: str, values: dict[str, Any]) -
     ElementTree.SubElement(parent, tag, fields)
 
 
-def _render_user_message_xml(
+def _render_user_message_with_context(
     envelope: dict[str, Any],
     preamble: str,
     tool_context: dict[str, Any],
@@ -536,10 +536,10 @@ def _render_user_message_xml(
     attributes = {
         name: _xml_text(envelope[name])
         for name in _USER_MESSAGE_ATTRIBUTES
-        if name != "timestamp"
+        if name not in ("source", "timestamp")
         and not (name == "preferred_response_language" and envelope[name] == "match")
     }
-    root = ElementTree.Element("user_message", attributes)
+    root = ElementTree.Element("request_context", attributes)
     if preamble:
         ElementTree.SubElement(root, "interaction_context").text = _xml_text(preamble)
 
@@ -585,14 +585,14 @@ def _render_user_message_xml(
         if key not in rendered_fields and value:
             text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
             ElementTree.SubElement(root, "metadata", {"name": _xml_text(key)}).text = _xml_text(text)
-    ElementTree.SubElement(root, "content").text = _xml_text(envelope["content"])
-    return ElementTree.tostring(root, encoding="unicode").replace("\r", "&#13;")
+    context = ElementTree.tostring(root, encoding="unicode").replace("\r", "&#13;")
+    return f"{context}\n\n{envelope['content']}"
 
 
 def _project_user_messages_as_xml(
     messages: list[Any], image_files: list[dict[str, Any]],
 ) -> tuple[list[Any], int]:
-    """Project XML and native images without modifying the stored messages."""
+    """Project user text, request metadata and images without changing stored messages."""
     changed = None
     injected = 0
     current_turn = True
@@ -618,7 +618,7 @@ def _project_user_messages_as_xml(
                 continue
             injected += count
         else:
-            text = _render_user_message_xml(*parsed, images)
+            text = _render_user_message_with_context(*parsed, images)
             image_parts, _ = _native_image_parts(images)
             projected = [{"type": "text", "text": text}, *image_parts] if image_parts else text
             injected += len(image_parts)

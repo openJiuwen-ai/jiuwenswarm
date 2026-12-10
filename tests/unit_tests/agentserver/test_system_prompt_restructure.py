@@ -1290,9 +1290,11 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     ("language", "timestamp_label"),
     [("en", "Current request time: "), ("cn", "当前请求时间：")],
 )
+@pytest.mark.parametrize("grouped", [False, True])
 async def test_runtime_setting_attachment_carries_current_external_user_timestamp(
     language,
     timestamp_label,
+    grouped,
     tmp_path,
     monkeypatch,
 ):
@@ -1320,6 +1322,7 @@ async def test_runtime_setting_attachment_carries_current_external_user_timestam
     envelope = json.loads(query[query.index("{"):])
     builder = SystemPromptBuilder(language=language)
     agent = _FakeAgent(builder)
+    agent.prompt_attachment_manager.group_after_user_message = grouped
     runtime_rail = RuntimePromptRail(language=language, channel="web")
     runtime_rail.init(agent)
     context = SimpleNamespace(get_messages=lambda: [UserMessage(content=query)])
@@ -1335,6 +1338,19 @@ async def test_runtime_setting_attachment_carries_current_external_user_timestam
 
     runtime = await _runtime_attachment_content(agent, "runtime.setting")
     assert f"{timestamp_label}{envelope['timestamp']}" in runtime
+
+    sections = {
+        item.section: item.content
+        for item in await agent.prompt_attachment_manager.collect_for_session("sess1")
+    }
+    platform = "Platform:" if language == "en" else "当前平台:"
+    if grouped:
+        assert platform in sections["runtime.environment"]
+        assert timestamp_label not in sections["runtime.environment"]
+        assert platform not in runtime
+    else:
+        assert "runtime.environment" not in sections
+        assert platform in runtime
 
 
 @pytest.mark.parametrize(

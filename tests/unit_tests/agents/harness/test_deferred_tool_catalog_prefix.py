@@ -43,6 +43,11 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
         session_id=session_id, section="runtime.paths", content="# Runtime State\n\nworking directory",
         kind=PromptAttachmentKind.RUNTIME, source="runtime",
     )
+    environment = "# Runtime Environment Facts\n\n- Platform: linux\n- Shell capabilities: bash"
+    await manager.add_section(
+        session_id=session_id, section="runtime.environment", content=environment,
+        kind=PromptAttachmentKind.RUNTIME, source="runtime", content_kind="text/markdown",
+    )
     await manager.add_section(
         session_id=session_id, section="workspace.rules", content="# Project instructions (from `/project/AGENTS.md`)\n",
         kind=PromptAttachmentKind.FILE, source="workspace",
@@ -55,6 +60,11 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
     await context.add_messages([AssistantMessage(content="Done."), UserMessage(content="What is new?")])
     delta = render_deferred_tool_catalog_delta({"read_pdf": "Read PDF text."}, {}, [], language=language, version=2)
     await manager.clear_section(session_id=session_id, section="runtime.paths")
+    await manager.add_section(
+        session_id=session_id, section="runtime.environment",
+        content=environment.replace("bash", "powershell"), kind=PromptAttachmentKind.RUNTIME,
+        source="runtime", content_kind="text/markdown",
+    )
     await manager.add_section(
         session_id=session_id, section=section, content=delta,
         kind=PromptAttachmentKind.TOOL, source="tool_search", content_kind="text/markdown",
@@ -69,6 +79,13 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
         system_messages=[SystemMessage(content="Rules")], run_processors=False, window_mutators=[mutator],
     )
     system, prefix, sent_query, *remaining = window.get_messages()
+    assert environment in prefix.content
+    assert prefix.content.index("cron_list_jobs") < prefix.content.index(environment)
+    batch = prefix.metadata["attachment_batch"]
+    batch_members = [m for m in window.get_messages() if (m.metadata or {}).get("attachment_batch") == batch]
+    assert all(m.metadata["attachment_batch_size"] == len(batch_members) for m in batch_members)
+    assert sum("Shell capabilities: bash" in message.content for message in remaining) == 0
+    assert any("Project instructions" in message.content for message in remaining)
     assert system.content == "Rules"
     assert prefix.role == "system"
     assert sent_query.content == query.content
@@ -84,7 +101,7 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
     assert delta in remaining[-1].content
     tool_intro, skill_intro, runtime_intro, project_intro, mixed_intro, delta_intro = {
         "en": (
-            "Use `tool_search` to find these tools.",
+            "Use `tool_search` to find deferred tools. The execution environment is also listed below.",
             "The system lists skills available in this session.",
             "Current session context from the system.",
             "Supplementary project or memory context.",
@@ -92,7 +109,7 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
             "Updated system context takes precedence over earlier conflicting context.",
         ),
         "cn": (
-            "通过 `tool_search` 查找下列工具。",
+            "通过 `tool_search` 查找延迟工具。下方也列出当前执行环境。",
             "以下是本会话可用的技能。",
             "以下是系统提供的当前会话信息。",
             "以下是项目资料或记忆补充。",
@@ -111,6 +128,7 @@ async def test_catalogue_moves_independently_of_skills_and_updates(grouped, comp
         for message in updates
     )
     assert any("- `runtime.paths`" in message.content for message in updates)
+    assert any("Shell capabilities: powershell" in message.content for message in updates)
     assert [message.content for message in context.get_messages(with_history=True)] == original_contents
 
 
