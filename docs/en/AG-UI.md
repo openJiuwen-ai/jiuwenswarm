@@ -29,7 +29,11 @@ This endpoint implements the text conversation and application tool subset of AG
 
 Applications send requests to Gateway's `POST /api/ag-ui/run` and receive text and tool calls over SSE. Gateway translates AG-UI into [E2A](E2A-protocol.md) for JiuwenSwarm; applications do not manage AgentServer sessions directly.
 
-Deploy an agent-gateway version that enables the AG-UI route by default and a JiuwenSwarm version that supports client tools and `execution.status`. The endpoint is available after deployment without any AG-UI environment variables. It returns `Access-Control-Allow-Origin: *` to support cross-origin browser requests. The server applies WebChannel authentication rules to determine the caller's identity and permissions.
+Deploy an agent-gateway version that enables the AG-UI route by default and a JiuwenSwarm version that supports client tools and `execution.status`. The endpoint is available after deployment without any AG-UI environment variables. The server applies WebChannel authentication rules to determine the caller's identity and permissions.
+
+For direct cross-origin browser requests, AG-UI uses Gateway's WebChannel Origin check. The deployment template enables the check with `JIUWENSWARM_ENABLE_ORIGIN_CHECK=1`. Add the hostname of the app page's origin to the Gateway's comma-separated `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS` (default `127.0.0.1,localhost,none`). After a successful `OPTIONS` preflight, an allowed browser origin can read the `POST` SSE stream and JSON errors returned before streaming starts. The preflight and these responses echo the full request `Origin` in `Access-Control-Allow-Origin` and include `Vary: Origin`. Origins outside the allowlist receive `403 ORIGIN_NOT_ALLOWED`.
+
+With the check enabled, the `none` entry allows clients to send requests without an `Origin` header. Responses to these requests omit `Access-Control-Allow-Origin`. With the check disabled, successful preflights, SSE streams, and JSON errors returned before streaming starts include `Access-Control-Allow-Origin: *`.
 
 Gateway associates a host session with the authenticated identity and `threadId`. Keep the thread ID for subsequent requests and use a new `runId` for each run.
 
