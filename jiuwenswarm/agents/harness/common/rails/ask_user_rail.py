@@ -552,14 +552,17 @@ class StructuredAskUserRail(AskUserRail):
             if self._continue_after_skip:
                 if (self._language or resolve_language()) == "en":
                     answer_text = (
-                        "The user skipped the question. Continue the original task using the tools allowed "
-                        "in the current mode if the available information is sufficient. Use a safe default "
-                        "where possible, and explain any required information or approval that is missing."
+                        "The user skipped the question. Continue the original task with the tools allowed "
+                        "in the current mode if the available information is sufficient, and state the "
+                        "assumptions used. If the missing answer is required to determine scope, "
+                        "implementation, data structure, or acceptance criteria, do not use a default: "
+                        "explain the blocker and wait for the user."
                     )
                 else:
                     answer_text += (
-                        "如现有信息足够，请使用当前模式允许的工具继续原任务，有安全的默认选项时可采用。"
-                        "仍需信息或授权时，请说明阻塞。"
+                        "如现有信息足够，请使用当前模式允许的工具继续原任务，并在结果中说明所用假设。"
+                        "若缺少该回答就无法确定范围、实现口径、数据结构或验收基准，不要采用默认值；"
+                        "请说明阻塞并等待用户补充。"
                     )
         elif is_structured:
             answer_text = response.to_readable_text()

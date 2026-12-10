@@ -189,6 +189,56 @@ async def test_explicit_skipped_keeps_readable_default():
 
 
 @pytest.mark.asyncio
+async def test_skipped_continue_after_skip_does_not_authorize_default():
+    """A skip must not become an unconditional licence to use a default."""
+    rail = StructuredAskUserRail(continue_after_skip=True)
+    tc = _make_tool_call(
+        {
+            "query": "Choose",
+            "questions": [
+                {"question": "Which?", "header": "Choice", "options": []}
+            ],
+        }
+    )
+
+    decision = await rail.resolve_interrupt(
+        MagicMock(),
+        tc,
+        {"status": "skipped", "answers": []},
+    )
+
+    assert isinstance(decision, RejectResult)
+    assert "用户已跳过本次问答" in decision.tool_result
+    assert "说明所用假设" in decision.tool_result
+    assert "不要采用默认值" in decision.tool_result
+    assert "有安全的默认选项时可采用" not in decision.tool_result
+
+
+@pytest.mark.asyncio
+async def test_skipped_continue_after_skip_english_does_not_authorize_default():
+    rail = StructuredAskUserRail(language="en", continue_after_skip=True)
+    tc = _make_tool_call(
+        {
+            "query": "Choose",
+            "questions": [
+                {"question": "Which?", "header": "Choice", "options": []}
+            ],
+        }
+    )
+
+    decision = await rail.resolve_interrupt(
+        MagicMock(),
+        tc,
+        {"status": "skipped", "answers": []},
+    )
+
+    assert isinstance(decision, RejectResult)
+    assert "state the assumptions used" in decision.tool_result
+    assert "do not use a default" in decision.tool_result
+    assert "Use a safe default" not in decision.tool_result
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("header", ["再改方向", "请选择"])
 async def test_skipped_answer_returns_plain_text_regardless_of_header(header):
     """header 取值不触发任何答案改写——skipped 一律回原样文本，不叠 push。
