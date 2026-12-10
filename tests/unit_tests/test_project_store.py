@@ -431,6 +431,34 @@ class TestCreateProjectChecked:
         )
         assert found_hidden is not None and found_hidden.project_id == removed.project_id
 
+    @staticmethod
+    def test_shared_directory_resolution_tie_break_is_first_record(project_store_dir):
+        # 目录复用后同一 (dir, mode) 可有多条可见项目。TUI 目录解析与 cron 归属
+        # 都只拿目录、无法指定项目,必须给出确定的 tie-break:取记录顺序最靠前的
+        # 那个(即先创建的项目)。这条新可达路径此前没有任何用例固定。
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_dir_and_mode,
+            resolve_cron_project_id,
+        )
+
+        project_dir = str(project_store_dir.parent / "shared")
+        Path(project_dir).mkdir()
+        first, _ = create_project_checked("App", project_dir, work_mode="code")
+        second, _ = create_project_checked("App2", project_dir, work_mode="code")
+        assert first.project_id != second.project_id
+
+        found = get_project_by_dir_and_mode(project_dir, "code", cache_bust=True)
+        assert found is not None and found.project_id == first.project_id
+        assert resolve_cron_project_id(project_dir, work_mode="code") == first.project_id
+
+        # 隐藏记录顺序最靠前的那个后,解析落到仍可见的第二个项目
+        from jiuwenswarm.server.runtime.session.project_store import hide_project
+
+        hide_project(first.project_id)
+        found_after = get_project_by_dir_and_mode(project_dir, "code", cache_bust=True)
+        assert found_after is not None and found_after.project_id == second.project_id
+        assert resolve_cron_project_id(project_dir, work_mode="code") == second.project_id
+
 
 class TestRenameProject:
     @staticmethod
