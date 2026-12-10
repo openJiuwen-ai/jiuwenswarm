@@ -5,7 +5,7 @@ SYSTEM_PROMPT = (
     "understand, modify, and test software."
 )
 
-BASH_DESCRIPTION = """In minimal mode, use bash for file discovery, content search, file edits and creation,
+BASH_DESCRIPTION = """Use bash for file discovery, content search, file edits and creation,
 builds, and tests. Use read_file for bounded text and image reads.
 
 - Use workdir and the actual shell reported by the runtime; quote paths with spaces.

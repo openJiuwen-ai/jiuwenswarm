@@ -94,6 +94,7 @@ from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
 from jiuwenswarm.common.input_guard import InputTooLongError
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.agent import (
     AgentRequest,
     AgentResponse,
@@ -2164,8 +2165,8 @@ class JiuWenSwarm:
         work_mode = read_request_work_mode(params)
         raw_mode = params.get("mode", "")
         mode = canonicalize_mode_text(raw_mode)
-        if mode == "minimal":
-            return "minimal"
+        if is_normal_mode(mode):
+            return NORMAL_MODE
         if work_mode is not None and is_web_composable_mode(mode or "agent"):
             return "code" if work_mode == "code" else "agent"
         if is_code_profile_mode(mode) or mode == "code":
@@ -2194,7 +2195,7 @@ class JiuWenSwarm:
                 sub_mode,
                 deepcopy(agent_definition),
             )
-            if agent_definition is not None or mode == "minimal"
+            if agent_definition is not None or is_normal_mode(mode)
             else None
         )
         adapter = self._ensure_adapter(mode=mode)
@@ -2654,7 +2655,7 @@ class JiuWenSwarm:
         # The turn carries both the user's own words (``turn.text``, needed by
         # the team path for directive / ``$member`` / slash parsing) and the
         # single renderer that produced ``inputs["query"]``.
-        if canonicalize_mode_text(params.get("mode")) == "minimal":
+        if is_normal_mode(params.get("mode")):
             inputs["query"] = turn.text
             inputs["enable_memory"] = False
             inputs[TEAM_USER_TURN_KEY] = turn

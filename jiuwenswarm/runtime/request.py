@@ -20,6 +20,7 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
@@ -300,6 +301,8 @@ def resolve_agent_request_mode(
 ) -> tuple[str, str | None, str]:
     """Resolve a mode into manager mode, sub-mode, and canonical mode."""
     mode_text = canonicalize_mode_text(raw_mode)
+    if is_normal_mode(mode_text):
+        return NORMAL_MODE, None, NORMAL_MODE
 
     # Three-segment canonical values already encode both profile and state.
     # They must not be folded again through a supplemented ``work_mode``.
@@ -365,6 +368,13 @@ def resolve_request_runtime_mode(
 ) -> ResolvedMode:
     """Resolve the complete Runtime mode for a request."""
     params = request.params if isinstance(request.params, dict) else {}
+    return resolve_runtime_mode(params, work_mode=work_mode)
+
+
+def resolve_runtime_mode(params: dict[str, Any], *, work_mode: Any = None) -> ResolvedMode:
+    """Resolve Swarm modes before delegating the product matrix to Gateway."""
+    if is_normal_mode(params.get("mode")):
+        params = {**params, "mode": NORMAL_MODE}
     return resolve_request_mode(
         params,
         resolve_agent_request_mode,
@@ -471,6 +481,8 @@ async def prepare_chat_turn(
         request,
         work_mode=runtime_work_mode,
     )
+    if mode == NORMAL_MODE and (channel_id or request.channel_id or "").strip().lower() == "web":
+        raise ValueError("normal mode is only available to server evaluation clients")
     agent_mode = "agent" if mode == "auto_harness" else mode
     requested_project_dir = resolve_request_project_dir(
         request,

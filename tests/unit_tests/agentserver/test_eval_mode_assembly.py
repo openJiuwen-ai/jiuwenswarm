@@ -1,11 +1,12 @@
-"""Evaluation mode trims Work/Code/Minimal assembly to unattended-run needs.
+"""Evaluation mode trims Work/Code/Normal assembly to unattended-run needs.
 
 The shared switch is ``JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1``. These tests
 pin the capability boundaries: memory, review/approval, evolution, research,
-multi-agent, skill-library and ask_user are left out; prompt, filesystem,
-stream and context compression stay.
+multi-agent, skill-library and ask_user stay out of the initial assembly.
 """
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,18 +25,16 @@ _WORK_TRIMMED = frozenset({
     "_symphony_orchestration_rail", "_symphony_graph_evolution_rail", "_ask_user_rail",
     "_work_agent_mode_rail", "_work_plan_approval_rail", "_eternal_conversation_rail",
     "_security_rail", "_permission_rail", "_response_prompt_rail",
-    "_multimodal_image_rail", "_task_planning_rail",
 })
 
-# Only prompt, filesystem, stream and context compression stay.
 _WORK_KEPT = frozenset({
     "_runtime_prompt_rail", "_stream_event_rail", "_context_processor_rail",
-    "_filesystem_rail",
+    "_filesystem_rail", "_multimodal_image_rail", "_task_planning_rail",
 })
 
 _CODE_KEPT = frozenset({
     "_runtime_prompt_rail", "_stream_event_rail", "_context_processor_rail",
-    "_code_filesystem_rail",
+    "_code_filesystem_rail", "_agent_md_prompt_rail", "_code_task_planning_rail",
 })
 
 
@@ -104,6 +103,18 @@ def test_code_rails_leave_out_eval_capabilities(monkeypatch):
 
     assert "_design_rail" in full
     assert trimmed == _CODE_KEPT
+
+
+@pytest.mark.parametrize("adapter_type", [deep_module.JiuWenSwarmDeepAdapter, code_module.JiuwenSwarmCodeAdapter])
+def test_eval_todo_writes_are_available_within_the_agent_tool_policy(monkeypatch, adapter_type):
+    monkeypatch.setenv(EVAL_ENV, "1")
+    manager = SimpleNamespace(list=lambda: [], list_tool_info=None, execute=None)
+    adapter = adapter_type()
+    adapter._instance = SimpleNamespace(ability_manager=manager)
+
+    adapter._install_startup_tool_allowlist({"tools": ["todo_write", "read_file", "ask_user"]})
+
+    assert manager.jiuwenswarm_tool_allowlist == {"todo_write", "read_file"}
 
 
 class _FakeCard:

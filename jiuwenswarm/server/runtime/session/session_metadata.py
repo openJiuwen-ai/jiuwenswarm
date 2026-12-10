@@ -29,6 +29,7 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
 )
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
@@ -293,7 +294,7 @@ MODE_SWITCH_CHANNELS = frozenset({"web"})
 
 def normalize_switchable_session_mode(mode: Any) -> str | None:
     """Resolve supported switchable routes without inventing a missing route."""
-    if not isinstance(mode, str):
+    if not isinstance(mode, str) or is_normal_mode(mode):
         return None
     resolved = deprecate_mode(mode)
     return resolved if resolved in NEW_CANONICAL_MODES and resolved != "team.design" else None
@@ -440,6 +441,8 @@ def _request_mode_keeps_committed_route(metadata: dict[str, Any], requested_mode
     stored_mode = metadata.get("mode")
     if not isinstance(stored_mode, str) or not stored_mode.strip():
         return True
+    if is_normal_mode(stored_mode):
+        return is_normal_mode(requested_mode)
     return base_mode_without_plan(requested_mode) == base_mode_without_plan(deprecate_mode(stored_mode))
 
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
@@ -695,8 +698,10 @@ def _apply_metadata_defaults_with_inference(
     # 静默映射到新三段命名 canonical（agent.work.normal 等）。仅迁移非空且非新
     # canonical 的 mode 字段；映射后写盘以避免后续读路径重复迁移。
     existing_mode = metadata.get("mode")
-    if isinstance(existing_mode, str) and existing_mode and not is_new_canonical_mode(existing_mode):
-        new_mode = deprecate_mode(existing_mode)
+    if isinstance(existing_mode, str) and existing_mode and (
+        is_normal_mode(existing_mode) or not is_new_canonical_mode(existing_mode)
+    ) and existing_mode != NORMAL_MODE:
+        new_mode = NORMAL_MODE if is_normal_mode(existing_mode) else deprecate_mode(existing_mode)
         if new_mode != existing_mode:
             logger.log(logging.INFO if enable_writeback else logging.DEBUG,
                 "session_metadata 惰性迁移: session=%s mode '%s' -> '%s'",
@@ -2106,7 +2111,7 @@ def sync_session_request_metadata(
         # 未显式携带（如只读 RPC 默认推断）则保持磁盘原值，不腐蚀已锁定的会话 mode。
         # 同时经 deprecate_mode 归一为新三段命名 canonical，旧串静默映射。
         if mode is not None and explicit_mode_provided:
-            new_mode = deprecate_mode(mode)
+            new_mode = NORMAL_MODE if is_normal_mode(mode) else deprecate_mode(mode)
             old_mode = metadata.get("mode")
             if not _request_mode_keeps_committed_route(metadata, new_mode):
                 # mode_revision guards only queued snapshots; a fresh request

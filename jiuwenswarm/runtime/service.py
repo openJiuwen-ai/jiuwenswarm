@@ -30,6 +30,7 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
@@ -1389,7 +1390,7 @@ class AgentRuntime:
             mode,
             work_mode=work_mode,
         )
-        return is_single_agent_mode(deprecate_mode(canonical))
+        return canonical == NORMAL_MODE or is_single_agent_mode(deprecate_mode(canonical))
 
     async def _prepare_chat_turn(
         self,
@@ -4692,14 +4693,19 @@ class AgentRuntime:
         if isinstance(raw_mode, str) and raw_mode.strip():
             from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 
-            if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
+            if not (
+                is_normal_mode(resolved_mode)
+                or is_single_agent_mode(deprecate_mode(resolved_mode))
+                or is_team_mode(resolved_mode)
+            ):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
             # A committed mode.set fixes the route; chat may only drift plan state.
             if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
-                if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
-                    resolved_mode
-                ):
+                stored_base_mode = NORMAL_MODE if is_normal_mode(resolved_mode) else base_mode_without_plan(
+                    resolved_mode,
+                )
+                if base_mode_without_plan(requested_mode.canonical_mode) == stored_base_mode:
                     return request, metadata
             elif requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata

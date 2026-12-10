@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.foundation.tool import (
     McpToolCard,
     ToolCard,
@@ -244,6 +245,45 @@ async def _registered_search(agent: DeepAgent, optimized: bool, query: str) -> l
         assert item["description"] == registered.description
         assert item["parameters"] == registered.input_params
     return [item["name"] for item in output.data["results"]]
+
+
+@pytest.mark.parametrize("adapter_type", [JiuWenSwarmDeepAdapter, JiuwenSwarmCodeAdapter])
+@pytest.mark.parametrize("optimized", [False, True])
+async def test_eval_startup_preserves_disclosure_within_the_tool_allowlist(
+    adapter_type, optimized, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    config = {"progressive_tool_enabled": True, "progressive_tool_optimize": optimized}
+    adapter = adapter_type()
+    adapter.mark_as_session_scoped(tmp_path.name)
+    adapter._config_base_cache = config
+    agent = DeepAgent(AgentCard(id=tmp_path.name, name="eval-discovery"))
+    agent.configure(DeepAgentConfig(
+        card=agent.card,
+        language="en",
+        auto_create_workspace=False,
+        progressive_tool_enabled=True,
+        tool_owner_id=adapter._tool_owner_id(),
+    ))
+    adapter._instance = agent
+    manager = agent.ability_manager
+    try:
+        manager.add(ToolCard(id="eval-list", name="list_files", description="List directory files"))
+        manager.add(ToolCard(id="eval-blocked", name="blocked_list_files", description="List directory files"))
+        adapter._prepare_startup_tool_retrieval(config)
+        adapter._install_startup_tool_allowlist(None)
+        await agent.ensure_initialized()
+
+        assert manager.get("list_files").exposure == ToolExposure.DEFERRED
+        assert {"tool_search", "tool_call"} <= {card.name for card in manager.list()}
+        assert await _registered_search(agent, optimized, "directory files") == ["list_files"]
+        blocked_call = ToolCall(id="blocked", type="function", name="blocked_list_files", arguments="{}")
+        with pytest.raises(ValueError, match="tool allowlist denied"):
+            await manager.execute(ctx=None, tool_call=blocked_call, session=None)
+    finally:
+        manager.teardown_tools()
+        for rail in agent.configured_rails():
+            await agent.unregister_rail(rail)
 
 
 async def test_registered_search_distinguishes_reminders_and_session_work(registered_discovery):

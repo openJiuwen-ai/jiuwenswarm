@@ -661,7 +661,11 @@ AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, r
 
 Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
 
-- The async history writer skips `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata`. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained.
-- In evaluation mode, new single-agent sessions use the base prompts, filesystem and shell tools, streaming, and context compression. Minimal exposes `bash` and `read_file`. Work and Code use the built-in filesystem and shell tools. The first request skips optional plugins, MCP and user Rails, tool discovery, subagents, memory, review and approval, and multimodal file tools. Set up the evaluation workspace and its execution boundary before starting the agent.
+Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. The Web UI does not offer it, and the Web channel rejects it. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
 
-Evaluation mode changes the prompts and tool set the model sees and does not support image input, project instructions, or permission approval, so results cannot be compared directly with production behaviour. The option is disabled by default.
+- The async history writer skips `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata`. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained.
+- In evaluation mode, new single-agent sessions retain base prompts, file and shell tools, streaming, and context compression. Work and Code use the built-in filesystem tools and `todo_write`, with their existing image-read settings. Code also loads its existing project instruction files (`agent.md` and `claude.md`). Normal exposes `bash` and `read_file`, including its existing image-read capability.
+- Work and Code honor `progressive_tool_enabled` and `progressive_tool_optimize`. When progressive disclosure is enabled, `tool_search` and `tool_call` operate on registered deferred tools within the evaluation allowlist. Normal exposes its tools directly.
+- The first request skips optional plugins, MCP, user Rails, subagents, long-term memory, review, and approval. Set up the evaluation workspace and its execution boundary before starting the agent.
+
+The option is disabled by default. Evaluation results apply to the reduced set of prompts and tools.

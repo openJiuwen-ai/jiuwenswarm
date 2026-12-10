@@ -458,6 +458,8 @@ _EVAL_CODE_RAILS = frozenset({
     "_code_filesystem_rail",
     "_stream_event_rail",
     "_context_processor_rail",
+    "_agent_md_prompt_rail",
+    "_code_task_planning_rail",
 })
 _TOOL_BUILD_NAMES: dict[str, str] = {
     "web_free_search": "_build_web_free_search_tool",
@@ -1272,12 +1274,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # ProgressiveToolSpec armed AbilityManager's deferred assignment and
         # queued openjiuwen's bundled ProgressiveToolRail; swap it for our
         # ToolRetrievalPromptRail before ensure_initialized consumes the
-        # pending queue. Both calls no-op unless the top-level switches pass
-        # (progressive_tool_enabled AND progressive_tool_optimize), the same
-        # gate as agent mode.
-        if not eval_mode:
-            self._drop_pending_progressive_tool_rail()
-            self._register_tool_retrieval_prompt_rail()
+        # pending queue. The shared startup path also restores the optimized
+        # search tool when evaluation skips the regular Code tool bundle.
+        self._prepare_startup_tool_retrieval(config_base)
         if self._uses_direct_code_base_prompt():
             attachment_manager = getattr(self._instance, "prompt_attachment_manager", None)
             if attachment_manager is not None:
