@@ -4425,21 +4425,29 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           }
         } else if (resultPayload.intent === 'cancel') {
-          clearPauseBuffer();
-          useChatStore.getState().setPaused(sessionId, false);
-          useChatStore.getState().setProcessing(sessionId, false);
-          useChatStore.getState().setThinking(sessionId, false);
-          useChatStore.getState().markInterruptedExecutions(sessionId);
-          // chat.interrupt_result 是一元响应，跟流式分片的 goal_intermediate 判断走的是完全
-          // 独立的通道——不依赖后端把"目标已清除/暂停后这一轮该不该被当成中间态"判断对，
-          // 用户主动点了停止/删除就该让当前气泡收尾，不再等一个可能被误判、永远不会来的
-          // 真正 chat.final。
-          useChatStore.getState().stopStreaming(sessionId);
-          // 集群模式下 team-leader 消息的 isStreaming 不经过 currentStreamId 收尾，
-          // stopStreaming 对它无效；取消后本该到来的 chat.final 也不会再来兜底，
-          // 这里显式收尾，避免 team-leader 气泡的光标永久闪烁（bug001）。
-          closeActiveTeamLeaderMessages(sessionId);
-          activeRequestIdRef.current = undefined;
+          // 定向取消：目标已结束（TARGET_NOT_RUNNING）或只取消了目标、同 session
+          // 仍有其它执行（has_active_task=true）时，后端并未停止会话，不能停流/置空闲，
+          // 否则 UI 会把仍在输出的执行当成已中断。
+          const sessionStillRunning =
+            rawResult.code === 'TARGET_NOT_RUNNING' ||
+            resultPayload.has_active_task === true;
+          if (!sessionStillRunning) {
+            clearPauseBuffer();
+            useChatStore.getState().setPaused(sessionId, false);
+            useChatStore.getState().setProcessing(sessionId, false);
+            useChatStore.getState().setThinking(sessionId, false);
+            useChatStore.getState().markInterruptedExecutions(sessionId);
+            // chat.interrupt_result 是一元响应，跟流式分片的 goal_intermediate 判断走的是完全
+            // 独立的通道——不依赖后端把"目标已清除/暂停后这一轮该不该被当成中间态"判断对，
+            // 用户主动点了停止/删除就该让当前气泡收尾，不再等一个可能被误判、永远不会来的
+            // 真正 chat.final。
+            useChatStore.getState().stopStreaming(sessionId);
+            // 集群模式下 team-leader 消息的 isStreaming 不经过 currentStreamId 收尾，
+            // stopStreaming 对它无效；取消后本该到来的 chat.final 也不会再来兜底，
+            // 这里显式收尾，避免 team-leader 气泡的光标永久闪烁（bug001）。
+            closeActiveTeamLeaderMessages(sessionId);
+            activeRequestIdRef.current = undefined;
+          }
         } else if (resultPayload.intent === 'supplement') {
           const roll = supplementRollbackRef.current;
           supplementRollbackRef.current = null;

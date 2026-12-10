@@ -229,15 +229,22 @@ AgentWebSocketServer.send_push(msg)
 chat.interrupt → handle_chat_cancel_dispatch
   params.request_id / params.request_ids → 目标执行身份集合（空 = 旧客户端）
   session_stream_tasks[sid]：task -> StreamTaskEntry(stop_event, request_id)
-    有目标且无命中 → 回 chat.interrupt_result(success=False, code=TARGET_NOT_RUNNING)，不碰当前执行
-    有目标且命中   → 只取消命中任务；仅当存活执行全是目标时才继续 _handle_cancel
-    无目标         → 会话级语义不变：取消 session 内全部活任务 + _handle_cancel
+    有目标 + 无命中 + 仍有其它存活登记项 → 回 chat.interrupt_result(success=False,
+      code=TARGET_NOT_RUNNING, has_active_task=True)，不碰当前执行
+    有目标 + 无命中 + 登记表为空 → 回落 _handle_cancel（未登记执行仍可停止）
+    有目标 + 命中 → 只取消命中任务；存活执行全是目标才继续 _handle_cancel，
+      否则回 success=True + has_active_task=True
+    无目标 → 会话级语义不变：取消 session 内全部活任务 + _handle_cancel
   断连取消（cancel_source=client_disconnect）→ 始终按连接语义清理整个 session runtime
 ```
 
 `_handle_cancel` 的下游（team `cancel_session_runtime`、`_process_interrupt` →
 adapter abort / `session_manager.cancel_session_task`）都是会话级的，因此「有命中但
 仍有非目标存活执行」时不能调用它，否则会误伤同 session 的其它执行。
+
+回执里的 `code=TARGET_NOT_RUNNING` / `has_active_task=True` 表示会话仍在执行；
+`web_ws_transport`、Web 前端与 TUI 必须据此保持 processing 状态，不能只按
+`intent=cancel` 置空闲。
 
 ## 边界 case 清单
 

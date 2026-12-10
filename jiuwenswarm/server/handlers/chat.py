@@ -113,6 +113,7 @@ def _build_interrupt_result_response(
     success: bool,
     message: str,
     code: str = "",
+    has_active_task: bool | None = None,
 ) -> AgentResponse:
     """构造 ``chat.interrupt_result`` 响应（与 team 短路同形）。"""
     payload: dict[str, Any] = {
@@ -123,6 +124,8 @@ def _build_interrupt_result_response(
     }
     if code:
         payload["code"] = code
+    if has_active_task is not None:
+        payload["has_active_task"] = has_active_task
     return AgentResponse(
         request_id=request.request_id,
         channel_id=request.channel_id,
@@ -140,6 +143,7 @@ async def _send_interrupt_result(
     success: bool,
     message: str,
     code: str = "",
+    has_active_task: bool | None = None,
 ) -> AgentResponse:
     """下发 ``chat.interrupt_result`` 并返回同一响应对象。"""
     response = _build_interrupt_result_response(
@@ -148,6 +152,7 @@ async def _send_interrupt_result(
         success=success,
         message=message,
         code=code,
+        has_active_task=has_active_task,
     )
     await ctx.sink.send_wire(
         encode_agent_response_for_wire(response, response_id=request.request_id)
@@ -478,8 +483,8 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                 for stream_task, entry in live_entries
                 if entry.request_id in cancel_targets
             ]
-            if not matched:
-                # 目标执行已结束（或从未在本 session 运行）：只回执，绝不碰当前执行。
+            if not matched and live_entries:
+                # 目标已结束、仍有其它执行在跑：只回执，绝不碰当前执行。
                 logger.info(
                     "[AgentWebSocketServer] cancel: 目标执行不在运行: session_id=%s "
                     "intent=%s targets=%s active=%s",
@@ -495,8 +500,20 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                     success=False,
                     message="目标执行已结束或不存在",
                     code="TARGET_NOT_RUNNING",
+                    has_active_task=True,
                 )
                 return
+            # 无命中且登记表为空：没有可误伤的已登记执行，回落 _handle_cancel。
+            # 非流式 unary、流式请求登记前的窗口都不在表里，只凭表判定
+            # 「目标不在运行」会让它们再也停不下来。
+            if not matched:
+                logger.info(
+                    "[AgentWebSocketServer] cancel: 目标未登记为流任务，按会话级语义执行: "
+                    "session_id=%s intent=%s targets=%s",
+                    sid,
+                    intent,
+                    sorted(cancel_targets),
+                )
             allow_session_cancel = len(matched) == len(live_entries)
         else:
             matched = live_entries
@@ -532,6 +549,7 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
                 intent=intent,
                 success=True,
                 message="目标执行已取消",
+                has_active_task=True,
             )
     finally:
         if stream_tasks:

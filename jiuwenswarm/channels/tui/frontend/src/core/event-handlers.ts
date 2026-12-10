@@ -1226,6 +1226,20 @@ export function handleIncomingFrame(delegate: AppEventDelegate, frame: EventFram
           return true;
         }
         const uiMessage = formatInterruptResultMessage(delegate.getPreferredLanguage(), intent, success, payload.message);
+        if (payload.code === "TARGET_NOT_RUNNING") {
+          // 定向取消的目标已结束：同 session 可能仍有其它执行在跑，
+          // 不能置中断态或错误态，只做一条提示。
+          appendEntry(delegate, {
+            kind: "info",
+            id: createId("info"),
+            sessionId: activeSessionId,
+            content: uiMessage,
+            icon: "i",
+            at: new Date().toISOString(),
+          });
+          delegate.clearInterruptRequested();
+          return true;
+        }
         if (success) {
           delegate.setStreamingState(StreamingState.Interrupted);
           delegate.getActiveSubtasks().clear();
