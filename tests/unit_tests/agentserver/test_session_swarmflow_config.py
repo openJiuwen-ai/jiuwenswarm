@@ -109,6 +109,33 @@ def test_resolver_persisted_string_false_disables(monkeypatch, value) -> None:
     assert result["swarmflow_user_enable"] is False
 
 
+def test_gate_snapshot_parses_string_booleans(monkeypatch) -> None:
+    """The persisted mirror must not turn ``"false"`` into an enabled toggle."""
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config",
+        lambda sid: {"enable_swarmflow": "false"},
+    )
+    captured = {}
+    monkeypatch.setattr(
+        team_helpers, "persist_session_swarmflow_config",
+        lambda sid, cfg: captured.update(cfg),
+    )
+    team_helpers._persist_swarmflow_gate_snapshot("s1", {
+        "enable_swarmflow": "false",
+        "swarmflow_user_enable": "false",
+        "swarmflow_allowed": True,
+    })
+    assert captured["enable_swarmflow"] is False
+    assert captured["swarmflow_default_enabled"] is False
+
+    team_helpers._persist_swarmflow_gate_snapshot("s1", {
+        "enable_swarmflow": "true",
+        "swarmflow_user_enable": "false",
+        "swarmflow_allowed": True,
+    })
+    assert captured["swarmflow_default_enabled"] is True
+
+
 def test_resolver_gate_forces_disable_when_forbidden(monkeypatch) -> None:
     """企业 allowed=false 时,即使请求要求开启也强制关闭,但保留用户意图。"""
     monkeypatch.setattr(

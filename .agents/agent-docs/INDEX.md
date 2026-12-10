@@ -131,7 +131,6 @@ generated: true
 | [jiuwenswarm/server/control/store](#module-jiuwenswarm-server-control-store) |
 | [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
 | [jiuwenswarm/server/handlers](#module-jiuwenswarm-server-handlers) |
-| [jiuwenswarm/server/hooks](#module-jiuwenswarm-server-hooks) |
 | [jiuwenswarm/server/ipc](#module-jiuwenswarm-server-ipc) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/management](#module-jiuwenswarm-server-management) |
@@ -1038,8 +1037,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) | D | 内置 Skill 总目录与按需加载设计方案 | kdgmpw | — |
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/spec.md) | D | Windows 平台业务缺陷修复方案 | liujiayu75 | — |
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/tasks.md) | D | Windows 平台业务缺陷修复任务清单 | liujiayu75 | — |
 | [D-20261204-1016-my-skills-batch-uninstall](designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) | D | 我的技能批量卸载设计方案 | william9200000 | — |
 | [D-20261204-1537-skills-list-page](designs/active/D-20261204-1537-skills-list-page/design.md) | D | 技能列表分页查询设计方案 | william9200000 | — |
 | [D-20261208-1641-server-memory-optimization](designs/proposals/D-20261208-1641-server-memory-optimization/design.md) | D | Server 内存优化设计 | kdgmpw | — |
@@ -1558,14 +1555,6 @@ generated: true
 |---|---|---|---|---|
 | [B_20261201_2140_agent-id-quota-policy-match](bugfix/jiuwenswarm/enterprise/B_20261201_2140_agent-id-quota-policy-match.md) | B | 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164） | DaiYuxin511 | 无独立 D：本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。 |
 
-<a id="module-jiuwenswarm-server-hooks"></a>
-
-## jiuwenswarm/server/hooks
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/spec.md) | D | Windows 平台业务缺陷修复方案 | liujiayu75 | — |
-
 <a id="module-jiuwenswarm-server-ipc"></a>
 
 ## jiuwenswarm/server/ipc
@@ -1714,8 +1703,6 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/spec.md) | D | Windows 平台业务缺陷修复方案 | liujiayu75 | — |
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/tasks.md) | D | Windows 平台业务缺陷修复任务清单 | liujiayu75 | — |
 | [B_20261129_1726_builtin-skill-duplicate-install](bugfix/jiuwenswarm/server/runtime/skill/B_20261129_1726_builtin-skill-duplicate-install.md) | B | 外部技能可与内置子技能同名安装 | kdgmpw | [D-20261103-1123-builtin-skill-catalog](designs/active/D-20261103-1123-builtin-skill-catalog/design.md) |
 
 <a id="module-jiuwenswarm-server-runtime-commands"></a>
@@ -1913,8 +1900,6 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/spec.md) | D | Windows 平台业务缺陷修复方案 | liujiayu75 | — |
-| [D-20261125-2025-windows-business-defects](designs/proposals/D-20261125-2025-windows-business-defects/tasks.md) | D | Windows 平台业务缺陷修复任务清单 | liujiayu75 | — |
 | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) | D | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | yangzequ | — |
 | [F_20261103_1124_sdk-web-retrieval](features/F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](features/F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
