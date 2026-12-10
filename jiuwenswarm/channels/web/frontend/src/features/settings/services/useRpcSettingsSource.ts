@@ -24,7 +24,10 @@ export function useRpcSettingsSource(getMethod: string, updateMethod: string, fi
   const confirmed = confirmedSource(saveQueue, request, JSON.stringify([getMethod, updateMethod, fields]));
   const [local, setLocal] = useState(() => ({ source: confirmed, values: confirmed.values ?? {} }));
   const values = local.source === confirmed ? local.values : confirmed.values ?? {};
-  const setValues = (next: Record<string, unknown>) => setLocal({ source: confirmed, values: next });
+  const patchLocal = useCallback((updates: Record<string, unknown>) => setLocal((current) => ({
+    source: confirmed,
+    values: { ...(current.source === confirmed ? current.values : confirmed.values), ...updates },
+  })), [confirmed]);
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(!confirmed.values);
@@ -67,15 +70,18 @@ export function useRpcSettingsSource(getMethod: string, updateMethod: string, fi
       await saveQueue.enqueue(operation, () => request(updateMethod, { values: remote }));
       ++confirmed.revision;
       confirmed.values = { ...confirmed.values, ...updates };
-      if (mounted.current) { setLocal({ source: confirmed, values: confirmed.values }); setError(''); }
+      if (mounted.current) { patchLocal(updates); setError(''); }
       window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
     } catch (cause) {
       if (mounted.current) setError(String(cause));
       throw cause;
     } finally {
-      if (mounted.current) setSavingKeys((current) => new Set([...current].filter((key) => !(key in updates))));
+      if (mounted.current) {
+        setLoading(false);
+        setSavingKeys((current) => new Set([...current].filter((key) => !(key in updates))));
+      }
     }
-  }, [confirmed, fields, request, saveQueue, updateMethod]);
-  return { values, savingKeys, save, patchLocal: (updates: Record<string, unknown>) => setValues({ ...values, ...updates }),
+  }, [confirmed, fields, patchLocal, request, saveQueue, updateMethod]);
+  return { values, savingKeys, save, patchLocal,
     loading: !confirmed.values && (loading || local.source !== confirmed), error };
 }
