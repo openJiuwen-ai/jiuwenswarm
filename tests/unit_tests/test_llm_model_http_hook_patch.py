@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -647,3 +648,81 @@ def test_registry_not_initialized_is_noop(
     assert result == "ok"
     assert "custom_headers" not in recorded[0]
     assert "extra_body" not in recorded[0]
+
+
+# ── 模型凭证指纹（401 排障可观测性） ───────────────────────────────────
+
+
+def test_credential_fingerprint_is_stable_and_never_leaks() -> None:
+    fp = patch_mod.credential_fingerprint("Basic dXNlcjpwYXNz")
+    assert fp == patch_mod.credential_fingerprint("Basic dXNlcjpwYXNz")
+    assert fp != patch_mod.credential_fingerprint("Basic b3RoZXI6c2VjcmV0")
+    # 指纹不可逆：原始凭证片段不得出现在输出里
+    assert "dXNlcjpwYXNz" not in fp
+    assert len(fp) == 8
+    assert patch_mod.credential_fingerprint("") == "none"
+    assert patch_mod.credential_fingerprint(None) == "none"
+
+
+def test_model_credential_fingerprint_prefers_request_level_auth() -> None:
+    mcc = SimpleNamespace(
+        custom_headers={"Authorization": "Basic config-level"},
+        api_key="huawei-maas-session",
+    )
+    fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
+        mcc,
+        {
+            "custom_headers": {
+                "Authorization": "Basic request-level",
+                "X-Request-Source": "scheduletask",
+            }
+        },
+    )
+    assert fp == patch_mod.credential_fingerprint("Basic request-level")
+    assert scheme == "Basic"
+    assert source == "scheduletask"
+
+
+def test_model_credential_fingerprint_reports_missing_auth() -> None:
+    mcc = SimpleNamespace(custom_headers={}, api_key="real-key-not-maas")
+    fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
+        mcc, {}
+    )
+    assert (fp, scheme, source) == ("none", "", "")
+
+
+def test_trigger_logs_fingerprint_without_raw_secret(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = SimpleNamespace(
+        model_client_config=SimpleNamespace(
+            api_base=(
+                "https://modelgw-0009.officeace.cn-southwest-2."
+                "huaweicloud-agentarts.com/v2"
+            ),
+            custom_headers={
+                "Authorization": "Basic SECRET-VALUE",
+                "X-Request-Source": "scheduletask",
+            },
+        ),
+        model_config=SimpleNamespace(model_name="deepseek-v4.1-flash-1017"),
+    )
+
+    async def _fake_hook(**kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(patch_mod, "apply_model_http_hook", _fake_hook)
+    with caplog.at_level(logging.INFO, logger="jiuwenswarm.llm_sse_patch"):
+        asyncio.run(
+            patch_mod._trigger_before_model_http(client, {})  # pylint: disable=protected-access
+        )
+
+    text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "[MODEL_HTTP_CRED]" in text
+    assert "host=modelgw-0009" in text
+    assert "request_source=scheduletask" in text
+    assert "SECRET-VALUE" not in text
+    assert (
+        f"auth_fp={patch_mod.credential_fingerprint('Basic SECRET-VALUE')}"
+        in text
+    )

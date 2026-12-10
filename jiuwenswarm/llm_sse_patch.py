@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import logging
@@ -963,12 +964,82 @@ def _resolve_model_http_purpose(kwargs: dict) -> str:
     return "chat"
 
 
+def credential_fingerprint(value: str | None) -> str:
+    """Return a short, non-reversible fingerprint of a credential value.
+
+    Observability only: the raw Authorization/api_key must never be logged.
+    An empty value is reported as ``none`` so "missing credential" is
+    distinguishable from "credential present but rejected".
+    """
+    text = str(value or "").strip()
+    if not text:
+        return "none"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _model_credential_fingerprint(
+    model_client_config: Any, kwargs: dict
+) -> tuple[str, str, str]:
+    """Resolve ``(auth_fp, auth_scheme, request_source)`` for one model call.
+
+    Resolution order mirrors the real request path: request-level
+    ``custom_headers`` first, then config-level ``custom_headers`` (where
+    ``model_factory`` merges the tip ``default_headers``), then the scoped
+    Huawei MaaS fallback. Only the fingerprint is returned; the credential
+    itself is never logged.
+    """
+    headers: dict[str, Any] = {}
+    for source in (
+        kwargs.get("custom_headers"),
+        getattr(model_client_config, "custom_headers", None),
+    ):
+        if not isinstance(source, dict):
+            continue
+        for key, value in source.items():
+            if key is None or value is None:
+                continue
+            headers.setdefault(str(key).lower(), value)
+
+    auth = _extract_authorization_header(headers) if headers else None
+    if auth is None:
+        auth = _resolve_model_client_authorization(model_client_config)
+
+    request_source = str(headers.get("x-request-source") or "")
+    if auth is None:
+        return "none", "", request_source
+    value = auth[1]
+    scheme = value.split(" ", 1)[0] if " " in value else ""
+    return credential_fingerprint(value), scheme, request_source
+
+
 async def _trigger_before_model_http(client: Any, kwargs: dict) -> None:
     mcc = getattr(client, "model_client_config", None)
     mc = getattr(client, "model_config", None)
+    api_base = str(getattr(mcc, "api_base", "") or "")
+    model_name = str(getattr(mc, "model_name", "") or "")
+    # Credential observability. One line per model HTTP call, including tool
+    # loops and retries, so two adjacent lines answer "did the credential
+    # change between a successful call and a 401?". Log values are hashed
+    # only; a failure here must never break the request.
+    try:
+        auth_fp, auth_scheme, request_source = _model_credential_fingerprint(
+            mcc, kwargs
+        )
+        logger.info(
+            "[MODEL_HTTP_CRED] model=%s host=%s auth_fp=%s auth_scheme=%s "
+            "request_source=%s purpose=%s",
+            model_name,
+            (urlsplit(api_base).hostname or "") if api_base else "",
+            auth_fp,
+            auth_scheme or "-",
+            request_source or "-",
+            _resolve_model_http_purpose(kwargs),
+        )
+    except Exception as exc:  # noqa: BLE001 - observability must not block the call
+        logger.debug("[MODEL_HTTP_CRED] fingerprint skipped: %s", exc)
     await apply_model_http_hook(
-        api_base=str(getattr(mcc, "api_base", "") or ""),
-        model_name=str(getattr(mc, "model_name", "") or ""),
+        api_base=api_base,
+        model_name=model_name,
         kwargs=kwargs,
     )
 
