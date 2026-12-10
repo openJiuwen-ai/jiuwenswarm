@@ -36,6 +36,7 @@ export type ProjectInfo = {
   last_user_message_at: number | null;
   created_at: number;
   updated_at?: number;
+  edit_revision?: string;
 };
 
 /** Older sessions may only carry a directory. It identifies a project only when the match is unique. */

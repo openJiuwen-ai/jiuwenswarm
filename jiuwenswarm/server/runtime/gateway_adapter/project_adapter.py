@@ -79,12 +79,16 @@ def _rename_project(
         if not os.path.isdir(project_dir):
             return None, "project directory does not exist", "PROJECT_DIR_MISSING"
     expected = params.get("expected_updated_at")
+    revision = params.get("expected_revision")
+    if revision is not None and not isinstance(revision, str):
+        return None, "expected_revision must be a string", "BAD_REQUEST"
     if expected is not None and (type(expected) not in (int, float) or not 0 <= expected < float("inf")):
         return None, "expected_updated_at must be a finite nonnegative number", "BAD_REQUEST"
     try:
         updated = project_store.rename_project(
             project_id, name, project_dir=project_dir, additional_dirs=_parse_additional_dirs(params),
             expected_updated_at=expected,
+            expected_revision=revision,
         )
     except project_store.ProjectRevisionConflict:
         return None, "project has changed since editing began", "PROJECT_REVISION_CONFLICT"

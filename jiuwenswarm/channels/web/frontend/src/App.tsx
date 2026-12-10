@@ -1187,7 +1187,8 @@ function AppContent({
     const session = currentSession?.session_id === sessionId
       ? currentSession
       : sessions.find((item) => item.session_id === sessionId);
-    return session ? findSessionProject(projects, session) ?? null : null;
+    const project = session && findSessionProject(projects, session);
+    return project && !project.is_default ? project : null;
   }, [currentSession, projects, sessions, sessionId]);
   const sessionProjectName = sessionProject && !sessionProject.is_default ? sessionProject.name.trim() : '';
   const topicStarterProjectId =

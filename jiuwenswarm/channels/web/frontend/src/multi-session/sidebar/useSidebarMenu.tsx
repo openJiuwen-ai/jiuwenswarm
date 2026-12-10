@@ -59,7 +59,7 @@ export type SidebarMenuOptions =
     };
 
 type RenameTarget =
-  | { kind: 'project'; id: string; value: string; primary: string; directories: string[]; directoryInfo?: ProjectInfo['directories']; updatedAt?: number }
+  | { kind: 'project'; id: string; value: string; primary: string; directories: string[]; directoryInfo?: ProjectInfo['directories']; revision?: string }
   | { kind: 'session'; id: string; value: string };
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -226,7 +226,7 @@ function RenameDialog({
         onSubmit={(event) => {
           event.preventDefault();
           const trimmed = value.trim();
-          if (trimmed && (!project || primary.trim())) {
+          if (trimmed && (!project?.primary || primary.trim())) {
             const changed = project && directories !== project.directories;
             onSubmit(trimmed, changed ? directories.filter((path) => path.trim()) : undefined,
               project && primary.trim() !== project.primary ? primary.trim() : undefined);
@@ -247,7 +247,7 @@ function RenameDialog({
           maxLength={200}
           autoFocus
         />
-        {project ? <ProjectDirectoryList primary={primary} onPrimaryChange={setPrimary} primaryTestId="multi-session-project-edit-primary" requireDirectory directoryInfo={project.directoryInfo} directories={directories} onChange={setDirectories} /> : null}
+        {project ? <ProjectDirectoryList primary={primary} onPrimaryChange={setPrimary} primaryTestId="multi-session-project-edit-primary" requireDirectory={Boolean(project.primary)} directoryInfo={project.directoryInfo} directories={directories} onChange={setDirectories} /> : null}
         {project && (primary !== project.primary || directories.length !== project.directories.length
           || directories.some((path, i) => path !== project.directories[i])) && (
           <p className="project-editor__hint" role="status">{t('multiSession.project.newChatsOnly')}</p>
@@ -257,7 +257,7 @@ function RenameDialog({
           {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove}
             data-testid="multi-session-project-edit-remove">{t('multiSession.project.removeProject')}</button>}
           <button type="button" onClick={onCancel} data-testid="multi-session-path-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={!value.trim() || (!!project && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
+          <button type="submit" disabled={!value.trim() || (!!project?.primary && !primary.trim())} data-testid="multi-session-path-dialog-confirm">{t(project ? 'common.save' : 'multiSession.project.confirm')}</button>
         </div>
       </form>
     </div>
@@ -434,7 +434,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
           setRenameError(t('multiSession.project.absolutePathError'));
           return;
         }
-        await renameProject(renameTarget.id, value, directories, primary, renameTarget.updatedAt);
+        await renameProject(renameTarget.id, value, directories, primary, renameTarget.revision);
       } else {
         await renameSession(renameTarget.id, value);
         refreshExpandedCronSessions();
@@ -683,7 +683,7 @@ export function useSidebarMenu(options: SidebarMenuOptions): {
         directories: project.directories?.filter((folder) => !folder.is_primary).map((folder) => folder.path)
           ?? project.additional_dirs ?? [],
         directoryInfo: project.directories,
-        updatedAt: project.updated_at,
+        revision: project.edit_revision,
       });
     },
     delete: () => {

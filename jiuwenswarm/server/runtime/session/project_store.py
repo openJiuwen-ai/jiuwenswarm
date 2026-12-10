@@ -150,6 +150,12 @@ class Project:
     git: dict[str, Any] = field(default_factory=dict)
     additional_dirs: list[str] = field(default_factory=list)
 
+    @property
+    def edit_revision(self) -> str:
+        """Identify the editable fields independently of pin and Git updates."""
+        fields = json.dumps([self.name, self.project_dir, self.additional_dirs])
+        return uuid5(NAMESPACE_URL, fields).hex
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -1159,6 +1165,7 @@ def rename_project(
     additional_dirs: list[str] | None = None,
     project_dir: str | None = None,
     expected_updated_at: float | None = None,
+    expected_revision: str | None = None,
 ) -> Project | None:
     """原子地重命名项目(锁内完成名称冲突检测与写入,关闭 TOCTOU 窗口)。
 
@@ -1182,6 +1189,8 @@ def rename_project(
         if target is None:
             return None
         if expected_updated_at is not None and float(target.get("updated_at", 0)) != expected_updated_at:
+            raise ProjectRevisionConflict(project_id)
+        if expected_revision is not None and Project.from_dict(target).edit_revision != expected_revision:
             raise ProjectRevisionConflict(project_id)
         new_dir = str(resolve_project_dir(project_dir)) if project_dir is not None else target.get("project_dir") or ""
         directory_changed = new_dir != (target.get("project_dir") or "")

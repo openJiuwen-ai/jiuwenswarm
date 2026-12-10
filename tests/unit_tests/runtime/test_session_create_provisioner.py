@@ -1210,8 +1210,11 @@ async def test_web_project_roots_survive_promotion_and_cold_restore(monkeypatch,
         return prepared.result.session_id
 
     before = await new_chat()
-    revision = project_store.get_project_by_id(pid).updated_at
-    edit = {"project_id": pid, "name": "orders", "expected_updated_at": revision,
+    project = project_store.get_project_by_id(pid)
+    revision = project.edit_revision
+    project_store.update_project_git(project)
+    project_store.set_project_pinned(pid, True)
+    edit = {"project_id": pid, "name": "orders", "expected_revision": revision,
             "project_dir": b, "additional_dirs": [a]}
     assert _rename_project(edit)[1] is None
     assert _rename_project(edit)[2] == "PROJECT_REVISION_CONFLICT"

@@ -56,7 +56,7 @@ interface WorkspaceState {
   setSelectedProject: (project: ProjectInfo | null) => void;
   toggleProjectExpanded: (projectId: string) => void;
   createProject: (name: string, projectDir: string, additionalDirs?: string[]) => Promise<ProjectInfo>;
-  renameProject: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedUpdatedAt?: number) => Promise<void>;
+  renameProject: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedRevision?: string) => Promise<void>;
   pinProject: (projectId: string, pinned: boolean) => Promise<void>;
   removeProject: (projectId: string) => Promise<ProjectRemoveResult>;
   hideProjectLocally: (projectId: string) => void;
@@ -527,8 +527,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return project;
   },
 
-  renameProject: async (projectId, name, additionalDirs, primary, expectedUpdatedAt) => {
-    await projectRegistryClient.rename(projectId, name, additionalDirs, primary, expectedUpdatedAt);
+  renameProject: async (projectId, name, additionalDirs, primary, expectedRevision) => {
+    await projectRegistryClient.rename(projectId, name, additionalDirs, primary, expectedRevision);
     await get().loadProjects();
   },
 

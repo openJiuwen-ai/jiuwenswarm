@@ -297,7 +297,7 @@ Updates the display name and optional folders for future chats. Names need not b
 
 **Request params:** `project_id` (string, required), `name` (string, required)
 
-Pass `project_dir` to change the primary folder and `additional_dirs` to replace the additional folders. An empty list clears them. Pass the project's `updated_at` as `expected_updated_at` to detect concurrent edits. A stale version returns `PROJECT_REVISION_CONFLICT`.
+Pass `project_dir` to change the primary folder and `additional_dirs` to replace the additional folders. An empty list clears them. Pass the project's `edit_revision` as `expected_revision` to detect concurrent edits to its name or folders. Pinning and Git refreshes preserve this revision. A stale version returns `PROJECT_REVISION_CONFLICT`.
 
 The response includes `project_id`, `name`, `project_dir` and `work_mode`.
 

@@ -149,6 +149,7 @@ def project_info_payload(
         "name": project.name,
         "project_dir": project.project_dir,
         "additional_dirs": project.additional_dirs,
+        "edit_revision": project.edit_revision,
         "directories": project_store.project_directories(project),
         "pinned": project.pinned,
         "pin_order": project.pin_order,

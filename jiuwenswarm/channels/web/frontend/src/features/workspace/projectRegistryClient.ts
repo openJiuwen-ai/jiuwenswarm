@@ -45,10 +45,10 @@ export const projectRegistryClient = {
       git: ProjectInfo['git'];
       project: ProjectInfo;
     }>('project.create', { name, project_dir: projectDir, work_mode: workMode, additional_dirs: additionalDirs }),
-  rename: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedUpdatedAt?: number) =>
+  rename: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedRevision?: string) =>
     webRequest<Pick<ProjectInfo, 'project_id' | 'name' | 'project_dir' | 'work_mode'>>('project.rename', {
       project_id: projectId, name, additional_dirs: additionalDirs, project_dir: primary,
-      expected_updated_at: expectedUpdatedAt,
+      expected_revision: expectedRevision,
     }),
   pin: (projectId: string, pinned: boolean) => webRequest<{ pinned: boolean; pin_order: number }>('project.pin', { project_id: projectId, pinned }),
   // 移除要先停用并停止该项目下全部定时任务（在途执行最长等待 10s），
