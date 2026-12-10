@@ -52,6 +52,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/common/tools/cron](#module-jiuwenswarm-agents-harness-common-tools-cron) |
+| [jiuwenswarm/agents/harness/design](#module-jiuwenswarm-agents-harness-design) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
@@ -82,6 +83,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components/teamArea/SwarmflowGraphView.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-teamArea-SwarmflowGraphView-tsx) |
 | [jiuwenswarm/channels/web/frontend/src/components/teamArea/SwarmflowTreeView.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-teamArea-SwarmflowTreeView-tsx) |
 | [jiuwenswarm/channels/web/frontend/src/components/ui/EntityHeader](#module-jiuwenswarm-channels-web-frontend-src-components-ui-EntityHeader) |
+| [jiuwenswarm/channels/web/frontend/src/features/designer](#module-jiuwenswarm-channels-web-frontend-src-features-designer) |
 | [jiuwenswarm/channels/web/frontend/src/features/designer/components](#module-jiuwenswarm-channels-web-frontend-src-features-designer-components) |
 | [jiuwenswarm/channels/web/frontend/src/features/groupChat](#module-jiuwenswarm-channels-web-frontend-src-features-groupChat) |
 | [jiuwenswarm/channels/web/frontend/src/features/reaSetup](#module-jiuwenswarm-channels-web-frontend-src-features-reaSetup) |
@@ -546,6 +548,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261027_1553_reminder-tool-routing](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261027_1553_reminder-tool-routing.md) | B | Code 模式中文提醒错误路由到 heartbeat | MengHan18 | 无独立 D：针对 Issue 5615 的局部工具选路缺陷修复，无独立设计。 |
 
+<a id="module-jiuwenswarm-agents-harness-design"></a>
+
+## jiuwenswarm/agents/harness/design
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
 ## jiuwenswarm/agents/harness/ptc
@@ -955,6 +965,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261120_1024_entity-header-tag-overflow](bugfix/jiuwenswarm/channels/web/frontend/B_20261120_1024_entity-header-tag-overflow.md) | B | 实体头部标签溢出处理 | 待确认 | 无独立 D：按用户确认的 jiuwenclaw 修复方案迁入同源缺陷修复，无独立设计文档。 |
 
+<a id="module-jiuwenswarm-channels-web-frontend-src-features-designer"></a>
+
+## jiuwenswarm/channels/web/frontend/src/features/designer
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-designer-components"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/features/designer/components
@@ -1177,6 +1195,7 @@ generated: true
 | [F_20261116_2021_local-req-method](features/F_20261116_2021_local-req-method.md) | F | ReqMethod 本地维护与 E2A 字符串边界 | mingo007 | 无独立 D：按用户明确要求迁移现有枚举并独立提交 PR，保持线协议兼容，未单独建立设计文档。 |
 | [F_20261209_1122_mcp-api-v2](features/F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
 | [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 
 <a id="module-jiuwenswarm-debug_launcher-py"></a>
 
@@ -1689,6 +1708,7 @@ generated: true
 | [F_20261204_1022_session-hitt-toggle](features/F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [F_20261205_1755_session-leader-harness](features/F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261209_1122_plugin-package-api-v2](features/F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | [B_20261031_1042_pr9317-review](bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md) | B | PR 9317 插件模式校验与 Front 遗留启动链清理 | xinyang_bali | 无独立 D：根据 openJiuwen-bot 检视意见清理现有实现，不引入新接口或架构方案，无独立 D。 |
 | [B_20261031_1053_atomgit-review](bugfix/jiuwenswarm/server/B_20261031_1053_atomgit-review.md) | B | PR 9317 AtomGit 取消、补丁兼容与注销恢复修复 | xinyang_bali | 无独立 D：根据机器人检视修复现有资源生命周期和可选补丁边界，不引入独立方案。 |
@@ -1752,6 +1772,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261202_1755_canvas-runtime-push](bugfix/jiuwenswarm/server/runtime/design/B_20261202_1755_canvas-runtime-push.md) | B | 建图成功后画布没有收到图和执行进度 | Huang, Zeyu | 无独立 D：沿用 Worker 已安装的运行时推送接口和既有画布事件协议。 |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
@@ -1760,6 +1781,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261130_1156_design-mode-user-reference](bugfix/jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](bugfix/jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 | [S_03_design-mode-reference-binding](specs/jiuwenswarm/server/runtime/S_03_design-mode-reference-binding.md) | S | 设计模式下的参考图绑定 | Huang, Zeyu | — |

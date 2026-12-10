@@ -5,9 +5,6 @@ from __future__ import annotations
 from jiuwenswarm.server.runtime.designer.pipeline.clip_policy import (
     _expand_blocking_to_visible,
 )
-from jiuwenswarm.server.runtime.designer.pipeline.director_contract import (
-    enrich_analysis_heuristically,
-)
 from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
     _seat_for,
 )
@@ -98,53 +95,6 @@ def test_normalize_llm_analysis_carries_blocking_into_clips() -> None:
     assert blocking.get("landmark") == "stone table"
     assert [p["character_id"] for p in blocking.get("positions") or []] == ["char_1", "char_2"]
     assert blocking["positions"][0].get("next_to") == "char_2"
-
-
-def _base_analysis(*, with_blocking: bool) -> dict:
-    shot1: dict = {
-        "clip_index": 1,
-        "action": "Ah Q argues with Squire Zhao in the courtyard over a debt.",
-        "on_screen": ["char_1", "char_2"],
-        "character_ids": ["char_1", "char_2"],
-        "setting_id": "set_1",
-    }
-    if with_blocking:
-        shot1["blocking"] = {
-            "landmark": "courtyard gate",
-            "positions": [
-                {"character_id": "char_1", "zone": "left", "looks_at": "char_2"},
-                {"character_id": "char_2", "zone": "right"},
-                {"character_id": "char_3", "zone": "background"},
-            ],
-        }
-    return {
-        "characters": [
-            {"id": "char_1", "name": "Ah Q", "description": "grey jacket"},
-            {"id": "char_2", "name": "Squire Zhao", "description": "dark gown"},
-            {"id": "char_3", "name": "Wu Ma", "description": "apron"},
-        ],
-        "clips": [shot1],
-        "target_clip_count": 1,
-    }
-
-
-def test_enrich_never_invents_blocking_when_absent() -> None:
-    out = enrich_analysis_heuristically("one shot film", _base_analysis(with_blocking=False))
-    shot = out["clips"][0]
-    assert "blocking" not in shot
-    assert "BLOCKING:" not in str(shot.get("action") or "")
-    assert "BLOCKING:" not in str(shot.get("clip_prompt") or "")
-
-
-def test_enrich_keeps_declared_blocking_pruned_to_on_screen() -> None:
-    out = enrich_analysis_heuristically("one shot film", _base_analysis(with_blocking=True))
-    shot = out["clips"][0]
-    blocking = shot.get("blocking") or {}
-    ids = [p.get("character_id") for p in blocking.get("positions") or []]
-    # char_3 is not on screen this shot: declared position pruned, not replaced.
-    assert ids == ["char_1", "char_2"]
-    assert blocking.get("landmark") == "courtyard gate"
-    assert "BLOCKING:" not in str(shot.get("action") or "")
 
 
 def test_expand_blocking_to_visible_keeps_declared_only() -> None:

@@ -1032,7 +1032,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return runs.some((run) => run.phases?.some((phase) => phase.agents?.some((agent) => agent.status === 'running')));
   });
   const workMode = useWorkspaceStore((state) => state.workMode);
-  // Design mode reuses this composer for the old DesignerLanding page. The first
+  // Design mode uses the shared landing composer. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
   const landingSubmitting = (isDesignLanding && (checkingDesignModels || isProcessing)) || startingFirstConversation;

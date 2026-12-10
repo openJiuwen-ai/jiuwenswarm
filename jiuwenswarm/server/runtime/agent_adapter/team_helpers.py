@@ -4891,8 +4891,6 @@ async def _process_team_message_stream_with_design(
                     "chat.final", "chat.error", "chat.processing_status", "chat.input_received",
                 }:
                     continue
-                if design_bindings is not None:
-                    _push_design_tool_activity(request, chunk)
                 if isinstance(chunk.payload, dict) and chunk.payload.get("event_type") == "chat.processing_status":
                     is_terminal_status = (
                         chunk.payload.get("is_processing") is False
@@ -4913,7 +4911,6 @@ async def _process_team_message_stream_with_design(
     finally:
         if design_bindings is not None:
             design_bindings.cleanup()
-            design_bindings.push_stage("stage", "done")
 
 
 async def _bind_design_round_if_needed(request: Any) -> Any:
@@ -4938,42 +4935,7 @@ async def _bind_design_round_if_needed(request: Any) -> Any:
             request.session_id,
         )
         return None
-    if bindings is not None:
-        bindings.push_stage("thinking", "设计主编 · 处理请求（LLM）")
     return bindings
-
-
-def _push_design_tool_activity(request: Any, chunk: Any) -> None:
-    """Map the round's tool events onto the canvas leader-activity peek."""
-    payload = chunk.payload
-    if payload is None:
-        return
-    payload_event = str(payload.get("event_type") or "")
-    if payload_event not in ("chat.tool_call", "chat.tool_result"):
-        return
-    import asyncio as _asyncio
-
-    from jiuwenswarm.server.runtime.design.team_bridge import (
-        activity_text,
-        push_leader_activity,
-    )
-
-    channel_id = str(request.channel_id or "web")
-    session_id = str(request.session_id or "")
-    kind = "tool_call" if payload_event == "chat.tool_call" else "tool_result"
-    try:
-        loop = _asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    loop.create_task(
-        push_leader_activity(
-            channel_id,
-            session_id,
-            kind,
-            activity_text(payload),
-            str(payload.get("tool_name") or ""),
-        )
-    )
 
 
 async def _process_team_message_stream_locked(

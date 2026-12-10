@@ -869,31 +869,16 @@ async def generate_designer_image(
     for attempt in range(1, attempts + 1):
         async with sem:
             try:
-                tool_input = {
-                    "prompt": prompt,
-                    "size": size,
-                    "reference_images": refs or None,
-                }
-                from jiuwenswarm.server.runtime.designer.trajectory import (
-                    current_trajectory_span,
+                image_timeout = media_generation.image_tool_timeout_seconds()
+                result = await asyncio.wait_for(
+                    media_generation.generate_image(
+                        prompt,
+                        size=size,
+                        reference_images=refs or None,
+                        save_dir=save_dir,
+                    ),
+                    timeout=image_timeout,
                 )
-
-                with current_trajectory_span(
-                    action="tool_call",
-                    tool="image_generation",
-                    phase="tool",
-                    detail={"attempt": attempt, "input": tool_input},
-                ):
-                    image_timeout = media_generation.image_tool_timeout_seconds()
-                    result = await asyncio.wait_for(
-                        media_generation.generate_image(
-                            prompt,
-                            size=size,
-                            reference_images=refs or None,
-                            save_dir=save_dir,
-                        ),
-                        timeout=image_timeout,
-                    )
             except asyncio.TimeoutError:
                 last_error = (
                     "image generation timed out after "

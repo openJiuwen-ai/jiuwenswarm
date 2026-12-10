@@ -5,7 +5,7 @@ import { flushApplicationConversationHistory } from '../../applicationPlugins/Ap
 import { webClient } from '../../services/webClient';
 import { buildConversationModelPayload } from '../../multi-session/state/conversationModelSelection';
 import { useDesignerStore } from './designerStore';
-import { useDesignerChatStore, type DesignerChatMessage } from './designerChatStore';
+import type { DesignerChatMessage } from './designerGraphClient';
 import { designerWorkspaceClient } from './designerGraphClient';
 import { findDesignModelsProblem } from './designModelsReadiness';
 import { stripMentionAppendix, withMentionAppendix } from './designerMentions';
@@ -198,7 +198,6 @@ export async function createDesignerConversation(title = ''): Promise<{ projectI
   const sessionId = String(workspace.session?.session_id || '').trim();
   if (!sessionId || workspace.graph.metadata?.session_id !== sessionId) throw new Error('missing design session');
   useDesignerStore.getState().applyGraph(workspace.graph);
-  useDesignerChatStore.getState().replaceMessages(workspace.graph.graph_id, workspace.messages);
   bindDesignerChatSession(sessionId);
   return { projectId, sessionId };
 }
@@ -239,10 +238,6 @@ export async function submitDesignComposer(params: {
     references: checked.refs,
   });
   useDesignerStore.getState().applyGraph(workspace.graph);
-  useDesignerChatStore.getState().replaceMessages(
-    workspace.graph.graph_id,
-    workspace.messages,
-  );
   void sendDesignerLeaderMessage({ sessionId, prompt: leaderPrompt, modelChoice });
   return { projectId, sessionId };
 }

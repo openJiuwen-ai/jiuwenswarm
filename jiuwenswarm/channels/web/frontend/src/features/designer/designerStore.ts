@@ -1,8 +1,5 @@
 import { create } from 'zustand';
-import {
-  graphForBootstrapThinking,
-  isDesignerPreviewGraph,
-} from './designerBootstrapGraph';
+import { isDesignerPreviewGraph } from './designerBootstrapGraph';
 import { designerGraphClient } from './designerGraphClient';
 import {
   rememberDesignerGraphId,
@@ -29,7 +26,6 @@ import type {
 export type DesignerLoadStatus =
   | 'idle'
   | 'loading'
-  | 'bootstrapping'
   | 'ready'
   | 'empty'
   | 'error';
@@ -80,15 +76,12 @@ type DesignerStore = {
   domainGraph: DesignerExecutionGraph | null;
   loadStatus: DesignerLoadStatus;
   loadError: string | null;
-  /** True while Tasks→Design bootstrap owns the page load (blocks list/get race). */
-  bootstrapInProgress: boolean;
   selectedNodeId: string | null;
   saveStatus: 'idle' | 'saving' | 'saved' | 'error';
   setSelectedNodeId: (nodeId: string | null) => void;
   loadForProject: (projectId: string | undefined) => Promise<void>;
   loadGraph: (graphId: string) => Promise<void>;
-  beginBootstrapEntry: (prompt?: string) => void;
-  failBootstrapEntry: (message: string) => void;
+  failWorkspaceLoad: (message: string) => void;
   applyGraph: (graph: DesignerExecutionGraph) => void;
   updateNodeConfig: (
     nodeId: string,
@@ -126,7 +119,6 @@ const initialState = {
   domainGraph: null as DesignerExecutionGraph | null,
   loadStatus: 'idle' as DesignerLoadStatus,
   loadError: null as string | null,
-  bootstrapInProgress: false,
   selectedNodeId: null as string | null,
   saveStatus: 'idle' as DesignerStore['saveStatus'],
 };
@@ -143,30 +135,12 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
 
   setSelectedNodeId: (nodeId) => set({ selectedNodeId: nodeId }),
 
-  beginBootstrapEntry: (prompt) => {
-    clearSaveTimer();
-    loadSeq += 1;
-    saveSeq += 1;
-    const preview = graphForBootstrapThinking(prompt);
-    useDesignerUiStore.getState().reset();
-    set({
-      graphId: preview.graph_id,
-      domainGraph: preview,
-      loadStatus: 'ready',
-      loadError: null,
-      bootstrapInProgress: true,
-      selectedNodeId: null,
-      saveStatus: 'idle',
-    });
-  },
-
-  failBootstrapEntry: (message) => {
+  failWorkspaceLoad: (message) => {
     const graph = get().domainGraph;
     const keep = Boolean(graph) && !isDesignerPreviewGraph(graph);
     set({
       loadStatus: keep ? 'ready' : 'error',
       loadError: message,
-      bootstrapInProgress: false,
       ...(keep
         ? {}
         : {
@@ -185,7 +159,6 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       domainGraph: stripRememberedDeletedNodes(graph),
       loadStatus: 'ready',
       loadError: null,
-      bootstrapInProgress: false,
     });
   },
 
@@ -211,7 +184,6 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
         domainGraph: stripRememberedDeletedNodes(graph),
         loadStatus: 'ready',
         loadError: null,
-        bootstrapInProgress: false,
       });
     } catch (error) {
       if (gen !== loadSeq) return;
@@ -552,7 +524,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
 
   persistReactFlowLayout: (reactFlow) => {
     const graph = get().domainGraph;
-    if (!graph || get().bootstrapInProgress || isDesignerPreviewGraph(graph)) return;
+    if (!graph || isDesignerPreviewGraph(graph)) return;
     const rfById = new Map(reactFlow.nodes.map((node) => [node.id, node]));
     const nodes = graph.nodes.map((node) => {
       const rfNode = rfById.get(node.id);
@@ -581,7 +553,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
 
   autoLayout: () => {
     const graph = get().domainGraph;
-    if (!graph || get().bootstrapInProgress || isDesignerPreviewGraph(graph)) return;
+    if (!graph || isDesignerPreviewGraph(graph)) return;
     if (graph.nodes.length === 0) return;
     const next = autoLayoutDesignerGraph(graph);
     if (next === graph) return;
@@ -649,7 +621,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
   setChatModel: (modelName, modelId) => {
     const graph = get().domainGraph;
     const name = String(modelName || '').trim();
-    if (!graph || !name || get().bootstrapInProgress || isDesignerPreviewGraph(graph)) return;
+    if (!graph || !name || isDesignerPreviewGraph(graph)) return;
     const metadata = { ...(graph.metadata ?? {}) };
     const currentId = String(metadata.model_id || '').trim();
     // Omit modelId to keep a stable id already stored on the graph. An explicit
@@ -684,7 +656,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     const waited = pendingSave;
     while (pendingSave) await pendingSave;
     const graph = get().domainGraph;
-    if (!graph || get().bootstrapInProgress || isDesignerPreviewGraph(graph)) return;
+    if (!graph || isDesignerPreviewGraph(graph)) return;
     const mode: DesignerSaveMode = queuedSaveMode ?? 'full';
     // Another flush already persisted this exact snapshot; don't follow a
     // layout-only save with a default full save of the same stale config.
@@ -773,10 +745,6 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
   },
 
   loadForProject: async (projectId) => {
-    if (get().bootstrapInProgress) {
-      return;
-    }
-
     const normalizedProjectId = String(projectId ?? '').trim();
     const graphProjectId = String(get().domainGraph?.project_id ?? '').trim();
     const effectiveProjectId = normalizedProjectId || graphProjectId;
@@ -816,12 +784,12 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
 
     try {
       let listedIds = await listGraphIds(effectiveProjectId || undefined);
-      if (gen !== loadSeq || get().bootstrapInProgress) {
+      if (gen !== loadSeq) {
         return;
       }
       if (effectiveProjectId && listedIds.length === 0) {
         listedIds = await listGraphIds();
-        if (gen !== loadSeq || get().bootstrapInProgress) {
+        if (gen !== loadSeq) {
           return;
         }
       }
@@ -870,7 +838,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
           lastError = error;
         }
       }
-      if (gen !== loadSeq || get().bootstrapInProgress) {
+      if (gen !== loadSeq) {
         return;
       }
       if (!graph) {
@@ -884,7 +852,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
         loadError: null,
       });
     } catch (error) {
-      if (gen !== loadSeq || get().bootstrapInProgress) {
+      if (gen !== loadSeq) {
         return;
       }
       if (previousStatus === 'ready' && previousGraph) {
