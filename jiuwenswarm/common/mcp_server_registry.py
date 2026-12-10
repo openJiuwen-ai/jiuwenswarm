@@ -572,6 +572,9 @@ def redact_mcp_config(config: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in dict(config or {}).items():
         key_l = str(key).lower()
+        if key_l == "auth":
+            out[key] = "***"
+            continue
         if key_l in {"auth_headers", "auth_query_params"} and isinstance(value, dict):
             out[key] = {str(k): "***" for k in value}
             continue

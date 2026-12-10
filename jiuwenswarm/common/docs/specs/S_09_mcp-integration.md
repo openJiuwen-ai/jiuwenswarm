@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / mcp-integration |
 | 关联模块 | jiuwenswarm/common/{mcp_config, mcp_server_registry, mcp_call_timeout_patch, mcp_tool_list_refresh_patch, mcp_http_hook}.py |
-| 最近一次修订日期 | 2026-11-26 |
+| 最近一次修订日期 | 2026-12-10 |
 | 关联 feature | F_01_deepresearch-mcp-delegation.md、F_03_mcp-registration-decoupled-from-chat.md |
 
 ## 范围 / 边界
@@ -36,13 +36,21 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 
 ## 不变量
 
+- **N26 SSE IAM 使用 SDK 原生鉴权**：`auth.kind=huawei_cloud_iam` 作为 SDK 正式
+  `McpServerConfig.auth` 字段传递。用户连接器、config.yaml/模板构建、发现的
+  connect_params、worker 重建均保留描述符，不通过 params 私有键或 SDK 子类适配。
+  SDK 负责字段、算法与可信目标校验，以及每次实际 GET/POST 的 IAM 签名；使用
+  Relay 的 UNSIGNED-PAYLOAD 契约，保留底层同源限制。不支持该字段的旧 SDK 必须
+  在配置入口明确报错，无 auth 时保留静态鉴权路径。auth 参与配置指纹，列表整段
+  脱敏；原始 model_dump 仅用于内部传递，不能直接写日志或对外回显。
+
 - **N1 transport 归一**：`http` / `streamable_http` → `streamable-http`；缺省 `stdio`。
   归一发生在 `build_mcp_server_config`，下游只见归一后的值。
 - **N2 安全准入三闸**（fail-closed）：企业版禁本地 stdio；stdio 命令白名单
   node / python / npx / uvx（python 解释器名精确匹配：`python`、`pythonw`，可带版本号及 `.exe` / `.cmd` / `.bat` 后缀）
   + 危险参数（`-e` / `-c`）拦截；SSRF 屏蔽内网 / 元数据地址
-  （逃生 env `JIUWENSWARM_ALLOW_LOOPBACK_MCP`）。鉴权必须进 `auth_headers`（兼容
-  `headers` 别名）。
+  （逃生 env `JIUWENSWARM_ALLOW_LOOPBACK_MCP`）。静态头鉴权必须进 `auth_headers`
+  （兼容 `headers` 别名）；IAM 描述符按 N26 处理。
 - **N3 超时与缓存**：调用 / 发现超时默认 300s；schema 缓存 env
   `JIUWENSWARM_MCP_SCHEMA_CACHE`（bundle 指纹作 key）。
   sse / streamable-http 传输共享一个 SSL 上下文：timeout 补丁的 connect 包装先在工作线程里
@@ -205,9 +213,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   两个包装点必须同时可用才装：类缺一或那两个方法不可调用即整体放弃（只装一半会让 provider
   没有 `server_name`，归属静默退化）。包装后的 flow 是**透传代理**：httpx 回填的响应经
   `asend` 转给原 flow，不得用 `__anext__`（那会送 `None`）。
-  每次发往 MCP 服务端的 HTTP 请求（`initialize` / `tools/list` / `tools/call` / SSE 建流）
+  静态 Header/Query Provider 的每次 HTTP 请求（`initialize` / `tools/list` / `tools/call` / SSE 建流）
   都会先触发 `agent_server:before_mcp_http`，扩展往 `McpHttpHookContext.headers` 写值，
-  宿主按白名单过滤后合并。协议与传输头（`Content-Type` / `Content-Encoding` / `Accept` /
+  宿主按白名单过滤后合并。N26 的 SDK 原生 IAM Provider 独立签名，不通过该静态头
+  钩子覆盖签名结果。协议与传输头（`Content-Type` / `Content-Encoding` / `Accept` /
   `Accept-Encoding` / `Mcp-Session-Id` / `MCP-Protocol-Version` / `Host` / `Content-Length` /
   `Transfer-Encoding` 等报文级头，见 `PROTECTED_HEADERS`）即使扩展写了也丢弃——扩展或运维
   把 `header_name` 误配成这些会确定性打断握手/解码；头名必须匹配
