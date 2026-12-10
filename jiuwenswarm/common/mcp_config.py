@@ -174,7 +174,6 @@ def build_mcp_server_config(
         "server_name": name,
         "client_type": transport,
     }
-    payload.update(_mcp_auth_kwargs({**entry, "type": transport}))
     explicit_server_id = str(entry.get("server_id", "") or "").strip()
     if explicit_server_id:
         payload["server_id"] = explicit_server_id
@@ -225,6 +224,7 @@ def build_mcp_server_config(
         if params:
             payload["params"] = params
 
+    payload.update(_mcp_auth_kwargs({**entry, "type": transport}))
     if server_id_scope and "server_id" not in payload:
         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
 
@@ -239,7 +239,11 @@ def build_enabled_mcp_server_configs(
     """Build all enabled MCP server configs, skipping invalid entries."""
     configs: list[McpServerConfig] = []
     for entry in extract_enabled_mcp_server_entries(config_base):
-        cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        try:
+            cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        except ValueError:
+            logger.warning("skipping invalid MCP server config %r", entry.get("name"))
+            continue
         if cfg is not None:
             configs.append(cfg)
     return configs

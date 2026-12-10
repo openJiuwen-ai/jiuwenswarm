@@ -57,16 +57,62 @@ def test_old_sdk_explicitly_rejects_iam_and_accepts_static(monkeypatch):
     del wire["auth"]
     wire["auth_headers"] = {"Authorization": "Bearer placeholder"}
     assert mcp_config.create_mcp_tool(json.dumps(wire)).auth_headers == wire["auth_headers"]
+    configs = mcp_config.build_enabled_mcp_server_configs(
+        {"mcp": {"servers": [
+            {**wire, "transport": "sse"},
+            {**wire_config(), "name": "unsupported-iam", "transport": "sse"},
+            {**wire, "name": "static-after", "transport": "sse"},
+        ]}},
+        server_id_scope="old-sdk",
+    )
+    assert [cfg.server_name for cfg in configs] == ["iam", "static-after"]
 
 
-@pytest.mark.parametrize("change", [{"kind": "unknown"}, {"secret_key": ""}, {"algorithm": "unknown"}])
-def test_invalid_auth_returns_explicit_safe_error(change):
+@pytest.mark.parametrize("change,reason", [
+    ({"kind": "unknown"}, "unsupported auth descriptor"),
+    ({"secret_key": ""}, "missing secret_key"),
+    ({"algorithm": "unknown"}, "unsupported IAM algorithm"),
+])
+def test_invalid_auth_returns_explicit_safe_error(change, reason):
     wire = wire_config()
     wire["auth"].update(change)
     with pytest.raises(ValueError) as error:
         mcp_config.create_mcp_tool(json.dumps(wire))
+    assert reason in str(error.value)
+    assert "fixture-ak" not in str(error.value)
     assert "fixture-sk" not in str(error.value)
     assert "fixture-token" not in str(error.value)
+
+
+def test_batch_skips_invalid_iam_and_keeps_servers_on_both_sides(caplog):
+    first = {**wire_config(), "name": "before", "transport": "sse"}
+    invalid = {**wire_config(), "name": "invalid-iam", "transport": "sse"}
+    invalid["auth"]["algorithm"] = "unknown"
+    last = {**wire_config(), "name": "after", "transport": "sse"}
+    configs = mcp_config.build_enabled_mcp_server_configs(
+        {"mcp": {"servers": [first, invalid, last]}}, server_id_scope="iam-test",
+    )
+    assert [cfg.server_name for cfg in configs] == ["before", "after"]
+    assert configs[0].auth.model_dump(exclude_none=True) == first["auth"]
+    assert "invalid-iam" in caplog.text
+    for credential in ("fixture-ak", "fixture-sk", "fixture-token"):
+        assert credential not in caplog.text
+
+
+@pytest.mark.parametrize("entry", [
+    {"name": "no-url", "transport": "sse"},
+    {"name": "no-command", "transport": "stdio"},
+])
+def test_basic_config_rejection_precedes_auth_validation(entry):
+    assert mcp_config.build_mcp_server_config({**entry, "auth": {"kind": "unknown"}}) is None
+
+
+def test_enterprise_stdio_rejection_precedes_auth_validation(monkeypatch, caplog):
+    monkeypatch.setattr(mcp_config, "is_enterprise", lambda: True)
+    assert mcp_config.build_mcp_server_config({
+        "name": "local", "transport": "stdio", "command": "node", "auth": {"kind": "unknown"},
+    }) is None
+    assert "enterprise edition rejects local stdio" in caplog.text
 
 
 def test_redaction_and_credential_fingerprint():
@@ -75,7 +121,9 @@ def test_redaction_and_credential_fingerprint():
         "access_key": "v3-ak", "secret_key": "v3-sk", "security_token": "v3-token",
     }
     public = json.dumps(redact_mcp_config(wire))
-    assert "fixture-sk" not in public and "v3-sk" not in public
+    assert redact_mcp_config(wire)["auth"] == "***"
+    for credential in ("fixture-ak", "fixture-sk", "fixture-token", "v3-ak", "v3-sk", "v3-token"):
+        assert credential not in public
     before = config_fingerprint(wire)
     wire["auth"]["secret_key"] = "new-key"
     assert config_fingerprint(wire) != before
@@ -83,9 +131,8 @@ def test_redaction_and_credential_fingerprint():
 
 @pytest.fixture
 def sse_http(monkeypatch):
-    from mcp.client import sse
     from openjiuwen.core.runner import Runner
-    original = sse.sse_client
+    original = httpx.AsyncClient
     state = {"requests": [], "closed": [], "endpoint": "/messages?sessionId=fixture-session"}
 
     class EventStream(httpx.AsyncByteStream):
@@ -97,7 +144,7 @@ def sse_http(monkeypatch):
         async def aclose(self):
             state["closed"].append(self)
 
-    def factory(headers=None, timeout=None, auth=None):
+    def factory(*args, **kwargs):
         stream = EventStream()
         async def serve(request):
             state["requests"].append(request)
@@ -119,17 +166,12 @@ def sse_http(monkeypatch):
                 message = {"jsonrpc": "2.0", "id": body["id"], "result": result}
                 stream.queue.put_nowait(f"event: message\ndata: {json.dumps(message)}\n\n".encode())
             return httpx.Response(202)
-        return httpx.AsyncClient(headers=headers, timeout=timeout, auth=auth,
-                                 transport=httpx.MockTransport(serve))
-
-    def with_transport(*args, **kwargs):
-        kwargs["httpx_client_factory"] = factory
-        return original(*args, **kwargs)
+        return original(*args, **kwargs, transport=httpx.MockTransport(serve))
 
     async def authenticate(event, *, auth_config):
         from openjiuwen.core.foundation.tool.auth.auth_callback import AuthStrategyRegistry
         return [await AuthStrategyRegistry.execute_auth(auth_config)]
-    monkeypatch.setattr(sse, "sse_client", with_transport)
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
     monkeypatch.setattr(Runner.callback_framework, "trigger", AsyncMock(side_effect=authenticate))
     return state
 

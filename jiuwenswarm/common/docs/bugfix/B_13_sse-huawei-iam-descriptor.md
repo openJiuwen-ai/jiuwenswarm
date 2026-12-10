@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 日期 | 2026-12-10 |
-| 范围 | common/mcp_config.py、mcp_server_registry.py；配套 agent-core 原生 IAM |
+| 范围 | common/mcp_config.py、mcp_server_registry.py、server/handlers/mcp.py、uv.lock；配套 agent-core 原生 IAM |
 | 严重程度 | 高：IAM SSE 连接器不能取得所需鉴权，静态头连接器不涉及此缺陷 |
 | 关联 spec | S_09_mcp-integration.md N26 |
 
@@ -51,12 +51,52 @@ f88b433a2。原 SDK 留作旧版兼容测试。
 原附件 sse-iam-wire.json 在本地原生 SDK 下再次验证：auth 与输入完整一致，worker
 重建后仍保留。只打印类型/通过结果及实际导入路径，没有输出原始凭据。
 
+提交前将 Swarm 分支基线更新到 upstream/dev-stable d0d0ebc5b（变更文件未与新基线
+冲突），联合回归重新执行，318 项通过；SDK 分支仍基于 dev-stable 14c28e9a4。
+
+## PR12162 检视修复
+
+批量构建未捕获新增的鉴权 ValueError，会中断后续条目；鉴权校验还抢先覆盖了缺 URL、
+缺 command 和企业版拒绝 stdio 的分支。本轮将鉴权校验移到基础检查之后、稳定 ID
+计算之前，由批量入口逐条捕获 ValueError 并记录仅含名称的 warning。单条入口仍明确
+报错，不捕获所有异常，也不输出完整配置或异常对象。
+
+配置管理 handler 使用另一套递归脱敏，原来只按 secret/token 等关键词识别，导致
+access_key 与嵌套 v3 AK 回显。本轮在原函数内将 auth 整段遮蔽，不替换其他脱敏规则。
+测试同时覆盖注册表脱敏、handler 函数及真实 list 响应，并确认输入未被修改。
+
+agent-core 的 IAM 实现及后续 HTTPS、重定向修正已合入 upstream/dev-stable；uv.lock
+更新至实际合入提交 2f702c241eabcff6619f7ba8c86b6a41bb97e1a2，仅改变 openjiuwen
+的 Git 提交号。通过 `uv sync --frozen --inexact --no-install-project` 安装锁定 SDK，
+不再使用本地 agent-core 的 PYTHONPATH 覆盖。
+
+默认锁定环境完整执行 IAM 用例，缺能力应失败，不加模块级跳过。旧 SDK 的明确拒绝、
+静态兼容及批量隔离通过 OldConfig 替身验证；非法描述符按具体错误原因断言，避免
+“SDK 不支持”的 ValueError 误充校验通过。HTTP fixture 仅注入 MockTransport，保留
+SDK 的 HTTP 工厂、request hook 与默认重定向策略，不再替换 SSE 工厂绕过实际出口。
+
+锁定 SDK 下的定向验证命令：
+
+```powershell
+$env:OPENJIUWEN_RUNTIME_LOG_FILE = 'off'
+Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+.venv/Scripts/python.exe -m pytest tests/unit_tests/common/test_mcp_iam.py tests/unit_tests/common/test_mcp_handler_uses_shared_builder.py -o addopts='--asyncio-mode=auto' -q
+```
+
+结果为 22 项通过、零跳过，其中 IAM 文件 18 项。安装元数据中的 commit_id 为上述
+锁定提交，实际导入来自 Swarm .venv/site-packages，而非本地 agent-core 工作区。
+
+扩展回归包含 common/test_mcp_*.py 全部文件，以及 agentserver 下的
+test_apply_enterprise_mcp、test_mcp_server_registry、test_request_scoped_remote_mcp、
+test_mcp_worker_retire、test_mcp_rescan、test_mcp_group_worker_pool、
+test_mcp_runtime_param_delivery 和 gateway/test_mcp_template_transport_alias。
+使用相同 pytest 参数，首次 405 项通过、2 项失败；两项失败均为 Windows subprocess
+按 cp936 解码输出导致的 UnicodeDecodeError，子进程实际 returncode 为 0。
+进程级设置 `PYTHONUTF8=1` 后重跑 test_mcp_patch_test_isolation.py，4 项全部通过，
+未修改该文件或忽略 warning。本轮 407 个相关场景均已取得通过证据；未运行全仓 UT、
+格式化或静态检查。
+
 ## 遗留与发布
 
 真实网关的 UNSIGNED-PAYLOAD 接受情况和实际 IAM 响应未验证；需要真实凭据联调。
-SDK 修复与 Swarm 分仓提交；uv.lock 尚未锁定包含 IAM 修复的 SDK 提交。
-发布前须先合入 agent-core，再把 uv.lock 更新至真实包含该修复的提交并复跑联合测试。
-直接用现有 .venv 而不设置上述 PYTHONPATH 时，IAM 会明确提示 SDK 不支持。
-
-提交前将 Swarm 分支基线更新到 upstream/dev-stable d0d0ebc5b（变更文件未与新基线
-冲突），联合回归重新执行，318 项通过；SDK 分支仍基于 dev-stable 14c28e9a4。
+上文原 SDK 下未选择执行的记录是首次提交时的历史证据，不代表本轮锁定 SDK 的验收。

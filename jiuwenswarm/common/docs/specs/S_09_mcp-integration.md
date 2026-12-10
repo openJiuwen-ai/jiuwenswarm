@@ -41,8 +41,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   connect_params、worker 重建均保留描述符，不通过 params 私有键或 SDK 子类适配。
   SDK 负责字段、算法与可信目标校验，以及每次实际 GET/POST 的 IAM 签名；使用
   Relay 的 UNSIGNED-PAYLOAD 契约，保留底层同源限制。不支持该字段的旧 SDK 必须
-  在配置入口明确报错，无 auth 时保留静态鉴权路径。auth 参与配置指纹，列表整段
-  脱敏；原始 model_dump 仅用于内部传递，不能直接写日志或对外回显。
+  在单条配置入口明确报错，无 auth 时保留静态鉴权路径。批量构建先检查基础配置，
+  再校验 auth；单条 ValueError 记录不含凭据的 warning 后跳过，不阻断其他条目。
+  auth 参与配置指纹；注册表列表与配置管理接口回显均将 auth 整段脱敏。
+  原始 model_dump 仅用于内部传递，不能直接写日志或对外回显。
 
 - **N1 transport 归一**：`http` / `streamable_http` → `streamable-http`；缺省 `stdio`。
   归一发生在 `build_mcp_server_config`，下游只见归一后的值。
