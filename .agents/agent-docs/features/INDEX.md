@@ -223,6 +223,15 @@ generated: true
 |---|---|---|---|---|
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 
+<a id="module-jiuwenswarm-agents-harness-common-prompt"></a>
+
+## jiuwenswarm/agents/harness/common/prompt
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261210_1050_deferred_tool_catalog_prefix](F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
+
 <a id="module-jiuwenswarm-agents-harness-common-rails"></a>
 
 ## jiuwenswarm/agents/harness/common/rails
@@ -233,6 +242,7 @@ generated: true
 | [F_20261027_2015_bilingual-progressive-tool-discovery](jiuwenswarm/agents/harness/common/tools/F_20261027_2015_bilingual-progressive-tool-discovery.md) | F | 中英文渐进式工具发现 | MengHan18 | 无独立 D：针对 Issue 5615 后续扩展的已确认实现，未建立独立仓内设计编号 |
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -767,6 +777,9 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+| [F_20261210_1050_deferred_tool_catalog_prefix](F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
+| [F_20261210_1135_eval-mode-assembly-trim](F_20261210_1135_eval-mode-assembly-trim.md) | F | 评测模式装配裁剪（复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY） | kdgmpw | 无独立 D：按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。 |
+| [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

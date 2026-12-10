@@ -4,7 +4,7 @@
 
 Stable environment rules stay in the system prompt. Runtime facts and the
 Code conversation-start git snapshot are managed as prompt attachments.
-Request date/time remains in the real user message's envelope.
+Ordinary external user message time is exposed in the runtime attachment.
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     shell_capability_facts,
 )
 from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
+    external_user_request_timestamp,
     multimodal_image_files_for_context,
 )
 from jiuwenswarm.common.paths import (
@@ -838,6 +839,11 @@ class RuntimePromptRail(DeepAgentRail):
         channel = (runtime_state.get("channel") or self._channel or "unknown").strip()
 
         chinese = self._prompt_runtime_language() == "cn"
+        context = getattr(ctx, "context", None)
+        get_messages = getattr(context, "get_messages", None)
+        request_timestamp = external_user_request_timestamp(
+            get_messages() if callable(get_messages) else None
+        )
         if chinese:
             runtime_content = (
                 "# 运行时状态\n\n"
@@ -847,6 +853,8 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- 当前语言：{language_val}\n"
                 f"- 当前渠道：{channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- 当前请求时间：{request_timestamp}"
         else:
             runtime_content = (
                 "# Runtime State\n\n"
@@ -856,6 +864,8 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- Current language: {language_val}\n"
                 f"- Current channel: {channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- Current request time: {request_timestamp}"
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"

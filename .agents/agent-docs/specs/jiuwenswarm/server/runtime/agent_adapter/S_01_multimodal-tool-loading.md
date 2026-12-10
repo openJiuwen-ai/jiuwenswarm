@@ -4,8 +4,15 @@ author: null
 author_note: 历史作者待确认；缺少原 owner 和可靠创建署名
 id: S_01_multimodal-tool-loading
 type: S
-modules: []
-files: []
+modules:
+  - jiuwenswarm/agents/harness/common/prompt
+  - jiuwenswarm/agents/harness/common/rails
+  - jiuwenswarm/agents/harness/common/tools
+  - jiuwenswarm/agents/harness/code
+  - jiuwenswarm/server/runtime/agent_adapter
+files:
+  - jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py
+  - jiuwenswarm/agents/harness/common/rails/runtime_prompt_rail.py
 ---
 
 # Work / Code 多模态工具加载契约
@@ -13,9 +20,9 @@ files: []
 | 项 | 值 |
 | --- | --- |
 | 类型 | spec |
-| 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
-| 最近一次修订日期 | 2026-12-04 |
-| 关联 feature | — |
+| 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/common/prompt`、`jiuwenswarm/agents/harness/common/rails`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
+| 最近一次修订日期 | 2026-12-10 |
+| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../features/F_20261210_1702_request-time-runtime-attachment.md) |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
 ## 范围与配置来源
@@ -44,7 +51,7 @@ files: []
 
 ## 模型请求中的用户消息
 
-内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息渲染为 `<user_message>`。来源、消息类型、用户来源标记、时间和回复语言放在根节点属性中，用户原话放在 `<content>`。上传文档、图片和用户明确指定的 Skill 有值时，分别渲染为 `files_updated_by_user`、`images` 和 `skills_to_use` 子块。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
+内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息渲染为 `<user_message>`。来源、消息类型和用户来源标记放在根节点属性中，用户原话放在 `<content>`；显式指定的回复语言也放在根节点属性中，`preferred_response_language=match` 省略。请求时间放在动态 `runtime.setting` 附件的“当前请求时间”字段，不在用户消息 XML 中重复携带。上传文档、图片和用户明确指定的 Skill 有值时，分别渲染为 `files_updated_by_user`、`images` 和 `skills_to_use` 子块。会话历史继续保存带时间和 `preferred_response_language=match` 的原 JSON 信封，供权限和记忆逻辑读取。来源仍表示渠道，消息类型仍区分普通用户输入等消息类别；本次保留这两个属性。
 
 原生图片块和 XML 文本在同一条用户消息中按顺序发送。本轮纯文本消息无法解析为 XML 时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息中的 `images` 和 `image_tool_context`。系统动态附件保留现有分组和消息位置。
 
