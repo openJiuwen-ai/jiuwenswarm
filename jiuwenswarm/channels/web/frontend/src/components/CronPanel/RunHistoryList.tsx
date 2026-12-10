@@ -117,7 +117,13 @@ interface RunHistoryListProps {
   /** 跳转"触发的会话"（传 session_id 字符串，复用 CronPanel 的会话导航）。 */
   onSelectSession: (
     session: string,
-    options?: { historyView?: boolean; job_id?: string; job_name?: string },
+    options?: {
+      historyView?: boolean;
+      job_id?: string;
+      job_name?: string;
+      /** 待审批运行：走既有审批卡回放路径（reusePendingApproval）。 */
+      reusePendingApproval?: boolean;
+    },
   ) => void;
 }
 
