@@ -447,3 +447,45 @@ async def test_non_target_streams_and_moderation_keep_chat_error(
     assert "chat.error" in events
     assert "chat.final" not in events
     assert not any("[empty-response-degraded]" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a2ui_suppressed_degraded_empty_response_not_duplicated_at_stream_end(
+    monkeypatch,
+):
+    """A2UI suppress 激活后再遇空响应降级，流结束处不重复落库也不重发 a2ui_resend final。"""
+    fallback = reasoning_only_empty_reply_fallback_text("zh")
+    monkeypatch.setattr(
+        interface_module,
+        "_a2ui_suppress_should_engage",
+        lambda _suppress_active, _split, is_foreign: (not is_foreign),
+    )
+    frames = [
+        {"event_type": "chat.delta", "content": "前置 A2UI 片段"},
+        {"event_type": "chat.tool_call", "tool_call": {"name": "bash"}},
+        {
+            "event_type": "chat.error",
+            "code": "model_empty_response",
+            "finish_reason": "stop",
+            "error": "模型未返回有效内容（空响应），请重试或检查上下文。",
+        },
+    ]
+    chunks, history = await _run_facade(
+        monkeypatch,
+        frames,
+        _facade_request("req-degrade-a2ui", "sess-degrade-a2ui"),
+    )
+
+    events = [(c.payload or {}).get("event_type") for c in chunks]
+    assert "chat.error" not in events
+    assert not any((c.payload or {}).get("a2ui_resend") for c in chunks)
+
+    final_chunks = [
+        c.payload for c in chunks if (c.payload or {}).get("event_type") == "chat.final"
+    ]
+    assert len(final_chunks) == 1
+
+    history_finals = [
+        r for r in history if r.get("event_type") == "chat.final" and r.get("content") == fallback
+    ]
+    assert len(history_finals) == 1

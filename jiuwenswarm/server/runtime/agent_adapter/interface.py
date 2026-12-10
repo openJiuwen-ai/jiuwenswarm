@@ -3828,6 +3828,7 @@ class JiuWenSwarm:
         durable_pending_reasoning_chunks: list[str] = []
         durable_final_content = ""
         filled_reasoning_only_final = False
+        degraded_empty_response_emitted = False
         is_cron_request = _is_cron_request(request)
 
         def _consume_durable_reasoning_content() -> str:
@@ -3874,7 +3875,8 @@ class JiuWenSwarm:
             *,
             is_complete: bool,
         ) -> list[AgentResponseChunk]:
-            nonlocal filled_reasoning_only_final, facade_emitted_terminal_chunk
+            nonlocal filled_reasoning_only_final, degraded_empty_response_emitted
+            nonlocal facade_emitted_terminal_chunk
             nonlocal durable_pending_final_chunks, durable_final_content, final_answer_content
             already_filled = filled_reasoning_only_final
             logger.warning(
@@ -3931,6 +3933,7 @@ class JiuWenSwarm:
             durable_final_content = notice_text
             durable_pending_final_chunks = []
             final_answer_content = notice_text
+            degraded_empty_response_emitted = True
             if is_complete:
                 facade_emitted_terminal_chunk = True
             return [
@@ -4224,6 +4227,7 @@ class JiuWenSwarm:
                                     # follow-ups skip the empty-final rescue.
                                     final_answer_chunks = []
                                     filled_reasoning_only_final = False
+                                    degraded_empty_response_emitted = False
                             elif et in ("chat.error", "execution.error"):
                                 if _should_degrade_empty_response_error(
                                     data.payload,
@@ -4477,6 +4481,7 @@ class JiuWenSwarm:
                                 _persist_pending_final_text()
                                 final_answer_chunks = []
                                 filled_reasoning_only_final = False
+                                degraded_empty_response_emitted = False
                         elif et in ("chat.error", "execution.error"):
                             if _should_degrade_empty_response_error(
                                 data,
@@ -4666,7 +4671,8 @@ class JiuWenSwarm:
             )
             finalized_assistant_message = assistant_message
         if finalized_assistant_message and (
-                finalized_assistant_message != assistant_message or suppress_a2ui_stream
+            finalized_assistant_message != assistant_message
+            or (suppress_a2ui_stream and not degraded_empty_response_emitted)
         ):
             self._append_history_record(
                 request=request,
