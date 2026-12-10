@@ -549,7 +549,8 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                         )
                     else:
                         from jiuwenswarm.server.handlers.background_tools import terminate_background_owner
-                        await terminate_background_owner(ctx, target)
+
+                        await terminate_background_owner(ctx, target, sessions_root)
                         await Runner.release(target)
                         deleted = True
                 except Exception as exc:

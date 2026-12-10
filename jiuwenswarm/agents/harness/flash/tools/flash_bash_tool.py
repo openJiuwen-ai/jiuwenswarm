@@ -44,7 +44,7 @@ class FlashBashTool(BashTool):
 
     def supports_background_execution(self) -> bool:
         from jiuwenswarm.common.config import is_dll_sandbox_enabled
-        return self._operation.mode == OperationMode.LOCAL and not is_dll_sandbox_enabled()
+        return getattr(self._operation, "mode", None) == OperationMode.LOCAL and not is_dll_sandbox_enabled()
 
     def _background_unavailable(self, parsed) -> ToolOutput | None:
         unsupported = getattr(self, "background_unsupported", None)

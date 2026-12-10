@@ -68,12 +68,9 @@ def reconcile_background_history(owner, request, root, notices, final_request_id
             missing.append((wire_id, "chat.background_tool_notification", payload.get("content", ""), extra))
     event = "chat.error" if result.get("error") else "chat.final"
     for row in reversed(records):
-        if (
-            row.get("request_id") == final_request_id
-            and row.get("event_type") == event
-            and (row.get("content") or row.get("background_terminal"))
-            and not _is_foreign_stream_source(row)
-        ):
+        if row.get("request_id") != final_request_id or row.get("event_type") != event:
+            continue
+        if (row.get("content") or row.get("background_terminal")) and not _is_foreign_stream_source(row):
             if event == "chat.final":
                 result["content"] = row["content"]
             break
@@ -81,7 +78,7 @@ def reconcile_background_history(owner, request, root, notices, final_request_id
         content = result.get("error") or result.get("content")
         missing.append((final_request_id, event, content or "", {"background_terminal": True}))
     for wire_id, event_type, content, extra in missing:
-        owner._append_history_record(
+        owner.append_session_history_record(
             request=request,
             sessions_root=root,
             session_id=sid,

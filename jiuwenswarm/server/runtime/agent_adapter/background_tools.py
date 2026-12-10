@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
@@ -31,8 +32,6 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.stream_source import (
 )
 from jiuwenswarm.server.runtime.session.session_history import (
     resolve_session_dir,
-    unwatch_background_history,
-    watch_background_history,
 )
 from jiuwenswarm.server.transports.push_registry import get_push_registry
 
@@ -58,12 +57,9 @@ _SESSION_OPTIONS = (
 
 def binding_id(request) -> str | None:
     value = (request.params or {}).get("background_tool_host")
-    if (
-        request.channel_id != "officeclaw"
-        or not request.session_id
-        or not request.thread_id
-        or not isinstance(value, str)
-    ):
+    if not request.session_id or not request.thread_id:
+        return None
+    if request.channel_id != "officeclaw" or not isinstance(value, str):
         return None
     try:
         return str(UUID(value))
@@ -85,11 +81,23 @@ def bind_background_transport(ctx):
 
 def is_background_answer(request) -> bool:
     turn = (request.params or {}).get("invocation_id")
-    return isinstance(turn, str) and bool(re.fullmatch(r"bgturn_[0-9a-f]{32}", turn)) and is_interrupt_resume_payload(request.params)
+    valid_turn = isinstance(turn, str) and re.fullmatch(r"bgturn_[0-9a-f]{32}", turn) is not None
+    return valid_turn and is_interrupt_resume_payload(request.params)
 
 
-def _identity(request) -> tuple:
-    return (
+class _HostIdentity(NamedTuple):
+    channel_id: str
+    session_id: str
+    thread_id: str
+    chat_id: str | None
+    agent_id: str | None
+    service_id: str | None
+    workspace_key: str | None
+    user_id: str | None
+
+
+def _identity(request) -> _HostIdentity:
+    return _HostIdentity(
         request.channel_id,
         request.session_id,
         request.thread_id,
@@ -106,7 +114,7 @@ class FlashBackgroundHost:
 
     def __init__(self, adapter, request, sender, sessions_root: Path):
         self.adapter = adapter
-        self.sdk = adapter._instance
+        self.sdk = adapter.background_sdk
         self.session_id = request.session_id
         self.identity = _identity(request)
         self.binding = binding_id(request)
@@ -149,7 +157,7 @@ class FlashBackgroundHost:
         sender = _transport.get()
         if sender is None or request.req_method != ReqMethod.CHAT_SEND or not binding_id(request):
             return
-        sdk = adapter._instance
+        sdk = adapter.background_sdk
         register = getattr(sdk, "set_background_turn_wakeup_callback", None)
         if not callable(register) or not {"require_request_id", "require_tool_admission"}.issubset(
             inspect.signature(register).parameters
@@ -157,7 +165,7 @@ class FlashBackgroundHost:
             if sdk is not None:
                 sdk.flash_background_unsupported = True
             return
-        host = getattr(adapter, "_background_host", None)
+        host = getattr(adapter, "background_host", None)
         if host and host.sdk is sdk and host.matches(request):
             host.sender = sender
             if not is_interrupt_resume_payload(request.params):
@@ -165,8 +173,9 @@ class FlashBackgroundHost:
                 host.permission_context = deepcopy(request.permission_context)
             return
         if host:
-            if (host.identity != _identity(request) or host.pinned
-                    or sdk.has_output_stream() or adapter._read_session_interrupt_state()):
+            if host.identity != _identity(request) or host.pinned:
+                return
+            if sdk.has_output_stream() or adapter.has_pending_interaction():
                 return
             await host.close()
         from jiuwenswarm.server.handlers._shared import _sessions_dir_for_request
@@ -175,7 +184,7 @@ class FlashBackgroundHost:
         sdk.set_background_output_dir_resolver(host.output_root)
         sdk.set_background_task_state_callback(host.state_changed)
         register(host.wakeup, require_request_id=True, require_tool_admission=True)
-        adapter._background_host = host
+        adapter.background_host = host
         sdk.flash_background_host = host
         await host._signal("background_task.updated", revision=0, status="bound")
 
@@ -286,7 +295,8 @@ class FlashBackgroundHost:
     async def _offer_until_ack(self) -> None:
         delay = 1
         while self.candidate and not self.closed:
-            if self.delivery is None and not self.paused and (not self.attached_id or self.completed):
+            can_offer = not self.attached_id or self.completed is not None
+            if self.delivery is None and not self.paused and can_offer:
                 if not self.attached_id and self.completed is None and not self.sdk.has_background_work():
                     self.candidate = None
                     break
@@ -306,11 +316,13 @@ class FlashBackgroundHost:
         return (
             self.adapter.is_session_active(self.session_id)
             or self.adapter.is_deep_agent_executing_for_session(self.session_id)
-            or bool(self.adapter._read_session_interrupt_state())
+            or self.adapter.has_pending_interaction()
         )
 
     async def claim_reader(self, rid: str):
-        if self.closed or self.candidate != rid or self.delivery is None or self.attached_id == rid:
+        if self.closed or self.delivery is None:
+            return None
+        if self.candidate != rid or self.attached_id == rid:
             return None
         stream = await self.sdk.attach_output(background_request_id=rid)
         if stream is not None:
@@ -320,7 +332,6 @@ class FlashBackgroundHost:
     def acknowledge(self, request_id: str) -> bool:
         if request_id != self.candidate or self.completed is None or not self.history_confirmed:
             return False
-        unwatch_background_history(self.session_id, str(self.history_root))
         self.candidate = None
         self.attached_id = None
         self.completed = None
@@ -409,7 +420,6 @@ class FlashBackgroundHost:
         request.background_turn_id = rid
         request.permission_context = deepcopy(self.permission_context)
         self.history_root = getattr(owner, "_sessions_dir", None) or self.sessions_root
-        watch_background_history(self.session_id, str(self.history_root))
         self.delivery = asyncio.create_task(self._drain(owner, request, send))
         await asyncio.shield(self.delivery)
 
@@ -426,7 +436,8 @@ class FlashBackgroundHost:
                 event = payload.get("event_type")
                 if event == "background_turn.deferred":
                     deferred = True
-                    break
+                if deferred:
+                    continue
                 root = not _is_foreign_stream_source(payload)
                 if root and event == "chat.background_tool_notification":
                     self.record_notices(rid, payload)
@@ -461,6 +472,8 @@ class FlashBackgroundHost:
         if self.closed or self.candidate != rid:
             return
         if deferred or self.attached_id != rid:
+            if deferred and self.attached_id == rid and not self.notices:
+                self.attached_id = None
             await send({"event_type": "background_turn.deferred"}, True)
             return
         if self.completed:
@@ -507,6 +520,14 @@ class FlashBackgroundHost:
             "error": error,
             "completed_at": time.time(),
         }
+
+    def resume_sources(self) -> tuple:
+        sources = []
+        for notice in self.notices:
+            ids = (notice.get("task_id"), notice.get("origin_request_id"), notice.get("tool_call_id"))
+            if all(isinstance(value, str) and value.strip() for value in ids):
+                sources.append((*ids, notice.get("origin_invocation_id")))
+        return self.session_id, self.candidate, tuple(sources)
 
     def owns_resume(self, request) -> bool:
         return bool(
@@ -594,7 +615,9 @@ class FlashBackgroundHost:
                 elif event == "chat.invocation_paused":
                     terminal = False
             yield chunk
-        if not self.closed and self.candidate == turn and not self.completed and not self.paused:
+        if self.closed or self.candidate != turn:
+            return
+        if not self.completed and not self.paused:
             if terminal:
                 self._finish(request.request_id, final or "".join(parts), error)
             else:
@@ -611,7 +634,8 @@ class FlashBackgroundHost:
         self.sdk.set_background_turn_wakeup_callback(None)
         self.sdk.set_background_task_state_callback(None)
         self.sdk.flash_background_host = None
-        tasks = [task for task in (self.offers, self.delivery, self.resume_task) if task and task is not asyncio.current_task()]
+        owned_tasks = (self.offers, self.delivery, self.resume_task)
+        tasks = [task for task in owned_tasks if task and task is not asyncio.current_task()]
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -619,4 +643,3 @@ class FlashBackgroundHost:
                 await task
         if self.history_write:
             await asyncio.gather(self.history_write, return_exceptions=True)
-        unwatch_background_history(self.session_id, str(self.history_root))

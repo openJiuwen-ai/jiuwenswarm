@@ -412,15 +412,18 @@ def _parse_stream_chunk(
             if is_todo_close_control(chunk_type) or is_refusal_scrub_control(chunk_type):
                 return None
 
+            if chunk_type == "background_turn_deferred":
+                return {"event_type": "background_turn.deferred"}
+
             if chunk_type == "background_tool_notification" and isinstance(payload, dict):
                 ids = payload.get("background_task_ids")
                 if not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids):
                     return None
+                fields = ("content", "origin_request_ids", "background_task_ids", "notifications", "tool_call_id")
                 return {"event_type": "chat.background_tool_notification",
                         "id": f"{payload.get('request_id')}:background:{ids[0]}",
                         "source_kind": "background_tool_notification", "message_origin": "background_tool_notification",
-                        **{key: payload[key] for key in ("content", "origin_request_ids", "background_task_ids",
-                                                         "notifications", "tool_call_id") if key in payload}}
+                        **{key: payload[key] for key in fields if key in payload}}
 
             if chunk_type == "steering_consumed":
                 # Only the root/leader receipt may divide the user's main

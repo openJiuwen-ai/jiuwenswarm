@@ -1919,7 +1919,7 @@ class JiuWenSwarmDeepAdapter:
         session_id: str,
         adapter: "JiuWenSwarmDeepAdapter",
     ) -> None:
-        if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+        if getattr(getattr(adapter, "background_host", None), "pinned", False) is True:
             return
         current_version = self._session_adapter_config_version
         if self._session_adapter_versions.get(session_id, 0) >= current_version:
@@ -2154,7 +2154,7 @@ class JiuWenSwarmDeepAdapter:
             checkpoint_uncertain = bool(
                 getattr(adapter, "_deepresearch_rewrite_tx_uncertain", False)
             )
-            if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+            if getattr(getattr(adapter, "background_host", None), "pinned", False) is True:
                 continue
             if sid in self._sessions_awaiting_tool_permission:
                 continue
@@ -2186,7 +2186,7 @@ class JiuWenSwarmDeepAdapter:
         if self._is_session_scoped_adapter:
             if _session_adapter_key(self._parent_session_id) != sid:
                 return False
-            if getattr(getattr(self, "_background_host", None), "pinned", False) is True:
+            if getattr(getattr(self, "background_host", None), "pinned", False) is True:
                 return False
             if self.is_session_active(sid) or self.is_deep_agent_executing_for_session(sid):
                 return False
@@ -2217,7 +2217,7 @@ class JiuWenSwarmDeepAdapter:
                 self._session_adapter_reload_failures.pop(sid, None)
                 remove_lock_after_release = True
             else:
-                if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+                if getattr(getattr(adapter, "background_host", None), "pinned", False) is True:
                     return False
                 if adapter.is_session_active(sid) or adapter.is_deep_agent_executing_for_session(sid):
                     return False
@@ -13731,16 +13731,14 @@ class JiuWenSwarmDeepAdapter:
         """Per-session teardown: rail abort, shell kill, cancelled tool collection."""
         sid = _resolve_interrupt_session_id(session_id)
         cancelled_tasks = await self._cancel_session_agent_tasks(sid)
-        cancelled_tool_results = self._collect_cancelled_tools_for_session(
+        cancelled_tool_results = await self._collect_cancelled_tools_for_session(
             session_id,
             reset_for_new_task=reset_for_new_task,
         )
         try:
-            from openjiuwen.core.sys_operation.shell_process_registry import (
-                kill_shell_processes_for_session_tree,
-            )
+            from jiuwenswarm.agents.harness.common.rails.stream_event_rail import stop_session_shells
 
-            killed = kill_shell_processes_for_session_tree(sid)
+            killed = await stop_session_shells(sid)
             if killed:
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] interrupt(%s): killed %d shell process(es) session=%s",
@@ -13763,7 +13761,16 @@ class JiuWenSwarmDeepAdapter:
             )
         return cancelled_tool_results
 
-    def _collect_cancelled_tools_for_session(
+    async def _abort_stream_rail(self, session_id: str = "") -> None:
+        rail = self._stream_event_rail
+        if callable(getattr(type(rail), "abort_async", None)):
+            await rail.abort_async(session_id)
+        elif session_id:
+            rail.abort(session_id)
+        else:
+            rail.abort()
+
+    async def _collect_cancelled_tools_for_session(
         self,
         session_id: str | None,
         *,
@@ -13777,7 +13784,7 @@ class JiuWenSwarmDeepAdapter:
         if self._stream_event_rail is None:
             return []
         sid = _resolve_interrupt_session_id(session_id)
-        self._stream_event_rail.abort(session_id or sid)
+        await self._abort_stream_rail(session_id or sid)
         self._stream_event_rail.collect_cancelled_tool_updates(session_id or sid)
         cancelled_tool_results = self._stream_event_rail.get_cancelled_tool_results(
             session_id or sid,
@@ -14411,7 +14418,7 @@ class JiuWenSwarmDeepAdapter:
         cancelled = False
         # Collect in-flight tools without cancelling the stream producer task —
         # interaction cancel must keep round ownership in cancel_round().
-        cancelled_tool_results = self._collect_cancelled_tools_for_session(
+        cancelled_tool_results = await self._collect_cancelled_tools_for_session(
             request.session_id,
             reset_for_new_task=(intent == "cancel"),
         )
@@ -14555,10 +14562,10 @@ class JiuWenSwarmDeepAdapter:
             active = [sid for sid, count in self._active_session_ids.items() if count > 0]
             if active:
                 for sid in active:
-                    self._stream_event_rail.abort(sid)
+                    await self._abort_stream_rail(sid)
             else:
                 # Fallback: no active sessions tracked, abort default
-                self._stream_event_rail.abort()
+                await self._abort_stream_rail()
         # Cancel scheduler tasks FIRST to break the circular wait:
         #   instance.abort() awaits _stream_process_task, which may be stuck
         #   in an LLM HTTP request that won't be cancelled until
@@ -18801,7 +18808,7 @@ class JiuWenSwarmDeepAdapter:
                 )
 
             if request.req_method == ReqMethod.BACKGROUND_TURN_ATTACH:
-                host = getattr(self, "_background_host", None)
+                host = getattr(self, "background_host", None)
                 if host is not None:
                     interaction_stream = await host.claim_reader(rid)
                 if interaction_stream is None:

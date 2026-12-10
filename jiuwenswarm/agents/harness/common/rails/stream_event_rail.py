@@ -113,6 +113,17 @@ _RE_READ_IMAGE_PATHS_EXTRA_KEY = "_jiuwenswarm_re_read_image_paths"
 _EARLY_CHECKPOINT_ENV = "JIUWENCLAW_EARLY_CHECKPOINT"
 
 
+async def stop_session_shells(sid: str) -> int:
+    from openjiuwen.core.sys_operation import shell_process_registry as registry
+
+    if os.name == "nt":
+        stop = getattr(registry, "kill_shell_processes_for_session_tree_async", None)
+        if stop is not None:
+            return await stop(sid)
+        return await asyncio.to_thread(registry.kill_shell_processes_for_session_tree, sid)
+    return registry.kill_shell_processes_for_session_tree(sid)
+
+
 def _early_checkpoint_disabled_by_env() -> bool:
     raw = (os.getenv(_EARLY_CHECKPOINT_ENV) or "").strip().lower()
     return raw in {"0", "false", "no", "off"}
@@ -1189,10 +1200,21 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._abort_requested.pop(sid, None)
         self._get_pause_event(sid).set()
 
-    def abort(self, session_id: str = "") -> None:
-        sid = session_id or "default"
+    def _mark_aborted(self, sid: str) -> None:
         self._abort_requested[sid] = True
         self._get_pause_event(sid).set()
+
+    async def abort_async(self, session_id: str = "") -> None:
+        sid = session_id or "default"
+        self._mark_aborted(sid)
+        try:
+            await stop_session_shells(sid)
+        except Exception:
+            logger.debug("Failed to stop session shell processes", exc_info=True)
+
+    def abort(self, session_id: str = "") -> None:
+        sid = session_id or "default"
+        self._mark_aborted(sid)
         if sid:
             try:
                 from openjiuwen.core.sys_operation.shell_process_registry import (
@@ -2151,11 +2173,14 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
                 "result": _format_tool_result_for_stream(result),
             }
-            if is_background_receipt(result):
+            if is_background_receipt(result) and isinstance(result.data, dict):
                 receipt = result.data
-                tool_result_payload.update(result=receipt["content"], background_pending=True,
-                                           background_task_id=receipt["background_task_id"],
-                                           output_file=receipt.get("output_file"))
+                task_id = receipt.get("background_task_id")
+                if isinstance(task_id, str) and task_id.strip():
+                    tool_result_payload.update(background_pending=True, background_task_id=task_id,
+                                               output_file=receipt.get("output_file"))
+                    if isinstance(receipt.get("content"), str):
+                        tool_result_payload["result"] = receipt["content"]
             if raw_output is not None:
                 tool_result_payload["raw_output"] = raw_output
                 self._symphony_stream_handler.enrich_result_payload(

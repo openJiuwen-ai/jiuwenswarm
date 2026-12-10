@@ -22,22 +22,14 @@ logger = logging.getLogger(__name__)
 _FILE_LOCK = threading.Lock()
 
 
-@dataclass
-class _WriteFence:
-    pending: int = 0
-    condition: threading.Condition = field(default_factory=threading.Condition)
+_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str]] = queue.Queue(maxsize=20000)
+_session_writes = threading.Condition()
+_pending_writes: dict[tuple[str, str], int] = {}
 
 
-_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str | None, _WriteFence | None]] = queue.Queue(maxsize=20000)
-_background_writers: dict[tuple[str, str | None], _WriteFence] = {}
-
-
-def watch_background_history(session_id: str, root: str) -> None:
-    _background_writers[(session_id, root)] = _WriteFence()
-
-
-def unwatch_background_history(session_id: str, root: str) -> None:
-    _background_writers.pop((session_id, root), None)
+def _write_key(sid: str, root: str | Path | None) -> tuple[str, str]:
+    directory = root or get_agent_sessions_dir()
+    return (sid or "default").strip() or "default", os.path.normcase(os.path.abspath(directory))
 
 
 _WORKER_STARTED = False
@@ -884,14 +876,10 @@ def _batch_write_items(session_id: str, items: list[dict], sessions_root: str | 
     else:
         _ensure_worker_started()
         try:
-            fence = _background_writers.get((session_id, sessions_root))
-            entry = (session_id, items, sessions_root, fence)
-            if fence is None:
-                _WRITE_QUEUE.put_nowait(entry)
-            else:
-                with fence.condition:
-                    _WRITE_QUEUE.put_nowait(entry)
-                    fence.pending += 1
+            key = _write_key(session_id, sessions_root)
+            with _session_writes:
+                _WRITE_QUEUE.put_nowait((key[0], items, key[1]))
+                _pending_writes[key] = _pending_writes.get(key, 0) + 1
             return
         except queue.Full:
             pass
@@ -1004,17 +992,18 @@ def _ensure_worker_started() -> None:
 
         def _worker() -> None:
             while True:
-                sid, items, sessions_root, fence = _WRITE_QUEUE.get()
+                sid, items, sessions_root = _WRITE_QUEUE.get()
                 try:
                     _batch_write_items(sid, items, sessions_root)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("history 异步写入失败: %s", exc)
                 finally:
-                    if fence is not None:
-                        with fence.condition:
-                            fence.pending -= 1
-                            if not fence.pending:
-                                fence.condition.notify_all()
+                    key = (sid, sessions_root)
+                    with _session_writes:
+                        _pending_writes[key] -= 1
+                        if not _pending_writes[key]:
+                            del _pending_writes[key]
+                            _session_writes.notify_all()
                     _WRITE_QUEUE.task_done()
 
         t = threading.Thread(target=_worker, name="session-history-writer", daemon=True)
@@ -1041,13 +1030,14 @@ def _flush_buffer_unlocked(session_id: str) -> tuple[list[dict], str | None]:
     return [item], recorded_root
 
 
-def _flush_buffer(session_id: str, sessions_root: str | None) -> None:
+def _flush_buffer(session_id: str, sessions_root: str | None) -> str | None:
     """落盘并清空普通缓冲层。sessions_root 为 None 时回退到缓冲时记录的 root。"""
     with _buffer_lock:
         items, recorded_root = _flush_buffer_unlocked(session_id)
+    root = sessions_root if sessions_root is not None else recorded_root
     if items:
-        root = sessions_root if sessions_root is not None else recorded_root
         _batch_write_items(session_id, items, root)
+    return root
 
 
 def _flush_on_request_switch(session_id: str, request_id: str, sessions_root: str | None) -> None:
@@ -1299,17 +1289,17 @@ def _periodic_flush() -> None:
 def flush_session_history(session_id: str, sessions_root: str | None = None, *, session_only: bool = False) -> None:
     """Flush in-memory merge buffers for one session, then drain the async writer."""
     sid = (session_id or "default").strip() or "default"
-    _flush_buffer(sid, sessions_root)
+    buffered_root = _flush_buffer(sid, sessions_root)
     with _buffer_lock:
         pending = _session_pending.pop(sid, None)
+    root = sessions_root
     if pending is not None:
         root = sessions_root if sessions_root is not None else pending.sessions_root
         _batch_write_items(sid, [pending.item] + list(pending.pending_queue.values()), root)
     if session_only:
-        fence = _background_writers.get((sid, sessions_root))
-        if fence is not None:
-            with fence.condition:
-                fence.condition.wait_for(lambda: not fence.pending)
+        keys = {_write_key(sid, root), _write_key(sid, buffered_root)}
+        with _session_writes:
+            _session_writes.wait_for(lambda: keys.isdisjoint(_pending_writes))
     else:
         _WRITE_QUEUE.join()
 

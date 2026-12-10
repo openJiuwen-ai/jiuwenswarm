@@ -1324,6 +1324,9 @@ class JiuWenSwarm:
             return {"sessions_root": self._sessions_dir}
         return {}
 
+    def append_session_history_record(self, **kwargs: Any) -> None:
+        self._append_history_record(**kwargs)
+
     def _append_history_record(self, *, request: Any | None = None, **kwargs: Any) -> None:
         turn_id = getattr(request, "background_turn_id", None)
         if turn_id and kwargs.get("role") == "assistant":
@@ -3427,9 +3430,11 @@ class JiuWenSwarm:
 
     @staticmethod
     async def _stale_background_answer(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
-        yield AgentResponseChunk(request_id=request.request_id, channel_id=request.channel_id,
-                                 payload={"event_type": "chat.error", "error": "Background question is no longer pending"},
-                                 is_complete=True)
+        yield AgentResponseChunk(
+            request_id=request.request_id, channel_id=request.channel_id,
+            payload={"event_type": "chat.error", "error": "Background question is no longer pending"},
+            is_complete=True,
+        )
 
     async def _process_message_stream(
             self, request: AgentRequest

@@ -95,10 +95,10 @@ async def bound(tmp_path, monkeypatch):
     )
     sdk = SDK()
     adapter = SimpleNamespace(
-        _instance=sdk,
+        background_sdk=sdk,
         is_session_active=lambda _: False,
         is_deep_agent_executing_for_session=lambda _: False,
-        _read_session_interrupt_state=lambda: None,
+        has_pending_interaction=lambda: False,
     )
     ctx = SimpleNamespace(
         request=request,
@@ -110,10 +110,10 @@ async def bound(tmp_path, monkeypatch):
     monkeypatch.setattr(_shared, "_sessions_dir_for_request", lambda _: tmp_path)
     with bind_background_transport(ctx):
         await FlashBackgroundHost.bind(adapter, request)
-    host = adapter._background_host
+    host = adapter.background_host
     owner = SimpleNamespace(
         background_host_for_session=lambda s: host if s == request.session_id else None,
-        _append_history_record=lambda request, **kwargs: append_history_record(**kwargs),
+        append_session_history_record=lambda request, **kwargs: append_history_record(**kwargs),
         cleanup_session_runtime=AsyncMock(),
     )
     manager = SimpleNamespace(iter_jiuwenswarm_instances=lambda: [owner])
@@ -159,7 +159,7 @@ async def test_scoped_control_sender_and_pinning(bound):
     manager = object.__new__(JiuWenSwarm)
     root = object.__new__(JiuwenSwarmFlashAdapter)
     child = object.__new__(JiuwenSwarmFlashAdapter)
-    child._is_session_scoped_adapter, child._background_host = True, host
+    child._is_session_scoped_adapter, child.background_host = True, host
     root._is_session_scoped_adapter, root._session_adapters = False, {"session": child}
     manager._adapter, manager._session_manager = (
         root,
@@ -184,6 +184,21 @@ async def test_scoped_control_sender_and_pinning(bound):
         ctx, ReqMethod.BACKGROUND_TURN_ACK, host_id=host.epoch, turn_request_id="B", background_task_ids=["first"]
     )
     assert reply.payload["acknowledged"] and not manager.is_working()
+
+
+@pytest.mark.asyncio
+async def test_only_absent_host_allows_idempotent_cleanup(bound):
+    ctx, host, owner = bound
+    wrong = str(uuid4())
+    mismatch = await control(ctx, ReqMethod.BACKGROUND_TASK_LIST, background_tool_host=wrong)
+    assert mismatch.payload == {"code": "background_host_unavailable"}
+    assert not (await control(ctx, ReqMethod.BACKGROUND_SESSION_END, host_id="stale")).ok
+    assert host.pinned
+    owner.background_host_for_session = lambda sid: None
+    assert (await control(ctx, ReqMethod.BACKGROUND_TASK_LIST)).payload["absent"] is True
+    assert (await control(ctx, ReqMethod.BACKGROUND_SESSION_END)).payload == {"terminated": True}
+    assert not (await control(ctx, ReqMethod.BACKGROUND_SESSION_END, background_tool_host="invalid")).ok
+    owner.cleanup_session_runtime.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -251,15 +266,15 @@ async def test_pause_resume_and_offline_replay_keep_original_turn(bound):
 
     assert len([item async for item in host.observe_resume(resume, resumed())]) == 3
     assert host.completed["content"] == "after approval"
-    write = owner._append_history_record
+    write = owner.append_session_history_record
 
     def unavailable(**kwargs):
         raise OSError("isolated store outage")
 
-    owner._append_history_record = unavailable
+    owner.append_session_history_record = unavailable
     await host.attach(owner, request, send)
     assert events[-1][0]["event_type"] == "background_turn.deferred" and not host.acknowledge(rid)
-    owner._append_history_record = write
+    owner.append_session_history_record = write
     await host.attach(owner, request, send)
     assert events[-1][0]["notifications"] == [{"task_id": "job-A"}, {"task_id": "job-B"}] and events[-1][1]
     assert host.sdk.leases == [rid] and host.acknowledge(rid) and not host.acknowledge(rid)
@@ -290,14 +305,14 @@ async def test_output_path_and_legacy_sdk(bound, tmp_path):
     symlink.symlink_to(target)
     with pytest.raises(ValueError):
         host.resolve_read(str(symlink.relative_to(root)), ctx.request.session_id)
-    legacy = SimpleNamespace(_instance=SimpleNamespace())
+    legacy = SimpleNamespace(background_sdk=SimpleNamespace())
     with bind_background_transport(ctx):
         await FlashBackgroundHost.bind(legacy, ctx.request)
-    assert not hasattr(legacy, "_background_host")
+    assert not hasattr(legacy, "background_host")
     from jiuwenswarm.agents.harness.flash.tools.flash_bash_tool import FlashBashTool
 
     bash = object.__new__(FlashBashTool)
-    bash.background_unsupported = lambda: legacy._instance.flash_background_unsupported
+    bash.background_unsupported = lambda: legacy.background_sdk.flash_background_unsupported
     command = {"command": "echo example", "run_in_background": True, "environment": {"TEST": "1"}}
     assert not (await bash.invoke(command)).success
     assert [out.success async for out in bash.stream(command)] == [False]
@@ -311,13 +326,13 @@ async def test_flash_stream_entry_negotiates_before_its_first_tool(bound, monkey
     child._instance = SDK()
 
     async def first_turn(self, request, inputs):
-        assert self._background_host.sdk is self._instance and self._instance.explicit
+        assert self.background_host.sdk is self._instance and self._instance.explicit
         yield AgentResponseChunk(request.request_id, request.channel_id)
 
     monkeypatch.setattr(JiuWenSwarmDeepAdapter, "process_message_stream_impl", first_turn)
     with bind_background_transport(ctx):
         assert len([c async for c in child.process_message_stream_impl(ctx.request, {})]) == 1
-    await child._background_host.close()
+    await child.background_host.close()
 
 
 @pytest.mark.asyncio
@@ -350,3 +365,116 @@ async def test_only_root_termination_can_ack_background_delivery(bound, root_fin
         assert frames[-1]["content"] == "root" and frames[-1]["error"] is None
     else:
         assert frames[-1]["started"] and host.pinned
+
+
+@pytest.mark.asyncio
+async def test_target_session_cleanup_is_independent_of_callers_channel(bound, tmp_path):
+    ctx, host, owner = bound
+    ctx.channel_id = "web"
+    host.adapter.stop_interaction = AsyncMock()
+    await controls.terminate_background_owner(ctx, host.session_id, tmp_path / "other-tenant")
+    host.adapter.stop_interaction.assert_not_awaited()
+    await controls.terminate_background_owner(ctx, host.session_id, host.sessions_root)
+    host.adapter.stop_interaction.assert_awaited_once()
+    owner.cleanup_session_runtime.assert_awaited_once_with(host.session_id)
+
+
+@pytest.mark.asyncio
+async def test_partial_notice_does_not_break_resume_sources(bound):
+    _, host, _ = bound
+    host.notices = [{"task_id": "old"}, {"task_id": "new", "origin_request_id": "A", "tool_call_id": "bash"}]
+    assert host.resume_sources()[2] == (("new", "A", "bash", None),)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_skips_missing_manager_and_continues_after_enumeration_error():
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    class BrokenManager:
+        def iter_jiuwenswarm_instances(self):
+            raise RuntimeError("shutting down")
+
+    stop = AsyncMock()
+    valid = SimpleNamespace(iter_jiuwenswarm_instances=lambda: [SimpleNamespace(stop_background_sessions=stop)])
+    server = SimpleNamespace(_agent_manager=None, _tenant_pool=lambda: SimpleNamespace(
+        iter_agent_managers_nowait=lambda: [BrokenManager(), valid]
+    ))
+    await AgentWebSocketServer._stop_background_sessions(server)
+    stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_session_only_flush_waits_for_write_queued_before_report(tmp_path):
+    import asyncio
+    import threading
+    from jiuwenswarm.server.runtime.session import session_history as history
+
+    sid = "target"
+    entered = threading.Event()
+
+    def flush():
+        entered.set()
+        history.flush_session_history(sid, str(tmp_path), session_only=True)
+
+    with history._FILE_LOCK:
+        history._batch_write_items(" target ", [{"id": "row", "content": "done"}], tmp_path)
+        waiter = asyncio.create_task(asyncio.to_thread(flush))
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not waiter.done()
+        await asyncio.wait_for(asyncio.to_thread(history.flush_session_history, "other", tmp_path,
+                                                session_only=True), 2)
+    await asyncio.wait_for(waiter, 3)
+    assert any(row["id"] == "row" for row in history.load_history_records(sid, str(tmp_path)))
+
+
+@pytest.mark.asyncio
+async def test_failed_sdk_stop_preserves_host_until_success(bound):
+    _, host, _ = bound
+    adapter = object.__new__(JiuwenSwarmFlashAdapter)
+    adapter.background_host = host
+    adapter._instance = SimpleNamespace(stop=AsyncMock(side_effect=[OSError("busy"), None]))
+    with pytest.raises(OSError, match="busy"):
+        await adapter.stop_interaction()
+    assert adapter.background_host is host and not host.closed
+    await adapter.stop_interaction()
+    assert adapter.background_host is None and host.closed
+
+
+@pytest.mark.asyncio
+async def test_deferred_sdk_round_can_reattach_same_candidate(bound):
+    from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import _parse_stream_chunk
+
+    ctx, host, owner = bound
+    host.wakeup(host.session_id)
+    rid = host.candidate
+    request = replace(ctx.request, request_id=rid, req_method=ReqMethod.BACKGROUND_TURN_ATTACH)
+
+    async def stream(req):
+        assert await host.claim_reader(req.request_id)
+        payload = _parse_stream_chunk(SimpleNamespace(type="background_turn_deferred", payload={"request_id": rid}))
+        yield AgentResponseChunk(req.request_id, req.channel_id, payload)
+        yield AgentResponseChunk(req.request_id, req.channel_id, {"event_type": "chat.final", "content": ""})
+
+    owner.process_message_stream = stream
+    for _ in range(2):
+        send = AsyncMock(return_value=True)
+        await host.attach(owner, request, send)
+        assert send.await_args.args == ({"event_type": "background_turn.deferred"}, True)
+        assert host.candidate == rid and host.attached_id is None and host.completed is None
+    assert host.sdk.leases == [rid, rid]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data,pending", [({}, False), ({"background_task_id": " "}, False),
+                                        ({"background_task_id": "job"}, True)])
+async def test_incomplete_receipt_still_emits_paired_tool_result(data, pending):
+    from openjiuwen.core.foundation.tool.tool_runtime import BackgroundReceipt
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    session = SimpleNamespace(write_stream=AsyncMock())
+    await JiuSwarmStreamEventRail()._emit_tool_result(
+        session, SimpleNamespace(id="call", name="bash"), BackgroundReceipt(success=True, data=data)
+    )
+    result = session.write_stream.await_args.args[0].payload["tool_result"]
+    assert result["tool_call_id"] == "call" and isinstance(result["result"], str)
+    assert result.get("background_pending", False) is pending

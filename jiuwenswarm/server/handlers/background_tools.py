@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.server.runtime.agent_adapter.background_tools import binding_id
 from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
 from jiuwenswarm.server.transports.push_registry import get_push_registry
 
@@ -22,9 +23,10 @@ async def _owners(ctx, sid):
                 yield owner, host
 
 
-async def terminate_background_owner(ctx, sid) -> None:
-    if ctx.channel_id == "officeclaw":
-        async for owner, host in _owners(ctx, sid):
+async def terminate_background_owner(ctx, sid, sessions_root) -> None:
+    # Deletion already resolved the target tenant directory; the caller can be on another channel.
+    async for owner, host in _owners(ctx, sid):
+        if host.sessions_root.resolve() == sessions_root.resolve():
             await host.adapter.stop_interaction()
             await owner.cleanup_session_runtime(sid)
 
@@ -33,8 +35,11 @@ async def handle_background_tools(ctx) -> None:
     request, params = ctx.request, ctx.params
     sid = request.session_id
     owner, host = None, None
-    if sid and request.channel_id == "officeclaw" and params.get("session_id", sid) == sid:
+    valid_scope = bool(sid and request.channel_id == "officeclaw" and params.get("session_id", sid) == sid)
+    found_host = False
+    if valid_scope:
         async for candidate, candidate_host in _owners(ctx, sid):
+            found_host = True
             if candidate_host.matches(request) and params.get("host_id") in (
                 None,
                 candidate_host.epoch,
@@ -42,6 +47,12 @@ async def handle_background_tools(ctx) -> None:
                 owner, host = candidate, candidate_host
                 break
     result, ok = {"code": "background_host_unavailable"}, False
+    if valid_scope and not found_host and binding_id(request):
+        # A mismatched binding/epoch is never proof of absence.
+        if request.req_method == ReqMethod.BACKGROUND_SESSION_END:
+            result, ok = {"terminated": True}, True
+        elif request.req_method == ReqMethod.BACKGROUND_TASK_LIST:
+            result["absent"] = True
     if host is not None and host.matches(request):
         method = request.req_method
         if method == ReqMethod.BACKGROUND_TASK_LIST:
@@ -66,7 +77,7 @@ async def handle_background_tools(ctx) -> None:
                 sequence += 1
                 try:
                     return await ctx.sink.send_chunk(chunk, sequence=sequence - 1, response_id=request.request_id)
-                except (ConnectionError, OSError, RuntimeError):
+                except (OSError, RuntimeError):
                     return False
 
             await host.attach(owner, request, send)
