@@ -1128,6 +1128,141 @@ async def test_queued_stream_emits_runtime_warming(
     assert any("runtime.warming" in str(item) for item in sent)
 
 
+@pytest.mark.asyncio
+async def test_cancelled_dispatch_task_releases_registry_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """排队请求的 dispatch task 被取消时必须释放注册表条目。
+
+    基线缺陷：排队路径的 ``_registry.complete`` 全部位于正常返回分支之后。
+    ``dispatch`` task 在预热等待期间被取消（连接断开时 teardown finally 会
+    取消该 task）或 ``_send`` 抛异常逸出时，finally 只减 ``_waiting`` 计数、
+    不调用 ``registry.complete``——条目永久滞留 ``_items``：快照无界增长，
+    且客户端用稳定 request_id 重试会命中 DuplicateRequestError 被误拒。
+    ready 路径已用 try/finally complete 成对包裹，排队路径应对齐。
+    """
+    sent: list[object] = []
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", _send)
+    readiness = Readiness()
+    readiness.mark_runtime_warming()
+    admission = ExecutionAdmission(readiness, wait_seconds=120.0)
+    chat = _request(ReqMethod.CHAT_SEND)
+    chat.session_id = "sess-leak"
+
+    task = asyncio.create_task(admission.dispatch(object(), chat, asyncio.Lock()))
+    snapshot: list[dict] = []
+    for _ in range(200):
+        snapshot = admission.registry.snapshot()
+        if snapshot:
+            break
+        await asyncio.sleep(0)
+    assert snapshot, "排队请求应已注册到 registry"
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert admission.registry.snapshot() == [], (
+        "取消的排队请求必须释放 registry 条目（无界泄漏 + 稳定 request_id 重试被误拒）"
+    )
+    assert admission._waiting == 0
+
+    # 释放 registry 条目后 cancel_wait 的事件永远不会被置位；两个等待子任务
+    # 必须随父任务一起回收，否则在常驻事件循环中永久 pending（任务泄漏）。
+    for _ in range(10):
+        await asyncio.sleep(0)
+    leaked = [
+        t for t in asyncio.all_tasks()
+        if t is not asyncio.current_task() and not t.done()
+        and getattr(t.get_coro(), "__qualname__", "")
+        in ("Readiness.wait_agent_ready", "Event.wait")
+    ]
+    assert not leaked, (
+        f"取消的 dispatch task 遗留 {len(leaked)} 个等待子任务"
+        "（ready_wait / cancel_wait 未随父任务回收）"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_keeps_queue_slot_free_during_streaming(monkeypatch) -> None:
+    """排队请求毕业进入 dispatch 后立即释放 _waiting 配额。
+
+    基线回归：若把 ``_waiting`` 递减延后到 dispatch 完成（外层 finally），
+    流式 dispatch 持续数分钟期间一直占用排队预算，queue_limit 的语义从
+    「排队上限」变成「排队+执行中上限」，期间新请求被误报
+    RUNTIME_QUEUE_FULL。
+    """
+    sent: list[object] = []
+
+    async def _send(ws, payload) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", _send)
+
+    class _StreamingBackend:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+            _ = ws, send_lock
+            self.started.set()
+            await self.release.wait()
+
+    readiness = Readiness()
+    readiness.mark_runtime_warming()
+    admission = ExecutionAdmission(readiness, queue_limit=1, wait_seconds=5.0)
+    backend = _StreamingBackend()
+    admission.attach_backend(backend)
+
+    first = _request(ReqMethod.CHAT_SEND)
+    first.session_id = "sess-stream"
+    task_one = asyncio.create_task(admission.dispatch(object(), first, asyncio.Lock()))
+    for _ in range(200):
+        if admission._waiting == 1:
+            break
+        await asyncio.sleep(0)
+    assert admission._waiting == 1
+
+    # runtime 就绪：请求 1 毕业进入流式 dispatch
+    readiness.mark_agent_ready()
+    for _ in range(200):
+        if backend.started.is_set() and admission._waiting == 0:
+            break
+        await asyncio.sleep(0)
+    assert backend.started.is_set()
+    assert admission._waiting == 0, "流式 dispatch 期间不得继续占用排队预算"
+
+    # worker 重启转回 warming：新请求走排队路径，配额已释放，不得误拒
+    readiness.mark_runtime_warming()
+    second = _request(ReqMethod.CHAT_SEND)
+    second.request_id = "r2"
+    second.session_id = "sess-stream-2"
+    task_two = asyncio.create_task(admission.dispatch(object(), second, asyncio.Lock()))
+    for _ in range(200):
+        snapshot = admission.registry.snapshot()
+        if len(snapshot) >= 2 and any(i["queued"] for i in snapshot):
+            break
+        await asyncio.sleep(0)
+    joined = " ".join(str(s) for s in sent)
+    assert "RUNTIME_QUEUE_FULL" not in joined, "新排队请求被误报队列满"
+    assert len(snapshot) >= 2 and any(i["queued"] for i in snapshot), (
+        "新排队请求应成功入队（而非被队列满拒绝）"
+    )
+
+    backend.release.set()
+    readiness.mark_agent_ready()
+    await asyncio.wait_for(task_one, 5.0)
+    await asyncio.wait_for(task_two, 5.0)
+
+
 class _RecoveryBackend:
     """Backend stub whose ``recover_from_failed`` mimics RuntimeSupervisor."""
 
