@@ -1349,6 +1349,67 @@ class TestEmptyPathProject:
 
     @staticmethod
     @pytest.mark.asyncio
+    async def test_create_without_project_dir_inside_data_directory(
+        registered_channel, monkeypatch
+    ):
+        """默认工作目录位于数据目录内(真实安装布局)时,空白项目仍可创建并置顶。
+
+        夹具默认把 agent 根指到数据目录外;真实安装中它是
+        ``<数据目录>/profile/agent``,注册前的目录边界校验必须放行这种默认项目目录。
+        """
+        from jiuwenswarm.common import paths as common_paths
+        from jiuwenswarm.server.runtime.session import project_store
+
+        # 改回真实路径解析,让默认项目目录与数据目录保持生产上的包含关系
+        agent_root = common_paths.get_agent_root_dir()
+        monkeypatch.setattr(project_store, "get_agent_root_dir", lambda: agent_root)
+        project_store.invalidate_cache()
+        default_dir = agent_root / "workspace" / "work" / "数据目录内空白项目"
+        assert default_dir.is_relative_to(common_paths.get_user_workspace_dir()), (
+            "夹具布局已变化,本用例不再复现默认目录位于数据目录内的生产布局"
+        )
+
+        resp = await _call(
+            registered_channel, "project.create", {"name": "数据目录内空白项目"}
+        )
+        assert resp["ok"] is True, resp
+        assert resp["payload"]["project_dir"] == str(default_dir)
+        assert os.path.isdir(default_dir)
+
+        # 置顶经 save_project 落盘,与注册共用同一目录校验
+        pinned = await _call(
+            registered_channel,
+            "project.pin",
+            {"project_id": resp["payload"]["project_id"], "pinned": True},
+        )
+        assert pinned["ok"] is True, pinned
+
+    @staticmethod
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("preexisting", [False, True])
+    async def test_rejected_create_removes_only_generated_directory(
+        registered_channel, preexisting
+    ):
+        """注册被拒时只回收本次生成的空目录;已存在的目录不得删除。
+
+        ``.ssh`` 可作目录名,但注册时的目录边界校验会拒绝敏感目录名。
+        """
+        from jiuwenswarm.server.runtime.session.project_store import (
+            resolve_default_project_dir,
+        )
+
+        generated = resolve_default_project_dir(".ssh")
+        if preexisting:
+            os.makedirs(generated, exist_ok=True)
+
+        resp = await _call(registered_channel, "project.create", {"name": ".ssh"})
+
+        assert resp["ok"] is False
+        assert resp["code"] == "BAD_REQUEST"
+        assert os.path.isdir(generated) is preexisting
+
+    @staticmethod
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("scenario", [
         pytest.param("empty_path_illegal", id="empty_path_illegal_name"),
         pytest.param("empty_path_reserved", id="empty_path_reserved_name"),
