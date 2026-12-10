@@ -42,6 +42,8 @@ JiuwenSwarm supports multiple model types to meet diverse scenario requirements:
 
 ### 2.2 Configuration Fields
 
+For Alibaba Cloud Model Studio image and video generation, enter the OpenAI-compatible or native base URL for your Token Plan or pay-as-you-go workspace. Generation uses the native `/api/v1` path on the configured host. Use a key and a generation model supported by your plan.
+
 Each model type supports the following parameters:
 
 | Field (frontend) | Backend field (config.yaml) | Description                  | Remarks                                                                                      |
