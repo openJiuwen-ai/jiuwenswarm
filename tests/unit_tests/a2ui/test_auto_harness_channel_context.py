@@ -167,8 +167,8 @@ async def test_runtime_config_syncs_channel_and_task_workspace(monkeypatch):
     assert captured == {
         "channel": "web",
         "skip_a2ui": True,
-        "cwd": first_project_dir,
-        "workspace": first_project_dir,
+        "cwd": "/task/project/backend",
+        "workspace": "/task/project",
     }
 
     await adapter._update_runtime_config(
