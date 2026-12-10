@@ -26,6 +26,7 @@ from jiuwenswarm.instance_manager.config import (
     InstanceStatus,
     PORT_TYPES,
     compute_auto_port,
+    default_instance_ports,
     _get_system_executable,
 )
 from jiuwenswarm.instance_manager.lock import (
@@ -102,13 +103,19 @@ def get_default_instance_status() -> InstanceStatus:
     For default instance, we check port availability to determine running status
     since PID file management may not be used.
 
+    Ports come from ``default_instance_ports``: the index-0 base formula
+    overridden by the launch record persisted in the workspace .env. A launch
+    that fell back to an alternative port group leaves the base ports idle —
+    probing only the formula reported a live instance as stopped and made
+    ``--stop`` a no-op that reported success.
+
     Returns:
         InstanceStatus for default instance
     """
     from jiuwenswarm.common.utils import get_user_workspace_dir
 
     workspace = get_user_workspace_dir()
-    ports = {pt: compute_auto_port(pt, 0) for pt in PORT_TYPES}
+    ports = default_instance_ports()
 
     config = InstanceConfig(name="default", workspace=workspace, ports=ports)
 
@@ -126,14 +133,23 @@ def get_default_instance_status() -> InstanceStatus:
             running = True
 
     # If not running via PID file, check port availability
-    # Default instance may be started without PID file management
+    # Default instance may be started without PID file management. Probe the
+    # union of the persisted ports and the base formula for the main port
+    # types: the launch record describes where the last launch ended up, but
+    # an operator changing a JIUWENSWARM_<TYPE>_PORT pin (or a base-group
+    # orphan left by an earlier stop failure) puts a live listener on a
+    # formula port that the record alone would miss.
     if not running:
         # Check if any of the main ports are occupied
         from jiuwenswarm.instance_manager.config import is_port_available
 
-        for port_type in ["agent_server", "gateway", "frontend"]:
-            port_num = ports.get(port_type, 0)
-            if port_num > 0 and not is_port_available("127.0.0.1", port_num):
+        main_types = ("agent_server", "gateway", "frontend")
+        probe_ports = sorted(
+            {ports[pt] for pt in main_types if ports.get(pt, 0) > 0}
+            | {compute_auto_port(pt, 0) for pt in main_types}
+        )
+        for port_num in probe_ports:
+            if not is_port_available("127.0.0.1", port_num):
                 pid = _find_pid_by_port(port_num)
                 running = True
                 break
@@ -502,12 +518,14 @@ def _has_live_group_witness(pid_data: Dict[str, object], pid: int) -> bool:
     return False
 
 
-def _listener_pids(config: InstanceConfig) -> list[int]:
+def _listener_pids(config: InstanceConfig, extra_ports: Optional[set] = None) -> list[int]:
     """Return PIDs listening on this instance's configured ports."""
     try:
         import psutil
 
         ports = {port for port in config.ports.values() if isinstance(port, int) and port > 0}
+        if extra_ports:
+            ports |= {port for port in extra_ports if isinstance(port, int) and port > 0}
         pids: set[int] = set()
         for conn in psutil.net_connections(kind="inet"):
             laddr = getattr(conn, "laddr", None)
@@ -542,22 +560,22 @@ def _listener_matches_instance(
 
 
 def _find_owned_listener_pids(
-    config: InstanceConfig, expected_pgid: Optional[int] = None
+    config: InstanceConfig, expected_pgid: Optional[int] = None,
+    extra_ports: Optional[set] = None,
 ) -> list[int]:
     return [
-        pid for pid in _listener_pids(config)
+        pid for pid in _listener_pids(config, extra_ports=extra_ports)
         if _listener_matches_instance(pid, config, expected_pgid)
     ]
 
 
-def _ports_are_clear(config: InstanceConfig) -> bool:
+def _ports_are_clear(config: InstanceConfig, extra_ports: Optional[set] = None) -> bool:
     from jiuwenswarm.instance_manager.config import is_port_available
 
-    return all(
-        is_port_available("127.0.0.1", port)
-        for port in config.ports.values()
-        if isinstance(port, int) and port > 0
-    )
+    ports = {port for port in config.ports.values() if isinstance(port, int) and port > 0}
+    if extra_ports:
+        ports |= {port for port in extra_ports if isinstance(port, int) and port > 0}
+    return all(is_port_available("127.0.0.1", port) for port in ports)
 
 
 def _stop_process_group(pgid: int, timeout: float) -> bool:
@@ -604,10 +622,11 @@ def _stop_process_group(pgid: int, timeout: float) -> bool:
     return False
 
 
-def _stop_owned_listeners(config: InstanceConfig, timeout: float) -> bool:
+def _stop_owned_listeners(config: InstanceConfig, timeout: float,
+                          extra_ports: Optional[set] = None) -> bool:
     """Surgically stop proven instance listeners when no group is available."""
     result = True
-    for listener_pid in _find_owned_listener_pids(config):
+    for listener_pid in _find_owned_listener_pids(config, extra_ports=extra_ports):
         result = stop_process_by_pid(listener_pid, timeout=timeout) and result
     return result
 
@@ -636,12 +655,18 @@ def _complete_instance_stop(config: InstanceConfig, expected_data: dict | None) 
         lock.release()
 
 
-def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool:
+def stop_instance_process(config: InstanceConfig, timeout: float = 10.0,
+                          extra_ports: Optional[set] = None) -> bool:
     """Stop a named instance without signalling processes we cannot identify.
 
     Args:
         config: InstanceConfig for the instance
         timeout: Seconds to wait for graceful shutdown
+        extra_ports: Additional ports to probe/verify beyond ``config.ports``.
+            The default instance passes the ports persisted in its .env launch
+            record (a fallback launch binds those, not the formula group);
+            ownership validation below still gates every kill, so ports
+            without a provably-owned listener are never signalled.
 
     Returns:
         True if process stopped successfully, False otherwise
@@ -653,8 +678,8 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool
     """
     pid_data = read_pid_file(config)
     if pid_data is None:
-        stopped = _stop_owned_listeners(config, timeout)
-        return stopped and _ports_are_clear(config) and _complete_instance_stop(config, None)
+        stopped = _stop_owned_listeners(config, timeout, extra_ports=extra_ports)
+        return stopped and _ports_are_clear(config, extra_ports=extra_ports) and _complete_instance_stop(config, None)
 
     pid = pid_data.get("pid", 0)
     if not isinstance(pid, int) or pid <= 0:
@@ -712,9 +737,9 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool
         else:
             # There is no proven group.  A listener with the exact bootstrap
             # path can still be stopped individually; strangers are untouched.
-            stopped = _stop_owned_listeners(config, timeout)
+            stopped = _stop_owned_listeners(config, timeout, extra_ports=extra_ports)
 
-    success = stopped and _ports_are_clear(config)
+    success = stopped and _ports_are_clear(config, extra_ports=extra_ports)
     if success:
         if not _complete_instance_stop(config, pid_data):
             return False
