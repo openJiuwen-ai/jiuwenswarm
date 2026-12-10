@@ -8993,6 +8993,15 @@
     }
   },
   "assetPublish": {
+    "auth": {
+      "portalAccount": "Portal account",
+      "checking": "Checking the publishing sign-in method…",
+      "signInRequired": "Publishing requires an active Keycloak session from the portal.",
+      "identityMismatch": "Publishing could not verify the Keycloak session for the current portal account.",
+      "forbidden": "Your account does not have permission to publish this asset.",
+      "modeUnsupported": "This publishing method or asset type is unavailable in the current environment.",
+      "unavailable": "Publishing sign-in is temporarily unavailable. Try again or contact your administrator."
+    },
     "errors": {
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",

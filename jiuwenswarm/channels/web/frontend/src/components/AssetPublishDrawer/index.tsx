@@ -11,6 +11,8 @@ import {
   type OAuthProvider,
 } from '../../utils/gitcodeOAuth';
 import { PUBLISH_RESTORE_KEY, useAssetPublish } from '../../hooks/useAssetPublish';
+import { useAssetPublishMode } from '../../hooks/useAssetPublishMode';
+import { agentContextKey, useEnterpriseContext } from '../../services/enterpriseContext';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { canRetrySkillPack, localRecordState, validateMetadata, publishTimestamp } from '../../features/assetPublishState';
 import { publishIssueKey } from '../../features/assetPublishErrors';
@@ -350,7 +352,31 @@ function AssetPublishDrawer({
   const text = (key: MessageKey) => messages[i18n.language.startsWith('zh') ? 'zh' : 'en'][key];
   const isApp = reference.kind === 'app';
   const publishReference: AssetReference = { kind: reference.kind, local_id: reference.local_id };
-  const state = useAssetPublish(publishReference, restored);
+  const authMode = useAssetPublishMode();
+  const enterprise = useEnterpriseContext();
+  const state = useAssetPublish(
+    publishReference, restored, authMode ?? null, enterprise?.user.user_id,
+    enterprise ? agentContextKey(enterprise.selected) : undefined,
+  );
+  const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
+  const authErrorText = (key: string) => {
+    switch (key) {
+      case 'authRequired':
+        return authMode === 'keycloak' ? t('assetPublish.auth.signInRequired') : undefined;
+      case 'publishCredentialRequired':
+        return t('assetPublish.auth.signInRequired');
+      case 'publishIdentityMismatch':
+        return t('assetPublish.auth.identityMismatch');
+      case 'publishForbidden':
+        return t('assetPublish.auth.forbidden');
+      case 'publishModeUnsupported':
+        return t('assetPublish.auth.modeUnsupported');
+      case 'publishAuthUnavailable':
+        return t('assetPublish.auth.unavailable');
+      default:
+        return undefined;
+    }
+  };
   const dateText = (value: string | number | undefined) => {
     const time = publishTimestamp(value);
     return Number.isFinite(time) ? new Date(time).toLocaleString(i18n.language) : '';
@@ -390,14 +416,16 @@ function AssetPublishDrawer({
         .map(([key, item]) => `${key}: ${typeof item === 'object' ? JSON.stringify(item) : String(item)}`);
       if (summary.length) return summary.join(', ');
     }
-    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     const safeKey = publishIssueKey(code || value);
+    const authError = authErrorText(safeKey);
+    if (authError) return authError;
+    if (code && known[code]) return known[code][zh ? 0 : 1] + (issue?.path ? ` (${issue.path})` : '');
     // Connector validation errors can contain credential details in the Hub message.
     if (safeKey === 'undefinedPlaceholder' || safeKey === 'invalidAgentMcp') return text(safeKey);
     // Prefer the Hub's own guidance when it is short enough; it is more specific than any code table.
     const reported = typeof issue?.message === 'string' ? issue.message.trim() : '';
     if (reported) return reported;
-    return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey);
+    return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey as MessageKey);
   };
   const panel = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState(false);
@@ -673,7 +701,7 @@ function AssetPublishDrawer({
                 form="asset-publish-form"
                 className="asset-publish-primary"
                 data-testid="asset-publish-prepare"
-                disabled={invalid || state.busy || !state.loggedIn || !state.description?.can_publish}
+                disabled={invalid || state.busy || !canReview || !state.description?.can_publish}
               >
                 {text(state.busy ? 'busy' : 'prepare')}
               </button>
@@ -708,7 +736,7 @@ function AssetPublishDrawer({
                 <button
                   type="button"
                   data-testid="asset-publish-retry-pack"
-                  disabled={!state.loggedIn || state.submissionLocked || state.busy}
+                  disabled={!canReview || state.submissionLocked || state.busy}
                   onClick={() => void state.retrySkillPack()}
                 >
                   {text(state.busy ? 'busy' : 'retryPack')}
@@ -774,7 +802,22 @@ function AssetPublishDrawer({
           )}
         </div>
       </section>
-      {state.loggedIn ? (
+      {authMode === 'keycloak' ? (
+        <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
+          <div className="asset-publish-account-copy">
+            <strong className="asset-publish-provider-identity">{t('assetPublish.auth.portalAccount')}</strong>
+            {enterprise?.user.display_name && <span>{enterprise.user.display_name}</span>}
+            {state.description?.hub_url && (
+              <span data-testid="asset-publish-destination">{hubHost(state.description.hub_url)}</span>
+            )}
+            {!state.loggedIn && <span>{t('assetPublish.auth.signInRequired')}</span>}
+          </div>
+        </section>
+      ) : authMode === undefined ? (
+        <p role="alert" className="text-danger">{t('assetPublish.auth.unavailable')}</p>
+      ) : authMode === null ? (
+        <section className="asset-publish-login" role="status">{t('assetPublish.auth.checking')}</section>
+      ) : state.loggedIn ? (
         <section className="asset-publish-account-card" data-testid="asset-publish-account-card">
           <div className="asset-publish-account-copy">
             <strong className="asset-publish-provider-identity">
@@ -862,7 +905,8 @@ function AssetPublishDrawer({
       )}
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
-          {text(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : (state.error as MessageKey))}
+          {authErrorText(state.error) ??
+            text(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : (state.error as MessageKey))}
         </p>
       )}
       {!review && !showResult && (
@@ -1062,7 +1106,7 @@ function AssetPublishDrawer({
           </footer>
         </section>
       )}
-      {state.loggedIn && (
+      {canReview && (
         <details
           className="asset-publish-records-fold"
           data-testid="asset-publish-records-fold"
