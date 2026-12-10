@@ -96,13 +96,45 @@ def _get_share_image_export_manager() -> ShareImageExportManager:
     return get_share_image_export_manager()
 
 
+def _canonicalized(path: Path) -> Path:
+    """Resolve ``path``, degrading to lexical normalization on failure.
+
+    ``Path.resolve(strict=False)`` needs no existing target but can still
+    raise ``OSError`` (unreachable network/mapped drives, broken junctions on
+    Windows) or ``RuntimeError`` (symlink loops). Startup must survive those:
+    fall back to ``os.path.abspath`` — it still collapses ``..`` segments (one
+    trigger of the allowlist asymmetry) — and log a warning; the remaining
+    non-canonical forms (symlinks, drive-letter case) merely restore the old
+    fail-closed behavior instead of breaking channel initialization.
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "Workspace path %s could not be resolved (%s); "
+            "falling back to lexical normalization",
+            path,
+            exc,
+        )
+        return Path(os.path.abspath(path))
+
+
 def _get_user_workspace_dir() -> Path:
-    """Resolve the Web process workspace without importing the agent runtime."""
+    """Resolve the Web process workspace without importing the agent runtime.
+
+    The returned path should be canonical (symlink/junction segments, ``..``
+    segments and Windows drive-letter case are normalized): the file-api
+    allowlist derives its roots (``auto-harness``, ``.organizations``) from
+    this directory and compares them against ``Path.resolve()`` targets, so a
+    non-canonical root would fail the lexical containment check and turn
+    otherwise-readable workspace files into fail-closed 403s. Canonicalization
+    never raises: see ``_canonicalized`` for the failure fallback.
+    """
     configured = os.getenv("JIUWENSWARM_DATA_DIR", "").strip()
     if configured:
-        return Path(configured)
+        return _canonicalized(Path(configured))
     user_home = os.getenv("JIUWENSWARM_HOME", "").strip()
-    return (Path(user_home) if user_home else Path.home()) / ".jiuwenswarm"
+    return _canonicalized((Path(user_home) if user_home else Path.home()) / ".jiuwenswarm")
 
 
 def _profile_data_root() -> Path:

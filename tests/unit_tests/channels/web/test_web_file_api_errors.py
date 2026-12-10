@@ -383,3 +383,97 @@ def test_file_api_post_missing_fetch_site_still_allowed(
     status, payload = _last(handler)
     assert status == 200
     assert called["n"] == 1
+
+
+def test_get_user_workspace_dir_returns_canonical_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``JIUWENSWARM_DATA_DIR`` 带 ``..`` 段时必须返回 canonical 形态。
+
+    file-api allowlist 的根（auto-harness/.organizations）从该目录派生，并与
+    ``Path.resolve()`` 后的 target 做词法比对：根若不 canonical，数据目录里的
+    符号链接段、``..`` 段或 Windows 盘符大小写都会让比对失败，好端端的文件
+    被 fail-closed 403。``..`` 段在这里等价替代符号链接段——两者对 resolve()
+    的效果相同（都能展开），且不需要平台特权。
+    """
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "sub" / ".." / "data"))
+    assert str(app_web._get_user_workspace_dir()) == str(data.resolve())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 盘符大小写形态")
+def test_get_user_workspace_dir_normalizes_drive_letter_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """小写盘符的环境变量（``d:/data``）必须归一成文件系统的实际大小写。"""
+    configured = str(tmp_path)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", configured[0].lower() + configured[1:])
+    assert str(app_web._get_user_workspace_dir()) == str(tmp_path.resolve())
+
+
+def test_get_user_workspace_dir_survives_resolve_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """resolve() 抛 OSError/RuntimeError 时降级词法归一，启动不崩。
+
+    Windows 上不可访问的网络/映射盘、损坏 junction 会让 resolve 抛 OSError，
+    符号链接循环抛 RuntimeError——若无守卫，整个 web 通道初始化直接异常，
+    影响面比原 403 缺陷更大。守卫回退 ``os.path.abspath``（至少消 ``..`` 段）
+    并记 warning；剩余非 canonical 形态退回旧行为（fail-closed 403）。
+    """
+    import os
+
+    def _raise(self, strict: bool = False) -> Path:
+        raise OSError("unreachable network drive")
+
+    monkeypatch.setattr(Path, "resolve", _raise)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "sub" / ".." / "data"))
+
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.channels.web.app_web"):
+        result = app_web._get_user_workspace_dir()
+
+    assert ".." not in result.parts
+    assert result == Path(os.path.abspath(tmp_path / "sub" / ".." / "data"))
+    assert any("falling back to lexical normalization" in r.message for r in caplog.records)
+
+
+def test_file_api_reaches_roots_derived_from_noncanonical_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """数据目录带 ``..`` 段时，auto-harness/.organizations 文件仍可经 file-api 访问。
+
+    根集合按 main() 的派生方式从环境变量现场推导（workspace/agent_teams/logs
+    自带 resolve，auto-harness/.organizations 从类体 ``project_root`` 派生），
+    复现"target 先 resolve 而根保持词法形态"的不对称。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "sub" / ".." / "data"))
+    data_root = app_web._get_user_workspace_dir()
+    monkeypatch.setattr(
+        _FileApiHandlerHarness,
+        "workspace_root",
+        (app_web._profile_data_root() / "agent").resolve(),
+    )
+    monkeypatch.setattr(
+        _FileApiHandlerHarness, "agent_teams_root", app_web._get_agent_teams_root()
+    )
+    monkeypatch.setattr(_FileApiHandlerHarness, "logs_root", app_web._get_logs_dir().resolve())
+    monkeypatch.setattr(_FileApiHandlerHarness, "auto_harness_root", data_root / "auto-harness")
+    monkeypatch.setattr(_FileApiHandlerHarness, "organizations_root", data_root / ".organizations")
+
+    for subdir in ("auto-harness", ".organizations"):
+        family = data_root / subdir
+        family.mkdir(parents=True, exist_ok=True)
+        (family / "note.md").write_text("# ok", encoding="utf-8")
+        handler = _FileApiHandlerHarness(
+            project_root=data_root,
+            path=f"/file-api/list-markdown?dir={subdir}",
+        )
+
+        handler.do_GET()
+
+        status, payload = _last(handler)
+        assert status == 200, (subdir, payload)
+        assert payload is not None
+        assert [item["name"] for item in payload["files"]] == ["note.md"]
