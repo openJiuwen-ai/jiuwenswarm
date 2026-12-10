@@ -238,6 +238,7 @@ class TeamSmartPermissionSession:
     owner: Any = None
     team_name: str = ""
     recover_checkpoints: bool = False
+    cold_final_step: Any = field(default=None, repr=False)
     paused_intent: RootIntentProjection | None = None
     paused_handles: tuple[InProcessSpawnHandle | None, ...] = field(default=(), repr=False)
     _pause_completion: _PauseCompletion | None = field(default=None, repr=False)
@@ -489,6 +490,7 @@ class TeamSmartPermissionSession:
     def clear_recovery(self) -> None:
         self.invalidate_pause_completion()
         self.recover_checkpoints = False
+        self.cold_final_step = None
         self.paused_handles = ()
         self.paused_intent = None
 
