@@ -109,3 +109,49 @@ def test_wide_roots_cover_account_and_application_trees(tmp_path: Path) -> None:
         assert Path(f"{os.environ.get('SystemDrive', 'C:')}/Users") in roots
     else:
         assert {Path("/home"), Path("/opt"), Path("/srv"), Path("/mnt"), Path("/media")} <= set(roots)
+
+
+def test_allows_market_app_subdirectory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """应用市场默认安装目录（.jiuwenswarm/profile/apps/<app>）下的子目录可注册为项目。"""
+    home = tmp_path / "Users" / "alice"
+    workspace = home / ".jiuwenswarm"
+    apps_root = workspace / "profile" / "apps"
+    app_dir = apps_root / "jump-jump"
+    app_dir.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(path_boundaries, "get_user_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(path_boundaries, "get_market_apps_dir", lambda: apps_root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_extensions_dir", lambda: workspace / "extensions")
+
+    assert resolve_project_dir(app_dir) == app_dir.resolve()
+
+
+def test_rejects_market_apps_root_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """应用市场安装根目录本身不得注册为项目。"""
+    home = tmp_path / "Users" / "alice"
+    workspace = home / ".jiuwenswarm"
+    apps_root = workspace / "profile" / "apps"
+    apps_root.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(path_boundaries, "get_user_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(path_boundaries, "get_market_apps_dir", lambda: apps_root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_extensions_dir", lambda: workspace / "extensions")
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(apps_root)
+
+
+def test_rejects_sensitive_dir_inside_market_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """应用目录内部的敏感凭证子目录仍不得注册为项目。"""
+    home = tmp_path / "Users" / "alice"
+    workspace = home / ".jiuwenswarm"
+    apps_root = workspace / "profile" / "apps"
+    sensitive_dir = apps_root / "jump-jump" / ".ssh"
+    sensitive_dir.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    monkeypatch.setattr(path_boundaries, "get_user_workspace_dir", lambda: workspace)
+    monkeypatch.setattr(path_boundaries, "get_market_apps_dir", lambda: apps_root)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_extensions_dir", lambda: workspace / "extensions")
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(sensitive_dir)
