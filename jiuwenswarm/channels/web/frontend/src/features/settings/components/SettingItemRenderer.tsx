@@ -253,7 +253,7 @@ function SimpleSettingItem({
     control = (
       <Select
         className="settings-select"
-        placeholder={item.placeholderKey ? t(item.placeholderKey) : undefined}
+        placeholder={source.loading ? t('common.loading') : item.placeholderKey ? t(item.placeholderKey) : undefined}
         aria-label={title}
         title={entries[selectedIndex]?.label}
         value={String(selectedIndex)}

@@ -14,6 +14,7 @@ import { parseContextCapacity } from '../modules/personalContext/capacitySetting
 export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
+  loading?: boolean;
   optionsFor?: (key: string) => readonly SettingsSourceOption[];
   requiresConfiguration?: (key: string) => boolean;
   values: Readonly<Record<string, unknown>>;

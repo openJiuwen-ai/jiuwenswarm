@@ -19,6 +19,7 @@ let I18nextProvider;
 let MultimodalSettingsStore;
 let SettingsSaveQueue;
 let useRpcSettingsSource;
+let VideoDuplexModelSettings;
 
 before(async () => {
   dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true });
@@ -41,6 +42,7 @@ before(async () => {
         export { MultimodalSettingsStore } from './src/features/settings/services/multimodalSettings';
         export { SettingsSaveQueue } from './src/features/settings/services/SettingsSaveQueue';
         export { useRpcSettingsSource } from './src/features/settings/services/useRpcSettingsSource';
+        export { VideoDuplexModelSettings } from './src/features/settings/modules/experimental/VideoDuplexModelSettings';
       `,
       resolveDir: fileURLToPath(new URL('../', import.meta.url)), loader: 'ts',
     },
@@ -48,12 +50,17 @@ before(async () => {
     loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
     define: { 'import.meta.glob': 'testAssetGlob', 'import.meta.env': '{}' },
     banner: { js: 'const testAssetGlob = () => ({});' },
+    plugins: [{name:'test-react-svg',setup(builder){
+      builder.onResolve({filter:/^react$/,namespace:'test-react-svg'},args=>({path:args.path,external:true}));
+      builder.onResolve({filter:/\.svg\?react$/},args=>({path:args.path,namespace:'test-react-svg'}));
+      builder.onLoad({filter:/.*/,namespace:'test-react-svg'},()=>({contents:"import {createElement} from 'react'; export default props => createElement('svg',props);",loader:'js'}));
+    }}],
   });
   const compiled = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
   ({ MultimodalModelDialog, MultimodalSettingsFeedback, SettingsServicesProvider,
-    MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource } = compiled.exports);
+    MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource, VideoDuplexModelSettings } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
     lng: 'zh', showSupportNotice: false,
@@ -781,4 +788,71 @@ test('RPC settings source shares save queue, preserves failed values and refresh
   await act(async () => render(true));
   assert.equal(source.values.selection, 'external-change');
   assert.equal(queued, 2);
+});
+
+test('voice model selection keeps its confirmed label while remount refresh is pending', async (t) => {
+  await i18n.changeLanguage('zh');
+  let finishSelection, finishModels;
+  const request=async(method)=>{
+    if(method==='video.duplex.settings.get') return new Promise(resolve=>{finishSelection=resolve;});
+    if(method==='multimodal.models.list') return new Promise(resolve=>{finishModels=resolve;});
+    throw new Error(`Unexpected request: ${method}`);
+  };
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  const render=(visible)=>root.render(createElement(I18nextProvider,{i18n},
+    createElement(SettingsServicesProvider,{isConnected:true,connectionState:'connected',request},
+      visible?createElement(VideoDuplexModelSettings,{enabled:true,onEnabledChange:async()=>{}}):null)));
+  await act(async()=>render(true));
+  const selection=()=>document.querySelector(`[aria-label="${i18n.t('settingsPanel.fields.realtime_model_id.title')}"]`);
+  assert.ok(selection());
+  assert.match(selection().textContent,/加载中/);
+  assert.doesNotMatch(selection().textContent,/选择实时模型/);
+  await act(async()=>finishSelection({values:{realtime_model_id:'selected-model',reply_language:'match'}}));
+  assert.match(selection().textContent,/加载中/);
+  const model={model_id:'selected-model',display_name:'Confirmed model',purpose:'realtime',provider:'qwen_omni'};
+  await act(async()=>finishModels({schema_version:1,models:[model],tools:{}}));
+  assert.match(selection().textContent,/Confirmed model/);
+  await act(async()=>render(false));
+  await act(async()=>render(true));
+  assert.match(selection().textContent,/Confirmed model/);
+  assert.doesNotMatch(selection().textContent,/加载中|选择实时模型/);
+  await act(async()=>finishModels({schema_version:1,models:[{...model,display_name:'Renamed model'}],tools:{}}));
+  await act(async()=>finishSelection({values:{realtime_model_id:'selected-model',reply_language:'zh-CN'}}));
+  assert.match(selection().textContent,/Renamed model/);
+});
+
+test('RPC confirmed cache retains successful saves, not failed writes or local drafts, and stays provider-scoped', async (t)=>{
+  const fields={selection:'model_id'};
+  let source, finishRead, failWrite=false;
+  const seen=[];
+  const request=async(method)=>{
+    if(method==='settings.get')return new Promise((resolve,reject)=>{finishRead={resolve,reject};});
+    if(method==='settings.update'&&failWrite)throw new Error('write rejected');
+    return {};
+  };
+  function Harness(){source=useRpcSettingsSource('settings.get','settings.update',fields);seen.push({...source.values});return null;}
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  const render=(visible,key='same')=>root.render(createElement(SettingsServicesProvider,
+    {key,isConnected:true,connectionState:'connected',request},visible?createElement(Harness):null));
+  await act(async()=>render(true));
+  await act(async()=>finishRead.resolve({values:{model_id:'initial'}}));
+  await act(async()=>source.save({selection:'saved'},'selection'));
+  // This read began before the confirmed write and must not restore the old value.
+  await act(async()=>finishRead.resolve({values:{model_id:'saved'}}));
+  failWrite=true;
+  await act(async()=>{await assert.rejects(source.save({selection:'failed'},'selection'),/write rejected/);});
+  await act(async()=>source.patchLocal({selection:'draft'}));
+  await act(async()=>render(false));
+  seen.length=0;
+  await act(async()=>render(true));
+  assert.equal(seen[0].selection,'saved');
+  assert.equal(source.loading,false);
+  await act(async()=>finishRead.reject(new Error('background unavailable')));
+  assert.equal(source.values.selection,'saved');
+  assert.match(source.error,/background unavailable/);
+  await act(async()=>render(true,'new-provider'));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
 });
