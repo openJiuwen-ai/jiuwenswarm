@@ -42,8 +42,11 @@ from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     shell_capability_facts,
 )
 from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
+    USER_ORIGIN_ATTACHMENT_SECTION,
     external_user_request_timestamp,
+    latest_external_user_envelope,
     multimodal_image_files_for_context,
+    user_origin_attachment_content,
 )
 from jiuwenswarm.common.paths import (
     get_agent_teams_dir,
@@ -589,6 +592,7 @@ class RuntimePromptRail(DeepAgentRail):
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            await self._sync_user_origin_attachment(ctx)
             engine = getattr(getattr(ctx, "agent", None), "context_engine", None)
             register_deferred_tool_catalog_prefix(engine)
             from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
@@ -875,7 +879,10 @@ class RuntimePromptRail(DeepAgentRail):
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"
-        environment_facts = f"- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
+        environment_facts = (
+            f"- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n"
+            f"{shell_facts}"
+        )
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
             environment_heading = "# 运行环境信息" if chinese else "# Runtime Environment Facts"
             published = await self._upsert_prompt_attachment(
@@ -1246,6 +1253,22 @@ class RuntimePromptRail(DeepAgentRail):
         await self._upsert_prompt_attachment(
             ctx, section="git_status", content="\n\n".join(git_lines),
             kind=PromptAttachmentKind.RUNTIME, priority=91,
+        )
+
+    async def _sync_user_origin_attachment(self, ctx: AgentCallbackContext) -> None:
+        if getattr(ctx, "session", None) is None:
+            return
+        get_messages = getattr(getattr(ctx, "context", None), "get_messages", None)
+        envelope = latest_external_user_envelope(get_messages() if callable(get_messages) else None)
+        if envelope is None:
+            await self._clear_prompt_attachment(ctx, section=USER_ORIGIN_ATTACHMENT_SECTION)
+            return
+        await self._upsert_prompt_attachment(
+            ctx,
+            section=USER_ORIGIN_ATTACHMENT_SECTION,
+            content=user_origin_attachment_content(chinese=not self._force_english and self._language == "cn"),
+            kind=PromptAttachmentKind.RUNTIME,
+            priority=96,
         )
 
     async def _upsert_prompt_attachment(

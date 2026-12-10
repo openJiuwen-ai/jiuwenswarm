@@ -28,13 +28,19 @@ import mimetypes
 import re
 from collections.abc import Mapping
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
 from openjiuwen.core.session import InteractiveInput
 from openjiuwen.harness.prompts import resolve_language
-from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_HISTORY_METADATA_KEY
+from openjiuwen.harness.prompts.prompt_attachment_manager import (
+    PROMPT_ATTACHMENT_HISTORY_METADATA_KEY,
+    PromptAttachment,
+    PromptAttachmentKind,
+    hash_prompt_attachment,
+)
 
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_ORIGIN_EXTERNAL,
@@ -58,6 +64,10 @@ _MAX_VISION_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 _MULTIMODAL_IMAGE_WINDOW_STATE = "jiuwenswarm_multimodal_image_window_state"
 _MULTIMODAL_IMAGE_WINDOW_REGISTERED = "jiuwenswarm_multimodal_image_window_registered"
 _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY = "jiuwenswarm_multimodal_image_files"
+USER_ORIGIN_ATTACHMENT_SECTION = "runtime.user_origin"
+USER_ORIGIN_ATTACHMENT_HEADINGS = ("# User Request Origin", "# 用户请求来源")
+_ORDINARY_USER_TYPE = "user input"
+_USER_ORIGIN_ATTRIBUTES = ("type", "origin_kind")
 _USER_MESSAGE_ATTRIBUTES = ("source", "type", "origin_kind", "timestamp", "preferred_response_language")
 _USER_FILE_ATTRIBUTES = ("filename", "path", "original_path", "mime_type", "size_bytes")
 _XML_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -572,7 +582,7 @@ def _read_user_envelope(content: str) -> tuple[dict[str, Any], str, dict[str, An
         return None
     if not isinstance(envelope, dict) or not isinstance(envelope.get("content"), str):
         return None
-    if envelope.get("type") != "user input" or envelope.get("origin_kind") != HOST_USER_ORIGIN_EXTERNAL:
+    if envelope.get("type") != _ORDINARY_USER_TYPE or envelope.get("origin_kind") != HOST_USER_ORIGIN_EXTERNAL:
         return None
     if not all(isinstance(envelope.get(name), str) for name in _USER_MESSAGE_ATTRIBUTES):
         return None
@@ -609,13 +619,16 @@ def _render_user_message_with_context(
     preamble: str,
     tool_context: dict[str, Any],
     native_images: list[dict[str, Any]],
+    *,
+    origin_in_attachment: bool,
 ) -> str:
-    attributes = {
-        name: _xml_text(envelope[name])
-        for name in _USER_MESSAGE_ATTRIBUTES
-        if name not in ("source", "timestamp")
-        and not (name == "preferred_response_language" and envelope[name] == "match")
-    }
+    attributes = {}
+    for name in _USER_MESSAGE_ATTRIBUTES:
+        if name in ("source", "timestamp") or (origin_in_attachment and name in _USER_ORIGIN_ATTRIBUTES):
+            continue
+        if name == "preferred_response_language" and envelope[name] in ("auto", "match"):
+            continue
+        attributes[name] = _xml_text(envelope[name])
     root = ElementTree.Element("request_context", attributes)
     if preamble:
         ElementTree.SubElement(root, "interaction_context").text = _xml_text(preamble)
@@ -662,6 +675,8 @@ def _render_user_message_with_context(
         if key not in rendered_fields and value:
             text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
             ElementTree.SubElement(root, "metadata", {"name": _xml_text(key)}).text = _xml_text(text)
+    if not root.attrib and len(root) == 0:
+        return envelope["content"]
     context = ElementTree.tostring(root, encoding="unicode").replace("\r", "&#13;")
     return f"{context}\n\n{envelope['content']}"
 
@@ -673,6 +688,7 @@ def _project_user_messages_as_xml(
     changed = None
     injected = 0
     current_turn = True
+    origin_in_attachment = _user_origin_is_in_window(messages)
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if not _is_user_message(message):
@@ -695,7 +711,7 @@ def _project_user_messages_as_xml(
                 continue
             injected += count
         else:
-            text = _render_user_message_with_context(*parsed, images)
+            text = _render_user_message_with_context(*parsed, images, origin_in_attachment=origin_in_attachment)
             image_parts, _ = _native_image_parts(images)
             projected = [{"type": "text", "text": text}, *image_parts] if image_parts else text
             injected += len(image_parts)
@@ -768,8 +784,8 @@ def _is_user_message(message: Any) -> bool:
     return message.__class__.__name__ == "UserMessage"
 
 
-def external_user_request_timestamp(messages: Any) -> str | None:
-    """Return the latest ordinary external user's timestamp from raw history."""
+def latest_external_user_envelope(messages: Any) -> dict[str, Any] | None:
+    """Read the latest ordinary external user turn without inspecting attachments."""
     if not isinstance(messages, (list, tuple)):
         return None
 
@@ -781,11 +797,52 @@ def external_user_request_timestamp(messages: Any) -> str | None:
             continue
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
         parsed = _read_user_envelope(content) if isinstance(content, str) else None
-        if parsed is None:
-            return None
-        timestamp = parsed[0].get("timestamp")
-        return timestamp if isinstance(timestamp, str) and timestamp.strip() else None
+        return parsed[0] if parsed is not None else None
     return None
+
+
+def external_user_request_timestamp(messages: Any) -> str | None:
+    """Return the latest ordinary external user's timestamp from raw history."""
+    envelope = latest_external_user_envelope(messages)
+    timestamp = envelope.get("timestamp") if envelope is not None else None
+    return timestamp if isinstance(timestamp, str) and timestamp.strip() else None
+
+
+def user_origin_attachment_content(*, chinese: bool) -> str:
+    """Render the origin fields shared by ordinary external user turns."""
+    heading = USER_ORIGIN_ATTACHMENT_HEADINGS[int(chinese)]
+    return f"{heading}\n\n- type: {_ORDINARY_USER_TYPE}\n- origin_kind: {HOST_USER_ORIGIN_EXTERNAL}"
+
+
+@lru_cache(maxsize=1)
+def _user_origin_attachment_text_by_hash() -> dict[str, str]:
+    expected: dict[str, str] = {}
+    for chinese in (False, True):
+        text = user_origin_attachment_content(chinese=chinese)
+        attachment = PromptAttachment(
+            id=USER_ORIGIN_ATTACHMENT_SECTION, section=USER_ORIGIN_ATTACHMENT_SECTION,
+            session_id="", kind=PromptAttachmentKind.RUNTIME, content=text, content_kind="text/markdown",
+        )
+        expected[hash_prompt_attachment(attachment)] = text
+    return expected
+
+
+def _user_origin_is_in_window(messages: list[Any]) -> bool:
+    """Keep inline origin fields as a fallback when the attachment is unavailable."""
+    expected = _user_origin_attachment_text_by_hash()
+    for message in messages:
+        metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
+        if not isinstance(metadata, Mapping) or not metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
+            continue
+        state = metadata.get("state")
+        if not isinstance(state, Mapping):
+            continue
+        digest = state.get(USER_ORIGIN_ATTACHMENT_SECTION)
+        text = expected.get(digest) if isinstance(digest, str) else None
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        if text and isinstance(content, str) and text in content:
+            return True
+    return False
 
 
 def _append_image_files_to_content(

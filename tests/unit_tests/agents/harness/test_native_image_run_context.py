@@ -92,7 +92,7 @@ async def test_model_window_preserves_plain_user_text_and_context(route, work_im
     assert root.attrib["type"] == "user input"
     assert root.attrib["origin_kind"] == "external_user_authored"
     assert "timestamp" not in root.attrib
-    assert root.attrib["preferred_response_language"] == "auto"
+    assert "preferred_response_language" not in root.attrib
     assert root.find("content") is None
     assert '"timestamp":' in history_query.content
     assert '"preferred_response_language": "auto"' in history_query.content
@@ -125,8 +125,17 @@ async def test_user_message_projection_does_not_change_another_context_on_the_sa
     assert first_window.context_messages[-1].content == original
 
 
-def test_plain_user_text_omits_source_and_preserves_automation_message():
-    turn = UserTurn(text="hello", channel="web", language="en", files={}, origin_kind="external_user_authored")
+@pytest.mark.parametrize(("response_language", "language_attribute"), [
+    (None, ""),
+    ("match", ""),
+    ("en", ' preferred_response_language="en"'),
+    ("zh", ' preferred_response_language="zh"'),
+])
+def test_plain_user_text_omits_source_and_preserves_automation_message(response_language, language_attribute):
+    turn = UserTurn(
+        text="hello", channel="web", language="en", files={}, origin_kind="external_user_authored",
+        envelope_response_language=response_language,
+    )
     user = UserMessage(content=turn.render())
     automation = UserMessage(content=UserTurn(text="scheduled", channel="cron", language="en", files={}).render())
     window = SimpleNamespace(context_messages=[user, automation])
@@ -134,7 +143,8 @@ def test_plain_user_text_omits_source_and_preserves_automation_message():
     projected, injected = prompts.prepare_multimodal_image_context_window(window, [], render_user_xml=True)
 
     assert projected.context_messages[0].content == (
-        '<request_context type="user input" origin_kind="external_user_authored" />\n\nhello'
+        '<request_context type="user input" origin_kind="external_user_authored"'
+        f'{language_attribute} />\n\nhello'
     )
     assert projected.context_messages[1] is automation
     assert injected == 0

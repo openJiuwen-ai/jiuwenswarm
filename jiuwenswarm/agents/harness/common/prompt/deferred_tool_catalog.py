@@ -54,7 +54,9 @@ _SNAPSHOT_INTROS = (
     ),
     (
         (
-            "# Runtime State\n", "# 运行时状态\n", "- cwd", "No current screen/camera image attached;", "本轮没有附带",
+            "# Runtime State\n", "# 运行时状态\n",
+            "# User Request Origin\n", "# 用户请求来源\n",
+            "- cwd", "No current screen/camera image attached;", "本轮没有附带",
             "# A4P Intent Authorization\n", "# A4P 意图授权\n",
             "# A4P Cron Authorization Scope\n", "# A4P 定时任务授权范围\n",
             "Use the task tools when the current work would benefit from tracking progress.",
@@ -224,14 +226,14 @@ def _merge_initial_prefixes(
     env_index, env_content = environment
     # Splitting the environment can replace message objects when it updates
     # batch metadata. Reidentify the already moved catalogue by its text.
-    cat_index = next((
-        index for index, message in enumerate(messages)
-        if message.content == catalogue[1]
-        and (message.metadata or {}).get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY)
-    ), None)
-    if cat_index is None:
+    for cat_index, cat_message in enumerate(messages):
+        if cat_message.content != catalogue[1]:
+            continue
+        if (cat_message.metadata or {}).get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
+            break
+    else:
         return
-    cat_message, env_message = messages[cat_index], messages[env_index]
+    env_message = messages[env_index]
     cat_metadata = cat_message.metadata or {}
     env_metadata = env_message.metadata or {}
     batch = cat_metadata.get("attachment_batch")
@@ -253,7 +255,9 @@ async def _project_catalogue_prefix(context: ModelContext, window: ContextWindow
     messages = list(window.context_messages)
     compaction_id = getattr(context, "summary_compaction_id", None)
     catalogue = _move_initial_attachment(messages, compaction_id, _CATALOGUE_SECTION, PromptAttachmentKind.TOOL)
-    environment = _move_initial_attachment(messages, compaction_id, RUNTIME_ENVIRONMENT_SECTION, PromptAttachmentKind.RUNTIME)
+    environment = _move_initial_attachment(
+        messages, compaction_id, RUNTIME_ENVIRONMENT_SECTION, PromptAttachmentKind.RUNTIME,
+    )
     if catalogue is not None and environment is not None:
         _merge_initial_prefixes(messages, catalogue, environment)
 
