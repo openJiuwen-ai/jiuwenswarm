@@ -54,7 +54,7 @@ _SNAPSHOT_INTROS = (
     ),
     (
         (
-            "# Runtime State\n", "# 运行时状态\n", "- cwd", "No current screen/camera image attached;", "本轮没有附带",
+            "# Runtime State\n", "# 运行时状态\n", "# User Request Origin\n", "# 用户请求来源\n", "- cwd", "No current screen/camera image attached;", "本轮没有附带",
             "# A4P Intent Authorization\n", "# A4P 意图授权\n",
             "# A4P Cron Authorization Scope\n", "# A4P 定时任务授权范围\n",
             "Use the task tools when the current work would benefit from tracking progress.",
