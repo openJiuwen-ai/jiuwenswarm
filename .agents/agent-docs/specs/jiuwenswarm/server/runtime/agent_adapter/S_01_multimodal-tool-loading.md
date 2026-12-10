@@ -51,9 +51,9 @@ files:
 
 ## 模型请求中的用户消息
 
-内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息渲染为 `<user_message>`。来源、消息类型和用户来源标记放在根节点属性中，用户原话放在 `<content>`；显式指定的回复语言也放在根节点属性中，`preferred_response_language=match` 省略。请求时间放在动态 `runtime.setting` 附件的“当前请求时间”字段，不在用户消息 XML 中重复携带。上传文档、图片和用户明确指定的 Skill 有值时，分别渲染为 `files_updated_by_user`、`images` 和 `skills_to_use` 子块。会话历史继续保存带时间和 `preferred_response_language=match` 的原 JSON 信封，供权限和记忆逻辑读取。来源仍表示渠道，消息类型仍区分普通用户输入等消息类别；本次保留这两个属性。
+内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息拆为 `<request_context>` 元信息和其后的原始用户正文。元信息保留消息类型和用户来源标记，省略渠道属性 `source`、默认回复语言 `match` 和时间戳。显式回复语言仍保留。请求时间由 `runtime.setting` 附件携带。上传文件、图片引用和用户指定的 Skill 在请求元信息中分别保留为 `files_updated_by_user`、`images` 和 `skills_to_use`。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
 
-原生图片块和 XML 文本在同一条用户消息中按顺序发送。本轮纯文本消息无法解析为 XML 时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息中的 `images` 和 `image_tool_context`。系统动态附件保留现有分组和消息位置。
+原生图片块和用户文本在同一条用户消息中按顺序发送。本轮输入无法识别为普通用户信封时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息的请求元信息中的 `images` 和 `image_tool_context`。系统动态附件的顺序见[渐进式工具发现规约](../../../agents/harness/common/tools/S_01_tool-discovery-language.md)。
 
 ## 生命周期和失败行为
 
@@ -77,5 +77,5 @@ SDK 按文档根复用 Runtime，首份模型与授权配置持续有效。Rail 
 - 开关热更新和实例参数刷新：`tests/unit_tests/agentserver/test_multimodal_capability_hot_reload.py`。
 - Spec 全量重载与失败回滚：`tests/unit_tests/agentserver/test_code_spec_reload.py`。
 - 配置解析和 ownership：`tests/unit_tests/agents/harness/test_multimodal_config.py`、`tests/unit_tests/agentserver/test_deep_adapter_tool_ownership.py`。
-- 用户消息 XML、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
+- 用户原文与请求元信息、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
 - 内置记忆 SDK 装配、目录和身份边界、配置变更重建：`tests/unit_tests/agentserver/memory/test_jiuwen_rail_builder.py`。

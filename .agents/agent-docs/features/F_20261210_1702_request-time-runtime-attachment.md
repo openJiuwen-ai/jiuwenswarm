@@ -36,3 +36,13 @@ author_email: yanzhijun5@huawei.com
 - `tests/unit_tests/agents/harness/test_native_image_run_context.py` 检查模型侧 XML 移除时间与 `match`，并确认原始历史仍保存两者。
 - `tests/unit_tests/agentserver/test_system_prompt_restructure.py::test_runtime_setting_attachment_carries_current_external_user_timestamp` 检查请求时间进入 `runtime.setting`。
 - 执行 `PYTHONPATH=. .venv/bin/python -m pytest -q -o addopts= -o log_cli=false --asyncio-mode=auto --tb=short tests/unit_tests/agents/harness/test_native_image_run_context.py tests/unit_tests/agentserver/test_system_prompt_restructure.py tests/unit_tests/server/test_user_turn.py tests/unit_tests/agents/harness/common/prompt/test_output_language_rules.py`：228 项通过。
+
+## 后续调整
+
+普通用户消息改为 `<request_context>` 元信息后跟用户原文，省略 `source` 和包住正文的 `<user_message>`。保留 `type`、`origin_kind`、上传文件、用户指定的 Skill 和原生图片。历史信封继续承载宿主侧的原始字段。
+
+内置 Work/Code 将平台和 Shell 能力从 `runtime.setting` 拆到 `runtime.environment`。模型窗口仅前置能按 section 哈希核对的初始环境附件。内置 Skills、项目指令、路径、请求时间、Git 状态和后续增量留在题后。
+
+定向回归 275 项通过，覆盖模型窗口顺序、会话中更新、原生图像、自动任务信封兼容和 Work/Code 评测模式下的默认工具目录。工具描述语言的一组已知基线用例未纳入这次回归。
+
+同一初始快照中的默认延迟工具目录和运行环境在模型窗口合为一条附件，目录排在环境前。合并时同步快照批次的消息数。分组、非分组和压缩恢复用例均核对合并后的顺序、Core 历史未被改写和后续增量留在题后。
