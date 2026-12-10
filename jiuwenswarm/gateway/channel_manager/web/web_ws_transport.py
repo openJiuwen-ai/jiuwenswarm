@@ -49,6 +49,23 @@ from jiuwenswarm.common.ws_diagnostics import (
 
 logger = logging.getLogger(__name__)
 
+
+def _interrupt_result_is_processing(payload: Any) -> bool:
+    """``chat.interrupt_result`` 是否代表会话仍在执行。
+
+    定向取消的回执不代表会话空闲：目标已结束（``code=TARGET_NOT_RUNNING``）或
+    只取消了目标、同 session 仍有其它执行（``has_active_task=True``）时，后端并未
+    停止会话，不能把 ``is_processing`` 置 false。
+    """
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("code") == "TARGET_NOT_RUNNING":
+        return True
+    if payload.get("has_active_task") is True:
+        return True
+    return payload.get("intent", "cancel") in ("pause", "supplement", "resume")
+
+
 _WEB_CONNECTION_USER_ID_ATTR = "_web_connection_user_id"
 
 _HANDLER_BEFORE_CALLBACK_METHODS = frozenset({ReqMethod.CHAT_SEND.value})
@@ -1129,8 +1146,7 @@ class WebWsTransport(BaseWsChannel):
 
         # interrupt_result 根据 intent 决定 is_processing 状态
         if event_name == "chat.interrupt_result":
-            intent = payload.get("intent", "cancel") if isinstance(payload, dict) else "cancel"
-            is_processing = intent in ("pause", "supplement", "resume")
+            is_processing = _interrupt_result_is_processing(payload)
             # 同步更新 busy 映射
             if msg.session_id:
                 self._session_busy[msg.session_id] = is_processing

@@ -291,8 +291,9 @@ def test_stream_task_is_cancellable_and_leaves_no_residue(dp, server, monkeypatc
         await asyncio.wait_for(started.wait(), timeout=5)   # 确保已进入流式
         entries = server._session_stream_tasks.get("s-cancel") or {}
         assert entries, "流式进行中，任务表里应有登记"
-        for stream_task, stop_event in list(entries.items()):
-            stop_event.set()
+        for stream_task, entry in list(entries.items()):
+            assert entry.request_id == req.request_id, "登记项必须记录本次执行的请求身份"
+            entry.stop_event.set()
             stream_task.cancel()
         cancelled = False
         try:

@@ -89,6 +89,76 @@ async def _cleanup_client_disconnect_session_runtime(ctx, request: AgentRequest)
         _plan_active_sessions.discard(session_id)
 
 
+def _cancel_target_request_ids(params: dict[str, Any]) -> set[str]:
+    """取消请求携带的目标执行身份；空集合 = 未提供身份，沿用会话级语义。"""
+    targets: set[str] = set()
+    single = params.get("request_id")
+    if isinstance(single, str) and single.strip():
+        targets.add(single.strip())
+    many = params.get("request_ids")
+    if isinstance(many, (list, tuple, set, frozenset)):
+        targets.update(
+            item.strip()
+            for item in many
+            if isinstance(item, str) and item.strip()
+        )
+    return targets
+
+
+def _build_interrupt_result_response(
+    request: AgentRequest,
+    *,
+    intent: str,
+    success: bool,
+    message: str,
+    code: str = "",
+    has_active_task: bool | None = None,
+) -> AgentResponse:
+    """构造 ``chat.interrupt_result`` 响应（与 team 短路同形）。"""
+    payload: dict[str, Any] = {
+        "event_type": "chat.interrupt_result",
+        "intent": intent,
+        "success": success,
+        "message": message,
+    }
+    if code:
+        payload["code"] = code
+    if has_active_task is not None:
+        payload["has_active_task"] = has_active_task
+    return AgentResponse(
+        request_id=request.request_id,
+        channel_id=request.channel_id,
+        ok=True,
+        payload=payload,
+        metadata=request.metadata,
+    )
+
+
+async def _send_interrupt_result(
+    ctx: RequestContext,
+    request: AgentRequest,
+    *,
+    intent: str,
+    success: bool,
+    message: str,
+    code: str = "",
+    has_active_task: bool | None = None,
+) -> AgentResponse:
+    """下发 ``chat.interrupt_result`` 并返回同一响应对象。"""
+    response = _build_interrupt_result_response(
+        request,
+        intent=intent,
+        success=success,
+        message=message,
+        code=code,
+        has_active_task=has_active_task,
+    )
+    await ctx.sink.send_wire(
+        encode_agent_response_for_wire(response, response_id=request.request_id)
+    )
+    return response
+
+
 def _build_team_interrupt_response(
     request: AgentRequest,
     *,
@@ -102,17 +172,11 @@ def _build_team_interrupt_response(
     (interface.py:2086) — event_type/intent/success/message — without reaching
     into that class's protected API from a handler module (G.CLS.11).
     """
-    return AgentResponse(
-        request_id=request.request_id,
-        channel_id=request.channel_id,
-        ok=True,
-        payload={
-            "event_type": "chat.interrupt_result",
-            "intent": intent,
-            "success": success,
-            "message": message,
-        },
-        metadata=request.metadata,
+    return _build_interrupt_result_response(
+        request,
+        intent=intent,
+        success=success,
+        message=message,
     )
 
 
@@ -377,35 +441,103 @@ async def handle_chat_cancel_dispatch(ctx: RequestContext) -> None:
     request = ctx.request
     # 中断请求：根据 intent 决定是否取消流式任务
     sid = request.session_id or "default"
-    intent = request.params.get("intent", "cancel") if isinstance(request.params, dict) else "cancel"
+    params = request.params if isinstance(request.params, dict) else {}
+    intent = params.get("intent", "cancel")
     cleanup_after_cancel = _is_client_disconnect_cancel_request(request)
+    # 断开连接的取消按连接语义清理整个 session runtime，与执行身份无关；
+    # 其余取消只要携带目标身份，就只能影响目标那次执行。
+    cancel_targets = set() if cleanup_after_cancel else _cancel_target_request_ids(params)
 
     # 只有 cancel/supplement 才取消流式任务
     # pause/resume 不取消，因为任务仍在运行（pause 在 checkpoint 阻塞，resume 解除阻塞）
     stream_tasks: list[asyncio.Task] = []
+    # 下游 _handle_cancel 的清理（team runtime / session task / adapter abort）都是
+    # 会话级的，只有「存活的执行全是目标」时才允许走到它，否则会误伤同 session 的
+    # 其它执行。
+    allow_session_cancel = True
     if intent in ("cancel", "supplement"):
         entries = ctx.services.session_stream_tasks.get(sid, {})
-        for stream_task, stream_stop_event in list(entries.items()):
-            if stream_task.done():
-                continue
+        live_entries = [
+            (stream_task, entry)
+            for stream_task, entry in list(entries.items())
+            if not stream_task.done()
+        ]
+        if cancel_targets:
+            matched = [
+                (stream_task, entry)
+                for stream_task, entry in live_entries
+                if entry.request_id in cancel_targets
+            ]
+            if not matched and live_entries:
+                # 目标已结束、仍有其它执行在跑：只回执，绝不碰当前执行。
+                logger.info(
+                    "[AgentWebSocketServer] cancel: 目标执行不在运行: session_id=%s "
+                    "intent=%s targets=%s active=%s",
+                    sid,
+                    intent,
+                    sorted(cancel_targets),
+                    sorted(entry.request_id for _, entry in live_entries),
+                )
+                await _send_interrupt_result(
+                    ctx,
+                    request,
+                    intent=intent,
+                    success=False,
+                    message="目标执行已结束或不存在",
+                    code="TARGET_NOT_RUNNING",
+                    has_active_task=True,
+                )
+                return
+            # 无命中且登记表为空：没有可误伤的已登记执行，回落 _handle_cancel。
+            # 非流式 unary、流式请求登记前的窗口都不在表里，只凭表判定
+            # 「目标不在运行」会让它们再也停不下来。
+            if not matched:
+                logger.info(
+                    "[AgentWebSocketServer] cancel: 目标未登记为流任务，按会话级语义执行: "
+                    "session_id=%s intent=%s targets=%s",
+                    sid,
+                    intent,
+                    sorted(cancel_targets),
+                )
+            allow_session_cancel = len(matched) == len(live_entries)
+        else:
+            matched = live_entries
+        for stream_task, entry in matched:
             logger.info(
-                "[AgentWebSocketServer] cancel: 终止 session 流式任务: session_id=%s intent=%s",
+                "[AgentWebSocketServer] cancel: 终止 session 流式任务: session_id=%s "
+                "intent=%s request_id=%s targets=%s",
                 sid,
                 intent,
+                entry.request_id,
+                sorted(cancel_targets) if cancel_targets else "-",
             )
-            stream_stop_event.set()
+            entry.stop_event.set()
             stream_task.cancel()
             stream_tasks.append(stream_task)
 
     cancel_response: AgentResponse | None = None
     try:
-        # 专门处理 cancel，复用已有 agent（不再 fallthrough 到 _handle_unary）
-        # allow_create=False：找不到已有 agent 时不 fallback 新建（见 _handle_cancel docstring）。
-        cancel_response = await _handle_cancel(
-            ctx,
-            allow_create=False,
-            send_response=not cleanup_after_cancel,
-        )
+        if allow_session_cancel:
+            # 专门处理 cancel，复用已有 agent（不再 fallthrough 到 _handle_unary）
+            # allow_create=False：找不到已有 agent 时不 fallback 新建（见 _handle_cancel docstring）。
+            cancel_response = await _handle_cancel(
+                ctx,
+                allow_create=False,
+                send_response=not cleanup_after_cancel,
+            )
+        else:
+            # 只取消了命中目标的执行；同 session 仍有非目标的存活执行，
+            # 不能做会话级清理，直接回执目标已取消。带 TARGET_CANCEL_PARTIAL
+            # 让调用方知道这不是会话级取消（team/adapter 层 round 不在此中断）。
+            cancel_response = await _send_interrupt_result(
+                ctx,
+                request,
+                intent=intent,
+                success=True,
+                message="目标执行已取消，同会话仍有其它执行",
+                code="TARGET_CANCEL_PARTIAL",
+                has_active_task=True,
+            )
     finally:
         if stream_tasks:
             results = await asyncio.gather(*stream_tasks, return_exceptions=True)
