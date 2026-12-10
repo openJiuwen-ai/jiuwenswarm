@@ -2,16 +2,17 @@
 """YAML timeout values reach core without creating default per-tool entries."""
 
 from importlib.resources import files
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
 from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
-from openjiuwen.core.foundation.tool.timeout import SubagentTimeouts
 from openjiuwen.core.foundation.tool import ToolCard, McpToolCard
 from openjiuwen.core.foundation.tool.mcp.base import mcp_model_tool_name
 from openjiuwen.core.single_agent.ability_manager import AbilityManager
+from openjiuwen.harness.browser_task_deadline import browser_task_budget_s
 from openjiuwen.harness.schema.config import DeepAgentConfig
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
 
@@ -21,6 +22,9 @@ def test_omitted_config_preserves_all_tool_defaults():
     assert config.tool_call_timeouts.tools == {}
     assert config.tool_call_timeouts.mcp == {}
     assert config.subagent_timeouts == {}
+    parent = SimpleNamespace(deep_config=config)
+    assert browser_task_budget_s(parent, "simple") == 300
+    assert browser_task_budget_s(parent, "complex") == 600
 
 
 @pytest.mark.parametrize("subagents", [
@@ -95,15 +99,14 @@ subagents:
   browser_agent: {simple_task_timeout_s: 900, complex_task_timeout_s: 1800}
   cua_agent: {simple_task_timeout_s: 3, task_timeout_s: 77}
 """)
-    if "simple_task_timeout_s" not in SubagentTimeouts.model_fields:
-        # Pinned SDKs without tiers must not silently accept an ineffective override.
-        with pytest.raises(ValueError, match="SDK with browser deadline support"):
-            deep_agent_timeout_kwargs(react)
-        return
     spec = DeepAgentSpec(**deep_agent_timeout_kwargs(react))
-    entries = DeepAgentSpec.model_validate_json(spec.model_dump_json()).subagent_timeouts
+    restored = DeepAgentSpec.model_validate_json(spec.model_dump_json())
+    entries = restored.subagent_timeouts
     assert entries["browser_agent"].model_dump() == {"simple_task_timeout_s": 900, "complex_task_timeout_s": 1800}
     assert entries["cua_agent"].model_dump() == {"task_timeout_s": 77}
+    parent = SimpleNamespace(deep_config=restored)
+    assert browser_task_budget_s(parent, "simple") == 900
+    assert browser_task_budget_s(parent, "complex") == 1800
 
 
 def test_packaged_template_runs_on_an_sdk_without_tier_support(monkeypatch):
