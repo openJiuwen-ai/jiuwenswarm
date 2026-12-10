@@ -95,6 +95,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 import httpx
 import requests
@@ -151,6 +152,7 @@ _MODELARK_MAX_POLL_SECONDS = 300
 _MODELARK_MAX_REFERENCE_IMAGES = 14
 
 _DASHSCOPE_HOST = re.compile(r"^dashscope(-intl)?\.aliyuncs\.com$", re.IGNORECASE)
+# Model Studio documents <workspace-id or token-plan>.<region>.maas.aliyuncs.com.
 _MODEL_STUDIO_MAAS_HOST = re.compile(r"^[a-z0-9-]+\.[a-z0-9-]+\.maas\.aliyuncs\.com$", re.IGNORECASE)
 _DASHSCOPE_CN_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_INTL_BASE = "https://dashscope-intl.aliyuncs.com/api/v1"
@@ -262,7 +264,11 @@ class ImageOptions:
 
 
 def _host_of(api_base: str) -> str:
-    return re.sub(r"^https?://", "", api_base.strip(), flags=re.IGNORECASE).split("/", 1)[0].split(":", 1)[0]
+    base = api_base.strip()
+    try:
+        return urlsplit(base if "://" in base else f"//{base}").hostname or ""
+    except ValueError:
+        return ""
 
 
 def backend_from_protocol(protocol: str, api_base: str) -> str | None:
@@ -1073,9 +1079,11 @@ def dashscope_generation_base(api_base: str) -> str:
     base = api_base.strip().rstrip("/")
     if not base:
         return _DASHSCOPE_CN_BASE
-    if _MODEL_STUDIO_MAAS_HOST.fullmatch(_host_of(base)):
-        return re.sub(r"/(?:compatible-mode/v1|apps/anthropic)$", "/api/v1", base)
-    if _DASHSCOPE_HOST.match(_host_of(base)) and not re.search(r"/api/v\d+$", base):
+    host = _host_of(base)
+    if _MODEL_STUDIO_MAAS_HOST.fullmatch(host):
+        parsed = urlsplit(base if "://" in base else f"https://{base}")
+        return parsed._replace(path="/api/v1", query="", fragment="").geturl()
+    if _DASHSCOPE_HOST.fullmatch(host) and not re.search(r"/api/v\d+$", base):
         return _DASHSCOPE_INTL_BASE if "dashscope-intl" in base.lower() else _DASHSCOPE_CN_BASE
     return base
 

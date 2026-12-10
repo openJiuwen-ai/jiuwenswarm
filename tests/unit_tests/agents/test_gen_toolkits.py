@@ -587,6 +587,8 @@ _WORKSPACE = "https://workspace-id.cn-beijing.maas.aliyuncs.com"
         ("", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "dashscope"),
         ("", f"{_TOKEN_PLAN}/compatible-mode/v1", "dashscope"),
         ("", f"{_WORKSPACE}/api/v1", "dashscope"),
+        ("", "https://single.maas.aliyuncs.com/v1", None),
+        ("", "https://team.workspace.cn-beijing.maas.aliyuncs.com/v1", None),
         ("", "https://coding-intl.dashscope.aliyuncs.com/v1", None),
         ("", "http://127.0.0.1:8091/v1", None),  # a local server is only vLLM-Omni when the 协议 says so
     ],
@@ -602,6 +604,10 @@ def test_detect_new_backends(monkeypatch, protocol, base, expected):
         ("https://dashscope.aliyuncs.com/compatible-mode/v1", _DS_CN),
         ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/", _DS_INTL),
         (_DS_INTL, _DS_INTL),
+        (_TOKEN_PLAN, f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_TOKEN_PLAN}/v1", f"{_TOKEN_PLAN}/api/v1"),
+        (f"{_WORKSPACE}:8443/compatible-mode", f"{_WORKSPACE}:8443/api/v1"),
+        (f"{_WORKSPACE}/other/path", f"{_WORKSPACE}/api/v1"),
         (f"{_TOKEN_PLAN}/compatible-mode/v1/", f"{_TOKEN_PLAN}/api/v1"),
         (f"{_TOKEN_PLAN}/api/v1", f"{_TOKEN_PLAN}/api/v1"),
         (f"{_WORKSPACE}/apps/anthropic", f"{_WORKSPACE}/api/v1"),
@@ -611,6 +617,34 @@ def test_detect_new_backends(monkeypatch, protocol, base, expected):
 )
 def test_dashscope_base(configured, expected):
     assert gt.dashscope_generation_base(configured) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile,expected_profile,expected_base", [
+    ("", "dashscope", f"{_TOKEN_PLAN}/api/v1"),
+    ("dashscope", "dashscope", f"{_TOKEN_PLAN}/api/v1"),
+    ("generic", "generic", f"{_TOKEN_PLAN}/v1"),
+])
+async def test_legacy_image_tool_configures_agent_core(monkeypatch, tmp_path, profile, expected_profile, expected_base):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from openjiuwen.core.foundation import llm
+    from jiuwenswarm.agents.harness.common.tools import image_tools
+    from jiuwenswarm.common import config
+
+    settings = {"client_provider": "OpenAI", "model_name": "qwen-image-3.0-pro",
+                "api_key": "test-key", "api_base": f"{_TOKEN_PLAN}/v1", "endpoint_profile": profile}
+    monkeypatch.setattr(config, "get_config", lambda: {"models": {"image_gen": {"model_client_config": settings}}})
+    monkeypatch.setattr(image_tools, "get_agent_workspace_dir", lambda: tmp_path)
+    client_config = Mock()
+    monkeypatch.setattr(llm, "ModelClientConfig", client_config)
+    generate = AsyncMock(return_value=SimpleNamespace(images_base64=[base64.b64encode(_PNG)]))
+    monkeypatch.setattr(llm, "Model", Mock(return_value=SimpleNamespace(generate_image=generate)))
+    result = await image_tools._invoke_model_image_generation("a fox")
+    assert Path(result["image_path"]).read_bytes() == _PNG
+    assert client_config.call_args.kwargs["endpoint_profile"] == expected_profile
+    assert client_config.call_args.kwargs["api_base"] == expected_base
 
 
 def _ds_video_handler(statuses: list[str], *, rejected_host: str = "") -> Handler:
