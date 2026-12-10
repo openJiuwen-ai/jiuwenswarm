@@ -4670,10 +4670,11 @@ class JiuWenSwarm:
                 rid or "",
             )
             finalized_assistant_message = assistant_message
-        if finalized_assistant_message and (
-            finalized_assistant_message != assistant_message
-            or (suppress_a2ui_stream and not degraded_empty_response_emitted)
-        ):
+        needs_suppressed_resend = suppress_a2ui_stream and not degraded_empty_response_emitted
+        should_emit_finalized = (
+            finalized_assistant_message != assistant_message or needs_suppressed_resend
+        )
+        if finalized_assistant_message and should_emit_finalized:
             self._append_history_record(
                 request=request,
                 session_id=session_id,
