@@ -305,6 +305,18 @@ _HIGH_FREQ_RETURN_TYPES: dict[str, str] = {
 }
 
 
+def _return_type_for_card(name: str, schema: Mapping[str, Any]) -> str:
+    """Return the model-facing result type for a live tool-card schema."""
+    if name == "tool_search":
+        properties = schema.get("properties")
+        if isinstance(properties, Mapping) and "operation" in properties:
+            # JiuwenSwarm's optimized catalogue serializes its listing/schema
+            # response as text; openJiuwen's legacy progressive search returns
+            # the structured query/results/count object instead.
+            return "string"
+    return _HIGH_FREQ_RETURN_TYPES.get(name, "any")
+
+
 class PTCTypeDeclarationGenerator:
     """Stateless converter from AbilityManager tool cards to PTC partition & TS signatures."""
 
@@ -363,8 +375,8 @@ class PTCTypeDeclarationGenerator:
             if desc:
                 lines.append(f"  /** {desc} */")
             fn_name = name if is_valid_js_identifier(name) else f"[{format_js_key(name)}]"
-            ret_ts = _HIGH_FREQ_RETURN_TYPES.get(name, "any")
             props = schema.get("properties") if isinstance(schema, Mapping) else None
+            ret_ts = _return_type_for_card(name, schema)
             if isinstance(props, Mapping) and props:
                 args_ts = _json_schema_to_ts(schema, depth=1)
                 required = set(schema.get("required") or [])
