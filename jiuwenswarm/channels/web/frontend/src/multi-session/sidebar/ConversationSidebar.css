@@ -1087,3 +1087,69 @@
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+
+.conversation-project-directories {
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 35vh;
+  overflow: auto;
+}
+
+.conversation-project-directories__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conversation-project-directories__row input {
+  min-width: 0;
+}
+
+.conversation-project-directories__button {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+.conversation-project-directories {
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 8px;
+}
+
+.conversation-project-directories__row {
+  min-height: 36px;
+}
+
+.conversation-project-directories__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-project-directories__status {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-secondary);
+}
+
+.conversation-project-directories__primary {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.conversation-project-directories__add {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conversation-path-dialog__actions .conversation-project-remove-action {
+  margin-inline-end: auto;
+  color: var(--color-feedback-danger);
+}

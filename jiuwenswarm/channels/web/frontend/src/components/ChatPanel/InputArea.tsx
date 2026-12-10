@@ -56,7 +56,7 @@ import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal'
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
-import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
+import { ProjectDirectoryList } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
   AGENT_MODE_OPTIONS,
@@ -135,8 +135,6 @@ import { Select } from '../ui/Select/Select';
 import { ExtensionIcon } from '../ConnectorMarket/icons';
 import {
   isLikelyAbsolutePath,
-  isProjectDirectoryPickerSupported,
-  selectProjectDirectory,
 } from '../../features/workspace/projectDirectoryPicker';
 import {
   getClipboardFilePicks,
@@ -147,6 +145,7 @@ import {
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
+import { findSessionProject } from '../../features/workspace/projectTypes';
 import { getInputProjectOptions, isDefaultInputProject } from './projectSelection';
 import {
   canRetryAttachmentDraft,
@@ -898,10 +897,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [workMenuOpen, setWorkMenuOpen] = useState<'project' | null>(null);
   const [workDialogOpen, setWorkDialogOpen] = useState(false);
   const [projectNameDraft, setProjectNameDraft] = useState('');
+  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
   const [projectDirDraft, setProjectDirDraft] = useState('');
   const [projectDirError, setProjectDirError] = useState<string | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
-  const [projectCreateMode, setProjectCreateMode] = useState<ProjectCreateMode>('blank');
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [groupRuntimeNotice, setGroupRuntimeNotice] = useState<string | null>(null);
@@ -1762,17 +1761,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasInputProjectOptions = useMemo(() => getInputProjectOptions(projects).length > 0, [projects]);
 
   const displayedProject = useMemo<ProjectInfo | null>(() => {
-    if (
-      activeSession?.project_id &&
-      activeSession.project_id !== 'default' &&
-      activeSession.project_id !== 'default_code'
-    ) {
-      const matched = projects.find((project) => project.project_id === activeSession.project_id);
-      if (matched && !isDefaultProject(matched)) return matched;
-    }
+    const matched = activeSession ? findSessionProject(projects, activeSession) : undefined;
+    if (matched && !isDefaultProject(matched)) return matched;
     if (activeSession?.project_dir) {
-      const matched = projects.find((project) => project.project_dir === activeSession.project_dir);
-      if (matched && !isDefaultProject(matched)) return matched;
       const path = activeSession.project_dir || '';
       return {
         project_id: activeSession.project_id || path,
@@ -4221,62 +4212,26 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [isModeMenuOpen]);
 
-  const openProjectCreateDialog = useCallback(
-    async (mode: ProjectCreateMode) => {
-      setProjectDirError(null);
-      setProjectCreateMode(mode);
-      setWorkMenuOpen(null);
-
-      if (mode === 'blank') {
-        setProjectNameDraft('');
-        setProjectDirDraft('');
-        setWorkDialogOpen(true);
-        return;
-      }
-
-      if (!isProjectDirectoryPickerSupported()) {
-        setProjectNameDraft('');
-        setProjectDirDraft('');
-        setWorkDialogOpen(true);
-        return;
-      }
-
-      const result = await selectProjectDirectory();
-      if (!result.ok) {
-        if (result.reason !== 'cancelled') {
-          setProjectNameDraft('');
-          setProjectDirDraft('');
-          setWorkDialogOpen(true);
-          setProjectDirError(
-            result.reason === 'unsupported'
-              ? t('multiSession.project.directoryPickerUnsupported')
-              : result.message || t('multiSession.project.directoryPickerFailed'),
-          );
-        }
-        return;
-      }
-
-      try {
-        await createProject(result.name, result.path);
-      } catch (error) {
-        const errorKey = projectCreateErrorKey(error);
-        setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
-      }
-    },
-    [createProject, t],
-  );
+  const openProjectCreateDialog = useCallback(() => {
+    setProjectDirError(null);
+    setAdditionalDirs([]);
+    setWorkMenuOpen(null);
+    setProjectNameDraft('');
+    setProjectDirDraft('');
+    setWorkDialogOpen(true);
+  }, []);
 
   const handleAddProjectDir = useCallback(async () => {
     const name = projectNameDraft.trim();
-    const projectDir = projectCreateMode === 'blank' ? '' : projectDirDraft.trim();
-    if (!name || (projectCreateMode === 'existing' && !projectDir)) return;
+    const projectDir = projectDirDraft.trim();
+    if (!name) return;
     setProjectDirError(null);
-    if (projectDir && (!isLikelyAbsolutePath(projectDir) || projectDir.startsWith('~/'))) {
+    if ([projectDir, ...additionalDirs].some((path) => path.trim() && !isLikelyAbsolutePath(path))) {
       setProjectDirError(t('multiSession.project.absolutePathError'));
       return;
     }
     try {
-      await createProject(name, projectDir);
+      await createProject(name, projectDir, additionalDirs.filter((path) => path.trim()));
       setProjectNameDraft('');
       setProjectDirDraft('');
       setWorkDialogOpen(false);
@@ -4284,7 +4239,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const errorKey = projectCreateErrorKey(error);
       setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
     }
-  }, [createProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
+  }, [createProject, additionalDirs, projectNameDraft, projectDirDraft, t]);
 
   const currentMode =
     modeOptions.find((item) => item.value === mode) ??
@@ -6163,14 +6118,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       data-testid="chat-panel-work-select-menu"
                     >
                       {!hasInputProjectOptions ? (
-                        <ProjectCreateMenu
-                          onCreate={(mode) => {
-                            void openProjectCreateDialog(mode);
-                          }}
-                          itemClassName="chat-work-select__option chat-work-select__option--compact"
-                          blankIcon={<WorkIcon name="add" />}
-                          existingIcon={<WorkIcon name="folder" />}
-                        />
+                        <ProjectCreateOption onCreate={openProjectCreateDialog} />
                       ) : (
                         <>
                           <label className="chat-work-select__search-wrap">
@@ -6213,11 +6161,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               </div>
                             ) : null}
                           </div>
-                          <ProjectAddSubmenu
-                            onCreate={(mode) => {
-                              void openProjectCreateDialog(mode);
-                            }}
-                          />
+                          <ProjectCreateOption onCreate={openProjectCreateDialog} />
                         </>
                       )}
                     </div>
@@ -6267,9 +6211,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <WorkIcon name="close" />
                 </button>
                 <div className="chat-work-dialog__title" data-testid="chat-panel-work-dialog-title">
-                  {projectCreateMode === 'existing'
-                    ? t('multiSession.project.selectExisting')
-                    : t('multiSession.project.createBlank')}
+                  {t('multiSession.project.createBlank')}
                 </div>
                 <input
                   className="chat-work-dialog__input"
@@ -6279,16 +6221,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   placeholder={t('multiSession.project.namePlaceholder')}
                   autoFocus
                 />
-                {projectCreateMode === 'existing' ? (
-                  <input
-                    className="chat-work-dialog__input"
-                    data-testid="chat-panel-work-dialog-path-input"
-                    data-variant="existing"
-                    value={projectDirDraft}
-                    onChange={(event) => setProjectDirDraft(event.target.value)}
-                    placeholder={t('multiSession.project.pathPlaceholder')}
-                  />
-                ) : null}
+                <ProjectDirectoryList primary={projectDirDraft} onPrimaryChange={setProjectDirDraft}
+                  primaryTestId="chat-panel-work-dialog-path-input"
+                  directories={additionalDirs} onChange={setAdditionalDirs} />
                 {projectDirError ? (
                   <div className="chat-work-dialog__error" data-testid="chat-panel-work-dialog-error">
                     {projectDirError}
@@ -6310,7 +6245,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <button
                     type="submit"
                     data-testid="chat-panel-work-dialog-confirm"
-                    disabled={!projectNameDraft.trim() || (projectCreateMode === 'existing' && !projectDirDraft.trim())}
+                    disabled={!projectNameDraft.trim()}
                   >
                     {t('multiSession.project.confirm')}
                   </button>
@@ -6514,30 +6449,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 });
 
-function ProjectAddSubmenu({ onCreate }: { onCreate: (mode: ProjectCreateMode) => void }) {
+function ProjectCreateOption({ onCreate }: { onCreate: () => void }) {
   const { t } = useTranslation();
   return (
-    <div className="chat-work-select__add" role="none" data-testid="chat-panel-work-select-add">
-      <button
-        type="button"
-        className="chat-work-select__option chat-work-select__option--compact"
-        role="menuitem"
-        data-testid="chat-panel-work-select-add-trigger"
-        aria-haspopup="menu"
-      >
-        <WorkIcon name="add" />
-        <span>{t('multiSession.project.addNewProject')}</span>
-        <WorkIcon name="arrow" className="chat-work-select__arrow" />
-      </button>
-      <div className="chat-work-select__submenu" role="menu">
-        <ProjectCreateMenu
-          onCreate={onCreate}
-          itemClassName="chat-work-select__option chat-work-select__option--compact"
-          blankIcon={<WorkIcon name="add" />}
-          existingIcon={<WorkIcon name="folder" />}
-        />
-      </div>
-    </div>
+    <button
+      type="button"
+      className="chat-work-select__option chat-work-select__option--compact"
+      role="menuitem"
+      aria-haspopup="dialog"
+      data-testid="chat-panel-work-select-add-trigger"
+      onClick={onCreate}
+    >
+      <WorkIcon name="add" />
+      <span>{t('multiSession.project.createBlank')}</span>
+    </button>
   );
 }
 

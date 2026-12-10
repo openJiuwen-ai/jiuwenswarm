@@ -137,11 +137,7 @@ interface CronTaskDrawerProps {
 const fieldClass =
   'w-full rounded-md border-input bg-card px-3 py-1.5 text-sm text-text outline-none disabled:cursor-not-allowed disabled:opacity-50';
 
-// 后端存在两条"默认项目"记录（project_id 分别为 'default'/'default_code'，对应普通/代码工作模式），
-// 二者 project_dir 均为空串，与"未选项目"状态的 value（也是空串）完全相同，SimpleSelect 无法区分
-// "选中了默认项目"和"没选任何项目"，总会显示"默认项目"，与任务列表里未选项目显示"-"不一致（bug009）。
-// 这里索性把所有默认类项目都从下拉框选项里过滤掉——下拉框只保留 project_dir 为非空绝对路径的真实项目，
-// 不选时 SimpleSelect 找不到匹配项，走 placeholder 显示"-"，与列表里的"未选项目"语义保持一致。
+// The empty option represents the default project for the selected mode.
 function filterNonDefaultProjects(projects: ProjectInfo[]): ProjectInfo[] {
   return projects.filter((p) => !isDefaultLikeProject(p));
 }
@@ -240,13 +236,8 @@ export default function CronTaskDrawer({
         ? t('cron.drawer.titleTemplate')
         : t('cron.drawer.titleCreate');
 
-  // 显式加一条 value 为空串的"-"选项，代表"未选项目"，放在真实项目列表最后面（列表顺序：
-  // 真实项目在前，"-"清空项在最后）。SimpleSelect 按 value 严格匹配，真实项目的 project_dir
-  // 都是非空绝对路径，不会跟这条空串选项冲突；选中它后 onChange('') -> setForm({ ...form,
-  // projectDir: '' || null }) 归一成 null，与"未选"语义一致。这样用户选了真实项目后，
-  // 还能通过下拉框自己改回"未选"状态，不用关闭重开抽屉。
   const projectOptions = [
-    ...filterNonDefaultProjects(projects).map((p) => ({ value: p.project_dir, label: getProjectDisplayName(p) })),
+    ...filterNonDefaultProjects(projects).map((p) => ({ value: p.project_id, label: getProjectDisplayName(p) })),
     { value: '', label: t('cron.drawer.placeholderProject') ?? '-' },
   ];
   const timezoneOptions = TIMEZONE_OPTIONS.map((tz) => ({ value: tz, label: tz }));
@@ -286,16 +277,14 @@ export default function CronTaskDrawer({
       testId: 'cron-simple-select-2',
       label: t('cron.drawer.fieldProject'),
       labelTestId: 'cron-drawer-project-label',
-      value: form.projectDir ?? '',
+      value: form.projectId ?? '',
       options: projectOptions,
       placeholder: t('cron.drawer.placeholderProject') ?? undefined,
       onChange: (v) => {
-        // 按 project_dir 反查出对应的 project_id + work_mode 一并写入表单，
-        // 提交时一起下发（见 CronTaskFormValue.projectId/workMode 注释）
-        const matched = v ? filterNonDefaultProjects(projects).find((p) => p.project_dir === v) : undefined;
+        const matched = projects.find((project) => project.project_id === v);
         setForm({
           ...form,
-          projectDir: v || null,
+          projectDir: matched?.project_dir ?? null,
           projectId: matched?.project_id ?? null,
           workMode: matched?.work_mode ?? null,
         });

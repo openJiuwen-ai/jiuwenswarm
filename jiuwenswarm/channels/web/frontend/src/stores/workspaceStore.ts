@@ -55,8 +55,8 @@ interface WorkspaceState {
   loadPinnedSessions: (refreshEpoch?: number) => Promise<void>;
   setSelectedProject: (project: ProjectInfo | null) => void;
   toggleProjectExpanded: (projectId: string) => void;
-  createProject: (name: string, projectDir: string) => Promise<ProjectInfo>;
-  renameProject: (projectId: string, name: string) => Promise<void>;
+  createProject: (name: string, projectDir: string, additionalDirs?: string[]) => Promise<ProjectInfo>;
+  renameProject: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedUpdatedAt?: number) => Promise<void>;
   pinProject: (projectId: string, pinned: boolean) => Promise<void>;
   removeProject: (projectId: string) => Promise<ProjectRemoveResult>;
   hideProjectLocally: (projectId: string) => void;
@@ -512,8 +512,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     },
   })),
 
-  createProject: async (name, projectDir) => {
-    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode)).project_id;
+  createProject: async (name, projectDir, additionalDirs) => {
+    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode, additionalDirs)).project_id;
     await get().loadProjects();
     // 用同一目录 + work_mode 创建项目会恢复被隐藏的同名项目，其定时任务
     // 重新回到 cron 列表（默认停用）；cron 缓存必须跟着刷一次。
@@ -527,8 +527,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return project;
   },
 
-  renameProject: async (projectId, name) => {
-    await projectRegistryClient.rename(projectId, name);
+  renameProject: async (projectId, name, additionalDirs, primary, expectedUpdatedAt) => {
+    await projectRegistryClient.rename(projectId, name, additionalDirs, primary, expectedUpdatedAt);
     await get().loadProjects();
   },
 

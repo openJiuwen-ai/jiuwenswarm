@@ -2358,6 +2358,10 @@ class JiuWenSwarm:
         request_channel, channel, language = context.request_channel, context.channel, context.language
         trusted_dirs, skills = context.trusted_dirs, context.skills
         project_dir, cwd = context.project_dir, context.cwd
+        snapshot = session_metadata.get("workspace_snapshot") if channel == "web" else None
+        if snapshot:
+            project_dir = cwd = snapshot["cwd"]
+            trusted_dirs = []
         _request_debug = context.request_debug
         if self._is_malformed_team_plan_approval_payload(params):
             raise _TeamPlanApprovalPayloadError(self._team_plan_approval_payload_error_message())
@@ -2455,7 +2459,9 @@ class JiuWenSwarm:
         inputs["enable_memory"] = enable_memory
 
         # 传递 trusted_dirs 参数（用于 RuntimePromptRail 添加路径限制策略）
-        if trusted_dirs:
+        if snapshot:
+            inputs["trusted_dirs"] = list(snapshot["workspace_roots"][1:])
+        elif trusted_dirs:
             inputs["trusted_dirs"] = trusted_dirs
         if project_dir:
             inputs["project_dir"] = project_dir

@@ -45,6 +45,20 @@ from jiuwenswarm.server.runtime.session.work_mode import resolve_request_work_mo
 logger = logging.getLogger(__name__)
 
 
+def _parse_additional_dirs(params: dict[str, Any]) -> list[str] | None:
+    if "additional_dirs" not in params:
+        return None
+    values = params["additional_dirs"]
+    if not isinstance(values, list) or any(
+        not isinstance(path, str) or not os.path.isabs(path.strip()) for path in values
+    ):
+        raise ValueError("additional_dirs must contain absolute paths")
+    paths = [path.strip() for path in values]
+    if any(not os.path.isdir(path) for path in paths):
+        raise ValueError("additional directories must exist")
+    return paths
+
+
 def _rename_project(
     params: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -56,8 +70,24 @@ def _rename_project(
         return None, "name is required", "BAD_REQUEST"
     if is_default_project_id(project_id):
         return None, "default project cannot be renamed", "FORBIDDEN"
+    project_dir = None
+    if "project_dir" in params:
+        value = params["project_dir"]
+        if not isinstance(value, str) or not os.path.isabs(value.strip()):
+            return None, "project_dir must be an absolute path", "BAD_REQUEST"
+        project_dir = value.strip()
+        if not os.path.isdir(project_dir):
+            return None, "project directory does not exist", "PROJECT_DIR_MISSING"
+    expected = params.get("expected_updated_at")
+    if expected is not None and (type(expected) not in (int, float) or not 0 <= expected < float("inf")):
+        return None, "expected_updated_at must be a finite nonnegative number", "BAD_REQUEST"
     try:
-        updated = project_store.rename_project(project_id, name)
+        updated = project_store.rename_project(
+            project_id, name, project_dir=project_dir, additional_dirs=_parse_additional_dirs(params),
+            expected_updated_at=expected,
+        )
+    except project_store.ProjectRevisionConflict:
+        return None, "project has changed since editing began", "PROJECT_REVISION_CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
     except project_store.ProjectDirConflict:
@@ -65,8 +95,13 @@ def _rename_project(
         return None, "project name already exists in this directory", "CONFLICT"
     if updated is None:
         return None, "project not found", "NOT_FOUND"
+    if project_dir is not None and updated.work_mode == "code":
+        from jiuwenswarm.server.runtime.session.project_git import get_project_git_service
+
+        get_project_git_service().probe(updated)
     return {
         "project_id": updated.project_id,
+        "project_dir": updated.project_dir,
         "name": updated.name,
         "work_mode": updated.work_mode or DEFAULT_WEB_WORK_MODE,
     }, None, None
@@ -83,13 +118,8 @@ def _pin_project(
         return None, "pinned must be boolean", "BAD_REQUEST"
     if is_default_project_id(project_id):
         return None, "default project cannot be pinned", "FORBIDDEN"
-    project = project_store.get_project_by_id(project_id, cache_bust=True)
-    if project is None or project.hidden:
+    if project_store.set_project_pinned(project_id, pinned) is None:
         return None, "project not found", "NOT_FOUND"
-    project.pinned = pinned
-    if not pinned:
-        project.pin_order = 0
-    project_store.save_project(project)
     project_store.reindex_project_pin_orders()
     updated = project_store.get_project_by_id(project_id, cache_bust=True)
     return {
@@ -128,6 +158,10 @@ def _create_project(
     if mode_error is not None:
         return None, f"invalid work_mode: {params.get('work_mode')!r}", mode_error
     generated_project_dir = False
+    try:
+        additional_dirs = _parse_additional_dirs(params)
+    except ValueError as exc:
+        return None, str(exc), "BAD_REQUEST"
     if not project_dir:
         try:
             project_dir = project_store.resolve_default_project_dir(name, work_mode)
@@ -143,7 +177,7 @@ def _create_project(
     registered = False
     try:
         project, restored = project_store.create_project_checked(
-            name, project_dir, work_mode
+            name, project_dir, work_mode, additional_dirs=additional_dirs
         )
         registered = True
     except project_store.ProjectDirConflict:

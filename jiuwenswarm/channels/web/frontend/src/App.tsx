@@ -186,7 +186,7 @@ import {
   parseSwarmflowGate,
   resolveAvailableModelSelection,
 } from './stores/sessionStore';
-import type { ProjectInfo, WorkMode } from './features/workspace/projectTypes';
+import { findSessionProject, type ProjectInfo, type WorkMode } from './features/workspace/projectTypes';
 import { isDefaultInputProject } from './components/ChatPanel/projectSelection';
 import {
   EXTERNAL_CLI_AGENT_KINDS,
@@ -1183,24 +1183,13 @@ function AppContent({
     const sourceSessionId = session?.forked_from?.trim() ?? '';
     return sourceSessionId && sourceSessionId !== sessionId ? sourceSessionId : null;
   }, [currentSession, sessions, sessionId]);
-  const sessionProjectName = useMemo(() => {
-    const session = currentSession?.session_id === sessionId
-      ? currentSession
-      : sessions.find((s) => s.session_id === sessionId);
-    if (!session?.project_dir) return '';
-    const project = projects.find((item) => !item.is_default && item.project_dir === session.project_dir);
-    return project?.name?.trim() ?? '';
-  }, [currentSession, projects, sessions, sessionId]);
   const sessionProject = useMemo(() => {
     const session = currentSession?.session_id === sessionId
       ? currentSession
       : sessions.find((item) => item.session_id === sessionId);
-    if (!session) return null;
-    return projects.find((project) => (
-      (!project.is_default && project.project_id === session.project_id)
-      || Boolean(project.project_dir && project.project_dir === session.project_dir)
-    )) ?? null;
+    return session ? findSessionProject(projects, session) ?? null : null;
   }, [currentSession, projects, sessions, sessionId]);
+  const sessionProjectName = sessionProject && !sessionProject.is_default ? sessionProject.name.trim() : '';
   const topicStarterProjectId =
     sessionId === NEW_CONVERSATION_ID ? newConversationProjectId : (sessionProject?.project_id ?? null);
   const surfaceModeSupported = mode === 'agent' || mode === 'team';

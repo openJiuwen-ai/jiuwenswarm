@@ -586,6 +586,16 @@ def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     project_id = str(metadata.get("project_id") or "").strip()
     if not project_id or "project_dir" not in metadata:
         return
+    if metadata.get("channel_id") == "web" and not is_default_project_id(project_id):
+        snapshot = metadata.get("workspace_snapshot")
+        if snapshot is None and metadata.get("project_dir"):
+            # A pre-snapshot chat can attest only to its own saved primary directory.
+            primary = metadata["project_dir"]
+            snapshot = {"cwd": primary, "workspace_roots": [primary]}
+            metadata["workspace_snapshot"] = snapshot
+        if snapshot:
+            metadata["project_dir"] = snapshot["cwd"]
+            return
     project_dir = ""
     if not is_default_project_id(project_id):
         project = get_project_by_id(project_id, cache_bust=True)
@@ -1344,7 +1354,7 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     rebind。这里以磁盘当前值为准覆盖这几个字段, 其余字段仍用快照值。
     """
     merged = metadata.copy()
-    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata"):
+    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"):
         if field in current:
             merged[field] = current[field]
     return merged
@@ -1665,6 +1675,7 @@ def init_session_metadata(
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
     session_equipment: dict[str, Any] | None = None,
+    workspace_snapshot: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -1738,6 +1749,8 @@ def init_session_metadata(
             }
     if isinstance(channel_metadata, dict) and channel_metadata:
         metadata["channel_metadata"] = channel_metadata
+    if workspace_snapshot is not None:
+        metadata["workspace_snapshot"] = workspace_snapshot
     if session_equipment is not None:
         metadata["session_equipment"] = copy.deepcopy(session_equipment)
     # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
@@ -2723,6 +2736,7 @@ def rebind_session_project(
         return None
     clean_dir = (project_dir or "").strip()
     metadata["project_id"] = (project_id or "").strip()
+    metadata.pop("workspace_snapshot", None)
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
     current_mode = normalize_switchable_session_mode(metadata.get("mode"))
@@ -2759,7 +2773,7 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata"}),
+        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"}),
     )
     return metadata
 

@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
+from uuid import NAMESPACE_URL, uuid5
 
 from agent_gateway.common.work_mode import (
     DEFAULT_PROJECT_ID_CODE,
@@ -147,6 +148,7 @@ class Project:
     # Git 状态快照，由 ProjectGitService 写入，ProjectStore 不主动维护其内容
     # 子字段：enabled/repo_root/initialized_by_jiuwenswarm/detected_at/branch/status/error/is_dirty
     git: dict[str, Any] = field(default_factory=dict)
+    additional_dirs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -169,6 +171,7 @@ class Project:
             updated_at=float(d.get("updated_at", 0.0)),
             work_mode=work_mode,
             git=git,
+            additional_dirs=list(d.get("additional_dirs") or []),
         )
 
 
@@ -907,7 +910,6 @@ def create_project(
 ) -> Project:
     """新建项目并持久化(不做 ``project_dir`` 去重,供内部/测试使用)。
 
-    本函数不检测 ``project_dir`` 是否与已有项目重复,调用方需自行保证;
     ``project_id`` 在锁内查重+重生成,避免碰撞。生产路径请用
     :func:`create_project_checked`(原子完成查重/恢复/新建,无 TOCTOU 窗口)。
 
@@ -969,6 +971,8 @@ def create_project_checked(
     name: str,
     project_dir: str,
     work_mode: str = DEFAULT_WEB_WORK_MODE,
+    *,
+    additional_dirs: list[str] | None = None,
 ) -> tuple[Project, bool]:
     """原子创建或恢复项目；项目名可与已有项目重复,目录可复用。
 
@@ -1036,6 +1040,8 @@ def create_project_checked(
         if hidden:
             target = hidden[0]
             target["hidden"] = False
+            if additional_dirs is not None:
+                target["additional_dirs"] = _distinct_additional_dirs(project_dir, additional_dirs)
             target["updated_at"] = _now()
             return Project.from_dict(target), True
 
@@ -1048,6 +1054,7 @@ def create_project_checked(
             created_at=now,
             updated_at=now,
             work_mode=mode,
+            additional_dirs=_distinct_additional_dirs(project_dir, additional_dirs or []),
         )
         projects.append(proj.to_dict())
         return proj, False
@@ -1075,8 +1082,80 @@ def save_project(project: Project) -> Project:
     return _mutate(_do)
 
 
-def rename_project(project_id: str, name: str) -> Project | None:
-    """原子地重命名项目(锁内完成写入,关闭 TOCTOU 窗口)。
+def update_project_git(project: Project) -> None:
+    """Save only the Git snapshot for the directory that was probed."""
+    def _do(projects: list[dict[str, Any]]) -> None:
+        for record in projects:
+            if record.get("project_id") == project.project_id and record.get("project_dir") == project.project_dir:
+                record["git"] = project.git
+                record["updated_at"] = _now()
+                break
+
+    _mutate(_do)
+
+
+def set_project_pinned(project_id: str, pinned: bool) -> Project | None:
+    """Update pin state without overwriting concurrent directory edits."""
+    def _do(projects: list[dict[str, Any]]) -> Project | None:
+        for record in projects:
+            if record.get("project_id") == project_id and not record.get("hidden"):
+                record["pinned"] = pinned
+                if not pinned:
+                    record["pin_order"] = 0
+                record["updated_at"] = _now()
+                return Project.from_dict(record)
+        return None
+
+    return _mutate(_do)
+
+
+def _distinct_additional_dirs(primary: str, directories: list[str]) -> list[str]:
+    seen = {_normalize_path_for_match(primary)} if primary else set()
+    result = []
+    for directory in directories:
+        directory = str(resolve_project_dir(directory))
+        key = _normalize_path_for_match(directory)
+        if key not in seen:
+            seen.add(key)
+            result.append(directory)
+    return result
+
+
+def project_directories(project: Project, *, session_primary: str | None = None) -> list[dict[str, Any]]:
+    """Describe project directories using the same order as the execution scope."""
+    primary = project.project_dir if session_primary is None else session_primary
+    paths = ([primary] if primary else []) + project.additional_dirs
+    directories = []
+    seen: set[str] = set()
+    for path in paths:
+        canonical = _normalize_path_for_match(os.path.realpath(path))
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        available = os.path.isdir(path)
+        directories.append({
+            "directory_id": uuid5(NAMESPACE_URL, f"{project.project_id}/{canonical}").hex,
+            "path": path,
+            "name": Path(path).name or path,
+            "is_primary": path == primary,
+            "available": available,
+        })
+    return directories
+
+
+class ProjectRevisionConflict(Exception):
+    """The project changed after its editor opened."""
+
+
+def rename_project(
+    project_id: str,
+    name: str,
+    *,
+    additional_dirs: list[str] | None = None,
+    project_dir: str | None = None,
+    expected_updated_at: float | None = None,
+) -> Project | None:
+    """原子地重命名项目(锁内完成名称冲突检测与写入,关闭 TOCTOU 窗口)。
 
     项目名不要求唯一:同 ``work_mode`` 下允许重命名为其他项目已使用的名称
     (同名项目靠 ``project_id`` 与各自的 ``project_dir`` 区分)。
@@ -1097,17 +1176,28 @@ def rename_project(project_id: str, name: str) -> Project | None:
                 break
         if target is None:
             return None
+        if expected_updated_at is not None and float(target.get("updated_at", 0)) != expected_updated_at:
+            raise ProjectRevisionConflict(project_id)
+        new_dir = str(resolve_project_dir(project_dir)) if project_dir is not None else target.get("project_dir") or ""
+        directory_changed = new_dir != (target.get("project_dir") or "")
         if not target.get("hidden"):
             duplicate = _find_visible_same_name_same_dir(
                 projects,
                 name,
-                target.get("project_dir") or "",
+                new_dir,
                 _wm(target),
                 project_id,
             )
             if duplicate is not None:
-                raise ProjectDirConflict(target.get("project_dir") or "")
+                raise ProjectDirConflict(new_dir)
+        if directory_changed:
+            target["work_mode"] = _wm(target)
+            target["project_dir"] = new_dir
+            target["git"] = {}
         target["name"] = name
+        if directory_changed or additional_dirs is not None:
+            directories = target.get("additional_dirs", []) if additional_dirs is None else additional_dirs
+            target["additional_dirs"] = _distinct_additional_dirs(target.get("project_dir", ""), directories)
         target["updated_at"] = _now()
         return Project.from_dict(target)
 
