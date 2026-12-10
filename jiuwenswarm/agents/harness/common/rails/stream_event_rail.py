@@ -91,6 +91,18 @@ _TOOL_RESULT_TEXT_LIMIT = 60000
 # AgentServer WebSocket send budget (6 MiB, gateway/common/ws_limits.py);
 # an oversized frame is replaced by a response_too_large error.
 _RAW_OUTPUT_WIRE_BUDGET_BYTES = 2**20
+# --- Tool trajectory frame bounding (issue #4413) -------------------------
+# AgentServer 的 WebSocket 发送预算为 6 MiB（agent_gateway.common.ws_limits），
+# 单个超预算帧会被替换成终止型 chat.error 并掐断整轮流
+# （server/handlers/_default.handle_stream）。tool_call / tool_update 帧会把模型的
+# 原始 arguments 原样带上，一次大文件写入 / 长脚本 / 长 prompt 就可能越过预算并把
+# 任务卡死。这里在帧到达 wire 之前把 arguments 压到内部安全预算以内。
+_TRAJECTORY_FRAME_BUDGET_BYTES = 4 * 1024 * 1024   # < 6 MiB，给 E2A 外层封包留余量
+_TRAJECTORY_ARG_STRING_LIMIT = 256 * 1024           # pass1：单字符串字节上限
+_TRAJECTORY_ARG_PREVIEW_BYTES = 2048               # pass2：硬裁剪时保留的头部预览
+_TRAJECTORY_ARG_LIST_LIMIT = 200
+_TRAJECTORY_ARG_DEPTH_LIMIT = 8
+_TRAJECTORY_TRUNCATE_MARKER = "\n\u2026[truncated]"
 
 
 def _structured_tool_result_payload(result: Any) -> Any | None:
@@ -145,6 +157,68 @@ def _bounded_raw_output(raw_output: Any) -> tuple[Any, bool]:
         trimmed = {} if mcp_app is None else {"mcp_app": mcp_app}
     return trimmed, True
 
+def _truncate_str_by_bytes(value: str, max_bytes: int) -> str:
+    raw = value.encode("utf-8", "surrogatepass")
+    if len(raw) <= max_bytes:
+        return value
+    budget = max(0, max_bytes - len(_TRAJECTORY_TRUNCATE_MARKER.encode("utf-8")))
+    return raw[:budget].decode("utf-8", errors="ignore") + _TRAJECTORY_TRUNCATE_MARKER
+
+
+def _trim_trajectory_value(value: Any, *, string_limit: int, list_limit: int, depth: int = 0) -> Any:
+    if depth > _TRAJECTORY_ARG_DEPTH_LIMIT:
+        return "<truncated:depth>"
+    if isinstance(value, str):
+        return _truncate_str_by_bytes(value, string_limit)
+    if isinstance(value, dict):
+        return {
+            str(key): _trim_trajectory_value(item, string_limit=string_limit, list_limit=list_limit, depth=depth + 1)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        out = [
+            _trim_trajectory_value(item, string_limit=string_limit, list_limit=list_limit, depth=depth + 1)
+            for item in value[:list_limit]
+        ]
+        if len(value) > list_limit:
+            out.append(f"<truncated:{len(value) - list_limit} more items>")
+        return out
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _truncate_str_by_bytes(str(value), _TRAJECTORY_ARG_PREVIEW_BYTES)
+
+
+def _trajectory_preview(arguments: Any) -> str:
+    try:
+        text = json.dumps(arguments, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(arguments)
+    return text[:_TRAJECTORY_ARG_PREVIEW_BYTES]
+
+
+def _bound_arguments_for_wire(arguments: Any) -> tuple[Any, bool]:
+    """把工具 arguments 压到轨迹帧预算内，返回 (值, 是否裁剪)。
+
+    快速路径原样返回（保持对象同一性，供小参数零拷贝）；超限则逐级收紧：
+    pass1(单串 256KiB + 列表/深度上限) -> pass2(2KiB 预览) -> pass3(紧凑 stub + 短预览)。
+    """
+    if _json_wire_size(arguments) <= _TRAJECTORY_FRAME_BUDGET_BYTES:
+        return arguments, False
+    soft = _trim_trajectory_value(
+        arguments, string_limit=_TRAJECTORY_ARG_STRING_LIMIT, list_limit=_TRAJECTORY_ARG_LIST_LIMIT
+    )
+    if _json_wire_size(soft) <= _TRAJECTORY_FRAME_BUDGET_BYTES:
+        return soft, True
+    hard = _trim_trajectory_value(
+        arguments, string_limit=_TRAJECTORY_ARG_PREVIEW_BYTES, list_limit=20
+    )
+    if _json_wire_size(hard) <= _TRAJECTORY_FRAME_BUDGET_BYTES:
+        return hard, True
+    return {
+        "_truncated": True,
+        "_bytes": _json_wire_size(arguments),
+        "preview": _trajectory_preview(arguments),
+    }, True
 
 def _extract_tool_interrupt(value: Any) -> Any | None:
     if value is None:
@@ -1430,11 +1504,14 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             name = getattr(tool_call, "name", "")
             arguments = getattr(tool_call, "arguments", {})
+            bounded_arguments, args_trimmed = _bound_arguments_for_wire(arguments)
             tool_call_payload: dict[str, Any] = {
                 "name": name,
-                "arguments": arguments,
+                "arguments": bounded_arguments,
                 "tool_call_id": getattr(tool_call, "id", ""),
             }
+            if args_trimmed:
+                tool_call_payload["arguments_truncated"] = True
             # 模型自然语言目标；前端原样作副标题，不再生成 display_name。
             goal = (call_goal or "").strip()
             if goal:
@@ -1663,12 +1740,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         status: str,
     ) -> bool:
         try:
+            arguments = getattr(tool_call, "arguments", {}) if tool_call else {}
+            bounded_arguments, args_trimmed = _bound_arguments_for_wire(arguments)
             payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
-                "arguments": getattr(tool_call, "arguments", {}) if tool_call else {},
+                "arguments": bounded_arguments,
                 "status": str(status or "").strip() or "in_progress",
             }
+            if args_trimmed:
+                payload["arguments_truncated"] = True
             await session.write_stream(
                 OutputSchema(
                     type="tool_update",

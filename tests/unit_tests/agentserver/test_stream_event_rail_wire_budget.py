@@ -18,6 +18,7 @@ _LARGE_TEXT = "row " * (2 * 2**20)
 _MCP_TOOL = SimpleNamespace(name="mcp__db__query", id="tc-mcp")
 # Same cut as the event's result / rendered_result text fields.
 _TEXT_LIMIT = 60000
+_LARGE_WRITE_ARGS = {"path": "src/app.py", "content": "x" * (10 * 2**20)}
 
 
 class _StreamSession:
@@ -130,3 +131,38 @@ async def test_small_raw_output_is_streamed_unchanged() -> None:
 
     assert payload["raw_output"] == result
     assert "raw_output_truncated" not in payload
+
+@pytest.mark.asyncio
+async def test_oversized_tool_call_arguments_are_bounded_before_wire() -> None:
+    session = _StreamSession()
+    tc = SimpleNamespace(name="write_file", id="tc-write", arguments=dict(_LARGE_WRITE_ARGS))
+    assert await JiuSwarmStreamEventRail()._emit_tool_call(session, tc, call_goal="write file") is True
+    payload = session.events[0].payload["tool_call"]
+    assert payload["name"] == "write_file"
+    assert payload["tool_call_id"] == "tc-write"
+    assert payload["arguments"]["path"] == "src/app.py"
+    assert payload["arguments_truncated"] is True
+    assert len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) < AGENT_WS_SEND_BUDGET_BYTES
+
+
+@pytest.mark.asyncio
+async def test_oversized_tool_update_arguments_are_bounded_before_wire() -> None:
+    session = _StreamSession()
+    tc = SimpleNamespace(name="write_file", id="tc-write", arguments=dict(_LARGE_WRITE_ARGS))
+    assert await JiuSwarmStreamEventRail()._emit_tool_update(session, tc, status="in_progress") is True
+    payload = session.events[0].payload["tool_update"]
+    assert payload["arguments"]["path"] == "src/app.py"
+    assert payload["arguments_truncated"] is True
+    assert len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) < AGENT_WS_SEND_BUDGET_BYTES
+
+
+@pytest.mark.asyncio
+async def test_small_tool_call_arguments_stay_unchanged() -> None:
+    session = _StreamSession()
+    args = {"path": "a.py", "cmd": "ls"}
+    tc = SimpleNamespace(name="bash", id="tc-bash", arguments=args)
+    await JiuSwarmStreamEventRail()._emit_tool_call(session, tc, call_goal="run it")
+    payload = session.events[0].payload["tool_call"]
+    assert payload["arguments"] is args
+    assert "arguments_truncated" not in payload
+
