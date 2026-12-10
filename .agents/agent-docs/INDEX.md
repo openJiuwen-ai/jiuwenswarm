@@ -69,6 +69,7 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel-index-tsx) |
 | [jiuwenswarm/channels/web/frontend/src/components/AppMarketPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AppMarketPanel) |
+| [jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ArtifactsPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ChatPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket](#module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket) |
 | [jiuwenswarm/channels/web/frontend/src/components/DesktopBrowserPane](#module-jiuwenswarm-channels-web-frontend-src-components-DesktopBrowserPane) |
@@ -843,6 +844,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261202_1126_file-size-unit-carry-residual](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
 | [S_01_app-market-browser-containers](specs/jiuwenswarm/channels/desktop/app-market-browser-containers.md) | S | 应用市场分端展示契约 | default | — |
+
+<a id="module-jiuwenswarm-channels-web-frontend-src-components-ArtifactsPanel"></a>
+
+## jiuwenswarm/channels/web/frontend/src/components/ArtifactsPanel
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261202_0806_xlsx-preview-timezone](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_0806_xlsx-preview-timezone.md) | B | XLSX 产物预览保留工作簿中的日期时间 | taozhenyu | 无独立 D：XLSX 预览中日期序列的局部格式化修复，沿用现有预览入口和工作簿格式。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel"></a>
 
