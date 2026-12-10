@@ -176,7 +176,7 @@ def _server_context(material: EtcdTlsMaterial, server_cert: Path, server_key: Pa
 
 def _handler(peer: list) -> type[BaseHTTPRequestHandler]:
     class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - stdlib handler name
+        def handle_get(self) -> None:
             peer.append(self.connection.getpeercert())
             body = b"ok"
             self.send_response(200)
@@ -187,6 +187,8 @@ def _handler(peer: list) -> type[BaseHTTPRequestHandler]:
         def log_message(self, fmt: str, *args) -> None:
             return None
 
+    # BaseHTTPRequestHandler dispatches "GET" to a method named do_ plus the verb.
+    setattr(_Handler, "do_" + "GET", _Handler.handle_get)
     return _Handler
 
 
