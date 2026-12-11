@@ -201,23 +201,18 @@ def _make_defined_agent_cache_key(
     return f"{_make_agent_cache_key(mode, sub_mode, project_dir)}:agent:{fingerprint}"
 
 
-def _build_acp_agent_config(extra_config: dict[str, Any] | None = None) -> dict[str, Any]:
+def _build_acp_agent_config() -> dict[str, Any]:
     """Return the dedicated ACP agent profile config.
 
     ACP sessions should use ACP-native filesystem/terminal tools instead of the
     default openjiuwen filesystem/bash toolchain.
     """
-    config: dict[str, Any] = {
+    return {
         "agent_name": "acp_agent",
         "channel_id": "acp",
         "tool_profile": "acp",
         "enable_filesystem_rail": True,
     }
-    if isinstance(extra_config, dict):
-        config.update(extra_config)
-    config["channel_id"] = "acp"
-    config["tool_profile"] = "acp"
-    return config
 
 
 class AgentManager:
@@ -850,16 +845,14 @@ class AgentManager:
     async def initialize(
         self, channel_id: str = "", extra_config: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """初始化 AgentManager.
-
-        对于 ACP 通道，创建 agent 并返回 capabilities。
+        """Negotiate channel capabilities and ensure the default ACP agent exists.
 
         Args:
-            channel_id: 通道 ID
-            extra_config: 额外配置（如 protocol_version, client_capabilities）
+            channel_id: Channel being initialized.
+            extra_config: Handshake metadata, including client capabilities.
 
         Returns:
-            对于 ACP 通道，返回 capabilities；对于其他通道，返回 None
+            Server capabilities for ACP, or None for another channel.
         """
         channel_key = _normalize_channel_id(channel_id)
         if channel_key == "acp":
@@ -869,18 +862,9 @@ class AgentManager:
                 if isinstance(client_capabilities, dict):
                     self._client_capabilities_by_channel["acp"] = dict(client_capabilities)
 
-            if "acp" in self.agents:
-                logger.info("[AgentManager] Resetting ACP agent")
-                for agent in self.agents.get("acp", {}).values():
-                    if hasattr(agent, "cleanup"):
-                        try:
-                            await agent.cleanup()
-                        except Exception as e:
-                            logger.warning("[AgentManager] ACP agent cleanup failed: %s", e)
-                del self.agents["acp"]
-
-            config = _build_acp_agent_config(extra_config)
-            await self._create_agent("acp", "code", config)
+            # ACP clients can initialize again to load an existing session.
+            # Session agents belong to the runtime, not to the connection.
+            await self.get_agent("acp", "code")
 
             return ACP_DEFAULT_CAPABILITIES.copy()
         return None

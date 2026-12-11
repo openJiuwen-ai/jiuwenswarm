@@ -7,6 +7,7 @@ retains readiness events, frames and process logs in pytest's temporary folder.
 It is a correctness test; injected waits are not performance measurements.
 """
 import asyncio
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -17,12 +18,17 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any, AsyncIterator
 
 import psutil
 import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidMessage
 import yaml
+
+
+_ACP_MEMORY = 'ACP_RECONNECT_MEMORY_956D'
+_ACP_RECALL = 'ACP_RECONNECT_RECALL: Reply with the value I asked you to remember.'
 
 
 OBSERVER = r'''
@@ -99,9 +105,20 @@ class ModelStub(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        markers = re.findall(r'STARTUP_STUB_(first|follow)', json.dumps(request.get('messages', [])))
+        messages = request.get('messages', [])
+        markers = re.findall(r'STARTUP_STUB_(first|follow)', json.dumps(messages))
         reply = 'STUB_REPLY_' + (markers[-1] if markers else 'probe')
-        self.server.calls.append({'reply': reply, 'at_ns': time.perf_counter_ns()})
+        call = {'reply': reply, 'at_ns': time.perf_counter_ns()}
+        user_messages = [json.dumps(message['content']) for message in messages if message.get('role') == 'user']
+        if any(_ACP_RECALL in content for content in user_messages):
+            earlier_messages = [content for content in user_messages if _ACP_RECALL not in content]
+            count = sum(content.count(_ACP_MEMORY) for content in earlier_messages)
+            reply = _ACP_MEMORY if count else 'ACP_RECONNECT_MEMORY_MISSING'
+            call.update(reply=reply, recall=True, remembered_value_count=count)
+        elif any(_ACP_MEMORY in content for content in user_messages):
+            reply = 'ACP_RECONNECT_READY'
+            call.update(reply=reply)
+        self.server.calls.append(call)
         streaming = bool(request.get('stream'))
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream' if streaming else 'application/json')
@@ -130,7 +147,7 @@ def free_port():
 
 
 class WorkerChain:
-    def __init__(self, root, temporary, mode, fault, model_port):
+    def __init__(self, root: Path, temporary: Path, mode: str, fault: str | None, model_port: int) -> None:
         self.root, self.directory = root, temporary
         self.mode = mode
         self.processes, self.identities, self.frames = [], [], []
@@ -152,13 +169,17 @@ class WorkerChain:
             'project_dir': str(temporary / 'project')}), encoding='utf-8')
         (temporary / 'project').mkdir()
         subprocess.run(['git', 'init', '--quiet', str(temporary / 'project')], check=True, capture_output=True)
-        observer = temporary / 'observer'
-        observer.mkdir()
-        (observer / 'sitecustomize.py').write_text(OBSERVER, encoding='utf-8')
-        self.env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(observer), str(root))), PYTHONUTF8='1',
+        self.env = dict(os.environ, PYTHONPATH=str(root), PYTHONUTF8='1',
                         JIUWENSWARM_DATA_DIR=str(temporary / 'data'), JIUWENSWARM_HOME=str(temporary / 'home'),
+                        JIUWENSWARM_CONFIG_DIR=str(config_dir),
                         NO_PROXY='127.0.0.1,localhost', JIUWENSWARM_RUNTIME_PROFILE='desktop',
-                        WORKER_STUB_EVIDENCE=str(temporary), WORKER_STUB_FAULT=fault)
+                        WORKER_STUB_EVIDENCE=str(temporary))
+        if fault is not None:
+            observer = temporary / 'observer'
+            observer.mkdir()
+            (observer / 'sitecustomize.py').write_text(OBSERVER, encoding='utf-8')
+            self.env['PYTHONPATH'] = os.pathsep.join((str(observer), str(root)))
+            self.env['WORKER_STUB_FAULT'] = fault
         for key in ('JIUWENSWARM_RUNTIME_SOCKET', 'JIUWENSWARM_RUNTIME_STUB', 'JIUWENSWARM_RUNTIME_WORKSPACE_READY'):
             self.env.pop(key, None)
 
@@ -177,13 +198,14 @@ class WorkerChain:
 
     async def start(self):
         self.attempt += 1
-        front, gateway = free_port(), free_port()
-        self.env.update(WEB_PORT=str(gateway), GATEWAY_PORT=str(free_port()))
+        self.front_port, gateway = free_port(), free_port()
+        self.acp_port = free_port()
+        self.env.update(WEB_PORT=str(gateway), GATEWAY_PORT=str(self.acp_port))
         self.log = (self.directory / f'process-{self.attempt}.log').open('wb')
         commands = [
-            ['-m', 'jiuwenswarm.server.app_agentserver', '--port', str(front)],
+            ['-m', 'jiuwenswarm.server.app_agentserver', '--port', str(self.front_port)],
             ['-m', 'agent_gateway.app_gateway', '--host', '127.0.0.1', '--port', str(gateway),
-             '--agent-server-url', f'ws://127.0.0.1:{front}', '--web-path', '/ws'],
+             '--agent-server-url', f'ws://127.0.0.1:{self.front_port}', '--web-path', '/ws'],
         ]
         for args in commands:
             self.processes.append(subprocess.Popen([sys.executable, *args], cwd=self.directory, env=self.env,
@@ -197,6 +219,53 @@ class WorkerChain:
             except (OSError, InvalidMessage):
                 await asyncio.sleep(.1)
         raise AssertionError('Gateway did not become reachable')
+
+    async def wait_for_acp_ready(self) -> None:
+        from jiuwenswarm.server.front.protocol import CONNECTION_ROLE_HEADER, CONNECTION_ROLE_RPC
+
+        async with asyncio.timeout(60):
+            while True:
+                async with connect(
+                    f'ws://127.0.0.1:{self.front_port}',
+                    additional_headers={CONNECTION_ROLE_HEADER: CONNECTION_ROLE_RPC},
+                    proxy=None,
+                ) as front:
+                    ack = json.loads(await front.recv())
+                if ack['payload']['readiness'] in {'AGENT_READY', 'DEGRADED'}:
+                    break
+                await asyncio.sleep(.1)
+            while True:
+                try:
+                    _, writer = await asyncio.open_connection('127.0.0.1', self.acp_port)
+                except OSError:
+                    await asyncio.sleep(.1)
+                    continue
+                writer.close()
+                await writer.wait_closed()
+                return
+
+    @asynccontextmanager
+    async def acp_process(self, name: str) -> AsyncIterator[asyncio.subprocess.Process]:
+        with (self.directory / f'acp-{name}.log').open('wb') as log:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, '-m', 'jiuwenswarm.acp.provider',
+                '--gateway-url', f'ws://127.0.0.1:{self.acp_port}/acp',
+                cwd=self.directory,
+                env=self.env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=log,
+            )
+            try:
+                yield process
+            finally:
+                process.stdin.close()
+                try:
+                    await asyncio.wait_for(process.communicate(), 10)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+                    raise
 
     async def send(self, identifier, method, params):
         await self.ws.send(json.dumps({'type': 'req', 'id': identifier, 'method': method,
@@ -256,6 +325,81 @@ class WorkerChain:
                 self.log.close()
                 self.log = None
             (self.directory / 'frames.json').write_text(json.dumps(self.frames), encoding='utf-8')
+
+
+async def _acp_rpc(
+    process: asyncio.subprocess.Process,
+    rpc_id: int,
+    method: str,
+    params: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    assert process.stdin is not None and process.stdout is not None
+    request = {'jsonrpc': '2.0', 'id': rpc_id, 'method': method, 'params': params}
+    process.stdin.write(json.dumps(request).encode() + b'\n')
+    await process.stdin.drain()
+    chunks: list[str] = []
+    async with asyncio.timeout(60):
+        while True:
+            line = await process.stdout.readline()
+            assert line, f'ACP process exited before answering {method}'
+            frame = json.loads(line)
+            if frame.get('id') == rpc_id:
+                assert 'error' not in frame, (method, frame)
+                return frame['result'], ''.join(chunks)
+            if frame.get('method') == 'session/update':
+                update = frame['params']['update']
+                if update['sessionUpdate'] == 'agent_message_chunk':
+                    chunks.append(update['content']['text'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_acp_second_process_recalls_first_turn_through_agentserver(tmp_path: Path) -> None:
+    """A loaded session must deliver the prior turn to the model after reconnect."""
+    model = ThreadingHTTPServer(('127.0.0.1', 0), ModelStub)
+    model.calls = []
+    model_thread = threading.Thread(target=model.serve_forever, daemon=True)
+    model_thread.start()
+    chain = WorkerChain(Path(__file__).resolve().parents[2], tmp_path, 'agent', None, model.server_port)
+    initialize = {'protocolVersion': 1, 'clientCapabilities': {'terminal': True}}
+    setup = {'cwd': str(tmp_path / 'project'), 'mcpServers': []}
+    try:
+        await chain.start()
+        await chain.wait_for_acp_ready()
+        async with chain.acp_process('first') as first:
+            capabilities, _ = await _acp_rpc(first, 1, 'initialize', initialize)
+            assert capabilities['agentCapabilities']['loadSession'] is True
+            created, _ = await _acp_rpc(first, 2, 'session/new', setup)
+            session_id = created['sessionId']
+            result, answer = await _acp_rpc(first, 3, 'session/prompt', {
+                'sessionId': session_id,
+                'prompt': [{'type': 'text', 'text': f'Remember {_ACP_MEMORY}. Reply with ACP_RECONNECT_READY.'}],
+            })
+            assert result['stopReason'] == 'end_turn'
+            assert answer.strip() == 'ACP_RECONNECT_READY'
+        assert first.returncode == 0
+
+        async with chain.acp_process('second') as second:
+            await _acp_rpc(second, 1, 'initialize', initialize)
+            loaded, _ = await _acp_rpc(second, 2, 'session/load', {**setup, 'sessionId': session_id})
+            assert loaded['sessionId'] == session_id
+            result, answer = await _acp_rpc(second, 3, 'session/prompt', {
+                'sessionId': session_id,
+                'prompt': [{'type': 'text', 'text': _ACP_RECALL}],
+            })
+            assert result['stopReason'] == 'end_turn'
+            assert answer.strip() == _ACP_MEMORY
+        assert second.returncode == 0
+        recall_counts = [call['remembered_value_count'] for call in model.calls if call.get('recall')]
+        assert recall_counts and all(count == 1 for count in recall_counts), recall_counts
+    finally:
+        try:
+            await chain.stop()
+        finally:
+            await asyncio.to_thread(model.shutdown)
+            model_thread.join()
+            model.server_close()
+            (tmp_path / 'model-calls.json').write_text(json.dumps(model.calls), encoding='utf-8')
 
 
 @pytest.mark.asyncio

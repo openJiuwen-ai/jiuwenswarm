@@ -121,6 +121,25 @@ async def test_concurrent_get_agent_creates_one_cached_root() -> None:
 
 
 @pytest.mark.asyncio
+async def test_acp_reinitialize_preserves_existing_session_agents() -> None:
+    manager = _SlowCreateAgentManager()
+    manager.allow_create.set()
+    first = await manager.initialize("acp", {"client_capabilities": {"terminal": True}})
+    work_agent = await manager.get_agent("acp")
+    code_agent = await manager.get_agent("acp", "code")
+
+    second = await manager.initialize("acp", {"client_capabilities": {"terminal": False}})
+
+    assert first == second
+    assert not work_agent.cleaned
+    assert not code_agent.cleaned
+    assert await manager.get_agent("acp") is work_agent
+    assert await manager.get_agent("acp", "code") is code_agent
+    assert manager.create_count == 2
+    assert manager.get_client_capabilities("acp") == {"terminal": False}
+
+
+@pytest.mark.asyncio
 async def test_same_key_creation_waits_for_old_root_cleanup(tmp_path) -> None:
     manager = _SlowCreateAgentManager()
     old_agent = _BlockingRootCleanupAgent()

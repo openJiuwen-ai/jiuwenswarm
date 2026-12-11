@@ -48,6 +48,7 @@ from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
     multimodal_image_files_for_context,
     user_origin_attachment_content,
 )
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
 from jiuwenswarm.common.paths import (
     get_agent_teams_dir,
     get_config_dir,
@@ -104,6 +105,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = None
         self.system_prompt_builder = None
         self.attachment_manager = None
+        self._agents_md = AgentsMdPromptRail()
         self._language = language
         self._channel = channel
         self._trusted_dirs: list[str] | None = None
@@ -138,6 +140,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = agent
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         self.attachment_manager = getattr(agent, "prompt_attachment_manager", None)
+        self._agents_md.init(agent)
 
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
         if self.system_prompt_builder is not None:
@@ -591,6 +594,11 @@ class RuntimePromptRail(DeepAgentRail):
         # rather than the Agent's internal data workspace captured at startup.
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
+        self._agents_md.bind_workspace(
+            cwd=self._execution_cwd or self._cwd,
+            project_dir=self._project_dir,
+        )
+        await self._agents_md.before_model_call(ctx)
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
             await self._sync_user_origin_attachment(ctx)
             engine = getattr(getattr(ctx, "agent", None), "context_engine", None)

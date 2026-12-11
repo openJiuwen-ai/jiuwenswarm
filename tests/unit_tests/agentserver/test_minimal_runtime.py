@@ -27,6 +27,9 @@ from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 
 
+_MINIMAL_TOOL_NAMES = ["bash", "read_file", "read_project_instructions", "skill_tool"]
+
+
 @contextmanager
 def local_model(tool_path: Path | None = None, *, tool_name="read_file", tool_args=None, tool_batch=None,
                 reviewer_reply=None, tool_call_at=1):
@@ -154,7 +157,7 @@ async def test_minimal_history_and_compression_survive_reload(sdk, monkeypatch, 
             assert "<memory_block_dialogue>" in str(last["messages"])
             assert "SECOND_TURN_MARKER" in str(last["messages"])
             assert [m["content"] for m in last["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            assert len(last["tools"]) == 3
+            assert sorted(tool["function"]["name"] for tool in last["tools"]) == _MINIMAL_TOOL_NAMES
         finally:
             await adapter.cleanup()
 
@@ -251,7 +254,7 @@ async def test_minimal_cold_session_restore_keeps_history(sdk, monkeypatch, tmp_
             await restored.process_message_impl(request(sid), {"query": "RESTORE_SECOND_TURN"})
             assert "RESTORE_FIRST_TURN" in str(calls[-1]["messages"])
             assert "RESTORE_SECOND_TURN" in str(calls[-1]["messages"])
-            assert len(calls[-1]["tools"]) == 3
+            assert sorted(tool["function"]["name"] for tool in calls[-1]["tools"]) == _MINIMAL_TOOL_NAMES
         finally:
             await restored.cleanup()
 
@@ -320,7 +323,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(sdk, monk
             assert calls[-1]["model"] == "minimal-second"
             assert "before switch" in str(calls[-1]["messages"])
             assert [m["content"] for m in calls[-1]["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file", "skill_tool"}
+            assert sorted(tool["function"]["name"] for tool in calls[-1]["tools"]) == _MINIMAL_TOOL_NAMES
             switched = [call for call in calls if call["model"] == "minimal-second"]
             assert len(switched) == 2
             for call in switched:
@@ -420,7 +423,7 @@ async def test_minimal_real_request_tools_skill_order_and_absolute_lines(sdk, mo
             first = calls[0]
             systems = [m["content"] for m in first["messages"] if m["role"] == "system"]
             assert systems == [SYSTEM_PROMPT]
-            assert {t["function"]["name"] for t in first["tools"]} == {"bash", "read_file", "skill_tool"}
+            assert sorted(tool["function"]["name"] for tool in first["tools"]) == _MINIMAL_TOOL_NAMES
             users = [m for m in first["messages"] if m["role"] == "user"]
             assert "Read the selected line." in str(users[-2]["content"])
             assert "<skill>" in str(users[-1]["content"])
