@@ -968,13 +968,43 @@ def credential_fingerprint(value: str | None) -> str:
     """Return a short, non-reversible fingerprint of a credential value.
 
     Observability only: the raw Authorization/api_key must never be logged.
-    An empty value is reported as ``none`` so "missing credential" is
-    distinguishable from "credential present but rejected".
+    ``none`` means no static credential is present in the config/headers; the
+    special marker ``oauth`` means the SDK resolves a dynamic token at request
+    time (OpenAIAccount), which is neither missing nor a static key.
     """
     text = str(value or "").strip()
     if not text:
         return "none"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def summarize_merged_auth(
+    headers: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Return ``(auth_fp, request_source)`` for a merged header map.
+
+    Shared by the model-build log in ``model_factory`` and the team-mode log in
+    ``TeamConfigLoader`` so both assembly paths report the same fingerprint
+    contract. Only the hash is returned; the credential is never logged.
+    """
+    normalized: dict[str, Any] = {}
+    for key, value in (headers or {}).items():
+        if key is None or value is None:
+            continue
+        normalized.setdefault(str(key).lower(), value)
+    auth = _extract_authorization_header(normalized)
+    request_source = str(normalized.get("x-request-source") or "")
+    if auth is None:
+        return "none", request_source
+    value = auth[1]
+    scheme = value.split(" ", 1)[0] if " " in value else ""
+    return credential_fingerprint(value), request_source
+
+
+def _normalized_provider(model_client_config: Any) -> str:
+    provider = getattr(model_client_config, "client_provider", "")
+    provider = getattr(provider, "value", provider)
+    return str(provider or "").strip().lower().replace("-", "").replace("_", "")
 
 
 def _model_credential_fingerprint(
@@ -985,8 +1015,10 @@ def _model_credential_fingerprint(
     Resolution order mirrors the real request path: request-level
     ``custom_headers`` first, then config-level ``custom_headers`` (where
     ``model_factory`` merges the tip ``default_headers``), then the scoped
-    Huawei MaaS fallback. Only the fingerprint is returned; the credential
-    itself is never logged.
+    Huawei MaaS fallback. Provider-specific SDK auth is labelled explicitly:
+    OpenAIAccount resolves an OAuth token per request (``oauth``), Anthropic
+    sends the key as ``X-Api-Key``. Only the fingerprint is returned; the
+    credential itself is never logged.
     """
     headers: dict[str, Any] = {}
     for source in (
@@ -1028,13 +1060,19 @@ def _model_credential_fingerprint(
         scheme = value.split(" ", 1)[0] if " " in value else ""
         return credential_fingerprint(value), scheme, request_source
 
+    provider = _normalized_provider(model_client_config)
+    if provider == "openaiaccount":
+        # The Bearer token is resolved by the SDK's auth manager per request;
+        # there is no static credential to fingerprint.
+        return "oauth", "Bearer", request_source
+
     # Real api_key models (third-party OpenAI-compatible endpoints) send
-    # ``Authorization: Bearer <api_key>`` via the SDK; the Authorization
-    # header itself is never in custom_headers. Fingerprint the key so these
-    # calls are not misreported as "credential missing".
+    # ``Authorization: Bearer <api_key>`` via the SDK; Anthropic sends
+    # ``X-Api-Key`` instead. The header itself is never in custom_headers.
     api_key = str(getattr(model_client_config, "api_key", "") or "").strip()
     if api_key and api_key != _HUAWEI_MAAS_PLACEHOLDER_API_KEY:
-        return credential_fingerprint(api_key), "Bearer", request_source
+        scheme = "X-Api-Key" if provider == "anthropic" else "Bearer"
+        return credential_fingerprint(api_key), scheme, request_source
     return "none", "", request_source
 
 

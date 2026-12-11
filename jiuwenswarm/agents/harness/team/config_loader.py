@@ -76,7 +76,10 @@ def merge_tip_default_headers(model_client_config: dict[str, Any]) -> dict[str, 
     if not tip_headers:
         return merged_config
 
-    from jiuwenswarm.llm_sse_patch import should_merge_tip_default_headers
+    from jiuwenswarm.llm_sse_patch import (
+        should_merge_tip_default_headers,
+        summarize_merged_auth,
+    )
 
     if not should_merge_tip_default_headers(merged_config):
         api_base = str(merged_config.get("api_base") or "")
@@ -97,11 +100,16 @@ def merge_tip_default_headers(model_client_config: dict[str, Any]) -> dict[str, 
         else:
             merged_headers.setdefault(key, str(header_value))
     merged_config["custom_headers"] = merged_headers
+    # Same credential contract as the single-agent assembly log: a later 401
+    # can be matched against the fingerprint in effect at team build time.
+    auth_fp, request_source = summarize_merged_auth(merged_headers)
     logger.info(
         "[TeamConfigLoader] merged tip default_headers into custom_headers: "
-        "keys=%s has_authorization=%s",
+        "keys=%s has_authorization=%s auth_fp=%s request_source=%s",
         sorted(str(key) for key in merged_headers),
         any(str(key).lower() == "authorization" for key in merged_headers),
+        auth_fp,
+        request_source or "-",
     )
     return merged_config
 

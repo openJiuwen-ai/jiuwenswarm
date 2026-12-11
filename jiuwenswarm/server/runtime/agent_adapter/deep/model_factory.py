@@ -402,28 +402,10 @@ def _build_model_from_entry(mcc: dict, mco: dict, modalities: Any = None) -> Mod
             # Credential observability: fingerprint the Authorization pushed by
             # the config sync so a later 401 can be matched against the value
             # that was in effect at model-build time. Hash only, never raw.
-            try:
-                from jiuwenswarm.llm_sse_patch import credential_fingerprint
+            # Team mode logs the same contract via TeamConfigLoader.
+            from jiuwenswarm.llm_sse_patch import summarize_merged_auth
 
-                auth_value = next(
-                    (
-                        str(value)
-                        for key, value in merged.items()
-                        if str(key).lower() == "authorization"
-                    ),
-                    "",
-                )
-                auth_fp = credential_fingerprint(auth_value)
-            except Exception:  # noqa: BLE001 - logging must not block model build
-                auth_fp = "unavailable"
-            request_source = next(
-                (
-                    str(value)
-                    for key, value in merged.items()
-                    if str(key).lower() == "x-request-source"
-                ),
-                "",
-            )
+            auth_fp, request_source = summarize_merged_auth(merged)
             logger.info(
                 "[JiuWenSwarmDeepAdapter] merged tip default_headers into "
                 "custom_headers: keys=%s has_authorization=%s auth_fp=%s "

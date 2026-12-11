@@ -802,3 +802,35 @@ def test_model_factory_logs_credential_fingerprint(
     )
     assert "request_source=scheduletask" in text
     assert "SECRET-VALUE" not in text
+
+
+def test_model_credential_fingerprint_marks_openai_account_oauth() -> None:
+    """OpenAIAccount resolves its Bearer token per request; it is not missing."""
+    mcc = SimpleNamespace(
+        custom_headers={}, api_key="", client_provider="OpenAIAccount"
+    )
+    fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
+        mcc, {}
+    )
+    assert (fp, scheme, source) == ("oauth", "Bearer", "")
+
+
+def test_model_credential_fingerprint_labels_anthropic_x_api_key() -> None:
+    """Anthropic sends the key as X-Api-Key, not Bearer."""
+    mcc = SimpleNamespace(
+        custom_headers={}, api_key="sk-ant-secret", client_provider="Anthropic"
+    )
+    fp, scheme, source = patch_mod._model_credential_fingerprint(  # pylint: disable=protected-access
+        mcc, {}
+    )
+    assert fp == patch_mod.credential_fingerprint("sk-ant-secret")
+    assert (scheme, source) == ("X-Api-Key", "")
+
+
+def test_summarize_merged_auth_reports_fingerprint_and_source() -> None:
+    fp, source = patch_mod.summarize_merged_auth(
+        {"Authorization": "Basic SECRET", "X-Request-Source": "scheduletask"}
+    )
+    assert fp == patch_mod.credential_fingerprint("Basic SECRET")
+    assert source == "scheduletask"
+    assert patch_mod.summarize_merged_auth({}) == ("none", "")
