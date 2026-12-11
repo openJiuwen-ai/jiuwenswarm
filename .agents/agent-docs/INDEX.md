@@ -1387,6 +1387,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261128_1746_pid-file-atomic-write](bugfix/jiuwenswarm/instance_manager/B_20261128_1746_pid-file-atomic-write.md) | B | 实例 PID 文件写入非原子与占用失败 | openjiuwen_ai | 无独立 D：局部修复以仓库既有的唯一临时文件 + os.replace 原子写约定为依据，无独立设计。 |
+| [B_20261210_1144_default-instance-persisted-ports](bugfix/jiuwenswarm/instance_manager/B_20261210_1144_default-instance-persisted-ports.md) | B | default 实例状态只探基组端口不读持久化回退端口，回退启动后 --status 误报 stopped、--stop 空转 | gunner_heart | 无独立 D：按后端模块检视第一轮 IM-H1（唯一高危）执行，无新增设计文档。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-observability"></a>
