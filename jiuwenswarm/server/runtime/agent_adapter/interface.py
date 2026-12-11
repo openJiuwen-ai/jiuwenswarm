@@ -94,7 +94,7 @@ from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
 from jiuwenswarm.common.schema.agent import (
     AgentRequest,
     AgentResponse,
@@ -146,6 +146,7 @@ from jiuwenswarm.server.runtime.agent_adapter.user_turn import (
 )
 from jiuwenswarm.server.runtime.session.history_io import (
     run_history_io as _run_history_io,
+    skips_process_history,
 )
 from jiuwenswarm.server.runtime.session.history_context import history_context_request, history_context_stream
 from jiuwenswarm.server.runtime.session.session_history import (
@@ -958,6 +959,8 @@ async def persist_cancelled_llm_usage(
     chunk: AgentResponseChunk, *, request: AgentRequest, session_id: str,
 ) -> None:
     """Preserve an accepted usage event when its output consumer has closed."""
+    if skips_process_history("chat.usage_metadata"):
+        return
     payload = chunk.payload
     extra = {key: value for key, value in payload.items() if key not in ("event_type", "content")}
     params = request.params if isinstance(request.params, dict) else {}
@@ -2395,9 +2398,11 @@ class JiuWenSwarm:
 
         from jiuwenswarm.common.schema.chat_send import ChatSendParams
 
-        config_base = get_config()
-        memory_mode = get_memory_mode(config_base)
         params: ChatSendParams = request.params if isinstance(request.params, dict) else {}
+        normal_mode = is_normal_mode(params.get("mode"))
+        normal_eval = normal_mode and is_eval_mode()
+        config_base = None if normal_eval else get_config()
+        memory_mode = "off" if normal_eval else get_memory_mode(config_base)
         query = params.get("query")
         if query is None or query == "":
             query = params.get("content", "")
@@ -2449,7 +2454,9 @@ class JiuWenSwarm:
 
         # Per-request UI language overrides memo / yaml preferred_language.
         ui_language = try_normalize_preferred_language(params.get("ui_language"))
-        language = ui_language if ui_language is not None else resolve_preferred_language()
+        language = ui_language if ui_language is not None else resolve_preferred_language(
+            config=config_base, use_request_memo=normal_eval,
+        )
 
         # Get trusted directories from request params (passed by TUI)
         trusted_dirs: list[str] = []
@@ -2656,7 +2663,7 @@ class JiuWenSwarm:
         # The turn carries both the user's own words (``turn.text``, needed by
         # the team path for directive / ``$member`` / slash parsing) and the
         # single renderer that produced ``inputs["query"]``.
-        if is_normal_mode(params.get("mode")):
+        if normal_mode:
             inputs["query"] = turn.text
             inputs["enable_memory"] = False
             inputs[TEAM_USER_TURN_KEY] = turn
@@ -4860,7 +4867,7 @@ class JiuWenSwarm:
         should_record = (
                                 et.startswith("chat.") and et != "chat.moa_status"
                             ) or et == "context.usage"
-        if not should_record:
+        if not should_record or skips_process_history(et):
             return
         # chat.delta / chat.reasoning 增量不落盘（与 process_message_stream 一致）。
         # chat.delta 文本累积到 pending_final_chunks，供空 final / 边界合并落盘。
@@ -5049,6 +5056,7 @@ class JiuWenSwarm:
 
         支持多 session 并发执行，同 session 内任务按先进后出顺序执行.
         """
+        admitted_at = time.perf_counter()
         # Streaming command.goal: get/pause/clear stay one-shot; set/resume
         # continue into the DeepAdapter attach→set/resume→read path below.
         if request.req_method == ReqMethod.COMMAND_GOAL:
@@ -5210,6 +5218,12 @@ class JiuWenSwarm:
             )
 
         # 配额身份由 bind_request_tenant 信封覆盖整轮请求，此处只刷新策略缓存。
+        history_started_at = time.perf_counter()
+        normal_eval = (
+            is_eval_mode() and is_normal_mode(params_for_history.get("mode"))
+            and request.req_method == ReqMethod.CHAT_SEND and request.channel_id != "web"
+        )
+        prepared_inputs = None
         await _reload_workspace_quota_policies_if_enabled()
         if (
             request.req_method != ReqMethod.COMMAND_GOAL
@@ -5223,7 +5237,7 @@ class JiuWenSwarm:
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                await _run_history_io(
+                write = _run_history_io(
                     append_history_record,
                     session_id=session_id,
                     request_id=request.request_id,
@@ -5235,6 +5249,22 @@ class JiuWenSwarm:
                     channel_metadata=history_channel_metadata,
                     mode=params_for_history.get("mode", "unknown"),
                 )
+                workspace_override = params_for_history.get("workspace_dir")
+                if normal_eval and not (
+                    params_for_history.get("answers")
+                    or (isinstance(workspace_override, str) and workspace_override.strip())
+                ):
+                    # Normal's input builder does not run prompt.context. With
+                    # no directory override it can read ahead while the user
+                    # record commits. A rejected write still wins over an
+                    # input preparation error and prevents model execution.
+                    written, prepared_inputs = await asyncio.gather(
+                        write, self._build_inputs_async(request), return_exceptions=True,
+                    )
+                    if isinstance(written, BaseException):
+                        raise written
+                else:
+                    await write
             except Exception as exc:
                 from jiuwenswarm.enterprise.capabilities.workspace.quota import (
                     WorkspaceQuotaExceeded,
@@ -5249,13 +5279,24 @@ class JiuWenSwarm:
                     )
                     return
                 raise
+        inputs_started_at = time.perf_counter()
         logger.info(
             "[JiuWenSwarm] 处理流式请求: request_id=%s channel_id=%s session_id=%s sdk=%s",
             request.request_id, request.channel_id, session_id, self._sdk_name,
         )
 
         try:
-            inputs, memory_mode, user_turn = await self._build_inputs_async(request)
+            if isinstance(prepared_inputs, BaseException):
+                raise prepared_inputs
+            if prepared_inputs is None:
+                prepared_inputs = await self._build_inputs_async(request)
+            inputs, memory_mode, user_turn = prepared_inputs
+            logger.debug(
+                "Chat input preparation request_id=%s setup_ms=%.2f guarded_history_ms=%.2f inputs_ms=%.2f",
+                rid, (history_started_at - admitted_at) * 1000,
+                (inputs_started_at - history_started_at) * 1000,
+                (time.perf_counter() - inputs_started_at) * 1000,
+            )
         except asyncio.CancelledError:
             _schedule_feedback_once("cancelled")
             raise
@@ -5311,11 +5352,12 @@ class JiuWenSwarm:
             reconcile_kwargs.update(moa_access(request))
         reconcile_kwargs["execution_request"] = request
         try:
-            await self.reconcile_session_mcp(
-                request.session_id,
-                compute_chat_send_mcp_needed(params),
-                **reconcile_kwargs,
-            )
+            if not normal_eval or callable(getattr(adapter, "reconcile_session_mcp", None)):
+                await self.reconcile_session_mcp(
+                    request.session_id,
+                    compute_chat_send_mcp_needed(params),
+                    **reconcile_kwargs,
+                )
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await _persist_ask_user_answer_history(request, session_id, params)
@@ -6226,7 +6268,7 @@ class JiuWenSwarm:
                                     await _persist_pending_final_text()
                                     final_segment_started_at = None
 
-                            if should_record:
+                            if should_record and not skips_process_history(et):
                                 payload_dict = dict(data.payload)
                                 extra_fields = {k: v for k, v in payload_dict.items() if
                                                 k not in ("event_type", "content")}
@@ -6485,7 +6527,7 @@ class JiuWenSwarm:
                                 await _persist_pending_final_text()
                                 final_segment_started_at = None
 
-                        if should_record:
+                        if should_record and not skips_process_history(et):
                             extra_fields = {k: v for k, v in data.items() if k not in ("event_type", "content")}
                             if et == EventType.TEAM_MESSAGE.value and "event" in data:
                                 event_data = data.get("event", {})

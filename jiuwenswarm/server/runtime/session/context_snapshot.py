@@ -186,12 +186,17 @@ def _identity(path: Path) -> tuple[int, int, int, int, int]:
 
 def _anchor(path: Path, offset: int) -> str:
     digest = hashlib.sha256()
-    if not path.exists() and offset == 0:
+    if offset == 0:
         return digest.hexdigest()
     with path.open("rb") as stream:
-        digest.update(stream.read(min(offset, 65536)))
-        stream.seek(max(0, offset - 65536))
-        digest.update(stream.read(min(offset, 65536)))
+        first = stream.read(min(offset, 65536))
+        digest.update(first)
+        if offset <= 65536:
+            # The first and last windows are identical for short histories.
+            digest.update(first)
+        else:
+            stream.seek(offset - 65536)
+            digest.update(stream.read(65536))
     return digest.hexdigest()
 
 

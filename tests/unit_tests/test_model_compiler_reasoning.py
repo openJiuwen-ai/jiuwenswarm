@@ -4,6 +4,7 @@ from copy import deepcopy
 from inspect import signature
 from typing import Any
 
+import httpx
 import pytest
 from openai.resources.chat.completions import AsyncCompletions
 from openjiuwen.core.foundation.llm.model_clients.openai_model_client import OpenAIModelClient
@@ -23,6 +24,36 @@ def _model(request_defaults: dict[str, Any]) -> ResolvedModel:
         endpoint_profile="zhipu",
         request_defaults=request_defaults,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_evaluation_primes_shared_client_without_http(monkeypatch, enabled):
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+    from jiuwenswarm.server.runtime.model_compiler_adapter import (
+        build_model_from_selection,
+        prime_evaluation_model_client,
+    )
+
+    resolved = _model({})
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if enabled else "0")
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda *_args: resolved)
+    monkeypatch.setattr(OpenAIModelClient, "_client_cache", {})
+
+    async def reject_http(*_args, **_kwargs):
+        pytest.fail("Transport warmup must not send an HTTP request")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", reject_http)
+    try:
+        prime_evaluation_model_client()
+        cache = OpenAIModelClient._client_cache
+        assert len(cache) == int(enabled)
+        if enabled:
+            model = build_model_from_selection(resolved)
+            assert model._client._create_async_openai_client() is next(iter(cache.values()))
+    finally:
+        await OpenAIModelClient.aclose()
 
 
 @pytest.mark.parametrize(

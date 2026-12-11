@@ -424,7 +424,8 @@ class MinimalAdapter:
                 # never has to drain it.
                 rails = [attachments, self._compression_rail(),
                          JiuSwarmStreamEventRail(root_permission_queue=queue,
-                                                 project_interruption_snapshots=True)]
+                                                 project_interruption_snapshots=True,
+                                                 checkpoint_model_steps=False)]
             else:
                 rails = [attachments, self._compression_rail(),
                          RootPermissionQueueRail(queue),

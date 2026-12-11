@@ -2,6 +2,7 @@
 import asyncio
 import copy
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +23,15 @@ from jiuwenswarm.server.runtime.session import history_stream as streaming
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+
+@pytest.mark.parametrize("offset", [0, 8, 65536, 65537])
+def test_snapshot_anchor_keeps_the_persisted_hash_format(tmp_path, offset):
+    path = tmp_path / "history.jsonl"
+    data = bytes(range(256)) * 257
+    path.write_bytes(data)
+    expected = data[: min(offset, 65536)] + data[max(0, offset - 65536):offset]
+    assert snapshots._anchor(path, offset) == hashlib.sha256(expected).hexdigest()
 
 
 async def native_session(stored, monkeypatch):

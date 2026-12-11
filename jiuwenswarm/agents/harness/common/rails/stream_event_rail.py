@@ -365,6 +365,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         role: str | None = None,
         root_permission_queue: RootPermissionQueue | None = None,
         project_interruption_snapshots: bool = False,
+        checkpoint_model_steps: bool = True,
     ) -> None:
         super().__init__()
         self._deep_agent: Optional[Any] = None
@@ -372,6 +373,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._role = str(role or "").strip().lower()
         self._root_permission_queue = root_permission_queue
         self.project_interruption_snapshots = project_interruption_snapshots
+        self._checkpoint_model_steps = checkpoint_model_steps
         # Per-session pause/abort state.  Keyed by session_id (conversation_id).
         # Shared adapter instances serve multiple concurrent sessions; scalar state
         # would cause cross-session contamination (session A cancel kills session B).
@@ -1085,12 +1087,15 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
-        proof = ctx.extra.pop(self._TOOL_CHECKPOINT_PROOF_KEY, None)
-        await self._save_effective_context(ctx, source="before_model_call", previous_proof=proof)
+        if self._checkpoint_model_steps:
+            proof = ctx.extra.pop(self._TOOL_CHECKPOINT_PROOF_KEY, None)
+            await self._save_effective_context(ctx, source="before_model_call", previous_proof=proof)
         await self._emit_llm_call_signal(ctx, "llm_call_start")
 
     async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
         # Native Core fires this only after all tool results have been installed.
+        if not self._checkpoint_model_steps:
+            return
         proof = await self._save_effective_context(ctx, source="after_react_iteration")
         if proof is not None:
             ctx.extra[self._TOOL_CHECKPOINT_PROOF_KEY] = proof

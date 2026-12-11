@@ -5,13 +5,38 @@ type: B
 author: kdgmpw
 author_email: lishuqi4@huawei.com
 modules:
+  - jiuwenswarm/runtime
   - jiuwenswarm/server/runtime/agent_adapter
   - jiuwenswarm/server/runtime/session
+  - jiuwenswarm/server/supervisor
+  - jiuwenswarm/server/worker
   - jiuwenswarm/agents/harness/code
   - jiuwenswarm/agents/harness/common
   - jiuwenswarm/agents/harness/minimal
   - jiuwenswarm/common
+  - jiuwenswarm/enterprise/config
+  - jiuwenswarm/extensions_v2/event_handlers
 files:
+  - jiuwenswarm/agents/harness/common/rails/stream_event_rail.py
+  - jiuwenswarm/server/agent_ws_server.py
+  - jiuwenswarm/runtime/service.py
+  - jiuwenswarm/common/model_selection_store.py
+  - jiuwenswarm/agents/harness/common/session_ops_service.py
+  - jiuwenswarm/server/runtime/agent_manager.py
+  - jiuwenswarm/server/runtime/model_compiler_adapter.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface.py
+  - jiuwenswarm/server/runtime/session/history_io.py
+  - jiuwenswarm/server/runtime/session/history_events.py
+  - jiuwenswarm/server/runtime/session/history_stream.py
+  - jiuwenswarm/server/runtime/session/session_metadata.py
+  - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/worker/runtime_backend.py
+  - jiuwenswarm/server/worker/runtime_bootstrap.py
+  - jiuwenswarm/enterprise/config/preferred_language.py
+  - jiuwenswarm/common/team_memory_binding.py
+  - jiuwenswarm/extensions_v2/event_handlers/session_history.py
+  - jiuwenswarm/server/runtime/session/session_history.py
+  - jiuwenswarm/server/runtime/session/session_history_ops.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_code.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_minimal.py
@@ -152,3 +177,45 @@ Windows 上外部快速重命名项目指令文件时，目录时间戳可能保
 ## 遗留
 
 其他平台和真实模型网络链路尚待测量。长尾归因和 GC 优化留待后续。
+
+## 首轮的请求配置读取
+
+以 `28a7be9f11` 为基线。分别在 Team 记忆、Auto 权限工作区解析前判断模式是否支持该能力。构建用户输入时复用配置快照作为首选语言的 YAML 回退，企业语言查询仍优先使用当前请求的 memo。配置读取继续沿用原有 YAML 文件戳缓存和环境变量解析。
+
+评测开关开启且模式为 Normal 时，输入构建直接沿用 Normal 已有的关闭记忆规则，使用已绑定的本轮语言。独立入口未绑定语言时仍走 YAML 回退，沙箱配置仍在装配阶段读取。评测与常态入口继续沿用会话恢复、持久化、压缩和工作区校验。该轮基线的预热候选集合不包含 Normal，因此当时没有调整预热抢占。
+
+Windows 项目 `.venv` 使用 E2A、独立数据目录及本机模型替身，每侧 30 个热进程新会话，评测开启且会话预热关闭。无埋点批次从 `session.create` 到首个匹配的模型 HTTP 请求，p50 从 113.6 到 112.4 ms，最近秩 p95 从 134.4 到 122.7 ms。两侧各 31 次首请求均携带 `bash` 和 `read_file`，含各自的进程首样本。非交错批次的延迟差异包含机器波动。调用点埋点中，从提交消息到首个模型 HTTP 的配置读取每轮从 7 次降到 3 次，基线和候选分别观察 3 和 12 个热样本。候选实测保存在本地 `tmp/normal-vs-dsh/fix10/` 和 `tmp/normal-vs-dsh/fix10-calls/`。
+
+45 项定向用例通过，覆盖评测裁剪、语言回退与请求作用域、Team 记忆归属、Normal 模型切换和模型 HTTP 上的工具与图片输入，以及 Auto 权限工作区准入。 Work 和 Code 在相同评测服务入口各完成两轮模型 HTTP 冒烟，样本仅用于确认链路。
+
+## 首请求的元数据、历史与客户端初始化
+
+- 模型选择读取对已验证的持久化选择做有界复用，用完整路径及文件设备、身份、大小与时间戳识别替换。返回调用方副本，模型路由仍逐轮校验。通用会话元数据入口复用本次读取的生命周期状态。
+- Front 记录失败历史版本、路由和 IPC 发出耗时，Runtime 和 adapter 分别记录执行准入、历史写入及输入准备。热样本的失败历史版本读取、IPC 发出和带准入检查的用户历史写入 p50 分别为 0.29、0.28 和 9.95 ms。IPC 数值仅覆盖 Front 的发送调用。
+- 空历史检查在同一会话锁下检查已接受记录和磁盘。仅有本轮的用户消息时可提前结束恢复检查。JSONL 的首行位置由现有扫描器给出，避免重复打开文件；多行、早期历史、已有检查点和扫描异常沿用恢复路径。
+- Worker 提前导入 OpenAI SDK。个人版评测 Worker 可预建已配置的默认 OpenAI 共享客户端，沿用 Core 的连接缓存，预热期间不发送请求。分组路由、其他 Provider 和每请求客户端保留按需初始化。
+- 评测态在构建转录记录前应用已有的三种过程事件过滤。模型调用、流式输出、用量处理和完成记录继续沿用既有路径。
+
+每批 Windows 本地 E2A 测试含 30 个热进程新会话，另外记录一个进程首样本。对比 amend 前的第一轮优化，关闭诊断日志时，创建到首个模型 HTTP 的 p50 / p95 从 112.4 / 122.7 ms 降至 106.8 / 117.0 ms。进程首样本从 822.5 降至 761.8 ms，本次每侧只有一个冷样本。31 个候选样本均在模型替身收到首请求，工具均为 `bash`、`read_file`。批次未交错，冷样本只供观察。结果保存在本地 `tmp/normal-vs-dsh/fix10-final/`。
+
+75 项定向用例通过，覆盖模型选择替换及副本隔离、会话元数据跨进程、空历史与待落盘记录、评测历史过滤、Worker 装配、共享模型客户端缓存和 Normal 模型切换及图片输入。 Work 和 Code 各通过一轮服务端模型 HTTP 冒烟。
+
+## 平台历史追加的写入回执
+
+平台 `session.append` 经过原有事件策略和生命周期预检后进入同一 FIFO 写队列，由 writer 返回本条提交结果。请求异步等回执，提交期间仍可接收后续记录。阻塞注入覆盖了追加中的有序入队、取消等待、重复提交与失败回滚。消息计数、标题和人类用户消息的回推路由合并为一次元数据更新。跨会话消息及子代理记录继续保留原回推路由。
+
+检查点提交仍在原位置等待。短历史的首尾锚点复用同一段读取，保持原有哈希格式，新旧快照均沿用相同的恢复校验。
+
+Windows 项目 `.venv` 共通过 156 项定向测试。对照本轮变更前的 `7b8b3e9be5`，每批 30 个热进程 Normal 评测新会话，创建到首个本地模型 HTTP 请求 p50 / p95 从 106.8 / 117.0 ms 降至 100.1 / 109.2 ms。两批未交错，差异包含机器波动。双方进程首样本为 761.8 和 791.0 ms，单个样本仅供观察。原始结果保存在本地 `tmp/normal-vs-dsh/fix10-history/`。
+
+## 评测 Normal 的模型调用前路径
+
+评测 Normal 的流式 Rail 跳过模型前和工具轮次间的显式上下文检查点。整轮完成及原生中断仍走保存流程，压缩和流式事件继续执行。中途强杀 Worker 可能丢失当前模型窗口。常态继续按原有时点保存。[Normal 运行契约](../../../../jiuwenswarm/agents/harness/minimal/docs/specs/S_01_minimal-mode.md)
+
+无工作区覆盖和交互回答的评测 Normal 流式消息可在历史提交期间准备输入。历史保存或策略拒绝优先反馈，模型调用仍等本条历史回执。无 MCP 能力的 Normal 适配器跳过 MCP 参数求值；评测日志保留请求标识，跳过正文预览。配额关闭时通用历史入口省去空转的配额线程派发，开启时沿用原门禁。
+
+Windows 项目 `.venv`、本机模型替身，使用分离工作区中的 `baeb836086`，按基线、候选、候选、基线顺序跑四批。评测开启、预热关闭，每批 1 次进程首样本和 12 个热进程新会话。每侧 24 个热样本，从 `session.create` 到首个匹配模型 HTTP 的 p50 / p95 为 120.5 / 146.3 → 103.6 / 115.6 ms。提交首条消息后的 p50 为 109.8 → 92.9 ms。
+
+候选开启现有预热池另测 9 轮，7 轮命中，命中样本的创建到模型 HTTP p50 / p95 为 78.8 / 87.5 ms。候选独立进程通过既有 `AgentRuntime.prepare_session_create`、`commit_session_provision` 和 `stream` 调用，同口径 30 个热样本为 85.6 / 104.0 ms。该组的初始化和会话回执路径与 E2A 不同，差值不能单独归因于 IPC。原始数据在本地 `tmp/normal-vs-dsh/ab-before*/`、`ab-after*/` 和 `fix10-direct/`。
+
+46 项定向用例通过，覆盖评测与常态模型步检查点、输入并行与拒绝优先级、原生工具和图片请求、切换模型及平台历史提交。没有对运行中强杀后的恢复做专项实测。

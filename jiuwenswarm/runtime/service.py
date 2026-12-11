@@ -1405,6 +1405,7 @@ class AgentRuntime:
         self._require_started()
         from jiuwenswarm.runtime.request import prepare_chat_turn
 
+        started_at = time.perf_counter()
         prepare_kwargs: dict[str, Any] = {"sync_metadata": sync_metadata}
         if recheck_team_plan is not None:
             prepare_kwargs["recheck_team_plan"] = recheck_team_plan
@@ -1418,6 +1419,10 @@ class AgentRuntime:
             request,
             channel_id,
             **prepare_kwargs,
+        )
+        logger.debug(
+            "Runtime chat admission request_id=%s prepare_turn_ms=%.2f",
+            request.request_id, (time.perf_counter() - started_at) * 1000,
         )
         from jiuwenswarm.runtime.team_controller import LazyTeamExecutionController
 

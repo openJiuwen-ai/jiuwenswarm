@@ -112,24 +112,27 @@ async def resolve_preferred_language_async(user_id: str | None) -> str:
             _MEMO_CV.reset(owned_token)
 
 
-def resolve_preferred_language() -> str:
+def resolve_preferred_language(
+    *, config: dict[str, Any] | None = None, use_request_memo: bool = False,
+) -> str:
     """同步读取：优先本请求 memo；未绑定企业 memo 时回退 yaml → ``en``。
 
     企业态应在请求入口 ``bind_preferred_language`` 预取后再调用本函数，
-    避免同轮多次 ``_resolve_*_language`` 重复打库。
+    避免同轮多次 ``_resolve_*_language`` 重复打库。已有配置快照可用于
+    YAML 回退。use_request_memo 允许个人版复用已绑定的流式请求语言。
     """
     from jiuwenswarm.enterprise.edition import is_enterprise
 
-    if not is_enterprise():
-        return _yaml_or_en()
-
-    memo = _MEMO_CV.get()
-    uid = str(_USER_ID_CV.get() or "").strip()
-    if memo is not None:
-        if uid and uid in memo:
-            return memo[uid]
-        if DEFAULT_USER_ID in memo:
-            return memo[DEFAULT_USER_ID]
+    if use_request_memo or is_enterprise():
+        memo = _MEMO_CV.get()
+        uid = str(_USER_ID_CV.get() or "").strip()
+        if memo is not None:
+            if uid and uid in memo:
+                return memo[uid]
+            if DEFAULT_USER_ID in memo:
+                return memo[DEFAULT_USER_ID]
+    if config is not None:
+        return _normalize(config.get("preferred_language")) or "en"
     return _yaml_or_en()
 
 

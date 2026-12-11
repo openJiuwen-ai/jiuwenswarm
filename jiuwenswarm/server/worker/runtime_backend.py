@@ -230,6 +230,12 @@ def _preload_sdk_execution_modules() -> None:
     from openjiuwen.harness.factory import create_deep_agent  # noqa: F401
     from openjiuwen.harness.tools.shell import BashTool, PowerShellTool  # noqa: F401
 
+    # The compatible SDK is otherwise imported at its first transport call.
+    try:
+        from openai import AsyncOpenAI  # noqa: F401
+    except Exception:  # noqa: BLE001 - optional provider imports remain lazy on failure
+        logger.debug("OpenAI SDK import deferred to first use")
+
     _log_preparation_stage("sdk_execution_imports", began)
 
 

@@ -1647,6 +1647,7 @@ def update_session_metadata(
     set_message_count: int | None = None,
     user_content: str | None = None,
     channel_metadata: dict[str, Any] | None = None,
+    delivery_request_id: str | None = None,
     mode: str | None = None,
     team_name: str | None = None,
     team_template_id: str | None = None,
@@ -1889,6 +1890,11 @@ def update_session_metadata(
         metadata["type"] = "group_chat"
     if organization_owner_stopped is not None:
         metadata["organization_owner_stopped"] = organization_owner_stopped
+
+    if delivery_request_id is not None:
+        metadata["delivery_context"] = _build_session_delivery_context(
+            session_id, metadata, channel_id, delivery_request_id, channel_metadata,
+        )
 
     explicit_fields = (
         ("organization_owner_stopped", organization_owner_stopped),
@@ -2244,12 +2250,13 @@ def get_session_metadata(
             缺 ``project_id`` 时可从 ``project_dir`` 反查补全,避免误拒)。
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
-    if lc.state("session", session_id).get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    lifecycle_state = lc.state("session", session_id)
+    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
         return metadata
-    metadata = _read_metadata(session_id, cache_bust)
+    metadata = _read_metadata(session_id, cache_bust, lifecycle_state=lifecycle_state, archived=False)
     if isinstance(metadata, dict) and metadata:
         metadata = _apply_metadata_defaults_with_inference(
             session_id,
@@ -2551,25 +2558,14 @@ def remove_session_metadata_cache(session_id: str) -> None:
         _SESSION_REBIND_GEN.pop(_metadata_cache_key(session_id), None)
 
 
-def set_session_delivery_context(
-    *,
+def _build_session_delivery_context(
     session_id: str,
+    metadata: dict[str, Any],
     channel_id: str | None,
     source_request_id: str | None,
     route_metadata: dict[str, Any] | None,
     delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
-    record_activity: bool = True,
 ) -> dict[str, Any]:
-    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
-
-    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
-    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
-    session without metadata gets none.
-    """
-    metadata = _read_metadata(session_id)
-    if not metadata and not record_activity:
-        return {}
-    before = copy.deepcopy(metadata)
     current_context_raw = metadata.get("delivery_context")
     current_context = (
         copy.deepcopy(current_context_raw)
@@ -2597,6 +2593,43 @@ def set_session_delivery_context(
         else previous_route_metadata
     )
 
+    delivery_context: dict[str, Any] = {
+        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
+        or _DELIVERY_KIND_SERVER_PUSH,
+        "session_id": session_id,
+        "channel_id": normalized_channel_id,
+        "source_request_id": normalized_request_id,
+        "updated_at": _current_timestamp(),
+    }
+    if normalized_route_metadata:
+        delivery_context["route_metadata"] = normalized_route_metadata
+
+    return delivery_context
+
+
+def set_session_delivery_context(
+    *,
+    session_id: str,
+    channel_id: str | None,
+    source_request_id: str | None,
+    route_metadata: dict[str, Any] | None,
+    delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
+    record_activity: bool = True,
+) -> dict[str, Any]:
+    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
+
+    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
+    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
+    session without metadata gets none.
+    """
+    metadata = _read_metadata(session_id)
+    if not metadata and not record_activity:
+        return {}
+    before = copy.deepcopy(metadata)
+    delivery_context = _build_session_delivery_context(
+        session_id, metadata, channel_id, source_request_id, route_metadata, delivery_kind,
+    )
+    normalized_channel_id = delivery_context["channel_id"]
     if not metadata:
         metadata = {
             "session_id": session_id,
@@ -2627,17 +2660,6 @@ def set_session_delivery_context(
         ):
             metadata["channel_id"] = normalized_channel_id
         metadata["last_message_at"] = _current_timestamp()
-
-    delivery_context: dict[str, Any] = {
-        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
-        or _DELIVERY_KIND_SERVER_PUSH,
-        "session_id": session_id,
-        "channel_id": normalized_channel_id,
-        "source_request_id": normalized_request_id,
-        "updated_at": _current_timestamp(),
-    }
-    if normalized_route_metadata:
-        delivery_context["route_metadata"] = normalized_route_metadata
 
     metadata["delivery_context"] = delivery_context
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
