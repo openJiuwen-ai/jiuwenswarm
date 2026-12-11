@@ -2710,6 +2710,8 @@ class TeamManager:
             spec.leader.goal = None
         if enable_hitt is not None:
             spec.enable_hitt = enable_hitt
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:
@@ -2735,6 +2737,7 @@ class TeamManager:
             agent_group_name=agent_group_name,
             config_base=request_config,
             smart_permission_session=permission_state,
+            leader_harness=leader_harness,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
@@ -2815,10 +2818,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if leader_harness is not None:
-            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
-
-            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "
