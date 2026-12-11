@@ -456,97 +456,6 @@ def detect_music_request(prompt: str) -> dict[str, bool]:
     return {"requested": requested, "declined": declined}
 
 
-def audio_lock_prompt_block(
-    *,
-    language_lock: str = "",
-    speech_by_character: dict[str, str] | None = None,
-    speech_line: str = "",
-    bgm_lock: dict[str, Any] | None = None,
-    include_speech: bool = False,
-    include_music: bool = False,
-    clip_embedded: bool = False,
-    can_music: bool = False,
-    sfx: list[str] | None = None,
-    silent: bool = False,
-) -> str:
-    """Director / clip prompt clause for locked speech + sound (+ BGM status).
-
-    A clip only ever carries speech and diegetic sound. ``can_music`` says
-    whether this build can render a film score at all: when it cannot, the clip
-    must say so instead of describing a score that will never exist.
-    """
-    lines: list[str] = []
-    lang = _normalize_language(language_lock) if language_lock else ""
-    if lang:
-        lines.append(
-            f"LANGUAGE LOCK: all spoken dialogue in this film must be "
-            f"{language_display_name(lang)} ({lang}). Do not switch languages."
-        )
-    by_char = speech_by_character if isinstance(speech_by_character, dict) else {}
-    if include_speech or by_char or speech_line:
-        if by_char:
-            bits = "; ".join(f"{cid} says exactly: \"{line}\"" for cid, line in by_char.items())
-            lines.append(
-                f"SPEECH LOCK (per character this clip): {bits}. "
-                "Lip-sync timing; do not invent extra lines or off-cast speakers."
-            )
-        elif speech_line:
-            lines.append(
-                f"SPEECH LOCK (this clip): speak exactly: \"{speech_line[:280]}\". "
-                "No extra dialogue."
-            )
-        elif include_speech:
-            lines.append(
-                "SPEECH LOCK: include natural diegetic speech for on-screen cast this shot "
-                f"in {language_display_name(lang or 'en')}; keep lines short."
-            )
-    else:
-        lines.append("SPEECH LOCK: intentional silence this shot — no invented dialogue.")
-    cues = [str(c).strip() for c in (sfx or []) if str(c).strip()][:3]
-    if silent:
-        lines.append(
-            "SOUND LOCK: this shot is silent — no dialogue, no ambience, no effects, no score."
-        )
-    elif cues:
-        lines.append(
-            "SOUND LOCK (diegetic only): " + "; ".join(cues) + ". Room tone and action sound, no score."
-        )
-    else:
-        lines.append(
-            "SOUND LOCK (diegetic only): natural room tone and action sound of this shot; no score."
-        )
-    bgm = bgm_lock if isinstance(bgm_lock, dict) else {}
-    if include_music and can_music:
-        lines.append(
-            "BGM LOCK (film-wide, NOT in this clip): one score is mixed onto the "
-            "concatenated film at compose. "
-            f"mood={bgm.get('mood') or 'cinematic'}; "
-            f"style={bgm.get('style') or 'soft underscore'}; "
-            f"instruments={bgm.get('instruments') or 'tasteful non-vocal'}. "
-            "Do NOT generate music, underscore, or ambient bed inside this clip."
-        )
-    elif include_music:
-        lines.append(
-            "BGM LOCK: a score was requested but this build has no music backend, so think "
-            "of the film as unscored — no music, no underscore, no ambient bed is rendered "
-            "here or at compose. Never synthesize music inside this clip."
-        )
-    else:
-        lines.append(
-            "BGM LOCK: this film has no score — do NOT generate music, underscore, "
-            "or ambient bed inside this clip."
-        )
-    has_speech = include_speech or by_char or speech_line
-    if clip_embedded and has_speech:
-        lines.append(
-            "AUDIO ROUTE: this clip may synthesize NATIVE DIALOGUE and DIEGETIC SOUND only "
-            "(video-model audio=true). No BGM in the clip."
-        )
-    elif has_speech:
-        lines.append("AUDIO ROUTE: clip audio = spoken lines and diegetic sound only. No BGM.")
-    return "\n".join(lines).strip()
-
-
 def resolve_audio_intent_flags(meta: dict[str, Any] | None, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Resolve include_speech / include_music / language / bgm from graph meta + node cfg."""
     meta = meta if isinstance(meta, dict) else {}
@@ -710,7 +619,11 @@ def stamp_audio_fields_on_clip_config(
     meta: dict[str, Any] | None = None,
     clip_embedded: bool = False,
 ) -> dict[str, Any]:
-    """Mutate clip config with locked speech/BGM/language + video-audio flags."""
+    """Mutate clip config with locked speech/language/sound + video-audio flags.
+
+    Film-wide ``bgm_lock`` stays on session metadata for the music/compose
+    nodes only — a clip never carries a BGM lock or requests music.
+    """
     analysis = analysis if isinstance(analysis, dict) else {}
     meta = meta if isinstance(meta, dict) else {}
     shot = shot if isinstance(shot, dict) else {}
@@ -732,31 +645,22 @@ def stamp_audio_fields_on_clip_config(
     speech_line = speech_line_from_by_character(by_char) or str(
         shot.get("speech_line") or cfg.get("speech_line") or ""
     ).strip()
-    bgm = shot.get("bgm_lock") if isinstance(shot.get("bgm_lock"), dict) else None
-    if not bgm:
-        bgm = analysis.get("bgm_lock") if isinstance(analysis.get("bgm_lock"), dict) else None
-    if not bgm:
-        bgm = audio.get("bgm_lock") if isinstance(audio.get("bgm_lock"), dict) else None
     cfg["language_lock"] = _normalize_language(lang)
     cfg["speech_by_character"] = by_char
     cfg["speech_line"] = speech_line
-    cfg["bgm_lock"] = bgm or {}
+    cfg.pop("bgm_lock", None)
+    cfg.pop("include_music", None)
     policy = str(audio.get("policy") or "").strip()
     include_speech = bool(audio.get("include_speech") or by_char or speech_line)
-    # Music is opt-in: a policy name never implies a score. A legacy graph can
-    # still carry a bgm_lock, which keeps its clip-level BGM statement.
-    include_music = bool(audio.get("include_music") or cfg.get("include_music") or bgm)
     cfg["audio_policy"] = policy
     if policy == "silent":
         include_speech = False
-        include_music = False
         by_char = {}
         speech_line = ""
         cfg["speech_by_character"] = {}
         cfg["speech_line"] = ""
         cfg["sfx"] = []
     cfg["include_speech"] = include_speech
-    cfg["include_music"] = include_music
     if policy != "silent":
         cues = shot.get("sfx") or shot.get("sound_cues") or cfg.get("sfx")
         if isinstance(cues, (list, tuple)):

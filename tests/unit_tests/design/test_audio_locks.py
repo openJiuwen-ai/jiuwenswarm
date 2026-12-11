@@ -254,8 +254,10 @@ async def test_music_handler_writes_silent_placeholder(
 
 def test_clip_audio_is_dialogue_only() -> None:
     from jiuwenswarm.server.runtime.designer.audio_locks import (
-        audio_lock_prompt_block,
         should_request_video_audio,
+    )
+    from jiuwenswarm.server.runtime.designer.pipeline.video_call_contract import (
+        render_clip_audio_clause,
     )
 
     assert should_request_video_audio(
@@ -266,27 +268,13 @@ def test_clip_audio_is_dialogue_only() -> None:
         {"speech_line": "糟了，今天是情人节"},
         {"audio_intent": {"include_speech": True, "include_music": True}},
     ) is True
-    block = audio_lock_prompt_block(
-        include_speech=True,
-        include_music=True,
-        speech_line="hello",
-        bgm_lock={"mood": "tender romantic"},
-        clip_embedded=True,
+    # Clips always carry a no-music clause regardless of session-level music settings.
+    assert render_clip_audio_clause({}, {"metadata": {"bgm_lock": {"mood": "tender romantic"}}}, lang="en") == (
+        "No music, no score, no underscore, no ambient music bed."
     )
-    # No music backend in this call: the clip must never be asked for a score.
-    assert "no music backend" in block
-    assert "Never synthesize music inside this clip" in block
-    assert "NATIVE DIALOGUE and DIEGETIC SOUND only" in block
-    assert "speech + BGM" not in block
-    scored = audio_lock_prompt_block(
-        include_speech=True,
-        include_music=True,
-        speech_line="hello",
-        bgm_lock={"mood": "tender romantic"},
-        clip_embedded=True,
-        can_music=True,
+    assert render_clip_audio_clause({}, {"metadata": {"bgm_lock": {"mood": "温柔浪漫"}}}, lang="zh") == (
+        "不要配乐、不要背景音乐、不要氛围音床。"
     )
-    assert "Do NOT generate music" in scored
 
 
 def test_speech_is_default_unless_mime_or_silence() -> None:
@@ -335,17 +323,21 @@ def test_optional_music_policy_alone_never_asks_for_a_score() -> None:
     )
 
     meta = {"audio_intent": {"policy": "optional_music", "include_music": False}}
-    cfg: dict[str, object] = {"clip_index": 1}
+    cfg: dict[str, object] = {"clip_index": 1, "bgm_lock": {"mood": "warm"}, "include_music": True}
     stamp_audio_fields_on_clip_config(cfg, meta=meta)
-    assert cfg["include_music"] is False
+    # Clips never carry bgm_lock or include_music; BGM belongs to session metadata only.
+    assert "bgm_lock" not in cfg
+    assert "include_music" not in cfg
     assert cfg["audio_policy"] == "optional_music"
     assert resolve_audio_intent_flags(meta, {"clip_index": 1})["include_music"] is False
 
 
 def test_silent_policy_drops_shot_cues_from_the_clip_prompt() -> None:
     from jiuwenswarm.server.runtime.designer.audio_locks import (
-        audio_lock_prompt_block,
         stamp_audio_fields_on_clip_config,
+    )
+    from jiuwenswarm.server.runtime.designer.pipeline.video_call_contract import (
+        render_clip_audio_clause,
     )
 
     meta = {"audio_intent": {"policy": "silent", "include_speech": False, "include_music": False}}
@@ -354,6 +346,96 @@ def test_silent_policy_drops_shot_cues_from_the_clip_prompt() -> None:
     stamp_audio_fields_on_clip_config(cfg, shot=shot, meta=meta)
     assert cfg["sfx"] == []
     assert cfg["audio_policy"] == "silent"
-    block = audio_lock_prompt_block(include_speech=False, include_music=False, silent=True)
-    assert "this shot is silent" in block
-    assert "room tone" not in block
+    clause = render_clip_audio_clause(cfg, lang="en")
+    assert "silent" in clause.lower()
+    assert "no music" in clause.lower()
+    assert "room tone" not in clause.lower()
+
+
+def test_bgm_lock_stays_at_session_level_and_never_reaches_clips(monkeypatch) -> None:
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+    from jiuwenswarm.server.runtime.designer.orchestration import Director
+    from jiuwenswarm.server.runtime.designer.smart_graph import build_smart_video_graph
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.capabilities.detect_audio_backends",
+        lambda: {"can_speech": False, "can_music": True, "can_video_audio": True},
+    )
+    graph = build_smart_video_graph(
+        project_id="p",
+        prompt="A cozy cafe film with warm acoustic music",
+        analysis={
+            "source": "llm",
+            "bgm_lock": {"mood": "warm", "style": "solo piano", "instruments": "piano, cello"},
+            "audio": {"include_speech": True, "include_music": True, "policy": "speech_and_music"},
+            "characters": [{"id": "char_1", "name": "Mia"}],
+            "scenes": [{"id": "scene_1", "name": "cafe"}],
+            "clips": [
+                {
+                    "clip_index": 1,
+                    "action": "Mia pours coffee",
+                    "sfx": ["coffee pouring"],
+                    "character_ids": ["char_1"],
+                }
+            ],
+        },
+    )
+    assert graph["metadata"]["bgm_lock"]["instruments"] == "piano, cello"
+    clip = next(n for n in graph["nodes"] if node_pipeline(n) == "clip")
+    cfg = clip["config"]
+    assert "bgm_lock" not in cfg
+    assert "include_music" not in cfg
+    # audio_policy & sfx were stamped *before* compose_practice_prompt seeded generate.prompt.
+    assert "coffee pouring" in cfg["generate"]["prompt"]
+    assert "no music" in cfg["generate"]["prompt"].lower()
+    assert "piano, cello" not in cfg["generate"]["prompt"]
+
+    # validate_plan_structure must not overwrite the seeded generate.prompt with shot_brief_prompt.
+    Director.__new__(Director).validate_plan_structure(graph)
+    assert "coffee pouring" in clip["config"]["generate"]["prompt"]
+    assert "no music" in clip["config"]["generate"]["prompt"].lower()
+
+    # User-added clip reviewed by Director must never get a conflicting BGM LOCK prompt block.
+    user_clip = {
+        "id": "n_user_clip",
+        "type": "video",
+        "label": "Extra clip",
+        "config": {
+            "role": "clip",
+            "pipeline": "clip",
+            "clip_index": 2,
+            "user_added": True,
+            "prompt": "Mia opens the wooden door.",
+            "generate": {"prompt": "Mia opens the wooden door."},
+        },
+    }
+    graph["nodes"].append(user_clip)
+    Director.__new__(Director).review_leaf_media_prompt(graph, user_clip)
+    assert "BGM LOCK" not in user_clip["config"]["generate"]["prompt"]
+    assert "piano, cello" not in user_clip["config"]["generate"]["prompt"]
+    assert "bgm_lock" not in user_clip["config"]
+
+
+def test_silent_smart_graph_stamps_silent_policy_before_seeding_prompt(monkeypatch) -> None:
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+    from jiuwenswarm.server.runtime.designer.smart_graph import build_smart_video_graph
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.designer.capabilities.detect_audio_backends",
+        lambda: {"can_speech": False, "can_music": False, "can_video_audio": True},
+    )
+    graph = build_smart_video_graph(
+        project_id="p",
+        prompt="Make a silent short film of Mia walking in the park",
+        analysis={
+            "source": "llm",
+            "audio": {"include_speech": False, "include_music": False, "policy": "silent"},
+            "characters": [{"id": "char_1", "name": "Mia"}],
+            "scenes": [{"id": "scene_1", "name": "park"}],
+            "clips": [{"clip_index": 1, "action": "Mia walks along the path", "character_ids": ["char_1"]}],
+        },
+    )
+    clip = next(n for n in graph["nodes"] if node_pipeline(n) == "clip")
+    assert clip["config"]["audio_policy"] == "silent"
+    assert "silent" in clip["config"]["generate"]["prompt"].lower()
+    assert "room tone" not in clip["config"]["generate"]["prompt"].lower()

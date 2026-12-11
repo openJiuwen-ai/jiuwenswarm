@@ -141,7 +141,10 @@ def test_wan_api_clause_does_not_paste_prior_prompt_marker() -> None:
         clip_index=2,
     )
     assert marker not in wan
-    assert wan == "character1 sits with the family at the table in the last reference."
+    assert wan == (
+        "character1 sits with the family at the table in the last reference."
+        "\n\nNo music, no score, no underscore, no ambient music bed."
+    )
     assert "do not" not in wan.lower()
     assert "R2V CAST LOCK" not in wan
     assert "animate ONLY people already in Image 1" not in wan

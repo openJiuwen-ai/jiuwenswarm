@@ -8,6 +8,9 @@ import pytest
 from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_wan_call_locks
 
 
+_NO_MUSIC_EN = "No music, no score, no underscore, no ambient music bed."
+
+
 @pytest.mark.parametrize(
     "prompt",
     [
@@ -28,15 +31,19 @@ def test_authored_video_prompt_is_not_semantically_rewritten(prompt: str) -> Non
         "language_lock": "zh",
         "time_of_day_lock": {"time_of_day": "morning"},
     }
-    assert apply_wan_call_locks(prompt, cfg=cfg, graph={}) == prompt
-    assert cfg["last_wan_prompt"] == prompt
+    expected = f"{prompt}\n\n{_NO_MUSIC_EN}"
+    sent = apply_wan_call_locks(prompt, cfg=cfg, graph={})
+    assert sent == expected
+    assert cfg["last_wan_prompt"] == expected
+    # Re-running the stamped prompt is idempotent (no duplicated audio clause).
+    assert apply_wan_call_locks(sent, cfg=cfg, graph={}) == expected
 
 
 @pytest.mark.parametrize("mode", ["i2v", "r2v"])
 def test_reference_led_video_prompt_is_also_preserved(mode: str) -> None:
     prompt = "承接上一镜，女孩走出花园，镜头停在门边的风铃上。"
     cfg = {"reference_call_mode": mode, "clip_action": "different wording", "lighting": "warm"}
-    assert apply_wan_call_locks(prompt, cfg=cfg) == prompt
+    assert apply_wan_call_locks(prompt, cfg=cfg) == f"{prompt}\n\n{_NO_MUSIC_EN}"
 
 
 @pytest.mark.parametrize("prompt", [None, "", "  ", [], {"action": "wave"}])
@@ -61,7 +68,7 @@ def test_missing_dialogue_is_appended_once_without_changing_the_original_prompt(
     ]}}}
     cfg = {"speech_by_character": {"char_1": "早上好。", "char_2": "来一杯咖啡，谢谢。"}}
     sent = apply_wan_call_locks(prompt, cfg=cfg, graph=graph)
-    assert sent == prompt + '\n\nDialogue: 小林: "来一杯咖啡，谢谢。"'
+    assert sent == prompt + '\n\nDialogue: 小林: "来一杯咖啡，谢谢。"\n\n' + _NO_MUSIC_EN
     assert apply_wan_call_locks(sent, cfg=cfg, graph=graph) == sent
 
 
@@ -69,7 +76,7 @@ def test_serialized_speech_line_checks_words_without_the_speaker_id_prefix() -> 
     graph = {"metadata": {"script_analysis": {"characters": [{"id": "char_1", "name": "Sam"}]}}}
     cfg = {"speech_line": "char_1: Let's go!"}
     prompt = 'Sam turns toward the door and says, "Let\'s go!"'
-    assert apply_wan_call_locks(prompt, cfg=cfg, graph=graph) == prompt
+    assert apply_wan_call_locks(prompt, cfg=cfg, graph=graph) == f"{prompt}\n\n{_NO_MUSIC_EN}"
 
 
 def test_long_explicit_dialogue_is_not_truncated() -> None:
@@ -77,3 +84,29 @@ def test_long_explicit_dialogue_is_not_truncated() -> None:
     cfg = {"speech_by_character": {"narrator": line}}
     sent = apply_wan_call_locks("镜头保持稳定。", cfg=cfg)
     assert line in sent
+
+
+def test_silent_clip_gets_silent_clause_and_practice_prompt_is_not_duplicated() -> None:
+    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+        compose_practice_prompt,
+    )
+
+    silent_cfg = {"audio_policy": "silent"}
+    sent = apply_wan_call_locks("Sam stands in the rain.", cfg=silent_cfg)
+    assert sent == "Sam stands in the rain.\n\nSound: silent — no dialogue, no effects, no music."
+    assert apply_wan_call_locks(sent, cfg=silent_cfg) == sent
+
+    practice_cfg = {"cast_names": ["Sam"], "on_screen": ["Sam"], "clip_action": "Sam pours tea."}
+    seeded = compose_practice_prompt(cfg=practice_cfg, graph={}, action="Sam pours tea.")
+    assert seeded.lower().count("no ambient music bed") == 1
+    sent_seeded = apply_wan_call_locks(seeded, cfg=practice_cfg, graph={})
+    assert sent_seeded.lower().count("no ambient music bed") == 1
+
+
+def test_user_toolbar_edit_is_not_appended_with_audio_clause() -> None:
+    prompt = "Custom user edit with exact sound instructions."
+    cfg = {
+        "user_edit_prompt": prompt,
+        "generate": {"prompt": prompt, "prompt_origin": "user"},
+    }
+    assert apply_wan_call_locks("ignored agent text", cfg=cfg, graph={}) == prompt
