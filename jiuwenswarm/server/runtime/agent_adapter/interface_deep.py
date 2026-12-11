@@ -2525,6 +2525,12 @@ class JiuWenSwarmDeepAdapter:
     # interrupt 场景输出已注定丢弃，等待只为收尾，正常路径亚秒返回——阈值压到 1s，
     # 误触发时 shield 下 abort() 后台自愈，不阻塞下一轮交互。
     _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 1.0
+    # After force-killing the stream producer, abort()'s teardown still has to
+    # finish — it unmounts the shared DeepAgent's stream task / active round.
+    # The next turn starts on that same instance, so a teardown overlapping it
+    # could terminate the new producer. Drain the old abort() for a bounded
+    # window before releasing the interrupt.
+    _INSTANCE_ABORT_FORCE_DRAIN_S: float = 2.0
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -5267,11 +5273,6 @@ class JiuWenSwarmDeepAdapter:
             if stream_task is not None and not stream_task.done():
                 stream_task.cancel()
                 stream_task_ref = stream_task
-            # abort_task 仍在后台等 stream task；强杀后它会自行收尾。
-            # 挂个 callback 消掉 "exception was never retrieved" 噪音。
-            abort_task.add_done_callback(
-                lambda t: t.cancelled() or t.exception()
-            )
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 等待 %.0fs 超时，"
                 "强杀 stream producer task（in-flight LLM HTTP 未及时退出）stream_task=%s",
@@ -5279,6 +5280,24 @@ class JiuWenSwarmDeepAdapter:
                 self._INSTANCE_ABORT_WAIT_TIMEOUT_S,
                 stream_task_ref,
             )
+            # The task is awaited below, but a still-running abort() keeps any
+            # eventual exception unretrieved; the callback keeps logs quiet.
+            abort_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            # abort() is still unwinding the shared instance. The queued new
+            # input starts on that same DeepAgent, so draining the old teardown
+            # here keeps it from cancelling the new turn's stream task or
+            # clearing its active round.
+            drained = await self._drain_abort_task(abort_task, reason)
+            if drained:
+                completed = True
+            else:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): 旧 abort teardown 在 %.0fs 内"
+                    "未收尾，将与下一轮流并发共享实例（stream_task=%s）",
+                    reason,
+                    self._INSTANCE_ABORT_FORCE_DRAIN_S,
+                    stream_task_ref,
+                )
         except asyncio.CancelledError:
             # shield() absorbed the re-cancellation; abort() completed.
             logger.info(
@@ -5297,6 +5316,32 @@ class JiuWenSwarmDeepAdapter:
             # between the first cancel and abort().
             self._cancel_scheduler_running_tasks()
         return completed
+
+    async def _drain_abort_task(self, abort_task: "asyncio.Future[Any]", reason: str) -> bool:
+        """Wait, bounded, for a force-killed abort() to finish its teardown.
+
+        Returns True when the task finished (or failed) within the drain window.
+        The task is never cancelled here: its cleanup is exactly what the next
+        turn must not overlap.
+        """
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(abort_task),
+                timeout=self._INSTANCE_ABORT_FORCE_DRAIN_S,
+            )
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): 旧 abort teardown 已在 %.0fs 内收尾",
+                reason,
+                self._INSTANCE_ABORT_FORCE_DRAIN_S,
+            )
+            return True
+        except asyncio.TimeoutError:
+            return False
+        except asyncio.CancelledError:
+            return abort_task.done()
+        except Exception:
+            # abort() failed; there is no teardown left to overlap.
+            return True
 
     def register_session_agent_task(self, session_id: str) -> None:
         """Track the current task as the session's active agent task.
