@@ -29,13 +29,14 @@ class ScriptedModel:
     def __init__(self, steps):
         self.steps = list(steps)
         self.seen = []
+        self.tool_preamble = ""
         self.model_client_config = ModelClientConfig(client_provider="OpenAI", api_key="test", api_base="http://localhost:1")
         self.model_config = ModelRequestConfig(model_name="client-test")
 
     async def invoke(self, messages, tools=None, **kwargs):
         self.seen.append((copy.deepcopy(messages), copy.deepcopy(tools)))
         calls = self.steps.pop(0) if self.steps else []
-        return AssistantMessage(content="" if calls else "done", tool_calls=calls,
+        return AssistantMessage(content=self.tool_preamble if calls else "done", tool_calls=calls,
                                 usage_metadata=UsageMetadata(model_name="client-test", input_tokens=10,
                                                              output_tokens=2, total_tokens=12))
 
@@ -363,8 +364,23 @@ async def facade(host, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_facade_history_and_wire_round_trip(facade, host):
+async def test_facade_history_and_wire_round_trip(facade, host, monkeypatch):
+    from agent_gateway.channel_manager.protocol.ag_ui.events import EventMapper
+
     model = host[1]
+    model.tool_preamble = "I will set the counter."
+    parse = host[0]._parse_stream_chunk
+
+    # Reproduce a tool turn that streams the preamble without an SDK final.
+    def parse_without_tool_preamble_final(chunk, **kwargs):
+        payload = parse(chunk, **kwargs)
+        if isinstance(payload, dict) and payload.get("event_type") == "chat.final" and (
+            payload.get("content") == model.tool_preamble
+        ):
+            return None
+        return payload
+
+    monkeypatch.setattr(host[0], "_parse_stream_chunk", parse_without_tool_preamble_final)
     model.steps = [[ToolCall(id="history-call", type="function", name="set_counter", arguments='{"value":3}')]]
     chunks = [chunk async for chunk in facade.process_message_stream(request(
         "history-run", query="set it", mode="agent", client_tools=[TOOL],
@@ -375,6 +391,18 @@ async def test_facade_history_and_wire_round_trip(facade, host):
     wire = encode_agent_chunk_for_wire(chunks[-1], response_id="history-run", sequence=len(chunks) - 1)
     assert parse_agent_server_wire_chunk(wire).is_complete
     [call] = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.client_tool_request"]
+    finals = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.final"]
+    assert not finals
+    mapper = EventMapper("thread", "run", "history-run", [TOOL])
+    mapped = [
+        event
+        for chunk in chunks
+        if chunk.payload and chunk.payload.get("state") != "accepted"
+        for event in mapper.consume(chunk.payload)
+    ]
+    assert "".join(event.delta for event in mapped if event.type == "TEXT_MESSAGE_CONTENT") == model.tool_preamble
+    assert mapped[-1].type == "RUN_FINISHED"
+    assert mapped[-1].outcome.pending_tool_call_ids == ["history-call"]
     chunks = [chunk async for chunk in facade.deliver_control_input(request(
         "history-resume", source="client_tool_interrupt", mode="agent", answers=[{
             "request_id": "history-call", "interrupt_id": call["interrupt_id"],
@@ -383,16 +411,44 @@ async def test_facade_history_and_wire_round_trip(facade, host):
     ))]
     assert chunks[-1].payload["state"] == "completed", [chunk.payload for chunk in chunks]
     assert not any(chunk.is_complete for chunk in chunks[:-1])
+    assert any(
+        chunk.payload.get("event_type") == "chat.final" and chunk.payload.get("content") == "done"
+        for chunk in chunks if chunk.payload
+    )
     page = load_history_page("client-session", 1)
     assert "history-private-state" not in str(page)
     assert "history-tool-result" in str(page)
     records = page["items"] if "items" in page else page["messages"]
     assert any(record.get("role") == "tool" and record.get("tool_call_id") == "history-call" for record in records), page
     assert any(record.get("tool_call_id") == "history-call" and record.get("request_id") == "history-run" for record in records), page
+    assert sum(record.get("content") == model.tool_preamble for record in records) == 1, page
     wire = encode_agent_chunk_for_wire(chunks[-1], response_id="wire-test", sequence=1)
     terminal = parse_agent_server_wire_chunk(wire)
     assert terminal.payload["state"] == "completed"
     assert terminal.is_complete
+
+
+@pytest.mark.asyncio
+async def test_facade_persists_delta_only_application_answer(facade, host, monkeypatch):
+    parse = host[0]._parse_stream_chunk
+
+    def parse_without_model_final(chunk, **kwargs):
+        payload = parse(chunk, **kwargs)
+        if isinstance(payload, dict) and payload.get("event_type") == "chat.final":
+            return None
+        return payload
+
+    monkeypatch.setattr(host[0], "_parse_stream_chunk", parse_without_model_final)
+    payloads = [chunk.payload async for chunk in facade.process_message_stream(request(
+        "delta-only", query="hello", mode="agent",
+    )) if chunk.payload]
+    assert "".join(event["content"] for event in payloads if event.get("event_type") == "chat.delta") == "done"
+    assert all(event.get("event_type") != "chat.final" for event in payloads)
+    assert payloads[-1]["state"] == "completed"
+    page = load_history_page("client-session", 1)
+    records = page["items"] if "items" in page else page["messages"]
+    assert any(record.get("event_type") == "chat.final" and record.get("content") == "done"
+               for record in records), page
 
 
 @pytest.mark.asyncio
