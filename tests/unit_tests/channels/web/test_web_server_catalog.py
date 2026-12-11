@@ -282,7 +282,8 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
 
 
 @pytest.mark.asyncio
-async def test_agent_catalog_reports_skill_publish_flag():
+@pytest.mark.parametrize(("stored_flag", "expected_flag"), [(True, True), (False, False), (None, False)])
+async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_flag):
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
@@ -299,14 +300,14 @@ async def test_agent_catalog_reports_skill_publish_flag():
             await db.execute(insert(catalog.agents), [{
                 "cluster_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
-                "allow_skill_publish": True,
+                "allow_skill_publish": stored_flag,
             }])
 
         async with engine.connect() as db:
             contexts, matched = await catalog.contexts(db, user)
 
         assert matched == 1
-        assert contexts[0]["allow_skill_publish"] is True
+        assert contexts[0]["allow_skill_publish"] is expected_flag
     finally:
         await engine.dispose()
 
@@ -361,8 +362,6 @@ async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
 
 @pytest.mark.asyncio
 async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
-    from sqlalchemy.ext.asyncio import create_async_engine
-
     db_path = tmp_path / "ready-legacy.db"
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
     async with engine.begin() as db:
@@ -417,7 +416,6 @@ async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
     assert response.json() == {"status": "ok"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_agent_catalog_names_context_from_resource():
     engine = create_async_engine("sqlite+aiosqlite://")
