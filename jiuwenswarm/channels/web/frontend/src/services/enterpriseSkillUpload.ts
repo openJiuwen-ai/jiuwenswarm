@@ -5,11 +5,16 @@
 import { buildRuntimeIdentityHeaders, getRuntimeScope } from './runtimeScope';
 import { gatewayFetch } from './gatewayFetch';
 import { generateUuidV4 } from '../utils/uuid';
+import {
+  SKILL_UPLOAD_TIMEOUT_MS,
+  uploadWithProgress,
+  type SkillUploadProgress,
+} from './skillUploadTransport';
 
 type Request = <T>(
   method: string,
   params: Record<string, unknown>,
-  options?: { timeoutMs: number },
+  options?: { timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<T>;
 
 /** 与 AgentServer 的 ZIP 配额一致。 */
@@ -66,11 +71,17 @@ async function deleteTempObject(url: string, headers: Record<string, string>): P
   }
 }
 
+export interface StageSkillZipOptions {
+  onProgress?: (progress: SkillUploadProgress) => void;
+  signal?: AbortSignal;
+}
+
 /** 把 ZIP 放进 OBS 并由目标 Pod 拉取到该会话的 uploads 目录。 */
 export async function stageSkillZip(
   request: Request,
   file: File,
   sessionId: string,
+  options: StageSkillZipOptions = {},
 ): Promise<StagedSkillZip> {
   if (!file.name.toLowerCase().endsWith('.zip')) {
     throw localizedUploadError(
@@ -88,21 +99,29 @@ export async function stageSkillZip(
       },
     );
   }
+  options.onProgress?.({ stage: 'reading' });
   const contentBase64 = await readFileAsBase64(file);
   const scope = getRuntimeScope();
   const headers = buildRuntimeIdentityHeaders(generateUuidV4(), {}, scope);
 
-  const uploadResponse = await gatewayFetch('/file-api/upload-obs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify({ filename: file.name, content_base64: contentBase64 }),
-  });
-  const uploaded = (await uploadResponse.json().catch(() => null)) as
+  // XHR 直传：上传百分比 + 显式超时 + 可中止（#8133）。
+  options.onProgress?.({ stage: 'uploading', percent: 0 });
+  const { status, json } = await uploadWithProgress(
+    '/file-api/upload-obs',
+    JSON.stringify({ filename: file.name, content_base64: contentBase64 }),
+    { 'Content-Type': 'application/json', ...headers },
+    {
+      onProgress: (percent) => options.onProgress?.({ stage: 'uploading', percent }),
+      signal: options.signal,
+      timeoutMs: SKILL_UPLOAD_TIMEOUT_MS,
+    },
+  );
+  const uploaded = json as
     | { ok?: boolean; url?: string; name?: string; error?: string }
     | null;
-  if (!uploadResponse.ok || !uploaded?.ok || !uploaded.url) {
+  if (status < 200 || status >= 300 || !uploaded?.ok || !uploaded.url) {
     throw localizedUploadError(
-      uploaded?.error || `Upload failed (HTTP ${uploadResponse.status})`,
+      uploaded?.error || `Upload failed (HTTP ${status})`,
       'skills.errors.uploadFailed',
     );
   }
@@ -110,13 +129,14 @@ export async function stageSkillZip(
   const cleanup = () => deleteTempObject(objectUrl, headers);
 
   try {
+    options.onProgress?.({ stage: 'staging' });
     const imported = await request<{ files: Array<{ path: string }> }>(
       'file.import_url',
       {
         session_id: sessionId,
         files: [{ url: objectUrl, name: uploaded.name || file.name, type: 'document' }],
       },
-      { timeoutMs: 120_000 },
+      { timeoutMs: 120_000, signal: options.signal },
     );
     const path = imported.files?.[0]?.path;
     if (!path) {

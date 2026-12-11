@@ -74,6 +74,11 @@ import { isEnterprise } from '../../edition';
 import { useEnterpriseContext } from '../../services/enterpriseContext';
 import { stageSkillZip } from '../../services/enterpriseSkillUpload';
 import {
+  SKILL_UPLOAD_TIMEOUT_MS,
+  uploadWithProgress,
+  type SkillUploadProgress,
+} from '../../services/skillUploadTransport';
+import {
   EnterpriseSkillSourcePanel,
   fetchEnterpriseSkillSources,
   type SourceDescriptor,
@@ -280,6 +285,10 @@ export function SkillPanel({
   const [actionTarget, setActionTarget] = useState<string | null>(null);
   const [rebuildLoading, setRebuildLoading] = useState(false);
   const [knowledgeTaskCount, setKnowledgeTaskCount] = useState(0);
+  // 大包上传进度横幅与取消（#8133）：安装阶段不可取消，后端仍在继续。
+  const [uploadProgress, setUploadProgress] = useState<SkillUploadProgress | null>(null);
+  const [uploadMeta, setUploadMeta] = useState<{ fileName: string; sizeMb: string } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   // 弹窗与浮层开关
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
@@ -872,20 +881,34 @@ export function SkillPanel({
   );
 
   const uploadTempFile = useCallback(
-    async (file: File): Promise<string> => {
+    async (
+      file: File,
+      options?: { onProgress?: (progress: SkillUploadProgress) => void; signal?: AbortSignal },
+    ): Promise<string> => {
       const form = new FormData();
       form.append('file', file);
-      const uploadResp = await gatewayFetch('/file-api/skills/upload-temp', { method: 'POST', body: form });
-      const uploadData = await uploadResp.json();
-      if (!uploadResp.ok || !uploadData.path) {
+      // XHR 直传 multipart：上传百分比 + 显式超时 + 可中止（#8133）。
+      options?.onProgress?.({ stage: 'uploading', percent: 0 });
+      const { status, json } = await uploadWithProgress('/file-api/skills/upload-temp', form, {}, {
+        onProgress: (percent) => options?.onProgress?.({ stage: 'uploading', percent }),
+        signal: options?.signal,
+        timeoutMs: SKILL_UPLOAD_TIMEOUT_MS,
+      });
+      const uploadData = (json ?? {}) as {
+        path?: string;
+        code?: string;
+        detail_key?: string;
+        detail_params?: Record<string, unknown>;
+      };
+      if (status < 200 || status >= 300 || !uploadData.path) {
         throw createUploadError(
           uploadData.code,
-          uploadResp.status,
+          status,
           uploadData.detail_key,
           uploadData.detail_params,
         );
       }
-      return uploadData.path as string;
+      return uploadData.path;
     },
     [createUploadError],
   );
@@ -922,6 +945,11 @@ export function SkillPanel({
     resolve?.(confirmed);
   }, []);
 
+  /** 取消进行中的读取/上传；落盘与安装阶段卡片不提供取消按钮。 */
+  const cancelSkillUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+  }, []);
+
   /** 把已落到 Pod 的 ZIP 安装到 workspace；prepare 负责把文件送到 Pod。 */
   const importSkillPackage = useCallback(
     async (
@@ -929,9 +957,13 @@ export function SkillPanel({
       prepare: (file: File) => Promise<{ path: string; cleanup?: () => Promise<void> }>,
       confirmOverwrite?: (message: string) => boolean | Promise<boolean>,
     ) => {
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
       setActionTarget('import_local');
       setMessage(null);
       setMessageType(null);
+      setUploadMeta({ fileName: file.name, sizeMb: (file.size / (1024 * 1024)).toFixed(1) });
+      setUploadProgress({ stage: 'uploading', percent: 0 });
       let cleanup: (() => Promise<void>) | undefined;
       try {
         const prepared = await prepare(file);
@@ -940,6 +972,7 @@ export function SkillPanel({
 
         // Step 2: 通过 WebSocket / HTTP 调用 skills.import_upload
         const doImport = async (overwrite: boolean) => {
+          setUploadProgress({ stage: 'installing' });
           const data = await webRequest<{
             success: boolean;
             detail?: string;
@@ -954,6 +987,8 @@ export function SkillPanel({
               path,
               overwrite,
             }),
+            // 大包解包安装可能超过默认 15s；与 file.import_url 同量级（#8133）。
+            { timeoutMs: 120_000 },
           );
           if (!data.success) {
             const err = new Error(data.detail || data.message || t('skills.errors.importFailed')) as Error & {
@@ -990,12 +1025,23 @@ export function SkillPanel({
           }
         }
 
+        setUploadProgress(null);
+        setUploadMeta(null);
         showMessage('success', t('skills.messages.imported', { name: data.skill?.name || file.name }));
         await fetchSkills();
         if (data.skill?.name) {
           await fetchSkillDetail(data.skill.name);
         }
       } catch (error) {
+        // 用户主动取消：静默，进度卡片随 finally 清除。
+        // REQUEST_ABORTED 在 WS 通道仅来自用户 signal；AbortError 还需确认是自己的 controller 被 abort，
+        // 以排除上下文换代（重连/登录回跳/声明刷新）——后者给本地化提示，避免落回「无反应」。
+        const err = error as { name?: string; code?: string };
+        if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED') {
+          if (controller.signal.aborted) return;
+          showMessage('error', t('skills.errors.uploadInterrupted'));
+          return;
+        }
         const code = (error as Error & { code?: string }).code;
         if (code === 'SKILL_UPLOAD_LOCAL_SKILL_DISABLED') {
           showMessage('error', t('skills.errors.localSkillUploadDisabled'));
@@ -1013,6 +1059,9 @@ export function SkillPanel({
             console.error('[skill-upload] cleanup failed', error);
           }
         }
+        setUploadProgress(null);
+        setUploadMeta(null);
+        uploadAbortRef.current = null;
         setActionTarget(null);
       }
     },
@@ -1023,7 +1072,10 @@ export function SkillPanel({
   const handleSkillUpload = useCallback(
     (file: File) =>
       importSkillPackage(file, async (picked) => {
-        const path = await uploadTempFile(picked);
+        const path = await uploadTempFile(picked, {
+          onProgress: setUploadProgress,
+          signal: uploadAbortRef.current?.signal,
+        });
         return {
           path,
           cleanup: () => {
@@ -1041,7 +1093,10 @@ export function SkillPanel({
     (file: File) =>
       importSkillPackage(
         file,
-        (picked) => stageSkillZip(webRequest, picked, sessionId),
+        (picked) => stageSkillZip(webRequest, picked, sessionId, {
+          onProgress: setUploadProgress,
+          signal: uploadAbortRef.current?.signal,
+        }),
         confirmEnterpriseOverwrite,
       ),
     [confirmEnterpriseOverwrite, importSkillPackage, sessionId],
@@ -2099,7 +2154,7 @@ export function SkillPanel({
           actionTarget={actionTarget}
           onUpload={enterpriseEdition ? handleEnterpriseSkillUpload : handleSkillUpload}
           onClose={() => setUploadSkillModalOpen(false)}
-          onRejectFile={(reasonKey) => showMessage('error', t(reasonKey))}
+          onRejectFile={(reasonKey, params) => showMessage('error', t(reasonKey, params))}
         />
       )}
       {overwritePrompt && (
@@ -2157,6 +2212,9 @@ export function SkillPanel({
       messageType={messageType}
       cleanMessage={cleanMessage}
       onCloseMessage={() => setMessage(null)}
+      uploadProgress={uploadProgress}
+      uploadMeta={uploadMeta}
+      onCancelUpload={cancelSkillUpload}
     />
   );
 

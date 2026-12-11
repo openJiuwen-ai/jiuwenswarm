@@ -16,6 +16,29 @@ export function groupMarketplaceSkills(skills: MarketplacePluginItem[]) {
   return { teamSkills, featuredSkills };
 }
 
+/**
+ * 上传弹窗选择/拖入文件时的即时校验（#8133）：
+ * 超限与非法扩展名在点确认前就给出本地化错误，不再等整条上传链路。
+ */
+export function skillZipSelectionRejection(
+  file: { name: string; size: number },
+  maxBytes: number,
+): { reasonKey: string; params?: Record<string, unknown> } | null {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.skill.zip')) return { reasonKey: 'skills.errors.uploadSkillZipRejected' };
+  if (!lower.endsWith('.zip')) return { reasonKey: 'skills.errors.uploadZipOnly' };
+  if (file.size > maxBytes) {
+    return {
+      reasonKey: 'skills.errors.skillPackageTooLarge',
+      params: {
+        sizeMB: (file.size / (1024 * 1024)).toFixed(1),
+        limitMB: (maxBytes / (1024 * 1024)).toFixed(1),
+      },
+    };
+  }
+  return null;
+}
+
 /** 刷新会 git pull marketplace，略放宽；普通进页单次 RPC 一般很快。 */
 export const SKILLS_FETCH_TIMEOUT_REFRESH_MS = 60_000;
 export const SKILLS_FETCH_TIMEOUT_NORMAL_MS = 30_000;
