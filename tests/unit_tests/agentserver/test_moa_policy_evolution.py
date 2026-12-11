@@ -2,6 +2,7 @@
 """Product policy publication through the native MoA skill loader."""
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -268,23 +269,27 @@ async def test_fallback_reads_published_skill_without_starting_references_or_opt
     owner = Mock()
     monkeypatch.setattr(evolution, "PolicyTaskOwner", owner)
     model = _model()
-    model.invoke = AsyncMock(side_effect=[
-        _tool_call("skill_tool", {"skill_name": SKILL_NAME}),
-        AssistantMessage(content="Done"),
-    ])
+    on_demand = hasattr(VerifierConfig, "consultation_on_demand")
+    responses = []
+    verifier = VerifierConfig(interval=10, n_evaluations=3)
+    if on_demand:
+        verifier = replace(verifier, consultation_on_demand=True)
+        responses.append(_tool_call("skill_tool", {"skill_name": SKILL_NAME}))
+    responses.append(AssistantMessage(content="Done"))
+    model.invoke = AsyncMock(side_effect=responses)
 
     async def stream_reply(messages, **kwargs):
         answer = await model.invoke(messages, **kwargs)
         yield AssistantMessageChunk(content=answer.content, tool_calls=answer.tool_calls)
 
     model.stream = stream_reply
-    reference = SimpleNamespace(invoke=AsyncMock())
+    reference = SimpleNamespace(invoke=AsyncMock(return_value=AssistantMessage(content="Reference")))
     config = MoAConfig(
         mode="verifier_routed",
         scorer=AsyncMock(),
-        verifier=VerifierConfig(interval=10, n_evaluations=3, consultation_on_demand=True),
+        verifier=verifier,
         reference_models=(reference,),
-        consultation_skill_dir=str(policy.directory),
+        consultation_skill_dir=str(policy.directory) if on_demand else None,
     )
     agent = create_deep_agent(
         model=model, moa=config,
@@ -297,8 +302,11 @@ async def test_fallback_reads_published_skill_without_starting_references_or_opt
     adapter._instance = agent
     adapter._moa_runtime = SimpleNamespace(config=config, aggregator=model)
     await adapter._attach_moa_product_rails()
-    assert len(adapter._moa_root_rails) == 1
-    assert isinstance(adapter._moa_root_rails[0], PolicyBaselineRail)
+    if on_demand:
+        assert len(adapter._moa_root_rails) == 1
+        assert isinstance(adapter._moa_root_rails[0], PolicyBaselineRail)
+    else:
+        assert adapter._moa_root_rails == ()
 
     session = Session(session_id=uuid4().hex, card=agent.card)
     await session.pre_run(inputs={})
@@ -308,10 +316,13 @@ async def test_fallback_reads_published_skill_without_starting_references_or_opt
     result = await agent.invoke({"query": "Read the policy", "run": {"kind": "normal"}}, session=session)
 
     assert result["output"] == "Done"
-    assert "moa-timing:early_direction" in str(model.invoke.call_args_list[-1])
+    if on_demand:
+        assert "moa-timing:early_direction" in str(model.invoke.call_args_list[-1])
+        assert session.get_state("skill_use")["baseline_skills"][0]["directory"] == str(policy.directory.resolve())
+        reference.invoke.assert_not_awaited()
+    else:
+        reference.invoke.assert_awaited_once()
     config.scorer.assert_not_awaited()
-    assert session.get_state("skill_use")["baseline_skills"][0]["directory"] == str(policy.directory.resolve())
-    reference.invoke.assert_not_awaited()
     owner.assert_not_called()
     optimization.assert_not_called()
     assert policy.revision_hint() == 2

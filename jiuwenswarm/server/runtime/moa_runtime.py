@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Callable
@@ -156,17 +156,26 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
     core_group = ResolvedModelGroup.model_validate(resolved.model_dump())
     candidate: dict[str, Any] = {"model_group_id": selected.id, "aggregator_route_id": core_group.routes[0].route_id}
     if len(core_group.routes) > 1:
-        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+        from openjiuwen.harness.moa import VerifierConfig
 
-        store = ConsultationPolicyStore()
         connection = _resolve_moa_jev_connection(config)
         experimental = build_moa_config_from_frontend(
             {}, config, resolve_value=resolve_env_vars, validate_connection=False,
         )
         settings = experimental["multi_model_collaboration"]
         verifier = {"type": "group_model", "interval": settings["verifier_interval"]}
+        if connection is None and hasattr(VerifierConfig, "consultation_on_demand"):
+            verifier["consultation_on_demand"] = True
+
+        consultation_skill_dir = None
+        # The legacy verifier rejects a consultation Skill directory.
+        if connection is not None or verifier.get("consultation_on_demand"):
+            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+
+            store = ConsultationPolicyStore()
+            consultation_skill_dir = str(store.root.resolve() / store.directory.name)
         candidate.update({
-            "consultation_skill_dir": str(store.root.resolve() / store.directory.name),
+            "consultation_skill_dir": consultation_skill_dir,
             "verifier": verifier,
             "persist_reference_proposals": settings["persist_reference_proposals"],
             "reference_timeout": settings["reference_timeout"],
@@ -314,11 +323,12 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         )
         scorer = ProgressLlmVerifierScorer(model=aggregator.model)
         scorer.progress = progress
+        verifier_config = VerifierConfig(interval=verifier["interval"], n_evaluations=3)
+        if verifier.get("consultation_on_demand"):
+            verifier_config = replace(verifier_config, consultation_on_demand=True)
         runtime.config = MoAConfig(
             reference_models=references, mode="verifier_routed", scorer=scorer,
-            verifier=VerifierConfig(
-                interval=verifier["interval"], n_evaluations=3, consultation_on_demand=True,
-            ),
+            verifier=verifier_config,
             persist_reference_proposals=candidate["persist_reference_proposals"],
             reference_timeout=candidate["reference_timeout"] + 5.0,
             reference_context_builder=context_builder,

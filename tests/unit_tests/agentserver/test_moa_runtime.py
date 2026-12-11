@@ -988,8 +988,10 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     from openjiuwen.core.foundation.llm.system_one import ScoreAnswer, JevSystemOneClient, SystemOneResponse, SystemOneUsage
     from openjiuwen.core.session import get_current_session, with_session
     from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs, ModelCallInputs
+    from openjiuwen.harness.moa import VerifierConfig
     from openjiuwen.harness.rails.moa_rail import MoARail
 
+    on_demand = not use_jev and hasattr(VerifierConfig, "consultation_on_demand")
     if not use_jev:
         monkeypatch.delenv("TYPESAFE_API_KEY")
     settings = {"persist_reference_proposals": False, "reference_transport": "invoke"}
@@ -1037,14 +1039,16 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     async def invoke_rail(session):
         await rail.before_invoke(context)
         try:
-            last_iteration = checkpoint if use_jev else checkpoint * 2
+            last_iteration = checkpoint * 2 if on_demand else checkpoint
             for iteration in range(1, last_iteration + 1):
                 context.inputs = ModelCallInputs(messages=messages, react_iteration=iteration)
                 await rail.before_model_call(context)
+                if not use_jev and not on_demand and iteration == 1:
+                    assert sorted(model_calls) == ["model-b", "model-c"]
                 await rail.after_react_iteration(context)
                 if iteration < checkpoint:
                     assert all(event["phase"] != "verification" for event in mailbox.pending)
-                if not use_jev and iteration <= checkpoint:
+                if on_demand and iteration <= checkpoint:
                     assert all(event["phase"] != "reference" for event in mailbox.pending)
                     assert all(name == "model-a" for name in model_calls)
         finally:
@@ -1062,10 +1066,10 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
             by_operation.setdefault(event["operation_id"], []).append(event["status"])
         starts = [event["phase"] for event in mailbox.pending if event["status"] == "started"]
         assert starts.count("reference") == 2
-        assert starts.count("verification") == 2
+        assert starts.count("verification") == (2 if use_jev or on_demand else 1)
         assert all(statuses == ["started", "completed"] for statuses in by_operation.values())
         assert model_calls.count("model-b") == model_calls.count("model-c") == 1
-        assert model_calls.count("model-a") == (0 if use_jev else 6)
+        assert model_calls.count("model-a") == (0 if use_jev else 3 * (2 if on_demand else 1))
         if not use_jev:
             jev.assert_not_awaited()
     finally:
@@ -1241,8 +1245,11 @@ async def test_policy_initialization_rejects_symlinked_skill_leaf(moa_config, tm
 async def test_group_uses_primary_verifier_until_jev_is_configured(
     moa_config, monkeypatch, tmp_path, problem,
 ):
+    from openjiuwen.harness.moa import VerifierConfig
+
     from jiuwenswarm.server.runtime import moa_policy
 
+    supports_on_demand = hasattr(VerifierConfig, "consultation_on_demand")
     monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
     moa_config.pop("experimental")
     if problem == "invalid_endpoint":
@@ -1266,9 +1273,13 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
         assert fallback.config.mode == "verifier_routed"
         assert fallback.config.jev is None
         store = moa_policy.ConsultationPolicyStore()
-        assert fallback.config.consultation_skill_dir == str(store.directory.resolve())
-        assert store.read()
-        assert fallback.config.verifier.consultation_on_demand is True
+        assert getattr(fallback.config.verifier, "consultation_on_demand", False) is supports_on_demand
+        if supports_on_demand:
+            assert fallback.config.consultation_skill_dir == str(store.directory.resolve())
+            assert store.read()
+        else:
+            assert fallback.config.consultation_skill_dir is None
+            assert not store.root.exists()
         assert fallback.config.verifier.interval == 10
         assert fallback.config.verifier.n_evaluations == 3
         assert fallback.model_group_id == selection["id"]
@@ -1283,7 +1294,7 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
     runtime = await build_moa_runtime(moa_config, selection)
     try:
         assert runtime.config.mode == "jev_routed"
-        assert runtime.config.consultation_skill_dir == fallback.config.consultation_skill_dir
+        assert runtime.config.consultation_skill_dir == str(store.directory.resolve())
         assert runtime.model_group_id == selection["id"]
         assert runtime.fingerprint != fallback.fingerprint
     finally:

@@ -102,11 +102,7 @@ async function mount(run, { language = 'zh', keyEnv = 'TYPESAFE_API_KEY', save, 
   function Capture() { services = useSettingsServices(); return null; }
   const definition = {
     id: 'feedback-test', compositionMode: 'base', accessPolicy: { evaluate: () => ({ level: 'editable' }) },
-    modules: [browserModule, {
-      ...experimentalModule,
-      sections: experimentalModule.sections.filter(section =>
-        ['multi-model-collaboration', 'tool-optimize'].includes(section.id)),
-    }, {
+    modules: [browserModule, experimentalModule, {
       id: 'models', titleKey: 'settingsPanel.categories.models', icon: () => null,
       sections: [{ id: 'models', items: [{ id: 'models', component: 'custom', render: () => null }] }],
     }],
