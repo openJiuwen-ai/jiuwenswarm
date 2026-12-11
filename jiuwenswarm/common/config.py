@@ -612,7 +612,7 @@ def get_symphony_evolution_enabled(config: dict[str, Any] | None) -> bool:
     return resolved.orchestration.experience.enabled
 
 
-def coerce_config_bool(value: Any, default: bool) -> bool:
+def coerce_config_bool(value: Any, default: bool, *, key: str = "") -> bool:
     """Parse yaml/json/env booleans; treat ``"false"`` / ``"0"`` as False."""
     if isinstance(value, bool):
         return value
@@ -626,6 +626,13 @@ def coerce_config_bool(value: Any, default: bool) -> bool:
             return True
         if text in {"0", "false", "no", "off", ""}:
             return False
+        # A typo such as "ture" must not silently flip the switch; surface it.
+        logger.warning(
+            "Unrecognized boolean value for %s: %r; falling back to %s",
+            key or "config option",
+            value,
+            default,
+        )
     return default
 
 
@@ -4816,9 +4823,15 @@ def _ensure_sandbox_runtime_shape(runtime: Any) -> dict[str, Any]:
         return base
     out = dict(base)
     if "enabled" in runtime:
-        out["enabled"] = bool(runtime["enabled"])
+        out["enabled"] = coerce_config_bool(
+            runtime["enabled"], False, key="sandbox.runtime.enabled"
+        )
     if "fallback_on_failure" in runtime:
-        out["fallback_on_failure"] = bool(runtime["fallback_on_failure"])
+        out["fallback_on_failure"] = coerce_config_bool(
+            runtime["fallback_on_failure"],
+            False,
+            key="sandbox.runtime.fallback_on_failure",
+        )
     raw_excluded = runtime.get("excluded_commands")
     if isinstance(raw_excluded, list):
         out["excluded_commands"] = [
@@ -4851,7 +4864,7 @@ def resolve_sandbox_enabled(sandbox: Any) -> bool:
     if not isinstance(sandbox, dict):
         return False
     if "enabled" in sandbox:
-        return bool(sandbox["enabled"])
+        return coerce_config_bool(sandbox["enabled"], False, key="sandbox.enabled")
     return (
         str(sandbox.get("type") or "").strip().lower() in {"jiuwenbox", "jiuwenbox-conch"}
         and bool(str(sandbox.get("url") or "").strip())
@@ -4997,7 +5010,9 @@ def get_sandbox_token_config() -> tuple[str, bool]:
     if not isinstance(sandbox, dict):
         sandbox = {}
     token = str(sandbox.get("token") or "").strip()
-    use_random = bool(sandbox.get("use_random_token", False))
+    use_random = coerce_config_bool(
+        sandbox.get("use_random_token", False), False, key="sandbox.use_random_token"
+    )
     return token, use_random
 
 

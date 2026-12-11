@@ -2,6 +2,7 @@
 
 """Unit tests for config module."""
 
+import logging
 import math
 import os
 import subprocess
@@ -756,6 +757,65 @@ def test_resolve_sandbox_enabled_does_not_mutate_input() -> None:
 
     assert resolve_sandbox_enabled(sandbox) is True
     assert "enabled" not in sandbox
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off", ""])
+def test_resolve_sandbox_enabled_coerces_string_false(value: str) -> None:
+    assert resolve_sandbox_enabled({"enabled": value}) is False
+
+
+def test_get_sandbox_runtime_coerces_string_booleans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = {"enabled": "false", "fallback_on_failure": "false"}
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config", lambda: {"sandbox": sandbox}
+    )
+
+    runtime = get_sandbox_runtime()
+
+    assert runtime["enabled"] is False
+    assert runtime["fallback_on_failure"] is False
+
+
+def test_get_sandbox_token_config_coerces_string_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"sandbox": {"use_random_token": "false"}},
+    )
+
+    token, use_random = config_module.get_sandbox_token_config()
+
+    assert token == ""
+    assert use_random is False
+
+
+def test_coerce_config_bool_warns_on_unrecognized_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert coerce_config_bool("enable", True, key="demo.flag") is True
+
+    assert "demo.flag" in caplog.text
+    assert "'enable'" in caplog.text
+
+
+def test_get_sandbox_runtime_warns_on_unrecognized_boolean(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sandbox = {"fallback_on_failure": "ture"}
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config", lambda: {"sandbox": sandbox}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        runtime = get_sandbox_runtime()
+
+    assert runtime["fallback_on_failure"] is False
+    assert "sandbox.runtime.fallback_on_failure" in caplog.text
+    assert "'ture'" in caplog.text
 
 
 def test_get_sandbox_runtime_derives_enabled_without_persisting(
