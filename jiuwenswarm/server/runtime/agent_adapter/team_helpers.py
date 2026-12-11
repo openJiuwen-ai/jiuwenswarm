@@ -8449,15 +8449,25 @@ def _wf_spawned_member_event(
 
 
 def _wf_agent_status_to_member_status(agent_status: str) -> str:
-    """Map a workflow agent node status onto the member busy/idle convention.
+    """Map a workflow agent node status onto the member busy/idle/error convention.
 
     The live mirror spawns a worker ``busy`` and only lands the raw terminal
     status through a later status_changed. The snapshot replay emits a single
     spawned event per node with no follow-up delta, so it folds that two-step
-    result in: a node still producing (running, or awaiting a human reply) stays
-    ``busy``, anything terminal maps to ``idle``.
+    result in: a node still producing (running, awaiting a human reply, or
+    paused mid-flight) stays ``busy`` — a paused agent's work is suspended but
+    will resume, so the board must keep showing it as active, not idle.
+
+    A failed node maps to ``error`` so the roster shows a red dot instead of
+    hiding the failure behind an idle/green indicator. Other terminal states
+    (completed, cancelled, stopped) map to ``idle`` — the worker is done and
+    available, not in error.
     """
-    return "busy" if agent_status in ("running", "waiting_for_human") else "idle"
+    if agent_status in ("running", "waiting_for_human", "paused"):
+        return "busy"
+    if agent_status in ("failed", "error"):
+        return "error"
+    return "idle"
 
 
 @dataclass(slots=True)
@@ -8578,7 +8588,15 @@ def _workflow_updated_to_team_events(
             if seen_agent.get(member_id) != agent_status:
                 old_status = seen_agent.get(member_id, "busy")
                 seen_agent[member_id] = agent_status
-                if agent_status != "running":
+                # Map the raw workflow agent status onto the member busy/idle
+                # convention before emitting: a paused agent is still busy (its
+                # work is suspended, not finished), and the frontend renders
+                # member status from this field. Compare mapped values so a
+                # paused→running resume still emits a status_changed when the
+                # mapped status differs from the previous mapped status.
+                mapped_new = _wf_agent_status_to_member_status(agent_status)
+                mapped_old = _wf_agent_status_to_member_status(old_status)
+                if mapped_new != mapped_old:
                     out.append(
                         _team_event_envelope(
                             "team.member",
@@ -8587,8 +8605,8 @@ def _workflow_updated_to_team_events(
                                 "type": "team.member.status_changed",
                                 "team_id": team_id,
                                 "member_id": member_id,
-                                "old_status": old_status,
-                                "new_status": agent_status,
+                                "old_status": mapped_old,
+                                "new_status": mapped_new,
                                 "workflow_run_id": run_id,
                             },
                         )

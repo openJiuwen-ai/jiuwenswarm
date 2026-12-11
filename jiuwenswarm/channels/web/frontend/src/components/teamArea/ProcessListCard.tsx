@@ -67,10 +67,14 @@ function buildProcessDetailRows(item: ProcessItem, t: Translate): ProcessDetailR
     ];
   }
 
+  const taskStatusLabel =
+    item.progressFrozen && item.status === 'in_progress'
+      ? t('team.taskEvents.paused')
+      : getTaskStatusLabel(item.status as TaskStatus);
   return [
     [t('team.process.fields.eventType'), item.raw?.type || '-'],
     [t('team.process.fields.taskId'), item.raw?.task_id || '-'],
-    [t('team.process.fields.taskStatus'), getTaskStatusLabel(item.status as TaskStatus)],
+    [t('team.process.fields.taskStatus'), taskStatusLabel],
     [t('team.process.fields.description'), item.subtitle || '-'],
   ];
 }
