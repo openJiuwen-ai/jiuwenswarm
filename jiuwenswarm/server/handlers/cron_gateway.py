@@ -45,6 +45,7 @@ async def handle_cron_gateway_callback(ctx: RequestContext) -> None:
             resolve_gateway_run_ack(
                 str(params.get("ack_request_id") or ""),
                 str(params.get("run_id") or ""),
+                str(params.get("job_id") or ""),
             )
         else:
             await ctx.sink.send_response(

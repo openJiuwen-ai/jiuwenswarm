@@ -540,6 +540,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261027_1553_reminder-tool-routing](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261027_1553_reminder-tool-routing.md) | B | Code 模式中文提醒错误路由到 heartbeat | MengHan18 | 无独立 D：针对 Issue 5615 的局部工具选路缺陷修复，无独立设计。 |
+| [B_20261130_1110_cron-run-now-ack](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261130_1110_cron-run-now-ack.md) | B | 同一轮并行 cron run 时 ack Future 串线，run_id 归属错乱 | liujiayu75 | 无独立 D：仅修正 cron run_now 的 request_id ack 注册/清理并发语义，不改变 Gateway ack 协议与 run_now 的对外返回结构。 |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
