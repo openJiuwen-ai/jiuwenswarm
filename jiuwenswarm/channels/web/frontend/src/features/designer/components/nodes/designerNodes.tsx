@@ -4,7 +4,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useTranslation } from 'react-i18next';
 import { NodeResizeControl, NodeToolbar, Position, type Node, type NodeProps } from '@xyflow/react';
 import { isComfyuiNodeConfig } from '../../comfyuiWorkflow';
-import { designerAssetPreviewUrl, designerAssetTextUrl } from '../../designerAssetUrl';
+import {
+  designerAssetPreviewUrl,
+  designerAssetTextUrl,
+  withDesignerAssetCacheKey,
+} from '../../designerAssetUrl';
 import {
   DESIGNER_MATERIAL_SAVED_EVENT,
   resolveDesignerNodePreviewRef,
@@ -299,6 +303,26 @@ function useNodeProducedAt(nodeId: string): number {
   return useDesignerRunStore((state) => state.nodeStates[nodeId]?.completed_at ?? 0);
 }
 
+/** Holds the latest completed_at for the current uri so a rerun reloads once finished instead of mid-write. */
+function useNodeMediaVersion(nodeId: string, uri: string | null): number {
+  const producedAt = useNodeProducedAt(nodeId);
+  const [version, setVersion] = useState<{ uri: string | null; at: number }>({
+    uri,
+    at: producedAt,
+  });
+  if (version.uri !== uri) {
+    const next = { uri, at: producedAt };
+    setVersion(next);
+    return next.at;
+  }
+  if (producedAt > 0 && producedAt !== version.at) {
+    const next = { uri, at: producedAt };
+    setVersion(next);
+    return next.at;
+  }
+  return version.at;
+}
+
 function DocumentFitBody({
   nodeId,
   contentKey,
@@ -438,7 +462,11 @@ export function DesignerMediaNode({ id, data, selected }: NodeProps<DesignerFlow
   const nodeType = nodeData.nodeType;
   const status = useDesignerRunStore((state) => state.nodeStates[id]?.status ?? 'pending');
   const previewUri = useNodePreviewUri(id);
-  const previewSrc = designerAssetPreviewUrl(previewUri) || previewUri;
+  const mediaVersion = useNodeMediaVersion(id, previewUri);
+  const previewSrc = withDesignerAssetCacheKey(
+    designerAssetPreviewUrl(previewUri) || previewUri,
+    mediaVersion,
+  );
   const hasPreview = Boolean(previewSrc);
   const applyRatio = useFitMediaNodeSize(id, nodeType, nodeData.config || {}, hasPreview);
   const [resolutionLabel, setResolutionLabel] = useState<string | null>(null);
