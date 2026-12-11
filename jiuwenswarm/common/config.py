@@ -3722,8 +3722,8 @@ def get_sandbox_launcher_type() -> str:
 def get_sandbox_launcher_params(launcher_type: str) -> dict[str, Any]:
     """返回 ``sandbox.<launcher_type>`` 参数块（插件自定义键，框架不解释）。
 
-    参数块不是 dict 时按"未配置"处理；必填项缺失与类型校验由插件在自己的
-    ``launch()`` 内 fail-fast，框架不做 schema 校验。
+    参数块不是 dict 时按"未配置"处理。键名、语义、默认值和校验全部由插件自己负责；框架
+    只透传，不解释也不校验其中的键。
     """
     launcher = str(launcher_type or "").strip().lower()
     if not launcher:

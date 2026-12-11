@@ -31,6 +31,7 @@ if not hasattr(_traj_mod, "InMemoryTrajectoryRegistry"):
 
 import jiuwenswarm.common.utils as _common_utils
 import jiuwenswarm.server.runtime.agent_adapter.interface_code as _ic_mod
+import jiuwenswarm.server.runtime.agent_adapter.interface_deep as _deep_mod
 
 JiuwenSwarmCodeAdapter = _ic_mod.JiuwenSwarmCodeAdapter
 _RAIL_BUILD_NAMES = getattr(_ic_mod, "_RAIL_BUILD_NAMES")
@@ -126,7 +127,7 @@ def test_fixed_rail_names_contains_skill_rails():
 # ─── 每请求刷新技能 rail 的 sessions root（BUG20261202429073） ──────────────
 
 _ASYNC_STEPS = (
-    "_sync_sandbox_workspace",
+    "_reconcile_sandbox",
     "_update_rails_for_mode",
     "_set_user_interaction_enabled",
     "_update_tools_for_mode",
@@ -220,6 +221,7 @@ def test_update_runtime_config_refreshes_skill_rail_sessions_root(monkeypatch, t
     monkeypatch.setattr(
         _ic_mod, "get_default_project_session_workspace_dir", lambda _: tmp_path / "ws"
     )
+    monkeypatch.setattr(_deep_mod, "get_sandbox_runtime", lambda: {"enabled": False})
     adapter = JiuwenSwarmCodeAdapter()
     _prepare_full_call(adapter)
 

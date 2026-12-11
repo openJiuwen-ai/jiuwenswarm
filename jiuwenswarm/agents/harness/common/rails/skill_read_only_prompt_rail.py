@@ -1,17 +1,14 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""RemoteSkillReadOnlyPromptRail — 提示只读的沙箱技能目录（F_07）。
+"""RemoteSkillReadOnlyPromptRail — 提示只读的沙箱技能目录（F_08）。
 
-脑手分离部署下，沙箱技能目录可能以只读方式挂载。只读与否取决于启动器的挂载方式，
-由了解挂载情况的扩展通过 ``SkillMeta.read_only`` 声明；提示词文案归平台所有，统一维护、
-中英文一致，扩展不编写提示词。
+脑手分离部署下，所有沙箱技能目录都只读（组网决定的部署级事实）。本 rail 在每次模型
+调用前，把全部已注册的沙箱技能汇总成一段提示词（``remote_skill_read_only`` 段，紧随
+技能执行规范之后）：列出这些技能，说明不要在其中新增、修改或删除内容，需要变更时告知
+用户。没有沙箱技能时，rail 空转并移除已有的段落，提示词与没有这项能力时完全一致。
+提示词文案归平台所有，统一维护、中英文一致，扩展不编写提示词。
 
-每次模型调用前，本 rail 把声明为只读的技能目录汇总成一段提示词（``remote_skill_read_only``
-段，紧随技能执行规范之后）：列出这些目录，说明不要在其中新增、修改或删除内容，需要变更
-时告知用户。没有只读的沙箱技能时，rail 空转并移除已有的段落，提示词与没有这项能力时
-完全一致。
-
-rail 只依赖一个返回只读条目的回调（由装配层提供），不直接读取注册表，避免 harness 层
+rail 只依赖一个返回技能清单的回调（由装配层提供），不直接读取注册表，避免 harness 层
 在模块级依赖 server 层。子代理经继承拿到同一个 rail 对象，因此同样生效。
 """
 
@@ -32,14 +29,13 @@ _SECTION_NAME = "remote_skill_read_only"
 
 
 def build_read_only_notice(entries: list[Any], language: str) -> str:
-    """把只读的技能目录渲染成提示词。
+    """把只读的技能渲染成提示词。
 
-    ``entries`` 中的每一项需要提供 ``name`` 和 ``sandbox_path``。
+    ``entries`` 中的每一项需要提供 ``name``；目录按「技能根目录 + 名称」推导，
+    提示词只列技能名（技能根目录对模型已知）。
     """
     if language == "cn":
-        lines = "\n".join(
-            f"- **{entry.name}**（`{entry.sandbox_path}`）" for entry in entries
-        )
+        lines = "\n".join(f"- **{entry.name}**" for entry in entries)
         return (
             "## 只读的技能目录\n\n"
             "以下技能位于沙箱内的只读目录。**不得**在其中新增、修改或删除任何文件，"
@@ -48,9 +44,7 @@ def build_read_only_notice(entries: list[Any], language: str) -> str:
             "需要调整这些技能时，告知用户，由平台或业务侧维护；不要尝试绕过只读限制，"
             "也不要把修改后的副本写回这些目录。技能目录之外的工作区文件不受此限制。\n"
         )
-    lines = "\n".join(
-        f"- **{entry.name}** (`{entry.sandbox_path}`)" for entry in entries
-    )
+    lines = "\n".join(f"- **{entry.name}**" for entry in entries)
     return (
         "## Read-only skill directories\n\n"
         "The skills below live in read-only directories inside the sandbox. "

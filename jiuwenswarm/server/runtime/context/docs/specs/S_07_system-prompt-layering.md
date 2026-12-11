@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_07 / system-prompt-layering |
 | 关联模块 | agent-core harness prompts/sections + swarm Runtime/Response rails + prompt/ |
-| 最近一次修订日期 | 2026-12-01 |
-| 关联 feature | 暂无（初版建档） |
+| 最近一次修订日期 | 2026-12-08 |
+| 关联 feature | server 模块 `docs/features/F_04_session-scoped-sandbox-isolation.md`（§12.6：远端工作区改由沙箱后端声明触发，N6 的判定入口随之调整） |
 | 关联 bugfix | B_02_remote-sandbox-prompt-identity.md（远端工作区模式的环境身份随沙箱切换）；server/docs/bugfix/B_09_remote-cwd-rebind-and-enabled-gate.md（N6：判定含 enabled） |
 
 ## 范围 / 边界
@@ -32,7 +32,7 @@
 - **N3（Response 格式归 ResponsePromptRail）**：回复格式、thinking discipline、final visible reply 规则由 **ResponsePromptRail** 注入 section 名 `response` / `LocalSectionName.*`；A2UI 提示段按渠道、配置和本轮 `skip_a2ui` 门控。
 - **N4（Attachments）**：RuntimePromptRail 使用 **PromptAttachmentManager**（`attachment` sections，实现见 `_upsert_prompt_attachment`（runtime_prompt_rail.py:904）/ `_clear_prompt_attachment`（:932））；与 core 附件 kind 枚举协作。
 - **N5（压缩召回用法）**：若模型需要知道 `[[OFFLOAD]]` / `[[COMPRESSION_RECALL]]` 用法，提示段由 **agent-core processor / context sections** 或产品 prompt 段承担——新增时须登记本 spec 与 [[S_04]]，避免 duplicate 冲突。
-- **N6（远端沙箱身份随沙箱切换）**：远端工作区模式（插件 `launcher_type` + `sandbox_workspace` 且 `sandbox.enabled`，即 `_remote_sandbox_workspace()` 非空——判定含 enabled 开关，见 server 模块 [[S_04]] N22）下，静态 identity 段与 RuntimePromptRail 的环境身份（platform / shell / cwd）必须描述**沙箱**（Linux、bash、`/workspace`），而非宿主机；判定口径见 server 模块 [[S_04]] N22。目录上下文（`_format_agent_data_paths` / project 段 / trusted_dirs）同受远端模式约束：(a) Agent 内部数据目录路径照常展示**宿主真实路径**（状态留在本地），但必须附"位于宿主机、文件工具无法访问、经 todo/记忆/技能工具访问"的标注——禁止把宿主绝对路径裸喂给模型诱导其在沙箱内 raw 访问；(b) project 段展示 `remote_workspace`（宿主绑定路径在沙箱内不可见）；(c) trusted_dirs（宿主概念）不作为"其他可访问目录"注入。本地 / 无沙箱 / `pre_deploy` / `enabled=false` 维持宿主语义（不出现远端标注）。
+- **N6（远端沙箱身份随沙箱切换）**：远端工作区模式（沙箱后端声明为远端工作区且 `sandbox.enabled`，即 `_remote_sandbox_workspace()` 非空——判定含 enabled 开关，后端声明见 server 模块 [[S_04]] N26）下，静态 identity 段与 RuntimePromptRail 的环境身份（platform / shell / cwd）必须描述**沙箱**（Linux、bash、沙箱后端所声明的载体内工作区），而非宿主机；判定口径见 server 模块 [[S_04]] N22。目录上下文（`_format_agent_data_paths` / project 段 / trusted_dirs）同受远端模式约束：(a) Agent 内部数据目录路径照常展示**宿主真实路径**（状态留在本地），但必须附"位于宿主机、文件工具无法访问、经 todo/记忆/技能工具访问"的标注——禁止把宿主绝对路径裸喂给模型诱导其在沙箱内 raw 访问；(b) project 段展示 `remote_workspace`（宿主绑定路径在沙箱内不可见）；(c) trusted_dirs（宿主概念）不作为"其他可访问目录"注入。本地 / 无沙箱 / `pre_deploy` / `enabled=false` 维持宿主语义（不出现远端标注）。
 
 ## 接口契约
 
