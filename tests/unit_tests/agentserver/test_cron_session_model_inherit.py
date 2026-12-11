@@ -272,7 +272,7 @@ def test_inherit_session_model_reuses_session_model(monkeypatch: pytest.MonkeyPa
     )
     # validate_cron_model 返回 canonical 值（这里模拟其解析成功）
     monkeypatch.setattr(
-        "jiuwenswarm.gateway.cron.models.validate_cron_model",
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
         lambda raw: str(raw).strip() or None,
     )
     context = CronToolContext(channel_id="web", session_id="web_sess_1")
@@ -290,7 +290,7 @@ def test_inherit_session_model_overrides_explicit(monkeypatch: pytest.MonkeyPatc
         lambda sid, cache_bust=False: {"model": "mimo-v2.5-free"},
     )
     monkeypatch.setattr(
-        "jiuwenswarm.gateway.cron.models.validate_cron_model",
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
         lambda raw: str(raw).strip() or None,
     )
     context = CronToolContext(channel_id="web", session_id="web_sess_1")
@@ -338,7 +338,7 @@ def test_inherit_session_model_validation_failure_keeps_payload(monkeypatch: pyt
         raise ValueError(f"Unknown model {raw!r}")
 
     monkeypatch.setattr(
-        "jiuwenswarm.gateway.cron.models.validate_cron_model",
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
         _reject,
     )
     context = CronToolContext(channel_id="web", session_id="web_sess_1")
@@ -347,6 +347,22 @@ def test_inherit_session_model_validation_failure_keeps_payload(monkeypatch: pyt
         context=context,
     )
     assert "model_name" not in payload
+
+
+def test_invalid_session_selection_keeps_legacy_model_inheritance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: {"model": "mimo-v2.5-free", "model_selection": {}},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.cron.models.validate_cron_model", lambda raw: raw,
+    )
+    payload = _CronToolsCronBackend._inherit_session_model(
+        {"name": "legacy-fallback"},
+        context=CronToolContext(channel_id="web", session_id="web_legacy_model"),
+    )
+    assert payload["model_name"] == "mimo-v2.5-free"
+    assert "model_selection" not in payload
 
 
 def test_inherit_session_model_without_context() -> None:

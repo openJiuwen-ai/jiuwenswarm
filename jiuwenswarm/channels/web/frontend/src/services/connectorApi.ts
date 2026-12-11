@@ -1,4 +1,5 @@
-import { withCatalogCache, type CatalogItems, type CatalogCacheMetadata } from '../features/catalogCache';
+import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
+import { attachCatalogPageMeta, type CatalogListParams, type PagedCatalogItems } from '../features/equipmentListParams';
 import { webRequest } from './webClient';
 import type {
   ConnectorConnectResponse,
@@ -34,6 +35,7 @@ interface RawConnectorSummary {
   name: string;
   package_name?: string;
   display_name: string;
+  display_name_i18n?: { zh?: string; en?: string };
   description: string;
   category: string;
   integration_type: ConnectorSummary['integrationType'];
@@ -41,9 +43,21 @@ interface RawConnectorSummary {
   has_bundled_skills: boolean;
   icon?: string | null;
   source?: string;
+  source_id?: string;
   installed?: boolean;
   version?: string;
+  version_id?: string;
+  installedVersion?: string;
+  has_update?: boolean;
   tags?: string[];
+  update_time?: number;
+  editable?: boolean;
+  publisher_name?: string;
+  install_count?: number;
+  view_count?: number;
+  like_count?: number;
+  star_count?: number;
+  hot_score?: number;
   // connected 布尔镜像字段已删（2026-08-10 状态机重构，types/connector.ts 注释见说明），
   // 后端仍下发但我们不再读取——statusFilter/卡片态一律走 connection_state。
   connected: boolean;
@@ -73,11 +87,72 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
     connectionState: raw.connection_state,
     hasBundledSkills: raw.has_bundled_skills,
     icon: raw.icon,
-    source: source === 'builtin' ? 'built_in' : source === 'local' ? 'customize' : 'hub',
+    source:
+      source === 'builtin'
+        ? 'built_in'
+        : source === 'local'
+          ? 'customize'
+          : source === 'preset'
+            ? 'preset'
+            : 'hub',
+    sourceId: typeof raw.source_id === 'string' && raw.source_id.trim() ? raw.source_id.trim() : undefined,
     installed: raw.installed ?? source !== 'hub',
-    version: raw.version,
+    version: (() => {
+      const versionId =
+        typeof raw.version_id === 'string' && raw.version_id.trim()
+          ? raw.version_id.trim()
+          : '';
+      const version =
+        typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : '';
+      return versionId || version || undefined;
+    })(),
+    installedVersion:
+      typeof raw.installedVersion === 'string' && raw.installedVersion.trim()
+        ? raw.installedVersion.trim()
+        : undefined,
+    hasUpdate: raw.has_update === true,
     tags: raw.tags ?? [],
+    updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
+    editable: raw.editable === true,
+    publisherName: raw.publisher_name || undefined,
+    installCount: typeof raw.install_count === 'number' ? raw.install_count : undefined,
+    viewCount: typeof raw.view_count === 'number' ? raw.view_count : undefined,
+    likeCount: typeof raw.like_count === 'number' ? raw.like_count : undefined,
+    starCount: typeof raw.star_count === 'number' ? raw.star_count : undefined,
+    hotScore: typeof raw.hot_score === 'number' ? raw.hot_score : undefined,
   };
+}
+
+export type ConnectorSourceProvider = {
+  source_id: string;
+  display_name?: string;
+  enabled: boolean;
+  capabilities?: string[];
+  provider_type?: string;
+  priority?: number;
+};
+
+/** Aligns with swarm_connector_hub OPENJIUWEN_HUB_SOURCE_ID (SPI default Hub). */
+export const DEFAULT_CONNECTOR_SOURCE_ID = 'openjiuwen-hub';
+
+type CatalogSourceOptions = {
+  sourceId?: string;
+  refresh?: boolean;
+};
+
+type ConnectorInstallOptions = CatalogSourceOptions & {
+  /** Required for enterprise SPI install (aligned with skill version_id). */
+  versionId?: string;
+  /** Optional early conflict hint; final id comes from ZIP manifest. */
+  packageName?: string;
+};
+
+function withSourceId(
+  params: Record<string, unknown>,
+  sourceId?: string,
+): Record<string, unknown> {
+  const value = typeof sourceId === 'string' ? sourceId.trim() : '';
+  return value ? { ...params, source_id: value } : params;
 }
 
 interface RawConnectorTool {
@@ -99,6 +174,9 @@ interface RawConnectorDetail extends RawConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeout_s?: number;
+  dynamic_token_url?: string;
+  ssl_verify?: boolean;
+  server_tls_verify?: boolean | null;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -117,6 +195,9 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     url: raw.url,
     headers: raw.headers,
     timeoutS: raw.timeout_s,
+    dynamicTokenUrl: raw.dynamic_token_url,
+    sslVerify: raw.ssl_verify,
+    serverTlsVerify: raw.server_tls_verify ?? undefined,
   };
 }
 
@@ -126,6 +207,10 @@ interface RawConnectResponse {
   applied?: boolean;
   item?: Record<string, unknown>;
   error?: string;
+  code?: string;
+  runtime?: string;
+  install_cmd?: string;
+  status?: string;
   installed_skills?: string[];
   server_id_scope?: string;
   credentials_required?: boolean;
@@ -135,12 +220,17 @@ interface RawConnectResponse {
   description?: string;
   doc_url?: string | null;
   doc_label?: string;
+  oauth_doc_url?: string;
+  oauth_success_prefix?: string;
   fields?: Record<string, ConnectorCredentialField>;
   step_index?: number;
   steps_total?: number;
+  auth_pending?: boolean;
+  host_oauth?: boolean;
   auth_url?: string | null;
   auth_domain?: string;
   command?: string;
+  flow?: string;
 }
 
 function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
@@ -150,6 +240,10 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
     applied: raw.applied,
     item: raw.item,
     error: raw.error,
+    code: raw.code,
+    runtime: raw.runtime,
+    installCmd: raw.install_cmd,
+    status: raw.status,
     installedSkills: raw.installed_skills,
     serverIdScope: raw.server_id_scope,
     credentialsRequired: raw.credentials_required,
@@ -159,12 +253,17 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
     description: raw.description,
     docUrl: raw.doc_url,
     docLabel: raw.doc_label,
+    oauthDocUrl: raw.oauth_doc_url,
+    oauthSuccessPrefix: raw.oauth_success_prefix,
     fields: raw.fields,
     stepIndex: raw.step_index,
     stepsTotal: raw.steps_total,
+    authPending: raw.auth_pending,
+    hostOAuth: raw.host_oauth,
     authUrl: raw.auth_url,
     authDomain: raw.auth_domain,
     command: raw.command,
+    flow: raw.flow,
   };
 }
 
@@ -172,6 +271,7 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
 // （文档 §1.3：10min），不能用默认的 15s。
 const WAIT_AUTH_TIMEOUT_MS = 10 * 60 * 1000;
 const REGISTER_CUSTOM_TIMEOUT_MS = 10 * 60 * 1000;
+const UNINSTALL_TIMEOUT_MS = 60 * 1000;
 // mcp.connect 同样可能是 hold-open 的一次性握手（CLI 探活/OAuth 首步），后端最长等 10min 才回——
 // 之前漏了这个超时覆盖，一直用 webClient 的默认 15s，CLI 类连接器随手一连就客户端先超时报错，
 // 而后端其实还在正常跑，事后会把真实结果覆盖回来，造成"明明连上了却弹超时"的假象
@@ -179,28 +279,74 @@ const REGISTER_CUSTOM_TIMEOUT_MS = 10 * 60 * 1000;
 const CONNECT_TIMEOUT_MS = 10 * 60 * 1000;
 
 export const connectorApi = {
-  // 2026-08-17 按 MCP 接口文档 v2：mcp.list 现在需要 filter 参数区分"广场"(builtin)/"我的"
-  // (local，= 已连接的预置 + 全部自定义)。实测过 dev_aipc_feat_v2 分支：缺省 filter 时后端按
-  // "builtin" 处理，之前不传 filter 的单次调用会让"我的MCP"完全看不到自定义 MCP，是真实 bug，
-  // 不是理论风险（评估过程见 cjh/feature/MCP/_migration/mcp-interface-v2-gap-assessment.md）。
-  list: async (filter: 'builtin' | 'local', query = ''): Promise<CatalogItems<ConnectorSummary>> => {
-    const payload = await requestEquipmentList<{ items: RawConnectorSummary[]; cache?: CatalogCacheMetadata }>(
+  // 2026-08-17 按 MCP 接口文档 v2：mcp.list 用 filter 区分广场/我的。
+  // 二期统一为 plaza（个人=内置+市场，企业=远端目录）/ mine（已安装+本地）。
+  // 二期支持分页/排序/来源/分类；位置参数保留兼容。
+  list: async (
+    filterOrParams: 'plaza' | 'mine' | 'builtin' | 'hub' | 'local' | CatalogListParams = 'plaza',
+    legacyQuery = '',
+    options?: CatalogSourceOptions,
+  ): Promise<PagedCatalogItems<ConnectorSummary>> => {
+    const params: CatalogListParams =
+      typeof filterOrParams === 'object' && filterOrParams !== null
+        ? { ...filterOrParams }
+        : {
+            filter: filterOrParams,
+            ...(legacyQuery ? { query: legacyQuery } : {}),
+          };
+    if (options?.sourceId) params.sourceId = options.sourceId;
+    if (options?.refresh) params.refresh = true;
+    const wireParams: Record<string, unknown> = { ...params };
+    delete wireParams.refresh;
+    delete wireParams.sourceId;
+    const payload = await requestEquipmentList<{
+      items: RawConnectorSummary[];
+      cache?: CatalogCacheMetadata;
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+      degraded?: boolean;
+      truncated?: boolean;
+      categories?: Array<{ category?: string; count?: number }>;
+    }>(
       webRequest,
       'mcp.list',
-      { filter, ...(query ? { query } : {}) },
-      !query,
+      withSourceId(wireParams, params.sourceId),
+      { preferCache: !params.query, refresh: params.refresh === true },
     );
-    return withCatalogCache(payload.items.map(fromRawSummary), payload.cache);
+    return attachCatalogPageMeta(
+      withCatalogCache(payload.items.map(fromRawSummary), payload.cache),
+      payload,
+    );
   },
-  show: async (id: string): Promise<ConnectorDetail> => {
-    const payload = await webRequest<{ item: RawConnectorDetail }>('mcp.show', { id }, { timeoutMs: 90000 });
+  listSourceProviders: async (): Promise<ConnectorSourceProvider[]> => {
+    const payload = await webRequest<{ type?: string; providers?: ConnectorSourceProvider[] }>(
+      'mcp.sources.providers',
+      {},
+    );
+    return Array.isArray(payload.providers) ? payload.providers : [];
+  },
+  show: async (id: string, options?: CatalogSourceOptions): Promise<ConnectorDetail> => {
+    const payload = await webRequest<{ item: RawConnectorDetail }>(
+      'mcp.show',
+      withSourceId({ id }, options?.sourceId),
+      { timeoutMs: 90000 },
+    );
     return fromRawDetail(payload.item);
   },
   // mcp.install embeds the connect result used by the same token/OAuth flow.
-  install: async (id: string): Promise<ConnectorInstallResponse> => {
+  // Enterprise SPI install needs version_id from the catalogue card (no get_detail).
+  install: async (id: string, options?: ConnectorInstallOptions): Promise<ConnectorInstallResponse> => {
+    const params: Record<string, unknown> = withSourceId({ id }, options?.sourceId);
+    const versionId = typeof options?.versionId === 'string' ? options.versionId.trim() : '';
+    if (versionId) params.version_id = versionId;
+    const packageName =
+      typeof options?.packageName === 'string' ? options.packageName.trim() : '';
+    if (packageName) params.package_name = packageName;
     const payload = await webRequest<{ type: 'installed'; item: ConnectorInstallResponse['item']; connect?: RawConnectResponse }>(
       'mcp.install',
-      { id },
+      params,
       { timeoutMs: CONNECT_TIMEOUT_MS },
     );
     return {
@@ -208,8 +354,23 @@ export const connectorApi = {
       connect: payload.connect ? fromRawConnect(payload.connect) : undefined,
     };
   },
-  uninstall: (id: string): Promise<ConnectorUninstallResponse> =>
-    webRequest<ConnectorUninstallResponse>('mcp.uninstall', { id }),
+  uninstall: (
+    identifier: string | string[],
+    options?: CatalogSourceOptions,
+  ): Promise<ConnectorUninstallResponse> =>
+    webRequest<ConnectorUninstallResponse>(
+      'mcp.uninstall',
+      Array.isArray(identifier)
+        ? withSourceId({ ids: identifier }, options?.sourceId)
+        : withSourceId({ id: identifier }, options?.sourceId),
+      { timeoutMs: UNINSTALL_TIMEOUT_MS },
+    ),
+  importLocal: (path: string): Promise<{ type: 'imported'; id: string; package_name: string }> =>
+    webRequest<{ type: 'imported'; id: string; package_name: string }>(
+      'mcp.import_local',
+      { path },
+      { timeoutMs: UNINSTALL_TIMEOUT_MS },
+    ),
   connect: async (name: string): Promise<ConnectorConnectResponse> => {
     const payload = await webRequest<RawConnectResponse>('mcp.connect', { name }, { timeoutMs: CONNECT_TIMEOUT_MS });
     return fromRawConnect(payload);
@@ -222,6 +383,15 @@ export const connectorApi = {
       'mcp.wait_auth',
       { name, step_index: stepIndex },
       { timeoutMs: WAIT_AUTH_TIMEOUT_MS },
+    );
+    return fromRawConnect(payload);
+  },
+  startOAuth: async (name: string): Promise<ConnectorConnectResponse> => {
+    const callbackUrl = window.location.origin;
+    const payload = await webRequest<RawConnectResponse>(
+      'mcp.oauth.start',
+      { name, callback_url: callbackUrl },
+      { timeoutMs: 5 * 60 * 1000 },
     );
     return fromRawConnect(payload);
   },
@@ -252,20 +422,31 @@ export const connectorApi = {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    /** When set (incl. null), backend updates/clears timeout_s. Omit on standalone. */
+    timeoutS?: number | null;
+    /** When set (incl. null/""), backend updates/clears dynamic_token_url. Omit on standalone. */
+    dynamicTokenUrl?: string | null;
+    /** When set (incl. null), backend updates/clears ssl_verify. Omit on standalone. */
+    sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => {
+    const body: Record<string, unknown> = {
+      name: params.name,
+      transport: params.transport,
+      command: params.command,
+      args: params.args,
+      env: params.env,
+      url: params.url,
+      headers: params.headers,
+    };
+    // Only enterprise forms should send these keys; omitting preserves standalone behavior.
+    if ('timeoutS' in params) body.timeout_s = params.timeoutS;
+    if ('dynamicTokenUrl' in params) body.dynamic_token_url = params.dynamicTokenUrl;
+    if ('sslVerify' in params) body.ssl_verify = params.sslVerify;
+    if ('serverTlsVerify' in params) body.server_tls_verify = params.serverTlsVerify;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.register_custom',
-      {
-        name: params.name,
-        transport: params.transport,
-        command: params.command,
-        args: params.args,
-        env: params.env,
-        url: params.url,
-        headers: params.headers,
-        timeout_s: params.timeoutS,
-      },
+      body,
       { timeoutMs: REGISTER_CUSTOM_TIMEOUT_MS },
     );
     return fromRawConnect(payload);

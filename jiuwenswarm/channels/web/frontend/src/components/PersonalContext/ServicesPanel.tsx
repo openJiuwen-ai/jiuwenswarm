@@ -10,9 +10,10 @@
  * 数据走 usePersonalContextStore；状态轮询 5s。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, PlayCircle, Plus, X } from 'lucide-react';
+import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { Switch } from '../Switch';
 import { usePersonalContextStore } from '../../stores';
 import {
@@ -30,6 +31,7 @@ import {
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { AddContentDrawer } from './AddContentDrawer';
+import { visionRunResultMessages } from './visionRunResult';
 import localFilesIcon from '../../assets/settings/channels/local-files.svg';
 import edgeBookmarksIcon from '../../assets/settings/channels/edge-bookmarks.svg';
 import zhihuIcon from '../../assets/settings/channels/zhihu.svg';
@@ -42,6 +44,8 @@ import './ServicesPanel.css';
 const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
+/** 后端 last_error_stage 的稳定标识，未知值统一回退到 unknown 文案。 */
+const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'publish', 'config', 'state', 'timeout', 'unknown']);
 
 function runTimestampValue(value: string | null | undefined): number {
   const timestamp = value ? new Date(value).getTime() : Number.NEGATIVE_INFINITY;
@@ -97,6 +101,7 @@ export function PersonalContextServicesPanel({
     runHistories,
     loadingServices,
     pendingWrites,
+    configNeedsReconciliation,
     batchRefresh,
     loadGraph,
     setServiceEnabled,
@@ -146,6 +151,14 @@ export function PersonalContextServicesPanel({
   }, [isConnected, isActive, batchRefresh, loadGraph, loadAuthStatus]);
 
   const services = config.fetch_services;
+  const collectionStopping = status?.state === 'STOPPING';
+  const runBlockedReason = collectionStopping
+    ? t('personalContext.services.collectionStoppingHint')
+    : configNeedsReconciliation
+      ? t('personalContext.settings.collectionReconciling')
+      : !(config.master_enabled ?? (config.collection_enabled || config.agent_use_enabled)) || !config.collection_enabled
+        ? t('personalContext.services.collectionDisabledHint')
+        : null;
 
   // 默认选中首个有内容的分类；用户手动选过则不再自动切换。
   useEffect(() => {
@@ -237,7 +250,11 @@ export function PersonalContextServicesPanel({
     <div className="pc-services" data-testid="personal-context-services">
       {notice && (
         <div
-          className={`pc-services__error${notice.kind === 'success' ? ' pc-services__notice--success' : ' pc-services__error--dismissible'}`}
+          className={notice.kind === 'success'
+            ? 'pc-services__notice--success'
+            : 'pc-services__error pc-services__error--dismissible'}
+          data-testid="personal-context-services-notice"
+          data-variant={notice.kind}
           role={notice.kind === 'success' ? 'status' : 'alert'}
         >
           {notice.kind === 'success' && (
@@ -279,7 +296,7 @@ export function PersonalContextServicesPanel({
         <>
         <div className="pc-services__head">
           <button type="button" className="pc-services__back" onClick={onBackToGraph}>
-            <span className="pc-services__back-icon">&lt;</span>
+            <BackIcon aria-hidden="true" />
             <span>{t('personalContext.services.backToGraph')}</span>
           </button>
           <div className="pc-services__head-row">
@@ -296,6 +313,7 @@ export function PersonalContextServicesPanel({
           </div>
         </div>
 
+        <div className="pc-services__content">
         <div className="pc-services__stats">
           <div className="pc-services__stat-card">
             <span className="pc-services__stat-label">{t('personalContext.services.statSources')}</span>
@@ -399,8 +417,11 @@ export function PersonalContextServicesPanel({
                       !!pendingWrites[`stop:${s.service_id}`] ||
                       !!pendingWrites[`del:${s.service_id}`]
                     }
+                    delPending={!!pendingWrites[`del:${s.service_id}`]}
                     runPending={!!pendingWrites[`run:${s.service_id}`]}
                     stopping={!!pendingWrites[`stop:${s.service_id}`]}
+                    runBlockedReason={runBlockedReason}
+                    isConnected={isConnected}
                     onRun={handleRun}
                     onStop={handleStop}
                     onToggle={handleToggle}
@@ -411,6 +432,7 @@ export function PersonalContextServicesPanel({
               </div>
             )}
           </section>
+        </div>
         </div>
         </>
       )}
@@ -472,6 +494,7 @@ const STATUS_RING_COLORS: Record<string, string> = {
   stateFailed: '#F23030',
   stateCollecting: '#5CB300',
   stateStopping: '#808080',
+  stateCancelled: 'var(--color-text-secondary)',
 };
 
 function StatusIcon({ statusKey }: { statusKey: string }) {
@@ -492,16 +515,24 @@ function StatusIcon({ statusKey }: { statusKey: string }) {
   );
 }
 
-/** 单张内容卡片：名称 header + 左[频率+状态] + 右[启动/停止/编辑/删除 + 自动采集开关]。 */
-function ServiceCard({
+/**
+ * 单张内容卡片：名称 header + 左[频率+状态] + 右[启动/停止/编辑/删除 + 自动采集开关]。
+ *
+ * memo 化：开关切换/pending 写入会让整个 store 更新并触发面板重渲染，
+ * 未受影响的卡片靠 props 浅比较跳过(service/progress/lastRun 均为 store 内稳定引用)。
+ */
+const ServiceCard = memo(function ServiceCard({
   service,
   state,
   lastError,
   progress,
   lastRun,
   pending,
+  delPending,
   runPending,
   stopping,
+  runBlockedReason,
+  isConnected,
   onRun,
   onStop,
   onToggle,
@@ -514,8 +545,11 @@ function ServiceCard({
   progress?: FetchRunProgress;
   lastRun?: FetchRunRecord | null;
   pending: boolean;
+  delPending: boolean;
   runPending: boolean;
   stopping: boolean;
+  runBlockedReason: string | null;
+  isConnected: boolean;
   onRun: (id: string) => void;
   onStop: (id: string) => void;
   onToggle: (id: string, enabled: boolean) => void;
@@ -532,17 +566,37 @@ function ServiceCard({
     : serviceRunning;
   const isCollecting = runPending || activeRun;
   const isStopping = state === 'STOPPING' || stopping || runState === 'stopping';
+  const manualRunBlockedReason = isStopping ? t('personalContext.services.collectionStoppingHint') : runBlockedReason;
+  const runHintId = `personal-context-run-hint-${encodeURIComponent(service.service_id)}`;
 
-  // 最近一次运行结果（历史记录，持久）：成功/失败以此为准，
-  // 不依赖 fetch_run_progress 终态残留，快照缺失/重置/重启不会闪变状态。
-  const lastRunState = lastRun?.run_state;
+  // 当前终态优先；历史请求失败时不能展示上一轮成果。进度重置/重启后回退到持久历史。
+  const resultRun = progress && ['succeeded', 'partial_succeeded', 'failed', 'cancelled'].includes(progress.run_state)
+    ? progress
+    : lastRun;
+  const lastRunState = resultRun?.run_state;
   const lastRunFailed =
     lastRunState === 'failed' || state === 'FAILED' || (!!lastError && state === 'STOPPED');
   const lastRunCompleted = lastRunState === 'succeeded';
   const lastRunPartial = lastRunState === 'partial_succeeded';
-  const errorText = lastRun?.last_error ?? lastError;
-  // 失败提示只在非采集/非停止时展示：采集中旧失败标记不应残留（与 statusKey 优先级一致）
-  const showFailedHint = !isStopping && !isCollecting && lastRunFailed && !!errorText;
+  const lastRunCancelled = lastRunState === 'cancelled';
+  const errorText = resultRun?.last_error ?? lastError;
+  // #7008：阶段标识、业务错误码、扫描明细和逐项失败原因
+  // 都来自后端已本地化的运行记录，这里只负责展示，不回显内部原始错误文本。
+  const failureStageRaw = resultRun?.last_error_stage ?? '';
+  const failureStage = FAILURE_STAGES.has(failureStageRaw) ? failureStageRaw : '';
+  const failureCode = resultRun?.last_error_code ?? '';
+  const itemErrors = resultRun?.item_errors ?? [];
+  const omittedItemErrors = resultRun?.omitted_item_errors ?? 0;
+  const showFailureDetail = !isStopping && !isCollecting
+    && (lastRunPartial || (lastRunFailed && !!errorText) || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
+  const failureDetailId = useId();
+  // Live progress has no run ID. Persisted history identifies the latest run across polling updates.
+  const failureRunKey = lastRun?.run_id ?? '';
+  const [expandedFailureRun, setExpandedFailureRun] = useState<string | null>(null);
+  const failureExpanded = showFailureDetail && expandedFailureRun === failureRunKey;
+  useEffect(() => {
+    setExpandedFailureRun(null);
+  }, [failureRunKey, isCollecting, isStopping, showFailureDetail]);
 
   const statusKey = isStopping
     ? 'stateStopping'
@@ -554,11 +608,53 @@ function ServiceCard({
           ? 'statePartial'
           : lastRunCompleted
             ? 'stateCompleted'
-            : !service.enabled
-              ? 'stateStopped'
-              : 'stateWaiting';
+            : lastRunCancelled
+              ? 'stateCancelled'
+              : !service.enabled
+                ? 'stateStopped'
+                : 'stateWaiting';
+
+  const terminalRun = !isCollecting && !isStopping && resultRun &&
+    ['succeeded', 'partial_succeeded', 'failed', 'cancelled'].includes(resultRun.run_state) &&
+    (!lastRunFailed || resultRun.run_state === 'failed');
+  const collectionResultText = terminalRun
+    ? lastRunCompleted && resultRun.no_new_content === true
+      ? t('personalContext.services.noNewContent')
+      : [
+          resultRun.created_node_count != null
+            ? t('personalContext.services.createdNodes', {
+                nodes: resultRun.created_node_count,
+                files: resultRun.created_node_count,
+              })
+            : null,
+          resultRun.updated_node_count != null && resultRun.updated_node_count > 0
+            ? t('personalContext.services.updatedNodes', { count: resultRun.updated_node_count })
+            : null,
+        ].filter(Boolean).join(' · ')
+    : '';
+  const usage = terminalRun && (lastRunCompleted || lastRunPartial) && resultRun.no_new_content !== true
+    ? resultRun.token_usage
+    : undefined;
+  let usageText = '';
+  if (usage?.total_tokens === null || (usage?.total_tokens === 0 && usage.incomplete)) {
+    usageText = t('personalContext.services.tokenUsageUnavailable');
+  } else if (usage && Number.isSafeInteger(usage.total_tokens) && usage.total_tokens >= 0) {
+    const total = usage.total_tokens;
+    const amount = total >= 1000 ? `${Number((total / 1000).toFixed(1))}K` : String(total);
+    usageText = t('personalContext.services.tokenUsage', { amount });
+  }
+  const capacity = terminalRun && resultRun.no_new_content !== true ? resultRun.capacity_maintenance : undefined;
+  const resultText = [
+    collectionResultText,
+    capacity?.removed_count ? t('personalContext.services.capacityRemoved', { count: capacity.removed_count }) : '',
+    capacity && capacity.status !== 'succeeded' ? t('personalContext.services.capacityIncomplete') : '',
+    usageText,
+  ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const visionResultText = terminalRun
+    ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
+    : '';
   // 采集中即展示进度条（含 0%），避免后端尚未上报总量时进度条消失，让用户看到"采集中"进度占位。
   const hasProgress = activeRun && !runPending && typeof percent === 'number';
 
@@ -581,7 +677,7 @@ function ServiceCard({
     : undefined;
 
   return (
-    <div className="pc-services__card">
+    <div className="pc-services__card" data-testid="personal-context-service-card" data-variant={service.service_id}>
       <div className="pc-services__card-head" title={service.service_id}>
         {service.service_id}
       </div>
@@ -610,25 +706,25 @@ function ServiceCard({
           <StatusIcon statusKey={statusKey} />
           <span
             className={`pc-services__status-text pc-services__status-text--${statusKey}`}
-            title={showFailedHint ? errorText : undefined}
             data-testid="personal-context-service-status"
             data-variant={statusKey}
           >
-            {statusKey === 'statePartial'
-              ? t('personalContext.services.statePartial', {
-                completed: lastRun?.completed_items ?? 0,
-                total: lastRun?.total_items ?? 0,
-                failed: lastRun?.failed_items ?? 0,
-              })
-              : t(`personalContext.services.${statusKey}`)}
+            {t(`personalContext.services.${statusKey}`)}
           </span>
-          {showFailedHint ? (
-            <svg className="pc-services__status-hint" viewBox="0 0 16 16" width="14" height="14" fill="none" role="img" aria-label={errorText}>
-              <title>{errorText}</title>
-              <path d="M8 1.5C4.41 1.5 1.5 4.41 1.5 8C1.5 11.59 4.41 14.5 8 14.5C11.59 14.5 14.5 11.59 14.5 8C14.5 4.41 11.59 1.5 8 1.5Z" fill="#F23030" />
-              <path d="M8 4.5L8 8.5" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
-              <path d="M8 11L8 11.01" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
+          {showFailureDetail ? (
+            <button
+              type="button"
+              className="pc-services__details-toggle"
+              data-testid="personal-context-service-details-toggle"
+              aria-expanded={failureExpanded}
+              aria-controls={failureDetailId}
+              onClick={() => setExpandedFailureRun(failureExpanded ? null : failureRunKey)}
+            >
+              {t(failureExpanded ? 'personalContext.services.hideDetails' : 'personalContext.services.viewDetails')}
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4 6L8 10L12 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
           ) : null}
           {hasProgress && (
             <>
@@ -646,20 +742,29 @@ function ServiceCard({
         {/* 右：操作按钮 + 开关 */}
         <div className="pc-services__card-actions">
           {activeRun ? (
-            <button type="button" className="pc-services__action-link" onClick={() => onStop(service.service_id)} disabled={pending}>
+            <button type="button" className="pc-services__action-link" data-testid="personal-context-service-stop" onClick={() => onStop(service.service_id)} disabled={isStopping}>
               {t('personalContext.services.actionStop')}
             </button>
           ) : (
-            <button type="button" className="pc-services__action-link" onClick={() => onRun(service.service_id)} disabled={pending}>
+            <button
+              type="button"
+              className="pc-services__action-link"
+              data-testid="personal-context-service-run"
+              onClick={() => onRun(service.service_id)}
+              disabled={runPending || !isConnected || !!manualRunBlockedReason}
+              title={manualRunBlockedReason ?? undefined}
+              aria-describedby={manualRunBlockedReason ? runHintId : undefined}
+            >
               {t('personalContext.services.actionRunNow')}
             </button>
           )}
           <button type="button" className="pc-services__action-link" onClick={() => onEdit(service)}>
             {t('personalContext.services.actionEdit')}
           </button>
-          <button type="button" className="pc-services__action-link pc-services__action-link--danger" onClick={() => onDelete(service.service_id, state)} disabled={pending}>
+          <button type="button" className="pc-services__action-link pc-services__action-link--danger" onClick={() => onDelete(service.service_id, state)} disabled={delPending}>
             {t('personalContext.services.actionDelete')}
           </button>
+          <span className="w-[1px] h-[10px] -translate-x-1/2 rounded-full bg-border" aria-hidden="true" />
           <Switch
             checked={service.enabled}
             onChange={(enabled: boolean) => onToggle(service.service_id, enabled)}
@@ -668,6 +773,72 @@ function ServiceCard({
           />
         </div>
       </div>
+      {resultText && (
+        <div className="pc-services__result" data-testid="personal-context-service-result">{resultText}</div>
+      )}
+      {showFailureDetail && (
+        <div className="pc-services__failure" id={failureDetailId} hidden={!failureExpanded} data-testid="personal-context-service-failure">
+          <div className="pc-services__failure-head">
+            {failureStage ? (
+              <span data-testid="personal-context-service-failure-stage">
+                {t(`personalContext.services.failureStage.${failureStage}`)}
+              </span>
+            ) : null}
+            {failureCode ? (
+              <span data-testid="personal-context-service-failure-code">
+                {t('personalContext.services.failureCode', { code: failureCode })}
+              </span>
+            ) : null}
+          </div>
+          {errorText ? (
+            <div className="pc-services__failure-message" data-testid="personal-context-service-failure-message">
+              {errorText}
+            </div>
+          ) : null}
+          <div className="pc-services__failure-counts" data-testid="personal-context-service-failure-counts">
+            {t('personalContext.services.failureCounts', {
+              total: resultRun?.total_items ?? 0,
+              completed: resultRun?.completed_items ?? 0,
+              failed: resultRun?.failed_items ?? 0,
+            })}
+          </div>
+          {service.provider === 'local_files' && lastRunFailed && failureStage === 'pipeline' && (
+            <div className="pc-services__failure-message">
+              {t('personalContext.services.failureFileUnknown')}
+            </div>
+          )}
+          {service.provider === 'local_files' && (itemErrors.length > 0 || omittedItemErrors > 0) && (
+            <div>{t('personalContext.services.quarantinedFiles')}</div>
+          )}
+          {(itemErrors.length > 0 || omittedItemErrors > 0) && (
+            <ul className="pc-services__failure-items">
+              {itemErrors.map((item) => (
+                <li key={`${item.item_ref}:${item.failed_at}`} className="pc-services__failure-item">
+                  <span className="pc-services__failure-item-ref">{item.item_ref}</span>
+                  <span className="pc-services__failure-item-message">{item.message}</span>
+                </li>
+              ))}
+              {omittedItemErrors > 0 ? (
+                <li className="pc-services__failure-omitted" data-testid="personal-context-service-failure-omitted">
+                  {t('personalContext.services.failureOmitted', { count: omittedItemErrors })}
+                </li>
+              ) : null}
+            </ul>
+          )}
+        </div>
+      )}
+      {visionResultText && (
+        <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
+      )}
+      {manualRunBlockedReason && !activeRun && (
+        <div
+          className="pc-services__run-hint"
+          id={runHintId}
+          data-testid="personal-context-service-run-hint"
+        >
+          {manualRunBlockedReason}
+        </div>
+      )}
     </div>
   );
-}
+});

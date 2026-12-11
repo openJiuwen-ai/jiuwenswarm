@@ -4,65 +4,55 @@ JiuwenSwarm supports integration with multiple Chinese chat platforms. Below are
 
 ## Xiaoyi
 
-[Demo video: Xiaoyi channel setup and conversation demo](../assets/videos/xiaoyi_channel.mp4) (Covers: creating an agent on Xiaoyi Open Platform, configuring credentials and whitelist, publishing the agent, connecting to JiuwenSwarm channel, and end-to-end device conversation demo)
+### 1. Set up an agent on the Xiaoyi Open Platform
 
-### 1. Create a Xiaoyi Agent
+#### Step 1. Create an agent in OpenClaw mode
 
-Create a **JiuwenSwarm-mode** agent on the [Xiaoyi Open Platform](https://developer.huawei.com/consumer/cn/hag/abilityportal/#/) to connect to your JiuwenSwarm service.
+1. Sign in to the [Xiaoyi Open Platform](https://developer.huawei.com/consumer/cn/hag/abilityportal/#/), select **Agent** in the sidebar, and click **新建Agent** (New Agent).
+2. On **新建项目** (New Project), select **Agent**. Use the right arrow under **开发模式** (Development Mode) to find and select **OpenClaw模式** (OpenClaw mode).
+3. Scroll down, enter the agent name and description, select an avatar, and complete any other required fields. Click **确认创建** (Confirm Creation). If you already have an OpenClaw-mode agent, open it from the list.
 
-![Xiaoyi open platform](../assets/images/小艺开放平台.png)
+![Selecting OpenClaw mode when creating an agent](../assets/images/xiaoyi-portal-create.jpg)
 
-#### Step 1: Create a JiuwenSwarm-mode agent.
+#### Step 2. Create Web credentials
 
-![Create Xiaoyi agent](../assets/images/小艺创建智能体.png)
+1. In the platform workspace, open **授权管理 → 凭证 → 新建凭证** (Authorization Management → Credentials → New Credential). If **编排 → OpenClaw基础配置** (Orchestration → OpenClaw Basic Configuration) says the agent has no credentials, you can also use the **点击新建凭证** link there.
+2. Enter a key name, select **Web端（JS API）** under **服务平台** (Service Platform), and click **保存** (Save).
+3. Copy and securely store the Key and security key from the confirmation window. Use them as `ak` and `sk` in JiuwenSwarm. In the agent editor, open **编排 → OpenClaw基础配置 → 配置channel** (Orchestration → OpenClaw Basic Configuration → Configure Channel) and use the configuration example’s `agentId` as `agent_id` in JiuwenSwarm.
 
-#### Step 2: Create credentials and whitelist
+![New credential link in the orchestration editor](../assets/images/xiaoyi-portal-editor.jpg)
 
-Click to create new credentials and **save the AK and SK**.
+![Credentials tab in Authorization Management](../assets/images/xiaoyi-portal-auth.jpg)
 
-![Credentials 1](../assets/images/小艺创建凭证_1.png)
+![Selecting Web (JS API) when creating credentials](../assets/images/xiaoyi-portal-new-key.jpg)
 
-![Credentials 2](../assets/images/小艺创建凭证_2.png)
+#### Step 3. Set up the test allowlist and publish
 
-![Credentials 3](../assets/images/小艺创建凭证_3.png)
+1. In the agent editor, open **测试白名单** (Test Allowlist). Click **新建用户组** (New User Group), enter the group name, and save.
+2. In the group's row, click **管理用户 → 邀请用户** (Manage Users → Invite User). Enter the phone number or email address associated with the tester's Huawei account. Return to the list, enable the group in the **是否开启** column, and verify the test account has joined.
+3. Set the greeting in **编排 → 开场对话** (Orchestration → Opening Dialogue) and save. Click **上架** (Publish) at the top right of the editor and follow the on-screen prompts to publish for on-device testing. For an agent already published for testing, use **重新发布** (Republish). Members of enabled test groups can find the agent in the Xiaoyi app's conversation list.
 
-The Xiaoyi Open Platform provides on-device debugging capabilities. By configuring whitelist groups and adding user accounts, you can test the agent on HarmonyOS terminals. After successful addition and publishing, the agent can be used in the Xiaoyi app on the terminal.
+![New User Group button in the test allowlist](../assets/images/xiaoyi-portal-allowlist-table.jpg)
 
-![Whitelist 1](../assets/images/小艺创建白名单_1.png)
+![Publish button at the top right of the agent editor](../assets/images/xiaoyi-portal-publish.jpg)
 
-![Whitelist 2](../assets/images/小艺创建白名单_2.png)
+#### Step 4. Enable push notifications (optional)
 
-![Whitelist 3](../assets/images/小艺创建白名单_3.png)
+1. On the agent's **编排** (Orchestration) page, open **触发器** (Triggers). Enable the trigger, enter its name, save, and note the trigger's `apiID`.
+2. On the same page, open **变量** (Variables) and enable the `push_id` system variable in the variable editor.
 
-Select the new user group:
-
-![Whitelist 4](../assets/images/小艺创建白名单_4.png)
-
-#### Step 3: Publish the agent
-
-Fill in the opening dialogue and click the publish button:
-
-![Publish agent](../assets/images/小艺智能体上架.png)
-
-#### Step 4: Enable push notifications (optional)
-
-Click to enable the trigger, fill in the name and save, then enter the apiID in JiuwenSwarm:
-
-![Xiaoyi hook](../assets/images/xiaoyi_hook.png)
-
-Click variable editing and enable the push_id system variable:
-
-![Xiaoyi push_id](../assets/images/xiaoyi_push_id.png)
-
-> 💡 **Note**: `api_id` is the API identifier of the trigger, and `push_id` is the identifier for receiving push messages. When enabling push notifications, both must be used together — neither can be omitted.
+`api_id` identifies the trigger. `push_id` identifies the push recipient. Push notifications use both.
 
 ### 2. Bind the Channel
 
-#### Option A: Web UI
+#### Option A: Configure in WorkSwarm
 
-Paste the **AK**, **SK**, and **agentId** from the Xiaoyi Open Platform into JiuwenSwarm's Xiaoyi channel, enable it, and save to start chatting. If push is enabled, you can also fill in the api_id (optional):
+1. Open **Settings** in the WorkSwarm sidebar and select **Channels**.
+2. On the **Xiaoyi** card, click **Configure** to open **Register Xiaoyi Channel**.
+3. Enter `ak`, `sk`, and `agent_id`. Streaming (`enable_streaming`) is on by default. To use Xiaoyi for scheduled task notifications, enter the trigger's `api_id` from the Xiaoyi Open Platform.
+4. Click **Save** and check whether the Xiaoyi card shows the channel as enabled. If it is disabled, click **Enable**. For chat-only use, you can choose **Enable anyway** if prompted about the missing `api_id`.
 
-![Enable Xiaoyi channel](../assets/images/小艺频道开启.png)
+![WorkSwarm Xiaoyi setup, with the Channels menu, Configure button, form, and Save button numbered](../assets/images/xiaoyi-workswarm-channel.jpg)
 
 #### Option B: Edit config file
 
@@ -104,9 +94,7 @@ If the service is already running it will auto-reload; otherwise run `jiuwenswar
 
 ### 3. Chat with the Agent
 
-**Option 1:** Chat directly on the web with the agent application
-
-![Xiaoyi web chat](../assets/images/小艺网页对话.png)
+**Option 1:** Open the agent’s **编排** (Orchestration) page on the Xiaoyi Open Platform and send a test message through **调试与预览** (Debug and Preview) on the right.
 
 **Option 2:** On a HarmonyOS terminal, open the Xiaoyi app, find the published agent, and chat directly
 
@@ -152,7 +140,7 @@ If the service is already running it will auto-reload; otherwise run `jiuwenswar
    - `im:message:send`: Send messages as the app
    - `im:message.p2p_msg:readonly`: Get private messages sent to the bot
    - `im:message.group_at_msg:readonly`: Receive group chat @bot message events
-   - `im:resource:upload`: Upload images and files
+   - `im:resource`: Get and upload image or file resources
    - `contact:user.employee_id:readonly`: Get user ID information
 
 ![Feishu permissions](../assets/images/feishu_app_permission.png)
@@ -196,6 +184,8 @@ If the service is already running it will auto-reload; otherwise run `jiuwenswar
 
 After starting the frontend service, open **Channels → Feishu**, enable it, and configure the **App ID** and **App Secret** saved in step 3.
 
+Personal channels and team employee bindings require different Feishu App IDs. To move a bot between them, remove its existing configuration first.
+
 ### 9. Enable Group Digital Avatar (Optional)
 
 After completing the basic Feishu bot setup, you can enable the digital avatar feature so the bot automatically replies in group chats on behalf of a designated user.
@@ -223,13 +213,15 @@ After completing the basic Feishu bot setup, you can enable the digital avatar f
 
 3. Set **`bot_name`**: the bot's display name in the group, used for @mention detection.
 
-4. (Optional) Enable **`enable_memory`** to let the bot read and search local memory files in group chats.
+4. (Optional) Enable **`enable_memory`** for read-only memory access in group digital-avatar chats; disabling it blocks both reads and writes. With JiuwenMemory this also gates memory tools, automatic prefetch and automatic submissions before write queue admission. Ordinary single chats and normal team sessions keep their existing access.
 
 5. **Configure tool / path permissions**: Pre-configure which tools are allowed and which paths are accessible.
 
    ![Feishu digital avatar permissions](../assets/images/feishu_group_avatar_permission.png)
 
-You can also configure via `~/.jiuwenswarm/config/config.yaml`:
+The current channel form does not expose a separate `enable_memory` control. Update it through `channel.feishu.set_conf`, or stop the service, edit the Gateway configuration, and restart. The current Gateway defaults to `~/.jiuwenswarm/config/config-gateway.yaml`; with `JIUWENSWARM_DATA_DIR`, it uses `config/config-gateway.yaml` under that data root, unless a separate Gateway configuration directory is explicitly set.
+
+Set `enable_memory: true` on the existing Feishu application for read-only group memory, preserving credentials and other fields. Editing Swarm’s `config.yaml` alone does not update Gateway channel configuration; the memory management page switch does not control this permission. The following `channels.feishu` section belongs to Gateway:
 
 ``````yaml
 channels:
@@ -249,7 +241,11 @@ channels:
         bot_name: "bot name"
         enable_memory: false
         api_base: https://open.feishu.cn
+``````
 
+Tool permissions still belong to Swarm’s `config/config.yaml`:
+
+``````yaml
 permissions:
   owner_scopes:
     feishu:
@@ -406,6 +402,8 @@ Copy **client_id** and **client_secret** from **Credentials & basic info** (conf
 
 In JiuwenSwarm, open **Channels → DingTalk**, enable it, and configure **client_id** and **client_secret**, then save.
 
+A DingTalk Client ID can be used for a personal channel or a team employee binding. Remove the existing configuration before moving the bot.
+
 ![DingTalk channel](../assets/images/dingding_channel_enable.png)
 
 #### Fields
@@ -419,6 +417,10 @@ In JiuwenSwarm, open **Channels → DingTalk**, enable it, and configure **clien
 | `send_file_allowed` | Allow sending files |
 | `api_base` | v1.0 API domain, default `https://api.dingtalk.com` |
 | `oapi_base` | Legacy media API domain, default `https://oapi.dingtalk.com` |
+
+### 6. Authorize a DingTalk account for a team employee
+
+After binding a DingTalk app to an employee, open that employee's DingTalk connection and choose **Authorize DingTalk account**. Swarm can download, verify, and cache the DingTalk CLI on x64 and ARM64 Windows, macOS, and Linux without Node.js. Initial setup requires access to the official DingTalk CLI release on Gitee or GitHub. If the download fails, check your network and try again.
 
 ---
 

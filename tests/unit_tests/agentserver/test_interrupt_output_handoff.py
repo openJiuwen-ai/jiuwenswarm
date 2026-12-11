@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 from openjiuwen.harness.schema.interaction import (
     InteractionOutputStream,
     OutputLeaseManager,
@@ -15,6 +17,14 @@ from openjiuwen.harness.schema.interaction import (
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionQueue,
+    RootPermissionQueueError,
+)
+from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
+    ROOT_PERMISSION_ANSWER_KEY,
+    RootPermissionDispatch,
+)
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
@@ -50,7 +60,7 @@ def _request(source="", channel_id="process_cli"):
         request_id="answer" if source else "root",
         channel_id=channel_id,
         session_id="session",
-        params={"source": source, "request_id": "card", "answers": []},
+        params={"source": source, "request_id": "card", "answers": [{"selected_options": ["allow_once"]}]},
     )
 
 
@@ -78,9 +88,9 @@ async def test_core_finishing_lease_reproduces_lost_output_without_barrier():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel_id", ["process_cli", "tui", "web"])
 @pytest.mark.parametrize(
-    "source", ["ask_user_interrupt", "confirm_interrupt", "permission_interrupt"]
+    "source", ["", "ask_user_interrupt", "confirm_interrupt", "permission_interrupt"]
 )
-async def test_interrupt_waits_for_old_owner_and_sends_once(channel_id, source):
+async def test_next_turn_waits_for_old_owner_and_sends_once(channel_id, source):
     core = LeaseCore()
     adapter = _adapter(core)
     old, _ = await adapter._attach_and_send_inputs(
@@ -89,7 +99,7 @@ async def test_interrupt_waits_for_old_owner_and_sends_once(channel_id, source):
     await core.output.finish_current()
     task = asyncio.create_task(
         adapter._attach_and_send_inputs(
-            _request(source, channel_id), {"query": "answer"}, send_without_output=True
+            _request(source, channel_id), {"query": "answer"}, send_without_output=bool(source)
         )
     )
     try:
@@ -110,6 +120,35 @@ async def test_interrupt_waits_for_old_owner_and_sends_once(channel_id, source):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await core.output.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auto_permission", [False, True])
+async def test_new_turn_rejects_an_output_lease_it_cannot_claim(auto_permission):
+    core = LeaseCore()
+    adapter = _adapter(core)
+    adapter._enable_auto_permission = auto_permission
+    dispatch = RootPermissionDispatch(RootPermissionQueue())
+    adapter._permission_dispatch = dispatch
+    inputs = {"query": "next"}
+    if auto_permission:
+        handoff = await dispatch.acquire("session")
+        inputs = dispatch.prepare(inputs, handoff)
+    owner = await core.attach_output()
+    try:
+        stream, dispatched = await adapter._attach_and_send_inputs(
+            _request(channel_id="web"), inputs, send_without_output=False
+        )
+        assert stream is None and not dispatched
+        assert not core.sent
+        assert not dispatch.lock.locked()
+        if auto_permission:
+            assert handoff.closed
+        async with asyncio.timeout(1):
+            retry = await dispatch.acquire("session")
+        dispatch.release(dispatch.prepare({}, retry))
+    finally:
+        await owner.close(abort_active_round=False)
 
 
 @pytest.mark.asyncio
@@ -161,27 +200,151 @@ async def test_active_goal_keeps_ack_only_injection():
     await old.close(abort_active_round=False)
 
 
-@pytest.mark.asyncio
-async def test_permission_queue_keeps_existing_output_unavailable_error():
-    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-
+async def _smart_handoff():
     core = LeaseCore()
     adapter = _adapter(core)
     old, _ = await adapter._attach_and_send_inputs(
         _request(), {}, send_without_output=False
     )
-    answer = object.__new__(interface_deep.RootPermissionAnswer)
+    queue = RootPermissionQueue()
+    card = queue.begin(root_session_id="session", request_id="root",
+                       execution_session_id="session", tool_call_id="card", tool_name="bash")
+    card = queue.mark_pending(card.key, request=InterruptRequest(
+        message="Approve bash", metadata={"tool_invocation_key": card.key.to_wire()},
+    ),
+                              auto_manual=True, root_context={"request_id": "root"})
+    queue.reconcile({"result_type": "interrupt", "interrupt_ids": ["card"],
+                     "state": [{"id": "card", "value": card.request}]}, root_session_id="session")
+    adapter._enable_auto_permission = True
+    adapter._permission_dispatch = RootPermissionDispatch(queue)
+    return SimpleNamespace(core=core, adapter=adapter, old=old, queue=queue, card=card)
+
+
+async def _reserve_smart(h):
+    incoming = InteractiveInput()
+    incoming.update("card", {"approved": True, "auto_confirm": False, "feedback": ""})
+    handoff = await h.adapter._permission_dispatch.acquire("session")
+    answer = h.queue.reserve_answer("session", incoming)
+    return h.adapter._permission_dispatch.prepare(
+        {"query": answer.interactive_input, ROOT_PERMISSION_ANSWER_KEY: answer}, handoff,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finishing", [False, True])
+@pytest.mark.parametrize("channel_id", ["web", "tui", "process_cli"])
+async def test_smart_answer_waits_for_old_reader_and_dispatches_once(finishing, channel_id):
+    h = await _smart_handoff()
+    if finishing:
+        await h.core.output.finish_current()
+    inputs = await _reserve_smart(h)
+    task = asyncio.create_task(h.adapter._attach_and_send_inputs(
+        _request("permission_interrupt", channel_id), inputs, send_without_output=True,
+    ))
+    try:
+        await asyncio.sleep(0)
+        assert not task.done() and len(h.core.sent) == 1
+        assert h.adapter._permission_dispatch.lock.locked()
+        assert h.queue.get(h.card.key).state == "resuming"
+        assert h.core.output.has_consumer()
+        if not finishing:
+            await h.core.output.finish_current()
+        assert [item async for item in h.old] == []
+        assert not task.done()
+        await h.old.close(abort_active_round=False)
+        async with asyncio.timeout(1):
+            resumed, dispatched = await task
+            assert [item async for item in resumed] == ["continued exactly once"]
+            await resumed.close(abort_active_round=False)
+        assert dispatched is True and len(h.core.sent) == 2
+        assert isinstance(h.core.sent[-1].inputs["query"], InteractiveInput)
+        assert not h.adapter._permission_dispatch.lock.locked()
+        assert not h.core.output.has_consumer()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await h.core.output.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_smart_wait_cancellation_releases_reservation_and_allows_normal_retry():
+    h = await _smart_handoff()
+    inputs = await _reserve_smart(h)
+    task = asyncio.create_task(h.adapter._attach_and_send_inputs(
+        _request("permission_interrupt"), inputs, send_without_output=True,
+    ))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert h.queue.get(h.card.key).state == "pending"
+    assert not h.adapter._permission_dispatch.lock.locked()
+    assert len(h.core.sent) == 1 and h.core.output.has_consumer()
+    await h.core.output.finish_current()
+    assert [item async for item in h.old] == []
+    await h.old.close(abort_active_round=False)
+    resumed, dispatched = await h.adapter._attach_and_send_inputs(
+        _request("permission_interrupt"), await _reserve_smart(h), send_without_output=True,
+    )
+    assert dispatched is True and len(h.core.sent) == 2
+    assert [item async for item in resumed] == ["continued exactly once"]
+    await resumed.close(abort_active_round=False)
+
+
+@pytest.mark.asyncio
+async def test_smart_close_failure_keeps_answer_pending_and_fails_closed(monkeypatch):
+    h = await _smart_handoff()
+    task = asyncio.create_task(h.adapter._attach_and_send_inputs(
+        _request("permission_interrupt"), await _reserve_smart(h), send_without_output=True,
+    ))
+    await asyncio.sleep(0)
+    assert not task.done() and h.adapter._permission_dispatch.lock.locked()
+    monkeypatch.setattr(h.old.stream, "close", AsyncMock(side_effect=OSError("close failed")))
+    with pytest.raises(OSError, match="close failed"):
+        await h.old.close(abort_active_round=False)
+    with pytest.raises(RuntimeError, match="Previous output owner failed"):
+        await task
+    assert h.queue.get(h.card.key).state == "pending"
+    assert not h.adapter._permission_dispatch.lock.locked()
+    with pytest.raises(RuntimeError, match="Previous output owner failed"):
+        await h.adapter._attach_and_send_inputs(
+            _request("permission_interrupt"), await _reserve_smart(h), send_without_output=True,
+        )
+    assert h.queue.get(h.card.key).state == "pending"
+    assert not h.adapter._permission_dispatch.lock.locked()
+    assert len(h.core.sent) == 1
+    await h.core.output.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["missing", "foreign", "goal", "shutdown", "other_consumer"])
+async def test_smart_answer_without_eligible_reader_keeps_output_unavailable(owner):
+    h = await _smart_handoff()
+    if owner == "missing":
+        h.adapter._interaction_output_handoff = None
+    elif owner == "foreign":
+        h.old.owner = object()
+    elif owner == "goal":
+        h.adapter._goal_record_is_active = lambda: True
+    elif owner == "shutdown":
+        await h.old.close(abort_active_round=False)
+        await h.core.output.shutdown()
+    else:
+        await h.old.close(abort_active_round=False)
+        assert await h.core.attach_output() is not None
     async with asyncio.timeout(1):
-        with pytest.raises(
-            interface_deep.RootPermissionQueueError, match="output_unavailable"
-        ):
-            await adapter._attach_and_send_inputs(
+        with pytest.raises(RootPermissionQueueError, match="output_unavailable"):
+            await h.adapter._attach_and_send_inputs(
                 _request("permission_interrupt"),
-                {interface_deep._ROOT_PERMISSION_ANSWER_KEY: answer},
+                await _reserve_smart(h),
                 send_without_output=True,
             )
-    assert len(core.sent) == 1
-    await old.close(abort_active_round=False)
+    assert h.queue.get(h.card.key).state == "pending"
+    assert not h.adapter._permission_dispatch.lock.locked()
+    assert len(h.core.sent) == 1
+    await h.core.output.shutdown()
+
+
 
 
 @pytest.mark.asyncio
@@ -193,6 +356,85 @@ async def test_send_failure_releases_new_output_and_preserves_error():
         await adapter._attach_and_send_inputs(_request(), {}, send_without_output=False)
     assert not core.output.has_consumer()
     assert adapter._interaction_output_handoff.drained.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "channel_id,session_id,round_active,expected_refresh",
+    [
+        ("web", "__cron__session", False, True),
+        ("web", "ordinary-session", False, False),
+        ("__cron__", "__cron__session", False, False),
+        ("web", "__cron__session", True, False),
+    ],
+)
+async def test_cron_context_refresh_only_on_first_idle_web_followup(
+    monkeypatch, channel_id, session_id, round_active, expected_refresh,
+):
+    from jiuwenswarm.agents.harness.common import session_ops_service
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    warmup = AsyncMock(return_value=True)
+    monkeypatch.setattr(session_ops_service, "warmup_session_context", warmup)
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *_args, **_kwargs: {})
+    core = LeaseCore()
+    core.active_round = object() if round_active else None
+    adapter = _adapter(core)
+    adapter._active_session_ids = {session_id: 2}
+    adapter._session_agent_tasks = {session_id: {asyncio.current_task()}}
+    adapter._resolve_interrupt_session_id = lambda sid: sid
+    adapter._is_deep_agent_executing_for_session = lambda _sid: False
+    request = _request(channel_id=channel_id)
+    request.session_id = session_id
+
+    for _ in range(2):
+        stream = None
+        try:
+            stream, _ = await adapter._attach_and_send_inputs(request, {}, send_without_output=False)
+        finally:
+            if stream is not None:
+                await stream.close(abort_active_round=False)
+
+    if expected_refresh:
+        warmup.assert_awaited_once_with(
+            deep_agent=core,
+            session_id=session_id,
+            history_before_request_id=request.request_id,
+            refresh_existing=True,
+        )
+    else:
+        warmup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, RuntimeError("refresh failed")])
+async def test_cron_refresh_failure_blocks_dispatch_and_allows_retry(monkeypatch, failure):
+    from jiuwenswarm.agents.harness.common import session_ops_service
+
+    warmup = AsyncMock(side_effect=[failure, True])
+    monkeypatch.setattr(session_ops_service, "warmup_session_context", warmup)
+    core = LeaseCore()
+    core.active_round = None
+    adapter = _adapter(core)
+    adapter._is_deep_agent_executing_for_session = lambda _sid: False
+    request = _request(channel_id="web")
+    request.session_id = "__cron__session"
+
+    with pytest.raises(RuntimeError):
+        await adapter._attach_and_send_inputs(request, {}, send_without_output=False)
+    assert not core.sent
+    assert not core.output.has_consumer()
+    assert not getattr(adapter, "_cron_web_context_refreshed", False)
+
+    stream = None
+    try:
+        stream, _ = await adapter._attach_and_send_inputs(request, {}, send_without_output=False)
+        assert len(core.sent) == 1
+        assert adapter._cron_web_context_refreshed
+        assert warmup.await_count == 2
+    finally:
+        if stream is not None:
+            await stream.close(abort_active_round=False)
 
 
 @pytest.mark.parametrize("pending", [False, True])
@@ -225,11 +467,14 @@ def test_runtime_outcome_comes_from_interruption_state_not_text(pending):
 
 @pytest.mark.parametrize("fallback", [False, True])
 def test_internal_completion_never_enters_wire(monkeypatch, fallback):
-    from jiuwenswarm.common.e2a import wire_codec
+    # 实现已迁 e2a.wire_codec（common/e2a 为转发别名），
+    # monkeypatch 需指向真实实现模块才能生效。
+    from e2a import wire_codec as protocol_wire_codec
+    from e2a import wire_codec
 
     if fallback:
         monkeypatch.setattr(
-            wire_codec,
+            protocol_wire_codec,
             "e2a_response_from_agent_chunk",
             Mock(side_effect=ValueError("encode failed")),
         )

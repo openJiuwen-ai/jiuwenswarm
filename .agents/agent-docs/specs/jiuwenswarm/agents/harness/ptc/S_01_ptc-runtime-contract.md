@@ -1,0 +1,89 @@
+---
+id: S_01_ptc-runtime-contract
+title: PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约
+type: S
+author: yangzequ
+author_email: yangzequ1@huawei.com
+modules:
+  - jiuwenswarm/agents/harness/ptc
+  - packages/ptc-v8-native
+  - jiuwenswarm/runtime
+  - jiuwenswarm/server/runtime
+  - jiuwenswarm/server/runtime/agent_adapter
+  - jiuwenswarm/server/runtime/session
+files:
+  - jiuwenswarm/agents/harness/ptc/__init__.py
+  - jiuwenswarm/agents/harness/ptc/config.py
+  - jiuwenswarm/agents/harness/ptc/declarations.py
+  - jiuwenswarm/agents/harness/ptc/prompts.py
+  - jiuwenswarm/agents/harness/ptc/transformer.py
+  - jiuwenswarm/agents/harness/ptc/bridge.py
+  - jiuwenswarm/agents/harness/ptc/manager.py
+  - jiuwenswarm/agents/harness/ptc/tools.py
+  - jiuwenswarm/agents/harness/ptc/rail.py
+  - jiuwenswarm/agents/harness/ptc/runtime/base.py
+  - jiuwenswarm/agents/harness/ptc/runtime/inprocess_v8_runtime.py
+  - packages/ptc-v8-native/src/lib.rs
+  - packages/ptc-v8-native/src/v8_engine.rs
+  - packages/ptc-v8-native/src/allocator.rs
+  - packages/ptc-v8-native/src/bridge.rs
+  - packages/ptc-v8-native/src/session.rs
+  - jiuwenswarm/agents/harness/common/prompt/priority_registry.py
+  - jiuwenswarm/runtime/request.py
+  - jiuwenswarm/runtime/session_provisioner.py
+  - jiuwenswarm/server/runtime/agent_manager.py
+  - jiuwenswarm/server/runtime/agent_adapter/agent_adapters.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface_code.py
+  - jiuwenswarm/server/runtime/session/session_history.py
+  - jiuwenswarm/server/runtime/session/query_messages.py
+  - jiuwenswarm/server/wire_truncate.py
+  - jiuwenswarm/common/config_panel/config_set_handlers.py
+---
+
+# PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约
+
+最近一次修订：2026-12-02（对应设计 `D-20261202-1105-ptc-mode` P0 阶段实施）。
+
+## 1. 模式矩阵与入口闸门
+
+- `agent-gateway` canonical mode 支持 4 项 PTC 组合：`ptc.work.normal`、`ptc.work.plan`、`ptc.code.normal`、`ptc.code.plan`；短别名 `ptc` / `ptc.work` 归一化到 `ptc.work.normal`，`ptc.code` 归一化到 `ptc.code.normal`。未在已知集合内的 `ptc.*` 输入在 Gateway 侧以 `UNKNOWN_PTC_MODE` 拒绝。
+- P0 开关与权限闸门在 `jiuwenswarm/runtime/session_provisioner.py`（`create_session`）与 `jiuwenswarm/runtime/request.py`（`prepare_chat_turn`）双处强制执行，通过 `jiuwenswarm/agents/harness/ptc/config.py::validate_ptc_request_gate` 校验：
+  - `ptc.enabled`（默认 `false`）关闭时拒绝并返回 `PTC_MODE_DISABLED`。
+  - `ptc.require_full_access_in_p0`（默认 `true`）开启时，非 `full_access` 权限配置拒绝并返回 `PTC_REQUIRES_FULL_ACCESS`。
+- 路由复用：`AgentManager` 保持 `ptc` 独立模式槽位，`sub_mode` 为 `code` / `code.plan` 时路由至 `JiuwenSwarmCodeAdapter`，其余路由至 `JiuWenSwarmDeepAdapter`；仅当 `mode == "ptc"` 时才向 Deep/Code adapter 挂载 `PTCRail`。非 PTC 会话零行为变更，且进程启动时不加载 `jiuwenswarm_ptc_v8` 原生扩展（严格惰性加载）。
+
+## 2. 主进程内嵌 V8 运行时契约
+
+- 原生扩展模块为 `jiuwenswarm_ptc_v8`（源码位于 `packages/ptc-v8-native/`，基于 PyO3 + `rusty_v8`）。进程内仅初始化一次 V8 Platform，每次脚本执行在独立专用线程内创建独立 `v8::Isolate` 与 `v8::Context`，执行结束后彻底销毁 Isolate，脚本间不共享状态。
+- 所有 `v8::Isolate` 执行、微任务泵送和等待均通过 `py.allow_threads` 释放 Python GIL，禁止阻塞宿主 `asyncio` 事件循环；原生与 Python 通过 `asyncio.Loop.call_soon_threadsafe` 异步桥接 `tools.*` 子调用。
+- 沙箱不注入 `require` / `import` / `process` / `fs` / `fetch` / `setTimeout` / `setInterval` / `WebAssembly` 等宿主 I/O 原语，仅暴露：
+  - `tools.<name>(args)`：统一 `FunctionTemplate` 绑定，返回 JS `Promise`，底层通过 `Global<PromiseResolver>` 在宿主子调用完成后 resolve/reject；失败抛出带 `code` / `toolName` / `retryable` 属性的 `ToolCallError`。
+  - `console.log` / `info` / `warn` / `error`：写入会话增量输出缓冲区。
+  - `yield_control()`：主动让出检查点。
+- 三层内存防御：
+  1. `v8::HeapLimits`：`initial=0`（V8 默认初始堆），`max=256 MB`（可配范围 `64–1024 MB`），配置 `add_near_heap_limit_callback`（默认 `+16 MB` 缓冲，可配 `4–64 MB`，触发时立即 `IsolateHandle::terminate_execution()`），OOM 返回 `MemoryLimitError` 而非中止宿主进程。
+  2. `BoundedArrayBufferAllocator`：所有 `ArrayBuffer` / `TypedArray` 外部内存累计上限默认与 Isolate 内存上限对齐（可独立配置 `max_array_buffer_bytes`）；超限拒绝时返回空指针并经 `quota_rejected` 协同标志由 V8 抛可捕获的 JS `RangeError`（重复恶意分配超阈值仍由软终止拦截）。
+  3. 单次工具回传字节上限 `4 MB`（`max_single_result_bytes`），超限由 Python 侧直接拒绝为 `TOOL_RESULT_TOO_LARGE`，防止大对象撑爆 V8 堆。
+- 死锁检测：当微任务队列已空且 `pending_resolvers` 为空，但顶层 Promise 仍处于 `Pending` 时，引擎主动以 `DeadlockError` 终止，防止脚本永久挂起。
+
+## 3. 编排器、工具面与 Prompt 契约
+
+- `PTCRail`（priority `80`）在 `before_model_call` 中执行以下确定性变换：
+  - 系统提示词段 `ptc_programmatic_tools` 优先级固定为 `74`（`SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS`），显式移除冲突的 `progressive_tool_rules` 与 `tool_retrieval` 提示段。
+  - 外层工具严格四分法：仅保留 `run_code`、`wait_code` 以及 A 类直调例外（`ask_user`、`send_file_to_user`、Subagent 工具组、多模态工具组），全部业务/发现工具对模型外层隐藏。
+  - `run_code` 工具描述内联锁定 11 个高频 `DIRECT` 工具（`bash`、`todo_write`、`fetch_webpage`、`read_file`、`write_file`、`edit_file`、`grep`、`glob`、`skill_tool`、`tool_search`、`tool_call`）的实时 TypeScript 声明；含连字符字段（如 `grep` 的 `"-B"`、`"-i"`）必须带双引号；`tool_search` 签名以当前实际注册卡片为单一真源自动生成。
+  - 原本标记为 `DIRECT` 但不在锁定 11 项内的非例外工具（C 类）在 PTC 实例上规范化为 `DEFERRED`，只能经由 `tools.tool_search` 发现与 `tools.tool_call` 调用。
+- `PTCScriptRunManager` 约束每会话单活跃脚本（冲突返回 `ACTIVE_RUN_EXISTS`），`wait_code` 查无运行返回 `RUN_NOT_FOUND`；使用 `PausableDeadlineTimer` 支持外部审批期间暂停/恢复计时，外层 `run_code`/`wait_code` 统一返回增量 `console` 输出。
+- `PTCSubCallBridge` 限制单脚本最大并行子调用并发度为 `8`（`asyncio.Semaphore(8)`），且禁止 `tools.tool_call` 重入调用 `run_code` / `wait_code` / A 类直调例外。P0 阶段子调用触发 `ASK` / `ToolInterruptException` 时 fail-closed，返回 `APPROVAL_REQUIRED_UNSUPPORTED` 并保留 P2 `PermissionFutureHolder` 扩展点。
+- `PTCRail.after_invoke` 必须在会话轮次结束/取消时强制终止活跃脚本、销毁 Isolate 并通过 shell cleanup hook 回收关联资源。
+
+## 4. 双通道历史与输出预算契约
+
+- 内部事件统一通过 `chat.ptc_activity` 推送与落盘，`result_summary` 单条截断上限 `2000` 字符。
+- 历史存储与隔离三点不变量：
+  1. `jiuwenswarm/server/runtime/session/session_history.py::_has_persistable_assistant_payload` 允许携带 dict `ptc_activity` 的 `chat.ptc_activity` 落盘，拒绝空壳事件。
+  2. `jiuwenswarm/server/wire_truncate.py::_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES` 包含 `chat.ptc_activity`，保障前端刷新可还原活动轨迹。
+  3. `jiuwenswarm/server/runtime/session/query_messages.py::_NON_MESSAGES` 包含 `chat.ptc_activity`，且 `jiuwenswarm/agents/harness/common/session_ops_service.py::_build_context_messages_from_history` 冷恢复不注入 `chat.ptc_activity`，保证子调用细节零污染主对话 LLM 上下文。
+- 外层 `run_code` / `wait_code` 输出超过 `24 KB`（`24576` 字节）时自动落盘至 `<sessions_dir>/<session_id>/ptc_outputs/<run_id>.log`，外层结果仅返回头尾预览与落盘路径指引。

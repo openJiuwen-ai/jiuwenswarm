@@ -12,6 +12,7 @@ Tests for:
 - InstanceLock concurrency control
 """
 
+import errno
 import json
 import multiprocessing
 import multiprocessing.queues
@@ -63,6 +64,7 @@ from jiuwenswarm.instance_manager import (
     PORT_ENV_NAMES,
     PORT_ENV_OVERRIDES,
     STALE_LOCK_TIMEOUT,
+    pinned_port_types,
 )
 from jiuwenswarm.instance_manager.config import (
     _format_url_hint,
@@ -100,7 +102,7 @@ def _try_acquire_lock_with_result(workspace_str: str, result_queue) -> None:
 
 def _try_acquire_gateway_lock(workspace_str: str, result_queue) -> None:
     """Try acquiring a GatewayLock in a subprocess (must be module-level for Windows)."""
-    from jiuwenswarm.instance_manager.lock import GatewayLock
+    from agent_gateway.gateway_lock import GatewayLock
 
     _lock = GatewayLock(Path(workspace_str))
     result = _lock.acquire(timeout=0.5)
@@ -126,7 +128,7 @@ def _hold_gateway_lock(
             parent never sets ``release_event``; tests that wait for a timed
             release rely on it.
     """
-    from jiuwenswarm.instance_manager.lock import GatewayLock
+    from agent_gateway.gateway_lock import GatewayLock
 
     lock = GatewayLock(Path(workspace_str))
     ok = lock.acquire(timeout=5.0)
@@ -140,7 +142,7 @@ def _concurrent_stale_takeover(
     workspace_str: str, result_queue, hold_seconds: float = 3.0
 ) -> None:
     """Race two processes for a stale GatewayLock (module-level for Windows spawn)."""
-    from jiuwenswarm.instance_manager.lock import GatewayLock
+    from agent_gateway.gateway_lock import GatewayLock
 
     lock = GatewayLock(Path(workspace_str))
     ok = lock.acquire(timeout=1.5)
@@ -472,6 +474,78 @@ class TestPidFileManagement:
         assert data["pid"] == pid
         assert data["name"] == "test"
         assert "started_at" in data
+
+    @staticmethod
+    def test_write_pid_file_overwrites_without_leaving_temp_files(tmp_path):
+        """Rewriting the PID file replaces the old one and leaves no temp file."""
+        config = InstanceConfig(
+            name="test",
+            workspace=tmp_path,
+            ports={},
+        )
+        write_pid_file(config, 111)
+        write_pid_file(config, 222)
+
+        data = read_pid_file(config)
+        assert data is not None
+        assert data["pid"] == 222
+        assert [path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
+
+    @staticmethod
+    def test_write_pid_file_retries_while_the_target_is_held(tmp_path, monkeypatch):
+        """A reader holding the PID file must not fail the write."""
+        config = InstanceConfig(
+            name="test",
+            workspace=tmp_path,
+            ports={},
+        )
+        write_pid_file(config, 111)
+        real_replace = os.replace
+        attempts = []
+
+        def flaky_replace(source, destination):
+            attempts.append(source)
+            if len(attempts) < 3:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+            real_replace(source, destination)
+
+        monkeypatch.setattr(os, "replace", flaky_replace)
+        monkeypatch.setattr(time, "sleep", lambda _: None)
+
+        write_pid_file(config, 222)
+
+        data = read_pid_file(config)
+        assert data is not None
+        assert data["pid"] == 222
+        assert len(attempts) == 3
+
+    @staticmethod
+    def test_write_pid_file_keeps_the_previous_pid_and_cleans_temp_on_failure(tmp_path, monkeypatch):
+        """When every replace attempt fails, the old PID file survives and no temp file leaks."""
+        config = InstanceConfig(
+            name="test",
+            workspace=tmp_path,
+            ports={},
+        )
+        write_pid_file(config, 111)
+        attempts = []
+
+        def busy_replace(source, destination):
+            attempts.append(source)
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+        monkeypatch.setattr(os, "replace", busy_replace)
+        monkeypatch.setattr(time, "sleep", lambda _: None)
+
+        with pytest.raises(PermissionError):
+            write_pid_file(config, 222)
+
+        assert len(attempts) == 10
+
+        data = read_pid_file(config)
+        assert data is not None
+        assert data["pid"] == 111
+        assert [path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")] == []
 
     @staticmethod
     def test_read_nonexistent_pid_file(tmp_path):
@@ -1324,10 +1398,9 @@ class TestStartServicesFallback:
 
         # Make index-1 group occupied; everything else free
         occupied = set(calculate_instance_ports(1).values())
-        real = is_port_available
 
         def fake(host, port):
-            return port not in occupied and real(host, port)
+            return port not in occupied
 
         monkeypatch.setattr(
             "jiuwenswarm.instance_manager.config.is_port_available", fake
@@ -1375,10 +1448,9 @@ class TestStartServicesFallback:
 
         # Force ONLY the index-0 group to be occupied; every higher index free.
         occupied = set(calculate_instance_ports(0).values())
-        real = is_port_available
 
         def fake(host, port):
-            return port not in occupied and real(host, port)
+            return port not in occupied
 
         monkeypatch.setattr(
             "jiuwenswarm.instance_manager.config.is_port_available", fake
@@ -1561,7 +1633,7 @@ class TestGatewayLock:
     @staticmethod
     def test_acquire_and_release(tmp_path):
         """Acquire writes our pid; release clears it but keeps the file."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         lock = GatewayLock(tmp_path)
         assert lock.acquire(timeout=1.0) is True
@@ -1579,7 +1651,7 @@ class TestGatewayLock:
     @staticmethod
     def test_reacquire_after_release(tmp_path):
         """A released lock can be re-acquired immediately."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         lock = GatewayLock(tmp_path)
         assert lock.acquire(timeout=1.0) is True
@@ -1590,7 +1662,7 @@ class TestGatewayLock:
     @staticmethod
     def test_second_acquire_fails_while_live(tmp_path):
         """A lock held by a LIVE foreign process refuses a second acquire."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         ctx = multiprocessing.get_context("spawn")
         result_queue = ctx.Queue()
@@ -1627,7 +1699,7 @@ class TestGatewayLock:
         """
         import multiprocessing
 
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         # Seed a stale lock file (holder PID dead, no OS lock held).
         (tmp_path / ".gateway.lock").write_text(
@@ -1672,7 +1744,7 @@ class TestGatewayLock:
         os.execv, reusing the same PID; the fresh process must be allowed to
         acquire the lock left behind by its previous image.
         """
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         (tmp_path / ".gateway.lock").write_text(
             json.dumps(
@@ -1696,7 +1768,7 @@ class TestGatewayLock:
     @staticmethod
     def test_takeover_when_holder_dead(tmp_path):
         """A lock held by a DEAD pid is taken over without waiting."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         (tmp_path / ".gateway.lock").write_text(
             json.dumps(
@@ -1720,7 +1792,7 @@ class TestGatewayLock:
     @staticmethod
     def test_acquire_waits_for_release(tmp_path):
         """Acquire waits (up to timeout) for a foreign live holder to exit."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         ctx = multiprocessing.get_context("spawn")
         result_queue = ctx.Queue()
@@ -1750,7 +1822,7 @@ class TestGatewayLock:
     @staticmethod
     def test_find_holder_live_and_dead(tmp_path):
         """find_holder reports None for dead pid or live pid without OS lock."""
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         lock_path = tmp_path / ".gateway.lock"
         # Dead pid -> no holder.
@@ -1786,7 +1858,7 @@ class TestGatewayLock:
         A subprocess acquires the GatewayLock (writes its PID + holds the OS
         lock); the main process then calls find_holder and must see the holder.
         """
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         ctx = multiprocessing.get_context("spawn")
         result_queue = ctx.Queue()
@@ -1817,7 +1889,7 @@ class TestGatewayLock:
         process: the OS lock is released, so preflight must NOT report a
         holder despite the stale metadata showing a live PID.
         """
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         # Stale metadata: crashed Gateway's PID happens to match a live process.
         (tmp_path / ".gateway.lock").write_text(
@@ -1838,7 +1910,7 @@ class TestGatewayLock:
         """A second PROCESS cannot acquire the same workspace lock."""
         import multiprocessing
 
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         lock = GatewayLock(tmp_path)
         assert lock.acquire(timeout=1.0) is True
@@ -1859,6 +1931,108 @@ class TestGatewayLock:
                 )
         finally:
             lock.release()
+
+    @staticmethod
+    def test_find_holder_tolerates_malformed_pid(tmp_path):
+        """A malformed pid in the holder file must degrade to None, not raise.
+
+        Regression for the review finding: ``int("abc")`` raises ValueError
+        (and non-scalar pids TypeError), which the old
+        ``except (json.JSONDecodeError, IOError)`` did not catch — a
+        hand-edited or partially written holder file would crash the desktop
+        preflight. Mirrors Electron's ``Number(data.pid) || 0`` tolerance.
+        """
+        from agent_gateway.gateway_lock import GatewayLock
+
+        lock_path = tmp_path / ".gateway.lock"
+        for bad_pid in ("abc", "12.5", [1], {"x": 1}):
+            lock_path.write_text(
+                json.dumps(
+                    {
+                        "pid": bad_pid,
+                        "started_at": time.time(),
+                        "workspace": str(tmp_path),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            assert GatewayLock.find_holder(tmp_path) is None, bad_pid
+
+    @staticmethod
+    def test_acquire_tolerates_malformed_pid_while_locked(tmp_path):
+        """acquire must not raise when a held lock carries a malformed pid.
+
+        The foreign OS lock is genuinely held while the metadata says
+        pid="abc": the AlreadyLocked branch must treat it as an unknown
+        holder and time out instead of propagating ValueError.
+        """
+        from agent_gateway.gateway_lock import GatewayLock
+
+        ctx = multiprocessing.get_context("spawn")
+        result_queue = ctx.Queue()
+        release_event = ctx.Event()
+        holder = ctx.Process(
+            target=_hold_gateway_lock,
+            args=(str(tmp_path), result_queue, release_event, 5.0),
+        )
+        holder.start()
+        try:
+            assert result_queue.get(timeout=10.0) is True
+
+            # Corrupt the metadata while the OS lock stays held by the child.
+            (tmp_path / ".gateway.lock").write_text(
+                json.dumps(
+                    {
+                        "pid": "abc",
+                        "started_at": time.time(),
+                        "workspace": str(tmp_path),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lock = GatewayLock(tmp_path)
+            assert lock.acquire(timeout=0.6) is False
+        finally:
+            release_event.set()
+            holder.join(timeout=10.0)
+            if holder.is_alive():
+                holder.terminate()
+                holder.join(timeout=5.0)
+
+    @staticmethod
+    def test_lock_module_does_not_import_instance_manager():
+        """Importing gateway.gateway_lock must not load jiuwenswarm.instance_manager.
+
+        Owning GatewayLock inside the gateway package exists precisely so
+        Gateway startup skips the instance_manager package init; this guards
+        against an import silently creeping back into the lock module (or its
+        dependency chain) and reintroducing the startup coupling.
+        """
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        code = (
+            "import sys; import agent_gateway.gateway_lock; "
+            "sys.exit(0 if 'jiuwenswarm.instance_manager' not in sys.modules "
+            "else 1)"
+        )
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(repo_root) + os.pathsep + env.get("PYTHONPATH", "")
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+            cwd=str(repo_root),
+        )
+        assert result.returncode == 0, (
+            "agent_gateway.gateway_lock must not load jiuwenswarm.instance_manager: "
+            f"{result.stderr.strip()}"
+        )
+
+
 class TestIssue2788SafeStop:
     """Regression coverage for ownership-validated setsid cleanup."""
 
@@ -2156,3 +2330,518 @@ class TestIssue2788SafeStop:
         write_pid.assert_called_once()
         assert write_pid.call_args.args == (config, os.getpid(), 123.5, {"schema_version": 2})
         metadata.assert_called_once_with({"app": process}, 123.5)
+
+
+@pytest.mark.parametrize("has_record", [False, True])
+def test_instance_stop_keeps_state_until_worker_exit_is_confirmed(monkeypatch, tmp_path, has_record):
+    from jiuwenswarm.instance_manager import status as status_mod
+
+    config = InstanceConfig("worker-owner", tmp_path, {})
+    if has_record:
+        write_pid_file(config, 4242, started_at=100.0)
+    monkeypatch.setattr(status_mod, "is_process_alive", lambda pid: False)
+    monkeypatch.setattr(status_mod, "_stop_owned_listeners", lambda config, timeout, extra_ports=None: True)
+    monkeypatch.setattr(status_mod, "_ports_are_clear", lambda config, extra_ports=None: True)
+    calls = []
+    monkeypatch.setattr(status_mod, "_shutdown_instance_worker", lambda config: calls.append(config) or False,
+                        raising=False)
+    assert status_mod.stop_instance_process(config) is False
+    assert calls == [config]
+    assert (read_pid_file(config) is not None) is has_record
+
+
+def test_instance_worker_cleanup_waits_for_fronts_to_stop(monkeypatch, tmp_path):
+    from jiuwenswarm.instance_manager import status as status_mod
+
+    config = InstanceConfig("worker-owner", tmp_path, {})
+    monkeypatch.setattr(status_mod, "_stop_owned_listeners", lambda config, timeout, extra_ports=None: False)
+    lifecycle = MagicMock(return_value=True)
+    monkeypatch.setattr(status_mod, "_shutdown_instance_worker", lifecycle, raising=False)
+    assert status_mod.stop_instance_process(config) is False
+    lifecycle.assert_not_called()
+
+
+@pytest.mark.parametrize("service,interrupted,worker_ok,expected", [
+    ("app", False, True, 0), ("app", True, True, 130),
+    ("app", False, False, 1), ("web", False, False, 0),
+])
+def test_launcher_final_shutdown_does_not_treat_web_only_as_worker_owner(
+    monkeypatch, tmp_path, service, interrupted, worker_ok, expected,
+):
+    from jiuwenswarm import start_services
+    from jiuwenswarm.server.supervisor import shutdown
+
+    process = MagicMock()
+    process.poll.return_value = 0
+    order = []
+    monkeypatch.setattr(start_services, "_start_process", lambda *args, **kwargs: process)
+    monkeypatch.setattr(start_services, "_wait_for_services_ready", lambda *args: None)
+    if interrupted:
+        monkeypatch.setattr(start_services, "_wait_for_process_exit", MagicMock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(start_services, "_terminate_processes", lambda *args: order.append("fronts-stopped"))
+    lifecycle = MagicMock(side_effect=lambda **kwargs: order.append("worker-stopped") or worker_ok)
+    monkeypatch.setattr(shutdown, "shutdown_application_worker", lifecycle)
+    assert start_services._run_processes([(service, ["stub"], tmp_path)], {}) == expected
+    assert order == (["fronts-stopped", "worker-stopped"] if service == "app" else ["fronts-stopped"])
+
+
+def test_launcher_cannot_close_worker_while_front_cleanup_failed(monkeypatch, tmp_path):
+    from jiuwenswarm import start_services
+    from jiuwenswarm.server.supervisor import shutdown
+
+    monkeypatch.setattr(start_services, "_terminate_processes", MagicMock(side_effect=RuntimeError("unknown child")))
+    lifecycle = MagicMock(return_value=True)
+    monkeypatch.setattr(shutdown, "shutdown_application_worker", lifecycle)
+    assert start_services._shutdown_services({}, [("app", ["stub"], tmp_path)], tmp_path) is False
+    lifecycle.assert_not_called()
+
+
+def test_default_instance_preserves_pid_record_validation(monkeypatch, tmp_path):
+    from jiuwenswarm import start_services
+
+    # No .env record in this isolated environment: extras stay empty.
+    monkeypatch.setattr(
+        "jiuwenswarm.start_services.get_env_file",
+        lambda: tmp_path / "config" / ".env",
+    )
+    config = InstanceConfig("default", tmp_path, {})
+    write_pid_file(config, 4242, started_at=100.0, metadata={"schema_version": 2})
+    command = SimpleNamespace(config=config, status=SimpleNamespace(pid=4242), is_default=True, name="default")
+    tree = MagicMock()
+    monkeypatch.setattr(start_services, "terminate_service_tree", tree)
+    stop = MagicMock(return_value=False)
+    monkeypatch.setattr(start_services, "stop_instance_process", stop)
+    assert start_services.do_stop_instance(command) == 1
+    tree.assert_not_called()
+    stop.assert_called_once_with(config, timeout=10.0, extra_ports=set())
+
+
+class TestPinnedPortTypes:
+    """``pinned_port_types`` must agree with what ``_resolved_base_port`` honours."""
+
+    @staticmethod
+    def test_nothing_pinned_by_default(monkeypatch):
+        for env_key in PORT_ENV_OVERRIDES.values():
+            monkeypatch.delenv(env_key, raising=False)
+        assert pinned_port_types() == set()
+
+    @staticmethod
+    def test_valid_values_are_pinned(monkeypatch):
+        for env_key in PORT_ENV_OVERRIDES.values():
+            monkeypatch.delenv(env_key, raising=False)
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["web"], "19000")
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["gateway"], "19001")
+        assert pinned_port_types() == {"web", "gateway"}
+
+    @staticmethod
+    def test_malformed_value_is_not_pinned(monkeypatch):
+        """_resolved_base_port ignores a non-int and uses the default, so this
+        must not count as pinned -- otherwise startup hard-fails over a port the
+        operator never actually chose."""
+        for env_key in PORT_ENV_OVERRIDES.values():
+            monkeypatch.delenv(env_key, raising=False)
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["web"], "not-a-port")
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["gateway"], "")
+        assert pinned_port_types() == set()
+
+
+class TestPinnedPortConflictsAbort:
+    """A pinned port that is taken must stop startup, never relocate silently."""
+
+    @staticmethod
+    def _clear(monkeypatch):
+        for env_key in PORT_ENV_OVERRIDES.values():
+            monkeypatch.delenv(env_key, raising=False)
+
+    @staticmethod
+    def test_pinned_conflict_aborts_without_scanning(monkeypatch):
+        from jiuwenswarm import start_services
+
+        TestPinnedPortConflictsAbort._clear(monkeypatch)
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["gateway"], "19001")
+
+        scanned = []
+        monkeypatch.setattr(
+            "jiuwenswarm.start_services.find_available_ports",
+            lambda **kw: scanned.append(kw) or (calculate_instance_ports(1), 1),
+        )
+
+        cmd = start_services.InstanceCommand("default")
+        assert cmd.validate_and_load() is None
+        conflicts = [("gateway", 19001)]
+
+        rc = start_services._resolve_ports_with_fallback(cmd, conflicts=conflicts)
+
+        assert rc == 1
+        assert scanned == [], "a pinned group must never be relocated"
+        # Ports left untouched, so nothing downstream can bind a shifted group.
+        assert cmd.config.ports["gateway"] == 19001
+
+    @staticmethod
+    def test_unpinned_conflict_still_scans(monkeypatch, tmp_path):
+        from jiuwenswarm import start_services
+
+        TestPinnedPortConflictsAbort._clear(monkeypatch)
+        cfg_env = tmp_path / "config" / ".env"
+        cfg_env.parent.mkdir(parents=True, exist_ok=True)
+        cfg_env.write_text("API_KEY=sk-keep\n", encoding="utf-8")
+        monkeypatch.setattr("jiuwenswarm.start_services.get_env_file", lambda: cfg_env)
+        monkeypatch.setattr(
+            "jiuwenswarm.instance_manager.collect_all_ports",
+            lambda exclude_name=None: [],
+        )
+        occupied = set(calculate_instance_ports(0).values())
+        monkeypatch.setattr(
+            "jiuwenswarm.instance_manager.config.is_port_available",
+            lambda host, port: port not in occupied,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.start_services.is_port_available",
+            lambda host, port: port not in occupied,
+        )
+
+        cmd = start_services.InstanceCommand("default")
+        assert cmd.validate_and_load() is None
+
+        rc = start_services._resolve_ports_with_fallback(
+            cmd, conflicts=[("gateway", 19001)]
+        )
+
+        assert rc is None
+        assert cmd.config.ports["gateway"] == 20001
+
+    @staticmethod
+    def test_a_pinned_port_keeps_its_value_when_another_type_conflicts(
+        monkeypatch, tmp_path
+    ):
+        """The scenario the guard exists for: the pin holds, or it is worthless.
+
+        `web` is pinned to 19000 and is free; `gateway` is auto-allocated and
+        conflicts. A scan resolves the whole group at once -- every port moves
+        by the same step -- so relocating `gateway` would carry `web` to 20000
+        and write that to `.env`, where it survives the next start. Whatever the
+        return code, this asserts the thing the pin promises: 19000 still names
+        the web port, in the live config and in what was persisted.
+        """
+        from jiuwenswarm import start_services
+
+        TestPinnedPortConflictsAbort._clear(monkeypatch)
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["web"], "19000")
+        cfg_env = tmp_path / "config" / ".env"
+        cfg_env.parent.mkdir(parents=True, exist_ok=True)
+        cfg_env.write_text("API_KEY=sk-keep\n", encoding="utf-8")
+        monkeypatch.setattr("jiuwenswarm.start_services.get_env_file", lambda: cfg_env)
+        monkeypatch.setattr(
+            "jiuwenswarm.instance_manager.collect_all_ports",
+            lambda exclude_name=None: [],
+        )
+        occupied = set(calculate_instance_ports(0).values())
+        monkeypatch.setattr(
+            "jiuwenswarm.instance_manager.config.is_port_available",
+            lambda host, port: port not in occupied,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.start_services.is_port_available",
+            lambda host, port: port not in occupied,
+        )
+
+        cmd = start_services.InstanceCommand("default")
+        assert cmd.validate_and_load() is None
+
+        rc = start_services._resolve_ports_with_fallback(
+            cmd, conflicts=[("gateway", 19001)]
+        )
+
+        assert rc == 1
+        assert cmd.config.ports["web"] == 19000
+        assert "WEB_PORT=20000" not in cfg_env.read_text(encoding="utf-8")
+
+    @staticmethod
+    def test_reject_helper_reads_the_pins_not_the_conflicts(monkeypatch):
+        """What is pinned decides, not which type happens to be occupied.
+
+        The group is the unit of relocation, so a conflict on any type moves
+        every pinned port in it. A pin that only blocks a conflict on its own
+        type does not keep its port.
+        """
+        from jiuwenswarm import start_services
+
+        TestPinnedPortConflictsAbort._clear(monkeypatch)
+
+        # Nothing pinned: the auto-allocated group is free to move.
+        assert start_services._reject_pinned_port_conflicts([]) is None
+        assert (
+            start_services._reject_pinned_port_conflicts([("gateway", 19001)]) is None
+        )
+
+        monkeypatch.setenv(PORT_ENV_OVERRIDES["frontend"], "5173")
+
+        assert start_services._reject_pinned_port_conflicts([("frontend", 5173)]) == 1
+        # The pinned type is not the one occupied, and the answer is the same:
+        # the scan would move `frontend` off 5173 regardless.
+        assert start_services._reject_pinned_port_conflicts([("gateway", 19001)]) == 1
+
+
+class TestLoadPersistedEnvPorts:
+    """``load_persisted_env_ports``：读回 ``_upsert_env_ports`` 写入的启动端口记录。"""
+
+    @staticmethod
+    def test_parses_known_keys_and_skips_invalid(tmp_path):
+        from jiuwenswarm.instance_manager import load_persisted_env_ports
+
+        env = tmp_path / "config" / ".env"
+        env.parent.mkdir(parents=True)
+        env.write_text(
+            "# comment line\n"
+            "GATEWAY_PORT=19003\n"
+            "  WEB_PORT = 19001  \n"
+            "AGENT_SERVER_PORT=abc\n"
+            "FRONTEND_PORT=0\n"
+            "OFFICE_TLS_PORT=70000\n"
+            "UNRELATED_KEY=keep\n",
+            encoding="utf-8",
+        )
+
+        ports = load_persisted_env_ports(env)
+
+        assert ports == {"gateway": 19003, "web": 19001}
+
+    @staticmethod
+    def test_missing_file_returns_empty(tmp_path):
+        from jiuwenswarm.instance_manager import load_persisted_env_ports
+
+        assert load_persisted_env_ports(tmp_path / "nope" / ".env") == {}
+
+    @staticmethod
+    def test_non_utf8_bytes_are_treated_as_absent(tmp_path):
+        """非 UTF-8 的 .env 不打断 --status/--stop/--list，按无记录处理。"""
+        from jiuwenswarm.instance_manager import load_persisted_env_ports
+
+        env = tmp_path / "config" / ".env"
+        env.parent.mkdir(parents=True)
+        env.write_bytes(b"GATEWAY_PORT=19003\n\xff\xfe\xb1\xb1\n")
+
+        assert load_persisted_env_ports(env) == {}
+
+
+class TestDefaultInstanceStatusPersistedPorts:
+    """IM-H1：default 实例 status/stop 必须探测 .env 持久化的实际端口。
+
+    启动端口组回退后（如 5173 被占），实际服务在回退组上跑，而基组端口
+    空闲。只按基组公式探测的 ``--status`` 误报 stopped、``--stop`` 空转
+    "成功"、再 start 起双实例。``default_instance_ports`` 用 .env 里
+    ``_sync_default_env_ports`` 记录的启动事实覆盖基组公式。
+    """
+
+    @staticmethod
+    def test_status_detects_service_on_persisted_port(tmp_path, monkeypatch):
+        import platform as _platform
+        import shutil as _shutil
+        import socket as _socket
+
+        holder = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        holder.bind(("127.0.0.1", 0))
+        port = holder.getsockname()[1]
+        holder.listen(1)
+        try:
+            env_file = tmp_path / "config" / ".env"
+            env_file.parent.mkdir(parents=True)
+            env_file.write_text(f"GATEWAY_PORT={port}\n", encoding="utf-8")
+            monkeypatch.setattr(
+                "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+            )
+            monkeypatch.setattr(
+                "jiuwenswarm.common.paths.get_env_file", lambda: env_file
+            )
+
+            status = get_default_instance_status()
+
+            assert status.ports["gateway"] == port
+            assert status.ports["agent_server"] == compute_auto_port("agent_server", 0)
+            assert status.running is True
+            # PID lookup relies on platform tooling (netstat on Windows, lsof
+            # on Unix). Minimal Linux CI containers ship without lsof, where
+            # the lookup legitimately returns None, so only pin the PID when
+            # the tool exists; the port-set detection above is the behavior
+            # under test either way.
+            if _platform.system() == "Windows" or _shutil.which("lsof") is not None:
+                assert status.pid is not None
+        finally:
+            holder.close()
+
+    @staticmethod
+    def test_status_detects_base_group_listener_despite_env_record(tmp_path, monkeypatch):
+        """探测集 = .env 记录 ∪ 基组公式：基组端口有监听时也能探到。
+
+        场景：操作者改了显式 pin（基组公式移到新端口）或上次 stop 失败留了
+        基组孤儿——只探 .env 记录端口会漏报 stopped。受控端口替代真实基组，
+        避免宿主 18092/5173 占用干扰。
+        """
+        import socket as _socket
+
+        import jiuwenswarm.instance_manager.config as config_mod
+        import jiuwenswarm.instance_manager.status as status_mod
+
+        holder = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        holder.bind(("127.0.0.1", 0))
+        holder_port = holder.getsockname()[1]
+        holder.listen(1)
+        free = {}
+        try:
+            for pt in ("agent_server", "frontend"):
+                probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+                probe.bind(("127.0.0.1", 0))
+                free[pt] = probe.getsockname()[1]
+                probe.close()
+
+            real_auto = config_mod.compute_auto_port
+
+            def _fake_auto(pt, index):
+                if index == 0:
+                    if pt == "gateway":
+                        return holder_port
+                    if pt in free:
+                        return free[pt]
+                return real_auto(pt, index)
+
+            monkeypatch.setattr(config_mod, "compute_auto_port", _fake_auto)
+            monkeypatch.setattr(status_mod, "compute_auto_port", _fake_auto)
+            monkeypatch.setattr(
+                "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+            )
+            env_file = tmp_path / "config" / ".env"
+            env_file.parent.mkdir(parents=True)
+            env_file.write_text(f"GATEWAY_PORT={free['agent_server']}\n", encoding="utf-8")
+            monkeypatch.setattr(
+                "jiuwenswarm.common.paths.get_env_file", lambda: env_file
+            )
+
+            status = get_default_instance_status()
+
+            # .env record port is idle, but the formula port has a listener.
+            assert status.running is True
+        finally:
+            holder.close()
+
+    @staticmethod
+    def test_status_without_env_keeps_base_formula(tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.paths.get_env_file",
+            lambda: tmp_path / "config" / ".env",
+        )
+
+        status = get_default_instance_status()
+
+        assert status.running is False
+        for port_type in PORT_TYPES:
+            assert status.ports[port_type] == compute_auto_port(port_type, 0)
+
+    @staticmethod
+    def test_validate_and_load_builds_config_on_persisted_ports(tmp_path, monkeypatch):
+        """validate_and_load 的启动期望=基组公式，status 探测视角含 .env 记录。
+
+        两条语义分离：``--start`` 的期望端口永远是基组公式（显式 pin 经
+        ``compute_auto_port`` 生效）——``_run`` 无冲突分支要把基组写回 .env
+        清掉上次回退记录，回退组端口不能被当成启动期望永久驻留；而
+        ``--stop`` 的清理面另由 ``_default_env_port_extras`` 补上 .env 记录
+        端口（见 :class:`TestDefaultEnvPortExtras`）。
+        """
+        from jiuwenswarm import start_services
+
+        env_file = tmp_path / "config" / ".env"
+        env_file.parent.mkdir(parents=True)
+        env_file.write_text(
+            "GATEWAY_PORT=20001\nAGENT_SERVER_PORT=19093\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.common.utils.get_user_workspace_dir", lambda: tmp_path
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.start_services.get_user_workspace_dir", lambda: tmp_path
+        )
+        monkeypatch.setattr("jiuwenswarm.common.paths.get_env_file", lambda: env_file)
+
+        cmd = start_services.InstanceCommand("default")
+        assert cmd.validate_and_load() is None
+
+        # Launch expectation: the base formula, NOT the persisted fallback.
+        for port_type in PORT_TYPES:
+            assert cmd.config.ports[port_type] == compute_auto_port(port_type, 0)
+        # Status probing view: persisted record wins per type.
+        assert cmd.status.ports["gateway"] == 20001
+        assert cmd.status.ports["agent_server"] == 19093
+
+
+class TestDefaultEnvPortExtras:
+    """``_default_env_port_extras``：--stop 的清理面补上 .env 记录端口。
+
+    启动期望（``validate_and_load``）恢复基组公式后，stop 若只按
+    ``config.ports`` 找监听者，回退组上的真实服务会漏清——extra 集合把
+    .env 记录端口并进探测/清理面（归属校验仍逐个把关）。
+    """
+
+    @staticmethod
+    def test_extras_cover_persisted_ports_missed_by_formula(tmp_path, monkeypatch):
+        from jiuwenswarm import start_services
+
+        env_file = tmp_path / "config" / ".env"
+        env_file.parent.mkdir(parents=True)
+        env_file.write_text(
+            "GATEWAY_PORT=20001\nAGENT_SERVER_PORT=19093\n", encoding="utf-8"
+        )
+        monkeypatch.setattr("jiuwenswarm.start_services.get_env_file", lambda: env_file)
+
+        extras = start_services._default_env_port_extras()
+
+        # Both persisted values differ from the formula group (19001/18092).
+        assert extras == {20001, 19093}
+
+    @staticmethod
+    def test_no_env_record_means_no_extras(tmp_path, monkeypatch):
+        from jiuwenswarm import start_services
+
+        monkeypatch.setattr(
+            "jiuwenswarm.start_services.get_env_file",
+            lambda: tmp_path / "config" / ".env",
+        )
+
+        assert start_services._default_env_port_extras() == set()
+
+    @staticmethod
+    def test_formula_ports_are_not_duplicated(tmp_path, monkeypatch):
+        from jiuwenswarm import start_services
+
+        env_file = tmp_path / "config" / ".env"
+        env_file.parent.mkdir(parents=True)
+        env_file.write_text(
+            f"GATEWAY_PORT={compute_auto_port('gateway', 0)}\n", encoding="utf-8"
+        )
+        monkeypatch.setattr("jiuwenswarm.start_services.get_env_file", lambda: env_file)
+
+        assert start_services._default_env_port_extras() == set()
+
+    @staticmethod
+    def test_listener_pids_includes_extra_ports(tmp_path):
+        import os as _os
+        import socket as _socket
+
+        from jiuwenswarm.instance_manager.status import _listener_pids
+
+        holder = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        holder.bind(("127.0.0.1", 0))
+        port = holder.getsockname()[1]
+        holder.listen(1)
+        try:
+            config = InstanceConfig(
+                name="default", workspace=tmp_path, ports={"web": 1}
+            )
+
+            # Port 1 is not listening; the extra port is (this process).
+            assert _listener_pids(config) == []
+            pids = _listener_pids(config, extra_ports={port})
+            assert _os.getpid() in pids
+        finally:
+            holder.close()

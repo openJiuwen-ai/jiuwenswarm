@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 interface UpdatePanelProps {
@@ -8,6 +8,7 @@ interface UpdatePanelProps {
 
 interface UpdateStatusPayload {
   current_version?: unknown;
+  current_build_date?: unknown;
   latest_version?: unknown;
   state?: unknown;
   has_update?: unknown;
@@ -42,16 +43,33 @@ function normalizeNumber(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function statusErrorMessage(
+  payload: UpdateStatusPayload | null | undefined,
+  translate: (key: string) => string,
+): string | null {
+  const message = normalizeString(payload?.error);
+  if (!message) return null;
+  // A disabled updater is a normal state whose label is already localized.
+  // Render that label instead of leaking the backend's English-only message.
+  if (normalizeString(payload?.state) === 'disabled') {
+    return translate('updatePanel.states.disabled');
+  }
+  return message;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
+  const displayDigits = (value: number, unitIndex: number): number =>
+    value >= 10 || unitIndex === 0 ? 0 : 1;
   let value = bytes;
   let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
+  // 按取整后的数值判断进位：1023.999K 会显示成 1024K，取整后进一级才是 1M。
+  while (unitIndex < units.length - 1 && Number(value.toFixed(displayDigits(value, unitIndex))) >= 1024) {
     value /= 1024;
     unitIndex += 1;
   }
-  return `${value.toFixed(value >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+  return `${value.toFixed(displayDigits(value, unitIndex))} ${units[unitIndex]}`;
 }
 
 function formatPublishedAt(value: string, locale: string): string {
@@ -69,6 +87,19 @@ function formatPublishedAt(value: string, locale: string): string {
 
 const UPDATER_STATUS_EVENT = 'jiuwenswarm:updater-status';
 
+// The desktop request continues even if the user leaves the update panel.
+let desktopInstall: 'installing' | { error: string } | null = null;
+const desktopInstallEvents = new EventTarget();
+const subscribeDesktopInstall = (listener: () => void) => {
+  desktopInstallEvents.addEventListener('change', listener);
+  return () => desktopInstallEvents.removeEventListener('change', listener);
+};
+const getDesktopInstall = () => desktopInstall;
+const setDesktopInstall = (value: typeof desktopInstall) => {
+  desktopInstall = value;
+  desktopInstallEvents.dispatchEvent(new Event('change'));
+};
+
 export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
   const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<UpdateStatusPayload | null>(null);
@@ -77,12 +108,15 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
   const [checking, setChecking] = useState(false);
   const [resettingSource, setResettingSource] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const install = useSyncExternalStore(subscribeDesktopInstall, getDesktopInstall);
+  const installingDesktop = install === 'installing';
+  const visibleError = installingDesktop ? null : install?.error ?? error;
 
   const refreshStatus = useCallback(async () => {
     try {
       const payload = await request<UpdateStatusPayload>('updater.get_status');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
       return payload;
     } catch (fetchError) {
       setError(fetchError instanceof Error ? fetchError.message : t('updatePanel.errors.loadFailed'));
@@ -113,7 +147,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
         return;
       }
       setStatus(payload);
-      setError(normalizeString(payload.error) || null);
+      setError(statusErrorMessage(payload, t));
     };
     window.addEventListener(UPDATER_STATUS_EVENT, handleUpdaterStatus);
     return () => {
@@ -122,6 +156,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
   }, []);
 
   useEffect(() => {
+    if (installingDesktop) return;
     if (
       normalizeString(status?.state) !== 'checking' &&
       normalizeString(status?.state) !== 'downloading' &&
@@ -136,16 +171,17 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [refreshStatus, status?.state]);
+  }, [installingDesktop, refreshStatus, status?.state]);
 
   const handleCheck = useCallback(async () => {
-    if (!isConnected || checking || normalizeString(status?.state) === 'downloading') return;
+    if (desktopInstall === 'installing' || !isConnected || checking || normalizeString(status?.state) === 'downloading') return;
+    setDesktopInstall(null);
     setChecking(true);
     setError(null);
     try {
       const payload = await request<UpdateStatusPayload>('updater.check', { manual: true });
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
     } catch (checkError) {
       setError(checkError instanceof Error ? checkError.message : t('updatePanel.errors.checkFailed'));
     } finally {
@@ -154,12 +190,13 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
   }, [checking, isConnected, status, request, t]);
 
   const handleDownload = useCallback(async () => {
-    if (!isConnected) return;
+    if (desktopInstall === 'installing' || !isConnected) return;
+    setDesktopInstall(null);
     setError(null);
     try {
       const payload = await request<UpdateStatusPayload>('updater.download');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : t('updatePanel.errors.downloadFailed'));
     }
@@ -180,24 +217,23 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
   }, [request, resettingSource, t]);
 
   const handleInstall = useCallback(async () => {
+    if (desktopInstall === 'installing') return;
     const installerPath = normalizeString(status?.downloaded_path);
     const api = (window as Window & { pywebview?: { api?: { install_update?: (path: string) => Promise<boolean> | boolean } } }).pywebview?.api;
     if (!installerPath || !api?.install_update) {
-      setError(t('updatePanel.errors.installUnavailable'));
+      setDesktopInstall({ error: t('updatePanel.errors.installUnavailable') });
       return;
     }
-    // Optimistically switch to "installing" so the UI reflects the in-progress
-    // state before the desktop app closes the window.
-    setStatus((prev) => ({ ...(prev ?? {}), state: 'installing', installing: true }));
+    setError(null);
+    setDesktopInstall('installing');
     try {
       const ok = await api.install_update(installerPath);
-      if (!ok) {
-        setError(t('updatePanel.errors.installFailed'));
-        setStatus((prev) => ({ ...(prev ?? {}), state: 'downloaded', installing: false }));
-      }
+      if (ok) return;
+      setDesktopInstall({ error: t('updatePanel.errors.installFailed') });
     } catch (installError) {
-      setError(installError instanceof Error ? installError.message : t('updatePanel.errors.installFailed'));
-      setStatus((prev) => ({ ...(prev ?? {}), state: 'downloaded', installing: false }));
+      setDesktopInstall({
+        error: installError instanceof Error ? installError.message : t('updatePanel.errors.installFailed'),
+      });
     }
   }, [status?.downloaded_path, t]);
 
@@ -207,20 +243,29 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     try {
       const payload = await request<UpdateStatusPayload>('updater.upgrade');
       setStatus(payload);
-      setError(normalizeString(payload?.error) || null);
+      setError(statusErrorMessage(payload, t));
     } catch (upgradeError) {
       setError(upgradeError instanceof Error ? upgradeError.message : t('updatePanel.errors.upgradeFailed'));
     }
   }, [isConnected, request, t]);
 
-  const state = normalizeString(status?.state) || 'idle';
+  const state = installingDesktop ? 'installing' : normalizeString(status?.state) || 'idle';
   const hasUpdate = normalizeBoolean(status?.has_update);
   const installMode = normalizeString(status?.install_mode) || 'desktop';
   const isPipMode = installMode === 'pip';
-  const currentVersion = normalizeString(status?.current_version) || '-';
-  const latestVersion = normalizeString(status?.latest_version) || '-';
+  const currentVersionValue = normalizeString(status?.current_version);
+  const latestVersionValue = normalizeString(status?.latest_version);
+  const publishedAtValue = normalizeString(status?.published_at);
+  const currentBuildDate = normalizeString(status?.current_build_date);
+  const currentVersion = currentVersionValue || '-';
+  const latestVersion = latestVersionValue || '-';
+  // A completed check reports the latest release even when the install is
+  // already up to date, so the "latest release" info is shown whenever the
+  // backend provides it instead of only when an update is pending.
+  const hasLatestRelease = latestVersionValue.length > 0;
+  const hasPublishedAt = publishedAtValue.length > 0;
   const releaseNotes = normalizeString(status?.release_notes);
-  const publishedAt = formatPublishedAt(normalizeString(status?.published_at), i18n.language);
+  const publishedAt = formatPublishedAt(publishedAtValue, i18n.language);
   const downloadedBytes = normalizeNumber(status?.downloaded_bytes);
   const totalBytes = normalizeNumber(status?.total_bytes);
   const currentActivity = normalizeString(status?.current_activity);
@@ -229,7 +274,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
     if (totalBytes <= 0) return 0;
     return Math.max(0, Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)));
   }, [downloadedBytes, totalBytes]);
-  const canDownload = isConnected && hasUpdate && state !== 'downloading' && state !== 'downloaded';
+  const canDownload = isConnected && hasUpdate && state !== 'downloading' && state !== 'downloaded' && !installingDesktop;
   const canInstall = state === 'downloaded' && normalizeString(status?.downloaded_path).length > 0;
   const canUpgradePip = isPipMode && hasUpdate && state !== 'upgrading' && state !== 'restart_pending' && state !== 'restarting';
   const canRestartPip = isPipMode && state === 'restart_pending';
@@ -244,7 +289,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
             <p className="text-sm text-text-muted mt-1" data-testid="update-panel-subtitle">{t('updatePanel.subtitle')}</p>
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={() => void handleCheck()} className="btn secondary" disabled={!isConnected || checking || state === 'downloading'} data-testid="update-panel-check-btn">
+            <button onClick={() => void handleCheck()} className="btn secondary" disabled={!isConnected || checking || state === 'downloading' || installingDesktop} data-testid="update-panel-check-btn">
               {checking ? t('updatePanel.checking') : t('updatePanel.checkNow')}
             </button>
             {isPipMode ? (
@@ -275,20 +320,28 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
           </div>
         )}
 
-        {error && (
+        {visibleError && (
           <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-text" data-testid="update-panel-error">
-            {error}
+            {visibleError}
           </div>
         )}
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4" data-testid="update-panel-info-grid">
           <div className="rounded-xl border border-border bg-panel-strong/70 px-4 py-3" data-testid="update-panel-info-card" data-variant="current_version">
             <div className="text-xs uppercase tracking-wide text-text-muted" data-testid="update-panel-info-card-label" data-variant="current_version">{t('updatePanel.currentVersion')}</div>
-            <div className="mt-2 font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="current_version">{currentVersion}</div>
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1" data-testid="update-panel-current-build">
+              <span className="min-w-0 break-all font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="current_version">{currentVersion}</span>
+              {currentBuildDate && (
+                <span className="inline-flex items-baseline gap-2 whitespace-nowrap text-xs text-text-muted" data-testid="update-panel-build-date">
+                  <span aria-hidden="true">·</span>
+                  <span>{t('updatePanel.builtOn')} <time dateTime={currentBuildDate}>{currentBuildDate}</time></span>
+                </span>
+              )}
+            </div>
           </div>
           <div className="rounded-xl border border-border bg-panel-strong/70 px-4 py-3" data-testid="update-panel-info-card" data-variant="latest_version">
             <div className="text-xs uppercase tracking-wide text-text-muted" data-testid="update-panel-info-card-label" data-variant="latest_version">{t('updatePanel.latestVersion')}</div>
-            <div className="mt-2 font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="latest_version">{hasUpdate ? latestVersion : '-'}</div>
+            <div className="mt-2 font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="latest_version">{hasLatestRelease ? latestVersion : '-'}</div>
             {hasUpdate && normalizeString(status?.matched_asset) && (
               <div className="mt-1 text-xs font-mono text-text-muted" data-testid="update-panel-info-card-asset" data-variant="latest_version">{normalizeString(status?.matched_asset)}</div>
             )}
@@ -299,7 +352,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
           </div>
           <div className="rounded-xl border border-border bg-panel-strong/70 px-4 py-3" data-testid="update-panel-info-card" data-variant="published_at">
             <div className="text-xs uppercase tracking-wide text-text-muted" data-testid="update-panel-info-card-label" data-variant="published_at">{t('updatePanel.publishedAt')}</div>
-            <div className="mt-2 font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="published_at">{hasUpdate ? publishedAt : '-'}</div>
+            <div className="mt-2 font-semibold text-text" data-testid="update-panel-info-card-value" data-variant="published_at">{hasPublishedAt ? publishedAt : '-'}</div>
           </div>
         </div>
 
@@ -339,7 +392,7 @@ export function UpdatePanel({ isConnected, request }: UpdatePanelProps) {
         <div className="flex-1 flex flex-col min-h-0 rounded-xl border border-border bg-panel-strong/60 p-4" data-testid="update-panel-release-notes">
           <div className="text-xs uppercase tracking-wide text-text-muted" data-testid="update-panel-release-notes-label">{t('updatePanel.releaseNotes')}</div>
           <pre className="mt-3 flex-1 min-h-0 overflow-auto whitespace-pre-wrap break-words font-sans text-sm text-text" data-testid="update-panel-release-notes-content">
-            {loading ? t('common.loading') : hasUpdate ? (releaseNotes || t('updatePanel.noReleaseNotes')) : '-'}
+            {loading ? t('common.loading') : hasLatestRelease ? (releaseNotes || t('updatePanel.noReleaseNotes')) : '-'}
           </pre>
         </div>
 

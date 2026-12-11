@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -19,6 +21,7 @@ _PERMISSIONS_CFG_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.PERMISSIONS_TOOLS_GET,
         ReqMethod.PERMISSIONS_TOOLS_SET,
         ReqMethod.PERMISSIONS_TOOLS_UPDATE,
+        ReqMethod.PERMISSIONS_TOOLS_UPDATE_USER,
         ReqMethod.PERMISSIONS_TOOLS_DELETE,
         ReqMethod.PERMISSIONS_RULES_GET,
         ReqMethod.PERMISSIONS_RULES_CREATE,
@@ -26,6 +29,8 @@ _PERMISSIONS_CFG_METHODS: frozenset[ReqMethod] = frozenset(
         ReqMethod.PERMISSIONS_RULES_DELETE,
         ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET,
         ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE,
+        ReqMethod.PERMISSIONS_POLICY_GET,
+        ReqMethod.PERMISSIONS_POLICY_SET,
     }
 )
 
@@ -52,6 +57,97 @@ def _ok(request: AgentRequest, payload: dict[str, Any] | None) -> AgentResponse:
         payload=payload or {},
         metadata=request.metadata,
     )
+
+
+async def resolve_policy_authority(request: Any) -> tuple[dict[str, Any], bool]:
+    """Return the permissions section to display and whether writes are forbidden.
+
+    Personal and open-source installs read ``config.yaml``. An enterprise
+    permissions template replaces that section and rejects ``set``. The
+    enterprise import stays in this rails module so ``common`` does not
+    depend on ``enterprise``.
+    """
+    from jiuwenswarm.common.permission_policy import PermissionPolicyError, _stored_permissions
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not is_enterprise():
+        return _stored_permissions(), False
+    try:
+        from jiuwenswarm.enterprise.config.effective import (
+            DEFAULT_AGENT_LOAD_SLOTS,
+            load_effective_enterprise_config,
+        )
+        from jiuwenswarm.enterprise.config.effective.permissions import (
+            resolve_permissions_body_from_enterprise,
+        )
+
+        loaded = await load_effective_enterprise_config(request, DEFAULT_AGENT_LOAD_SLOTS)
+    except Exception as exc:
+        raise PermissionPolicyError(
+            "FORBIDDEN",
+            "enterprise permissions could not be confirmed",
+        ) from exc
+    if loaded is None:
+        raise PermissionPolicyError(
+            "FORBIDDEN",
+            "enterprise permissions could not be confirmed",
+        )
+    body = resolve_permissions_body_from_enterprise(loaded)
+    if isinstance(body, dict):
+        return body, True
+    return _stored_permissions(), False
+
+
+async def serve_permission_policy(
+    request: AgentRequest,
+    schedule_reload: Callable[[dict[str, Any]], Awaitable[Any] | Any],
+) -> AgentResponse | None:
+    """Serve policy get/set. Other permission methods return None."""
+    if request.req_method not in {
+        ReqMethod.PERMISSIONS_POLICY_GET,
+        ReqMethod.PERMISSIONS_POLICY_SET,
+    }:
+        return None
+    from jiuwenswarm.common.permission_policy import (
+        PermissionPolicyError,
+        apply_permission_policy,
+        business_params,
+        read_permission_policy,
+    )
+
+    try:
+        permissions, locked = await resolve_policy_authority(request)
+        if request.req_method == ReqMethod.PERMISSIONS_POLICY_GET:
+            params = request.params if request.params is not None else {}
+            if business_params(params):
+                raise PermissionPolicyError(
+                    "INVALID_PARAMS",
+                    "permissions.policy.get accepts no config fields",
+                )
+            return _ok(request, read_permission_policy(permissions))
+        view = apply_permission_policy(
+            request.params if isinstance(request.params, dict) else {},
+            enterprise_locked=locked,
+        )
+    except PermissionPolicyError as exc:
+        return _err(request, str(exc), code=exc.code)
+    except Exception:
+        logger.exception("[permissions.policy] request failed")
+        return _err(request, "permissions policy request failed", code="INTERNAL")
+    from jiuwenswarm.common.config import get_config
+
+    try:
+        reload_result = schedule_reload(get_config())
+        if inspect.isawaitable(reload_result):
+            await reload_result
+    except Exception:
+        logger.exception("[permissions.policy.set] running sessions were not refreshed")
+        return _err(
+            request,
+            "permissions saved but running sessions were not refreshed",
+            code="INTERNAL",
+        )
+    return _ok(request, view)
 
 
 def dispatch_permissions_config_request(request: AgentRequest) -> AgentResponse:
@@ -136,6 +232,23 @@ def dispatch_permissions_config_request(request: AgentRequest) -> AgentResponse:
             payload = update_permissions_tool_in_config(tool, params.get("level"))
             return _ok(request, dict(payload))
 
+        if m == ReqMethod.PERMISSIONS_TOOLS_UPDATE_USER:
+            if not isinstance(params, dict):
+                return _err(request, "params must be object")
+            tool = str(params.get("tool") or params.get("name") or "").strip()
+            if not tool:
+                return _err(request, "tool is required")
+            if "level" not in params:
+                return _err(request, "level is required")
+            from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
+                update_user_tool_level,
+            )
+
+            payload = update_user_tool_level(tool, params.get("level"))
+            if not payload:
+                return _err(request, "failed to save user permissions")
+            return _ok(request, dict(payload))
+
         if m == ReqMethod.PERMISSIONS_TOOLS_DELETE:
             if not isinstance(params, dict):
                 return _err(request, "params must be object")
@@ -200,4 +313,5 @@ def dispatch_permissions_config_request(request: AgentRequest) -> AgentResponse:
 __all__ = [
     "dispatch_permissions_config_request",
     "get_permissions_config_req_methods",
+    "serve_permission_policy",
 ]

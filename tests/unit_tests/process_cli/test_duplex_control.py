@@ -25,9 +25,12 @@ from jiuwenswarm.channels.process_cli.protocol import (
     WorkspaceSpec,
 )
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
-from tests.unit_tests.process_cli.test_machine import FakeClient
+from tests.unit_tests.process_cli.test_machine import (
+    FakeClient,
+    _isolate_persistent_session_guard as _isolate_persistent_session_guard,
+)
 
 
 def _event(event_type: str, **payload: Any) -> RuntimeEvent:
@@ -292,6 +295,79 @@ async def test_normal_completion_closes_reader_with_parent_input_still_open(
 
 
 @pytest.mark.asyncio
+async def test_unattended_permission_rejects_and_continues_via_runtime(run_factory) -> None:
+    run = run_factory()
+    run.control = DuplexController(None, run.writer, unattended=True)
+    run.client.original.emit(_event(
+        "chat.ask_user_question", request_id="permission-card",
+        source="permission_interrupt",
+        questions=[{"options": [{"value": "allow"}, {"value": "reject"}]}],
+    ))
+    run.client.original.emit(None)
+    run.start()
+    answer, continuation = await asyncio.wait_for(run.client.answer_calls.get(), 1)
+    assert answer.answers == ({"selected_options": ["reject"]},)
+    assert answer.source == "permission_interrupt"
+    continuation.emit(_event("chat.final", content="permission denied; continued"))
+    continuation.emit(None)
+    result = await asyncio.wait_for(run.task, 1)
+    assert result.status == "completed"
+    assert result.output == "permission denied; continued"
+    assert any(record.get("event_type") == "interaction.auto_denied"
+               for record in run.output.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "questions", "code", "message"),
+    [
+        (
+            "ask_user_interrupt",
+            [{"question": "secret-user-prompt"}],
+            "INTERACTION_REQUIRED",
+            "A non-permission interaction needs a host answer.",
+        ),
+        (
+            "permission_interrupt",
+            [],
+            "INTERACTION_UNSUPPORTED",
+            "Permission card cannot be safely rejected.",
+        ),
+        (
+            "permission_interrupt",
+            [{"options": [{"value": "allow", "label": "secret-tool-input"}]}],
+            "INTERACTION_UNSUPPORTED",
+            "Permission card has no explicit reject option.",
+        ),
+    ],
+)
+async def test_unattended_interaction_preserves_safe_failure_reason(
+    source, questions, code, message, run_factory
+) -> None:
+    run = run_factory()
+    run.control = DuplexController(None, run.writer, unattended=True)
+    run.client.original.emit(
+        _event(
+            "chat.ask_user_question",
+            request_id="unattended-card",
+            source=source,
+            questions=questions,
+        )
+    )
+    run.start()
+
+    result = await asyncio.wait_for(run.task, timeout=1)
+
+    assert result.status == "failed"
+    assert result.error.code == code
+    assert result.error.message == message
+    assert "secret" not in result.error.message
+    assert run.client.answer_inputs == []
+    assert run.client.original.closed
+    assert run.client.calls[-3:] == ["cancel", "cleanup_session", "close"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "original_eof", [False, True], ids=["original-waiting", "original-eof"]
 )
@@ -371,11 +447,7 @@ def _ack(kind: str) -> RuntimeEvent:
     return event
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["runtime.accepted", "chat.answer_accepted", "null"])
-async def test_answer_ack_or_null_completion_waits_for_original_continuation(
-    kind: str, run_factory
-) -> None:
+async def _assert_waits_for_original_continuation(kind: str, run_factory) -> None:
     run = run_factory()
     run.client.original.emit(
         _event("chat.ask_user_question", request_id="regular-question", source="")
@@ -397,6 +469,27 @@ async def test_answer_ack_or_null_completion_waits_for_original_continuation(
 
     assert result.status == "completed"
     assert result.output == "original continuation"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["runtime.accepted", "chat.answer_accepted", "null"])
+async def test_answer_ack_or_null_completion_waits_for_original_continuation(
+    kind: str, run_factory
+) -> None:
+    await _assert_waits_for_original_continuation(kind, run_factory)
+
+
+@pytest.mark.asyncio
+async def test_fake_continuation_ignores_unrelated_persistence(monkeypatch, run_factory):
+    from jiuwenswarm.channels.process_cli import persistence
+
+    async def congested_real_writes(**_kwargs):
+        await asyncio.sleep(1.1)
+
+    monkeypatch.setattr(persistence, "flush_session_writes", congested_real_writes)
+    await _assert_waits_for_original_continuation(
+        "chat.answer_accepted", run_factory,
+    )
 
 
 @pytest.mark.asyncio
@@ -437,6 +530,7 @@ async def test_typed_answer_copies_pending_source_metadata_card_and_owned_worksp
     )
     payload = {
         locator: "real-runtime-card",
+        "interrupt_id": "intr-card",
         "source": source,
         "approval_schema": "approval-v1",
         "evolution_meta": {"change": {"id": "approved-change"}},
@@ -465,6 +559,7 @@ async def test_typed_answer_copies_pending_source_metadata_card_and_owned_worksp
     assert answer.approval_schema == "approval-v1"
     assert answer.evolution_meta == {"change": {"id": "approved-change"}}
     assert answer.interaction_id == "real-runtime-card"
+    assert answer.interrupt_id == "intr-card"
     assert answer.channel_id == "process_cli"
     assert answer.session_id == "runtime-session"
     assert answer.mode == "agent.work.plan"
@@ -671,14 +766,26 @@ async def test_cancel_after_resume_targets_the_exact_session_not_original_operat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_answer", [False, True])
 async def test_deadline_covers_waiting_for_host_and_answer_continuation(
-    after_answer: bool, run_factory
+    after_answer: bool, run_factory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Expire the real command deadline after reaching the phase under test;
+    # CI scheduling must not consume the budget before the first card arrives.
+    deadline = asyncio.Timeout(None)
+    timeout_factory = asyncio.timeout
+
+    def controlled_timeout(delay: float | None) -> asyncio.Timeout:
+        return deadline if delay == 0.05 else timeout_factory(delay)
+
+    monkeypatch.setattr(machine.asyncio, "timeout", controlled_timeout)
     run = run_factory(run_input=OneShotRunInput(input="question", timeout_seconds=0.05))
     run.client.original.emit(_card())
     run.start()
     notice = await run.card()
     if after_answer:
-        await run.answer(notice)
+        _, continuation = await run.answer(notice)
+        await asyncio.wait_for(continuation.started.wait(), timeout=1)
+
+    deadline.reschedule(asyncio.get_running_loop().time())
 
     result = await run.finish()
 
@@ -838,7 +945,7 @@ async def test_reader_failure_is_safe_and_does_not_leave_pump_tasks(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "event_type", ["runtime.error", "chat.error", "failed.observation"]
+    "event_type", [*sorted(TERMINAL_ERROR_EVENT_TYPES), "failed.observation"]
 )
 async def test_runtime_error_after_pending_card_fails_without_host_answer_or_eof(
     event_type: str, run_factory
@@ -912,7 +1019,9 @@ async def test_full_output_queue_does_not_block_runtime_cancel_draining_producer
             else:
                 # Runtime cancellation can itself await the stream consumer
                 # draining a final burst; it need not cancel the adapter task.
-                for _ in range(1000):
+                # Exceed the output capacity so forwarding tail events would
+                # still deadlock, without making this a throughput benchmark.
+                for _ in range(2 * output_queues[0].maxsize + 1):
                     self.original.emit(_event("chat.delta", delta="shutdown tail"))
                 self.original.emit(_event("chat.final", content="shutdown tail"))
                 self.original.emit(None)
@@ -922,7 +1031,11 @@ async def test_full_output_queue_does_not_block_runtime_cancel_draining_producer
             drained.set()
 
     monkeypatch.setattr(asyncio, "Queue", ObservedQueue)
-    monkeypatch.setattr(machine, "SHUTDOWN_TIMEOUT_SECONDS", 0.05)
+
+    async def flush_session_writes() -> None:
+        pass
+
+    monkeypatch.setattr(machine, "_flush_session_writes", flush_session_writes)
     client = DrainingCancelClient()
     run = run_factory(client=client)
     client.original.emit(
@@ -932,6 +1045,8 @@ async def test_full_output_queue_does_not_block_runtime_cancel_draining_producer
         client.original.emit(_event("chat.delta", delta="queued output"))
     run.start()
 
+    # finish() bounds the run to one second. Keep the production cleanup timeout
+    # so a healthy tail drain is not interrupted by a short CI scheduling delay.
     result = await run.finish()
 
     assert saturated.is_set()
@@ -948,3 +1063,25 @@ async def test_full_output_queue_does_not_block_runtime_cancel_draining_producer
     ]
     assert client.original.closed
     assert client.calls[-3:] == ["cancel", "cleanup_session", "close"]
+
+
+@pytest.mark.asyncio
+async def test_answer_close_failure_does_not_block_public_cancel_or_lose_cleanup_error(run_factory):
+    run = run_factory()
+    run.client.original.emit(_card())
+    run.start()
+    _, answer = await run.answer(await run.card())
+    answer.close_error = RuntimeError("answer close failed")
+    original_cancel = run.client.cancel
+
+    async def cancel(request):
+        assert answer.closed and answer.consumer.done()
+        assert not run.client.original.closed
+        return await original_cancel(request)
+
+    run.client.cancel = cancel
+    run.cancel()
+    result = await run.finish()
+    assert result.error.code == "CANCELLED" and result.exit_code == 130
+    assert result.error.details["cleanup_errors"] == ("control_streams",)
+    assert run.client.calls[-2:] == ["cleanup_session", "close"]

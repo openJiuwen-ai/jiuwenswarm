@@ -4,6 +4,10 @@
 
 Agent Team is a core collaboration feature of the JiuwenSwarm platform. It lets multiple agents form a team around one goal and complete complex work together. Unlike boosting a single agent’s capability, Agent Team emphasizes teamwork, division of labor, and continuous delivery.
 
+When a team member uses the messaging tool to send to human members, the main conversation displays a copy for each human recipient and labels the recipient. Direct messages appear only for the addressed human. Multicasts to both humans and AI members create display copies for the human recipients only. Broadcasts create a copy for each human recipient. A message addressed to two humans therefore appears twice, with a distinct recipient label on each copy.
+
+The enterprise edition can turn file paths under `team-workspace/artifacts/` in message text into file cards. The personal edition keeps these paths as text without generating additional cards. Existing personal-edition file cards sent through ordinary file messages remain available.
+
 ---
 
 ## Concepts
@@ -210,6 +214,8 @@ In a channel conversation, run:
 
 The current thread enters Agent Team mode, and the Leader agent coordinates tasks.
 
+Under **Settings → Experimental → Scheduled Dispatch**, turn on **Disable Code Todo reminders** to stop adding periodic Todo reminders to Code team members' context during scheduled dispatch. Members can still use Todo tools. The switch defaults to off and is stored at `modes.team.jiuwen_team.disable_code_todo_reminder`.
+
 **How to write prompts in Agent Team mode**
 
 Prompting is similar to normal chat, but for smoother runs:
@@ -218,6 +224,10 @@ Prompting is similar to normal chat, but for smoother runs:
 2. **Define scope** — boundaries such as “focus on the domestic market, last three years.”  
 3. **Add constraints** — format, length, tone, e.g. “include charts; at least 5,000 words.”  
 4. **Prefer one complete message** — put the full request in one prompt when possible to avoid repeated replanning.  
+
+**Reopening a team conversation**
+
+After you reopen a conversation or resume a stopped team, expand **Team** in the right sidebar to see its current members. They appear even when **Progress** shows “No tasks currently.” Members who leave reappear when they rejoin.
 
 ### 2.4 Team Skills
 
@@ -293,6 +303,55 @@ When a session has running SwarmFlow workflows (visible in the tree view), their
 - **Close the browser tab** — nothing changes; the team and its workflows keep running and the live state is there when you reopen the session. TUI `/exit` / double Ctrl+C trigger a fallback pause that keeps the progress ledger.
 
 Paused workflows do **not** auto-resume: after you send a message, the Leader decides whether (and which) to resume; you can also **pause / resume / stop** an individual run in the tree view. After a restart or switching back, unfinished workflows are restored in the tree view as “paused, pending resume”, with their buttons greyed out until the Leader resumes them.
+
+### 2.7 Bringing installed experts into the team
+
+Experts installed on this machine — single experts (Agent Templates) and expert groups (Agent Groups) — can join a running team. Ask in plain words, e.g. "bring in a finance expert to analyse this fund", and the Leader will:
+
+1. browse what is installed with `view_experts` / `view_expert_groups` (a group's `get` shows its full member list);
+2. register the expert as a teammate with `spawn_expert`, naming a single expert, or a group member together with its group. The teammate runs with that expert's own persona, skills and tools; the Leader can only add a note about what this instance covers on top of the expert's description and persona.
+
+A few things to know:
+
+- Only installed experts can be used; nothing is downloaded during a conversation.
+- When the session is bound to an expert group, the Leader can spawn more instances of a group member (for example `clip-2` next to `clip`); they are identical to the member the team started with, even if the package is upgraded later.
+- An expert that runs on an external CLI (Claude Code / Codex) needs that CLI enabled for teams, just like other external CLI members.
+- External experts inherit the team's CLI executable path, working directory, and other deployment settings; templates add skills and behavior settings. Custom-path detection verifies the program identity, so Claude and Codex paths are not interchangeable. Recreate the team after changing its launch configuration.
+- A spawned expert keeps the version it was spawned with: upgrading or uninstalling the package later does not change members already in the team.
+
+### 2.8 Leader goal mode for scheduled teams
+
+Enable **Leader goal mode** under **Settings → Experimental features → Scheduled dispatch**. It is off by default and applies only to scheduled dispatch and newly created teams. Bound and running teams retain their configuration snapshots.
+
+When current tasks finish but the original goal remains unmet, the leader checks the goal and organizes further work as needed. The default policy uses `hybrid` evaluation and allows **10 automatic continuation attempts**, without a token budget. These attempts differ from model iterations and task retries. When the goal becomes blocked, the page ends the current processing state and displays the reason; additional input can resume work.
+
+Turning off scheduled dispatch clears and disables the leader goal setting. Turning scheduled dispatch back on does not restore it. Autonomous sessions never enable the leader goal, including when YAML or an older template contains `leader.goal`. External CLI leaders do not support this setting.
+
+![Leader goal mode in scheduled dispatch](../assets/images/team-leader-goal/en-narrow.png)
+
+Advanced configuration belongs under `modes.team.<template>` (`jiuwen_team` by default):
+
+```yaml
+dispatch_mode: scheduled
+leader:
+  goal:
+    strategy: hybrid
+    max_attempts: 10
+member_goal: null
+```
+
+With trajectory diagnosis enabled, newly captured independent Goal model assessments appear in a separate collapsible section under the leader. It shows the attempt, model verdict, tokens, duration and complete request details. Goal-driven execution rounds remain on the leader trajectory. Historical records without purpose metadata retain their original presentation.
+
+Missing or `null` policies disable the feature; `{}` uses the default strategy and attempt limit. Strategies are `agent_report`, `transcript`, and `hybrid`. The attempt limit accepts a positive integer, or explicit `null` for unlimited attempts. The settings page exposes only the leader switch and preserves existing manual strategy and attempt values while enabled. Member policies are YAML/template only and disabled by default. Configuration rejects `token_budget` and other unknown policy fields.
+
+### 2.9 Choosing the leader engine per conversation
+
+The "+" menu of a team conversation has a "Leader Engine" choice that runs this conversation's leader on **Jiuwen** (native), **Claude** or **Codex**. The default is `modes.team.jiuwen_team.leader.cli_agent` from the configuration file, or Jiuwen when it is not set.
+
+- Claude / Codex must first be enabled under Settings → Agents → Third-party agents, with their SDK installed; options that are not enabled are greyed out.
+- The choice takes effect when the first message builds the team and is stored with the conversation, so a page refresh or an automatic team recovery keeps it.
+- Once the team is built the choice is read-only: a running leader is never moved to another engine, because a native leader's conversation and a third-party harness thread cannot be carried across. Start a new conversation to switch.
+- A third-party leader does not support leader goal mode (`leader.goal`): choosing Claude / Codex while a scheduled team has the leader goal on fails the team build until the leader goal is turned off.
 
 ---
 

@@ -37,12 +37,12 @@ Routine application logs (see [Logging System](Logs.md)) target system operation
 
 ### 1.3 Mode support
 
-Both modes support debug tracing; they differ only in the dump directory and the config block used:
+Both modes support debug tracing. `debug_trace` controls local text dumps; `observability.enabled` is their shared OTel export switch:
 
-| Mode | `/debug` | Local dump file | OTel config block |
+| Mode | `/debug` | Local dump file | OTel export switch |
 |------|----------|-----------------|-------------------|
-| `agent.plan` / `agent.fast` | ✅ | `~/.jiuwenswarm/.agent/traces/dump-agent-<session>.txt` | `agent_observability` |
-| `code.normal` / `code.plan` | ✅ | `~/.jiuwenswarm/.code/traces/dump-code-<session>.txt` | `agent_observability` |
+| `agent.plan` / `agent.fast` | ✅ | `~/.jiuwenswarm/.agent/traces/dump-agent-<session>.txt` | `observability.enabled` |
+| `code.normal` / `code.plan` | ✅ | `~/.jiuwenswarm/.code/traces/dump-code-<session>.txt` | `observability.enabled` |
 
 > Both modes share the same OTel backend stack (OTel Collector + Langfuse). See [Section 5](#5-local-file-mode-offline-upload-to-langfuse) and `deploy/observability/`.
 
@@ -131,6 +131,8 @@ debug_trace:
 
 ### 4.4 Reporting structured OTel traces
 
+In enterprise Work and Code sessions, the main agent span uses `agent_template.template_name` for `gen_ai.agent.name` when the request’s `bot_id` matches the `resource_id` in the enterprise configuration already loaded for that session. Naming reuses this configuration without an additional database query. If the session has no matching configuration or template name, the span uses the agent’s existing name. When turns overlap in one session, callbacks bound to a specific turn can still report its template name. Callbacks with only a session ID use the runtime name until all overlapping turns finish. This rule applies to JiuwenSwarm web sessions and Insight experiments. The template name is for telemetry only. The running agent uses its existing `AgentCard.name`. Explicit agent definitions, custom Specs, instances with an explicit `agent_name`, teams and subagents report their own names.
+
 OTel supports four exporter modes — pick by whether you are always online:
 
 #### 4.4.1 OTLP gRPC → Collector → Langfuse (recommended, always-online)
@@ -142,10 +144,10 @@ cd deploy/observability
 docker-compose up -d
 ```
 
-Then configure (`agent_observability` for Agent/Code):
+Then configure (Agent/Code shares the `observability.enabled` switch):
 
 ```yaml
-agent_observability:
+observability:
   enabled: true
   exporter: otlp_grpc
   endpoint: http://localhost:4317
@@ -155,7 +157,7 @@ agent_observability:
 #### 4.4.2 OTLP HTTP → Langfuse direct (always-online, bypasses Collector)
 
 ```yaml
-agent_observability:
+observability:
   enabled: true
   exporter: otlp_http
   endpoint: https://cloud.langfuse.com/api/public/otel/v1/traces
@@ -170,12 +172,26 @@ For when you cannot stay connected to a backend, or want to accumulate a batch o
 #### 4.4.4 console (quick verification)
 
 ```yaml
-agent_observability:
+observability:
   enabled: true
   exporter: console
 ```
 
 Spans are printed as JSON to the console — handy for a quick local wiring check.
+
+#### 4.4.5 Native telemetry for HTTP health checks
+
+AgentServer excludes `GET /api/v1/health` from FastAPI's native telemetry, including
+requests with query parameters and failed probes. The health handler and ordinary
+application logs still run; the exclusion skips this request's native traces,
+metrics, and OpenTelemetry logs. Use probe status and application logs to diagnose failures.
+Other methods, paths, and Agent/LLM/tool tracing are not disabled.
+
+This policy is built into `build_http_app()` and needs no YAML setting. FastAPI
+versions without native telemetry (such as 0.136.1) accept and ignore the extra
+constructor option. Independent OTel contrib instrumentation requires its own
+URL exclusion; the native option does not configure that middleware. This change
+does not remove existing traces or filter other management requests in Insight.
 
 ---
 
@@ -200,10 +216,10 @@ When you cannot (or don't want to) stay connected to a Collector, use the `file`
 
 ### 5.2 Step 1 — configure the file exporter
 
-Edit `~/.jiuwenswarm/config/config.yaml` (`agent_observability` covers both Agent and Code):
+Edit `~/.jiuwenswarm/config/config.yaml` (the `observability` section covers both Agent and Code):
 
 ```yaml
-agent_observability:
+observability:
   enabled: true
   exporter: file
   traces_dir: ""               # empty → default ~/.jiuwenswarm/.trace
@@ -378,14 +394,14 @@ debug_trace:
     redact_completions: false
 ```
 
-### 7.2 `agent_observability` — Agent / Code structured OTel
+### 7.2 `observability` — Agent / Code structured OTel
 
 ```yaml
-agent_observability:
-  enabled: false                    # single-agent observability master switch
+observability:
+  enabled: false                   # OTel export switch (shared by Team / Agent / Code)
   exporter: file                    # otlp_grpc / otlp_http / file / console
   endpoint: http://localhost:4317   # OTLP endpoint (not needed for file/console)
-  service_name: jiuwenswarm-agent   # OTel resource service.name
+  service_name: jiuwenswarm         # OTel resource service.name
   sample_rate: 1.0                  # sampling rate (0.0-1.0)
   redact_prompts: false             # redact prompt content
   redact_completions: false         # redact completion content
@@ -396,7 +412,9 @@ agent_observability:
   file_retention_days: 7            # file exporter retention in days
 ```
 
-> **How the two blocks relate**: `debug_trace` governs Agent/Code local text dumps; `agent_observability` governs Agent/Code OTel spans. Both share the same `deploy/observability` backend stack. The single coupling point is `debug_trace.<mode>.otel_enabled` — it lets a `/debug` run temporarily pull up Agent/Code OTel.
+> The export fields (exporter / endpoint / sampling / redaction, ...) are shared by Team and Agent/Code. Legacy `agent_observability` / `team_observability` sections are migrated into this section automatically on upgrade.
+
+> **How the two blocks relate**: `debug_trace` controls Agent/Code local text dumps; `observability.enabled` controls export for Team, Agent and Code in the same process. UI and evolution request span capture without enabling export. SQLite writing is enabled when either `trajectory_ui.enabled` or `trajectory_ui.diagnosis_enabled` is true; disable both to stop it. Sampling and redaction still apply during capture. A debug run with `debug_trace.<mode>.otel_enabled=true` explicitly forces capture **and export**, even when `observability.enabled=false`. This override remains active until Agent observability shuts down, so it does not end with that debug request. File/OTLP/Langfuse destinations use the shared exporter settings; text dumps are local files and do not require the observability backend stack.
 
 ### 7.3 Resolution rules (debug_trace)
 

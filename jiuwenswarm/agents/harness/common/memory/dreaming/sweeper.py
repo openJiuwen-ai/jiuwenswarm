@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from jiuwenswarm.common.mode_matrix import (
+from agent_gateway.common.mode_matrix import (
     NEW_AGENT_WORK_NORMAL,
     NEW_AGENT_WORK_PLAN,
     deprecate_mode,
@@ -51,16 +51,16 @@ class DreamingConfig:
     def load(cls, mode: str = "code") -> "DreamingConfig":
         """Load configuration from the config.yaml memory.dreaming.{mode} or return enabled=False."""
         try:
-            from jiuwenswarm.common.config import get_config
+            from jiuwenswarm.common.config import coerce_config_bool, get_config
             raw = get_config().get("memory", {}).get("dreaming", {}).get(mode, {})
             if not isinstance(raw, dict):
                 raw = {}
             env_key = f"DREAMING_{mode.upper()}_ENABLED"
             env_val = os.getenv(env_key)
             if env_val is not None:
-                enabled = env_val.lower() in ("true", "1", "yes")
+                enabled = coerce_config_bool(env_val, False)
             else:
-                enabled = bool(raw.get("enabled", False))
+                enabled = coerce_config_bool(raw.get("enabled", False), False)
             interval = float(os.getenv(
                 "DREAMING_INTERVAL",
                 str(raw.get("interval_seconds", 14400.0)),

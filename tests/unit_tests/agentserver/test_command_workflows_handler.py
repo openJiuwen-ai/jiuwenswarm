@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for _handle_command_workflows handler in AgentWebSocketServer."""
+"""Tests for command.workflows。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 
 
@@ -30,20 +30,29 @@ def _make_request(
     )
 
 
+async def _call_workflows(ws: _FakeWS, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.context import RequestContext
+    from jiuwenswarm.server.handlers.commands import handle_command_workflows
+    from jiuwenswarm.server.transports.ws_sink import WSSink
+
+    await handle_command_workflows(
+        RequestContext(
+            request=request,
+            sink=WSSink(ws, send_lock),
+            connection_id="1",
+            services=SimpleNamespace(),
+        )
+    )
+
+
 class _FakeWS:
     def __init__(self) -> None:
         self.sent: list[str] = []
 
     async def send(self, data: str) -> None:
         self.sent.append(data)
-
-
-class _FakeTeamManager:
-    def __init__(self, workflow_handler: Any | None = None) -> None:
-        self._workflow_handler = workflow_handler
-
-    def get_workflow_handler(self, session_id: str) -> Any | None:
-        return self._workflow_handler
 
 
 class _FakeWorkflowHandler:
@@ -130,24 +139,86 @@ def _snapshot_two_workflows() -> list[dict[str, Any]]:
     ]
 
 
+def _snapshot_with_verify_group() -> dict[str, Any]:
+    """A phase carrying a settled verify group + token-split / fork agents."""
+    return {
+        "id": "wf_v",
+        "name": "verify-flow",
+        "status": "completed",
+        "phases": [
+            {
+                "id": "phase-v",
+                "name": "交叉评审",
+                "status": "completed",
+                "agents": [
+                    {
+                        "id": "agent-r",
+                        "name": "verify-评:q1",
+                        "status": "completed",
+                        "prompt": "review",
+                        "outcome": '{"score": 0.9}',
+                        "token_count": 3000,
+                        "input_token_count": 2500,
+                        "output_token_count": 500,
+                        "cache_token_count": 1800,
+                    },
+                    {
+                        "id": "agent-f",
+                        "name": "答题-GLM",
+                        "status": "completed",
+                        "prompt": "answer",
+                        "outcome": "ok",
+                        "node_type": "agent_session_fork",
+                        "parent_session_id": "wf-sess-analyst-0",
+                        "member_name": "wf-sess-glm-1",
+                    },
+                ],
+                "verify_groups": [
+                    {
+                        "id": "phase-v-verify-1",
+                        "label": "verify-2",
+                        "verify_id": '["verify", 2]',
+                        "status": "settled",
+                        "threshold": 0.6,
+                        "reviewers": 1,
+                        "reviewer_labels": ["verify-2-评:q1"],
+                        "verdict": "pass",
+                        "started_at": "2026-09-21T10:50:00",
+                        "settled_at": "2026-09-21T10:51:00",
+                        "votes": [
+                            {
+                                "name": "verify-2-评:q1",
+                                "agent_id": 'k1',
+                                "kind": "score",
+                                "decision": None,
+                                "score": 0.9,
+                                "feedback": "long feedback " * 50,
+                                "voted": True,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
 class TestHandleCommandWorkflows:
     @pytest.mark.anyio
     async def test_no_handler_returns_empty_snapshot(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(session_id="sess-1", channel_id="web")
         send_lock = asyncio.Lock()
 
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=None),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=None,
         ), patch(
-            "jiuwenswarm.server.runtime.agent_adapter.team_helpers.restore_workflow_runs",
-            return_value={},
+            "jiuwenswarm.server.management.workflow_reader.restored_workflows",
+            return_value=[],
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         assert len(ws.sent) == 1
         payload = _extract_payload(json.loads(ws.sent[0]))
@@ -164,30 +235,32 @@ class TestHandleCommandWorkflows:
         events will ever arrive for it, and the buttons must grey) — the same
         view ensure_monitor_handlers builds, not the raw snapshot.
         """
-        from jiuwenswarm.agents.harness.team.handlers.workflow_state import WorkflowRunState
+        from jiuwenswarm.server.management.workflow_state import WorkflowRunState
         from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
         zombie = WorkflowRunState(status="running")
         zombie.id = "wf_z"
         done = WorkflowRunState(status="completed")
         done.id = "wf_d"
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(session_id="sess-1", channel_id="web")
         send_lock = asyncio.Lock()
         persisted: list[dict] = []
 
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=None),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=None,
         ), patch(
-            "jiuwenswarm.server.runtime.agent_adapter.team_helpers.restore_workflow_runs",
-            return_value={"wf_z": zombie, "wf_d": done},
+            "jiuwenswarm.server.runtime.session.session_metadata._read_metadata",
+            return_value={
+                "session_id": "sess-1",
+                "workflow_runs": {"wf_z": zombie.model_dump(), "wf_d": done.model_dump()},
+            },
         ), patch(
-            "jiuwenswarm.server.runtime.agent_adapter.team_helpers.persist_workflow_runs",
-            side_effect=lambda runs, sid, **kw: persisted.append(dict(runs)),
+            "jiuwenswarm.server.runtime.session.session_metadata._enqueue_write",
+            side_effect=lambda sid, metadata, **kw: persisted.append(dict(metadata["workflow_runs"])),
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         by_id = {w["id"]: w for w in payload["workflows"]}
@@ -199,19 +272,17 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_list_returns_summaries_with_detail_pending(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(session_id="sess-2", channel_id="cli")
         send_lock = asyncio.Lock()
 
         fake_handler = _FakeWorkflowHandler(snapshot=_snapshot_two_workflows())
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=fake_handler),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "workflow_run_snapshot"
@@ -226,9 +297,7 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_get_workflow_returns_phase_summaries(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(
             session_id="sess-get",
@@ -239,10 +308,10 @@ class TestHandleCommandWorkflows:
 
         fake_handler = _FakeWorkflowHandler(snapshot=_snapshot_two_workflows())
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=fake_handler),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "workflow_run_detail"
@@ -258,9 +327,7 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_get_phase_returns_agent_summaries(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(
             session_id="sess-phase",
@@ -275,10 +342,10 @@ class TestHandleCommandWorkflows:
 
         fake_handler = _FakeWorkflowHandler(snapshot=_snapshot_two_workflows())
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=fake_handler),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "workflow_phase_detail"
@@ -297,10 +364,63 @@ class TestHandleCommandWorkflows:
         assert payload["has_more"] is False
 
     @pytest.mark.anyio
-    async def test_get_agent_returns_single_agent(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    async def test_get_phase_summary_keeps_verify_group_and_token_fields(self) -> None:
+        """Refresh-path regression: verify containers + token chips + fork keys
+        must survive the wire summaries (get_workflow / get_phase), or the tree
+        renders them live-only and drops them after a page reload."""
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        snapshot = [_snapshot_with_verify_group()]
+        fake_handler = _FakeWorkflowHandler(snapshot=snapshot)
+
+        # get_workflow: phase summary carries the verify group card (feedback stripped)
+        ws = _FakeWS()
+        request = _make_request(
+            session_id="sess-v",
+            channel_id="web",
+            params={"action": "get_workflow", "workflow_id": "wf_v"},
+        )
+        with patch(
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
+        ):
+            await _call_workflows(ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        group = payload["workflow"]["phases"][0]["verify_groups"][0]
+        assert group["label"] == "verify-2"
+        assert group["verify_id"] == '["verify", 2]'  # round identity rides the summary
+        assert group["status"] == "settled"
+        assert group["verdict"] == "pass"
+        assert group["reviewer_labels"] == ["verify-2-评:q1"]
+        assert group["votes"][0]["name"] == "verify-2-评:q1"
+        assert group["votes"][0]["agent_id"] == "k1"
+        assert group["votes"][0]["score"] == 0.9
+        assert "feedback" not in group["votes"][0]  # heavy text stripped
+
+        # get_phase: agent summary carries the token split + fork lineage keys
+        ws2 = _FakeWS()
+        request2 = _make_request(
+            session_id="sess-v",
+            channel_id="web",
+            params={"action": "get_phase", "workflow_id": "wf_v", "phase_id": "phase-v"},
+        )
+        with patch(
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
+        ):
+            await _call_workflows(ws2, request2, asyncio.Lock())
+        payload2 = _extract_payload(json.loads(ws2.sent[0]))
+        agents = {a["name"]: a for a in payload2["phase"]["agents"]}
+        reviewer = agents["verify-评:q1"]
+        assert reviewer["input_token_count"] == 2500
+        assert reviewer["output_token_count"] == 500
+        assert reviewer["cache_token_count"] == 1800
+        fork = agents["答题-GLM"]
+        assert fork["parent_session_id"] == "wf-sess-analyst-0"
+        assert fork["member_name"] == "wf-sess-glm-1"
+
+    @pytest.mark.anyio
+    async def test_get_agent_returns_single_agent(self) -> None:
+
         ws = _FakeWS()
         request = _make_request(
             session_id="sess-agent",
@@ -316,10 +436,10 @@ class TestHandleCommandWorkflows:
 
         fake_handler = _FakeWorkflowHandler(snapshot=_snapshot_two_workflows())
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=fake_handler),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "workflow_agent_detail"
@@ -330,9 +450,7 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_unknown_action_returns_error(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(
             params={"action": "bogus"},
@@ -340,13 +458,13 @@ class TestHandleCommandWorkflows:
         send_lock = asyncio.Lock()
 
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=None),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=None,
         ), patch(
-            "jiuwenswarm.server.runtime.agent_adapter.team_helpers.restore_workflow_runs",
-            return_value={},
+            "jiuwenswarm.server.management.workflow_reader.restored_workflows",
+            return_value=[],
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         assert len(ws.sent) == 1
         assert "unknown action" in ws.sent[0]
@@ -356,18 +474,16 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_handler_exception_returns_empty_snapshot(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(session_id="sess-3", channel_id="web")
         send_lock = asyncio.Lock()
 
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=_FailingWorkflowHandler()),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=_FailingWorkflowHandler(),
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "workflow_run_snapshot"
@@ -376,30 +492,26 @@ class TestHandleCommandWorkflows:
 
     @pytest.mark.anyio
     async def test_empty_session_id_defaults_to_empty_string(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         request = _make_request(session_id=None, channel_id="web")
         send_lock = asyncio.Lock()
 
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=None),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=None,
         ), patch(
-            "jiuwenswarm.server.runtime.agent_adapter.team_helpers.restore_workflow_runs",
-            return_value={},
+            "jiuwenswarm.server.management.workflow_reader.restored_workflows",
+            return_value=[],
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["session_id"] == ""
 
     @pytest.mark.anyio
     async def test_list_offset_pagination(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
         ws = _FakeWS()
         snapshot = [
             {"id": f"wf_{i}", "name": f"flow-{i}", "status": "running"}
@@ -412,29 +524,12 @@ class TestHandleCommandWorkflows:
 
         fake_handler = _FakeWorkflowHandler(snapshot=snapshot)
         with patch(
-            "jiuwenswarm.agents.harness.team.get_team_manager",
-            return_value=_FakeTeamManager(workflow_handler=fake_handler),
+            "jiuwenswarm.server.management.workflow_reader.existing_workflow_handler",
+            return_value=fake_handler,
         ):
-            await server._handle_command_workflows(ws, request, send_lock)
+            await _call_workflows(ws, request, send_lock)
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["total"] == 5
         assert [w["id"] for w in payload["workflows"]] == ["wf_2", "wf_3"]
         assert payload["has_more"] is True
-
-
-class TestCommandWorkflowsDispatch:
-    @pytest.mark.anyio
-    async def test_command_workflows_dispatch_calls_handler(self) -> None:
-        from unittest.mock import AsyncMock
-
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
-        server._handle_command_workflows = AsyncMock()
-
-        request = _make_request()
-        ws = _FakeWS()
-        send_lock = asyncio.Lock()
-        await server._handle_command_workflows(ws, request, send_lock)
-        server._handle_command_workflows.assert_called_once_with(ws, request, send_lock)

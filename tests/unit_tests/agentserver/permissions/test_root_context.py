@@ -258,11 +258,9 @@ def test_ordinary_ask_appends_exact_clarification(
         expected_tool_call_id="ask-1",
     )
     assert continuation is not None
-    incoming = InteractiveInput()
-    incoming.update("ask-1", {"answers": {question: answer}})
     prepared = prepare_ask_user_resume(
         continuation=continuation,
-        user_input=incoming,
+        answer={"answers": {question: answer}},
     )
     assert prepared is not None
     resumed = apply_ask_user_resume(prepared)
@@ -284,12 +282,8 @@ def test_ordinary_ask_missing_or_foreign_answer_fails_closed() -> None:
         expected_tool_call_id="ask-1",
     )
     assert continuation is not None
-    missing = InteractiveInput()
-    missing.update("ask-1", {"answers": {}})
-    foreign = InteractiveInput()
-    foreign.update("ask-2", {"answers": {"Continue?": "yes"}})
-    assert prepare_ask_user_resume(continuation=continuation, user_input=missing) is None
-    assert prepare_ask_user_resume(continuation=continuation, user_input=foreign) is None
+    assert prepare_ask_user_resume(continuation=continuation, answer={"answers": {}}) is None
+    assert prepare_ask_user_resume(continuation=continuation, answer="yes") is None
 
 
 @pytest.mark.asyncio
@@ -311,7 +305,7 @@ async def test_ordinary_ask_resume_reaches_next_inner_tool_callback() -> None:
     incoming.update("ask-1", {"answers": {"Which project?": "JiuwenSwarm"}})
     prepared = prepare_ask_user_resume(
         continuation=continuation,
-        user_input=incoming,
+        answer=incoming.user_inputs["ask-1"],
     )
     assert prepared is not None
 
@@ -397,3 +391,26 @@ async def test_root_context_contextvar_is_isolated_between_tasks() -> None:
             )
         ),
     ) == ["session-1", "session-2"]
+
+
+@pytest.mark.parametrize(
+    ("history", "latest", "retained", "reason"),
+    [
+        (["轮"] * 19, "末", 20, ""),
+        (["轮"] * 20, "末", 20, "intent_history_window_truncated"),
+        (["文" * 8000] * 5, "末" * 8000, 6, ""),
+        (["文" * 8000] * 6, "末", 6, "intent_history_window_truncated"),
+        (["轮", "文" * 8001, "近"], "末", 2, "intent_history_window_truncated"),
+        (["近"], "末" * 8001, 1, "intent_input_too_large"),
+    ],
+)
+def test_window_boundaries_keep_the_newest_complete_suffix(history, latest, retained, reason):
+    messages = [SimpleNamespace(role="user", content=_envelope(text, prefix=HOST_USER_PROMPT_PREFIX_ZH))
+                for text in history]
+    projection = build_root_intent_projection(
+        messages, context_available=True, current_text=latest, current_request_id="current",
+        current_kind=RootIntentTurnKind.STEER,
+    )
+    assert projection.auto_review_block_reason == reason
+    expected = history if reason == "intent_input_too_large" else [*history, latest]
+    assert [turn.text for turn in projection.turns] == expected[-retained:]

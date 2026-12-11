@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import { build } from 'esbuild';
+import { createInstance } from 'i18next';
+import { JSDOM } from 'jsdom';
+
+// Initialize the browser before ReactDOM loads so controlled input events use its browser path.
+const boot = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost:5173' });
+for (const [key, value] of Object.entries({
+  window: boot.window,
+  document: boot.window.document,
+  Node: boot.window.Node,
+  HTMLElement: boot.window.HTMLElement,
+  navigator: boot.window.navigator,
+  IS_REACT_ACT_ENVIRONMENT: true,
+}))
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+const { act, createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
+
+await build({
+  stdin: {
+    contents: [
+      'import { createElement } from "react";',
+      'import { SettingsSourceProvider } from "./src/features/settings/services/SettingsSourceProvider";',
+      'import { SettingItemRenderer } from "./src/features/settings/components/SettingItemRenderer";',
+      'import { experimentalModule } from "./src/features/settings/modules/experimental/definition";',
+      'import { useSettingsConfig } from "./src/features/settings/services/useSettingsConfig";',
+      'export const ConfigFixture = () => { const controller = useSettingsConfig(); globalThis.collaborationFixture.controller = controller; return createElement("div", null, controller.loading ? "loading" : "loaded"); };',
+      'export { SettingsSaveQueue } from "./src/features/settings/services/SettingsSaveQueue";',
+      'export { SettingsUnsavedChangesRegistry } from "./src/features/settings/services/SettingsUnsavedChangesRegistry";',
+      'export const experimentalSectionIds = experimentalModule.sections.map(section => section.id);',
+      'export const SettingsFixture = () => { const section = experimentalModule.sections.find(section => section.id === globalThis.collaborationFixture.section); return createElement(SettingsSourceProvider, {source:"config"}, section.items.map((item) => createElement(SettingItemRenderer, {key:item.id, item}))); };',
+    ].join('\n'),
+    resolveDir: process.cwd(),
+    loader: 'ts',
+  },
+  outfile: 'node_modules/.cache/multi-model-collaboration-settings.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
+  define: { 'import.meta.env.DEV': 'false' },
+  loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+  plugins: [
+    {
+      name: 'collaboration-settings-boundaries',
+      setup(builder) {
+        const ui = [
+          'Button',
+          'Input',
+          'Switch',
+          'FieldError',
+          'Loading',
+          'Select',
+          'Dialog',
+          'HelpTips',
+          'RadioGroup',
+          'Textarea',
+        ]
+          .map((name) => `export { ${name} } from "./src/components/ui/${name}/${name}";`)
+          .join('\n') + '\nexport { toast } from "./src/components/ui/Toast/toastStore";';
+        const mocks = {
+          '../../../../components/ui': ui,
+          '../../../components/ui': ui,
+          '../../ui': ui,
+          '../ui': ui,
+          '../../components': [
+            'export { SettingRow } from "./src/features/settings/components/SettingRow";',
+            'export { SettingsConfirmDialog } from "./src/features/settings/components/SettingsConfirmDialog";',
+          ].join('\n'),
+          '../../services/SettingsServicesProvider':
+            'export const useSettingsServices = () => globalThis.collaborationFixture.services;',
+          '../services/SettingsServicesProvider':
+            'export const useSettingsServices = () => globalThis.collaborationFixture.services;',
+          './SettingsServicesProvider':
+            'export const useSettingsServices = () => globalThis.collaborationFixture.services;',
+          './ExperimentalSettings': [
+            'A2UISetting',
+            'ExternalCliCustomAgentsItem',
+            'REASetting',
+            'RSISetting',
+            'TaskAsrSetting',
+            'TaskFullDuplexSetting',
+            'TrajectoryDiagnosisSetting',
+          ]
+            .map((name) => `export const ${name} = () => null;`)
+            .join('\n'),
+          './A4PSettings': 'export const A4PSettings = () => null;',
+          '../../../../assets/providers': [
+            'export const getProviderLogoUrl = () => undefined;',
+            'export const getVendorLogoUrl = () => undefined;',
+          ].join('\n'),
+          '../../../../assets/settings': [
+            'export const settingsNavigationIcons = {experimental: () => null};',
+            'export const settingsActionIcons = {};',
+            'export const settingsCustomModelIcon = () => null;',
+          ].join('\n'),
+          'react-i18next': [
+            'export const initReactI18next = { type: "3rdParty", init() {} };',
+            'export const useTranslation = () => ({ t: (key, options) => globalThis.collaborationFixture?.translate?.(key, options) ?? key, i18n:{resolvedLanguage:"zh",language:"zh"} });',
+          ].join('\n'),
+        };
+        builder.onResolve({ filter: /.*/ }, (args) =>
+          mocks[args.path] ? { path: args.path, namespace: 'mock' } : undefined,
+        );
+        builder.onLoad({ filter: /.*/, namespace: 'mock' }, (args) => ({
+          contents: mocks[args.path],
+          loader: 'js',
+          resolveDir: process.cwd(),
+        }));
+      },
+    },
+  ],
+});
+const {
+  SettingsFixture,
+  ConfigFixture,
+  SettingsSaveQueue,
+  SettingsUnsavedChangesRegistry,
+  experimentalSectionIds,
+} = await import('../node_modules/.cache/multi-model-collaboration-settings.mjs');
+
+async function mount(options, run) {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://localhost:5173',
+  });
+  dom.window.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  dom.window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const globals = {
+    window: dom.window,
+    document: dom.window.document,
+    Node: dom.window.Node,
+    HTMLElement: dom.window.HTMLElement,
+    navigator: dom.window.navigator,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const old = new Map(
+    [...Object.keys(globals), 'collaborationFixture'].map((key) => [
+      key,
+      Object.getOwnPropertyDescriptor(globalThis, key),
+    ]),
+  );
+  for (const [key, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const saves = [];
+  const saveQueue = new SettingsSaveQueue();
+  const unsavedChanges = new SettingsUnsavedChangesRegistry();
+  let config = { ...options.config };
+  const services = {
+    isConnected: options.connected !== false,
+    saveQueue,
+    unsavedChanges,
+    request: async (method, params) => {
+      if (method === 'config.get') return options.load ? options.load({ ...config }) : { ...config };
+      if (method === 'config.save_all') {
+        saves.push(params.config);
+        if (options.rejectSave) throw new Error('save failed');
+        if (options.save) await options.save(params.config);
+        config = { ...config, ...params.config };
+        return { saved: true };
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    },
+  };
+  globalThis.collaborationFixture = {
+    services, section: options.section, translate: options.translate,
+  };
+  const root = createRoot(document.getElementById('root'));
+  const render = () => act(async () => root.render(createElement(options.probe ? ConfigFixture : SettingsFixture)));
+  const get = (id, variant) =>
+    document.querySelector(`[data-testid="${id}"]${variant ? `[data-variant="${variant}"]` : ''}`);
+  const click = async (id, variant) => {
+    const element = get(id, variant);
+    assert.ok(element, `Missing ${id}:${variant ?? ''}`);
+    await act(async () => element.click());
+  };
+  try {
+    await render();
+    await run({
+      get,
+      click,
+      saves,
+      render,
+      services,
+      dom,
+      config: () => config,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    saveQueue.clear();
+    dom.window.close();
+    for (const [key, descriptor] of old) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
+
+for (const available of [undefined, 'false', false, 'true', true]) {
+  test(`computer control remains visible and respects backend availability: ${available}`, async () => {
+    await mount(
+      {
+        section: 'computer-control',
+        config: {
+          cua_backend_available: available,
+          cua_backend_unavailable_reason: 'native_build_failed',
+          cua_agent_enabled: 'true',
+        },
+      },
+      async ({ get, saves, click, config }) => {
+        const toggle = get('settings-switch', 'cua-agent-enabled');
+        if (available !== true && available !== 'true') {
+          assert.equal(toggle.getAttribute('aria-checked'), 'true');
+          assert.equal(toggle.disabled, true);
+          assert.match(document.body.textContent, /cua_agent_enabled\.unavailableDescription/);
+          assert.match(
+            get('settings-unavailable-switch').getAttribute('data-tooltip'),
+            /cua_agent_enabled\.unavailableReasons\.native_build_failed/,
+          );
+          await click('settings-switch', 'cua-agent-enabled');
+          assert.deepEqual(saves, []);
+          assert.equal(config().cua_agent_enabled, 'true');
+          return;
+        }
+        assert.equal(toggle.disabled, false);
+        assert.equal(toggle.getAttribute('aria-checked'), 'true');
+        await click('settings-switch', 'cua-agent-enabled');
+        assert.equal(toggle.getAttribute('aria-checked'), 'false');
+        await click('settings-switch', 'cua-agent-enabled');
+        assert.equal(toggle.getAttribute('aria-checked'), 'true');
+        assert.deepEqual(saves, [{ cua_agent_enabled: 'false' }, { cua_agent_enabled: 'true' }]);
+      },
+    );
+  });
+}
+
+test('computer control localizes backend errors and falls back for unknown reasons', async () => {
+  for (const language of ['en', 'zh']) {
+    const translation = JSON.parse(fs.readFileSync(`src/i18n/locales/${language}.json`, 'utf8'));
+    const messages = translation.settingsPanel.fields.cua_agent_enabled;
+    const i18n = createInstance();
+    await i18n.init({ lng: language, resources: { [language]: { translation } } });
+    for (const [reason, expected] of [
+      ['native_build_failed', messages.unavailableReasons.native_build_failed],
+      ['backend_missing', messages.unavailableReasons.backend_missing],
+      ['unsupported_platform', messages.unavailableReasons.unsupported_platform],
+      ['future_reason', messages.unavailableDescription],
+    ]) {
+      await mount({
+        section: 'computer-control',
+        config: { cua_backend_available: 'false', cua_backend_unavailable_reason: reason },
+        translate: i18n.getFixedT(language),
+      }, async ({ get }) => {
+        assert.equal(get('settings-unavailable-switch').getAttribute('data-tooltip'), expected);
+      });
+    }
+  }
+});
+
+test('experimental sections retain their order with a single computer control section', () => {
+  assert.deepEqual(experimentalSectionIds, [
+    'external-cli-custom-agents',
+    'rsi',
+    'rea',
+    'a2ui',
+    'a4p',
+    'trajectory-ui',
+    'skill-pack',
+    'kv-cache-affinity',
+    'team-message-delivery',
+    'team-organization',
+    'team-scheduled-dispatch',
+    'tool-optimize',
+    'computer-control',
+    'design-mode',
+  ]);
+});
+
+test('independent MoA page and navigation entry are removed', () => {
+  assert.equal(fs.existsSync('src/features/settings/modules/moa'), false);
+  const definition = fs.readFileSync('src/features/settings/registry/openSourceDefinition.ts', 'utf8');
+  assert.doesNotMatch(definition, /moaModule|modules\/moa/);
+  const contract = fs.readFileSync('src/features/settings/services/settingsContract.ts', 'utf8');
+  assert.doesNotMatch(contract, /moa_model_group_id|moa_aggregator_route_id|moa_verifier_route_id|moa_verifier_type/);
+});
+
+test('confirmed saves preserve shared JEV settings and notify recommendation changes', async () => {
+  let resolveSave;
+  const notifications = [];
+  await mount(
+    {
+      probe: true,
+      config: { prompt_suggestion_enabled: false, jev_typesafe_api_key: '' },
+      save: () => new Promise((resolve) => { resolveSave = resolve; }),
+    },
+    async ({ services, render }) => {
+      services.onRecommendationEnabledChange = (value) => notifications.push(value);
+      await render();
+      let saving;
+      await act(async () => {
+        saving = globalThis.collaborationFixture.controller.save(
+          { prompt_suggestion_enabled: 'true', jev_typesafe_api_key: 'shared-test-key' },
+          'recommendation-and-jev',
+        );
+      });
+      assert.deepEqual(notifications, []);
+      await act(async () => {
+        resolveSave();
+        await saving;
+      });
+      assert.deepEqual(notifications, [true]);
+      assert.equal(globalThis.collaborationFixture.controller.config.prompt_suggestion_enabled, 'true');
+      assert.equal(globalThis.collaborationFixture.controller.config.jev_typesafe_api_key, 'shared-test-key');
+    },
+  );
+});
+
+test('failed saves do not notify recommendation changes or overwrite shared JEV settings', async () => {
+  const notifications = [];
+  await mount(
+    {
+      probe: true,
+      config: { prompt_suggestion_enabled: true, jev_typesafe_api_key: 'saved-test-key' },
+      rejectSave: true,
+    },
+    async ({ services, render }) => {
+      services.onRecommendationEnabledChange = (value) => notifications.push(value);
+      await render();
+      await act(async () => {
+        await assert.rejects(
+          globalThis.collaborationFixture.controller.save(
+            { prompt_suggestion_enabled: 'false', jev_typesafe_api_key: '' },
+            'recommendation-and-jev',
+          ),
+          /save failed/,
+        );
+      });
+      assert.deepEqual(notifications, []);
+      assert.equal(globalThis.collaborationFixture.controller.config.prompt_suggestion_enabled, true);
+      assert.equal(globalThis.collaborationFixture.controller.config.jev_typesafe_api_key, 'saved-test-key');
+    },
+  );
+});
+
+test('shared JEV key save and clear survive stale config reloads', async () => {
+  let resolveSave;
+  let resolveReload;
+  let loads = 0;
+  await mount(
+    {
+      probe: true,
+      load: (config) => {
+        loads += 1;
+        if (loads === 2)
+          return new Promise((resolve) => {
+            resolveReload = resolve;
+          });
+        return {
+          jev_typesafe_api_key: '',
+          ...config,
+        };
+      },
+      save: () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    },
+    async ({ services, render }) => {
+      assert.equal(globalThis.collaborationFixture.controller.config.jev_typesafe_api_key, '');
+      let saving;
+      await act(async () => {
+        saving = globalThis.collaborationFixture.controller.save(
+          { jev_typesafe_api_key: 'new-test-key' },
+          'jev-key',
+        );
+      });
+      services.isConnected = false;
+      await render();
+      services.isConnected = true;
+      await render();
+      await act(async () => {
+        resolveSave();
+        await saving;
+      });
+      await act(async () => resolveReload({ jev_typesafe_api_key: '' }));
+      const config = globalThis.collaborationFixture.controller.config;
+      assert.equal(config.jev_typesafe_api_key, 'new-test-key');
+      assert.equal('moa_jev_api_key' in config, false);
+      let clearing;
+      await act(async () => {
+        clearing = globalThis.collaborationFixture.controller.save(
+          { jev_typesafe_api_key: '' }, 'clear-key',
+        );
+      });
+      await act(async () => {
+        resolveSave();
+        await clearing;
+      });
+      const cleared = globalThis.collaborationFixture.controller.config;
+      assert.equal(cleared.jev_typesafe_api_key, '');
+      assert.equal('moa_jev_api_key_clear' in cleared, false);
+    },
+  );
+});
+
+test('config notifications refresh saved MoA values without a settings control', async () => {
+  let loads = 0;
+  await mount({
+    probe: true,
+    load: () => ({ moa_verifier_interval: ++loads === 1 ? '3' : '7' }),
+  }, async ({ dom, saves }) => {
+    assert.equal(globalThis.collaborationFixture.controller.config.moa_verifier_interval, '3');
+    await act(async () => dom.window.dispatchEvent(new dom.window.Event('jiuwen:settings-config-changed')));
+    assert.equal(loads, 2);
+    assert.equal(globalThis.collaborationFixture.controller.config.moa_verifier_interval, '7');
+    assert.deepEqual(saves, []);
+  });
+});

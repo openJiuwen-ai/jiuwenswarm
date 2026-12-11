@@ -1,5 +1,5 @@
 import { readOutputOrder } from '../sessionOutput';
-import type { OutputOrder } from '../../types/message';
+import type { McpAppResult, OutputOrder } from '../../types/message';
 import { parseSkillTreePath, type SkillTreePath } from '../../types/skillTree';
 import { parseBeamSearchProgress, type BeamSearchProgress } from '../../types/beamSearch';
 import type { AutoReviewerMetadata } from '../../types';
@@ -84,6 +84,12 @@ function isPermissionFailureResult(result: string): boolean {
   return normalized.startsWith('[PERMISSION_DENIED]') || normalized.startsWith('[PERMISSION_REJECTED]') || normalized.startsWith('[PERMISSION_BLOCKED]');
 }
 
+function isErrorOnlyResult(value: unknown): boolean {
+  const record = asRecord(value);
+  return Boolean(record && Object.keys(record).length === 1 &&
+    typeof record.error === 'string' && record.error.trim());
+}
+
 function isFailureStatus(status: string): boolean {
   return ['error', 'failed', 'failure', 'rejected', 'denied', 'blocked'].includes(status.trim().toLowerCase());
 }
@@ -157,7 +163,7 @@ function compareStable(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** 将合法的 planned_graph JGF 投影成 Mermaid，必要时用安全别名保留原始标签。 */
+/** 将合法的 planned_graph JGF 投影成 Mermaid，同一对节点之间的产物映射共用一条有向边。 */
 export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
   const output = asRecord(rawOutput);
   const plannedGraph = asRecord(output?.planned_graph);
@@ -213,9 +219,9 @@ export function plannedGraphToMermaid(rawOutput: unknown): string | undefined {
     ...nodeIds.map((nodeId) =>
       `${renderedNodeIds.get(nodeId)}(${JSON.stringify(String(asRecord(nodes[nodeId])?.label || nodeId))})`
     ),
-    ...normalizedEdges.map(
+    ...new Set(normalizedEdges.map(
       ({ source, target }) => `${renderedNodeIds.get(source)} --> ${renderedNodeIds.get(target)}`,
-    ),
+    )),
   ].join('\n');
 }
 
@@ -249,6 +255,25 @@ export interface NormalizedToolResult {
   /** 仅 symphony_compose_graph 的合法 planned_graph 前端展示投影。 */
   mermaid?: string;
   reviewer?: AutoReviewerMetadata;
+  mcpApp?: McpAppResult;
+}
+
+/** Project the backend's ``raw_output.mcp_app`` block (MCP Apps tool UI). */
+export function parseMcpAppResult(value: unknown): McpAppResult | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const { server, tool, resourceUri } = record;
+  if (typeof server !== 'string' || !server) return undefined;
+  if (typeof tool !== 'string' || !tool) return undefined;
+  if (typeof resourceUri !== 'string' || !resourceUri.startsWith('ui://')) return undefined;
+  const toolResult = asRecord(record.toolResult);
+  return {
+    server,
+    tool,
+    resourceUri,
+    arguments: asRecord(record.arguments) ?? {},
+    ...(toolResult ? { toolResult } : {}),
+  };
 }
 
 export interface NormalizedToolUpdate {
@@ -294,6 +319,10 @@ export function normalizeToolCallPayload(payload: UnknownPayload): NormalizedToo
 
 export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedToolResult {
   const toolResultPayload = asRecord(payload.tool_result) ?? payload;
+  const toolName =
+    (typeof toolResultPayload.tool_name === 'string' && toolResultPayload.tool_name) ||
+    (typeof toolResultPayload.name === 'string' && toolResultPayload.name) ||
+    'unknown';
   const rawOutputRecord =
     asRecord(toolResultPayload.raw_output) ?? asRecord(toolResultPayload.rawOutput);
   const rawOutputData = asRecord(rawOutputRecord?.data);
@@ -346,12 +375,20 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
         : typeof rawOutputData?.status === 'string'
           ? rawOutputData.status.trim().toLowerCase()
           : '';
-  const pending = status === 'pending';
+  // Video results describe the ingest job; a pending job does not keep the
+  // submit/status call running. An explicit execution status still takes priority.
+  const videoMemoryTool = toolName === 'agent_memory_video_submit' || toolName === 'agent_memory_video_status';
+  const pending = status === 'pending' &&
+    (!videoMemoryTool || typeof toolResultPayload.status === 'string');
   const timedOut = status === 'timeout' || status === 'timed_out';
   const statusFailed = !pending && (timedOut || ['error', 'failed', 'failure'].includes(status));
   const reviewer = normalizeReviewerMetadata(payload) ?? normalizeReviewerMetadata(toolResultPayload);
   const reviewerStatus = effectiveReviewerStatus(reviewer);
   const hasExplicitSuccess = typeof toolResultPayload.success === 'boolean';
+  // Older tool events carry only the structured error envelope, with no verdict.
+  const legacyErrorFailure = !hasExplicitSuccess && !status &&
+    [payload, toolResultPayload, rawOutputRecord, rawOutputData].every(item => item?.pending !== true) &&
+    isErrorOnlyResult(rawOutputRecord);
   const trustedApproval = reviewerStatus === 'approved' || reviewerStatus === 'deterministic_allow';
   // Old text-only failures have no approval identity; never infer a reviewer.
   const legacyMarkerFailure =
@@ -365,12 +402,8 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     : hasExplicitSuccess
       ? toolResultPayload.success === true && !timedOut
       : status ? !statusFailed : true;
-  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure &&
+  const success = baseSuccess && !permissionFailure && !legacyMarkerFailure && !legacyErrorFailure &&
     !(reviewerStatus && !pending && isFailureStatus(status));
-  const toolName =
-    (typeof toolResultPayload.tool_name === 'string' && toolResultPayload.tool_name) ||
-    (typeof toolResultPayload.name === 'string' && toolResultPayload.name) ||
-    'unknown';
   const toolCallId = resolveToolCallId(toolResultPayload, payload);
   const summary =
     typeof toolResultPayload.summary === 'string'
@@ -388,6 +421,7 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     !timedOut
       ? plannedGraphToMermaid(rawOutputRecord)
       : undefined;
+  const mcpApp = parseMcpAppResult(rawOutputRecord?.mcp_app);
 
   return {
     toolName,
@@ -400,6 +434,7 @@ export function normalizeToolResultPayload(payload: UnknownPayload): NormalizedT
     skillTree,
     beamSearch,
     ...(mermaid ? { mermaid } : {}),
+    ...(mcpApp ? { mcpApp } : {}),
     reviewer,
   };
 }

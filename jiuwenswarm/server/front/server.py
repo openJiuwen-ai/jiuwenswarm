@@ -7,15 +7,18 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from jiuwenswarm.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
+from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 from jiuwenswarm.server.front.admission import ExecutionAdmission, RuntimeBackend
 from jiuwenswarm.server.front.connection import ConnectionHandler, process_handshake
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.front.request_registry import RequestRegistry
 from jiuwenswarm.server.front.router import MethodRouter
-from jiuwenswarm.server.lifecycle import Readiness
+from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 
 
 class AgentServerFront:
@@ -27,6 +30,7 @@ class AgentServerFront:
         port: int = 18092,
         *,
         readiness: Readiness | None = None,
+        forwarder: EventForwarder | None = None,
         ping_interval: float | None = 30.0,
         ping_timeout: float | None = 300.0,
     ) -> None:
@@ -36,7 +40,7 @@ class AgentServerFront:
         self._ping_timeout = ping_timeout
         self.readiness = readiness or Readiness()
         self.registry = RequestRegistry()
-        self.forwarder = EventForwarder()
+        self.forwarder = forwarder if forwarder is not None else EventForwarder()
         self.admission = ExecutionAdmission(
             self.readiness,
             registry=self.registry,
@@ -80,6 +84,7 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
@@ -92,14 +97,22 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
                 max_size=AGENT_WS_MAX_MESSAGE_BYTES,
             )
-        self.readiness.mark_transport_ready()
-        self.readiness.mark_control_ready()
-        self.readiness.mark_runtime_warming()
+        # A resident Worker can finish reattachment before Front's import/bind.
+        # Only initialize Front state; never erase an already received ready,
+        # degraded or capability-progress signal.
+        if self.readiness.state in {
+            ReadinessState.STARTING, ReadinessState.TRANSPORT_READY, ReadinessState.CONTROL_READY,
+        }:
+            self.readiness.mark_transport_ready()
+            self.readiness.mark_control_ready()
+            self.readiness.mark_runtime_warming()
+        self.router.start_control_warmup()
         logger.info("[Front] 已启动: ws://%s:%s", self._host, self._port)
 
     def begin_drain(self) -> None:
@@ -107,10 +120,17 @@ class AgentServerFront:
         self.readiness.mark_draining()
         self.admission.detach_backend()
 
-    async def send_push(self, payload: dict[str, Any]) -> None:
-        await self.forwarder.send(payload)
+    async def send_push(self, payload: dict[str, Any]) -> bool:
+        """Encode a business push and report whether its original frame was sent."""
+        try:
+            wire = build_server_push_wire(payload)
+            return await self.forwarder.send(wire)
+        except Exception:
+            logger.exception("[Front] server push failed: request_id=%s", payload.get("request_id"))
+            return False
 
     async def stop(self) -> None:
+        await self.router.close_control_warmup()
         if self._server is None:
             return
         self._server.close()

@@ -92,7 +92,7 @@ def test_apply_non_web_text_fallback_bypasses_non_web_payload(monkeypatch):
 
 def test_message_handler_fallback_skips_a2ui_import_without_marker(monkeypatch):
     """Gateway hot path should not import A2UI when payload has no A2UI marker."""
-    from jiuwenswarm.gateway.message_handler.message_handler import (
+    from agent_gateway.message_handler.message_handler import (
         apply_a2ui_text_fallback_to_gateway_payload,
     )
 
@@ -472,6 +472,28 @@ def test_split_a2ui_stream_content_suppresses_two_character_tag_prefix():
     assert split == ("现在为你展示结果。\n\n", "<a")
 
 
+def test_split_a2ui_stream_content_suppresses_fenced_a2ui_block_prefix():
+    """A markdown ```a2ui-json fence must be suppressed before opening brackets leak."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content(
+        "注册表单设计如下，可直接交互填写。\n\n",
+        "```a2ui-json\n[\n  {\n",
+    )
+
+    assert split == ("", "```a2ui-json\n[\n  {\n")
+
+
+def test_split_a2ui_stream_content_suppresses_partial_fenced_a2ui_marker():
+    """A split ```a2ui fence header should activate suppression immediately, without matching ```a."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content("注册表单设计如下。\n\n", "```a2")
+    assert split == ("", "```a2")
+    assert _split_a2ui_stream_content("说明：\n\n", "```a") is None
+    assert _split_a2ui_stream_content("说明：\n\n", "```awk\n{print $1}\n```") is None
+
+
 def test_a2ui_pending_render_delta_stays_open():
     """The Web renderer shows its pending state only for an open A2UI block."""
     from jiuwenswarm.server.runtime.agent_adapter.interface import _A2UI_PENDING_RENDER_DELTA
@@ -631,3 +653,25 @@ async def test_finalize_assistant_response_if_a2ui_bypasses_non_web_channel(monk
     )
 
     assert result == content
+
+
+@pytest.mark.parametrize("section", [{}, {"enabled": True}, {"enabled": "off"}, {"protocol_version": "9"}])
+@pytest.mark.parametrize("env_enabled", [None, "true", "false", "invalid"])
+@pytest.mark.parametrize("env_protocol", [None, "0.8", "9"])
+def test_web_config_matches_runtime_parser(monkeypatch, section, env_enabled, env_protocol):
+    from jiuwenswarm.server.control.a2ui_config import get_a2ui_config
+
+    for key, value in [("JIUWENSWARM_A2UI_ENABLED", env_enabled),
+                       ("JIUWENSWARM_A2UI_PROTOCOL_VERSION", env_protocol)]:
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    raw = {"a2ui": section}
+    try:
+        expected = get_a2ui_config(raw)
+    except ValueError:
+        with pytest.raises(ValueError, match="Unsupported A2UI protocol"):
+            get_a2ui_config_payload(raw)
+    else:
+        assert get_a2ui_config_payload(raw) == {"a2ui_enabled": str(expected.enabled).lower()}

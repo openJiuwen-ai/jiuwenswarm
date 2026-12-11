@@ -1,9 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 import asyncio
+import logging
 
 import pytest
 import pytest_asyncio
 
+from jiuwenswarm.server.runtime.marketplace.asset_publish_context import reset_publish_trace, set_publish_trace
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
     PublishIdentity,
     PublishResult,
@@ -88,6 +90,50 @@ async def test_prepare_commit_status_records_no_zip_or_token_in_response(setup):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "http_status", "outcome"),
+    [("", None, "completed"), ("publish_forbidden", 403, "failed"), ("upload_outcome_unknown", None, "unknown")],
+)
+async def test_upload_logs_publish_stages_without_sensitive_details(setup, caplog, error_code, http_status, outcome):
+    service, _, publisher, _ = setup
+    token = "synthetic-private-token"
+    hub_message = "synthetic-private-hub-message"
+    if error_code:
+        publisher.error = PublishUploadError(
+            error_code, http_status=http_status, message=hub_message, outcome_unknown=outcome == "unknown",
+        )
+    draft = await prepare(service)
+    logger_name = AssetPublishService.__module__
+    caplog.set_level(logging.INFO, logger=logger_name)
+
+    trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+    context_token = set_publish_trace({"traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"})
+    try:
+        operation = await service.commit(
+            "trusted-user-workspace-hub", draft["draft_id"], "request-1", auth=PublishAuth(token),
+        )
+    finally:
+        reset_publish_trace(context_token)
+    await service.wait_idle()
+
+    commit, started, finished = [
+        record.getMessage() for record in caplog.records
+        if record.name == logger_name and record.getMessage().startswith("asset_publish_")
+    ]
+    reference = f"trace_id={trace_id} operation_id={operation['operation_id']}"
+    assert commit == f"asset_publish_commit {reference} queued=True"
+    assert started == f"asset_publish_upload_started {reference} kind=skill"
+    prefix = (
+        f"asset_publish_upload_finished {reference} outcome={outcome} "
+        f"error_code={error_code} http_status={http_status or ''} duration_ms="
+    )
+    assert finished.startswith(prefix)
+    assert finished.removeprefix(prefix).isdigit()
+    assert token not in caplog.text
+    assert hub_message not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_repeat_click_uploads_once_and_cannot_cross_owner(setup):
     service, store, publisher, _ = setup
     draft = await prepare(service)
@@ -120,6 +166,28 @@ async def test_unknown_upload_never_retries_or_turns_into_success(setup):
     assert record["error"]["outcome_unknown"] is True
     assert record["result"] is None
     assert len(publisher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_failure_keeps_the_hub_guidance(setup):
+    service, _, publisher, _ = setup
+    publisher.error = PublishUploadError(
+        "hub_request_failed",
+        http_status=409,
+        message="发布新版本时不能修改 Skill 可见性，请沿用现有设置",
+    )
+    draft = await prepare(service)
+    op = await service.commit(
+        "trusted-user-workspace-hub",
+        draft["draft_id"],
+        "r1",
+        auth=PublishAuth("test-token"),
+    )
+    await service.wait_idle()
+    record = service.status("trusted-user-workspace-hub", op["operation_id"])
+    assert record["execution_status"] == "failed"
+    assert record["error"]["code"] == "hub_request_failed"
+    assert record["error"]["message"] == "发布新版本时不能修改 Skill 可见性，请沿用现有设置"
 
 
 @pytest.mark.asyncio
@@ -389,15 +457,29 @@ async def test_close_during_prepare_waits_for_thread_and_removes_output(
 
 
 @pytest.mark.asyncio
-async def test_expiry_maintenance_runs_without_more_requests(setup):
+async def test_expiry_maintenance_runs_without_more_requests(setup, monkeypatch):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_service
+    from jiuwenswarm.server.runtime.marketplace import asset_publish_store
+
+    now = 1000.0
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(asset_publish_service, "time", clock)
+    monkeypatch.setattr(asset_publish_store, "time", clock)
     service, store, _, _ = setup
-    service._draft_ttl = 0.02
+    service._draft_ttl = 60
     service._cleanup_interval = 0.01
     draft = await prepare(service)
     path = store.get_draft(
         "trusted-user-workspace-hub", draft["draft_id"]
     ).artifact_path
-    async with asyncio.timeout(1):
+    assert path.exists()
+    assert store.pending_draft_count() == 1
+
+    # Expire only after observing the live draft, regardless of CI scheduling.
+    now += service._draft_ttl + 1
+    async with asyncio.timeout(5):
         while path.exists():
             await asyncio.sleep(0.01)
     assert store.pending_draft_count() == 0

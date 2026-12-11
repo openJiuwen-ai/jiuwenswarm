@@ -1,3 +1,6 @@
+import { generateUuidV4 } from '../../utils/uuid';
+import i18n from '../../i18n';
+
 export type LocalFilePick = {
   path: string;
   filename: string;
@@ -16,6 +19,7 @@ export const DESKTOP_LOCAL_FILES_EVENT = 'jiuwen-desktop-local-files';
 export const DESKTOP_READY_EVENT = 'jiuwen-desktop-ready';
 export const DESKTOP_FILE_DRAG_EVENT = 'jiuwen-desktop-file-drag';
 export const DESKTOP_DIRECTORY_DROP_REJECTED_EVENT = 'jiuwen-desktop-directory-drop-rejected';
+export const DESKTOP_VIRTUAL_FILE_DROP_REJECTED_EVENT = 'jiuwen-desktop-virtual-file-drop-rejected';
 
 export type DesktopLocalFilesEventDetail = {
   source?: 'drop' | 'paste' | string;
@@ -33,6 +37,11 @@ export type DesktopLocalFilesConsumer = (
   files: LocalFilePick[],
 ) => void;
 
+type DesktopLocalFilesSuppressor = (
+  detail: DesktopLocalFilesEventDetail,
+  files: LocalFilePick[],
+) => boolean;
+
 type DesktopWindowMarker = Window & {
   __JIUWEN_DESKTOP__?: boolean;
   __JIUWEN_DESKTOP_DND__?: boolean;
@@ -43,7 +52,10 @@ type DesktopWindowMarker = Window & {
 
 /** Survives ChatPanel mount/unmount — Python run_js must always find a function. */
 let desktopLocalFilesConsumer: DesktopLocalFilesConsumer | null = null;
+const desktopLocalFilesSuppressors = new Set<DesktopLocalFilesSuppressor>();
 let durableBridgeInstalled = false;
+
+const CHAT_PANEL_SHELL_SELECTOR = '.chat-panel-shell';
 
 function getDropQueue(): DesktopLocalFilesEventDetail[] {
   const marker = window as DesktopWindowMarker;
@@ -51,6 +63,11 @@ function getDropQueue(): DesktopLocalFilesEventDetail[] {
     marker.__JIUWEN_DROP_QUEUE__ = [];
   }
   return marker.__JIUWEN_DROP_QUEUE__;
+}
+
+function chatComposerIsMounted(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.querySelector(CHAT_PANEL_SHELL_SELECTOR) !== null;
 }
 
 /**
@@ -66,12 +83,31 @@ export function installDesktopLocalFilesBridge(): void {
     const files = normalizePicks(detail.files);
     // No pywebview API call here: this function runs inside Python-side run_js,
     // and a concurrent JS->Python call deadlocks the WebView2 UI thread.
+    if (Array.from(desktopLocalFilesSuppressors).some((suppress) => suppress(detail, files))) {
+      return;
+    }
     if (desktopLocalFilesConsumer) {
       desktopLocalFilesConsumer(detail, files);
-    } else {
+    } else if (chatComposerIsMounted()) {
+      // Queue only while the composer shell is still in the document.
+      // A drop on another page (skill upload, for example) has no consumer;
+      // replaying it when ChatPanel mounts later attaches the file to a
+      // conversation the user did not drop onto. The queue still covers the
+      // brief remount gap while the shell remains and its consumer is replaced.
       getDropQueue().push(detail);
     }
     window.dispatchEvent(new CustomEvent(DESKTOP_LOCAL_FILES_EVENT, { detail }));
+  };
+}
+
+/** Suppress a known duplicate desktop drop without replacing the active consumer. */
+export function registerDesktopLocalFilesSuppressor(
+  suppressor: DesktopLocalFilesSuppressor,
+): () => void {
+  installDesktopLocalFilesBridge();
+  desktopLocalFilesSuppressors.add(suppressor);
+  return () => {
+    desktopLocalFilesSuppressors.delete(suppressor);
   };
 }
 
@@ -92,6 +128,13 @@ export function registerDesktopLocalFilesConsumer(
     }
     // Keep window.__JIUWEN_INGEST_LOCAL_FILES__ — Python must always find it.
   };
+}
+
+/** Discard native drops that have not yet been claimed by a mounted consumer. */
+export function clearQueuedDesktopLocalFiles(): void {
+  if (typeof window === 'undefined') return;
+  const queue = getDropQueue();
+  queue.splice(0, queue.length);
 }
 
 /** Desktop webview shell marker and/or pywebview bridge (not browser / whl). */
@@ -121,6 +164,23 @@ function dataTransferHasDirectory(dt: DataTransfer | null): boolean {
         webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
       }).webkitGetAsEntry?.();
       return entry?.isDirectory === true;
+    });
+  } catch {
+    return false;
+  }
+}
+
+function dataTransferHasVirtualFiles(dt: DataTransfer | null): boolean {
+  if (!dt?.items) return false;
+  try {
+    const fileItems = Array.from(dt.items).filter(item => item.kind === 'file');
+    if (!fileItems.length) return false;
+    return fileItems.some((item) => {
+      const getEntry = (item as DataTransferItem & {
+        webkitGetAsEntry?: () => { isFile?: boolean; isDirectory?: boolean } | null;
+      }).webkitGetAsEntry;
+      if (typeof getEntry !== 'function') return false;
+      return getEntry.call(item) === null;
     });
   } catch {
     return false;
@@ -197,9 +257,38 @@ export function installDesktopFileDragAccept(): boolean {
     (event: DragEvent) => {
       if (!dataTransferHasFiles(event.dataTransfer)) return;
       event.preventDefault();
+      if (dataTransferHasVirtualFiles(event.dataTransfer)) {
+        event.stopImmediatePropagation();
+        window.dispatchEvent(new CustomEvent(DESKTOP_VIRTUAL_FILE_DROP_REJECTED_EVENT));
+        endDrag();
+        return;
+      }
       if (dataTransferHasDirectory(event.dataTransfer)) {
         event.stopImmediatePropagation();
         window.dispatchEvent(new CustomEvent(DESKTOP_DIRECTORY_DROP_REJECTED_EVENT));
+        endDrag();
+        return;
+      }
+      const describeDroppedFiles = window.jiuwenDesktop?.describeDroppedFiles;
+      if (describeDroppedFiles) {
+        const files = Array.from(event.dataTransfer?.files || []);
+        const consumer = desktopLocalFilesConsumer;
+        const detail: DesktopLocalFilesEventDetail = {
+          source: 'drop', clientX: event.clientX, clientY: event.clientY,
+          dropId: generateUuidV4(),
+        };
+        // Resolve paths only for Electron. The pywebview bridge delivers its own event.
+        void Promise.resolve().then(() => describeDroppedFiles(files)).then((picks) => {
+          // Do not deliver a slow file read to a different conversation or modal.
+          if (consumer !== desktopLocalFilesConsumer) return;
+          if (!picks.length) {
+            window.dispatchEvent(new CustomEvent(DESKTOP_VIRTUAL_FILE_DROP_REJECTED_EVENT));
+            return;
+          }
+          window.__JIUWEN_INGEST_LOCAL_FILES__?.({ ...detail, files: picks });
+        }).catch((error) => {
+          console.error('Failed to read dropped desktop files:', error);
+        });
       }
       endDrag();
     },
@@ -328,7 +417,7 @@ async function selectLocalFilesViaBackend(
       return {
         ok: false,
         reason: 'unsupported',
-        message: '后端未注册 path.select_files，请重启 jiuwenswarm-start 后再试',
+        message: i18n.t('workspace.selectFilesUnavailable'),
       };
     }
     return {

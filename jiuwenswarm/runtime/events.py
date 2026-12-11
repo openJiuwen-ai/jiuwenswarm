@@ -8,6 +8,14 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 
+class MoARequestPreparationError(RuntimeError):
+    """A failure from native MoA admission before the first model call."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(slots=True)
 class RuntimeEvent:
     """One event in the Runtime stream before any output/wire rendering."""
@@ -101,11 +109,16 @@ class RuntimeEvent:
         error: BaseException,
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeEvent:
+        event_type = "chat.error" if isinstance(error, MoARequestPreparationError) else "runtime.error"
+        payload = {"event_type": event_type, "error": str(error)}
+        code = getattr(error, "code", None)
+        if isinstance(code, str) and code:
+            payload["code"] = code
         return cls(
             request_id=request_id,
             channel_id=channel_id,
             session_id=session_id,
-            payload={"event_type": "runtime.error", "error": str(error)},
+            payload=payload,
             metadata=dict(metadata) if metadata is not None else None,
             is_complete=True,
             ok=False,

@@ -12,7 +12,7 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.front.protocol import encode_response, runtime_warming_frame
-from jiuwenswarm.server.front.request_registry import RequestRegistry, TrackedRequest
+from jiuwenswarm.server.front.request_registry import DuplicateRequestError, RequestRegistry, TrackedRequest
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 from jiuwenswarm.server.ws_send import send_wire_payload
 
@@ -81,19 +81,33 @@ class ExecutionAdmission:
             await self._dispatch_cancel(ws, request, send_lock)
             return
         state = self._readiness.state
+        logger.info("[Front] admission request_id=%s session_id=%s channel_id=%s readiness=%s backend_present=%s",
+                    request.request_id, request.session_id, request.channel_id, state.value, self._backend is not None)
         if state is ReadinessState.DRAINING:
             await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
             return
         if state is ReadinessState.FAILED:
-            await self._reject(ws, request, send_lock, "RUNTIME_FAILED", "AgentServer runtime failed")
-            return
+            if not await self._try_recover_after_failed(request):
+                await self._reject(ws, request, send_lock, "RUNTIME_FAILED", "AgentServer runtime failed")
+                return
+            # Recovery path left FAILED behind; fall through so a warming
+            # runtime queues the request and a ready one dispatches it.
         backend = self._backend
-        if backend is not None and self._readiness.snapshot()["agent_ready"]:
-            tracked = await self._registry.register(request, queued=False)
+        if backend is not None and (self._readiness.snapshot()["agent_ready"]
+                                    or getattr(backend, "accepts_warming", False)):
             try:
+                tracked = await self._registry.register(request, queued=False)
+            except DuplicateRequestError:
+                await self._reject(ws, request, send_lock, "DUPLICATE_REQUEST", "duplicate active request_id")
+                return
+            if not self._readiness.snapshot()["agent_ready"]:
+                await self._emit_warming(ws, request, send_lock)
+            try:
+                logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=False",
+                            request.request_id, request.session_id)
                 await backend.dispatch_parsed_request(ws, request, send_lock)
             finally:
-                await self._registry.complete(tracked.request_id)
+                await self._registry.complete(tracked.request_id, tracked=tracked)
             return
         async with self._lock:
             if self._waiting >= self._queue_limit:
@@ -106,8 +120,16 @@ class ExecutionAdmission:
                 ws, request, send_lock, "RUNTIME_QUEUE_FULL", "AgentServer runtime queue is full"
             )
             return
-        tracked = await self._registry.register(request, queued=True)
         try:
+            tracked = await self._registry.register(request, queued=True)
+        except DuplicateRequestError:
+            async with self._lock:
+                self._waiting -= 1
+            await self._reject(ws, request, send_lock, "DUPLICATE_REQUEST", "duplicate active request_id")
+            return
+        try:
+            logger.info("[Front] request_queued request_id=%s session_id=%s queue_depth=%s wait_seconds=%s",
+                        request.request_id, request.session_id, self._waiting, self._wait_seconds)
             await self._emit_warming(ws, request, send_lock)
             ready = await self._wait_ready_or_cancel(tracked)
         finally:
@@ -117,15 +139,15 @@ class ExecutionAdmission:
             await self._reject(
                 ws, request, send_lock, "REQUEST_CANCELLED", "request cancelled while runtime warming"
             )
-            await self._registry.complete(tracked.request_id)
+            await self._registry.complete(tracked.request_id, tracked=tracked)
             return
         state = self._readiness.state
         if state is ReadinessState.DRAINING:
-            await self._registry.complete(tracked.request_id)
+            await self._registry.complete(tracked.request_id, tracked=tracked)
             await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
             return
         if state is ReadinessState.FAILED or not ready or self._backend is None:
-            await self._registry.complete(tracked.request_id)
+            await self._registry.complete(tracked.request_id, tracked=tracked)
             code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
             message = (
                 "AgentServer runtime failed"
@@ -134,11 +156,13 @@ class ExecutionAdmission:
             )
             await self._reject(ws, request, send_lock, code, message)
             return
-        await self._registry.mark_dispatched(tracked.request_id)
+        await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
         try:
+            logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=True",
+                        request.request_id, request.session_id)
             await self._backend.dispatch_parsed_request(ws, request, send_lock)
         finally:
-            await self._registry.complete(tracked.request_id)
+            await self._registry.complete(tracked.request_id, tracked=tracked)
 
     async def _dispatch_cancel(
         self,
@@ -148,14 +172,22 @@ class ExecutionAdmission:
     ) -> None:
         """Cancel queued work immediately; forward to Runtime when attached."""
         session_id = str(request.session_id or "").strip()
-        cancelled = await self._registry.cancel_session(session_id) if session_id else []
         params = request.params if isinstance(request.params, dict) else {}
-        target_id = str(params.get("request_id") or "").strip()
+        target_id = str(params.get("target_request_id") or params.get("request_id") or "").strip()
+        cancelled = (
+            await self._registry.cancel_session(session_id, owner=request)
+            if session_id and not target_id else []
+        )
         if target_id:
-            tracked = await self._registry.cancel(target_id)
+            tracked = await self._registry.cancel(target_id, owner=request)
             if tracked is not None and tracked not in cancelled:
                 cancelled.append(tracked)
         backend = self._backend
+        logger.info(
+            "[Front] cancel_routed request_id=%s session_id=%s target_request_id=%s "
+            "cancelled_queued_count=%s target=%s",
+            request.request_id, session_id, target_id, len(cancelled), "supervisor" if backend else "local",
+        )
         if backend is not None:
             await backend.dispatch_parsed_request(ws, request, send_lock)
             return
@@ -183,6 +215,30 @@ class ExecutionAdmission:
             "AgentServer runtime is still warming",
         )
 
+    async def _try_recover_after_failed(self, request: AgentRequest) -> bool:
+        """Reload requests may recover a FAILED runtime via Worker restart.
+
+        Config save → reload is the documented path for "dependencies were
+        just installed, pick them up". Refusing it left the AgentServer
+        permanently dead after a failed boot (sticky FAILED) and made every
+        optional-dependency install tear the Gateway down. Only the reload
+        method opts in; every other request keeps failing fast with
+        RUNTIME_FAILED.
+        """
+        if request.req_method != ReqMethod.AGENT_RELOAD_CONFIG:
+            return False
+        recover = getattr(self._backend, "recover_from_failed", None)
+        if not callable(recover):
+            return False
+        try:
+            return bool(await recover())
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "[Front] runtime recovery attempt failed: request_id=%s",
+                request.request_id,
+            )
+            return False
+
     async def _wait_ready_or_cancel(self, tracked: TrackedRequest) -> bool:
         ready_wait = asyncio.create_task(self._readiness.wait_agent_ready(self._wait_seconds))
         cancel_wait = asyncio.create_task(tracked.cancelled.wait())
@@ -201,7 +257,9 @@ class ExecutionAdmission:
             return False
         try:
             return bool(ready_task.result())
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Front] readiness_wait_failed request_id=%s session_id=%s error_type=%s",
+                           tracked.request_id, tracked.session_id, type(exc).__name__)
             return False
 
     async def _emit_warming(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
@@ -229,6 +287,8 @@ class ExecutionAdmission:
         code: str,
         error: str,
     ) -> None:
+        logger.warning("[Front] admission_rejected request_id=%s session_id=%s channel_id=%s code=%s readiness=%s",
+                       request.request_id, request.session_id, request.channel_id, code, self._readiness.state.value)
         response = AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

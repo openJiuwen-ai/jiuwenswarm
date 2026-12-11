@@ -1,9 +1,47 @@
-import { scheduleCatalogRefresh, catalogScope } from '../features/catalogCache';
+import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../features/catalogCache';
+import {
+  equipmentListFilter,
+  isMcpMineFilter,
+  isPresetConnectorSource,
+  type McpListFilter,
+} from '../features/equipmentMarketplace';
+import type { CatalogListParams } from '../features/equipmentListParams';
+import { replaceCatalogPage } from '../features/equipmentListParams';
 import { create } from 'zustand';
+import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { connectorApi } from '../services/connectorApi';
-import type { ConnectorConnectResponse, ConnectorDetail, ConnectorInstallResponse, ConnectorSummary, McpBusyKind } from '../types/connector';
+import type {
+  ConnectorConnectResponse,
+  ConnectorDetail,
+  ConnectorInstallResponse,
+  ConnectorSummary,
+  ConnectorUninstallResult,
+  McpBusyKind,
+} from '../types/connector';
 import type { WebError } from '../types/websocket';
+import { presetMcpNamesToEnable } from '../utils/presetMcpDefaults';
+import { useSessionStore } from './sessionStore';
+
+/** Turn preset connectors on until this session has already decided that name. */
+export function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
+  // Personal edition has no mcp_template presets — keep session equipment untouched.
+  if (!isEnterprise()) return;
+  const presets = items
+    .filter((item) => isPresetConnectorSource(item.source))
+    .map((item) => item.name);
+  if (!presets.length) return;
+  const sessionStore = useSessionStore.getState();
+  for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
+    if (!runtime) continue;
+    for (const name of presetMcpNamesToEnable(presets, runtime.appliedPresetMcps)) {
+      sessionStore.markPresetMcpApplied(sessionId, name);
+      sessionStore.addEnabledMcp(sessionId, name, { hydrate: false });
+    }
+  }
+}
+
+export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 
 // 命名/组织风格照抄 cronStore.ts：inline action、无独立 actions 对象。
 // connect/disconnect/registerCustom 悲观更新——这几个是重操作，且有 busyMap/
@@ -51,6 +89,89 @@ import type { WebError } from '../types/websocket';
 //   "不关心当前在哪个tab、只要按 name 查/枚举全部已知 MCP"的场景使用——McpDetailPage 的详情
 //   查找（用户可能从任一 tab 点进来）、InputArea 会话内 MCP 选择器（要看全部已连接 MCP，不分
 //   来源）、CreatePluginPage 绑定 MCP 的选择器（要能选到广场+我的的全部条目）。
+export type ConnectorListBucket = 'catalog' | 'mine';
+
+export interface ConnectorListMeta {
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  degraded: boolean;
+  truncated: boolean;
+  categories: Array<{ category: string; count: number }>;
+}
+
+export const EMPTY_CONNECTOR_LIST_META: ConnectorListMeta = {
+  total: 0,
+  page: 1,
+  pageSize: 20,
+  hasMore: false,
+  degraded: false,
+  truncated: false,
+  categories: [],
+};
+
+export interface ConnectorListOptions {
+  silent?: boolean;
+  refresh?: boolean;
+  sourceId?: string;
+  /** Full list query; omitted reuses the last query for the same bucket (polling). */
+  params?: CatalogListParams;
+  /** Reuse the last query for this bucket; only market-owned refreshes set this. */
+  reuseParams?: boolean;
+  /** Append the next server page instead of replacing the bucket. */
+  append?: boolean;
+}
+
+function listBucket(filter: McpListFilter): ConnectorListBucket {
+  return isMcpMineFilter(filter) ? 'mine' : 'catalog';
+}
+
+function metaFromResponse(response: CatalogItems<ConnectorSummary>): ConnectorListMeta {
+  const page = response as unknown as Partial<ConnectorListMeta>;
+  return {
+    total: typeof page.total === 'number' ? page.total : response.length,
+    page: typeof page.page === 'number' ? page.page : 1,
+    pageSize: typeof page.pageSize === 'number' ? page.pageSize : response.length,
+    hasMore: page.hasMore === true,
+    degraded: page.degraded === true,
+    truncated: page.truncated === true,
+    categories: Array.isArray(page.categories) ? page.categories : [],
+  };
+}
+
+function metaSignature(meta: ConnectorListMeta): string {
+  return [
+    meta.total,
+    meta.page,
+    meta.pageSize,
+    meta.hasMore ? '1' : '0',
+    meta.degraded ? '1' : '0',
+    meta.truncated ? '1' : '0',
+    meta.categories.map((entry) => `${entry.category}:${entry.count}`).join(','),
+  ].join('|');
+}
+
+function mergeCatalogPages(existing: ConnectorSummary[], fresh: ConnectorSummary[]): ConnectorSummary[] {
+  const seen = new Set<string>();
+  const merged: ConnectorSummary[] = [];
+  for (const item of [...existing, ...fresh]) {
+    const key = item.id || item.runtimePackageName;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+
+export interface ConnectorBatchResult {
+  id: string;
+  ok: boolean;
+  skipped?: boolean;
+  code?: string;
+  error?: string;
+}
+
 interface ConnectorState {
   builtinConnectors: ConnectorSummary[];
   myConnectors: ConnectorSummary[];
@@ -72,13 +193,42 @@ interface ConnectorState {
   // "解绑"（disconnect 也置 busy）时同样显示"连接中"会误导用户，见 mcpState.ts busyLabelKey。
   // 2026-08-17：'delete' 取值随 deleteConnector action 一并删除，不再有"删除中"这个分支。
   busyMap: Record<string, McpBusyKind | undefined>;
+  /** Last catalogue source_id used for filter=hub/builtin (enterprise multi-source). */
+  catalogSourceId: string | null;
+  /** Server paging/facet metadata per list bucket. */
+  listMeta: Record<ConnectorListBucket, ConnectorListMeta>;
+  /** Last query per bucket; silent polling reuses it so pagination is preserved. */
+  listParams: Record<ConnectorListBucket, CatalogListParams>;
 
-  loadList: (filter: 'builtin' | 'local', options?: { silent?: boolean }) => Promise<void>;
-  loadDetail: (name: string, options?: { refresh?: boolean }) => Promise<void>;
-  installPackage: (assetId: string) => Promise<ConnectorInstallResponse | null>;
-  uninstallPackage: (identifier: string) => Promise<boolean>;
+  loadList: (
+    filter: McpListFilter,
+    options?: ConnectorListOptions,
+  ) => Promise<boolean>;
+  loadDetail: (
+    name: string,
+    options?: { refresh?: boolean; sourceId?: string; id?: string },
+  ) => Promise<void>;
+  /** Merge catalogue/search hits into the lookup view used by detail pages. */
+  rememberConnectors: (items: ConnectorSummary[]) => void;
+  installPackage: (
+    assetId: string,
+    options?: { sourceId?: string; versionId?: string; packageName?: string },
+  ) => Promise<ConnectorInstallResponse | null>;
+  uninstallPackage: (
+    identifier: string,
+    options?: { sourceId?: string },
+  ) => Promise<boolean>;
+  /** Batch uninstall; returns per-item results from the server. */
+  uninstallPackages: (
+    ids: string[],
+    options?: { sourceId?: string },
+  ) => Promise<ConnectorUninstallResult[]>;
   connect: (name: string) => Promise<ConnectorConnectResponse | null>;
   disconnect: (name: string) => Promise<void>;
+  /** Batch enable: connect each name sequentially, skipping already-connected ones. */
+  connectMany: (names: string[]) => Promise<ConnectorBatchResult[]>;
+  /** Batch disable: disconnect each name sequentially, skipping already-disconnected ones. */
+  disconnectMany: (names: string[]) => Promise<ConnectorBatchResult[]>;
   // 2026-08-17：deleteConnector（mcp.delete_custom，彻底删除自定义 MCP）的 UI 入口一度在
   // McpDetailPage 整体移除，这个 action 当时随之删除。2026-08-19 用户明确要求恢复：详情页断联态
   // （customize 且未连接）的"卸载"按钮要走真删除，不能只是再调一次 disconnect——那样"卸载"这个
@@ -87,6 +237,7 @@ interface ConnectorState {
   deleteConnector: (name: string) => Promise<boolean>;
   // 取代旧版 authComplete：一次 hold-open 请求等到最终结果，调用方（CliAuthModal）不用再自己轮询。
   waitAuth: (name: string, stepIndex: number) => Promise<ConnectorConnectResponse | null>;
+  startOAuth: (name: string) => Promise<ConnectorConnectResponse | null>;
   cancelConnectAction: (name: string) => Promise<void>;
   // 插"连接中"占位卡片（同步，调用方不 await 也能立刻看到）→ 长 RPC（mcp.register_custom
   // 内部"写配置→探活→注册"，hold 住到探活完成，最长 10min，见 MCP 接口文档 §5.6）在后台跑
@@ -107,7 +258,10 @@ interface ConnectorState {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    timeoutS?: number | null;
+    dynamicTokenUrl?: string | null;
+    sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
@@ -152,44 +306,98 @@ function mergeByName(existing: ConnectorSummary[], fresh: ConnectorSummary[]): C
   return Array.from(map.values());
 }
 
-// connect/disconnect/enable/disable/registerCustom 成功后，name 对应的 detail 缓存（含 tools）
-// 必须失效——见文档 §5.2.1，这几个操作都可能改变已连接态/enabled/tools 可见性。
-function invalidateDetail(detailCache: Record<string, ConnectorDetail>, name: string): Record<string, ConnectorDetail> {
-  if (!(name in detailCache)) return detailCache;
-  const next = { ...detailCache };
-  delete next[name];
-  return next;
+// Enterprise catalogue show is scoped by source_id; same package name from two
+// sources must not share one cache slot. Personal / customize omit sourceId → bare name.
+export function detailCacheKey(name: string, sourceId?: string | null): string {
+  const id = String(name || '').trim();
+  const src = (typeof sourceId === 'string' ? sourceId : '').trim();
+  return src ? `${src}:${id}` : id;
 }
 
-// 2026-08-20 MCP 连接错误提示友好化（见 MCP连接错误提示友好化-接口对接说明.md）：CLI 驱动型
-// MCP（飞书/钉钉/企微等）连接失败时，后端在 mcp.connect/mcp.wait_auth 的 ok:false payload 里新增
-// code（MCP_RUNTIME_MISSING/MCP_INSTALL_NETWORK/MCP_CLI_INCOMPLETE 三种可分类失败）+ runtime +
-// install_cmd 结构化字段，替代原来直接透传的底层报错串（如 `[WinError 2]`）。这里按 code 选 i18n
-// key 拼出用户可读文案；非这三种 code（如 MCP_BAD_REQUEST、非 CLI 路径失败）走 error.message 兜底，
-// 不受影响。只有 connect/waitAuth 两个 action 的 catch 分支会用到——文档明确只有这两个 RPC 的 CLI
-// 边界失败会下发新字段，disconnect/deleteConnector/registerCustom 等不受影响。
+// connect/disconnect/enable/disable/registerCustom 成功后，name 对应的 detail 缓存（含 tools）
+// 必须失效——见文档 §5.2.1，这几个操作都可能改变已连接态/enabled/tools 可见性。
+// Drop every source-scoped variant (`name` and `*:name`) — callers often only know runtime name.
+function invalidateDetail(detailCache: Record<string, ConnectorDetail>, name: string): Record<string, ConnectorDetail> {
+  const wanted = String(name || '').trim();
+  if (!wanted) return detailCache;
+  const suffix = `:${wanted}`;
+  let changed = false;
+  const next = { ...detailCache };
+  for (const key of Object.keys(next)) {
+    if (key === wanted || key.endsWith(suffix)) {
+      delete next[key];
+      changed = true;
+    }
+  }
+  return changed ? next : detailCache;
+}
+
+// 2026-08-20 MCP 连接错误提示友好化：CLI 型 MCP 失败时后端下发
+// code（MCP_RUNTIME_MISSING 等四种）+ runtime + install_cmd；这里按 code
+// 映射 i18n 文案，其余错误回退 error.message。
+// mcp.install 内联的 connect_failed 复用同一套映射。
 const RUNTIME_LABELS: Record<string, string> = { node: 'Node.js', python: 'Python' };
 
-function friendlyCliError(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  const code = (error as WebError).code;
-  const payload = (error as WebError).payload as { runtime?: string; install_cmd?: string } | undefined;
-  const runtime = payload?.runtime ?? '';
-  const label = (runtime && RUNTIME_LABELS[runtime]) || runtime;
-  const installCmd = payload?.install_cmd ?? '';
+interface McpFailureFields {
+  code?: string;
+  runtime?: string;
+  installCmd?: string;
+  command?: string;
+  status?: string;
+  message?: string;
+}
 
-  if (code === 'MCP_RUNTIME_MISSING') {
+function friendlyMcpFailure(fields: McpFailureFields): string {
+  const runtime = fields.runtime ?? '';
+  const label = (runtime && RUNTIME_LABELS[runtime]) || runtime;
+  const installCmd = fields.installCmd ?? '';
+
+  if (fields.code === 'MCP_RUNTIME_MISSING') {
     return label
       ? i18n.t('connectorMarket.errors.runtimeMissingNamed', { runtime: label })
       : i18n.t('connectorMarket.errors.runtimeMissing');
   }
-  if (code === 'MCP_INSTALL_NETWORK') return i18n.t('connectorMarket.errors.installNetwork');
-  if (code === 'MCP_CLI_INCOMPLETE') {
+  if (fields.code === 'MCP_INSTALL_NETWORK') return i18n.t('connectorMarket.errors.installNetwork');
+  if (fields.code === 'MCP_INSTALL_SCRIPT_DEP') {
+    return i18n.t('connectorMarket.errors.installScriptDep');
+  }
+  if (fields.code === 'MCP_CLI_INCOMPLETE') {
     return installCmd
       ? i18n.t('connectorMarket.errors.cliIncompleteNamed', { command: installCmd })
       : i18n.t('connectorMarket.errors.cliIncomplete');
   }
-  return error.message; // 兜底：非 CLI 边界失败，展示原文
+  // Probe/preflight failures: the backend classifies them into codes; map to
+  // actionable text instead of showing its raw generic message.
+  if (fields.code === 'MCP_AUTH_REJECTED') return i18n.t('connectorMarket.errors.authRejected');
+  if (fields.code === 'MCP_CREDENTIALS_INVALID') return i18n.t('connectorMarket.errors.credentialsInvalid');
+  if (fields.code === 'MCP_AUTH_FAILED') return i18n.t('connectorMarket.errors.authTimeout');
+  if (fields.code === 'MCP_HTTP_ERROR') {
+    return i18n.t('connectorMarket.errors.httpError', { status: fields.status ?? '' });
+  }
+  if (fields.code === 'MCP_CONNECT_TIMEOUT') return i18n.t('connectorMarket.errors.connectTimeout');
+  if (fields.code === 'MCP_UNREACHABLE') return i18n.t('connectorMarket.errors.unreachable');
+  if (fields.code === 'MCP_COMMAND_NOT_FOUND') {
+    return i18n.t('connectorMarket.errors.commandNotFound', { command: fields.command ?? '' });
+  }
+  if (fields.code === 'MCP_HANDSHAKE_FAILED') return i18n.t('connectorMarket.errors.handshakeFailed');
+  if (fields.code === 'MCP_INVALID_CONFIG') return i18n.t('connectorMarket.errors.invalidConfig');
+  if (fields.code === 'MCP_CONNECT_FAILED') return i18n.t('connectorMarket.errors.connectFailed');
+  return fields.message ?? ''; // 兜底：非 CLI 边界失败，展示原文
+}
+
+function friendlyCliError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const payload = (error as WebError).payload as
+    | { runtime?: string; install_cmd?: string; command?: string; status?: string }
+    | undefined;
+  return friendlyMcpFailure({
+    code: (error as WebError).code,
+    runtime: payload?.runtime,
+    installCmd: payload?.install_cmd,
+    command: payload?.command,
+    status: payload?.status,
+    message: error.message,
+  });
 }
 
 // 连接、断开或删除完成后补一次快速刷新，将乐观更新校准为后端真实状态。
@@ -203,12 +411,16 @@ function friendlyCliError(error: unknown): string {
 let quickRefreshTimer: number | null = null;
 const QUICK_REFRESH_DELAY_MS = 1500;
 
+function catalogListFilter(): 'plaza' {
+  return equipmentListFilter('mcp', 'catalog');
+}
+
 function scheduleQuickRefresh(get: () => ConnectorState): void {
   if (quickRefreshTimer !== null) window.clearTimeout(quickRefreshTimer);
   quickRefreshTimer = window.setTimeout(() => {
     quickRefreshTimer = null;
-    void get().loadList('builtin', { silent: true });
-    void get().loadList('local', { silent: true });
+    void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
+    void get().loadList('mine', { silent: true, reuseParams: true });
   }, QUICK_REFRESH_DELAY_MS);
 }
 
@@ -220,7 +432,33 @@ function scheduleQuickRefresh(get: () => ConnectorState): void {
 // 用一个按 filter 自增的序号给每次调用打标记，只有当前仍是"这个 filter 最后一次发起的调用"，
 // 它的结果（无论成功失败）才允许写入 state；比它更晚发起的调用已经存在，说明这次结果已经过时，
 // 直接丢弃、不覆盖任何东西——不管这次结果本身是好是坏。
-const listRequestSeq: Record<'builtin' | 'local', number> = { builtin: 0, local: 0 };
+const listRequestSeq: Record<ConnectorListBucket, number> = { catalog: 0, mine: 0 };
+
+// 静默轮询仅校准：内容与 cache 元数据都没变时保留原数组，避免整表重渲染。
+// cache 仍参与比较，否则刷新完成/失败时 CatalogCacheNotice 拿不到最新状态。
+function connectorListSignature(items: ConnectorSummary[]): string {
+  return items
+    .map((item) => [
+      item.id,
+      item.runtimePackageName,
+      item.displayName,
+      item.description,
+      item.category,
+      item.connectionState,
+      item.integrationType,
+      item.hasBundledSkills ? '1' : '0',
+      item.installed ? '1' : '0',
+      item.source,
+      item.version ?? '',
+      item.icon ?? '',
+      (item.tags ?? []).join(','),
+    ].join('\u0001'))
+    .join('\u0002');
+}
+
+function connectorCacheSignature(items: ConnectorSummary[]): string {
+  return JSON.stringify((items as CatalogItems<ConnectorSummary>).cache ?? null);
+}
 
 export const useConnectorStore = create<ConnectorState>((set, get) => ({
   builtinConnectors: [],
@@ -232,56 +470,200 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
   successMessage: null,
   noticeMessage: null,
   busyMap: {},
+  catalogSourceId: null,
+  listMeta: {
+    catalog: { ...EMPTY_CONNECTOR_LIST_META },
+    mine: { ...EMPTY_CONNECTOR_LIST_META },
+  },
+  listParams: { catalog: {}, mine: {} },
 
   // silent=true 仅用于安装/连接后的快速校准，不改变页面的加载状态。
   loadList: async (filter, options) => {
     const silent = options?.silent ?? false;
-    const mySeq = ++listRequestSeq[filter];
+    const append = options?.append === true;
+    const bucket = listBucket(filter);
+    const catalog = bucket === 'catalog';
+    const explicitSourceId =
+      typeof options?.sourceId === 'string' ? options.sourceId.trim() : '';
+    const sourceId = catalog
+      ? explicitSourceId || get().catalogSourceId || undefined
+      : undefined;
+    // Enterprise catalogue (hub) must send source_id; skip until a source is chosen.
+    if (catalog && isEnterprise() && !sourceId) {
+      if (!silent) set({ isLoading: false });
+      return true;
+    }
+    const mySeq = ++listRequestSeq[bucket];
     const requestScope = catalogScope();
-    if (!silent) set({ isLoading: true, error: null });
-    try {
-      const response = await connectorApi.list(filter);
-      if (requestScope !== catalogScope()) return;
-      scheduleCatalogRefresh('connectorStore.ts:' + filter, response.cache, () => { void get().loadList(filter, { silent: true }); }, () => listRequestSeq[filter] === mySeq);
-      if (listRequestSeq[filter] !== mySeq) return; // 已有更新的同 filter 调用发起过，这次结果作废
-      const fresh = response;
+    const currentMeta = get().listMeta[bucket];
+    const reuse = options?.reuseParams === true || append;
+    const baseParams = options?.params
+      ?? (reuse ? get().listParams[bucket] ?? {} : {});
+    // Non-market consumers keep the legacy full list by omitting paging; reusing
+    // an empty bucket must not silently switch it to page 1.
+    const paged = options?.params !== undefined
+      || append
+      || (options?.reuseParams === true && Object.keys(baseParams).length > 0);
+    const requestParams: CatalogListParams = {
+      ...baseParams,
+      filter: baseParams.filter ?? filter,
+      ...(paged
+        ? {
+            page: append ? (currentMeta.page || 1) + 1 : (baseParams.page ?? 1),
+            page_size: baseParams.page_size ?? currentMeta.pageSize ?? 20,
+          }
+        : {}),
+    };
+    if (!silent && !append) {
       set((state) => ({
-        connectors: mergeByName(state.connectors, fresh),
-        ...(filter === 'builtin' ? { builtinConnectors: fresh } : { myConnectors: fresh }),
-        isLoading: false,
+        isLoading: true,
+        error: null,
+        // A pending page 1 must not be raced by an append against the old window.
+        listMeta: {
+          ...state.listMeta,
+          [bucket]: { ...EMPTY_CONNECTOR_LIST_META },
+        },
       }));
-    } catch (error) {
-      if (listRequestSeq[filter] !== mySeq) return;
-      if (silent) return;
-      set({
-        isLoading: false,
-        error: error instanceof Error ? error.message : String(error),
+    }
+    try {
+      const response = await connectorApi.list(requestParams, '', {
+        sourceId,
+        refresh: options?.refresh === true,
       });
+      if (requestScope !== catalogScope()) return true;
+      scheduleCatalogRefresh(
+        'connectorStore.ts:' + bucket,
+        response.cache,
+        () => {
+          void get().loadList(filter, { silent: true, sourceId, reuseParams: true });
+        },
+        () => listRequestSeq[bucket] === mySeq,
+      );
+      if (listRequestSeq[bucket] !== mySeq) return true; // 已有更新的同 bucket 调用发起过，这次结果作废
+      const fresh = response;
+      const nextMeta = metaFromResponse(response);
+      if (silent && !append) {
+        const current = catalog ? get().builtinConnectors : get().myConnectors;
+        if (
+          connectorListSignature(current) === connectorListSignature(fresh)
+          && connectorCacheSignature(current) === connectorCacheSignature(fresh)
+          && metaSignature(get().listMeta[bucket]) === metaSignature(nextMeta)
+        ) {
+          // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
+          if (get().isLoading) set({ isLoading: false });
+          if (!catalog) seedDefaultPresetMcps(current);
+          return true;
+        }
+      }
+      set((state) => {
+        const previous = catalog ? state.builtinConnectors : state.myConnectors;
+        const items = append
+          ? mergeCatalogPages(previous, fresh)
+          : silent && requestParams.page && requestParams.page > 1
+            ? replaceCatalogPage(previous, fresh, requestParams.page, requestParams.page_size ?? nextMeta.pageSize)
+            : fresh;
+        return {
+          connectors: mergeByName(state.connectors, fresh),
+          ...(catalog ? { builtinConnectors: items } : { myConnectors: items }),
+          listMeta: { ...state.listMeta, [bucket]: nextMeta },
+          listParams: paged
+            ? { ...state.listParams, [bucket]: requestParams }
+            : state.listParams,
+          ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
+          isLoading: false,
+        };
+      });
+      if (!catalog) seedDefaultPresetMcps(fresh);
+      return true;
+    } catch (error) {
+      if (listRequestSeq[bucket] !== mySeq) return true;
+      if (!silent) {
+        set({
+          isLoading: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
     }
   },
 
   loadDetail: async (name: string, options) => {
-    if (!options?.refresh && get().detailCache[name]) return;
+    // Only fall back to catalogSourceId when the caller omitted sourceId entirely.
+    // Explicit `sourceId: undefined` (customize edit) must stay unscoped so the
+    // cache key stays a bare name and does not collide with a prior catalogue tab.
+    const sourceId =
+      options != null && Object.prototype.hasOwnProperty.call(options, 'sourceId')
+        ? (typeof options.sourceId === 'string' && options.sourceId.trim()) || undefined
+        : get().catalogSourceId || undefined;
+    const cacheKey = detailCacheKey(name, sourceId);
+    if (!options?.refresh && get().detailCache[cacheKey]) return;
+    const showId =
+      (typeof options?.id === 'string' && options.id.trim()) || name;
     try {
-      const detail = await connectorApi.show(name);
+      const detail = await connectorApi.show(showId, { sourceId });
       set((state) => ({
-        detailCache: { ...state.detailCache, [name]: detail },
+        detailCache: { ...state.detailCache, [cacheKey]: detail },
       }));
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
     }
   },
 
-  installPackage: async (assetId: string) => {
+  rememberConnectors: (items) => {
+    if (!items.length) return;
+    set((state) => ({
+      connectors: mergeByName(state.connectors, items),
+    }));
+  },
+
+  installPackage: async (assetId: string, options) => {
     if (get().busyMap[assetId]) return null;
     set((state) => ({
       busyMap: { ...state.busyMap, [assetId]: 'install' },
       error: null,
     }));
     try {
-      const response = await connectorApi.install(assetId);
+      const sourceId =
+        (typeof options?.sourceId === 'string' && options.sourceId.trim()) ||
+        get().catalogSourceId ||
+        undefined;
+      const versionId =
+        typeof options?.versionId === 'string' ? options.versionId.trim() : '';
+      const packageName =
+        typeof options?.packageName === 'string' ? options.packageName.trim() : '';
+      // Enterprise may still resolve version/package from the in-memory catalogue
+      // card when the caller only passed assetId (quick actions / pending flow).
+      const catalogHint =
+        !versionId || !packageName
+          ? [...get().connectors, ...get().builtinConnectors, ...get().myConnectors].find(
+              (item) => item.id === assetId || item.hubAssetId === assetId,
+            )
+          : undefined;
+      const resolvedVersionId = versionId || catalogHint?.version?.trim() || undefined;
+      const resolvedPackageName =
+        packageName ||
+        catalogHint?.runtimePackageName?.trim() ||
+        catalogHint?.name?.trim() ||
+        undefined;
+      const response = await connectorApi.install(assetId, {
+        sourceId,
+        versionId: resolvedVersionId,
+        packageName: resolvedPackageName,
+      });
       const runtimeName = response.item.name;
       const connectResult = response.connect;
+      // mcp.install 下载成功后内联 connect；connect_failed 需转成可见错误态，
+      // 否则卡片停在未连接且无重试入口（如钉钉缺少 CLI）。
+      const connectFailed = connectResult?.type === 'connect_failed';
+      let connectState: ConnectorSummary['connectionState'] | null = null;
+      let successMessage: string | null = successKey.mcpInstalled;
+      if (connectResult?.type === 'connected') {
+        connectState = 'connected';
+        successMessage = successKey.mcpConnected;
+      } else if (connectFailed) {
+        connectState = 'error';
+        successMessage = null;
+      }
       const patchInstalled = (items: ConnectorSummary[]) =>
         items.map((item) =>
           item.id === assetId || item.runtimePackageName === runtimeName
@@ -290,7 +672,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
                 name: runtimeName,
                 runtimePackageName: runtimeName,
                 installed: true,
-                connectionState: connectResult?.type === 'connected' ? 'connected' : item.connectionState,
+                connectionState: connectState ?? item.connectionState,
               }
             : item,
         );
@@ -300,10 +682,26 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         myConnectors: patchInstalled(state.myConnectors),
         detailCache: invalidateDetail(state.detailCache, runtimeName),
         busyMap: { ...state.busyMap, [assetId]: undefined },
-        successMessage: connectResult?.type === 'connected' ? successKey.mcpConnected : successKey.mcpInstalled,
+        successMessage,
+        ...(connectFailed
+          ? {
+              error: friendlyMcpFailure({
+                code: connectResult.code,
+                runtime: connectResult.runtime,
+                installCmd: connectResult.installCmd,
+                command: connectResult.command,
+                status: connectResult.status,
+                message: connectResult.error,
+              }),
+            }
+          : {}),
       }));
-      void get().loadList('builtin', { silent: true });
-      void get().loadList('local', { silent: true });
+      // 连接失败时保持 error 态（按钮「重试」）直到用户再次操作：立刻回拉 list 会拿到
+      // 后端的 disconnected 快照，把刚写下的失败态覆盖掉，失败反馈就消失了。
+      if (!connectFailed) {
+        void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
+        void get().loadList('mine', { silent: true, reuseParams: true });
+      }
       return response;
     } catch (error) {
       set((state) => ({
@@ -315,25 +713,36 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     }
   },
 
-  uninstallPackage: async (identifier: string) => {
+  uninstallPackage: async (identifier: string, options?: { sourceId?: string }) => {
+    if (get().busyMap[identifier]) return false;
     set((state) => ({
       busyMap: { ...state.busyMap, [identifier]: 'uninstall' },
       error: null,
       noticeMessage: null,
     }));
     try {
-      const response = await connectorApi.uninstall(identifier);
-      const assetId = response.item.id;
-      const runtimeName = response.item.name;
+      const response = await connectorApi.uninstall(identifier, options);
+      // 二期 uninstall 改批量响应：单条调用结果在 results[0]，兼容旧版仍带 item 的后端。
+      const result =
+        response.results?.find((entry) => entry.id === identifier || entry.package_name === identifier) ??
+        response.results?.[0];
+      if (response.item === undefined && result && !result.ok) {
+        throw new Error(result.error || result.code || i18n.t('connectorMarket.toast.mcpUninstallFailed'));
+      }
+      const assetId = response.item?.id ?? result?.id ?? identifier;
+      const runtimeName = response.item?.name ?? result?.package_name ?? identifier;
+      // The payload flag covers the whole request; a per-item applied=false means the
+      // runtime still holds the old MCP even though the package is gone.
+      const applied = response.applied !== false && result?.applied !== false;
       const keepCatalogCard = (item: ConnectorSummary) =>
         item.id === assetId || item.runtimePackageName === runtimeName
           ? { ...item, installed: false, connectionState: 'disconnected' as const }
           : item;
       set((state) => {
-        const detailCache = { ...state.detailCache };
-        delete detailCache[identifier];
-        delete detailCache[assetId];
-        delete detailCache[runtimeName];
+        let detailCache = state.detailCache;
+        detailCache = invalidateDetail(detailCache, identifier);
+        detailCache = invalidateDetail(detailCache, assetId);
+        detailCache = invalidateDetail(detailCache, runtimeName);
         return {
           connectors: state.connectors.map(keepCatalogCard),
           builtinConnectors: state.builtinConnectors.map(keepCatalogCard),
@@ -343,13 +752,13 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
           detailCache,
           busyMap: { ...state.busyMap, [identifier]: undefined },
           successMessage: successKey.mcpUninstalled,
-          noticeMessage: response.applied
+          noticeMessage: applied
             ? null
-            : response.error || i18n.t('connectorMarket.toast.mcpUninstallPendingReload'),
+            : result?.error || response.error || i18n.t('connectorMarket.toast.mcpUninstallPendingReload'),
         };
       });
-      void get().loadList('builtin', { silent: true });
-      void get().loadList('local', { silent: true });
+      void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
+      void get().loadList('mine', { silent: true, reuseParams: true });
       return true;
     } catch (error) {
       set((state) => ({
@@ -357,6 +766,76 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         error: error instanceof Error ? error.message : String(error),
       }));
       return false;
+    }
+  },
+
+  uninstallPackages: async (ids, options) => {
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (!unique.length) return [];
+    set((state) => {
+      const busyMap = { ...state.busyMap };
+      for (const id of unique) busyMap[id] = 'uninstall';
+      return { busyMap, error: null, noticeMessage: null };
+    });
+    try {
+      const response = await connectorApi.uninstall(unique, options);
+      const results = response.results ?? [];
+      const removed = new Set(
+        results.filter((entry) => entry.ok).flatMap((entry) => [entry.id, entry.package_name ?? '']),
+      );
+      // Older single-response backends carry no results; treat the request as all-or-nothing.
+      if (!results.length && response.item) {
+        removed.add(response.item.id);
+        removed.add(response.item.name);
+      }
+      const isRemoved = (item: ConnectorSummary) => removed.has(item.id) || removed.has(item.runtimePackageName);
+      const failed = results.filter((entry) => !entry.ok);
+      const pendingRuntime = results.filter((entry) => entry.ok && entry.applied === false);
+      // Failures must surface as errors, not as the green "uninstalled" toast.
+      const failureText = failed.length
+        ? failed
+            .map((entry) => `${entry.package_name || entry.id}: ${entry.error || entry.code || ''}`)
+            .join('; ')
+        : null;
+      const pendingText = pendingRuntime.length
+        ? pendingRuntime
+            .map((entry) => `${entry.package_name || entry.id}: ${entry.error || ''}`)
+            .join('; ')
+        : null;
+      const keepCatalogCard = (item: ConnectorSummary) =>
+        isRemoved(item)
+          ? { ...item, installed: false, connectionState: 'disconnected' as const }
+          : item;
+      set((state) => {
+        let detailCache = state.detailCache;
+        for (const entry of results) {
+          if (!entry.ok) continue;
+          detailCache = invalidateDetail(detailCache, entry.id);
+          if (entry.package_name) detailCache = invalidateDetail(detailCache, entry.package_name);
+        }
+        const busyMap = { ...state.busyMap };
+        for (const id of unique) delete busyMap[id];
+        return {
+          connectors: state.connectors.map(keepCatalogCard),
+          builtinConnectors: state.builtinConnectors.map(keepCatalogCard),
+          myConnectors: state.myConnectors.filter((item) => !isRemoved(item)),
+          detailCache,
+          busyMap,
+          successMessage: removed.size && !failed.length ? successKey.mcpUninstalled : null,
+          error: failureText,
+          noticeMessage: pendingText,
+        };
+      });
+      void get().loadList(catalogListFilter(), { silent: true, reuseParams: true });
+      void get().loadList('mine', { silent: true, reuseParams: true });
+      return results;
+    } catch (error) {
+      set((state) => {
+        const busyMap = { ...state.busyMap };
+        for (const id of unique) delete busyMap[id];
+        return { busyMap, error: error instanceof Error ? error.message : String(error) };
+      });
+      return unique.map((id) => ({ id, ok: false, error: String(error) }));
     }
   },
 
@@ -423,7 +902,58 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     }
   },
 
+  disconnectMany: async (names) => {
+    const unique = Array.from(new Set(names.filter(Boolean)));
+    const results: ConnectorBatchResult[] = [];
+    for (const name of unique) {
+      const current = get().connectors.find((connector) => connector.name === name)?.connectionState;
+      if (current !== 'connected' && current !== 'connecting') {
+        results.push({ id: name, ok: true, skipped: true });
+        continue;
+      }
+      await get().disconnect(name);
+      const next = get().connectors.find((connector) => connector.name === name)?.connectionState;
+      results.push(
+        next === 'disconnected'
+          ? { id: name, ok: true }
+          : { id: name, ok: false, code: 'MCP_DISCONNECT_FAILED', error: get().error ?? '' },
+      );
+    }
+    return results;
+  },
+
+  connectMany: async (names) => {
+    const unique = Array.from(new Set(names.filter(Boolean)));
+    const results: ConnectorBatchResult[] = [];
+    for (const name of unique) {
+      const current = get().connectors.find((connector) => connector.name === name)?.connectionState;
+      if (current === 'connected') {
+        results.push({ id: name, ok: true, skipped: true });
+        continue;
+      }
+      const response = await get().connect(name);
+      if (!response) {
+        results.push({ id: name, ok: false, error: get().error ?? '' });
+      } else if (response.credentialsRequired || response.type === 'auth_required') {
+        results.push({ id: name, ok: false, code: 'MCP_AUTH_REQUIRED', error: '' });
+      } else {
+        results.push({ id: name, ok: response.type === 'connected' });
+      }
+    }
+    // Batch connect has no per-card auth modal; surface the unfinished items once.
+    const failed = results.filter((entry) => !entry.ok);
+    if (failed.length) {
+      set({
+        error: i18n.t('connectorMarket.toast.batchConnectIncomplete', {
+          names: failed.map((entry) => entry.id).join(', '),
+        }),
+      });
+    }
+    return results;
+  },
+
   deleteConnector: async (name: string) => {
+    if (get().busyMap[name]) return false;
     set((state) => ({
       busyMap: { ...state.busyMap, [name]: 'delete' },
       error: null,
@@ -469,6 +999,20 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       }
       scheduleQuickRefresh(get);
       return response;
+    } catch (error) {
+      set((state) => ({
+        ...patchConnectionAll(state, name, 'error'),
+        busyMap: { ...state.busyMap, [name]: undefined },
+        error: friendlyCliError(error),
+      }));
+      scheduleQuickRefresh(get);
+      return null;
+    }
+  },
+
+  startOAuth: async (name: string) => {
+    try {
+      return await connectorApi.startOAuth(name);
     } catch (error) {
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
@@ -551,15 +1095,15 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set({
         successMessage: connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated,
       });
-      void get().loadList('local');
+      void get().loadList('mine', { reuseParams: true });
       return response;
     } catch (error) {
       set((state) => ({
         connectors: patchConnection(state.connectors, params.name, 'error'),
         myConnectors: patchConnection(state.myConnectors, params.name, 'error'),
-        error: error instanceof Error ? error.message : String(error),
+        error: friendlyCliError(error),
       }));
-      void get().loadList('local');
+      void get().loadList('mine', { reuseParams: true });
       return null;
     }
   },
@@ -591,7 +1135,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
       set((state) => ({
         ...patchConnectionAll(state, name, 'error'),
         busyMap: { ...state.busyMap, [name]: undefined },
-        error: error instanceof Error ? error.message : String(error),
+        error: friendlyCliError(error),
       }));
       scheduleQuickRefresh(get);
       return null;

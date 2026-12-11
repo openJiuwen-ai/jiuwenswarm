@@ -155,7 +155,8 @@ function applyTodoPayload(tasks: Map<string, SubagentTask>, toolName: string, pa
     : toolName.includes('complete')
       ? 'result'
       : 'update';
-  for (const entry of taskEntries(payload.tasks ?? payload.todos)) applyTaskEntry(tasks, entry, atMs, source);
+  // `tasks` is the todo_create input key used by sessions recorded before it was renamed to `todos`.
+  for (const entry of taskEntries(payload.todos ?? payload.tasks)) applyTaskEntry(tasks, entry, atMs, source);
   if (typeof payload.task_id !== 'string') return;
   if (toolName.includes('remove')) {
     tasks.delete(payload.task_id);
@@ -187,7 +188,20 @@ export function extractSubagentTasks(activities: SubagentActivity[]): SubagentTa
     }
     if (activity.kind === 'tool_result') {
       const operation = activity.tool_call_id ? pendingOperations.get(activity.tool_call_id) : undefined;
-      if (isSuccessfulTodoResult(activity.summary)) {
+      if ((operation?.toolName ?? toolName) === 'todo_write') {
+        const snapshot = activity.todo_snapshot ?? payload?.todos;
+        if (Array.isArray(snapshot)) {
+          const orderedTasks = new Map<string, SubagentTask>();
+          for (const entry of taskEntries(snapshot)) {
+            if (entry.status === 'cancelled' || typeof entry.id !== 'string') continue;
+            const previous = tasks.get(entry.id);
+            if (previous) orderedTasks.set(entry.id, previous);
+            applyTaskEntry(orderedTasks, entry, activity.at_ms, 'result');
+          }
+          tasks.clear();
+          for (const [id, task] of orderedTasks) tasks.set(id, task);
+        }
+      } else if (isSuccessfulTodoResult(activity.summary)) {
         if (operation) applyTodoPayload(tasks, operation.toolName, operation.payload, activity.at_ms);
         applyTaskResultLines(tasks, activity.summary, activity.at_ms);
       }

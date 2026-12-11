@@ -1,12 +1,16 @@
+import { generateUuidV4 } from '../utils/uuid';
 import { webClient } from '../services/webClient';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { assetPublishApi } from '../services/assetPublishApi';
+import { assetPublishApi, type PublishAuthMode } from '../services/assetPublishApi';
 import {
   createCommitAttempt,
   publishTimestamp,
-  publishOutcome,
+  isSubmissionLocked,
+  shouldPollPublish,
+  canRetrySkillPack,
   definitiveCommitRejection,
 } from '../features/assetPublishState';
+import { getValidFederationToken } from '../auth/manager/userLogin';
 import { getStoredOAuthProvider, getStoredOAuthToken } from '../utils/gitcodeOAuth';
 import { publishFailureKey } from '../features/assetPublishErrors';
 import type {
@@ -26,10 +30,23 @@ export const emptyMetadata: PublishMetadata = {
   version_desc: '',
   visibility: 'public',
 };
-const authScope = () => `${getStoredOAuthProvider()}:${getStoredOAuthToken() || ''}`;
-export function useAssetPublish(reference: AssetReference, restored?: PublishMetadata) {
+const authScope = (mode: PublishAuthMode | null, owner?: string, workspace?: string) => {
+  if (mode === null) return 'pending';
+  if (mode === 'keycloak') return JSON.stringify(['keycloak', owner, workspace]);
+  return `${getStoredOAuthProvider()}:${getStoredOAuthToken() || ''}`;
+};
+const normalizePublishMetadata = (reference: AssetReference, metadata: PublishMetadata): PublishMetadata =>
+  reference.kind === 'skillpack' ? { ...metadata, visibility: 'public' } : metadata;
+export function useAssetPublish(
+  reference: AssetReference,
+  restored?: PublishMetadata,
+  mode: PublishAuthMode | null = 'gitcode',
+  owner?: string,
+  workspace?: string,
+) {
+  const readScope = useCallback(() => authScope(mode, owner, workspace), [mode, owner, workspace]);
   const [metadata, setMetadata] = useState<PublishMetadata>(
-    restored || { ...emptyMetadata, asset_name: reference.local_id, display_name: reference.local_id },
+    normalizePublishMetadata(reference, restored || { ...emptyMetadata }),
   );
   const [targetAssetId, setTargetAssetId] = useState('');
   const [force, setForce] = useState(false);
@@ -42,19 +59,26 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
   const [records, setRecords] = useState<PublishRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [scope, setScope] = useState(authScope);
+  const [scope, setScope] = useState(readScope);
+  const readPortalCredential = useCallback(() => {
+    const credential = mode === 'keycloak' && getValidFederationToken();
+    return Boolean(credential && owner && credential.user_id === owner);
+  }, [mode, owner]);
+  const [portalCredential, setPortalCredential] = useState(readPortalCredential);
   const [attempted, setAttempted] = useState(false);
   const [submissionLocked, setSubmissionLocked] = useState(false);
+  const [retryUncertain, setRetryUncertain] = useState(false);
   const activeSubmission = useRef<{ draftId?: string; operationId?: string } | null>(null);
   const updateSubmission = useCallback((next: PublishRecord) => {
     const active = activeSubmission.current;
     if (active && !(active.operationId === next.operation_id || (active.draftId && active.draftId === next.draft_id)))
       return false;
-    const locked = ['queued', 'uploading', 'unknown'].includes(publishOutcome(next));
+    const locked = isSubmissionLocked(next);
     activeSubmission.current = locked
       ? { draftId: next.draft_id || active?.draftId, operationId: next.operation_id }
       : null;
     setSubmissionLocked(locked);
+    setRetryUncertain(false);
     setRecord(next);
     setRecords((previous) => [next, ...previous.filter((item) => item.operation_id !== next.operation_id)]);
     return true;
@@ -65,12 +89,16 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
   const attempt = useRef<ReturnType<typeof createCommitAttempt<PublishRecord>> | null>(null);
   const mounted = useRef(true);
   const current = useCallback(
-    (version: number) => mounted.current && generation.current === version && authScope() === scope,
-    [scope],
+    (version: number) => mounted.current && generation.current === version && readScope() === scope,
+    [readScope, scope],
   );
   useEffect(() => {
     mounted.current = true;
-    const sync = () => setScope(authScope());
+    const sync = () => {
+      setScope(readScope());
+      setPortalCredential(readPortalCredential());
+    };
+    sync();
     const timer = window.setInterval(sync, 500);
     window.addEventListener('oauth-callback-complete', sync);
     window.addEventListener('storage', sync);
@@ -83,17 +111,24 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
       window.removeEventListener('focus', sync);
       window.removeEventListener('oauth-callback-complete', sync);
     };
-  }, []);
+  }, [readScope, readPortalCredential]);
   const refresh = useCallback(async () => {
+    if (!mode) return;
     const version = generation.current;
     try {
-      if (!description) {
-        const next = await assetPublishApi.describe(reference);
+      if (!description || !description.can_publish) {
+        const next = await assetPublishApi.describe(reference, mode);
         if (!current(version)) return;
         setDescription(next);
-        if (!edited.current) setMetadata({ ...emptyMetadata, ...next.defaults });
+        if (!edited.current) {
+          setMetadata(normalizePublishMetadata(reference, { ...emptyMetadata, ...next.defaults }));
+        }
       }
-      const result = await assetPublishApi.records(reference);
+      if (mode === 'gitcode' && !getStoredOAuthToken()) {
+        setError('');
+        return;
+      }
+      const result = await assetPublishApi.records(reference, mode);
       if (!current(version)) return;
       setRecords(result.records || []);
       const active = activeSubmission.current;
@@ -111,7 +146,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     } catch (failure) {
       if (current(version)) setError(publishFailureKey(failure));
     }
-  }, [reference.kind, reference.local_id, current, description, updateSubmission]);
+  }, [reference.kind, reference.local_id, current, description, mode, updateSubmission]);
   useEffect(() => {
     generation.current++;
     setDraft(null);
@@ -123,42 +158,46 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     setAttempted(false);
     activeSubmission.current = null;
     setSubmissionLocked(false);
+    setRetryUncertain(false);
     attempt.current = null;
     busyRef.current = false;
     setBusy(false);
-    if (!getStoredOAuthToken()) return;
     const version = generation.current;
+    if (!mode || readScope() !== scope) return;
     assetPublishApi
-      .describe(reference)
+      .describe(reference, mode)
       .then((result) => {
         if (!current(version)) return;
         setDescription(result);
         setRecords(result.records || []);
         if (result.records?.[0]) updateSubmission(result.records[0]);
-        if (!edited.current) setMetadata({ ...emptyMetadata, ...result.defaults });
+        if (!edited.current) {
+          setMetadata(normalizePublishMetadata(reference, { ...emptyMetadata, ...result.defaults }));
+        }
         setError('');
       })
       .catch((failure) => {
         if (current(version)) setError(publishFailureKey(failure));
       });
-  }, [scope, reference.kind, reference.local_id, current, updateSubmission]);
+  }, [scope, reference.kind, reference.local_id, current, mode, readScope, updateSubmission]);
   useEffect(() => {
-    if (description || !getStoredOAuthToken()) return;
+    if (description) return;
     return webClient.onStateChange((connection) => {
       if (connection === 'ready') void refresh();
     });
   }, [description, refresh]);
   useEffect(() => {
-    if (!record || !['queued', 'uploading'].includes(record.execution_status)) return;
+    if (!mode || !record || (!shouldPollPublish(record) && !retryUncertain)) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const version = generation.current;
     const poll = async () => {
       try {
-        const next = await assetPublishApi.status(record.operation_id);
+        const next = await assetPublishApi.status(record.operation_id, mode);
         if (!stopped && current(version)) {
           updateSubmission(next);
           setError('');
+          if (!shouldPollPublish(next)) return;
         }
       } catch {
         if (!stopped && current(version)) setError('statusFailed');
@@ -170,7 +209,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
       stopped = true;
       clearTimeout(timer);
     };
-  }, [record?.operation_id, record?.execution_status, current, updateSubmission]);
+  }, [record?.operation_id, record?.execution_status, record?.stage, retryUncertain, current, mode, updateSubmission]);
   const invalidate = () => {
     if (activeSubmission.current || busyRef.current) return false;
     edited.current = true;
@@ -184,10 +223,10 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
   };
   const edit = (patch: Partial<PublishMetadata>) => {
     if (!invalidate()) return;
-    setMetadata((prev) => ({ ...prev, ...patch }));
+    setMetadata((prev) => normalizePublishMetadata(reference, { ...prev, ...patch }));
   };
   const prepare = async () => {
-    if (busyRef.current || activeSubmission.current) return;
+    if (!mode || busyRef.current || activeSubmission.current) return;
     busyRef.current = true;
     setBusy(true);
     setError('');
@@ -197,7 +236,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     attempt.current = null;
     const version = generation.current;
     try {
-      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force);
+      const result = await assetPublishApi.prepare(reference, metadata, targetAssetId, force, mode);
       if (current(version)) setDraft(result);
     } catch (failure) {
       if (current(version)) setError(publishFailureKey(failure));
@@ -209,7 +248,7 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     }
   };
   const commit = async () => {
-    if (busyRef.current || !draft?.draft_id || !draft.can_submit || draft.errors?.length || record) return;
+    if (!mode || busyRef.current || !draft?.draft_id || !draft.can_submit || draft.errors?.length || record) return;
     if (draft.expires_at && publishTimestamp(draft.expires_at) <= Date.now() && !attempt.current) {
       setError('expired');
       setDraft(null);
@@ -217,8 +256,8 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     }
     if (!attempt.current) {
       const draftId = draft.draft_id;
-      attempt.current = createCommitAttempt(crypto.randomUUID(), (requestId) =>
-        assetPublishApi.commit(draftId, requestId),
+      attempt.current = createCommitAttempt(generateUuidV4(), (requestId) =>
+        assetPublishApi.commit(draftId, requestId, mode),
       );
     }
     busyRef.current = true;
@@ -237,8 +276,18 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
       }
     } catch (failure) {
       if (current(version)) {
+        const failureKey = publishFailureKey(failure);
+        const admissionRejected = mode === 'keycloak' && [
+          'authRequired', 'publishCredentialRequired', 'publishIdentityMismatch', 'publishForbidden', 'publishModeUnsupported',
+          'publishAuthUnavailable', 'publishHubMisconfigured', 'publishAudienceMismatch',
+        ].includes(failureKey);
         const rejection = definitiveCommitRejection(failure);
-        if (rejection) {
+        if (admissionRejected) {
+          activeSubmission.current = null;
+          setSubmissionLocked(false);
+          setAttempted(false);
+          setError(failureKey);
+        } else if (rejection) {
           activeSubmission.current = null;
           setSubmissionLocked(false);
           attempt.current = null;
@@ -246,6 +295,41 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
           setDraft(null);
           setError(rejection === 'expired' ? 'expired' : 'commitRejected');
         } else setError('commitUncertain');
+      }
+    } finally {
+      if (current(version)) {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    }
+  };
+  const retrySkillPack = async () => {
+    if (mode !== 'gitcode' || reference.kind !== 'skillpack' || !record || !canRetrySkillPack(record) ||
+      !getStoredOAuthToken() || busyRef.current || activeSubmission.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError('');
+    const operationId = record.operation_id;
+    activeSubmission.current = { operationId, draftId: record.draft_id || operationId };
+    setSubmissionLocked(true);
+    const version = generation.current;
+    try {
+      // Resume the persisted plan, not a new preflight: independently uploaded
+      // members and uncertain upload IDs must remain owned by this operation.
+      const next = await assetPublishApi.commit(record.draft_id || operationId, generateUuidV4(), mode);
+      if (current(version)) updateSubmission(next);
+    } catch (failure) {
+      if (current(version)) {
+        const failureKey = publishFailureKey(failure);
+        if (definitiveCommitRejection(failure) || failureKey !== 'requestFailed') {
+          updateSubmission(record);
+          setError(failureKey);
+        } else {
+          // Keep this operation locked until its authoritative status is known.
+          // A lost retry response must not cause another plan or upload attempt.
+          setRetryUncertain(true);
+          setError('commitUncertain');
+        }
       }
     } finally {
       if (current(version)) {
@@ -279,8 +363,11 @@ export function useAssetPublish(reference: AssetReference, restored?: PublishMet
     error,
     prepare,
     commit,
+    retrySkillPack,
     refresh,
     attempted,
-    loggedIn: !!getStoredOAuthToken(),
+    loggedIn: mode === 'keycloak'
+      ? portalCredential
+      : mode === 'gitcode' && Boolean(getStoredOAuthToken()),
   };
 }

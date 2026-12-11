@@ -34,17 +34,6 @@ def _session_team_member_names(session_id: str | None) -> list[str]:
     sid = str(session_id or "").strip()
     if not sid:
         return []
-    try:
-        from jiuwenswarm.server.runtime.session.session_history import (
-            load_history_records,
-        )
-
-        history = load_history_records(sid)
-    except Exception:  # noqa: BLE001
-        return []
-    if not isinstance(history, list):
-        return []
-
     names: list[str] = []
     seen: set[str] = set()
 
@@ -57,17 +46,19 @@ def _session_team_member_names(session_id: str | None) -> list[str]:
         seen.add(name)
         names.append(name)
 
-    for record in history:
-        if not isinstance(record, dict):
-            continue
-        extra = record.get("extra")
-        event = extra.get("event") if isinstance(extra, dict) else None
-        if not isinstance(event, dict):
-            continue
-        if event.get("type") != "team.member.spawned":
-            continue
-        add_name(event.get("name"))
-        add_name(event.get("member_id"))
+    try:
+        from jiuwenswarm.server.runtime.session.session_history import iter_history_records
+
+        for record in iter_history_records(sid):
+            if not isinstance(record, dict):
+                continue
+            extra = record.get("extra")
+            event = extra.get("event") if isinstance(extra, dict) else None
+            if isinstance(event, dict) and event.get("type") == "team.member.spawned":
+                add_name(event.get("name"))
+                add_name(event.get("member_id"))
+    except Exception:  # noqa: BLE001
+        return []
     return names
 
 
@@ -421,7 +412,9 @@ def _discover_sub_agent_workspaces(session_id: str, add_root: Callable[[Any], No
     """
     from jiuwenswarm.common.utils import get_agent_workspace_dir
 
-    sub_agents_dir = get_agent_workspace_dir() / "sub_agents"
+    from jiuwenswarm.common.paths import get_sub_agents_dir
+
+    sub_agents_dir = get_sub_agents_dir()
     if not sub_agents_dir.is_dir():
         return
     prefix = f"{session_id}_sub_"

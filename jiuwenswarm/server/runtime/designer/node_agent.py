@@ -1,0 +1,1550 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Designer graph tools and media validation shared by the active team runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from jiuwenswarm.common.schema.designer_graph import (
+    NODE_ROLE_CLIP,
+    NODE_ROLE_STORYBOARD,
+    AssetRef,
+    DesignerExecutionGraph,
+    DesignerGraphNode,
+    clip_order_problems,
+    data_predecessors,
+    is_compose_sink_node,
+    node_pipeline,
+    node_role,
+)
+from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_off_loop
+from jiuwenswarm.server.runtime.designer.handlers.common import (
+    file_output_ref,
+    graph_prompt,
+    write_workspace_text,
+)
+from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext, NodeResult
+
+logger = logging.getLogger(__name__)
+
+# Roles that must emit real media (handlers are the generation backends).
+_MEDIA_MATERIALIZE_ROLES = {
+    "character",
+    "scene",
+    "clip",
+    "compose",
+    "speech",
+    "music",
+}
+_IMAGE_URI_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".jfif")
+_VIDEO_URI_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv")
+_AUDIO_URI_SUFFIXES = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg")
+
+# Role → required media family for handler materialization.
+# Clip/compose must not treat a character/scene image as "done" (agents often attach images).
+_ROLE_REQUIRED_MEDIA: dict[str, str] = {
+    "character": "image",
+    "scene": "image",
+    "clip": "video",
+    "compose": "video",
+    "speech": "audio",
+    "music": "audio",
+}
+
+
+def _ref_media_family(ref: Any) -> str | None:
+    """Return 'image' | 'video' | 'audio' if ref is real media on disk/URI, else None.
+
+    Agents often complete with ``kind=video`` / ``mime_type=video/mp4`` while the
+    URI is still a ``.md`` stub. Extension (and existing file type) must win over
+    kind/mime so handler materialization actually runs.
+    """
+    if not isinstance(ref, dict):
+        return None
+    uri = str(ref.get("uri") or "").strip()
+    uri_l = uri.lower()
+    # Markdown / text / json never count as raster or film.
+    if any(uri_l.endswith(suf) for suf in (".md", ".markdown", ".txt", ".json", ".html")):
+        return None
+    if any(uri_l.endswith(suf) for suf in _IMAGE_URI_SUFFIXES):
+        return "image"
+    if any(uri_l.endswith(suf) for suf in _VIDEO_URI_SUFFIXES):
+        path = _path_from_file_uri(uri) if uri.startswith("file:") else None
+        if path is None:
+            try:
+                path = Path(uri)
+            except Exception:  # noqa: BLE001
+                path = None
+        if path is None or not path.is_file() or path.stat().st_size < 512:
+            return None
+        return "video"
+    if any(uri_l.endswith(suf) for suf in _AUDIO_URI_SUFFIXES):
+        path = _path_from_file_uri(uri) if uri.startswith("file:") else None
+        if path is None:
+            try:
+                path = Path(uri)
+            except Exception:  # noqa: BLE001
+                path = None
+        if path is None or not path.is_file() or path.stat().st_size < 64:
+            return None
+        return "audio"
+    # workspace:// or extension-less: fall back to kind only if not a known text kind
+    kind = str(ref.get("kind") or "").lower()
+    mime = str(ref.get("mime_type") or ref.get("mimeType") or "").lower()
+    if mime.startswith("text/") or kind in {"text", "file", "markdown", "document"}:
+        return None
+    # If URI points at an on-disk file, sniff by suffix after resolving
+    path = _path_from_file_uri(uri) if uri.startswith("file:") else None
+    if path is not None and path.is_file():
+        suf = path.suffix.lower()
+        if suf in _IMAGE_URI_SUFFIXES:
+            return "image"
+        if suf in _VIDEO_URI_SUFFIXES:
+            return "video"
+        if suf in _AUDIO_URI_SUFFIXES:
+            return "audio"
+        if suf in {".md", ".markdown", ".txt", ".json"}:
+            return None
+    if mime.startswith("image/") or kind == "image":
+        return "image"
+    if mime.startswith("video/") or kind == "video":
+        # Refuse mime-only video claims without a video URI/path.
+        return None
+    if mime.startswith("audio/") or kind == "audio":
+        return None
+    return None
+
+
+def _result_has_media(result: NodeResult | None, *, required: str | None = None) -> bool:
+    """If required is set ('image'|'video'|'audio'), only that family counts."""
+    if result is None:
+        return False
+    refs: list[Any] = []
+    if result.output_ref is not None:
+        refs.append(result.output_ref)
+    refs.extend(list(result.output_refs or []))
+    for ref in refs:
+        family = _ref_media_family(ref)
+        if family is None:
+            continue
+        if required is None or family == required:
+            return True
+    return False
+
+
+def _upstream_image_uri_keys(ctx: NodeExecutionContext | None) -> set[str]:
+    """Other character/scene sheet URIs. This node's own saved image is not upstream."""
+    if ctx is None:
+        return set()
+    keys: set[str] = set()
+    own_id = str(getattr(ctx, "node_id", "") or "").strip()
+    try:
+        from jiuwenswarm.server.runtime.designer.handlers.common import (
+            node_output_image_paths,
+        )
+    except Exception:  # noqa: BLE001
+        return set()
+    graph = ctx.graph if isinstance(getattr(ctx, "graph", None), dict) else {}
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        node_id = str(node.get("id") or "").strip()
+        if not node_id or node_id == own_id:
+            continue
+        role = str(node_pipeline(node) or node_role(node) or "").strip().lower()
+        if role not in {"character", "scene"}:
+            continue
+        try:
+            paths = node_output_image_paths(ctx, node_id)
+        except Exception:  # noqa: BLE001
+            continue
+        for path in paths or []:
+            try:
+                resolved = Path(path).resolve()
+            except OSError:
+                continue
+            keys.add(resolved.as_uri().lower())
+            keys.add(str(resolved).replace("\\", "/").lower())
+            keys.add(resolved.name.lower())
+    return keys
+
+
+def _result_satisfies_required_media(
+    result: NodeResult | None,
+    node: DesignerGraphNode,
+    ctx: NodeExecutionContext | None = None,
+) -> bool:
+    """Role-aware media check: scene/character nodes need their own image, not upstream refs."""
+    required = _required_media_family(node)
+    if not _result_has_media(result, required=required):
+        return False
+    role = str(node_pipeline(node) or node_role(node) or "").strip().lower()
+    # Scene / character sheets: primary output_ref must itself be the image.
+    # Agents often attach upstream master PNGs as extra_uris while primary is .md —
+    # that must NOT count as this node producing an image.
+    if required == "image" and role in {
+        "scene",
+        "character",
+    }:
+        primary = result.output_ref if result is not None else None
+        if _ref_media_family(primary) != "image":
+            return False
+    if required != "image" or role not in {"scene", "character"}:
+        return True
+    refs: list[Any] = []
+    if result is not None and result.output_ref is not None:
+        refs.append(result.output_ref)
+    if result is not None:
+        refs.extend(list(result.output_refs or []))
+    upstream = _upstream_image_uri_keys(ctx)
+    for ref in refs:
+        if _ref_media_family(ref) != "image" or not isinstance(ref, dict):
+            continue
+        uri = str(ref.get("uri") or "").strip()
+        if not uri:
+            continue
+        uri_l = uri.lower()
+        label = str(ref.get("label") or "").lower()
+        if "designer_frame_" in uri_l or "designer_frame_" in label:
+            return True
+        name = Path(uri_l.replace("\\", "/").split("/")[-1]).name
+        keys = {uri_l, uri_l.replace("\\", "/"), name}
+        if upstream and keys & upstream:
+            continue
+        # Non-upstream image counts as this node's own output.
+        return True
+    return False
+
+
+def _node_expects_media(node: DesignerGraphNode) -> bool:
+    role = str(node_pipeline(node) or node_role(node) or "").strip().lower()
+    if role in _MEDIA_MATERIALIZE_ROLES:
+        return True
+    ntype = str(node.get("type") or "").strip().lower()
+    return ntype in {"image", "video", "audio"}
+
+
+def _required_media_family(node: DesignerGraphNode) -> str | None:
+    role = str(node_pipeline(node) or node_role(node) or "").strip().lower()
+    if role in _ROLE_REQUIRED_MEDIA:
+        return _ROLE_REQUIRED_MEDIA[role]
+    ntype = str(node.get("type") or "").strip().lower()
+    if ntype in {"image", "video", "audio"}:
+        return ntype
+    return None
+
+
+def _path_from_file_uri(uri: str) -> Path | None:
+    raw = str(uri or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("file:"):
+        from urllib.parse import unquote, urlparse
+        from urllib.request import url2pathname
+
+        parsed = urlparse(raw)
+        try:
+            path = Path(url2pathname(unquote(parsed.path)))
+        except Exception:  # noqa: BLE001
+            path = Path(unquote(parsed.path.lstrip("/")))
+        return path if str(path) else None
+    path = Path(raw)
+    return path
+
+
+def _agent_text_from_result(result: NodeResult | None) -> str:
+    if result is None:
+        return ""
+    refs: list[Any] = []
+    if result.output_ref:
+        refs.append(result.output_ref)
+    refs.extend(result.output_refs or [])
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        uri = str(ref.get("uri") or "").strip()
+        if not uri:
+            continue
+        low = uri.lower()
+        mime = str(ref.get("mime_type") or "").lower()
+        if not (low.endswith((".md", ".txt")) or "text" in mime or "markdown" in mime):
+            continue
+        path = _path_from_file_uri(uri)
+        if path is None:
+            continue
+        try:
+            if path.is_file():
+                return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return str(getattr(result, "message", "") or "")
+
+
+def _seed_handler_prompt(node: DesignerGraphNode, agent_result: NodeResult | None) -> None:
+    """Push agent-authored creative text into node.config.prompt for handlers."""
+    text = _agent_text_from_result(agent_result).strip()
+    if not text:
+        return
+    cfg = node.get("config")
+    if not isinstance(cfg, dict):
+        cfg = {}
+        node["config"] = cfg
+    # Prefer agent brief/spec when handler prompt is empty or generic.
+    existing = str(cfg.get("prompt") or "").strip()
+    if not existing or len(text) > len(existing):
+        cfg["prompt"] = text
+
+
+def _prefer_media_primary(
+    media: NodeResult | None,
+    agent: NodeResult | None,
+    *,
+    required: str | None,
+) -> NodeResult | None:
+    """Keep PNG/mp4 as canvas primary; demote agent markdown to secondary refs."""
+    if media is None and agent is None:
+        return None
+    if media is None:
+        return agent
+    if agent is None:
+        return media
+    media_family = _ref_media_family(media.output_ref)
+    agent_family = _ref_media_family(agent.output_ref)
+    want = required or media_family or "image"
+    refs: list[Any] = []
+    primary = None
+    if media_family == want and isinstance(media.output_ref, dict):
+        primary = media.output_ref
+        refs.append(primary)
+    for ref in media.output_refs or []:
+        if isinstance(ref, dict) and ref not in refs:
+            refs.append(ref)
+    if agent_family == want and isinstance(agent.output_ref, dict):
+        # The handler image is the card. Do not also keep the agent's earlier call.
+        if primary is None:
+            primary = agent.output_ref
+            if agent.output_ref not in refs:
+                refs.append(agent.output_ref)
+    elif isinstance(agent.output_ref, dict) and agent.output_ref not in refs:
+        refs.append(agent.output_ref)
+    for ref in agent.output_refs or []:
+        if not isinstance(ref, dict) or ref in refs:
+            continue
+        if primary is not None and _ref_media_family(ref) == want:
+            continue
+        refs.append(ref)
+    if primary is None and refs:
+        # Prefer first matching media family among refs.
+        for ref in refs:
+            if _ref_media_family(ref) == want:
+                primary = ref
+                break
+        primary = primary or refs[0]
+    return NodeResult(
+        output_ref=primary,
+        output_refs=refs,
+        message=(
+            f"agent+handler: {getattr(media, 'message', None) or 'media preferred'}"
+            if media_family == want
+            else (getattr(media, "message", None) or getattr(agent, "message", None) or "")
+        ),
+    )
+
+
+class DesignerNodeSpawner(Protocol):
+    async def spawn_node_agent(self, run_id: str, node_id: str) -> str:
+        ...
+
+    def apply_agent_graph_patch(self, graph_id: str, patch: dict[str, Any]) -> DesignerExecutionGraph:
+        ...
+
+    def load_graph_snapshot(self, graph_id: str, run_id: str) -> dict[str, Any]:
+        ...
+
+
+def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
+    """Shape returned to the leader after a canvas patch is saved."""
+    summary: dict[str, Any] = {
+        "graph_id": graph.get("graph_id"),
+        "nodes": [node.get("id") for node in graph.get("nodes") or []],
+    }
+    problems = clip_order_problems(graph)
+    if problems:
+        summary["clip_order_warning"] = (
+            "Each clip films the storyboard row at its config.clip_index and the final "
+            "film follows that order, so patch the clip nodes again: number them 1..N "
+            "in shot order (keep their ids) and wire each clip after the previous one. "
+            "Problems: " + "; ".join(problems)
+        )
+    return summary
+
+
+def _upstream_outputs(ctx: NodeExecutionContext, pred_ids: list[str]) -> list[dict[str, Any]]:
+    run = ctx.run or {}
+    states = run.get("node_states") or {}
+    items: list[dict[str, Any]] = []
+    for node_id in pred_ids:
+        state = states.get(node_id) or {}
+        ref = state.get("output_ref") or {}
+        items.append(
+            {
+                "node_id": node_id,
+                "status": state.get("status"),
+                "output_ref": ref if isinstance(ref, dict) else {},
+            }
+        )
+    return items
+
+
+@dataclass
+class DesignerGraphToolkit:
+    """In-process graph tools bound to the active node/run."""
+
+    spawner: DesignerNodeSpawner
+    ctx: NodeExecutionContext
+    completed: NodeResult | None = None
+    _media_error: Exception | None = field(default=None, init=False)
+
+    def fail_media(self, error: Exception) -> None:
+        self._media_error = error
+
+    def raise_media_error(self) -> None:
+        """A failed generation ends this execution; retry requires a new run."""
+        if self._media_error is not None:
+            raise self._media_error
+
+    async def materialize_media(self, node: DesignerGraphNode) -> NodeResult:
+        from jiuwenswarm.server.runtime.designer.handlers import get_node_handler
+
+        self.raise_media_error()
+        try:
+            return await get_node_handler(node).execute(node, self.ctx)
+        except Exception as exc:
+            self.fail_media(exc)
+            raise
+
+    def graph_get(self) -> dict[str, Any]:
+        graph_id = str(self.ctx.graph.get("graph_id") or "")
+        return self.spawner.load_graph_snapshot(graph_id, self.ctx.run_id)
+
+    def graph_patch(self, patch: dict[str, Any]) -> dict[str, Any]:
+        graph_id = str(self.ctx.graph.get("graph_id") or "")
+        return _graph_patch_summary(self.spawner.apply_agent_graph_patch(graph_id, patch))
+
+    async def node_run(self, node_id: str) -> str:
+        if self.completed is not None:
+            return "already completed this node; remaining nodes run from the canvas run button"
+        target = str(node_id or "").strip()
+        if not target:
+            return "node_id is required"
+        if target == self.ctx.node_id:
+            return "cannot run the current node"
+        result = await self.spawner.spawn_node_agent(self.ctx.run_id, target)
+        return result
+
+    async def node_complete(
+        self,
+        *,
+        uri: str = "",
+        kind: str = "",
+        mime_type: str = "",
+        label: str = "",
+        extra_uris: list[str] | None = None,
+        text: str = "",
+    ) -> str:
+        self.raise_media_error()
+        refs: list[AssetRef] = []
+        node = _node_from_ctx(self.ctx)
+        # Prefer materializing `text` when present — agents often pass both a
+        # workspace:// uri hint and the actual markdown body; the uri alone may
+        # not exist on disk.
+        if text.strip():
+            path = write_workspace_text(
+                f"designer_agent_{self.ctx.run_id}_{self.ctx.node_id}",
+                text,
+            )
+            ref = file_output_ref(
+                path,
+                kind="text",
+                mime_type="text/markdown",
+            )
+            if label.strip():
+                ref["label"] = label.strip()
+            refs.append(ref)
+        elif uri.strip():
+            refs.append(
+                {
+                    "kind": kind.strip() or "file",
+                    "uri": uri.strip(),
+                    "mime_type": mime_type.strip() or "application/octet-stream",
+                    "label": label.strip() or Path(uri).name,
+                }
+            )
+        for extra in extra_uris or []:
+            extra_uri = str(extra or "").strip()
+            if extra_uri:
+                refs.append(
+                    {
+                        "kind": kind.strip() or "file",
+                        "uri": extra_uri,
+                        "label": Path(extra_uri).name,
+                    }
+                )
+        if not refs:
+            return "complete requires uri or text"
+        for ref in refs:
+            if Path(ref["uri"]).suffix.lower() in {".md", ".markdown"}:
+                ref.update(kind="text", mime_type="text/markdown")
+        agent_result = NodeResult(
+            output_ref=refs[0],
+            output_refs=refs,
+            message="node completed",
+        )
+        # If call_image_model / call_video_model already produced media, keep it
+        # as primary and attach the agent's text dump as a secondary artifact.
+        prior = self.completed
+        required_family = _required_media_family(node)
+        if (
+            prior is not None
+            and required_family
+            and _ref_media_family(prior.output_ref) == required_family
+        ):
+            merged = _prefer_media_primary(prior, agent_result, required=required_family)
+            self.completed = merged or prior
+            if isinstance(self.ctx.run, dict) and self.completed is not None:
+                states = self.ctx.run.setdefault("node_states", {})
+                states[self.ctx.node_id] = {
+                    **dict(states.get(self.ctx.node_id) or {}),
+                    "output_ref": self.completed.output_ref,
+                    "output_refs": list(self.completed.output_refs or []),
+                    "message": self.completed.message,
+                }
+            return "completed with media"
+
+        self.completed = agent_result
+
+        # Eager media materialization: agents often spawn compose right after
+        # submitting a clip/image text spec. Generate the real asset here so
+        # downstream nodes (and run state) see a media URI before that spawn.
+        if _node_expects_media(node) and not _result_satisfies_required_media(
+            agent_result, node, self.ctx
+        ):
+            _seed_handler_prompt(node, agent_result)
+            media = await self.materialize_media(node)
+            if media is not None:
+                preferred = _prefer_media_primary(
+                    media, agent_result, required=required_family
+                )
+                self.completed = preferred or media
+                if isinstance(self.ctx.run, dict):
+                    states = self.ctx.run.setdefault("node_states", {})
+                    states[self.ctx.node_id] = {
+                        **dict(states.get(self.ctx.node_id) or {}),
+                        "output_ref": self.completed.output_ref,
+                        "output_refs": list(self.completed.output_refs or []),
+                        "message": self.completed.message,
+                    }
+                return "completed with media"
+
+        return "completed"
+
+    async def call_model(self, *, prompt: str = "", system: str = "") -> str:
+        from jiuwenswarm.server.runtime.designer.model_tools import (
+            call_model_tool,
+            model_text_or_raise,
+        )
+
+        from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
+            authoring_language_rule,
+            current_content_language,
+        )
+
+        node = _node_from_ctx(self.ctx)
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        base_system = str(system or cfg.get("director_task") or "You are a Designer node agent.")
+        result = await call_model_tool(
+            prompt=str(prompt or graph_prompt(self.ctx.graph, node) or ""),
+            system=base_system + " " + authoring_language_rule(current_content_language()),
+            max_tokens=16384,
+        )
+        return model_text_or_raise(result)
+
+    def refresh_canvas(self) -> None:
+        from jiuwenswarm.server.runtime.designer.graph_store import reload_graph_inplace
+
+        reload_graph_inplace(self.ctx.graph)
+
+    async def read_upstream(self) -> str:
+        self.refresh_canvas()
+        node = _node_from_ctx(self.ctx)
+        preds = data_predecessors(self.ctx.graph).get(str(node.get("id") or ""), [])
+        return json.dumps(_upstream_outputs(self.ctx, preds), ensure_ascii=False)
+
+    def _media_save_dir(self) -> Path:
+        from jiuwenswarm.server.runtime.designer.handlers.common import (
+            canvas_output_dir,
+        )
+
+        graph = self.ctx.graph if isinstance(self.ctx.graph, dict) else None
+        return canvas_output_dir(graph)
+
+    async def call_image_model(
+        self,
+        *,
+        prompt: str = "",
+    ) -> str:
+        from jiuwenswarm.server.runtime.designer.handlers.common import (
+            canvas_output_dir,
+            generate_designer_image,
+        )
+        from jiuwenswarm.server.runtime.designer.media_settings import image_settings
+
+        self.raise_media_error()
+        self.refresh_canvas()
+        node = _node_from_ctx(self.ctx)
+        text = str(prompt or "").strip() or str(
+            (node.get("config") or {}).get("prompt") or graph_prompt(self.ctx.graph, node) or ""
+        )
+        if not text:
+            return "call_image_model error: prompt required"
+        # Seed config so handler fallback uses the same creative direction.
+        cfg = node.get("config")
+        if not isinstance(cfg, dict):
+            cfg = {}
+            node["config"] = cfg
+        refs: list[str] = []
+        try:
+            from jiuwenswarm.server.runtime.designer.handlers.common import (
+                uploaded_material_image_paths,
+            )
+
+            refs = [str(path) for path in uploaded_material_image_paths(node)]
+        except Exception:  # noqa: BLE001
+            refs = []
+        role = str(node_pipeline(node) or node_role(node) or "")
+        if role == "scene":
+            nids = [str(x) for x in (cfg.get("character_node_ids") or []) if str(x).strip()]
+            if nids:
+                from jiuwenswarm.server.runtime.designer.handlers.common import (
+                    node_ids_output_image_paths,
+                )
+
+                refs.extend(str(p) for p in node_ids_output_image_paths(self.ctx, nids))
+        elif role in {"image", ""}:
+            # Generic image node (canvas-added / leader-built, no pipeline
+            # recipe): the images its data-edge upstreams produced are its
+            # visual references, so "a new angle of the upstream still"
+            # carries that still into the model call.
+            try:
+                from jiuwenswarm.server.runtime.designer.handlers.common import (
+                    node_ids_output_image_paths,
+                )
+
+                pred_ids = data_predecessors(self.ctx.graph).get(str(node.get("id") or "")) or []
+                if pred_ids:
+                    refs.extend(
+                        str(p) for p in node_ids_output_image_paths(self.ctx, pred_ids)
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+        # Toolbar user edits win over leaf narration before the image call.
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+                resolve_user_origin_prompt,
+            )
+
+            user_surface = resolve_user_origin_prompt(cfg, "")
+            if user_surface:
+                text = user_surface
+        except Exception:  # noqa: BLE001
+            pass
+        if role in {"scene", "character"}:
+            try:
+                from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import (
+                    apply_image_call_locks,
+                )
+
+                text = apply_image_call_locks(text, cfg=cfg, graph=self.ctx.graph)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+                resolve_prompt_limit,
+            )
+
+            lim = resolve_prompt_limit("image")
+            cfg["prompt_char_limit"] = lim.max_chars
+            if lim.max_chars and len(text) > lim.max_chars:
+                logger.warning(
+                    "call_image_model prompt length=%s exceeds limit %s (model=%s); "
+                    "passing as-is — the agent is asked to self-limit",
+                    len(text),
+                    lim.max_chars,
+                    lim.model,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        cfg["prompt"] = text
+        # Per-node check before the model call, so a Settings gap names this node
+        # on the canvas for a first run and a regenerate alike (#5266).
+        from jiuwenswarm.server.runtime.designer.handlers.common import (
+            note_media_settings_gap,
+        )
+
+        note_media_settings_gap(
+            self.ctx, "image", f"designer_image_{self.ctx.run_id}_{self.ctx.node_id}"
+        )
+        try:
+            from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
+
+            emit_prompt_artifact(self.ctx, text)
+        except Exception:  # noqa: BLE001
+            logger.debug("call_image_model early prompt publish failed", exc_info=True)
+        beat = asyncio.create_task(
+            _heartbeat_while(self.ctx, "call_image_model", "image model running")
+        )
+        try:
+            generated = await generate_designer_image(
+                text,
+                size=image_settings(self.ctx.graph).size,
+                reference_images=refs[:4] if refs else None,
+                max_tries=2,
+                save_dir=str(
+                    canvas_output_dir(self.ctx.graph if isinstance(self.ctx.graph, dict) else None)
+                ),
+            )
+            path = str((generated or {}).get("image_path") or "").strip()
+            if not path:
+                detail = ""
+                if isinstance(generated, dict):
+                    detail = str(generated.get("error") or "").strip()
+                raise RuntimeError(detail or "call_image_model produced no file")
+            out = f"Saved to: {path}"
+        except Exception as exc:  # noqa: BLE001
+            self.fail_media(exc)
+            logger.warning("call_image_model failed: %s", exc, exc_info=True)
+            raise
+        finally:
+            beat.cancel()
+        path = ""
+        for line in str(out or "").splitlines():
+            if "Saved to:" in line:
+                path = line.split("Saved to:", 1)[-1].strip()
+                break
+        if not path:
+            candidate = Path(str(out or "").strip())
+            if candidate.is_file():
+                path = str(candidate)
+        if path and Path(path).is_file():
+            uri = Path(path).resolve().as_uri()
+            self.completed = NodeResult(
+                output_ref=file_output_ref(Path(path), kind="image", mime_type="image/png"),
+                output_refs=[
+                    file_output_ref(Path(path), kind="image", mime_type="image/png")
+                ],
+                message="call_image_model",
+            )
+            return f"image_ready uri={uri} path={path}"
+        return str(out or "call_image_model produced no file")
+
+    async def call_video_model(
+        self,
+        *,
+        prompt: str = "",
+        first_frame: str = "",  # kept for tool schema; Design always uses R2V refs
+    ) -> str:
+        self.raise_media_error()
+        _ = first_frame
+        from jiuwenswarm.server.runtime.designer.handlers.clip import (
+            attachable_slots,
+            collect_clip_reference_slots,
+            connected_payload_clause,
+            edge_text_inputs,
+            edge_video_inputs,
+            first_connected_video_file,
+            generate_clip_video,
+            note_video_duration,
+            video_duration_seconds,
+        )
+        from jiuwenswarm.common.schema.designer_graph import node_clip_index
+        from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+            ClipReferenceError,
+            reindex_slots,
+        )
+        from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
+            scrub_restated_speech,
+            stamp_speech_onto_next_clips,
+        )
+
+        self.refresh_canvas()
+        node = _node_from_ctx(self.ctx)
+        graph = self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        cfg = scrub_restated_speech(dict(cfg))
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
+                ensure_prior_clip_story_on_cfg,
+            )
+
+            cfg = ensure_prior_clip_story_on_cfg(cfg, graph)
+        except Exception:  # noqa: BLE001
+            pass
+        node["config"] = cfg
+
+        # Collect references before composing so image bindings follow attach order.
+        clip_index = node_clip_index(node)
+        try:
+            slots = attachable_slots(collect_clip_reference_slots(self.ctx, clip_index, node=node))
+        except ClipReferenceError as exc:
+            self.fail_media(exc)
+            raise
+        ref_files = [str(slot.path) for slot in slots]
+
+        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+            resolve_user_origin_prompt,
+        )
+        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
+            merge_storyboard_consistency,
+        )
+
+        cfg, _ = merge_storyboard_consistency(cfg, graph=graph)
+        node["config"] = cfg
+        prompt = resolve_user_origin_prompt(cfg) or prompt
+        # The tool argument is authored prose. Do not reject it using semantic heuristics.
+        if not isinstance(prompt, str) or not prompt.strip():
+            return "call_video_model error: prompt required"
+        text = prompt.strip()
+        payload = connected_payload_clause(
+            edge_text_inputs(
+                self.ctx,
+                node,
+                exclude_roles=frozenset({NODE_ROLE_STORYBOARD}),
+            ),
+            edge_video_inputs(self.ctx, node),
+        )
+        if payload and payload not in text:
+            text = f"{text.rstrip()}\n\n{payload}".strip()
+        if not text:
+            return "call_video_model error: prompt required"
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+                resolve_prompt_limit,
+            )
+
+            vlim = resolve_prompt_limit("video")
+            cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+            cfg["prompt_char_limit"] = vlim.max_chars
+            node["config"] = cfg
+            if vlim.max_chars and len(text) > vlim.max_chars:
+                logger.warning(
+                    "call_video_model prompt length=%s exceeds limit %s (model=%s); "
+                    "passing as-is — the agent is asked to self-limit",
+                    len(text),
+                    vlim.max_chars,
+                    vlim.model,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else cfg
+        cfg = scrub_restated_speech(dict(cfg))
+        node["config"] = cfg
+        cfg["prompt"] = text
+        from jiuwenswarm.server.runtime.designer.audio_locks import (
+            resolve_video_audio_request,
+        )
+        from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import (
+            apply_wan_call_locks,
+        )
+
+        meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
+        # Preserve the authored body; the call contract binds actual attachments.
+        from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
+            apply_regenerate_packet,
+        )
+
+        # Toolbar user edits win over leaf narration before the WAN gate.
+        user_surface = resolve_user_origin_prompt(cfg, "")
+        if user_surface:
+            text = user_surface
+        text, ref_files = apply_regenerate_packet(
+            cfg,
+            graph,
+            self.ctx.run if isinstance(self.ctx.run, dict) else {},
+            prompt=text,
+            reference_paths=ref_files,
+        )
+        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
+            video_generation_overrides,
+        )
+
+        overrides = video_generation_overrides(cfg, graph, ref_files)
+        text = apply_wan_call_locks(
+            text,
+            cfg=cfg,
+            graph=graph,
+            clip_index=clip_index,
+            slots=reindex_slots(slots, overrides["reference_images"] or []),
+        )
+        cfg["prompt"] = text
+        want_audio, _model_override = resolve_video_audio_request(cfg, meta)
+        try:
+            from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
+
+            emit_prompt_artifact(self.ctx, text)
+        except Exception:  # noqa: BLE001
+            logger.debug("call_video_model early prompt handoff failed", exc_info=True)
+        dur = video_duration_seconds(self.ctx, node)
+        note_video_duration(self.ctx, node, dur)
+        from jiuwenswarm.server.runtime.designer.audio_locks import video_gen_family_label
+
+        beat = asyncio.create_task(
+            _heartbeat_while(
+                self.ctx,
+                "call_video_model",
+                f"{video_gen_family_label()} running",
+            )
+        )
+        try:
+            wired_video = first_connected_video_file(edge_video_inputs(self.ctx, node))
+            from jiuwenswarm.server.runtime.designer.user_references import (
+                user_reference_video_path,
+            )
+
+            if wired_video:
+                reference_file = wired_video
+            else:
+                user_video = user_reference_video_path(graph)
+                reference_file = (
+                    str(user_video.resolve())
+                    if user_video is not None and user_video.is_file()
+                    else None
+                )
+            from jiuwenswarm.server.runtime.designer.media_settings import video_settings
+
+            video = video_settings(graph)
+            result = await generate_clip_video(
+                prompt=text,
+                save_dir=str(self._media_save_dir()),
+                first_frame=overrides["first_frame"],
+                reference_images=overrides["reference_images"],
+                reference_file=reference_file,
+                duration=dur,
+                audio=True if want_audio else False,
+                model=None,
+                force_reference_mode=overrides["force_reference_mode"],
+                aspect_ratio=video.aspect_ratio,
+                resolution=video.resolution,
+                node_label=f"designer_video_{self.ctx.run_id}_{self.ctx.node_id}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.fail_media(exc)
+            logger.warning("call_video_model failed: %s", exc, exc_info=True)
+            raise
+        finally:
+            beat.cancel()
+        video_path = str(result.get("video_path") or "").strip()
+        if not video_path or not Path(video_path).is_file():
+            error = RuntimeError("call_video_model returned no video file")
+            self.fail_media(error)
+            raise error
+        path = Path(video_path)
+        cfg["last_wan_prompt"] = str(text)
+        cfg["last_approved_prompt"] = str(text)
+        cfg["clip_prompt_preview"] = str(text)
+        node["config"] = cfg
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
+                remember_generation,
+            )
+
+            remember_generation(
+                node,
+                graph,
+                self.ctx.run if isinstance(self.ctx.run, dict) else {},
+                prompt=str(text),
+                reference_images=list(ref_files),
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("regenerate packet stamp failed", exc_info=True)
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
+                stamp_wan_prompt_handoff,
+            )
+
+            stamp_wan_prompt_handoff(
+                graph,
+                clip_index=clip_index,
+                prompt=str(text),
+                node_id=str(node.get("id") or ""),
+                clip_action=str(cfg.get("clip_action") or ""),
+                speech_line=str(cfg.get("speech_line") or ""),
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("call_video_model wan-prompt stamp failed", exc_info=True)
+        try:
+            stamp_speech_onto_next_clips(
+                graph,
+                completed_clip_id=str(node.get("id") or ""),
+                clip_index=clip_index,
+                speech_line=str(
+                    cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("call_video_model speech handoff stamp failed", exc_info=True)
+        self.completed = NodeResult(
+            output_ref=file_output_ref(path, kind="video", mime_type="video/mp4"),
+            output_refs=[file_output_ref(path, kind="video", mime_type="video/mp4")],
+            message="call_video_model" + ("_audio" if want_audio else ""),
+        )
+        return f"video_ready uri={path.resolve().as_uri()} path={path} audio={want_audio}"
+
+    async def call_music_model(self, *, instructions: str = "") -> str:
+        """One instrumental BGM bed for the whole film; silence plus a warning on failure."""
+        from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import (
+            is_silent_music_placeholder,
+            render_bgm,
+        )
+
+        node = _node_from_ctx(self.ctx)
+        beat = asyncio.create_task(_heartbeat_while(self.ctx, "call_music_model", "BGM generation running"))
+        try:
+            result = await render_bgm(node, self.ctx, instructions=str(instructions or ""))
+        finally:
+            beat.cancel()
+        self.completed = result
+        ref = result.output_ref or {}
+        state = "music_placeholder" if is_silent_music_placeholder(ref.get("label")) else "music_ready"
+        return f"{state} uri={ref.get('uri') or ''} message={result.message}"
+
+    async def ffmpeg_compose(self, *, prompt: str = "") -> str:
+        """Run the compose handler for this node (ffmpeg assemble)."""
+        from jiuwenswarm.server.runtime.designer.handlers import get_node_handler
+
+        node = _node_from_ctx(self.ctx)
+        if is_compose_sink_node(node):
+            from jiuwenswarm.common.schema.designer_graph import (
+                compose_required_predecessor_ids,
+            )
+            from jiuwenswarm.server.runtime.designer.handlers.compose import (
+                compose_predecessors_missing_media,
+            )
+
+            states = (self.ctx.run or {}).get("node_states") or {}
+            waiting: list[str] = []
+            completed: list[str] = []
+            required = compose_required_predecessor_ids(
+                self.ctx.graph if isinstance(self.ctx.graph, dict) else {},
+                self.ctx.node_id,
+            )
+            if not required:
+                required = [
+                    str(n.get("id") or "")
+                    for n in (self.ctx.graph.get("nodes") or [])
+                    if node_pipeline(n) == NODE_ROLE_CLIP and str(n.get("id") or "")
+                ]
+            for nid in required:
+                st = states.get(nid) if isinstance(states.get(nid), dict) else {}
+                status = str((st or {}).get("status") or "").strip().lower()
+                if status not in {"completed", "complete", "done", "success"}:
+                    waiting.append(f"{nid}:{status or 'pending'}")
+                    continue
+                completed.append(nid)
+            missing = await run_off_loop(
+                compose_predecessors_missing_media,
+                deepcopy(self.ctx.graph if isinstance(self.ctx.graph, dict) else {}),
+                deepcopy(self.ctx.run if isinstance(self.ctx.run, dict) else {}),
+                completed,
+            )
+            waiting.extend(f"{nid}:media_missing" for nid in missing)
+            if waiting:
+                return (
+                    "ffmpeg_compose blocked: waiting for clips/audio "
+                    + ", ".join(waiting[:12])
+                    + " — do not assemble an empty film"
+                )
+        if prompt.strip():
+            cfg = node.get("config")
+            if not isinstance(cfg, dict):
+                cfg = {}
+                node["config"] = cfg
+            cfg["prompt"] = prompt.strip()
+        try:
+            media = await get_node_handler(node).execute(node, self.ctx)
+        except Exception as exc:  # noqa: BLE001
+            return f"ffmpeg_compose error: {exc}"
+        self.completed = media
+        ref = media.output_ref if media else None
+        uri = str((ref or {}).get("uri") or "") if isinstance(ref, dict) else ""
+        return f"compose_ready uri={uri}" if uri else "compose_ready"
+
+    async def mix_audio(self, *, prompt: str = "") -> str:
+        return await self.ffmpeg_compose(prompt=prompt)
+
+
+def _node_from_ctx(ctx: NodeExecutionContext) -> DesignerGraphNode:
+    for node in ctx.graph.get("nodes") or []:
+        if node.get("id") == ctx.node_id:
+            return node
+    return {"id": ctx.node_id, "type": "text", "label": ctx.node_id}
+
+
+def _emit_ctx_activity(
+    ctx: NodeExecutionContext,
+    kind: str,
+    text: str,
+    tool: str = "",
+    *,
+    force: bool = False,
+) -> None:
+    emit = getattr(ctx, "emit_activity", None)
+    if not callable(emit):
+        return
+    try:
+        emit(kind, text, tool, force=force)
+    except TypeError:
+        emit(kind, text, tool)
+
+
+def _tool_result_activity_text(name: str, result: Any) -> str:
+    """Turn a tool return value into one short line for the node peek."""
+    text = " ".join(str(result or "").split())
+    if not text:
+        return f"{name} done"
+    if text.startswith("[ERROR]") or text.startswith("[WARN]"):
+        return text[:80]
+    # Structured payloads (upstream reads, graph dumps) are unreadable as a
+    # progress line, so report completion instead of leaking raw JSON.
+    if text[0] in "{[":
+        return f"{name} done"
+    return text[:80]
+
+
+async def _heartbeat_while(ctx: NodeExecutionContext, tool: str, label: str) -> None:
+    """Keep node peek alive during long video / image_gen waits."""
+    from jiuwenswarm.common.schema.designer_graph import ACTIVITY_KIND_TOOL_CALL
+
+    elapsed = 0
+    try:
+        while True:
+            await asyncio.sleep(20.0)
+            elapsed += 20
+            _emit_ctx_activity(
+                ctx,
+                ACTIVITY_KIND_TOOL_CALL,
+                f"{label} ({elapsed}s)",
+                tool=tool,
+                force=True,
+            )
+    except asyncio.CancelledError:
+        return
+
+
+def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
+    from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
+
+    from jiuwenswarm.common.schema.designer_graph import (
+        ACTIVITY_KIND_TOOL_CALL,
+    )
+
+    def make_tool(
+        name: str,
+        description: str,
+        input_params: dict[str, Any],
+        func: Any,
+        call_timeout: float | None = None,
+    ) -> Any:
+        async def wrapped(**kwargs: Any) -> Any:
+            if toolkit.completed is not None and name == "designer_node_run":
+                return (
+                    "already completed this node; remaining nodes run from the canvas run button"
+                )
+            _emit_ctx_activity(
+                toolkit.ctx,
+                ACTIVITY_KIND_TOOL_CALL,
+                f"calling {name}",
+                tool=name,
+                force=True,
+            )
+            result = await func(**kwargs)
+            _emit_ctx_activity(
+                toolkit.ctx,
+                ACTIVITY_KIND_TOOL_CALL,
+                _tool_result_activity_text(name, result),
+                tool=name,
+            )
+            return result
+
+        card = ToolCard(
+            name=name,
+            description=description,
+            input_params=input_params,
+        )
+        if call_timeout is not None:
+            card.call_timeout = call_timeout
+        return LocalFunction(card=card, func=wrapped)
+
+    def _payload(**kwargs: Any) -> dict[str, Any]:
+        """LocalFunction invokes tools as func(**schema_fields)."""
+        payload = dict(kwargs)
+        nested = payload.pop("inputs", None)
+        if isinstance(nested, dict):
+            merged = dict(nested)
+            merged.update(payload)
+            return merged
+        return payload
+
+    def _normalize_patch(patch: dict[str, Any]) -> dict[str, Any]:
+        """Fold common LLM patch shapes onto the canonical upsert/remove form.
+
+        Models frequently emit ``{"nodes": [...]}`` / ``{"edges": [...]}`` or
+        nest the patch one level (``{"patch": {...}}``); without this the
+        canonical keys are absent, the merge becomes a silent no-op, and the
+        caller reports success with an unchanged graph.
+        """
+        normalized = dict(patch)
+        if "patch" in normalized and isinstance(normalized["patch"], dict):
+            inner = dict(normalized.pop("patch"))
+            inner.update({k: v for k, v in normalized.items() if k not in inner})
+            normalized = inner
+        if "nodes" in normalized and "upsert_nodes" not in normalized:
+            normalized["upsert_nodes"] = normalized.pop("nodes")
+        if "remove_nodes" in normalized and "remove_node_ids" not in normalized:
+            remove = normalized.pop("remove_nodes")
+            if isinstance(remove, list):
+                normalized["remove_node_ids"] = [
+                    item.get("id") if isinstance(item, dict) else item
+                    for item in remove
+                ]
+        if "edges" in normalized and "upsert_edges" not in normalized:
+            normalized["upsert_edges"] = normalized.pop("edges")
+        if "remove_edges" in normalized and "remove_edge_ids" not in normalized:
+            remove = normalized.pop("remove_edges")
+            if isinstance(remove, list):
+                normalized["remove_edge_ids"] = [
+                    item.get("id") if isinstance(item, dict) else item
+                    for item in remove
+                ]
+        return normalized
+
+    async def graph_get(**_kwargs: Any) -> str:
+        return json.dumps(toolkit.graph_get(), ensure_ascii=False)
+
+    async def graph_patch(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        patch = payload.get("patch")
+        if isinstance(patch, str):
+            try:
+                patch = json.loads(patch)
+            except json.JSONDecodeError:
+                return "patch must be a JSON object"
+        if not isinstance(patch, dict):
+            return "patch must be an object"
+        return json.dumps(toolkit.graph_patch(_normalize_patch(patch)), ensure_ascii=False)
+
+    async def node_run(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.node_run(str(payload.get("node_id") or ""))
+
+    async def node_complete(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        extra = payload.get("extra_uris") or payload.get("extraUris") or []
+        if isinstance(extra, str):
+            extra = [item.strip() for item in extra.split(",") if item.strip()]
+        return await toolkit.node_complete(
+            uri=str(payload.get("uri") or ""),
+            kind=str(payload.get("kind") or ""),
+            mime_type=str(payload.get("mime_type") or payload.get("mimeType") or ""),
+            label=str(payload.get("label") or ""),
+            extra_uris=list(extra) if isinstance(extra, list) else None,
+            text=str(payload.get("text") or ""),
+        )
+
+    async def call_model(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.call_model(
+            prompt=str(payload.get("prompt") or ""),
+            system=str(payload.get("system") or ""),
+        )
+
+    async def read_upstream(**_kwargs: Any) -> str:
+        return await toolkit.read_upstream()
+
+    async def call_image_model(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.call_image_model(
+            prompt=str(payload.get("prompt") or ""),
+        )
+
+    async def call_video_model(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.call_video_model(
+            prompt=str(payload.get("prompt") or ""),
+            first_frame=str(payload.get("first_frame") or payload.get("firstFrame") or ""),
+        )
+
+    async def call_music_model(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.call_music_model(
+            instructions=str(payload.get("instructions") or payload.get("prompt") or ""),
+        )
+
+    async def ffmpeg_compose(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.ffmpeg_compose(prompt=str(payload.get("prompt") or ""))
+
+    async def mix_audio(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.mix_audio(prompt=str(payload.get("prompt") or ""))
+
+    # Always expose graph tools + role tools from node.config.tools (jiuwen agents).
+    node = _node_from_ctx(toolkit.ctx)
+    cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+    wanted = {str(t).strip() for t in (cfg.get("tools") or []) if str(t).strip()}
+    # Default capability set when config.tools empty — still prefer real tools.
+    if not wanted:
+        wanted = {
+            "call_model",
+            "read_upstream",
+            "call_image_model",
+            "call_video_model",
+            "ffmpeg_compose",
+            "mix_audio",
+        }
+
+    tools: list[Any] = [
+        make_tool(
+            "designer_graph_get",
+            "读取当前设计图、运行态和各节点产出。",
+            {"type": "object", "properties": {}},
+            graph_get,
+        ),
+        make_tool(
+            "designer_graph_patch",
+            "按 Designer graph patch 增删节点或边。patch 可为对象或 JSON 字符串。"
+            "格式：{\"upsert_nodes\": [{id,type,label,config:{prompt,role},layout?}], "
+            "\"upsert_edges\": [{id,source,target}], \"remove_node_ids\": [\"n_x\"], "
+            "\"remove_edge_ids\": [\"e_x\"]}。新增节点必须带 id/type/label/config.prompt。"
+            "CRITICAL: type 只能是这五种模态之一：\"text\"、\"table\"、\"image\"、\"video\"、\"audio\""
+            "——outline/character/storyboard/script/scene/clip/film 等都不是合法 type"
+            "（它们最多作为 config.pipeline 或 config.role 的取值；大纲/角色/分镜等文本创作一律用 type=\"text\"）。",
+            {
+                "type": "object",
+                "properties": {
+                    "patch": {
+                        "anyOf": [
+                            {"type": "object"},
+                            {"type": "string"},
+                        ]
+                    }
+                },
+                "required": ["patch"],
+            },
+            graph_patch,
+        ),
+        make_tool(
+            "designer_node_run",
+            "启动另一个节点上的 Agent。上游没有产出时返回 JSON"
+            "（code=NEEDS_FULL_RUN）：此时应先全量运行整张图，再重跑该节点。",
+            {
+                "type": "object",
+                "properties": {"node_id": {"type": "string"}},
+                "required": ["node_id"],
+            },
+            node_run,
+        ),
+        make_tool(
+            "designer_node_complete",
+            "提交当前节点产物。可给 file uri，或 text 写成工作区 Markdown。"
+            "多产物提交（如分镜多张图）：把每个生成文件的 uri 依次放入 extra_uris 数组"
+            "（media 工具返回的每个文件都要收集），kind 按节点媒体类型填（image/video），"
+            "不要只提交最后一个文件。",
+            {
+                "type": "object",
+                "properties": {
+                    "uri": {"type": "string"},
+                    "kind": {"type": "string"},
+                    "mime_type": {"type": "string"},
+                    "label": {"type": "string"},
+                    "text": {"type": "string"},
+                    "extra_uris": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+            node_complete,
+        ),
+    ]
+    if "call_model" in wanted:
+        tools.append(
+            make_tool(
+                "call_model",
+                "Call the configured chat LLM (Settings model) for creative text/JSON.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {"type": "string"},
+                        "system": {"type": "string"},
+                    },
+                },
+                call_model,
+            )
+        )
+    if "read_upstream" in wanted:
+        tools.append(
+            make_tool(
+                "read_upstream",
+                "Read upstream node outputs for this node.",
+                {"type": "object", "properties": {}},
+                read_upstream,
+            )
+        )
+    if "call_image_model" in wanted:
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+                image_prompt_limit_guidance,
+            )
+
+            image_tool_hint = image_prompt_limit_guidance()
+        except Exception:  # noqa: BLE001
+            image_tool_hint = (
+                "Follow the configured image backend's documented prompt length."
+            )
+        tools.append(
+            make_tool(
+                "call_image_model",
+                (
+                    "Generate an image via the configured image model. "
+                    + image_tool_hint
+                ),
+                {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": image_tool_hint,
+                        },
+                    },
+                    "required": ["prompt"],
+                },
+                call_image_model,
+            )
+        )
+    if "call_video_model" in wanted:
+        try:
+            from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+                video_prompt_limit_guidance,
+            )
+
+            video_tool_hint = video_prompt_limit_guidance()
+        except Exception:  # noqa: BLE001
+            video_tool_hint = (
+                "Follow the configured video backend's documented prompt length."
+            )
+        from jiuwenswarm.server.runtime.designer.media_generation import video_tool_timeout_seconds
+
+        tools.append(
+            make_tool(
+                "call_video_model",
+                (
+                    "Generate a clip via the configured video model. "
+                    "Positive story form only: "
+                    "<Name>, wearing <clothing>, <placement> in the scene. State this "
+                    "shot's action verbatim — never glue it onto an auxiliary verb. "
+                    "Image numbers are added by the system from the attached files; "
+                    "do not write which image is the scene or a character. "
+                    "Name only on_screen / partial cast; omit exited cast until returned. "
+                    "Same-setting continue cue only — do not paste prior Wan text. "
+                    "Speaker says: \"<this shot's line>\". One camera move. One look phrase. "
+                    "No negatives, no examples, no sit/stand defaults, no lock banners. "
+                    + video_tool_hint
+                ),
+                {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": (
+                                "Concise positive story-form prompt. Present cast only "
+                                "by name with clothing, placement, action; this shot's "
+                                "line. The image-number binding is appended by the system. "
+                                "No forbid / do-not / "
+                                "examples. " + video_tool_hint
+                            ),
+                        },
+                        "first_frame": {
+                            "type": "string",
+                            "description": (
+                                "Optional legacy image. Clip-as-shot uses reference images, not a first frame."
+                            ),
+                        },
+                    },
+                    "required": ["prompt"],
+                },
+                call_video_model,
+                call_timeout=video_tool_timeout_seconds(),
+            )
+        )
+    if "call_music_model" in wanted:
+        from jiuwenswarm.server.runtime.designer.music_generation import music_tool_timeout_seconds
+
+        tools.append(
+            make_tool(
+                "call_music_model",
+                (
+                    "Generate the ONE instrumental BGM bed for the whole concatenated film. "
+                    "The user's own music words, the film-wide bgm_lock and a timed cue sheet "
+                    "(film length, BPM chosen so the clip cuts land on bar lines, setup/rise/"
+                    "climax/release sections at the clip cuts) are merged in for you, vocals are "
+                    "always off, and compose re-times the result onto the edit. Call once; the "
+                    "node completes with the audio file (or a silent placeholder plus a warning "
+                    "when the music backend fails)."
+                ),
+                {
+                    "type": "object",
+                    "properties": {
+                        "instructions": {
+                            "type": "string",
+                            "description": (
+                                "Concrete English sound spec expanding the user's style words: "
+                                "genre, lead and supporting instruments, key, texture, how the "
+                                "energy builds. No lyrics, no timestamps, no negations."
+                            ),
+                        },
+                    },
+                    "required": ["instructions"],
+                },
+                call_music_model,
+                call_timeout=music_tool_timeout_seconds(),
+            )
+        )
+    if "ffmpeg_compose" in wanted:
+        tools.append(
+            make_tool(
+                "ffmpeg_compose",
+                "Assemble the final film with ffmpeg/compose handler.",
+                {
+                    "type": "object",
+                    "properties": {"prompt": {"type": "string"}},
+                },
+                ffmpeg_compose,
+            )
+        )
+    if "mix_audio" in wanted:
+        tools.append(
+            make_tool(
+                "mix_audio",
+                "Mix speech/music into the film (compose path).",
+                {
+                    "type": "object",
+                    "properties": {"prompt": {"type": "string"}},
+                },
+                mix_audio,
+            )
+        )
+    return tools

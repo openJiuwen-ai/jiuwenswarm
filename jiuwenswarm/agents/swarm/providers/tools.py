@@ -2,12 +2,12 @@
 
 """Config-sourced swarm-owned tool providers for team assembly.
 
-Only swarm-owned tools are declared here as individual ``swarm.*`` tool
-elements, each self-gated by the config source and filtered against the swarm
-``TOOL_WHITELIST``:
+Swarm-owned tools are declared here as individual ``swarm.*`` tool
+elements and gated by the config source. Shared tool factories use
+``TOOL_WHITELIST``; discovery is built for each member's session:
 
 * ``swarm.skill_toolkit`` — skill discovery / install / uninstall tools.
-* ``swarm.skill_retrieval`` — agentic installed skill tree retrieval tools.
+* ``swarm.skill_retrieval`` — session capability search and Skill directory browsing.
 * ``swarm.user_todos`` — the personal todo tool.
 * ``swarm.video`` — the video-understanding tool (``models.video`` gated).
 * ``swarm.image_gen`` — the image-generation tool (``IMAGE_GEN_API_KEY`` gated).
@@ -38,6 +38,13 @@ from openjiuwen.agent_teams.harness.manifest import (
     harness_element,
     param_field,
 )
+from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+    AUTHORIZATION_EXECUTION_CONTEXTS,
+)
+from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+from jiuwenswarm.agents.harness.common.tools.a4p_tools import (
+    get_tools as get_a4p_tools,
+)
 from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_audio_model_config_from_yaml,
@@ -51,7 +58,6 @@ from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
     SkillRetrievalToolkit,
     build_model_discovery_settings,
     is_skill_retrieval_enabled,
-    skill_sources_from_manager,
 )
 from jiuwenswarm.agents.harness.common.tools.skill_toolkits import SkillToolkit
 from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import SymphonyToolkit
@@ -116,6 +122,7 @@ VIDEO_GEN = "swarm.video_gen"
 VISUAL_GEN = "swarm.visual_gen"
 XIAOYI_PHONE = "swarm.xiaoyi_phone"
 SYMPHONY_TOOLKIT = "swarm.symphony_toolkit"
+A4P_INTENT_AUTHORIZATION = "swarm.a4p_intent_authorization"
 CODE_EXTRA_TOOLS = "swarm.code_extra_tools"
 
 # xiaoyi phone tool objects, gated by ``channels.xiaoyi.phone_tools_enabled``.
@@ -372,7 +379,7 @@ def _build_skill_toolkit_tools() -> list[Any]:
 def skill_retrieval_toolkit_for_context(
     ctx: SwarmBuildContext,
 ) -> SkillRetrievalToolkit:
-    """Return the member runtime shared by skill_index and its prompt rail."""
+    """Return the member runtime shared by discovery and its prompt rail."""
 
     existing = getattr(ctx, "skill_retrieval_toolkit", None)
     if isinstance(existing, SkillRetrievalToolkit):
@@ -384,16 +391,17 @@ def skill_retrieval_toolkit_for_context(
         or getattr(ctx, "role", None)
         or "member"
     )
-    source_manager = SkillManager()
+    from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import skill_sources_from_directories
     toolkit = SkillRetrievalToolkit(
         skill_directories=lambda: [str(_skill_library_dir(ctx))],
-        disabled_skills=load_execution_disabled_skills,
+        disabled_skills=lambda: load_execution_disabled_skills(skills_dir=_skill_library_dir(ctx)),
         visible_skill_names=lambda: visible_skill_names_for_list_skill(ctx),
-        source_by_name=lambda: skill_sources_from_manager(source_manager),
+        source_by_name=lambda: skill_sources_from_directories([_skill_library_dir(ctx)]),
         session_scope=(
             f"{ctx.session_id or 'default'}:{ctx.team_id or 'team'}:{member_scope}"
         ),
         config_base=ctx.config,
+        model=(getattr(ctx, "extras", None) or {}).get("_parent_model"),
         settings=build_model_discovery_settings(
             ctx.config,
             model=(getattr(ctx, "extras", None) or {}).get("_parent_model"),
@@ -475,9 +483,23 @@ def _build_symphony_tools(ctx: SwarmBuildContext) -> list[Any]:
         return []
     try:
         config = ctx.config or get_config()
-        return list(SymphonyToolkit().get_tools(config))
+        return list(SymphonyToolkit().get_tools(config, team_mode=True))
     except Exception as exc:
         logger.warning("[swarm.symphony_toolkit] construction failed: %s", exc)
+        return []
+
+
+def _build_a4p_intent_authorization_tools(ctx: SwarmBuildContext) -> list[Any]:
+    """Build the A4P request tool only for an interactive Web team leader."""
+    if getattr(ctx, "role", "") != "leader" or not is_a4p_preauthorization_active(ctx.config or {}):
+        return []
+    execution_context = AUTHORIZATION_EXECUTION_CONTEXTS.get(ctx.session_id)
+    if execution_context is None or not execution_context.is_interactive_web:
+        return []
+    try:
+        return list(get_a4p_tools(session_id=ctx.session_id))
+    except Exception as exc:
+        logger.warning("[swarm.a4p_intent_authorization] construction failed: %s", exc)
         return []
 
 
@@ -521,15 +543,13 @@ def build_skill_toolkit(params: dict[str, Any], ctx: SwarmBuildContext) -> list[
     input_model=SkillRetrievalInput,
 )
 def build_skill_retrieval(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
-    """Build the whitelist-filtered installed-Skill directory tool."""
+    """Build the member-owned discovery tool from this member's visibility scope."""
     SkillRetrievalInput.resolve(params, ctx)
     if not is_skill_retrieval_enabled(ctx.config):
         logger.info("[swarm.skill_retrieval] skipped: disabled")
         return []
     try:
-        return _filter_whitelist(
-            list(skill_retrieval_toolkit_for_context(ctx).get_tools())
-        )
+        return skill_retrieval_toolkit_for_context(ctx).get_tools()
     except Exception as exc:
         logger.warning("[swarm.skill_retrieval] construction failed: %s", exc)
         return []
@@ -598,11 +618,21 @@ def build_xiaoyi_phone(params: dict[str, Any], ctx: SwarmBuildContext) -> list[A
 @harness_element(
     kind=ElementKind.TOOL,
     name=SYMPHONY_TOOLKIT,
-    description="Symphony planning tools (leader only, gated by symphony.enabled).",
+    description="Symphony planning tools (leader only, gated by symphony.orchestration.enabled).",
 )
 def build_symphony_toolkit(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
     """Build Symphony tools for the leader; teammates get no tools."""
     return _build_symphony_tools(ctx)
+
+
+@harness_element(
+    kind=ElementKind.TOOL,
+    name=A4P_INTENT_AUTHORIZATION,
+    description="A4P intent-token authorization tool for repeated protected tool calls.",
+)
+def build_a4p_intent_authorization(params: dict[str, Any], ctx: SwarmBuildContext) -> list[Any]:
+    """Build the leader-only A4P authorization request tool."""
+    return _build_a4p_intent_authorization_tools(ctx)
 
 
 class CodeExtraToolsInput(ConstructionInput):
@@ -642,11 +672,13 @@ __all__ = [
     "IMAGE_GEN",
     "XIAOYI_PHONE",
     "SYMPHONY_TOOLKIT",
+    "A4P_INTENT_AUTHORIZATION",
     "CODE_EXTRA_TOOLS",
     "vision_model_config_params",
     "audio_dedicated_configured",
     "audio_model_config_params",
     "build_symphony_toolkit",
+    "build_a4p_intent_authorization",
     "build_code_extra_tools",
     "skill_retrieval_toolkit_for_context",
     "visible_skill_names_for_list_skill",

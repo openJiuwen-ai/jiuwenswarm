@@ -29,6 +29,8 @@ import type {
   RawTeamSkillMarketplaceItem,
 } from './raw';
 import { normalizeEquipmentIdentity, normalizeEquipmentSource } from '../equipmentMarketplace';
+import { getApiBase } from '../../utils/env';
+import { resolveUserId } from '../../utils/userId';
 
 export type SupportedLocale = 'zh' | 'en';
 
@@ -43,7 +45,9 @@ export function resolveLocalizedText(value: string | RawLocalizedText | undefine
 }
 
 export function normalizeAgentSource(source: string | undefined): AgentSource {
-  return normalizeEquipmentSource(source, 'local');
+  // Agents have no mcp_template "preset" source; collapse it to local.
+  const normalized = normalizeEquipmentSource(source, 'local');
+  return normalized === 'preset' ? 'local' : normalized;
 }
 
 export function normalizeAgentGroupSource(source: string | undefined): AgentGroupSource {
@@ -88,6 +92,12 @@ function normalizeTags(tags: RawAgentTag[] | undefined, locale: SupportedLocale)
 
 function normalizeAvatarUrl(value: string | undefined): string | null {
   const avatar = value?.trim() || '';
+  if (avatar.startsWith('/file-api/download?')) {
+    const userId = resolveUserId();
+    const routed = userId ? `${avatar}&user_id=${encodeURIComponent(userId)}` : avatar;
+    const base = getApiBase();
+    return base ? `${base}${routed}` : routed;
+  }
   if (/^(?:https?:|data:image\/)/i.test(avatar)) return avatar;
   return null;
 }
@@ -181,6 +191,9 @@ export function normalizeAgentTemplateListItem(raw: RawAgentTemplateListItem, lo
           },
         }
       : {}),
+    ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
+      ? { runtime: { provider_name: raw.runtime.provider_name } }
+      : {}),
   };
 }
 
@@ -201,6 +214,9 @@ export function normalizeAgentTemplateDetail(raw: RawAgentTemplateDetail, locale
     pendingConnectors: Array.isArray(raw.pending_connectors)
       ? raw.pending_connectors.filter((item) => typeof item === 'string' && item.length > 0)
       : [],
+    ...(typeof raw.runtime?.provider_name === 'string' && raw.runtime.provider_name
+      ? { runtime: { provider_name: raw.runtime.provider_name } }
+      : {}),
   };
 }
 
@@ -241,6 +257,7 @@ export function normalizeSkillOption(raw: RawSkillOption): SkillOption {
     description: raw.description || '',
     source,
     installed,
+    ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
     ...(raw.kind?.trim() ? { kind: raw.kind.trim() } : {}),
     ...(raw.skill_type?.trim() ? { skillType: raw.skill_type.trim() } : {}),
     ...(marketplace ? { marketplace } : {}),

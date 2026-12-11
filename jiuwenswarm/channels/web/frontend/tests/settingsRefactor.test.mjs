@@ -1,3 +1,5 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -38,6 +40,52 @@ import {
 const root = new URL('../', import.meta.url);
 const source = (path) => readFileSync(new URL(path, root), 'utf8');
 
+function loadBuildModelResourcePayload() {
+  const page = ts.createSourceFile(
+    'ModelsSettings.tsx',
+    source('src/features/settings/modules/models/ModelsSettings.tsx'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const declaration = page.statements.find(
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'buildModelResourcePayload',
+  );
+  assert.ok(declaration);
+  const javascript = ts.transpileModule(declaration.getText(page).replace(/^export\s+/, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  return new Function(`${javascript}; return buildModelResourcePayload;`)();
+}
+
+test('model resource payload explicitly clears reasoning when returning to the provider default', () => {
+  const buildPayload = loadBuildModelResourcePayload();
+  for (const level of ['on', 'off', '']) {
+    const payload = buildPayload({
+      model_id: 'mdl-reasoning', model_name: 'Qwen3.8-Flash', model_provider: 'OpenAI',
+      api_base: 'https://example.test/v1', api_key: '', reasoning_level: level,
+    });
+    assert.equal(payload.model_config_obj.reasoning_level, level);
+    assert.equal('api_key' in payload.model_client_config, false);
+  }
+});
+
+test('model resource payload clears each unselected preset field explicitly', () => {
+  const buildPayload = loadBuildModelResourcePayload();
+  const custom = {
+    model_id: 'mdl-custom', model_name: 'custom-model', model_provider: 'OpenAI',
+    api_base: 'https://example.test/v1', api_key: '',
+  };
+  assert.deepEqual(buildPayload(custom).model_client_config, {
+    model_name: 'custom-model', client_provider: 'OpenAI', api_base: 'https://example.test/v1',
+    vendor_key: null, plan: null, endpoint_profile: '',
+  });
+  const preset = buildPayload({ ...custom, vendor_key: 'deepseek', plan: 'custom_api' });
+  assert.equal(preset.model_client_config.vendor_key, 'deepseek');
+  assert.equal(preset.model_client_config.plan, 'custom_api');
+  assert.equal(preset.model_client_config.endpoint_profile, '');
+});
+
 function sourceFilesUnder(path) {
   const walk = (directory) =>
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -49,6 +97,27 @@ function sourceFilesUnder(path) {
 }
 const zh = JSON.parse(source('src/i18n/locales/zh.json'));
 const en = JSON.parse(source('src/i18n/locales/en.json'));
+
+test('DDG and Bing retain independent persisted switches after removing 360', () => {
+  for (const name of ['ddg', 'bing']) {
+    const key = `free_search_${name}_enabled`;
+    assert.deepEqual(SETTINGS_CONFIG_FIELDS.find((item) => item.key === key), {
+      key, category: 'agent', kind: 'boolean', persistence: '.env', path: `FREE_SEARCH_${name.toUpperCase()}_ENABLED`,
+    });
+    for (const enabled of ['true', 'false']) {
+      assert.deepEqual(buildConfigSavePayload({ [key]: enabled }), { config: { [key]: enabled } });
+    }
+  }
+  assert.equal(SETTINGS_CONFIG_FIELDS.some((item) => item.key === 'free_search_360_enabled'), false);
+  assert.throws(() => buildConfigSavePayload({ free_search_360_enabled: 'true' }), /Unknown settings config key/);
+  for (const locale of [zh, en]) {
+    assert.equal(locale.settingsPanel.fields.free_search_360_enabled, undefined);
+    assert.ok(locale.settingsPanel.fields.free_search_ddg_enabled.title.includes('DuckDuckGo'));
+    assert.ok(locale.settingsPanel.fields.free_search_bing_enabled.title.includes('Bing'));
+  }
+  const definition = source('src/features/settings/modules/agent/definition.ts');
+  assert.doesNotMatch(definition, /free_search_360_enabled|360-search/);
+});
 
 function leafKeys(value, prefix = '') {
   return Object.entries(value).flatMap(([key, child]) => {
@@ -245,20 +314,20 @@ function translationAt(locale, key) {
   return key.split('.').reduce((value, part) => value?.[part], locale);
 }
 
-test('registry definition preserves the fixed six-module order and fails invalid registrations', () => {
+test('registry definition preserves module order and fails invalid registrations', () => {
   const definition = source('src/features/settings/registry/openSourceDefinition.ts');
   assert.match(
     definition,
-    /generalModule,\s*modelsModule,\s*agentModule,\s*browserModule,\s*channelsModule,\s*experimentalModule/,
+    /generalModule,\s*modelsModule,\s*voiceModule,\s*agentModule,\s*memoryModule,\s*browserModule,\s*channelsModule,\s*personalContextSettingsModule,\s*archivedTasksModule,\s*experimentalModule,\s*appearanceModule,\s*systemPluginRecoveryModule/,
   );
   assert.doesNotMatch(definition, /securityModule/);
+  assert.doesNotMatch(definition, /extensionsModule/);
   for (const removedPath of [
     'src/features/settings/modules/security/SecuritySettings.tsx',
     'src/features/settings/modules/security/definition.ts',
     'src/features/settings/modules/security/index.ts',
     'src/assets/settings/navigation/security.svg',
     'src/features/settings/modules/memory/MemorySettings.tsx',
-    'src/features/settings/modules/memory/definition.ts',
     'src/features/settings/modules/memory/index.ts',
     'src/assets/settings/navigation/memory.svg',
   ]) {
@@ -452,7 +521,7 @@ test('simple Settings definitions reject unknown sources and derive required i18
               {
                 id: 'enabled',
                 component: 'switch',
-                key: 'proactive_recommendation_enabled',
+                key: 'topic_recommendation_enabled',
                 subItems: {
                   show: 'sometimes',
                   disabled: 'never',
@@ -503,6 +572,21 @@ test('simple Settings definitions reject unknown sources and derive required i18
   );
 });
 
+test('settings items can explicitly override a module source without bypassing field validation', () => {
+  const create = (item) => createSettingsPageDefinition({
+    id: 'mixed-source-settings', compositionMode: 'base',
+    accessPolicy: { evaluate: () => ({ level: 'editable' }) },
+    modules: [{ id: 'general', titleKey: 'settings.general', icon: () => null, source: 'locale',
+      sections: [{ id: 'general', items: [item] }],
+    }],
+  });
+  const item = { id: 'topics', component: 'switch', key: 'topic_recommendation_enabled', source: 'config' };
+  assert.equal(create(item).modules[0].sections[0].items[0].source, 'config');
+  assert.throws(() => create({ ...item, source: 'locale' }), /does not belong to source locale/);
+  assert.throws(() => create({ ...item, source: 'unknown' }), /unsupported settings source/);
+  assert.throws(() => create({ ...item, key: 'unregistered_field' }), /does not belong to source config/);
+});
+
 test('open-source Settings composition preserves the registered modules and editable policy', () => {
   const Component = () => null;
   const base = createSettingsPageDefinition({
@@ -548,14 +632,14 @@ test('open-source Settings composition preserves the registered modules and edit
   );
 });
 
-test('KV Cache affinity remains registered but hidden until product release', () => {
+test('KV Cache affinity is editable in experimental settings', () => {
   const context = { compositionMode: 'base' };
   assert.deepEqual(
     openSourceSettingsAccessPolicy.evaluate(
       { kind: 'section', moduleId: 'experimental', sectionId: 'kv-cache-affinity' },
       context,
     ),
-    { level: 'hidden' },
+    { level: 'editable' },
   );
   assert.deepEqual(
     openSourceSettingsAccessPolicy.evaluate(
@@ -858,7 +942,8 @@ test('simple Settings controls are declared per module and enforced by the share
 test('shared Settings extension model remains product-neutral', () => {
   const forbiddenProductName = ['enter', 'prise'].join('');
   const files = [
-    ...sourceFilesUnder('src/features/settings'),
+    ...['components', 'services'].flatMap((directory) => sourceFilesUnder(`src/features/settings/${directory}`)),
+    ...sourceFilesUnder('src/features/settings/registry').filter((file) => !file.pathname.endsWith('/enterpriseDefinition.ts')),
     ...sourceFilesUnder('tests/fixtures/settings-extension'),
   ];
   for (const file of files) {
@@ -992,23 +1077,32 @@ test('settings contract rejects unknown keys and normalizes supported values', (
   assert.deepEqual(
     normalizeSettingsConfigUpdates({
       external_cli_agent_claude_cli_path: '  /usr/bin/claude  ',
-      proactive_recommendation_max_recommend_per_day: ' 10 ',
+      moa_verifier_interval: ' 7 ',
       permissions_enabled: 'true',
     }),
     {
       external_cli_agent_claude_cli_path: '/usr/bin/claude',
-      proactive_recommendation_max_recommend_per_day: '10',
+      moa_verifier_interval: '7',
       permissions_enabled: 'true',
     },
   );
   assert.throws(() => normalizeSettingsConfigUpdates({ unknown: 'x' }), /Unknown settings config key/);
   assert.deepEqual(buildModelsSavePayload([{ model_name: 'test' }]), { models: [{ model_name: 'test' }] });
   assert.deepEqual(
+    buildModelsSavePayload([{ model_name: 'stored', api_key: '', has_api_key: true }]),
+    { models: [{ model_name: 'stored' }] },
+  );
+  assert.deepEqual(
+    buildModelsSavePayload([{ model_name: 'updated', api_key: 'new-secret', has_api_key: true }]),
+    { models: [{ model_name: 'updated', api_key: 'new-secret' }] },
+  );
+  assert.deepEqual(
     buildModelValidationPayload({
       model_name: 'm',
       api_base: 'https://example.test',
       api_key: 'k',
       model_provider: 'OpenAI',
+      max_tokens: 32 * 1024,
       endpoint_profile: 'openrouter',
     }),
     {
@@ -1017,7 +1111,25 @@ test('settings contract rejects unknown keys and normalizes supported values', (
       model: 'm',
       model_provider: 'OpenAI',
       reasoning_level: undefined,
+      max_tokens: 32 * 1024,
       endpoint_profile: 'openrouter',
+    },
+  );
+  assert.deepEqual(
+    buildModelValidationPayload({
+      model_name: 'm',
+      api_base: 'https://example.test',
+      api_key: 'k',
+      model_provider: 'OpenAI',
+      max_tokens: null,
+    }),
+    {
+      api_base: 'https://example.test',
+      api_key: 'k',
+      model: 'm',
+      model_provider: 'OpenAI',
+      reasoning_level: undefined,
+      max_tokens: null,
     },
   );
   assert.equal(normalizePermissionLevel(' ASK '), 'ask');
@@ -1072,16 +1184,13 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   const agentVisible = new Set([
     ...findSettingDefinitionKeys(agentDefinition),
     ...findVariableArrayStrings(agentFile, 'keyFields'),
-    ...findVariableArrayStrings(agentFile, 'modalities').flatMap((modality) => [
-      ...['api_base', 'api_key', 'model', 'provider', 'endpoint_profile', 'vendor_key', 'plan'].map(
-        (suffix) => `${modality}_${suffix}`,
-      ),
-      `${modality}_enabled`,
-    ]),
   ]);
   assert.deepEqual(
     [...agentVisible].sort(),
-    [...contractByCategory('agent')].filter((key) => key !== 'github_token').sort(),
+    // These fields are persisted internally and have no independent Settings control.
+    [...contractByCategory('agent')]
+      .filter((key) => key !== 'github_token' && !/^(vision|audio|video|video_gen|visual_gen)_/.test(key))
+      .sort(),
   );
 
   const modelVisible = new Set(
@@ -1091,31 +1200,71 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     [...modelVisible],
     [...contractByCategory('models')].filter((key) => !key.startsWith('embed_')),
   );
-  assert.deepEqual(findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')), [
-    'asr_api_base',
-    'asr_api_key',
-    'asr_model',
-    'kv_cache_affinity_enabled',
-    'proactive_recommendation_enabled',
-  ]);
+  assert.deepEqual(
+    findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')).sort(),
+    [
+      'cua_agent_enabled',
+      'symphony_evolution_enabled',
+      'kv_cache_affinity_enabled',
+      'comfyui_workflow_enabled',
+      'team_organization_ui_enabled',
+      'team_scheduled_dispatch_enabled',
+      'team_task_verification_enabled',
+      'team_member_messaging_enabled',
+      'team_member_subtasks_enabled',
+      'team_code_todo_reminder_disabled',
+      'team_leader_goal_enabled',
+      'progressive_tool_optimize',
+    ].sort(),
+  );
   assert.deepEqual([...contractByCategory('experimental')].sort(), [
     'a2ui_enabled',
     'asr_api_base',
     'asr_api_key',
     'asr_model',
+    'comfyui_workflow_enabled',
+    'cua_agent_enabled',
     'external_cli_agent_claude_cli_path',
     'external_cli_agent_claude_enabled',
+    'external_cli_agent_claude_path_histories',
     'external_cli_agent_claude_use_builtin',
     'external_cli_agent_codex_cli_path',
     'external_cli_agent_codex_enabled',
+    'external_cli_agent_codex_path_histories',
     'external_cli_agent_codex_use_builtin',
     'kv_cache_affinity_enabled',
-    'proactive_recommendation_enabled',
-    'proactive_recommendation_max_recommend_per_day',
-    'proactive_recommendation_max_rounds_per_tick',
+    'moa_execution_score_threshold',
+    'moa_persist_reference_proposals',
+    'moa_proposal_score_threshold',
+    'moa_verifier_interval',
+    'music_gen_api_base',
+    'music_gen_api_key',
+    'music_gen_enabled',
+    'music_gen_model',
+    'music_gen_protocol',
+    'music_gen_provider',
+    'progressive_tool_optimize',
+    'rea_enabled',
+    'rsi_enabled',
+    'symphony_evolution_enabled',
+    'task_asr_enabled',
     'task_full_duplex_enabled',
+    'team_code_todo_reminder_disabled',
+    'team_leader_goal_enabled',
+    'team_member_messaging_enabled',
+    'team_member_subtasks_enabled',
+    'team_organization_ui_enabled',
+    'team_scheduled_dispatch_enabled',
+    'team_task_verification_enabled',
+    'trajectory_ui_diagnosis_enabled',
     'trajectory_ui_enabled',
   ]);
+
+  assert.deepEqual([...contractByCategory('memory')], ['memory_portal_enabled']);
+  assert.deepEqual(
+    findSettingDefinitionKeys(parseTsx('src/features/settings/modules/memory/definition.ts')),
+    ['memory_portal_enabled'],
+  );
 
   const channelCatalogFile = parseTsx('src/features/settings/modules/channels/channelCatalog.ts');
   assert.deepEqual(findVariableArrayStrings(channelCatalogFile, 'SETTINGS_CHANNEL_IDS'), [
@@ -1125,7 +1274,6 @@ test('every visible Settings control maps to an exact persistence field or RPC',
     'telegram',
     'discord',
     'slack',
-    'whatsapp',
   ]);
   const channelAdaptersFile = parseTsx('src/features/settings/modules/channels/channelAdapters.ts');
   const channelPayloadKeys = {
@@ -1146,7 +1294,7 @@ test('every visible Settings control maps to an exact persistence field or RPC',
       'name',
       'is_default',
     ],
-    buildDingtalkFormPayload: ['enabled', 'client_id', 'client_secret', 'allow_from'],
+    buildDingtalkApp: ['name', 'enabled', 'client_id', 'client_secret', 'robot_code', 'allow_from'],
     buildTelegramFormPayload: ['enabled', 'bot_token', 'allow_from', 'parse_mode', 'group_chat_mode'],
     buildDiscordFormPayload: [
       'enabled',
@@ -1189,28 +1337,26 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   const channelFormHook = source('src/features/settings/modules/channels/useChannelForm.ts');
   assert.match(channelFormHook, /request<\{ config\?: unknown \}>\(getMethod\)/);
   assert.match(channelFormHook, /request<\{ config\?: unknown \}>\(setMethod, payload\)/);
-  for (const channelId of ['xiaoyi', 'feishu', 'dingtalk', 'telegram', 'discord', 'slack', 'whatsapp']) {
+  for (const channelId of ['xiaoyi', 'feishu', 'dingtalk', 'telegram', 'discord', 'slack']) {
     assert.match(channelController, new RegExp(`getMethod: 'channel\\.${channelId}\\.get_conf'`));
     assert.match(channelController, new RegExp(`setMethod: 'channel\\.${channelId}\\.set_conf'`));
   }
 });
 
-test('saving the free-model switch refreshes the shared model catalog after persistence', () => {
-  const settingsConfig = source('src/features/settings/services/useSettingsConfig.ts');
-  const settingsPage = source('src/features/settings/SettingsPage.tsx');
-  const settingsServices = source('src/features/settings/services/SettingsServicesProvider.tsx');
+test('authorization changes refresh models and model groups and unregister the listener on cleanup', () => {
   const app = source('src/App.tsx');
-  assert.match(settingsServices, /onConfigSaved\?: \(updatedKeys: readonly string\[\]\) => Promise<void> \| void/);
-  assert.match(settingsConfig, /setConfig\([\s\S]{0,120}await onConfigSaved\?\.\(Object\.keys\(updates\)\)/);
-  assert.match(settingsPage, /onConfigSaved=\{onConfigSaved\}/);
-  assert.match(app, /updatedKeys\.includes\('enable_free_models'\)\) await handleModelsRefresh\(\)/);
-  assert.match(app, /onConfigSaved=\{handleSettingsConfigSaved\}/);
+  assert.match(app, /const onAuthChanged = \(event: Event\) => \{\s*void handleModelsRefresh\(\)/);
+  assert.match(app, /window\.addEventListener\('jiuwen:auth-changed', onAuthChanged\)/);
+  assert.match(app, /window\.removeEventListener\('jiuwen:auth-changed', onAuthChanged\)/);
+  assert.match(app, /setAvailableModels\(resp\.models, resp\.active_model\)/);
+  assert.match(app, /setAvailableModelGroups\(parseModelGroups\(resp\?\.model_groups\)\)/);
+  assert.equal(SETTINGS_CONFIG_FIELDS.some((field) => field.key === 'enable_free_models'), false);
 });
 
 test('Settings form dialogs share the same dirty-close contract without disabling save', () => {
   const closeHook = source('src/features/settings/services/useSettingsFormDialogClose.ts');
   assert.match(closeHook, /const \{ hasUnsavedChanges \} = useFormState\(form\)/);
-  assert.match(closeHook, /useUnsavedChanges\(id, hasUnsavedChanges\)/);
+  assert.match(closeHook, /useUnsavedChanges\(id, hasUnsavedChanges \|\| additionalChanges\)/);
   assert.match(closeHook, /function requestClose\(\): void \{[\s\S]{0,220}hasUnsavedChanges[\s\S]{0,160}onClose\(\)/);
   assert.match(closeHook, /function cancelDiscard\(\): void \{\s*setDiscardConfirmationOpen\(false\)/);
   assert.match(
@@ -1220,7 +1366,6 @@ test('Settings form dialogs share the same dirty-close contract without disablin
 
   for (const { path, id } of [
     { path: 'src/features/settings/modules/agent/AgentSettings.tsx', id: 'agent-config-dialog' },
-    { path: 'src/features/settings/modules/experimental/ExperimentalSettings.tsx', id: 'proactive-limits-dialog' },
     { path: 'src/features/settings/modules/models/ModelDialog.tsx', id: 'model-dialog' },
   ]) {
     const module = source(path);
@@ -1264,9 +1409,28 @@ test('Settings form dialogs share the same dirty-close contract without disablin
 
 test('Agent configuration entry points are disabled while the backend is connecting', () => {
   const agentSettings = source('src/features/settings/modules/agent/AgentSettings.tsx');
-  assert.equal(agentSettings.match(/disabled=\{disabled \|\| !isConnected\}/g)?.length, 2);
-  assert.equal(agentSettings.match(/disabled=\{disabled \|\| !isConnected \|\| busy\}/g)?.length, 3);
+  const agentFile = parseTsx('src/features/settings/modules/agent/AgentSettings.tsx');
+  const controls = [];
+  const visit = (node) => {
+    if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
+      if (['Button', 'Switch'].includes(node.tagName.getText(agentFile))) {
+        const disabled = node.attributes.properties.find(
+          (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(agentFile) === 'disabled',
+        );
+        controls.push({ tag: node.tagName.getText(agentFile), disabled: disabled?.getText(agentFile) ?? '' });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(agentFile);
+  for (const tag of ['Button']) {
+    assert.ok(controls.some((control) => control.tag === tag), `${tag} entries must be covered`);
+    for (const control of controls.filter((control) => control.tag === tag)) {
+      assert.match(control.disabled, /!isConnected/, `${tag} must be disabled while disconnected`);
+    }
+  }
   assert.match(agentSettings, /<FormDialog[\s\S]*confirmDisabled=\{!isConnected\}/);
+  assert.match(source('src/features/settings/components/SettingItemRenderer.tsx'), /controlDisabled = disabled \|\| !isConnected \|\|/);
 });
 
 test('media capability configuration and hot-apply state use exact fields', () => {
@@ -1292,16 +1456,21 @@ test('media capability configuration and hot-apply state use exact fields', () =
     'vision_endpoint_profile',
     'vision_vendor_key',
     'vision_plan',
+    'vision_context_window_tokens',
   ]);
   assert.equal(isMediaCapabilityConfigured(values, 'vision'), true);
   assert.equal(isMediaCapabilityConfigured({ ...values, vision_provider: '  ' }, 'vision'), false);
   assert.equal(wasConfigAppliedWithoutRestart({ applied_without_restart: true }), true);
   assert.equal(wasConfigAppliedWithoutRestart({ applied_without_restart: false }), false);
   assert.equal(wasConfigAppliedWithoutRestart({}), false);
-  assert.match(agentSettings, /settingsActionIcons\.delete/);
-  assert.match(agentSettings, /mediaCapabilityPersistenceFields\(deleteTarget\)/);
-  assert.match(agentSettings, /updates\[enabledField\] = toConfigBoolean\(false\)/);
-  assert.match(agentSettings, /settingsPanel\.agent\.deleteModelConfirm/);
+  const multimodal = source('src/features/settings/modules/models/MultimodalModelsSettings.tsx');
+  const tools = source('src/features/settings/modules/agent/MultimodalToolSettings.tsx');
+  assert.match(multimodal, /settingsActionIcons\.delete/);
+  assert.match(multimodal, /store\.write\('models\.delete'/);
+  assert.match(tools, /component: 'switch'[\s\S]*source: 'multimodal'/);
+  assert.match(tools, /component: 'select'[\s\S]*optionsFromSource: true/);
+  assert.doesNotMatch(agentSettings, /MediaModelConfigDialog|vision_model|export function (?:VideoGen|VisualGen)Settings/);
+  assert.match(agentSettings, /export function MusicGenSettings[\s\S]*?<GenerationSlotSettings slot="music_gen"/);
 });
 
 test('search credential fields are optional so keys can be cleared', () => {
@@ -1319,17 +1488,23 @@ test('search credential fields are optional so keys can be cleared', () => {
   assert.match(agentSettings, /<Form form=\{form\} items=\{items\}/);
 });
 
-test('multimodal dialogs reuse provider-first model configuration without model testing or account login', () => {
-  const agentSettings = source('src/features/settings/modules/agent/AgentSettings.tsx');
+test('multimodal dialogs reuse provider-first model configuration; topic probes like chat models', () => {
+  const agentSettings = source('src/features/settings/modules/models/MultimodalModelDialog.tsx');
   const dialog = source('src/features/settings/modules/agent/MediaModelConfigDialog.tsx');
+  const mediaConfig = source('src/features/settings/modules/agent/mediaModelConfig.ts');
   assert.match(agentSettings, /<MediaModelConfigDialog/);
   assert.match(dialog, /<ModelProviderSelect/);
   assert.match(dialog, /includeOpenAIAccount=\{false\}/);
   assert.match(dialog, /<ModelNameField/);
   assert.match(dialog, /'vendors\.list'/);
   assert.match(dialog, /'vendors\.fetch_models'/);
-  assert.match(dialog, /showOptional=\{false\}/);
-  assert.doesNotMatch(dialog, /config\.validate_model|OpenAIAccountSettings|reasoning_level|settingsActionIcons\.delete/);
+  assert.match(dialog, /const formProps = \{[\s\S]*?showOptional: false/);
+  // Vision/audio/video stay form-only; topic chat LLMs reuse config.validate_model.
+  assert.match(dialog, /probeBeforeSave = modality === 'topic'/);
+  assert.match(dialog, /'config\.validate_model'/);
+  assert.match(mediaConfig, /buildMediaModelValidationPayload/);
+  assert.match(mediaConfig, /buildSavedTopicModelValidationPayload/);
+  assert.doesNotMatch(dialog, /OpenAIAccountSettings|reasoning_level|settingsActionIcons\.delete/);
 });
 
 test('legacy multimodal configuration remains custom while provider selections persist exact catalog identity', () => {
@@ -1384,6 +1559,7 @@ test('legacy multimodal configuration remains custom while provider selections p
     vision_endpoint_profile: 'example-profile',
     vision_vendor_key: 'example',
     vision_plan: 'token_plan',
+    vision_context_window_tokens: '262144',
     vision_enabled: 'true',
   });
   const editedDraft = createMediaModelDraft(updates, 'vision');
@@ -1391,6 +1567,8 @@ test('legacy multimodal configuration remains custom while provider selections p
   assert.equal(editedDraft.model_input_mode, 'options');
   assert.equal(editedDraft.vendor_key, 'example');
   assert.equal(editedDraft.plan, 'token_plan');
+  assert.equal(editedDraft.context_window_tokens, '256K');
+  assert.equal(buildMediaModelConfigUpdates(editedDraft, catalog, 'vision', true).vision_context_window_tokens, '262144');
 });
 
 test('SettingRow exposes a business-agnostic subSettings slot for dependent rows', () => {
@@ -1423,20 +1601,39 @@ test('SettingRow exposes a business-agnostic subSettings slot for dependent rows
   assert.match(uiComponents, /export \{ CollapsibleText, type CollapsibleTextProps \}/);
   assert.doesNotMatch(settingsComponents, /CollapsibleText/);
   assert.match(itemRenderer, /subSettings=\{[\s\S]*item\.subItems\.items\.map/);
-  assert.match(itemRenderer, /item\.subItems\?\.show === 'always' \|\| checked/);
+  assert.match(itemRenderer, /item\.subItems\?\.show === 'always' \|\| enabled/);
   assert.match(itemRenderer, /item\.subItems\?\.disabled === 'when-parent-unchecked'/);
   assert.match(experimentalDefinition, /show: 'always',[\s\S]*disabled: 'when-parent-unchecked'/);
   assert.doesNotMatch(browserDefinition, /component: 'switch'|key: 'enabled'|subItems:/);
   assert.deepEqual(findSettingDefinitionKeys(parseTsx('src/features/settings/modules/browser/definition.ts')), [
     'chrome_path',
     'headless',
+    'decision_mode',
   ]);
+  // Provider, model and credential are edited together with existing values prefilled.
+  const jevSettings = source('src/features/settings/modules/browser/JevKeySettings.tsx');
+  const jevPanel = source('src/features/settings/modules/models/JevSettings.tsx');
+  const jevDialog = source('src/features/settings/modules/models/JevConfigDialog.tsx');
+  assert.match(jevSettings, /useSettingsConfig\(\)/);
+  assert.match(jevSettings, /createJevDraft\(\{ decision_provider: provider \}, config\)/);
+  assert.match(jevDialog, /FormDialog/);
+  assert.match(jevDialog, /values\.provider === 'custom'/);
+  assert.match(jevPanel, /<JevKeySettings disabled=\{disabled\}/);
+  assert.match(sourceProvider, /jev_key_configured: value\?\.jev_key_configured === true/);
+  for (const mode of ['llm', 'shadow', 'hybrid']) {
+    assert.match(browserDefinition, new RegExp(`\{ value: '${mode}', labelKey: 'settingsPanel\.browser\.decision`));
+  }
+  assert.match(sourceContract, /\['decision_mode', 'select'\]/);
   assert.match(browserDefinition, /\{ value: false, labelKey: 'settingsPanel\.browser\.headed' \}/);
   assert.match(browserDefinition, /\{ value: true, labelKey: 'settingsPanel\.browser\.headless' \}/);
   assert.doesNotMatch(browserDefinition, /browser_type|browserType/);
   assert.match(sourceProvider, /request<Record<string, unknown>>\('path\.get'\)/);
-  assert.match(sourceProvider, /request<Record<string, unknown>>\('path\.set', next/);
-  assert.doesNotMatch(sourceProvider, /enabled|onlyEnabled/);
+  assert.match(sourceProvider, /request<Record<string, unknown>>\('path\.set', \{/);
+  // Browser has no separate global enabled field. Other source adapters may
+  // expose named tool switches (for example vision_enabled).
+  const browserSource = sourceProvider.slice(sourceProvider.indexOf('function BrowserSourceProvider'),
+    sourceProvider.indexOf('function LocaleSourceProvider'));
+  assert.doesNotMatch(browserSource, /enabled|onlyEnabled/);
   assert.doesNotMatch(sourceContract, /\['enabled', 'switch'\]/);
   assert.doesNotMatch(settingsContract, /react\.subagents\.browser_agent\.enabled/);
   assert.equal(zh.settingsPanel.browser.enabled, undefined);
@@ -1458,11 +1655,11 @@ test('Settings tags use the shared UI Tag component and semantic variants', () =
   const modelsSettings = source('src/features/settings/modules/models/ModelsSettings.tsx');
   const settingRow = source('src/features/settings/components/SettingRow.tsx');
 
-  assert.match(generalSettings, /<Tag\s+variant=\{connectionVariant\}\s+role="status">/s);
+  assert.match(generalSettings, /<Tag\s+variant=\{connectionVariant\}\s+role="status"/s);
   assert.match(generalSettings, /const connectionVariant:\s*TagVariant/);
-  assert.match(modelsSettings, /<Tag\s+variant="info">\{t\('settingsPanel\.models\.primary'\)\}<\/Tag>/);
-  assert.match(modelsSettings, /<Tag\s+variant="neutral">\{t\('settingsPanel\.models\.groupDefault'\)\}<\/Tag>/);
-  assert.match(modelsSettings, /<Tag\s+variant="neutral">\{t\('settingsPanel\.models\.agentOsReadonly'\)\}<\/Tag>/);
+  assert.doesNotMatch(modelsSettings, /settings-models-card-primary-tag|settingsPanel\.models\.setPrimary/);
+  assert.match(modelsSettings, /<Tag\s+variant="neutral"[\s\S]*?settingsPanel\.models\.agentOsReadonly/);
+  assert.doesNotMatch(modelsSettings, /settingsPanel\.models\.groupDefault/);
   assert.match(uiIndex, /export \{ Tag, type TagProps, type TagVariant \} from '\.\/Tag\/Tag'/);
   assert.match(tagSource, /export type TagVariant = 'success' \| 'info' \| 'warning' \| 'danger' \| 'neutral'/);
   assert.match(
@@ -1483,11 +1680,8 @@ test('Settings tags use the shared UI Tag component and semantic variants', () =
     /\.ui-tag--danger\s*\{[^}]*var\(--color-feedback-danger\)[^}]*var\(--color-feedback-danger-subtle\)/s,
   );
   assert.match(tagCss, /\.ui-tag--neutral\s*\{[^}]*var\(--color-tag-neutral-text\)[^}]*var\(--color-tag-neutral-surface\)/s);
-  assert.match(modelsSettings, /className="settings-model-card__text-action"/);
-  assert.match(
-    settingsPageCss,
-    /\.settings-model-card__actions \.settings-model-card__text-action\s*\{[^}]*color:\s*var\(--color-settings-link\)/s,
-  );
+  assert.doesNotMatch(modelsSettings, /settings-model-card__text-action/);
+  assert.doesNotMatch(settingsPageCss, /settings-model-card__text-action/);
   assert.doesNotMatch(
     settingsPageCss,
     /settings-page__badge|settings-general__connection|settings-model-card__group-default|settings-model-card__readonly/,
@@ -1566,9 +1760,12 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   );
   assert.doesNotMatch(generalDefinition, /groupedRows|separatedRows/);
   assert.match(modelsDefinition, /id: 'model-manager',[\s\S]{0,80}separatedRows: true/);
+  assert.doesNotMatch(modelsDefinition, /id: 'limited-free-models'|id: 'free-models'/);
+  assert.match(modelsSettings, /<FreeModelsSettings\b/);
+  assert.match(modelsSettings, /settingsPanel\.models\.customModels/);
   assert.ok(
-    modelsDefinition.indexOf("id: 'model-manager'") < modelsDefinition.indexOf("id: 'free-models'"),
-    'free models should render after the chat model manager',
+    modelsSettings.indexOf('<FreeModelsSettings') < modelsSettings.indexOf("settingsPanel.models.customModels"),
+    'free models banner should render above the custom model manager',
   );
   assert.match(channelsDefinition, /id: 'channels',[\s\S]{0,80}separatedRows: true/);
   assert.match(modelsSettings, /<SettingsSection[\s\S]{0,120}separatedRows/);
@@ -1612,20 +1809,16 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   );
   assert.match(
     settingsPageCss,
-    /\.settings-models__toast--success\s*\{[^}]*border-color:\s*var\(--color-feedback-success\)[^}]*background:\s*var\(--color-feedback-success-toast\)/s,
+    /\.settings-models__toast--success,\s*\.settings-external-cli__toast--success\s*\{[^}]*border-color:\s*var\(--color-feedback-success\)[^}]*background:\s*var\(--color-feedback-success-toast\)/s,
   );
   assert.match(
     settingsPageCss,
-    /\.settings-models__toast--error\s*\{[^}]*border-color:\s*var\(--color-feedback-danger\)[^}]*background:\s*var\(--color-feedback-danger-toast\)/s,
+    /\.settings-models__toast--error,\s*\.settings-external-cli__toast--error\s*\{[^}]*border-color:\s*var\(--color-feedback-danger\)[^}]*background:\s*var\(--color-feedback-danger-toast\)/s,
   );
-  assert.match(
-    settingsPageCss,
-    /\.settings-model-group\s*\{[^}]*border:\s*1px solid var\(--color-settings-border\)[^}]*border-radius:\s*var\(--radius-xl\)[^}]*background:\s*var\(--color-surface-card\)/s,
-  );
-  assert.match(
-    settingsPageCss,
-    /\.settings-model-group__items > \.settings-model-card--grouped\s*\{[^}]*border:\s*0[^}]*border-radius:\s*0[^}]*background:\s*transparent/s,
-  );
+  assert.doesNotMatch(settingsPageCss, /\.settings-model-group\s*\{/);
+  assert.doesNotMatch(settingsPageCss, /\.settings-model-group__items/);
+  assert.match(settingsPageCss, /\.settings-models-group-card\s*\{/);
+  assert.match(settingsPageCss, /\.settings-models-group-route\s*\{/);
   assert.match(settingsPageCss, /container:\s*settings-models-list\s*\/\s*inline-size/);
   assert.match(settingsPageCss, /\.settings-model-card__actions\s*\{[^}]*flex-wrap:\s*nowrap/s);
   assert.match(settingsPageCss, /@container\s+settings-models-list\s*\(max-width:\s*36rem\)/);
@@ -1648,7 +1841,7 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   assert.doesNotMatch(modelsSettings, /getConfiguredProviderLogoUrl/);
   assert.match(providerAssets, /VENDOR_ICON_KEYS/);
   assert.match(providerAssets, /\['openrouter', 'openrouter'\]/);
-  assert.match(providerAssets, /model\.is_free === true/);
+  assert.match(providerAssets, /vendorKey \? getVendorLogoUrl\(vendorKey\) \?\? customModelIcon : customModelIcon/);
   assert.match(providerAssets, /model\.model_provider === 'OpenAIAccount'/);
   assert.match(providerAssets, /model\.vendor_key\?\.trim\(\)/);
   assert.match(modelProviderIcon, /return getModelLogoUrl\(model\)/);
@@ -1729,8 +1922,8 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
   assert.match(channelList, /className="settings-channels-panel__add-configuration"/);
   assert.match(channelList, /className="settings-channels-panel__account-actions"/);
   assert.match(channelList, /import \{ Button, Tag \} from '[^']*components\/ui'/);
-  assert.match(channelList, /<Tag variant=\{account\.configured \? 'success' : 'neutral'\}>/);
-  assert.match(channelList, /<Tag variant=\{account\.enabled \? 'success' : 'neutral'\}>/);
+  assert.match(channelList, /<Tag\s+variant=\{account\.configured \? 'success' : 'neutral'\}[\s\S]*?>/);
+  assert.match(channelList, /<Tag\s+variant=\{account\.enabled \? 'success' : 'neutral'\}[\s\S]*?>/);
   assert.match(channelList, /t\('common\.modify'\)/);
   assert.match(channelList, /t\('channels\.unbind'\)/);
   assert.match(channelList, /title=\{t\(account\.enabled \? 'channels\.disable' : 'channels\.enable'\)\}/);
@@ -1838,7 +2031,7 @@ test('Settings high-fidelity visual contract remains wired to exact assets and s
     /<a[\s\S]*href=\{getSettingsChannelGuideUrl\(channel\.channel_id, guideLanguage\)\}[\s\S]*target="_blank"[\s\S]*rel="noopener noreferrer"/,
   );
   const catalog = source('src/features/settings/modules/channels/channelCatalog.ts');
-  for (const channelId of ['xiaoyi', 'feishu', 'dingtalk', 'telegram', 'discord', 'slack', 'whatsapp'])
+  for (const channelId of ['xiaoyi', 'feishu', 'dingtalk', 'telegram', 'discord', 'slack'])
     assert.match(catalog, new RegExp(`'${channelId}'`));
 });
 
@@ -1886,11 +2079,13 @@ test('legacy channel and More surfaces are removed while Settings owns their rep
   assert.doesNotMatch(mainNavItems, /key: 'channels'/);
   assert.doesNotMatch(sidebar, /moreNavItems|configpanel|browserpanel|key: 'extensions'/);
   assert.match(app, /<SettingsPage/);
-  assert.match(app, /initialModuleId=\{requestedSettingsModuleId \?\? undefined\}/);
+  assert.match(app, /initialModuleId=\{requestedSettingsNavigation\?\.moduleId\}/);
+  assert.match(app, /navigationTarget=\{requestedSettingsNavigation \?\? undefined\}/);
   assert.doesNotMatch(app, /ConfigPanel|BrowserPanel|ChannelsPanel|ExtensionsHubPanel/);
   assert.match(settingsChannelsModule, /import \{ SettingsChannelsPanel \} from '\.\/SettingsChannelsPanel'/);
   assert.doesNotMatch(settingsChannelsModule, /components\/ChannelsPanel/);
-  assert.match(settingsNavigation, /export type SettingsModuleTarget = 'models' \| 'agent'/);
+  assert.match(settingsNavigation, /export type SettingsModuleTarget =\s*(?:\|\s*)?'general'\s*\|\s*'models'\s*\|\s*'agent'/);
+  assert.doesNotMatch(settingsNavigation, /'recommendation'/);
   assert.match(settingsNavigation, /SETTINGS_MODULE_NAVIGATION_EVENT = 'jiuwen:settings-module'/);
   assert.equal(existsSync(new URL('src/components/ConfigPanel/index.tsx', root)), false);
   assert.equal(existsSync(new URL('src/components/BrowserPanel/index.tsx', root)), false);
@@ -1898,6 +2093,41 @@ test('legacy channel and More surfaces are removed while Settings owns their rep
   assert.equal(existsSync(new URL('src/components/ExtensionsHubPanel/index.tsx', root)), false);
   assert.match(modelDialog, /OpenAIAccountSettings, useOpenAIAccountController/);
   assert.equal(existsSync(new URL('src/features/settings/modules/models/OpenAIAccountField.tsx', root)), true);
+});
+
+test('Jev browser settings preserve mode, independent provider credentials and readback', () => {
+  const definition = source('src/features/settings/modules/models/JevSettings.tsx');
+  const provider = source('src/features/settings/services/SettingsSourceProvider.tsx');
+  const keySettings = source('src/features/settings/modules/browser/JevKeySettings.tsx');
+  assert.deepEqual(findSettingDefinitionKeys(parseTsx('src/features/settings/modules/browser/definition.ts')), [
+    'chrome_path', 'headless', 'decision_mode',
+  ]);
+  assert.deepEqual(findSettingDefinitionKeys(parseTsx('src/features/settings/modules/models/JevSettings.tsx')), []);
+  for (const mode of ['llm', 'shadow', 'hybrid']) {
+    assert.ok(source('src/features/settings/modules/browser/definition.ts').includes(`value: '${mode}'`));
+  }
+  const presets = source('src/features/settings/modules/browser/jevSettings.ts');
+  for (const name of ['openrouter', 'typesafe', 'custom']) {
+    assert.ok(presets.includes(`${name}:`));
+    const field = `jev_${name}_api_key`;
+    assert.deepEqual(buildConfigSavePayload({ [field]: 'synthetic-test-key' }), {
+      config: { [field]: 'synthetic-test-key' },
+    });
+    assert.deepEqual(buildConfigSavePayload({ [field]: '' }), { config: { [field]: '' } });
+    assert.ok(presets.includes(field));
+  }
+  assert.match(definition, /<SettingsSourceProvider source="browser"/);
+  assert.match(definition, /<JevKeySettings disabled=\{disabled\}/);
+  assert.doesNotMatch(definition, /CollaborationJevSettings/);
+  assert.match(source('src/features/settings/modules/models/definition.ts'), /id: 'jev'/);
+  assert.match(provider, /jev_key_configured: value\?\.jev_key_configured === true/);
+  assert.match(keySettings, /createJevDraft\(\{ decision_provider: provider \}, config\)/);
+  assert.match(keySettings, /decision_mode: 'llm'/);
+  assert.match(keySettings, /decision_display_name: ''/);
+  assert.doesNotMatch(keySettings, /moa_jev_enabled/);
+  assert.match(keySettings, /await saveConfigFields\([\s\S]*await save\(/);
+  assert.doesNotMatch(keySettings, /name: '(?:protocol|context_window_tokens|alias)'/);
+  assert.match(keySettings, /patchLocal\(await request<Record<string, unknown>>\('path\.get'\)\)/);
 });
 
 test('legacy page translations and Harness package state are removed without deleting shared Settings keys', () => {
@@ -1909,11 +2139,10 @@ test('legacy page translations and Harness package state are removed without del
     'keyHelp',
     'modelList',
     'openaiAccount',
-    'proactive',
   ];
 
   for (const locale of [zh, en]) {
-    assert.deepEqual(Object.keys(locale.browser).sort(), ['errors']);
+    assert.deepEqual(Object.keys(locale.browser).sort(), ['downloads', 'errors', 'pane']);
     assert.deepEqual(Object.keys(locale.channels.labels).sort(), supportedChannelIds);
     assert.deepEqual(Object.keys(locale.config).sort(), expectedConfigSections);
     assert.equal(locale.extensions, undefined);
@@ -1949,4 +2178,27 @@ test('legacy page translations and Harness package state are removed without del
     harnessStore,
     /\b(?:CachedFileTreeEntry|packages|nativeVersion|activePackageIds|selectedPackageId|loadingPackages|activatingPackage|deactivatingPackage|extensionFileTreeCache|fileTreeLoadingPaths|setPackages|isPackageActive|setSelectedPackageId|setLoadingPackages|setActivatingPackage|setDeactivatingPackage|setFileTreeCache|getFileTreeCache|clearFileTreeCache|setFileTreeLoading|isFileTreeLoading)\s*:/,
   );
+});
+
+test('A4P settings use dedicated RPCs and are absent from generic persistence', () => {
+  assert.equal(SETTINGS_CONFIG_FIELDS.some((field) => field.key.startsWith('a4p_')), false);
+  for (const key of ['a4p_enabled', 'a4p_require_user_signature']) {
+    assert.throws(() => normalizeSettingsConfigUpdates({ [key]: true }));
+  }
+  const a4pSettings = source('src/features/settings/modules/experimental/A4PSettings.tsx');
+  assert.match(a4pSettings, /'a4p.config.get'/);
+  assert.match(a4pSettings, /'a4p.config.update'/);
+  assert.doesNotMatch(a4pSettings, /source\.save|useSettingsSource/);
+});
+
+
+test('Symphony settings save current nested configuration fields', () => {
+  const retrieval = SETTINGS_CONFIG_FIELDS.find((field) => field.key === 'skill_retrieval_enabled');
+  const experience = SETTINGS_CONFIG_FIELDS.find((field) => field.key === 'symphony_evolution_enabled');
+  assert.equal(retrieval.path, 'symphony.retrieval.enabled');
+  assert.equal(experience.path, 'symphony.orchestration.experience.enabled');
+  assert.equal(SETTINGS_CONFIG_FIELDS.some((field) => field.key === 'skill_retrieval_index_enabled'), false);
+  const payload = buildConfigSavePayload({ skill_retrieval_enabled: 'true', symphony_evolution_enabled: 'false' });
+  assert.equal(payload.config.skill_retrieval_enabled, 'true');
+  assert.equal(payload.config.symphony_evolution_enabled, 'false');
 });

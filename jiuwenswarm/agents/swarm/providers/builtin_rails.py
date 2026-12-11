@@ -35,12 +35,16 @@ from jiuwenswarm.agents.harness.common.rails.response_prompt_rail import (
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
 )
+from jiuwenswarm.agents.harness.common.rails.workspace_quota_rail import (
+    WorkspaceQuotaRail,
+)
 
 # No-parameter swarm-owned rail type names; namespaced under "swarm.".
 RESPONSE_PROMPT = "swarm.response_prompt"
 STREAM_EVENT = "swarm.stream_event"
 AVATAR_PROMPT = "swarm.avatar_prompt"
 MULTIMODAL_IMAGE = "swarm.multimodal_image"
+WORKSPACE_QUOTA = "swarm.workspace_quota"
 
 
 class ResponsePromptInput(ConstructionInput):
@@ -68,12 +72,27 @@ def _build_response_prompt_rail(
     return rail
 
 
-harness_element(
+class StreamEventInput(ConstructionInput):
+    """Construction inputs for the stream-event rail."""
+
+    role: str = context_field(
+        attr="role",
+        default="",
+        description="Member role ('leader'/'teammate'); empty outside a team.",
+    )
+
+
+@harness_element(
     kind=ElementKind.RAIL,
     name=STREAM_EVENT,
     description="Emits JiuSwarm streaming events across the member's lifecycle.",
-    builder=JiuSwarmStreamEventRail,
 )
+def _build_stream_event_rail(
+    params: dict[str, Any],
+    context: Any,
+) -> JiuSwarmStreamEventRail:
+    inp = StreamEventInput.resolve(params, context)
+    return JiuSwarmStreamEventRail(role=inp.role)
 harness_element(
     kind=ElementKind.RAIL,
     name=AVATAR_PROMPT,
@@ -87,10 +106,17 @@ harness_element(
     "or strips image blocks when the model has no native image input.",
     builder=MultimodalImageRail,
 )
+harness_element(
+    kind=ElementKind.RAIL,
+    name=WORKSPACE_QUOTA,
+    description="Blocks bash/exec when workspace quota is exhausted.",
+    builder=WorkspaceQuotaRail,
+)
 
 __all__ = [
     "RESPONSE_PROMPT",
     "STREAM_EVENT",
     "AVATAR_PROMPT",
     "MULTIMODAL_IMAGE",
+    "WORKSPACE_QUOTA",
 ]

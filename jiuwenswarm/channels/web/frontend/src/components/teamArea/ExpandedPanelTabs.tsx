@@ -1,22 +1,33 @@
-import { useId, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Globe2, Minimize2 } from 'lucide-react';
-import MaximizeIcon from '../../assets/maximize.svg?react';
+import { Plus } from 'lucide-react';
+import CollapseAllIcon from '../../assets/collapse-all.svg?react';
+import ExpandAllIcon from '../../assets/expand-all.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
 import RecentTasksIcon from '../../assets/work-mode/recent-tasks.svg?react';
-import TabCloseIcon from '../../assets/work-mode/close.svg?react';
+import WebsiteBuildIcon from '../../assets/work-mode/website-build.svg?react';
 import artifactsIcon from '../../assets/artifacts.svg';
 import reviewIcon from '../../assets/review.svg';
+import { CloseButton } from '../ui/CloseButton/CloseButton';
 import '../subagent/Subagent.css';
-import '../ChatPanel/ChatPanel.css';
 
 export interface PanelTabItem {
   key: string;
   label: string;
   icon?: ReactNode;
   count?: string | number;
-  /** 页签文字右侧渲染关闭按钮（当前仅 browser 页签使用） */
+  /** Render a close button for closable tabs (desktop browser, plugin panels). */
   closable?: boolean;
+  /** Defer closing until the tab's exit animation completes. */
+  animateClose?: boolean;
+  /** Accessible label for the close button; falls back to the browser tab label. */
+  closeLabel?: string;
+}
+
+/** The plus button that creates a new blank tab in the tab bar. */
+export interface PanelTabAddAction {
+  label: string;
+  onOpen: () => void;
 }
 
 export function useExpandedPanelTabs({
@@ -63,12 +74,21 @@ export function useExpandedPanelTabs({
           {
             key: 'browser',
             label: t('browser.pane.tabLabel'),
-            icon: <Globe2 className="h-4 w-4" aria-hidden="true" />,
+            icon: <WebsiteBuildIcon className="h-4 w-4" aria-hidden="true" />,
             closable: true,
           },
         ]
       : []),
   ];
+}
+
+/** Exit animation length; the close callback fires when it ends. */
+const TAB_EXIT_MS = 140;
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 export function ExpandedPanelTabs({
@@ -79,8 +99,11 @@ export function ExpandedPanelTabs({
   onCollapse,
   onToggleFullscreen,
   isFullscreen,
+  addTab,
+  actions,
   testIdPrefix = 'tool-panel',
   tabListLabel,
+  idPrefix,
 }: {
   tabs: PanelTabItem[];
   activeTab: string;
@@ -89,82 +112,156 @@ export function ExpandedPanelTabs({
   onCollapse?: () => void;
   onToggleFullscreen?: () => void;
   isFullscreen?: boolean;
+  addTab?: PanelTabAddAction;
+  /** Extra controls rendered before the fullscreen and collapse buttons. */
+  actions?: ReactNode;
   testIdPrefix?: string;
   tabListLabel?: string;
+  idPrefix?: string;
 }) {
   const { t } = useTranslation();
-  const tabPanelId = useId();
+  const generatedId = useId();
+  const tabPanelId = idPrefix ?? generatedId;
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+  const closingTimersRef = useRef(new Map<string, { timer: number; close: () => void }>());
+  /** Measured width per closing tab, so the collapse starts from the real width instead of `auto`. */
+  const [closingWidths, setClosingWidths] = useState<ReadonlyMap<string, number>>(() => new Map());
 
-  const handleTabCloseKeyDown = (event: KeyboardEvent<HTMLSpanElement>, tabKey: string) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    event.stopPropagation();
-    onTabClose?.(tabKey);
+  useEffect(() => () => {
+    const pending = [...closingTimersRef.current.values()];
+    closingTimersRef.current.clear();
+    // Unmounting mid-animation must not swallow the click: finish those closes immediately.
+    for (const { timer, close } of pending) {
+      window.clearTimeout(timer);
+      close();
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    // Tabs enter at their final width, so the selected tab needs only one alignment.
+    tabListRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView?.({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+  }, [activeTab, tabs.length]);
+
+  const requestTabClose = ({ key, animateClose }: PanelTabItem) => {
+    if (!onTabClose || closingTimersRef.current.has(key)) return;
+    const width = animateClose && !prefersReducedMotion()
+      ? tabListRef.current?.querySelector<HTMLElement>(`[data-tab-key="${key}"]`)?.offsetWidth ?? 0
+      : 0;
+    if (width === 0) {
+      onTabClose(key);
+      return;
+    }
+    setClosingWidths((current) => new Map(current).set(key, width));
+    const close = () => onTabClose(key);
+    const timer = window.setTimeout(() => {
+      closingTimersRef.current.delete(key);
+      setClosingWidths((current) => {
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
+      close();
+    }, TAB_EXIT_MS);
+    closingTimersRef.current.set(key, { timer, close });
   };
 
   return (
-    <div data-testid={`${testIdPrefix}-expanded-header`} className="single-agent-tool-tabs">
-      <div
-        data-testid={`${testIdPrefix}-expanded-tabs`}
-        className="single-agent-tool-tabs__list"
-        role="tablist"
-        aria-label={tabListLabel ?? t('team.toolTabs')}
-      >
-        {tabs.map((tab) => {
-          const isActive = activeTab === tab.key;
-          const countSuffix = tab.count !== undefined ? ` (${tab.count})` : '';
-          return (
-            <button
-              key={tab.key}
-              data-testid={`${testIdPrefix}-tab`}
-              data-variant={tab.key}
-              id={`${tabPanelId}-${tab.key}`}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              aria-controls={`${tabPanelId}-panel`}
-              className={`single-agent-tool-tab ${isActive ? 'single-agent-tool-tab--active' : ''}`}
-              onClick={() => onTabChange(tab.key)}
-            >
-              {tab.icon}
-              {tab.label}
-              {countSuffix}
-              {tab.closable && onTabClose && (
-                <span
-                  data-testid={`${testIdPrefix}-tab-close`}
-                  data-variant={tab.key}
-                  role="button"
-                  tabIndex={0}
-                  className="ml-1 -mr-0.5 rounded-sm p-0.5 text-text-muted hover:bg-secondary hover:text-text"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onTabClose(tab.key);
-                  }}
-                  onKeyDown={(event) => handleTabCloseKeyDown(event, tab.key)}
-                  title={t('browser.pane.closeTab')}
-                  aria-label={t('browser.pane.closeTab')}
-                >
-                  <TabCloseIcon className="h-2.5 w-2.5" aria-hidden="true" />
-                </span>
-              )}
-            </button>
-          );
-        })}
+    <div data-testid={`${testIdPrefix}-expanded-header`} className="single-agent-tool-tabs min-w-0">
+      {/* The strip hugs its tabs and gives the add button its own box beside the scroller, so the
+          button can never sit on top of a tab, no matter where the list is scrolled. */}
+      <div className="single-agent-tool-tabs__strip">
+        <div
+          ref={tabListRef}
+          data-testid={`${testIdPrefix}-expanded-tabs`}
+          className="single-agent-tool-tabs__list"
+          role="tablist"
+          aria-label={tabListLabel ?? t('team.toolTabs')}
+        >
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.key;
+            const countSuffix = tab.count !== undefined ? ` (${tab.count})` : '';
+            const closingWidth = closingWidths.get(tab.key);
+            const isClosing = closingWidth !== undefined;
+            const closeLabel = tab.closeLabel
+              ?? (tab.key === 'browser' ? t('browser.pane.closeTab') : `${t('common.close')} ${tab.label}`);
+            return (
+              <div
+                key={tab.key}
+                data-testid={`${testIdPrefix}-tab`}
+                data-variant={tab.key}
+                data-tab-key={tab.key}
+                id={`${tabPanelId}-${encodeURIComponent(tab.key)}`}
+                role="tab"
+                tabIndex={isClosing ? -1 : 0}
+                aria-selected={isActive}
+                aria-controls={`${tabPanelId}-panel`}
+                title={tab.label}
+                className={`single-agent-tool-tab group shrink-0 ${isActive ? 'single-agent-tool-tab--active' : ''}${
+                  isClosing ? ' single-agent-tool-tab--closing' : ''
+                }`}
+                style={isClosing ? ({ '--tab-shrink-from': `${closingWidth}px` } as CSSProperties) : undefined}
+                onClick={() => {
+                  if (!isClosing) onTabChange(tab.key);
+                }}
+                onKeyDown={(event) => {
+                  // Preserve native close-button activation when keyboard events bubble.
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  if (!isClosing) onTabChange(tab.key);
+                }}
+              >
+                {tab.icon}
+                <span className="single-agent-tool-tab__label">{tab.label}</span>
+                {countSuffix}
+                {tab.closable && onTabClose && (
+                  <span
+                    data-variant={tab.key}
+                    className="single-agent-tool-tab__close"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <CloseButton
+                      size={16}
+                      testId={`${testIdPrefix}-tab-close`}
+                      ariaLabel={closeLabel}
+                      title={closeLabel}
+                      onClick={() => requestTabClose(tab)}
+                    />
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {addTab && (
+          <button
+            type="button"
+            onClick={addTab.onOpen}
+            data-testid={`${testIdPrefix}-tab-add`}
+            className="panel-tab-icon-btn single-agent-tool-tabs__add"
+            aria-label={addTab.label}
+            title={addTab.label}
+          >
+            <Plus size={24} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="single-agent-tool-tabs__actions flex shrink-0 items-center gap-2">
+        {actions}
         {onToggleFullscreen && (
           <button
             onClick={onToggleFullscreen}
             data-testid={`${testIdPrefix}-maximize`}
-            className="chat-header-icon-btn panel-tab-icon-btn"
+            className="panel-tab-icon-btn"
             aria-label={isFullscreen ? t('team.restore') : t('team.maximize')}
             title={isFullscreen ? t('team.restore') : t('team.maximize')}
           >
             {isFullscreen ? (
-              <Minimize2 className="h-[21.33px] w-[21.33px]" />
+              <CollapseAllIcon className="h-[21.33px] w-[21.33px]" aria-hidden="true" />
             ) : (
-              <MaximizeIcon className="h-[21.33px] w-[21.33px]" aria-hidden="true" />
+              <ExpandAllIcon className="h-[21.33px] w-[21.33px]" aria-hidden="true" />
             )}
           </button>
         )}
@@ -172,7 +269,7 @@ export function ExpandedPanelTabs({
           <button
             onClick={onCollapse}
             data-testid={`${testIdPrefix}-collapse`}
-            className="chat-header-icon-btn panel-tab-icon-btn panel-tab-icon-btn--collapse"
+            className="panel-tab-icon-btn"
             aria-label={t('team.collapse')}
             title={t('team.collapse')}
           >

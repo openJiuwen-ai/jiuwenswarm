@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from weakref import WeakValueDictionary
 
+from agent_gateway.common.mode_matrix import is_plan_mode
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
     PLAN_MODE_EXITED_EVENT_TYPE,
     PLAN_REMINDER_ORIGINAL_QUERY_KEY,
@@ -18,7 +19,6 @@ from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     is_interrupt_resume_payload,
 )
-from jiuwenswarm.common.mode_matrix import is_plan_mode
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.chat_send import PLAN_ENTRY_SOURCES
 from jiuwenswarm.runtime.request import (
@@ -95,6 +95,8 @@ class PlanModeController:
     async def open_state_session(
         agent: Any,
         session_id: str | None,
+        *,
+        request: AgentRequest | None = None,
     ) -> tuple[Any, Any, bool]:
         """Open the agent state session used for plan-mode coordination."""
         from openjiuwen.core.single_agent import create_agent_session
@@ -102,6 +104,20 @@ class PlanModeController:
         from jiuwenswarm.agents.harness.common.session_ops_service import (
             resolve_live_agent_session,
         )
+        from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+        prepare = getattr(agent, "prepare_live_session_instance", None)
+        if request is not None and inspect.iscoroutinefunction(prepare):
+            # This is real request admission, not a disposable plan-state probe.
+            # Preserve binding, authorization and isolation failures for the caller.
+            prepared = await prepare(request)
+            if prepared is not NotImplemented:
+                if prepared is None:
+                    raise RuntimeError("request_bound_plan_instance_unavailable")
+                session = resolve_live_agent_session(prepared, session_id or "default")
+                if session is None:
+                    raise RuntimeError("request_bound_plan_session_unavailable")
+                return prepared, session, True
 
         live_deep_agent = agent.get_live_session_instance(session_id)
         if live_deep_agent is not None:
@@ -122,6 +138,10 @@ class PlanModeController:
                 started = starter(session_id)
                 if inspect.isawaitable(started):
                     started = await started
+            except HistoryReplayError:
+                # A rejected restore must reach the caller before any plan state
+                # can be written to a separate Session or execution starts.
+                raise
             except Exception as exc:  # noqa: BLE001 - compatibility fallback
                 logger.warning(
                     "Failed to start live plan-state session for session=%s: %s; "
@@ -210,6 +230,7 @@ class PlanModeController:
             deep_agent, session, live = await self.open_state_session(
                 agent,
                 request.session_id,
+                request=request,
             )
             state = deep_agent.load_state(session)
             previous_state = state.plan_mode.mode
@@ -265,7 +286,9 @@ class PlanModeController:
     ) -> list[dict[str, Any]]:
         """Detect an exit_plan_mode transition performed by a tool."""
         session_id = request.session_id
-        if not session_id:
+        # Inspection requests can finish before the first chat enters plan
+        # mode. Their snapshot cannot establish that a tool exited it.
+        if not session_id or not self.should_sync(request):
             return []
         resolved = resolve_request_runtime_mode(request)
         if isinstance(request.params, dict):

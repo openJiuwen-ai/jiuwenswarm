@@ -34,6 +34,9 @@ class _FakePromptBuilder:
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
 
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
+
 
 def _build_inputs(monkeypatch, request: AgentRequest) -> dict:
     monkeypatch.setattr(
@@ -117,7 +120,7 @@ def test_request_context_preserves_existing_run_metadata(monkeypatch):
         "kind": "heartbeat",
         "context": {
             "session_id": "heartbeat-session",
-            "extra": {"existing": "kept"},
+            "extra": {"existing": "kept", "__jiuwenswarm_chat_send_source__": "permission_interrupt"},
         },
     }
     inputs = _build_inputs(
@@ -140,10 +143,14 @@ def test_request_context_preserves_existing_run_metadata(monkeypatch):
     assert run["context"]["session_id"] == "heartbeat-session"
     assert run["context"]["extra"] == {
         "existing": "kept",
+        "skills": [],
         JIUWENSWARM_CHANNEL_CONTEXT_KEY: "web",
         JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY: True,
     }
-    assert original_run["context"]["extra"] == {"existing": "kept"}
+    assert original_run["context"]["extra"] == {
+        "existing": "kept",
+        "__jiuwenswarm_chat_send_source__": "permission_interrupt",
+    }
 
 
 def test_cron_context_keeps_channel_and_cron_payload(monkeypatch):
@@ -166,6 +173,7 @@ def test_cron_context_keeps_channel_and_cron_payload(monkeypatch):
     assert inputs["run"]["kind"] == "cron"
     assert inputs["run"]["context"]["extra"] == {
         "cron": cron,
+        "skills": [],
         JIUWENSWARM_CHANNEL_CONTEXT_KEY: "feishu",
     }
 

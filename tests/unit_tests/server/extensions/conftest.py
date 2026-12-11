@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio as _asyncio
 import json
 from pathlib import Path
 
@@ -16,10 +17,18 @@ AGENT_GROUPS = "agent_groups"
 PLUGIN_PACKAGES = "plugin_packages"
 
 
+def _run(coro):
+    """Drive an async catalog call from a synchronous test."""
+    return _asyncio.run(coro)
+
+
 @pytest.fixture
 def extension_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Isolate equipment workspace and hide the real resources shelf."""
-    monkeypatch.setattr(utils, "_workspace_base_dir", tmp_path / ".jiuwenswarm")
+    # 路径解析真身在 paths（utils 为门面再导出），缓存全局随之迁移
+    import jiuwenswarm.common.paths as _paths
+
+    monkeypatch.setattr(_paths, "_workspace_base_dir", tmp_path / ".jiuwenswarm")
     monkeypatch.setattr(catalog, "get_equipment_resources_agent_templates_dir", lambda: None)
     monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: None)
     monkeypatch.setattr(catalog, "get_equipment_resources_plugin_packages_dir", lambda: None)
@@ -131,5 +140,5 @@ def marketplace_entries(kind: str) -> list[dict]:
 def list_packages(kind: str, params: dict | None = None) -> list[dict]:
     """List cards for one kind."""
     if kind == AGENT_TEMPLATES:
-        return catalog.list_agent_templates(params)
+        return _run(catalog.list_agent_templates(params))
     return catalog.list_plugin_packages(params)

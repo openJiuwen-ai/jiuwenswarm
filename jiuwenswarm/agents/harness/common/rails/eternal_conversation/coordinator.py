@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Callable
 from weakref import WeakSet
 
+from ..workspace_instruction_memory import INSTRUCTION_READ_TOOL, INSTRUCTION_SOURCE
+
 from .background_agents import BackgroundAgentRunner
 from .evidence import (
     EvidenceWriter,
@@ -247,6 +249,21 @@ def _raw_range(
     return result
 
 
+def _memory_visible_messages(messages: Any) -> Any:
+    """Omit typed workspace attachments and section reads from the extraction view."""
+    if not isinstance(messages, list):
+        return messages
+    visible = []
+    for message in messages:
+        if isinstance(message, dict):
+            if (message.get("metadata") or {}).get(INSTRUCTION_SOURCE):
+                continue
+            if message.get("role") == "tool" and message.get("name") == INSTRUCTION_READ_TOOL:
+                continue
+        visible.append(message)
+    return visible
+
+
 def _extractor_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Build a non-semantic, bounded view over a frozen Raw History range.
 
@@ -264,6 +281,8 @@ def _extractor_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
     for event in events:
         if event.get("type") != "model-visible-envelope":
             if event.get("type") in {"tool-call", "tool-result"}:
+                if (event.get("payload") or {}).get("tool_name") == INSTRUCTION_READ_TOOL:
+                    continue
                 compact = dict(event)
                 compact["payload"] = _compact_protocol_value(event.get("payload"))
                 compact_events.append(compact)
@@ -271,7 +290,7 @@ def _extractor_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
                 compact = dict(event)
                 payload = dict(event.get("payload") or {})
                 payload["replaced_messages"] = _compact_protocol_container(
-                    payload.get("replaced_messages")
+                    _memory_visible_messages(payload.get("replaced_messages"))
                 )
                 compact["payload"] = payload
                 compact_events.append(compact)
@@ -289,7 +308,7 @@ def _extractor_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:
             "hash": event.get("hash"),
             "task_id": event.get("task_id"),
             "created_at": event.get("created_at"),
-            "messages": _compact_protocol_container(payload.get("messages")),
+            "messages": _compact_protocol_container(_memory_visible_messages(payload.get("messages"))),
             "tools": _tool_inventory(payload.get("tools")),
             "status": payload.get("status"),
         }
@@ -564,17 +583,23 @@ class SessionCoordinator:
                 "builds", {"batch": str(output), "review": review, "result": result}
             )
 
-    async def projection_for_boundary(self, *, force: bool = False) -> dict[str, Any] | None:
+    async def projection_for_boundary(
+        self, *, force: bool = False, force_if: Callable[[], bool] | None = None,
+    ) -> dict[str, Any] | None:
         """Return a projection only when no newer foreground task can be lost."""
         if not (self.root / "memory" / "memory.sqlite3").exists():
             return None
         formal = await self.memory.projection()
-        requested = int((read_json(self.state_path, {}) or {}).get("requested_cursor") or 0)
         revision = int(formal.get("snapshot_revision") or 0)
         state = read_json(self.state_path, {}) or {}
+        requested = int(state.get("requested_cursor") or 0)
         applied = int(state.get("applied_snapshot_revision") or 0)
-        if (revision <= applied and not force) or int(formal.get("covered_through") or 0) != requested:
+        if int(formal.get("covered_through") or 0) != requested:
             return None
+        if revision <= applied:
+            forced = force or (force_if is not None and force_if())
+            if not forced:
+                return None
         return formal
 
     async def mark_projection_applied(self, revision: int) -> None:

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from openjiuwen.core.common.exception.errors import BaseError
 
-from jiuwenswarm.common.e2a.wire_codec import (
+from e2a.wire_codec import (
     encode_agent_chunk_for_wire,
     encode_agent_response_for_wire,
 )
@@ -22,6 +22,7 @@ from jiuwenswarm.common.schema.agent import (
 )
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.ws_send import send_wire_payload
+from jiuwenswarm.server.personal_context.error_messages import localize_error, log_error
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.personal_context.host_api import PersonalContextHostAPI
@@ -250,7 +251,7 @@ async def _execute(
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         result = await host.set_master_enabled(enabled)
-        await _notify_runtime_enabled(runtime_enabled_changed, enabled)
+        await _notify_runtime_enabled(runtime_enabled_changed, bool(result["agent_use_enabled"]))
         return _payload(result)
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_GET_CONFIG:
         return await host.get_runtime_config()
@@ -380,28 +381,32 @@ async def handle_personal_context_request(
     except asyncio.CancelledError:
         raise
     except ValueError as exc:
+        log_error(exc)
         await _send_error(
             ws,
             request,
             send_lock,
-            message=str(exc),
+            message=localize_error(
+                exc, getattr(host, "error_language", "zh"), reason="parameter_invalid"
+            ),
             code="BAD_REQUEST",
         )
     except BaseError as exc:
+        log_error(exc)
         await _send_error(
             ws,
             request,
             send_lock,
-            message=exc.message,
+            message=localize_error(exc, getattr(host, "error_language", "zh")),
             code=str(exc.code),
             status=exc.status.name,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("PersonalContext request failed: %s", type(exc).__name__)
+        log_error(exc)
         await _send_error(
             ws,
             request,
             send_lock,
-            message="PersonalContext request failed",
+            message=localize_error(exc, getattr(host, "error_language", "zh")),
             code="INTERNAL_ERROR",
         )

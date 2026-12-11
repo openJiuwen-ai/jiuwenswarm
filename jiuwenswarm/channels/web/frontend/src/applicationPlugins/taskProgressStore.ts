@@ -1,8 +1,26 @@
+import { ApplicationFailureError, type ApplicationFailure } from './applicationFailure';
 import { create } from 'zustand';
 import type { TeamTask } from '../stores/sessionStore';
+import type { UserAnswer } from '../types';
+
+type QuestionController = (sessionId: string, requestId: string, answers: UserAnswer[], source?: string) => Promise<boolean>;
+let questionController: QuestionController | undefined;
+
+export function registerApplicationQuestionController(controller: QuestionController): () => void {
+  questionController = controller;
+  return () => { if (questionController === controller) questionController = undefined; };
+}
+
+export function answerApplicationQuestion(sessionId: string, requestId: string, answers: UserAnswer[], source?: string): Promise<boolean> {
+  if (!questionController) return Promise.reject(new Error('Question submission is unavailable'));
+  return questionController(sessionId, requestId, answers, source);
+}
 
 export type ApplicationTaskStatus = 'unknown' | 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
 export type ApplicationTaskAction = 'cancel' | 'next' | 'before' | 'preempt';
+/** A plugin may provide a localized summary and separate diagnostic details. */
+export class ApplicationTaskControlError extends ApplicationFailureError {}
+
 type TaskController = (
   task: ApplicationTaskProgress,
   action: ApplicationTaskAction,
@@ -21,7 +39,15 @@ export async function controlApplicationTask(
   beforeId?: string,
 ): Promise<void> {
   const controller = controllers.get(task.pluginId);
-  if (!controller) throw new Error('任务控制尚未就绪');
+  if (!controller) {
+    if (task.failureContext) throw new ApplicationTaskControlError({
+      kind: 'application_failure', version: 1, namespace: task.failureContext.namespace,
+      domain: 'task', from: task.failureContext.state, to: task.failureContext.state, operation: action,
+      code: 'not_ready', detail: 'Application task controller is not registered',
+      result: 'not_ready', transitionConfirmed: true,
+    });
+    throw new Error('任务控制尚未就绪');
+  }
   await controller(task, action, beforeId);
 }
 export interface ApplicationTaskProgress {
@@ -31,7 +57,11 @@ export interface ApplicationTaskProgress {
   status: ApplicationTaskStatus;
   sequence: number;
   detail: string;
+  failure?: ApplicationFailure;
+  controlFailure?: ApplicationFailure;
+  failureContext?: { namespace: string; state: string };
   createdAt: number;
+  finishedAt?: number;
   steps?: Array<{ id: string; content: string; status: string }>;
   queuePosition?: number;
   queueVersion?: number;
@@ -65,6 +95,9 @@ export const useApplicationTaskStore = create<{
         ...existing,
         ...task,
         createdAt: existing?.createdAt ?? task.createdAt,
+        finishedAt: terminal(task.status)
+          ? existing?.finishedAt ?? task.finishedAt ?? (existing && !terminal(existing.status) ? Date.now() : undefined)
+          : undefined,
         steps: task.steps ?? existing?.steps,
       };
       const next = existing ? tasks.map((item) => (item === existing ? updated : item)) : [...tasks, updated];
@@ -87,6 +120,7 @@ export function applicationTasksToTeamTasks(
     .map((task) => ({
       task_id: `application:${task.pluginId}:${task.id}`,
       title: `${labels[task.status]}${task.status === 'queued' && task.queuePosition ? ` ${task.queuePosition}` : ''} · ${task.title}`,
+      failure: task.failure,
       content: [
         task.detail,
         ...(task.steps || []).map(

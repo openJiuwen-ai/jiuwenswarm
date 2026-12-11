@@ -495,11 +495,11 @@ class TestTruncationAndRedaction:
         # only the format differs from the upstream ``***`` — the key point is
         # the JSON-string arguments were parsed-then-masked, not leaked.
         for key in ("api_key", "password", "token", "authorization"):
-            assert re.search(rf'"{key}": "\*+\(fp:[0-9a-f]+\)"', out), (key, out)
+            assert re.search(rf'"{key}":\s*"\*+\(fp:[0-9a-f]+\)"', out), (key, out)
         # non-secret args stay visible -> masking is per-field, not whole-arg redaction
         assert "https://example.com" in out
         # plural token count must not be mis-masked
-        assert '"tokens_used": 42' in out
+        assert re.search(r'"tokens_used":\s*42\b', out)
 
     def test_nested_secrets_masked_and_original_unchanged(self, tmp_path):
         # Secrets buried deep in nested dict/list must still be masked, AND the
@@ -542,9 +542,9 @@ class TestTruncationAndRedaction:
         for secret in ("sk-real-xxx", "tok-real", "pw-real"):
             assert secret not in out
         for key in ("api_key", "token", "password"):
-            assert re.search(rf'"{key}": "\*+\(fp:[0-9a-f]+\)"', out), (key, out)
+            assert re.search(rf'"{key}":\s*"\*+\(fp:[0-9a-f]+\)"', out), (key, out)
         # non-secret fields survive and the nested structure is preserved
-        assert '"name": "demo"' in out
+        assert re.search(r'"name":\s*"demo"', out)
         assert "https://e.example" in out
 
         # 2) original payload NOT mutated (live data intact for tool execution)
@@ -634,6 +634,12 @@ class TestAgentObservabilityForce:
     once force is used the provider stays up (sticky) to avoid init/shutdown
     churn. The normal config-gated teardown still works when force was never used."""
 
+    @pytest.fixture(autouse=True)
+    def isolate_policy_owners(self, monkeypatch):
+        from jiuwenswarm.agents.harness import observability_runtime
+
+        monkeypatch.setattr(observability_runtime, "_export_overrides", {})
+
     def _reset(self):
         import jiuwenswarm.agents.harness.agent_observability as ao
         ao._agent_observability_active = False
@@ -644,11 +650,11 @@ class TestAgentObservabilityForce:
         self._reset()
         calls = {"init": 0, "shutdown": 0}
 
-        def fake_acquire(_cfg):
+        def fake_acquire(_cfg, export=True):
             calls["init"] += 1
             return False
 
-        monkeypatch.setattr(ao, "get_config", lambda: {"agent_observability": {"enabled": False}})
+        monkeypatch.setattr(ao, "get_config", lambda: {"observability": {"enabled": False}})
         monkeypatch.setattr(ao, "acquire_observability", fake_acquire)
         monkeypatch.setattr(
             ao, "shutdown_agent_observability",
@@ -671,7 +677,7 @@ class TestAgentObservabilityForce:
         # simulate a config-gated active provider (force never used)
         ao._agent_observability_active = True
         ao._force_ever_enabled = False
-        monkeypatch.setattr(ao, "get_config", lambda: {"agent_observability": {"enabled": False}})
+        monkeypatch.setattr(ao, "get_config", lambda: {"observability": {"enabled": False}})
         monkeypatch.setattr(
             ao, "shutdown_agent_observability",
             lambda: calls.__setitem__("shutdown", calls["shutdown"] + 1),

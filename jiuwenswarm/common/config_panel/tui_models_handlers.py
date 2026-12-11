@@ -36,19 +36,19 @@ from typing import Any
 import yaml
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from openjiuwen.core.foundation.llm import Model, ProviderType
-from openjiuwen.core.foundation.llm.schema.config import (
-    ModelClientConfig,
-    ModelRequestConfig,
-)
+from openjiuwen.core.foundation.llm.schema.config import ModelRequestConfig
 from openjiuwen.rsi.harness_rsi.auto_harness.schema import load_auto_harness_config
 
 from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
+    _duplicate_api_key_matches,
+    coerce_config_bool,
     get_available_models,
     get_config,
     get_config_raw,
     get_default_models,
     get_model_names,
+    raw_api_keys_by_model_id,
     resolve_env_vars,
     update_auto_recap_enabled_in_config,
     update_config,
@@ -64,20 +64,46 @@ from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
 )
-from jiuwenswarm.common.model_config_validation import probe_model_connection
+from jiuwenswarm.common.model_config_validation import (
+    MODEL_TIMEOUT_FIELDS,
+    invalid_model_execution_fields,
+    probe_model_connection,
+    vendor_provider_error,
+)
+from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.common.reasoning_config import (
+    effective_endpoint_profile,
     resolve_endpoint_profile_override,
     validate_reasoning_level_for_model,
 )
+from jiuwenswarm.common.config_panel.models_handlers import (
+    _redact_probe_error,
+    build_probe_model_client_config,
+    resolve_persisted_mcc_for_validate,
+)
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.common.utils import get_user_workspace_dir
-from jiuwenswarm.common.version import __version__
+from jiuwenswarm.common.version import get_runtime_version
 
 logger = logging.getLogger(__name__)
 
 
 class ModelOpError(Exception):
     """模型操作校验失败：在 update_config 事务内抛出，事务外转成 RPC 错误响应。"""
+
+
+def _model_execution_error(client: dict[str, Any], request: dict[str, Any]) -> str:
+    errors = invalid_model_execution_fields(client, request)
+    return ", ".join(f"{section}.{key} {reason}" for (section, key), reason in errors.items())
+
+
+def _vendor_provider_error(client_cfg: dict) -> str | None:
+    """OpenCode Go is an OpenAI-compatible dialect and must say so.
+
+    Delegates to the shared check in ``model_config_validation`` so the TUI
+    command and the Web panel enforce the same rule from one definition.
+    """
+    return vendor_provider_error(client_cfg)
 
 
 def _resolve_agent_client(agent_client: Any) -> Any:
@@ -129,7 +155,8 @@ def get_auto_harness_config() -> dict[str, Any]:
         config = yaml.safe_load(_AUTO_HARNESS_CONFIG_FILE.read_text(encoding="utf-8")) or {}
     except Exception as e:
         logger.warning("[auto-harness config] Failed to load: %s", e)
-        config = {}
+        # A read failure must never turn a recoverable file into default values.
+        raise
 
     # Auto-fill ci_gate defaults if missing
     ci_gate = config.get("ci_gate") or {}
@@ -294,7 +321,7 @@ async def clear_agent_config_cache(
     """写回 config.yaml 后清除 agent 侧配置缓存，使下次读取时得到最新文件内容。"""
     try:
         if agent_client is not None:
-            from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+            from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
             from jiuwenswarm.common.schema.message import ReqMethod
             import uuid
 
@@ -317,37 +344,21 @@ async def clear_agent_config_cache(
 
 
 def persist_env_updates(updates: dict[str, str]) -> None:
+    """Persist settings atomically; callers must observe disk failures."""
+    from jiuwenswarm.common.config import config_write_lock
+    from jiuwenswarm.common.config_persistence import atomic_write, env_content
     from jiuwenswarm.common.utils import get_env_file
 
     env_path = get_env_file()
     if not updates:
         return
-    try:
-        lines: list[str] = []
-        if env_path.is_file():
-            with open(env_path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        new_lines: list[str] = []
-        for line in lines:
-            stripped = line.strip()
-            found = False
-            for env_key, value in updates.items():
-                if stripped.startswith(env_key + "="):
-                    new_lines.append(
-                        f'{env_key}="{value}"\n' if value else f"{env_key}=\n"
-                    )
-                    found = True
-                    break
-            if not found:
-                new_lines.append(line)
-        for env_key, value in updates.items():
-            if not any(s.strip().startswith(env_key + "=") for s in new_lines):
-                new_lines.append(f'{env_key}="{value}"\n' if value else f"{env_key}=\n")
+    with config_write_lock(config_path=env_path.with_name("config.yaml")):
         env_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.writelines(new_lines)
-    except OSError as e:
-        logger.warning("[cli config.set] 写回 .env 失败: %s", e)
+        if env_path.exists():
+            # atomic_write preserves the existing mode; tighten it before writing.
+            env_path.chmod(0o600)
+        original = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+        atomic_write(env_path, env_content(original, updates).encode())
 
 
 # --------------------------------------------------------------------------- #
@@ -472,7 +483,7 @@ async def config_get_handler(
         param_key: (os.getenv(env_key) or "")
         for param_key, env_key in CLI_CONFIG_SET_ENV_MAP.items()
     }
-    payload["app_version"] = __version__
+    payload["app_version"] = get_runtime_version()
     try:
         raw = get_config_raw()
         crypto_provider = _get_crypto_provider()
@@ -492,7 +503,11 @@ async def config_get_handler(
         payload["memory_forbidden_enabled"] = (
             "true" if mem_cfg.get("enabled", False) else "false"
         )
-        payload["preferred_language"] = raw.get("preferred_language") or "zh"
+        from jiuwenswarm.common.i18n import normalize_preferred_language
+
+        payload["preferred_language"] = normalize_preferred_language(
+            raw.get("preferred_language")
+        )
         auto_recap_cfg = raw.get("auto_recap") or {}
         payload["auto_recap_enabled"] = (
             "true" if auto_recap_cfg.get("enabled", True) else "false"
@@ -500,7 +515,9 @@ async def config_get_handler(
         # swarmflow toggle lives at modes.team.jiuwen_team.enable_swarmflow
         _team_cfg = (raw.get("modes") or {}).get("team") or {}
         _jiuwen_team_cfg = _team_cfg.get("jiuwen_team") or {}
-        _swarmflow_enabled = bool(_jiuwen_team_cfg.get("enable_swarmflow", False))
+        _swarmflow_enabled = coerce_config_bool(
+            _jiuwen_team_cfg.get("enable_swarmflow", False), False
+        )
         payload["enable_swarmflow"] = "true" if _swarmflow_enabled else "false"
         # swarmflow budget ceiling (integer token limit; absent/None → unbounded)
         _swarmflow_budget = _jiuwen_team_cfg.get("swarmflow_budget")
@@ -570,7 +587,7 @@ async def config_get_handler(
         payload.setdefault("context_engine_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("memory_forbidden_enabled", "false")
-        payload.setdefault("preferred_language", "zh")
+        payload.setdefault("preferred_language", "en")
         payload.setdefault("skill_evolution", "false")
 
     # Auto-Harness config values (from ~/.jiuwenswarm/auto-harness/config.yaml)
@@ -583,7 +600,7 @@ async def config_get_handler(
         payload["auto_harness_git_user_email"] = git_cfg.get("user_email") or ""
         # Check env var first for access_token
         ah_token = os.getenv("GITCODE_ACCESS_TOKEN") or gitcode_cfg.get("access_token") or ""
-        payload["auto_harness_gitcode_access_token"] = ah_token
+        payload["auto_harness_gitcode_access_token"] = "******" if ah_token else ""
     except Exception:
         payload.setdefault("auto_harness_git_user_name", "")
         payload.setdefault("auto_harness_git_user_email", "")
@@ -609,6 +626,9 @@ async def config_set_handler(
             ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST"
         )
         return
+    # Treat the read-back mask as unchanged, before the generic token encryption.
+    if params.get("auto_harness_gitcode_access_token") == "******":
+        params.pop("auto_harness_gitcode_access_token")
     crypto_provider = _get_crypto_provider()
     if crypto_provider is not None:
         for key, val in list(params.items()):
@@ -617,6 +637,7 @@ async def config_set_handler(
 
     env_updates: dict[str, str] = {}
     yaml_updated: list[str] = []
+    yaml_failed: list[str] = []
     available_model_providers = [provider.value for provider in ProviderType]
 
     for param_key, env_key in CLI_CONFIG_SET_ENV_MAP.items():
@@ -676,10 +697,9 @@ async def config_set_handler(
             logger.warning(
                 "[cli config.set] 写回 config.yaml 失败 %s: %s", param_key, e
             )
+            yaml_failed.append(param_key)
 
-    for env_key, value in env_updates.items():
-        os.environ[env_key] = value
-    # env 变量直接写 os.environ 立即生效；YAML 改动需要 agent 重启/热重载才生效
+    # YAML 改动需要 agent 重启/热重载才生效；env 改动在落盘成功后立即生效
     applied_without_restart = not yaml_updated
 
     # ── 同步 env-only 模型/多模态/嵌入配置到 config.yaml ──
@@ -819,9 +839,14 @@ async def config_set_handler(
                 _yaml_sections_updated.append("embed")
         except Exception as e:
             logger.warning("[cli config.set] failed to sync models/embed: %s", e)
-            # env 变更先落盘，避免随 models/embed 失败一起丢失
+            # env 变更先落盘，避免随 models/embed 失败一起丢失；写盘失败不应掩盖主错误
             if env_updates:
-                persist_env_updates(env_updates)
+                try:
+                    await asyncio.to_thread(persist_env_updates, env_updates)
+                except (OSError, UnicodeError) as env_exc:
+                    logger.warning("[cli config.set] 写回 .env 失败: %s", env_exc)
+                else:
+                    os.environ.update(env_updates)
             await channel.send_response(
                 ws,
                 req_id,
@@ -834,9 +859,6 @@ async def config_set_handler(
     if _yaml_sections_updated:
         applied_without_restart = False  # YAML 改动需要热重载才生效
 
-    if env_updates:
-        persist_env_updates(env_updates)
-
     # 当 models / embed / yaml 配置改动时，后台通知 AgentServer 清缓存并热重载。
     # 必须在 send_response 之前 fire-and-forget：reload 在 AgentServer 端要重建
     # 全部 agent + session adapter（单次可达 25~44s），若同步 await 会阻塞当前
@@ -845,7 +867,9 @@ async def config_set_handler(
     # 写盘（上面 setter + persist_env_updates）已同步完成，config.get 直接读
     # config.yaml 即可立即验证；reload 仅用于 AgentServer 内存热更新，本就尽力而为，
     # 故丢后台不阻塞回包。与 command_model_handler._model_switch_background 对齐。
-    if yaml_updated or _yaml_sections_updated:
+    def _schedule_config_reload() -> None:
+        if not (yaml_updated or _yaml_sections_updated):
+            return
         real_client = _resolve_agent_client(agent_client)
 
         async def _config_set_reload_background() -> None:
@@ -862,21 +886,51 @@ async def config_set_handler(
 
         asyncio.create_task(_config_set_reload_background())
 
+    if env_updates:
+        try:
+            # 跨进程写锁与文件 IO 放到线程执行，避免阻塞事件循环
+            await asyncio.to_thread(persist_env_updates, env_updates)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("[cli config.set] 写回 .env 失败: %s", exc)
+            # config.yaml 已落盘时仍需触发 reload，避免部分失败留下未生效的 YAML
+            _schedule_config_reload()
+            await channel.send_response(
+                ws,
+                req_id,
+                ok=False,
+                error="Failed to persist .env",
+                code="INTERNAL_ERROR",
+            )
+            return
+        os.environ.update(env_updates)
+
+    _schedule_config_reload()
+
     updated_param_keys = [
         k for k, e in CLI_CONFIG_SET_ENV_MAP.items() if e in env_updates
     ] + yaml_updated
 
     # 先回包再执行 on_config_saved（含 Agent 热重载），
     # 避免 WebSocket 长时间无响应、CLI 误以为无反馈。
-    await channel.send_response(
-        ws,
-        req_id,
-        ok=True,
-        payload={
-            "updated": updated_param_keys,
-            "applied_without_restart": applied_without_restart,
-        },
-    )
+    if yaml_failed:
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=False,
+            payload={"updated": updated_param_keys, "failed": yaml_failed},
+            error=f"Failed to write config keys: {', '.join(yaml_failed)}",
+            code="CONFIG_WRITE_FAILED",
+        )
+    else:
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=True,
+            payload={
+                "updated": updated_param_keys,
+                "applied_without_restart": applied_without_restart,
+            },
+        )
 
     if env_updates or yaml_updated:
         if on_config_saved:
@@ -916,16 +970,54 @@ async def config_validate_model_handler(
 
     api_base = str(params.get("api_base") or "").strip()
     api_key = str(params.get("api_key") or "").strip()
+    # An exec: reference echoed from the stored entry resolves before probing:
+    # the raw reference is not a usable key, so
+    # probing it would always 401 while runtime chat works. probe=True
+    # bypasses the failed backoff (explicit user retry intent); a failed
+    # resolve degrades to "" and the probe reports an auth error, matching
+    # what runtime chat would do with the same broken reference.
+    # to_thread: the resolve may run a subprocess for up to 30s — that must
+    # never sit on the event loop with every WebSocket connection waiting.
+    from jiuwenswarm.common.credentials.resolver import is_reference as _is_ref
+    from jiuwenswarm.common.credentials.resolver import resolve_credential_ref as _resolve_ref
+
+    original_api_key = api_key
+    if _is_ref(api_key):
+        api_key = await asyncio.to_thread(
+            _resolve_ref, api_key,
+            field_path="models.*.model_client_config.api_key", probe=True,
+        )
     model = str(params.get("model") or "").strip()
     model_provider = normalize_provider_value(str(params.get("model_provider") or ""))
-    verify_ssl = bool(params.get("verify_ssl", False))
+    verify_ssl: bool | None = None
+    if "verify_ssl" in params:
+        verify_ssl = coerce_config_bool(params.get("verify_ssl"), False)
+    # 与 Web 侧同口径：草稿方言优先，无草稿时按 api_base host 推断已知自建
+    # 网关（同保存路径），仍未命中则回退持久化条目的方言，保证探测与
+    # 保存后的对话走同一条 core 路由。
+    persisted_mcc = resolve_persisted_mcc_for_validate(model)
+    endpoint_profile = (
+        params.get("endpoint_profile")
+        or effective_endpoint_profile(api_base)
+        or persisted_mcc.get("endpoint_profile")
+    )
 
     if not all([api_base, api_key, model, model_provider]):
+        # A reference that resolved to empty is a *broken reference*, not a
+        # missing field — say so, or the user thinks their api_key vanished.
+        if _is_ref(original_api_key) and not api_key:
+            error = (
+                f"the exec: reference in api_key failed to resolve "
+                f"(command: {original_api_key[len('exec:'):].strip() or '<empty>'}); "
+                f"check the secret-manager command"
+            )
+        else:
+            error = "api_base, api_key, model, and model_provider are required"
         await channel.send_response(
             ws,
             req_id,
             ok=False,
-            error="api_base, api_key, model, and model_provider are required",
+            error=error,
             code="BAD_REQUEST",
         )
         return
@@ -959,14 +1051,16 @@ async def config_validate_model_handler(
             model_name=model,
         )
     )
-    model_client_config = ModelClientConfig(
-        client_id="config-validate",
-        client_provider=model_provider,
-        api_key=api_key,
-        api_base=api_base,
-        timeout=25.0,
-        max_retries=0,
+    # 探测以持久化条目为基线：custom_headers / ssl_cert 等配置页未暴露的
+    # write-only 字段随条目进入探测请求，与 Web 侧「测试连接」同口径。
+    model_client_config = build_probe_model_client_config(
+        model_provider,
+        api_key,
+        api_base,
+        endpoint_profile=endpoint_profile,
         verify_ssl=verify_ssl,
+        vendor_key=str(params.get("vendor_key") or persisted_mcc.get("vendor_key") or ""),
+        persisted_mcc=persisted_mcc,
     )
     llm = Model(
         model_config=model_request_config,
@@ -980,12 +1074,13 @@ async def config_validate_model_handler(
             log_context="cli config.validate_model",
         )
     except Exception as exc:  # noqa: BLE001
+        # 与 Web 侧保持一致：内部异常进日志，用户看到可执行的提示。
         logger.warning("[cli config.validate_model] LLM probe failed: %s", exc)
         await channel.send_response(
             ws,
             req_id,
             ok=False,
-            error=str(exc).strip() or "LLM request failed",
+            error=_redact_probe_error(user_facing_model_error(exc, api_base=api_base), api_key),
             code="LLM_ERROR",
         )
         return
@@ -1014,16 +1109,27 @@ async def models_list_handler(
         # 放到线程池里跑：免费模型目录缓存过期、或凭据要续期时会同步请求 APIG，
         # 在事件循环上跑会卡住同一个Gateway上的所有连接
         models = await asyncio.to_thread(get_available_models, config)
+        # 回显 api_key：raw map 仅收 exec: 引用条目（引用原文），其余形态
+        # 回落解析链路值——与现状显示一致。
+        raw_keys = await asyncio.to_thread(raw_api_keys_by_model_id)
         result = []
         for entry in models:
-            mcc = entry.get("model_client_config", {})
-            mco = entry.get("model_config_obj", {})
+            if not isinstance(entry, dict):
+                continue
+            mcc = entry.get("model_client_config") or {}
+            mco = entry.get("model_config_obj") or {}
             model_name = str(mcc.get("model_name", "") or "").strip()
             result_entry = {
                 "model_name": model_name,
                 "api_base": mcc.get("api_base", ""),
-                # 登录模型的api_key不下发
-                "api_key": "" if is_login_model(entry) else mcc.get("api_key", ""),
+                # 登录模型的api_key不下发；exec: 引用条目回显 raw 原文
+                # （get_config() 已把引用替换为解析后明文），其余形态回落
+                # 解析值（与现状一致）。
+                "api_key": (
+                    ""
+                    if is_login_model(entry)
+                    else raw_keys.get(str(entry.get("model_id") or ""), mcc.get("api_key", ""))
+                ),
                 "model_provider": mcc.get("client_provider", ""),
                 "temperature": mco.get("temperature"),
                 "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
@@ -1065,7 +1171,7 @@ async def command_model_handler(
     E2A 代理分叉与 ``force_local_config`` 语义由 gateway 侧包装器处理；
     本 handler 假定已在正确的用户目录上下文中执行。
     """
-    from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
     from jiuwenswarm.common.schema.message import ReqMethod
 
     if not isinstance(params, dict):
@@ -1108,6 +1214,9 @@ async def command_model_handler(
     if action == "add_model":
         target = str(params.get("target", "")).strip()
         configs = params.get("config", {})
+        if not isinstance(configs, dict):
+            await channel.send_response(ws, req_id, ok=False, error="config must be object")
+            return
         if not target:
             await channel.send_response(
                 ws, req_id, ok=False, error="Target model name (target) is required"
@@ -1115,8 +1224,7 @@ async def command_model_handler(
             return
         client_cfg = {}
         model_config_obj = configs.get("model_config_obj", {})
-        if not isinstance(model_config_obj, dict):
-            model_config_obj = {}
+        model_config_obj = dict(model_config_obj) if isinstance(model_config_obj, dict) else {}
         key_map = {
             "model": "model_name",
             "model_name": "model_name",
@@ -1133,6 +1241,7 @@ async def command_model_handler(
             "verify_ssl": "verify_ssl",
             "ssl_cert": "ssl_cert",
             "alias": "alias",
+            "vendor_key": "vendor_key",
         }
         # target 可能是 "model=gpt-5" 形式（前端把第一个 key=value 当作 name 参数解析）
         if "=" in target:
@@ -1150,21 +1259,42 @@ async def command_model_handler(
             mapped_k = key_map.get(str(k).lower(), str(k))
             if mapped_k == "model_config_obj":
                 continue
+            if mapped_k == "max_tokens":
+                model_config_obj["max_tokens"] = v
+                continue
             if mapped_k == "reasoning_level":
                 if str(v).strip():
                     model_config_obj["reasoning_level"] = str(v).strip()
                 else:
                     model_config_obj.pop("reasoning_level", None)
                 continue
+            if mapped_k == "vendor_key":
+                _vendor = str(v).strip()
+                if _vendor:
+                    client_cfg["vendor_key"] = _vendor
+                else:
+                    client_cfg.pop("vendor_key", None)
+                continue
             client_cfg[mapped_k] = v
         if "verify_ssl" not in client_cfg:
             client_cfg["verify_ssl"] = False
         if "timeout" not in client_cfg:
             client_cfg["timeout"] = 1800
+        execution_error = _model_execution_error(client_cfg, model_config_obj)
+        if execution_error:
+            await channel.send_response(ws, req_id, ok=False, error=execution_error)
+            return
+        if model_config_obj.get("max_tokens") is None:
+            model_config_obj.pop("max_tokens", None)
         # target 作为 model_name 的回退：若未通过 model= 参数指定，则以 target 为准
         if not client_cfg.get("model_name"):
             client_cfg["model_name"] = target
         effective_name = client_cfg["model_name"]
+
+        _vendor_error = _vendor_provider_error(client_cfg)
+        if _vendor_error:
+            await channel.send_response(ws, req_id, ok=False, error=_vendor_error)
+            return
 
         # 与 web 端 models.replace_all 一致：按 core 能力表校验具体模型
         # 支持的思考档位，并落库规范化后的值。
@@ -1226,14 +1356,23 @@ async def command_model_handler(
                     models["defaults"] = _raw_defs
                     models.pop("default", None)
                 _effective_api_base = resolve_env_vars(str(client_cfg.get("api_base", "")))
-                _effective_api_key = resolve_env_vars(str(client_cfg.get("api_key", "")))
+                # Duplicate detection compares the *effective* credential:
+                # ${VAR} expanded (so ${API_KEY} and its value are one key),
+                # ciphertext by decrypted plaintext, exec: references by
+                # declaration string (a reference never equals a plaintext
+                # key). An empty effective key cannot discriminate — those
+                # entries dedup by model_name + api_base alone.
                 for _e in _raw_defs:
                     if not isinstance(_e, dict):
                         continue
                     _emn = resolve_env_vars(str((_e.get("model_client_config") or {}).get("model_name", "")))
                     _eab = resolve_env_vars(str((_e.get("model_client_config") or {}).get("api_base", "")))
-                    _eak = resolve_env_vars(str((_e.get("model_client_config") or {}).get("api_key", "")))
-                    if _emn == effective_name and _eab == _effective_api_base and _eak == _effective_api_key:
+                    if _emn != effective_name or _eab != _effective_api_base:
+                        continue
+                    _key_match = _duplicate_api_key_matches(
+                        _e.get("model_client_config") or {}, client_cfg,
+                    )
+                    if _key_match is None or _key_match:
                         raise ModelOpError(
                             f"Model '{effective_name}' with the same api_base and api_key already exists"
                         )
@@ -1278,11 +1417,38 @@ async def command_model_handler(
         except Exception as e:
             await channel.send_response(ws, req_id, ok=False, error=str(e))
             return
+        # Save track: resolve just-written exec: references before the config
+        # reload below reads them, so the forwarded snapshot carries real
+        # values instead of store misses (empty strings). Off the event loop;
+        # probe semantics: run now, bypass failure backoff. Covers api_key and
+        # custom_headers values — the registry routes both. A failed resolve
+        # keeps the saved entry but is surfaced in the response payload.
+        _exec_resolve_error = ""
+        _refs = [(str(client_cfg.get("api_key", "")), "models.*.model_client_config.api_key")]
+        _refs.extend(
+            (str(_v), "models.*.model_client_config.custom_headers.*")
+            for _v in (client_cfg.get("custom_headers") or {}).values()
+        )
+        for _ref, _fp in _refs:
+            if not _ref.startswith("exec:"):
+                continue
+            from jiuwenswarm.common.credentials.resolver import resolve_credential_ref_now as _resolve_now
+
+            _ok, _ = await asyncio.to_thread(_resolve_now, _ref, field_path=_fp)
+            if not _ok:
+                _exec_resolve_error = (
+                    "model saved, but resolving its exec: reference failed; "
+                    "model calls will use an empty key until it succeeds"
+                )
         _config_payload = get_config()
         await _reload_model_config_background(_config_payload, "model.add")
         await channel.send_response(
             ws, req_id, ok=True,
-            payload={"type": "model_added", "name": target},
+            payload={
+                "type": "model_added",
+                "name": target,
+                **({"exec_resolve_error": _exec_resolve_error} if _exec_resolve_error else {}),
+            },
         )
         return
 
@@ -1321,11 +1487,17 @@ async def command_model_handler(
                     "api_key": "api_key", "key": "api_key", "api_base": "api_base",
                     "url": "api_base", "base_url": "api_base", "timeout": "timeout",
                     "verify_ssl": "verify_ssl", "ssl_cert": "ssl_cert", "alias": "alias",
+                    "vendor_key": "vendor_key",
                 }
                 _model_cfg_obj = _entry.get("model_config_obj")
                 if not isinstance(_model_cfg_obj, dict):
                     _model_cfg_obj = {}
                     _entry["model_config_obj"] = _model_cfg_obj
+                client_updates = {}
+                request_updates = {}
+                supplied_request = configs.get("model_config_obj")
+                if isinstance(supplied_request, dict) and "max_tokens" in supplied_request:
+                    request_updates["max_tokens"] = supplied_request["max_tokens"]
                 for k, v in configs.items():
                     mapped_k = key_map.get(str(k).lower(), str(k))
                     if mapped_k == "alias":
@@ -1341,8 +1513,30 @@ async def command_model_handler(
                             _model_cfg_obj.pop("reasoning_level", None)
                     elif mapped_k == "model_config_obj":
                         continue
+                    elif mapped_k == "max_tokens":
+                        request_updates["max_tokens"] = v
+                    elif mapped_k == "vendor_key":
+                        _vendor = str(v).strip()
+                        if _vendor:
+                            _client_cfg["vendor_key"] = _vendor
+                        else:
+                            _client_cfg.pop("vendor_key", None)
                     else:
                         _client_cfg[mapped_k] = v
+                        if mapped_k in MODEL_TIMEOUT_FIELDS:
+                            client_updates[mapped_k] = v
+                execution_error = _model_execution_error(client_updates, request_updates)
+                if execution_error:
+                    raise ModelOpError(execution_error)
+                if "max_tokens" in request_updates:
+                    max_tokens = request_updates["max_tokens"]
+                    if max_tokens is None:
+                        _model_cfg_obj.pop("max_tokens", None)
+                    else:
+                        _model_cfg_obj["max_tokens"] = max_tokens
+                _vendor_error = _vendor_provider_error(_client_cfg)
+                if _vendor_error:
+                    raise ModelOpError(_vendor_error)
                 # 与 web 端 models.replace_all 一致：按 core 能力表校验具体模型
                 # 支持的思考档位，并落库规范化后的值。
                 try:
@@ -1402,6 +1596,15 @@ async def command_model_handler(
                 _update_result["updated_name"] = resolve_env_vars(str(_upd_mcc.get("model_name", "")))
                 _cur_mcc = (_raw_defs[0].get("model_client_config") or {}) if _raw_defs else {}
                 _update_result["current_name"] = resolve_env_vars(str(_cur_mcc.get("model_name", "")))
+                # The save track needs the persisted api_key and custom_headers;
+                # capture them here while the lock is already held (same rule as
+                # the display fields above) instead of re-locking after the commit.
+                _update_result["persisted_api_key"] = str(_upd_mcc.get("api_key") or "")
+                _persisted_headers = _upd_mcc.get("custom_headers")
+                if isinstance(_persisted_headers, dict):
+                    _update_result["persisted_custom_headers"] = {
+                        str(_k): str(_v) for _k, _v in _persisted_headers.items()
+                    }
                 return data
             update_config(_update_mutate)
         except ModelOpError as _op_err:
@@ -1410,6 +1613,32 @@ async def command_model_handler(
         except Exception as e:
             await channel.send_response(ws, req_id, ok=False, error=str(e))
             return
+        # Save track: resolve just-written exec: references before the config
+        # reload below reads them (same rationale as model.add above). The key
+        # and headers were captured inside the write transaction
+        # (persisted_api_key / persisted_custom_headers), so no second lock
+        # acquisition happens here — update_config already committed, and the
+        # response must not fail after a successful write. A failed resolve
+        # keeps the saved entry and is surfaced in the response payload.
+        _exec_resolve_error = ""
+        _upd_refs = [
+            (str(_update_result.get("persisted_api_key") or ""), "models.*.model_client_config.api_key"),
+        ]
+        _upd_refs.extend(
+            (str(_v), "models.*.model_client_config.custom_headers.*")
+            for _v in (_update_result.get("persisted_custom_headers") or {}).values()
+        )
+        for _ref, _fp in _upd_refs:
+            if not _ref.startswith("exec:"):
+                continue
+            from jiuwenswarm.common.credentials.resolver import resolve_credential_ref_now as _resolve_now
+
+            _ok, _ = await asyncio.to_thread(_resolve_now, _ref, field_path=_fp)
+            if not _ok:
+                _exec_resolve_error = (
+                    "model updated, but resolving its exec: reference failed; "
+                    "model calls will use an empty key until it succeeds"
+                )
         _updated_name = _update_result.get("updated_name", "")
         _current_name = _update_result.get("current_name", "")
         _config_payload = get_config()
@@ -1419,6 +1648,7 @@ async def command_model_handler(
             "name": _updated_name,
             "index": _idx,
             "current": _current_name,
+            **({"exec_resolve_error": _exec_resolve_error} if _exec_resolve_error else {}),
         })
         return
 
@@ -1557,6 +1787,7 @@ async def command_model_handler(
                 "alias": _resolved_alias,
                 "model_name": _model_name,
                 "model_provider": resolve_env_vars(str(mcc.get("client_provider", ""))),
+                "vendor_key": resolve_env_vars(str(mcc.get("vendor_key", ""))),
                 "api_base": resolve_env_vars(str(mcc.get("api_base", ""))),
                 "reasoning_level": resolve_env_vars(str(mco.get("reasoning_level", ""))),
                 # 同名模型冲突时用于区分：仅展示末4位，避免泄露过多 key 信息

@@ -7,7 +7,7 @@
 | 依赖项 | 版本要求 | 说明 |
 |--------|----------|------|
 | 操作系统 | Windows 10/11, macOS 10.15+, Linux | 支持主流操作系统 |
-| Python | ≥3.11, <3.14 | 推荐 Python 3.11 |
+| Python | ≥3.11 | 推荐 Python 3.11 |
 | Git | 最新版本 | 用于克隆源码 |
 | Node.js | ≥18.x | 用于前端界面 |
 | Bun | 最新版本 | 用于编译 TUI 前端包 |
@@ -35,7 +35,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ### 创建虚拟环境
 
-使用 `uv` 新建虚拟环境（支持 3.11、3.12、3.13 任一版本）：
+使用 `uv` 新建虚拟环境（支持 3.11–3.14 任一版本）：
 
 ```bash
 uv venv --python=3.11
@@ -158,6 +158,12 @@ uv run jiuwenswarm-stop
 - 已有 debug 服务在运行时会拒绝重复启动，先执行 `uv run jiuwenswarm-stop`
 - 日志文件不会自动清理，需要时手动删除 `logs/swarm-*.log`
 
+运行时异常日志保留文件名、行号、函数名、异常链/组和脱敏后的异常消息与备注，省略源码行和局部变量。
+日志脱敏直接读取内存中的异常栈，不通过 `linecache` 查找源码，避免慢速文件系统阻塞业务线程。
+栈帧、异常数量和嵌套深度均有上限；单段异常文本、拼接结果及脱敏后的异常诊断统一采用 64 KiB UTF-8 字节预算，超出部分带有省略标记。
+异常备注无法读取时会省略备注；格式化或脱敏失败时使用固定安全摘要，并清除原始日志参数和异常帧，源头失败计数保留在 `_source_masking_failures`。
+长调用栈最多扫描 4096 帧，保留扫描范围内最内层 64 帧；达到扫描上限时会明确标记更内层位置不可用。
+
 #### 后端代码修改
 
 修改后端 Python 代码后，执行以下命令重新初始化并启动服务：
@@ -272,8 +278,7 @@ node --version
 
 | 包名 | 说明 | 配置文件 |
 |------|------|----------|
-| `jiuwenswarm` | 后端服务主包（含 Web 前端构建产物） | `pyproject.toml` |
-| `jiuwenswarm-tui` | TUI 终端界面 sidecar 包（含 Bun 编译的原生二进制） | `packages/jiuwenswarm-tui/pyproject.toml` |
+| `workswarm` | 后端服务主包（含 Web 前端构建产物） | `pyproject.toml` |
 
 #### 6.1.1 一键构建全部（推荐）
 
@@ -286,12 +291,10 @@ bash scripts/build.sh
 
 该脚本会依次执行：
 1. 编译 Web 前端（`jiuwenswarm/channels/web/frontend` 目录下执行 `npm run build`）
-2. 构建主包 `jiuwenswarm.whl`
-3. 如果检测到 `bun` 命令，继续构建 TUI 原生二进制和 `jiuwenswarm-tui.whl`
+2. 构建主包 `workswarm.whl`
 
-产物输出到两个目录：
-- `./dist/jiuwenswarm-<version>-py3-none-any.whl`（主包）
-- `./packages/jiuwenswarm-tui/dist/jiuwenswarm_tui-<version>-<platform>.whl`（TUI sidecar 包）
+产物输出到以下目录：
+- `./dist/workswarm-<version>-py3-none-any.whl`（主包）
 
 #### 6.1.2 单独构建 jiuwenbox 包
 

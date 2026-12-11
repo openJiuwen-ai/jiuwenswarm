@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path, PureWindowsPath
-from urllib.parse import urlsplit, parse_qsl, unquote
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import yaml
 
+from jiuwenswarm.common.mcp_package_manifest import (
+    MCP_PACKAGE_ENTRYPOINT_ARG,
+    McpPackageError,
+    load_mcp_package,
+)
+
 from .asset_publish_models import PublishIdentity
-from ..mcp.package_manifest import McpPackageError, load_mcp_package
 
 
 class PublishValidationError(ValueError):
@@ -47,7 +53,7 @@ def _json(path):
     return value
 
 
-def _path(root, value, field, directory=False):
+def _path(root, value, field, directory=False, any_type=False):
     _text(value, field)
     relative = Path(value)
     invalid_root = relative.is_absolute() or bool(PureWindowsPath(value).drive)
@@ -62,7 +68,13 @@ def _path(root, value, field, directory=False):
         candidate /= part
         if candidate.is_symlink():
             _fail("INVALID_REFERENCE", field, "Symbolic links are not allowed")
-    if not (candidate.is_dir() if directory else candidate.is_file()):
+    if any_type:
+        # Markdown links may point at a directory (for example ``[docs](docs/)``);
+        # only require that the target exists inside the package.
+        exists = candidate.exists()
+    else:
+        exists = candidate.is_dir() if directory else candidate.is_file()
+    if not exists:
         _fail("MISSING_REFERENCE", field, "A declared file or directory is missing")
     return candidate
 
@@ -232,7 +244,7 @@ def _check_config(value, key=""):
             )
 
 
-def _skill(root, identity, metadata):
+def _skill(root, identity, metadata, *, allow_pack=False):
     path = _path(root, "SKILL.md", "SKILL.md")
     try:
         raw = path.read_text(encoding="utf-8")
@@ -244,6 +256,8 @@ def _skill(root, identity, metadata):
         _fail(field="SKILL.md", message="Invalid skill frontmatter")
     if not isinstance(front, dict):
         _fail(field="SKILL.md")
+    if str(front.get("kind", "")).strip().casefold() == "skillpack" and not allow_pack:
+        _fail("SKILLPACK_REQUIRES_COORDINATOR", "kind", "Use the SkillPack publishing plan")
     _text(front.get("name"), "name")
     _text(front.get("description"), "description")
     if front.get("kind") == "team-skill" or metadata.get("skill_type") == "teamskills":
@@ -270,7 +284,7 @@ def _skill(root, identity, metadata):
             continue
         relative = unquote(target.split("#", 1)[0])
         if relative:
-            _path(root, relative, "SKILL.md.references")
+            _path(root, relative, "SKILL.md.references", any_type=True)
     changes = []
     for key, value in {
         "name": identity.package_name,
@@ -285,7 +299,7 @@ def _skill(root, identity, metadata):
             front[key] = value
             changes.append("SKILL.md." + key)
     _text(front["description"], "description")
-    tags = front.get("tags", ["teamskills"])
+    tags = front.get("tags", [] if allow_pack else ["teamskills"])
     if isinstance(tags, str):
         tags = [tags]
     if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
@@ -308,6 +322,48 @@ def _skill(root, identity, metadata):
     return {"normalizations": changes, "dependencies": [], "wrapper": wrapper}
 
 
+def _skillpack(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
+    """Validate a thin Pack independently of the ordinary Skill adapter."""
+    from ..skill.skillpack import load_skillpack
+    from ..skill.skillpack_lock import load_skillpack_lock, SKILLPACK_HUB_TAG
+
+    load_skillpack(root)
+    if any(path.name not in {"SKILL.md", "skillpack.lock.json"} for path in root.iterdir()):
+        _fail("PACK_MUST_BE_THIN", message="SkillPack archives contain only the root document and lock")
+    details = _skill(root, identity, metadata, allow_pack=True)
+    lock = load_skillpack_lock(root, identity.version)
+    tags = details["wrapper"]["metadata"]["tags"]
+    if SKILLPACK_HUB_TAG not in tags:
+        tags.append(SKILLPACK_HUB_TAG)
+    details["dependencies"] = lock.to_dict()["members"]
+    return details
+
+
+def _validate_agent_group_instruction(instruction) -> None:
+    """Accept plain text or ``{zh|en}`` (legacy ``cn``) maps; keep empty string allowed."""
+    if isinstance(instruction, str):
+        return
+    if isinstance(instruction, dict):
+        if not instruction:
+            _fail(field="instruction", message="Expert Team instruction map must not be empty")
+        for key, value in instruction.items():
+            if not isinstance(key, str) or key not in {"zh", "en", "cn"}:
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction keys must be zh, en, or legacy cn",
+                )
+            if not isinstance(value, str) or not value.strip():
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction values must be non-empty text",
+                )
+        return
+    _fail(
+        field="instruction",
+        message="Expert Team instruction must be text or a zh/en map",
+    )
+
+
 def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     """Validate and normalize an AgentGroup without changing its package kind."""
     group = _json(root / "manifest.json")
@@ -325,9 +381,7 @@ def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
     if len(set(agents)) != len(agents) or "leader" not in agents:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
-    instruction = group.get("instruction", "")
-    if not isinstance(instruction, str):
-        _fail(field="instruction", message="Expert Team instruction must be text")
+    _validate_agent_group_instruction(group.get("instruction", ""))
     shared_skills = group.get("skills", [])
     if not isinstance(shared_skills, list) or any(
         not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
@@ -381,6 +435,168 @@ def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     return {"normalizations": changes, "dependencies": dependencies, "wrapper": None}
 
 
+def _check_bundle_members(root: Path) -> None:
+    """Validate members with the Core bundle contract the loader installs by."""
+
+    from openjiuwen.core.extension import ExtensionFailure
+    from openjiuwen.core.extension.bundle import dependency_levels, read_bundle_spec
+
+    try:
+        spec = read_bundle_spec(root)
+        dependency_levels(spec)
+    except ExtensionFailure as exc:
+        raise PublishValidationError(
+            "INVALID_PACKAGE", "members", f"bundle members are invalid: {exc.message}"
+        ) from exc
+    for member in spec.members:
+        if member.domain not in ("agentserver", "gateway"):
+            _fail(
+                field="members",
+                message=f"Bundle member {member.package_id} must target the agentserver or gateway domain",
+            )
+
+
+def _system_plugin(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
+    """Validate a system plugin and normalize its nested package identity."""
+
+    manifest = _json(root / "manifest.json")
+    if manifest.get("package_type") != "extension":
+        _fail(field="package_type", message="System plugins require package_type=extension")
+    package = manifest.get("package")
+    if not isinstance(package, dict):
+        _fail(field="package", message="System plugins require a package object")
+    domain = package.get("domain")
+    if manifest.get("is_bundle") is True:
+        # Bundle containers carry no host domain; their members declare one.
+        if domain is not None:
+            _fail(field="package.domain", message="Bundle roots must not declare package.domain")
+        _check_bundle_members(root)
+    elif domain not in ("agentserver", "gateway"):
+        _fail(field="package.domain", message="System plugins must target the agentserver or gateway domain")
+    _text(package.get("id"), "package.id")
+    _text(package.get("version"), "package.version")
+    display = manifest.get("display")
+    if not isinstance(display, dict):
+        _fail(field="display", message="System plugins require display metadata")
+    changes = []
+    if package.get("id") != identity.package_name:
+        package["id"] = identity.package_name
+        changes.append("manifest.package.id")
+    if package.get("version") != identity.version:
+        package["version"] = identity.version
+        changes.append("manifest.package.version")
+    if changes:
+        (root / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return {"normalizations": changes, "dependencies": [], "wrapper": None}
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_MAX_APP_ICON_BYTES = 5 * 1024 * 1024
+
+
+def _app_icon_png(root: Path, icon_href: str) -> bytes:
+    """Read the current local PNG icon from the validated publishing snapshot."""
+    try:
+        url = urlsplit(icon_href or "icon.png")
+        if url.scheme or url.netloc:
+            return b""
+        candidate = (root / unquote(url.path).lstrip("/")).resolve()
+        if not candidate.is_relative_to(root.resolve()) or candidate.suffix.lower() != ".png":
+            return b""
+        with candidate.open("rb") as icon:
+            data = icon.read(_MAX_APP_ICON_BYTES + 1)
+    except (OSError, ValueError):
+        return b""
+    if data.startswith(_PNG_MAGIC) and len(data) <= _MAX_APP_ICON_BYTES:
+        return data
+    return b""
+
+
+def _app(root: Path, identity: PublishIdentity, metadata: dict[str, object]) -> dict[str, object]:
+    from jiuwenswarm.extensions.app_market.app_ai_roles import APP_AI_ROLES_FILE, load_ai_role_groups
+    from jiuwenswarm.extensions.app_market.hub_install import (
+        AppInstallError,
+        app_package_validator,
+        read_entry_metadata,
+        rewrite_entry_version,
+        validate_package_name,
+    )
+
+    try:
+        validate_package_name(identity.package_name)
+    except AppInstallError as exc:
+        _fail(field="asset_name", message=str(exc))
+    entry = _path(root, metadata.get("app_entry", "index.html"), "index.html")
+    if entry.parent != root or entry.suffix.lower() not in {".html", ".htm"}:
+        _fail("APP_INVALID_ENTRY", "index.html")
+    changes = []
+    if entry.name != "index.html":
+        index = root / "index.html"
+        case_only = entry.name.casefold() == index.name
+        if index.exists() and not (case_only and entry.samefile(index)):
+            _fail("APP_INVALID_ENTRY", "index.html")
+        if case_only:
+            entry.replace(index)
+            changes.append(f"index.html: renamed from {entry.name}")
+        else:
+            shutil.copyfile(entry, index)
+            changes.append(f"index.html: copied from {entry.name}")
+    try:
+        app_package_validator(root, identity.package_name)
+        previous_version = rewrite_entry_version(root, identity.version)
+        entry_metadata = read_entry_metadata(root, identity.version)
+    except AppInstallError as exc:
+        codes = {
+            "app_artifact_changed": "APP_VERSION_MISMATCH",
+            "app_entry_head_too_large": "APP_ENTRY_HEAD_TOO_LARGE",
+        }
+        _fail(codes.get(exc.code, "INVALID_PACKAGE"), "index.html", str(exc))
+    if previous_version is not None:
+        changes.append(
+            f"index.html: application-version {previous_version} -> {identity.version}"
+        )
+
+    display_name = _text(metadata.get("display_name"), "display_name").strip()
+    description = metadata.get("description", "")
+    tags = metadata.get("tags", [])
+    permissions = metadata.get("app_permissions", [])
+    types_valid = (
+        isinstance(description, str)
+        and isinstance(tags, list)
+        and isinstance(metadata.get("requires_project", True), bool)
+        and isinstance(permissions, list)
+    )
+    items_valid = (
+        all(isinstance(tag, str) for tag in tags)
+        and all(permission == "ai" for permission in permissions)
+    )
+    if len(display_name) > 128 or not types_valid or not items_valid:
+        _fail()
+    try:
+        if load_ai_role_groups(root):
+            permissions = ["ai"]
+    except ValueError as exc:
+        _fail("INVALID_PACKAGE", APP_AI_ROLES_FILE, str(exc))
+    return {
+        "normalizations": changes,
+        "icon_png": _app_icon_png(root, entry_metadata["icon_href"]),
+        "wrapper": {
+            "name": identity.package_name,
+            "version": identity.version,
+            "display_name": display_name,
+            "description": description,
+            "runtime": {"type": "app"},
+            "metadata": {
+                "author": "unknown",
+                "tags": [tag.strip() for tag in tags if tag.strip()],
+                "app": {"requires_project": True, "permissions": permissions},
+            },
+        },
+    }
+
+
 def normalize_and_validate(
     snapshot: Path, identity: PublishIdentity, metadata: dict[str, object]
 ) -> dict[str, object]:
@@ -399,8 +615,14 @@ def normalize_and_validate(
         _fail(field="package_name", message="Publish name must be a machine identifier")
     if identity.kind == "skill":
         return _skill(root, identity, metadata)
+    if identity.kind == "skillpack":
+        return _skillpack(root, identity, metadata)
     if identity.kind == "agent_group":
         return _agent_group(root, identity, metadata)
+    if identity.kind == "system_plugin":
+        return _system_plugin(root, identity, metadata)
+    if identity.kind == "app":
+        return _app(root, identity, metadata)
     if len(list(root.rglob("manifest.json"))) != 1:
         _fail(
             "MULTIPLE_MANIFESTS",
@@ -482,6 +704,32 @@ def normalize_and_validate(
                         message=("MCP URL must start with http:// or https://; "
                                  "keep the scheme outside declared placeholders"),
                     )
+        if package.credentials_type == "oauth" and package.integration_type == "remote-mcp":
+            # Migrate legacy packages in the private snapshot, never the installed copy.
+            # Hub treats placeholders as token-schema inputs; the host adds this header.
+            normalized = False
+            for server in config.get("mcpServers", {}).values():
+                if not isinstance(server, dict):
+                    continue
+                headers = server.get("headers", {})
+                if not isinstance(headers, dict):
+                    continue
+                for key in list(headers):
+                    if str(key).lower() == "authorization" and headers[key] == "Bearer ${OAUTH_ACCESS_TOKEN}":
+                        del headers[key]
+                        normalized = True
+                if "headers" in server and not headers:
+                    del server["headers"]
+            if normalized:
+                package.integration_file.write_text(
+                    json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                )
+                changes.append("mcp.host_oauth_authorization")
+        if "entrypoint" in package.raw["integration"]:
+            # The loader already validated this argument. Exclude only its occurrence
+            # in args from the credential scan and leave the packaged file intact.
+            args = config["mcpServers"][package.server_name]["args"]
+            args.remove(MCP_PACKAGE_ENTRYPOINT_ARG)
         placeholders = set(_PLACEHOLDER.findall(json.dumps(config)))
         defined = set()
         if package.credentials_file:

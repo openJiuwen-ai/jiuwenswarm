@@ -40,12 +40,11 @@ _NON_SECRET_PLACEHOLDERS = frozenset(
 
 
 def _get_memory_forbidden_config() -> Dict[str, Any]:
-    """从 config.yaml 读取 memory.forbidden_memory_definition 配置."""
+    """从生效 memory 段读取 forbidden_memory_definition 配置."""
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.agents.harness.common.memory.config import get_memory_section
 
-        config = get_config()
-        memory_config = config.get("memory", {})
+        memory_config = get_memory_section()
         forbidden_config = memory_config.get("forbidden_memory_definition", {})
         return {
             "enabled": forbidden_config.get("enabled", False),
@@ -211,11 +210,10 @@ def get_disabled_memory_filter_prompt(language: str) -> str:
             "敏感信息写入源码、日志或版本控制；其他工具权限和安全规则保持不变。\n"
         )
     return (
-        "# Sensitive-memory filter status\n\n"
-        "The sensitive-memory filter is currently disabled. When the user explicitly asks to write a "
-        "password, API key, token, or other sensitive value to memory, storing the original value is "
-        "allowed: use the available memory-write tools instead of refusing, redacting, or overriding "
-        "the user's decision solely because the content is sensitive. This authorization applies only "
-        "to memory writes; it does not permit placing secrets in source code, logs, or version control. "
-        "All other tool permissions and safety rules remain unchanged.\n"
+        (
+        '# Sensitive-memory filter status\nThe filter is disabled. Explicit user requests to store '
+        'passwords/API keys/tokens or other sensitive values in memory permit original values via '
+        'memory-write tools; do not refuse/redact solely for sensitivity. This exception applies only '
+        'to memory, never code/logs/Git; other permissions and read-only rules still apply.\n'
+    )
     )

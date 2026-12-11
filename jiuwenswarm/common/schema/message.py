@@ -1,15 +1,27 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""统一消息模型."""
+"""JiuwenSwarm request methods and shared E2A message types.
 
-import logging
+ReqMethod is maintained locally. Its wire values are copied from the pinned
+E2A catalog together with the methods previously registered by this module.
+New AgentServer methods do not require changing the E2A enum or dependency pin.
+"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Literal
 
-from jiuwenswarm.common.mode_matrix import deprecate_mode
-
-logger = logging.getLogger(__name__)
+from e2a.message import (  # noqa: F401
+    PROMPT_SUGGESTION_READY_EVENT,
+    SESSION_REQUEST_COMPLETED_EVENT,
+    TEAM_ATTACH_ONLY_PARAM,
+    TOPIC_STARTERS_CONTROL_CHANGED_EVENT,
+    TOPIC_STARTERS_READY_EVENT,
+    EventType,
+    Message as ProtocolMessage,
+    Mode,
+)
 
 
 class ReqMethod(Enum):
@@ -20,9 +32,18 @@ class ReqMethod(Enum):
     CHAT_RESUME = "chat.resume"
     CHAT_CANCEL = "chat.interrupt"
     CHAT_ANSWER = "chat.user_answer"
+    PROMPT_SUGGESTION_CANCEL = "prompt_suggestion.cancel"
     CHAT_SWARMFLOW_REPLY = "chat.swarmflow_reply"
     SSH_RELAY = "ssh.relay"
     HISTORY_GET = "history.get"
+    GROUP_CREATE = "group.create"
+    GROUP_DELETE = "group.delete"
+    GROUP_LIST = "group.list"
+    GROUP_GET = "group.get"
+    GROUP_UPDATE = "group.update"
+    GROUP_MEMBER_ADD = "group.member.add"
+    GROUP_MEMBER_REMOVE = "group.member.remove"
+    GROUP_HISTORY_GET = "group.history.get"
     COMMAND_BTW = "command.btw"
     COMMAND_ADD_DIR = "command.add_dir"
     COMMAND_CHROME = "command.chrome"
@@ -44,10 +65,21 @@ class ReqMethod(Enum):
     SWARMFLOW_STOP = "swarmflow.stop"
 
     CONFIG_GET = "config.get"
+    MODE_SET = "mode.set"
+    MODE_GET = "mode.get"
+    CONFIG_MOA_STATUS = "config.moa_status"
     CONFIG_SET = "config.set"
     CONFIG_SAVE_ALL = "config.save_all"
     CONFIG_VALIDATE_MODEL = "config.validate_model"
+    MULTIMODAL_MODELS_LIST = "multimodal.models.list"
+    MULTIMODAL_MODELS_GET = "multimodal.models.get"
+    MULTIMODAL_MODELS_UPSERT = "multimodal.models.upsert"
+    MULTIMODAL_MODELS_DELETE = "multimodal.models.delete"
+    MULTIMODAL_TOOLS_UPDATE = "multimodal.tools.update"
+    MULTIMODAL_CONFIG_APPLY = "multimodal.config.apply"
     MODELS_LIST = "models.list"
+    MODELS_ZEN_ENTRIES = "models.zen_entries"
+    MODELS_ZEN_WARM = "models.zen_warm"
     MODELS_GET = "models.get"
     MODELS_REPLACE_ALL = "models.replace_all"
     MODELS_VALIDATE = "models.validate"
@@ -71,6 +103,7 @@ class ReqMethod(Enum):
     SESSION_PREVIEW = "session.preview"
     SESSION_CREATE = "session.create"
     SESSION_SWITCH = "session.switch"
+    SESSION_DETACH = "session.detach"
     SESSION_DELETE = "session.delete"
     SESSION_INPUT_INTENT = "session.input.intent"
     SESSION_RENAME = "session.rename"
@@ -103,6 +136,7 @@ class ReqMethod(Enum):
     # Gateway → AgentServer：登录模型凭据续期后的新 token / 会话注销后的撤销
     AUTH_CREDENTIALS_UPDATE = "auth.credentials.update"
 
+    MEMORY_PORTAL_OPEN = "memory.portal.open"
     MEMORY_COMPUTE = "memory.compute"
     # TUI memory management (Phase 3: execute in the target AgentServer's
     # injected user directory; Gateway only forwards the request).
@@ -147,6 +181,24 @@ class ReqMethod(Enum):
     PROJECT_GIT_DISCARD_TURN_CHANGES = "project.git.discard_turn_changes"
     PROJECT_GIT_REDO_TURN_CHANGES = "project.git.redo_turn_changes"
 
+    # Designer execution graph (canvas + subagent orchestration shell)
+    DESIGNER_WORKSPACE_CREATE = "designer.workspace.create"
+    DESIGNER_WORKSPACE_GET = "designer.workspace.get"
+    DESIGNER_WORKSPACE_SESSION_CREATE = "designer.workspace.session.create"
+    DESIGNER_WORKSPACE_SESSION_COMPOSE = "designer.workspace.session.compose"
+    DESIGNER_GRAPH_GET = "designer.graph.get"
+    DESIGNER_GRAPH_LIST = "designer.graph.list"
+    DESIGNER_GRAPH_SAVE = "designer.graph.save"
+    DESIGNER_GRAPH_BOOTSTRAP = "designer.graph.bootstrap"
+    DESIGNER_GRAPH_PATCH = "designer.graph.patch"
+    DESIGNER_GRAPH_CHAT = "designer.graph.chat"
+    DESIGNER_MEDIA_CAPABILITIES = "designer.media.capabilities"
+    DESIGNER_RUN_START = "designer.run.start"
+    DESIGNER_RUN_GET = "designer.run.get"
+    DESIGNER_RUN_PAUSE = "designer.run.pause"
+    DESIGNER_RUN_CANCEL = "designer.run.cancel"
+    DESIGNER_RUN_CHOOSE_OUTPUT = "designer.run.choose_output"
+
     PROACTIVE_TICK = "proactive.tick"  # Trigger proactive recommendation tick (from Cron)
     PROACTIVE_FEEDBACK = "proactive.feedback"  # User feedback on proactive recommendation (like/dislike)
     COMMAND_GOAL = "command.goal"
@@ -182,6 +234,7 @@ class ReqMethod(Enum):
     # Gateway owns voice task records; AgentServer returns execution facts/files.
     VOICE_TASK_CHECKPOINT_ACK = "voice.task.checkpoint.ack"
     VOICE_TASK_FILES = "voice.task.files"
+    VIDEO_CONVERSATION_APPEND = "video.conversation.append"
 
     # HarmonyOS TUI DevEco bootstrap（Phase 3：用户态在目标 AgentServer 注入目录执行）
     HARMONYOS_PROJECT_INIT = "harmonyos.project_init"
@@ -199,9 +252,13 @@ class ReqMethod(Enum):
     AGENTS_TOOLS_LIST = "agents.tools_list"
     AGENT_SWITCH = "3rdagent.switch"
     AGENT_LIST = "3rdagent.list"
+    AGENT_WEB = "3rdagent.web"
 
     # Unified asset publishing; dispatched by AgentServer independently of chats.
     ASSETS_PUBLISH_DESCRIBE = "assets.publish.describe"
+    ASSETS_EXPORT = "assets.export"
+    ASSETS_IMPORT = "assets.import"
+    ASSETS_STAGE_LOCAL = "assets.stage_local"
     ASSETS_PUBLISH_PREPARE = "assets.publish.prepare"
     ASSETS_PUBLISH_COMMIT = "assets.publish.commit"
     ASSETS_PUBLISH_STATUS = "assets.publish.status"
@@ -215,20 +272,25 @@ class ReqMethod(Enum):
     MCP_UNINSTALL = "mcp.uninstall"
     MCP_CONNECT = "mcp.connect"
     MCP_WAIT_AUTH = "mcp.wait_auth"
+    MCP_OAUTH_START = "mcp.oauth.start"
+    MCP_SOURCES_PROVIDERS = "mcp.sources.providers"
     MCP_CANCEL_CONNECT = "mcp.cancel_connect"
     MCP_DISCONNECT = "mcp.disconnect"
     MCP_REGISTER_CUSTOM = "mcp.register_custom"
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
+    MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
     SKILLS_LIST = "skills.list"
+    SKILLS_LIST_PAGE = "skills.list_page"
     SKILLS_INSTALLED = "skills.installed"
     SKILLS_GET = "skills.get"
     SKILLS_VERSIONS_LIST = "skills.versions.list"
     SKILLS_FILES_LIST = "skills.files.list"
     SKILLS_FILES_GET = "skills.files.get"
     SKILLS_REBUILD = "skills.rebuild"
+    SKILLS_REBUILD_STATUS = "skills.rebuild_status"
     SKILLS_TOGGLE = "skills.toggle"
     # Per-workspace Skill visibility (team mode): the Skill entities themselves
     # live in exactly one global library, so who may see which Skill is metadata
@@ -240,11 +302,14 @@ class ReqMethod(Enum):
     SKILLS_PACK_MEMBER_INSTALL = "skills.pack_member.install"
     SKILLS_IMPORT_LOCAL = "skills.import_local"
     SKILLS_IMPORT_UPLOAD = "skills.import_upload"
+    SKILLS_UPLOAD_STAGE = "skills.upload.stage"
+    SKILLS_UPLOAD_FINALIZE = "skills.upload.finalize"
     SKILLS_CREATE_FROM_KNOWLEDGE = "skills.create_from_knowledge"
     SKILLS_MARKETPLACE_ADD = "skills.marketplace.add"
     SKILLS_MARKETPLACE_REMOVE = "skills.marketplace.remove"
     SKILLS_MARKETPLACE_TOGGLE = "skills.marketplace.toggle"
     SKILLS_UNINSTALL = "skills.uninstall"
+    SKILLS_UNINSTALL_BATCH = "skills.uninstall_batch"
     SKILLS_ONLINE_SEARCH = "skills.online_search.search"
     SKILLS_ONLINE_SEARCH_INSTALL = "skills.online_search.install"
     SKILLS_SKILLNET_SEARCH = "skills.skillnet.search"
@@ -282,6 +347,36 @@ class ReqMethod(Enum):
     SKILLS_GRAPH_CANCEL = "skills.graph.cancel"
     SKILLS_EXPERIENCE_LIST = "skills.experience.list"
     SKILLS_EXPERIENCE_REQUEST = "skills.experience.request"
+
+    # Task (session) assets: named files referenceable with @name in the chat box.
+    SESSION_ASSETS_LIST = "session.assets.list"
+    SESSION_ASSETS_REGISTER = "session.assets.register"
+    SESSION_ASSETS_RENAME = "session.assets.rename"
+
+    # 技能同步（Server / Client 分离部署）。外部入口为 HTTP /skill-sync/*
+    # （Bearer token 鉴权）。WS 侧仅保留 reload：web 进程 HTTP apply 落盘后的
+    # 进程间通知（参数仅 applied 名称列表，纯 JSON）；diff / package / apply
+    # 不注册 WS 路由（经 WS 调用会绕过 token 鉴权，且 package 泄漏临时目录、
+    # apply 的 zip_bytes 无法过 JSON 序列化，均不可用）。
+    SKILL_SYNC_DIFF = "skills.sync.diff"
+    SKILL_SYNC_PACKAGE = "skills.sync.package"
+    SKILL_SYNC_APPLY = "skills.sync.apply"
+    SKILL_SYNC_RELOAD = "skills.sync.reload"
+
+    # 轨迹读取：web 轨迹面板经 E2A 代理到 AgentServer 执行。
+    TRAJECTORY_SUBJECTS_LIST = "trajectory.subjects.list"
+    TRAJECTORY_STREAM_FRAMES_GET = "trajectory.stream_frames.get"
+    TRAJECTORY_SEQUENCES_GET = "trajectory.sequences.get"
+    TRAJECTORY_CHECKPOINTS_GET = "trajectory.checkpoints.get"
+    TRAJECTORY_USAGE_GET = "trajectory.usage.get"
+    TRAJECTORY_SUBJECT_GET = "trajectory.subject.get"
+    TRAJECTORY_RAW_GET = "trajectory.raw.get"
+    TRAJECTORY_ARCHIVE_OPEN = "trajectory.archive.open"
+    TRAJECTORY_BLOB_READ = "trajectory.blob.read"
+    TRAJECTORY_BLOB_CLOSE = "trajectory.blob.close"
+
+    # 主动推荐任务调度（cron / hook 触发）。事件名见 PROACTIVE_RECOMMENDATION。
+    RECOMMENDATION = "recommendation.job"
 
     PERSONAL_CONTEXT_RUNTIME_STATUS = "personal_context.runtime.status"
     PERSONAL_CONTEXT_RUNTIME_START_COLLECTION = (
@@ -334,6 +429,29 @@ class ReqMethod(Enum):
     EXTENSIONS_IMPORT = "extensions.import"
     EXTENSIONS_DELETE = "extensions.delete"
     EXTENSIONS_TOGGLE = "extensions.toggle"
+    EXTENSIONS_V2_QUERY = "extensions.v2.query"
+    EXTENSIONS_V2_CATALOG = "extensions.v2.catalog"
+    EXTENSIONS_V2_SHOW = "extensions.v2.show"
+    EXTENSIONS_V2_IMPORT = "extensions.v2.import"
+    EXTENSIONS_V2_FILE_LIST = "extensions.v2.file.list"
+    EXTENSIONS_V2_FILE_READ = "extensions.v2.file.read"
+    EXTENSIONS_V2_INSTALL = "extensions.v2.install"
+    EXTENSIONS_V2_UNINSTALL = "extensions.v2.uninstall"
+    EXTENSIONS_V2_RELOAD = "extensions.v2.reload"
+    EXTENSIONS_V2_SET_ENABLED = "extensions.v2.set_enabled"
+
+    WEBUI_DISPATCH = "webui.dispatch"
+    WEBUI_SETTINGS_CATALOG = "webui.settings.catalog"
+    WEBUI_RESOURCE_READ = "webui.resource.read"
+    WEBUI_CONNECTION_CLOSED = "webui.connection.closed"
+
+    # Management-only Hub candidates for allowlist configuration: agent_template
+    # and agent_group packages, without local packages or user allowlist filtering.
+    # Excludes plugin/MCP packages and requires no user session.
+    # The existing package catalog/lifecycle family below also covers templates
+    # and plugins. The boundary is management authorization vs user-facing package
+    # discovery/lifecycle, not mutually exclusive package types.
+    HUB_EXPERT_PACKAGES_CATALOG = "hub.expert_packages.catalog"
 
     # AgentGroup selection + agent_template / plugin package catalog RPCs.
     AGENT_GROUPS_LIST = "agent_groups.list"
@@ -360,6 +478,7 @@ class ReqMethod(Enum):
     PLUGIN_PACKAGES_IMPORT_LOCAL = "plugin_packages.import_local"
     PLUGIN_PACKAGES_INSTALL = "plugin_packages.install"
     PLUGIN_PACKAGES_UNINSTALL = "plugin_packages.uninstall"
+    PLUGIN_PACKAGES_UPDATE = "plugin_packages.update"
 
     HOOKS_LIST = "hooks.list"
 
@@ -377,6 +496,7 @@ class ReqMethod(Enum):
     PERMISSIONS_TOOLS_GET = "permissions.tools.get"
     PERMISSIONS_TOOLS_SET = "permissions.tools.set"
     PERMISSIONS_TOOLS_UPDATE = "permissions.tools.update"
+    PERMISSIONS_TOOLS_UPDATE_USER = "permissions.tools.update_user"
     PERMISSIONS_TOOLS_DELETE = "permissions.tools.delete"
     PERMISSIONS_RULES_GET = "permissions.rules.get"
     PERMISSIONS_RULES_CREATE = "permissions.rules.create"
@@ -386,9 +506,19 @@ class ReqMethod(Enum):
     PERMISSIONS_APPROVAL_OVERRIDES_DELETE = "permissions.approval_overrides.delete"
     PERMISSIONS_OWNER_SCOPES_GET = "permissions.owner_scopes.get"
     PERMISSIONS_OWNER_SCOPES_SET = "permissions.owner_scopes.set"
+    PERMISSIONS_POLICY_GET = "permissions.policy.get"
+    PERMISSIONS_POLICY_SET = "permissions.policy.set"
 
     MEMORY_FORBIDDEN_GET = "memory.forbidden.get"
     MEMORY_FORBIDDEN_SET = "memory.forbidden.set"
+
+    # A4P 授权桥接（Web User Authorizer → AgentServer A4PServer）
+    A4P_AUTHORIZATION_REPREPARE = "a4p.authorization.reprepare"
+    A4P_AUTHORIZATION_COMPLETE = "a4p.authorization.complete"
+    A4P_AUTHORIZATION_REJECT = "a4p.authorization.reject"
+    A4P_AUTHORIZATION_PENDING = "a4p.authorization.pending"
+    A4P_CONFIG_GET = "a4p.config.get"
+    A4P_CONFIG_UPDATE = "a4p.config.update"
 
     CHANNEL_FEISHU_GET_CONF = "channel.feishu.get_conf"
     CHANNEL_FEISHU_SET_CONF = "channel.feishu.set_conf"
@@ -420,6 +550,16 @@ class ReqMethod(Enum):
     TEAM_HISTORY_GET = "team.history.get"
     TEAM_MEMBERS_GET = "team.members.get"
     TEAM_MQ_PUBLISH = "team.mq.publish"
+    TEAM_LIST = "team.list"
+    TEAM_CREATE = "team.create"
+    TEAM_GET = "team.get"
+    TEAM_STOP = "team.stop"
+    TEAM_MEMBER_JOIN = "team.member.join"
+    TEAM_MEMBER_LEAVE = "team.member.leave"
+    TEAM_MEMBERS_LIST = "team.members.list"
+    TEAM_QUOTA_GET = "team.quota.get"
+    ORG_SNAPSHOT = "org.snapshot"
+    ORG_EXPERT_TEAMS_ADD = "org.expert_teams.add"
 
     # Harness package management
     HARNESS_PACKAGES_GET = "harness.packages.get"
@@ -430,7 +570,7 @@ class ReqMethod(Enum):
     HARNESS_PACKAGES_IMPORT = "harness.packages.import"
     HARNESS_PACKAGES_EXPORT = "harness.packages.export"
 
-    # RSI 优化平台（web → gateway → agentserver 全链路，web 契约 v0.3 §4）
+    # RSI 优化平台（web → gateway → agentserver 全链路）
     RSI_DATASET_VALIDATE = "rsi.dataset.validate"
     RSI_TASK_CREATE = "rsi.task.create"
     RSI_TASK_LIST = "rsi.task.list"
@@ -450,6 +590,14 @@ class ReqMethod(Enum):
     RSI_HARNESS_VERSIONS_LIST = "rsi.harness.versions.list"
     RSI_HARNESS_ROLLBACK = "rsi.harness.rollback"
 
+    # Trajectory diagnosis: the Gateway proxies these to the Worker-hosted service
+    DIAGNOSIS_RUN = "diagnosis.run"
+    DIAGNOSIS_LIST = "diagnosis.list"
+    DIAGNOSIS_GET = "diagnosis.get"
+    DIAGNOSIS_CANCEL = "diagnosis.cancel"
+    DIAGNOSIS_DELETE = "diagnosis.delete"
+    DIAGNOSIS_TTSE_TRIGGER = "diagnosis.ttse.trigger"
+
     # Schedule task management
     SCHEDULE_CHECK_CONFIG = "schedule.check_config"
     SCHEDULE_UPDATE_CONFIG = "schedule.update_config"
@@ -465,164 +613,158 @@ class ReqMethod(Enum):
     ISSUE_DELETE = "issue.delete"
     ISSUE_MATRIX = "issue.matrix"
 
-
-class EventType(Enum):
-    SESSION_ARCHIVED = "session.archived"
-    SESSION_UNARCHIVED = "session.unarchived"
-    SESSION_DELETED = "session.deleted"
-    SESSION_LIFECYCLE_UPDATED = "session.lifecycle.updated"
-    PROJECT_LIFECYCLE_UPDATED = "project.lifecycle.updated"
-    # 项目移除(软删除)/恢复：其会话与定时任务的可见性随之变化，
-    # 其他端必须据此刷新工作区、归档页与定时任务列表。
-    PROJECT_REMOVED = "project.removed"
-    PROJECT_RESTORED = "project.restored"
-    CONNECTION_ACK = "connection.ack"
-    HELLO = "hello"
-    CHAT_DELTA = "chat.delta"
-    CHAT_REASONING = "chat.reasoning"
-    CHAT_USAGE_METADATA = "chat.usage_metadata"
-    CHAT_USAGE_SUMMARY = "chat.usage_summary"
-    CHAT_FINAL = "chat.final"
-    CHAT_RETRACT = "chat.retract"
-    CHAT_MEDIA = "chat.media"
-    CHAT_FILE = "chat.file"
-    CHAT_TOOL_CALL = "chat.tool_call"
-    CHAT_TOOL_UPDATE = "chat.tool_update"
-    CHAT_TOOL_RESULT = "chat.tool_result"
-    CHAT_SYMPHONY_STATUS = "chat.symphony_status"
-    CHAT_MESSAGE_UPDATED = "chat.message_updated"
-    CONTEXT_USAGE = "context.usage"
-    TODO_UPDATED = "todo.updated"
-    CHAT_PROCESSING_STATUS = "chat.processing_status"
-    CHAT_ERROR = "chat.error"
-    CHAT_INTERRUPT_RESULT = "chat.interrupt_result"
-    CHAT_EVOLUTION_STATUS = "chat.evolution_status"
-    CHAT_SUBTASK_UPDATE = "chat.subtask_update"
-    CHAT_SUBAGENT_ACTIVITY = "chat.subagent_activity"
-    CHAT_ASK_USER_QUESTION = "chat.ask_user_question"
-    PLAN_APPROVAL_REQUIRED = "plan.approval_required"
-    CHAT_SESSION_RESULT = "chat.session_result"
-    GOAL_SNAPSHOT = "goal.snapshot"
-    GOAL_UPDATED = "goal.updated"
-    RUNTIME_ACCEPTED = "runtime.accepted"
-    EXECUTION_ERROR = "execution.error"
-    TEAM_MEMBER = "team.member"
-    TEAM_TASK = "team.task"
-    TEAM_MESSAGE = "team.message"
-    WORKFLOW_UPDATED = "workflow.updated"
-    # 旧探活结果通过 health_check.relay 发送。
-    # 新心跳任务(heartbeat.job.*)不使用 relay 事件,结果通过普通 chat.send 进入原会话。
-    HEALTH_CHECK_RELAY = "health_check.relay"
-    # Deprecated source-level alias. Legacy wire frames are normalized by
-    # _missing_ so every downstream channel sees HEALTH_CHECK_RELAY.
-    HEARTBEAT_RELAY = "health_check.relay"
-    HISTORY_GET = "history.message"
-
-    @classmethod
-    def _missing_(cls, value):
-        if value == "heartbeat.relay":
-            return cls.HEALTH_CHECK_RELAY
-        return None
-
-
-class Mode(Enum):
-    AGENT = "agent"
-    # 历史值：plan / fast 已合并为 agent，保留以兼容旧序列化数据的反解析。
-    AGENT_PLAN = "agent.plan"
-    AGENT_FAST = "agent.fast"
-    CODE_PLAN = "code.plan"
-    CODE_NORMAL = "code.normal"
-    CODE_TEAM = "code.team"
-    TEAM = "team"
-    TEAM_PLAN_NORMAL = "team.plan.normal"
-    TEAM_PLAN_CODE = "team.plan.code"
-    # 新三段命名 canonical（P2 引入；旧成员保留以兼容历史持久化反解析）。
-    AGENT_WORK_NORMAL = "agent.work.normal"
-    AGENT_WORK_PLAN = "agent.work.plan"
-    AGENT_CODE_NORMAL = "agent.code.normal"
-    AGENT_CODE_PLAN = "agent.code.plan"
-    TEAM_WORK_NORMAL = "team.work.normal"
-    TEAM_WORK_PLAN = "team.work.plan"
-    TEAM_CODE_NORMAL = "team.code.normal"
-    TEAM_CODE_PLAN = "team.code.plan"
-
-    @classmethod
-    def from_raw(cls, raw_mode: Any, default: "Mode | None" = None) -> "Mode":
-        """解析 mode：新 canonical 原样返回，旧 canonical 静默映射到新 canonical。
-
-        单一逻辑路径——不再维护手写白名单：``deprecate_mode`` 对新 canonical
-        原样返回（不在 :data:`DEPRECATION_MAP` 里），对旧 canonical 映射到新串，
-        对未知串原样返回后由 ``cls(...)`` 抛 ``ValueError`` 兜底到 ``fallback``。
-        裸 ``plan`` / ``fast`` 与 CLI ``MODE_ALIASES`` 同语义，直接落到
-        :attr:`AGENT_WORK_NORMAL`，不绕 ``agent.fast`` 中间步。
-        """
-        fallback = default or cls.AGENT_WORK_NORMAL
-        if isinstance(raw_mode, Mode):
-            raw_mode = raw_mode.value
-        if not isinstance(raw_mode, str):
-            return fallback
-        normalized = raw_mode.strip().lower()
-        if not normalized:
-            return fallback
-        if normalized in ("plan", "fast"):
-            logger.debug("Mode.from_raw: bare '%s' -> AGENT_WORK_NORMAL", normalized)
-            return cls.AGENT_WORK_NORMAL
-        new_mode_str = deprecate_mode(normalized)
-        try:
-            mode = cls(new_mode_str)
-        except ValueError:
-            logger.warning(
-                "Mode.from_raw: 无法识别的 mode=%r (deprecate 后=%r)，兜底 %s",
-                raw_mode, new_mode_str, fallback.value,
-            )
-            return fallback
-        if new_mode_str != normalized:
-            logger.debug(
-                "Mode.from_raw: '%s' -> '%s' (legacy canonical 静默迁移)",
-                normalized, new_mode_str,
-            )
-        return mode
-
-    def to_runtime_mode(self) -> str:
-        """输出 runtime mode 值；历史 agent.plan / agent.fast 归一为 agent。
-
-        新枚举原样返回（canonical 串即 runtime 串）。旧枚举按历史语义归一为
-        合并后的 ``agent`` / 自身 canonical 串。
-        """
-        if self in (Mode.AGENT_PLAN, Mode.AGENT_FAST):
-            return Mode.AGENT.value
-        return self.value
+    # Host methods previously added to the protocol enum at import time.
+    JIUWENMATE_FEISHU_INBOUND = "jiuwenmate.feishu.inbound"
+    JIUWENMATE_DINGTALK_INBOUND = "jiuwenmate.dingtalk.inbound"
+    JIUWENMATE_DINGTALK_BINDING_CHECK = "jiuwenmate.dingtalk.binding_check"
+    JIUWENMATE_WELINK_INBOUND = "jiuwenmate.welink.inbound"
+    JIUWENMATE_CONNECTION_ATTACH = "jiuwenmate.connection.attach"
+    JIUWENMATE_COLLEAGUE_CONNECTIONS = "jiuwenmate.colleague.connections"
+    JIUWENMATE_COLLEAGUE_REMOVE = "jiuwenmate.colleague.remove"
+    JIUWENMATE_FEISHU_PREPARE = "jiuwenmate.feishu.prepare"
+    JIUWENMATE_CHANNEL_CONFIG_SYNC = "jiuwenmate.channel_config.sync"
+    JIUWENMATE_DELIVERY_ACK = "jiuwenmate.delivery.ack"
+    JIUWENMATE_THINKING_NOTICE_ACK = "jiuwenmate.thinking_notice.ack"
+    JIUWENMATE_GROUP_RESPONSE = "jiuwenmate.group.response"
+    GROUP_EXECUTION_LIST = "group.execution.list"
+    GROUP_EXECUTION_GET = "group.execution.get"
+    GROUP_FILE_RENAME = "group.file.rename"
+    GROUP_FILE_DELETE = "group.file.delete"
+    GROUP_HISTORY_CLEAR = "group.history.clear"
+    MODELS_REFRESH_STATUS = "models.refresh_status"
+    VOICE_TASK_PENDING_INTERRUPT = "voice.task.pending_interrupt"
+    VOICE_SESSION_RECEIPTS = "voice.session.receipts"
+    JIUWENMATE_COLLEAGUE_ENSURE_DEFAULT = "jiuwenmate.colleague.ensure_default"
+    JIUWENMATE_COLLEAGUE_LIST = "jiuwenmate.colleague.list"
+    JIUWENMATE_COLLEAGUE_GET = "jiuwenmate.colleague.get"
+    JIUWENMATE_COLLEAGUE_CREATE = "jiuwenmate.colleague.create"
+    JIUWENMATE_COLLEAGUE_SETTINGS_GET = "jiuwenmate.colleague.settings.get"
+    JIUWENMATE_COLLEAGUE_SETTINGS_UPDATE = "jiuwenmate.colleague.settings.update"
+    JIUWENMATE_COLLEAGUE_PUBLISH = "jiuwenmate.colleague.publish"
+    JIUWENMATE_COLLEAGUE_SET_ENABLED = "jiuwenmate.colleague.set_enabled"
+    JIUWENMATE_COLLEAGUE_DELETE = "jiuwenmate.colleague.delete"
+    JIUWENMATE_MODELS_LIST = "jiuwenmate.models.list"
+    JIUWENMATE_CHAT_SEND = "jiuwenmate.chat.send"
+    JIUWENMATE_CHAT_HISTORY = "jiuwenmate.chat.history"
+    JIUWENMATE_ARTIFACT_LIST = "jiuwenmate.artifact.list"
+    JIUWENMATE_REQUEST_GET = "jiuwenmate.request.get"
+    JIUWENMATE_REQUEST_ABORT = "jiuwenmate.request.abort"
+    JIUWENMATE_PERMISSION_DECIDE = "jiuwenmate.permission.decide"
+    JIUWENMATE_SHARING_LIST = "jiuwenmate.sharing.list"
+    JIUWENMATE_SHARING_DECIDE = "jiuwenmate.sharing.decide"
+    JIUWENMATE_SHARING_REVOKE = "jiuwenmate.sharing.revoke"
+    JIUWENMATE_CONVERSATION_LIST = "jiuwenmate.conversation.list"
+    JIUWENMATE_CONVERSATION_RENAME = "jiuwenmate.conversation.rename"
+    JIUWENMATE_CONVERSATION_PIN = "jiuwenmate.conversation.pin"
+    JIUWENMATE_CONVERSATION_DELETE = "jiuwenmate.conversation.delete"
+    JIUWENMATE_ACTIVITY_GET = "jiuwenmate.activity.get"
+    JIUWENMATE_KNOWLEDGE_LIST = "jiuwenmate.knowledge.list"
+    JIUWENMATE_SCHEDULE_LIST = "jiuwenmate.schedule.list"
+    JIUWENMATE_SCHEDULE_CREATE = "jiuwenmate.schedule.create"
+    JIUWENMATE_SCHEDULE_SET_ENABLED = "jiuwenmate.schedule.set_enabled"
+    JIUWENMATE_SCHEDULE_DELETE = "jiuwenmate.schedule.delete"
+    JIUWENMATE_SCHEDULE_UPDATE = "jiuwenmate.schedule.update"
+    JIUWENMATE_SCHEDULE_RUN = "jiuwenmate.schedule.run"
+    JIUWENMATE_SCHEDULE_HISTORY = "jiuwenmate.schedule.history"
+    JIUWENMATE_CHANNEL_LIST = "jiuwenmate.channel.list"
+    JIUWENMATE_CHANNEL_MESSAGES = "jiuwenmate.channel.messages"
+    JIUWENMATE_CHANNEL_TRACE = "jiuwenmate.channel.trace"
+    JIUWENMATE_WELINK_OFFICE_STATUS = "jiuwenmate.welink_office.status"
+    JIUWENMATE_WELINK_OFFICE_CONNECT = "jiuwenmate.welink_office.connect"
+    JIUWENMATE_WELINK_OFFICE_DISCONNECT = "jiuwenmate.welink_office.disconnect"
+    JIUWENMATE_AGENT_MAIL_STATUS = "jiuwenmate.agent_mail.status"
+    JIUWENMATE_AGENT_MAIL_AUTH_BEGIN = "jiuwenmate.agent_mail.auth.begin"
+    JIUWENMATE_AGENT_MAIL_AUTH_POLL = "jiuwenmate.agent_mail.auth.poll"
+    JIUWENMATE_AGENT_MAIL_AUTH_CANCEL = "jiuwenmate.agent_mail.auth.cancel"
+    JIUWENMATE_AGENT_MAIL_DISCONNECT = "jiuwenmate.agent_mail.disconnect"
+    JIUWENMATE_DINGTALK_AUTH_STATUS = "jiuwenmate.dingtalk_auth.status"
+    JIUWENMATE_DINGTALK_AUTH_BEGIN = "jiuwenmate.dingtalk_auth.begin"
+    JIUWENMATE_DINGTALK_AUTH_POLL = "jiuwenmate.dingtalk_auth.poll"
+    JIUWENMATE_DINGTALK_AUTH_CANCEL = "jiuwenmate.dingtalk_auth.cancel"
+    JIUWENMATE_DINGTALK_AUTH_DISCONNECT = "jiuwenmate.dingtalk_auth.disconnect"
+    FILE_READ_UPLOAD_CHUNK = "file.read_upload_chunk"
+    WORKSPACE_TREE = "workspace.tree"
+    WORKSPACE_PREVIEW = "workspace.preview"
+    WORKSPACE_USAGE = "workspace.usage"
+    WORKSPACE_ENTRIES_DELETE = "workspace.entries.delete"
+    WORKSPACE_DOWNLOAD = "workspace.download"
+    SKILLS_SOURCE_PROVIDERS = "skills.source.providers"
+    SKILLS_SOURCE_SEARCH = "skills.source.search"
+    SKILLS_SOURCE_INSTALL = "skills.source.install"
+    SKILLS_UPDATES_CHECK = "skills.updates.check"
+    SKILLS_UPDATE = "skills.update"
+    SKILLS_ENTERPRISE_LIST = "skills.enterprise.list"
+    SKILLS_ENTERPRISE_INSTALL = "skills.enterprise.install"
+    SKILLS_ENTERPRISE_UNINSTALL = "skills.enterprise.uninstall"
+    SKILLS_ENTERPRISE_SOURCE_PROVIDERS = "skills.enterprise.source.providers"
+    SKILLS_ENTERPRISE_SOURCE_SEARCH = "skills.enterprise.source.search"
+    SKILLDEV_START = "skilldev.start"
+    SKILLDEV_RESPOND = "skilldev.respond"
+    SKILLDEV_STATUS = "skilldev.status"
+    SKILLDEV_DOWNLOAD = "skilldev.download"
+    SKILLDEV_CANCEL = "skilldev.cancel"
+    SKILLDEV_FILE_LIST = "skilldev.file.list"
+    SKILLDEV_FILE_READ = "skilldev.file.read"
+    SESSION_ASSETS_REMOVE = "session.assets.remove"
+    MCP_APP_LIST_TOOLS = "mcp_app.list_tools"
+    MCP_APP_READ_RESOURCE = "mcp_app.read_resource"
+    MCP_APP_CALL_TOOL = "mcp_app.call_tool"
+    CLIENT_ATTACH = "client.attach"
+    CLIENT_RENEW = "client.renew"
+    CLIENT_LIST = "client.list"
+    CLIENT_CONVERSATION_MESSAGES = "client.conversation.messages"
+    CLIENT_CONVERSATIONS = "client.conversations"
+    # Session default equipment (web): read/replace the global default MCP set
+    # that fresh sessions inherit.
+    SESSION_EQUIPMENT_DEFAULTS_GET = "session_equipment.defaults.get"
+    SESSION_EQUIPMENT_DEFAULTS_SET = "session_equipment.defaults.set"
 
 
 @dataclass
-class Message:
-    """统一消息结构."""
-    id: str
-    type: Literal["req", "res", "event"]
-    channel_id: str
-    session_id: str | None
-    params: dict
-    timestamp: float
-    ok: bool
-    provider: str | None = None
-    chat_id: str | None = None
-    user_id: str | None = None
-    bot_id: str | None = None  # 已弃用，请使用 app_id + agent_ref 替代
-    app_id: str | None = None  # V2: 应用实例标识，从 bot_id 拆出
-    agent_ref: Any = None      # V2: AgentRef(mode, id)，后端智能体标识
-    payload: dict | None = None
-    req_method: ReqMethod | None = None
-    event_type: EventType | None = None
-    # 与 Mode.from_raw 的 fallback 对齐：客户端不传 mode 时落到 canonical
-    # ``agent.work.normal``，避免 schema 默认值与 from_raw 不一致导致
-    # Message.mode 在两条入口路径下产生不同默认值。旧 ``Mode.AGENT`` 仍由
-    # from_raw("agent") 经 DEPRECATION_MAP 映射到 AGENT_WORK_NORMAL，故不会
-    # 丢失旧 canonical 的反解析能力。
-    mode: Mode = Mode.AGENT_WORK_NORMAL
-    is_stream: bool = False
-    stream_seq: int | None = None
-    stream_id: str | None = None
-    metadata: dict[str, Any] | None = None
-    group_digital_avatar: bool = False
-    enable_memory: bool | None = None
-    enable_streaming: bool = True
+class Message(ProtocolMessage):
+    """Shared message fields with the AgentServer-owned request method type."""
+
+    req_method: ReqMethod | str | None = None
+
+
+def _ensure_protocol_member(enum_cls: type[Enum], name: str, value: str) -> None:
+    """Register a member of a protocol enum the pinned protocol package does not ship yet.
+
+    ``openjiuwen-protocol`` owns the enum; 这里只为协议包尚未发布的成员开一个缺口，
+    待协议包提供同名同值成员后本函数与调用一并删除。
+    """
+    existing = enum_cls.__members__.get(name)
+    if existing is not None:
+        if existing.value != value:
+            raise RuntimeError(
+                f"{enum_cls.__name__}.{name} is {existing.value!r}, expected {value!r}"
+            )
+        return
+    if any(item.value == value for item in enum_cls):
+        raise RuntimeError(f"{enum_cls.__name__} value {value!r} is already registered")
+    # Enum exposes no public API for adding a member, so extending the pinned
+    # protocol enum requires its internal registries. Keep those accesses here.
+    member = object.__new__(enum_cls)
+    member._name_ = name  # pylint: disable=protected-access
+    member._value_ = value  # pylint: disable=protected-access
+    type.__setattr__(enum_cls, name, member)
+    enum_cls._member_map_[name] = member  # pylint: disable=protected-access
+    enum_cls._value2member_map_[value] = member  # pylint: disable=protected-access
+    enum_cls._member_names_.append(name)  # pylint: disable=protected-access
+
+
+# Event compatibility remains shared with the Gateway.
+_ensure_protocol_member(EventType, "CHAT_CLIENT_TOOL_REQUEST", "chat.client_tool_request")
+_ensure_protocol_member(EventType, "CLIENT_ATTACHMENTS_CHANGED", "client.attachments_changed")
+
+__all__ = [
+    "PROMPT_SUGGESTION_READY_EVENT",
+    "SESSION_REQUEST_COMPLETED_EVENT",
+    "TEAM_ATTACH_ONLY_PARAM",
+    "TOPIC_STARTERS_CONTROL_CHANGED_EVENT",
+    "TOPIC_STARTERS_READY_EVENT",
+    "EventType",
+    "Message",
+    "Mode",
+    "ReqMethod",
+]

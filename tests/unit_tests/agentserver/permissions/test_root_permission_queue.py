@@ -40,11 +40,12 @@ def _begin(queue: RootPermissionQueue, tool_call_id: str):
     )
 
 
-def _pending(queue: RootPermissionQueue, tool_call_id: str):
+def _pending(queue: RootPermissionQueue, tool_call_id: str, *, ui_options=None):
     card = _begin(queue, tool_call_id)
     request = InterruptRequest(
         message=f"approve {tool_call_id}",
         metadata={"tool_invocation_key": card.key.to_wire()},
+        ui_options=ui_options,
     )
     return queue.mark_pending(
         card.key,
@@ -64,7 +65,7 @@ def _interaction(card):
 def _answer(card, *, approved: bool = True) -> InteractiveInput:
     incoming = InteractiveInput()
     incoming.update(
-        card.key.invocation_id,
+        card.key.tool_call_id,
         {
             "approved": approved,
             "auto_confirm": False,
@@ -157,6 +158,23 @@ def test_sparse_resume_dispatches_only_head_then_keeps_sibling_pending() -> None
     assert queue.get(second.key) == second
 
 
+def test_external_card_address_uses_original_options_and_targets_original_call() -> None:
+    queue = RootPermissionQueue()
+    pending = _pending(queue, "call-1", ui_options=[{"value": "reject"}])
+    queue.reconcile(
+        {"result_type": "interrupt", "interrupt_ids": ["call-1"], "state": [_interaction(pending)]},
+        root_session_id="root-session",
+    )
+    incoming = InteractiveInput()
+    incoming.update(pending.key.invocation_id, {"approved": True, "auto_confirm": False})
+    with pytest.raises(RootPermissionQueueError, match="permission_queue_action_unavailable"):
+        queue.reserve_answer("root-session", incoming, addressed_card=pending.key)
+    assert queue.get(pending.key) is pending
+    incoming.update(pending.key.invocation_id, {"approved": False, "auto_confirm": False})
+    answer = queue.reserve_answer("root-session", incoming, addressed_card=pending.key)
+    assert answer.interactive_input.user_inputs == {"call-1": dict(answer.payload)}
+
+
 def test_non_head_multi_and_foreign_answers_fail_closed() -> None:
     ids = iter(("invocation-1", "invocation-2"))
     queue = RootPermissionQueue(id_factory=lambda: next(ids))
@@ -176,8 +194,8 @@ def test_non_head_multi_and_foreign_answers_fail_closed() -> None:
 
     multiple = _answer(first)
     multiple.update(
-        second.key.invocation_id,
-        dict(_answer(second).user_inputs[second.key.invocation_id]),
+        second.key.tool_call_id,
+        dict(_answer(second).user_inputs[second.key.tool_call_id]),
     )
     with pytest.raises(RootPermissionQueueError, match="one_answer_required"):
         queue.reserve_answer("root-session", multiple)
@@ -214,7 +232,8 @@ async def test_missing_sparse_sibling_rethrows_frozen_card_before_routing() -> N
 
 
 @pytest.mark.asyncio
-async def test_reserved_head_binds_exact_queue_resume() -> None:
+@pytest.mark.parametrize("transport_approved", [False, True])
+async def test_reserved_head_binds_exact_queue_resume(transport_approved: bool) -> None:
     queue = RootPermissionQueue(id_factory=lambda: "invocation-1")
     pending = _pending(queue, "call-1")
     queue.reconcile(
@@ -225,7 +244,7 @@ async def test_reserved_head_binds_exact_queue_resume() -> None:
         },
         root_session_id="root-session",
     )
-    answer = queue.reserve_answer("root-session", _answer(pending))
+    answer = queue.reserve_answer("root-session", _answer(pending, approved=False))
     claimed = []
     rail = RootPermissionQueueRail(queue, answer_claimed=claimed.append)
     token = bind_root_permission_request(
@@ -237,7 +256,7 @@ async def test_reserved_head_binds_exact_queue_resume() -> None:
     try:
         ctx = _context(
             "call-1",
-            extra={ROOT_PERMISSION_QUEUE_USER_INPUT_KEY: answer.interactive_input},
+            extra={ROOT_PERMISSION_QUEUE_USER_INPUT_KEY: _answer(pending, approved=transport_approved)},
         )
         await rail.before_tool_call(ctx)
     finally:
@@ -422,7 +441,8 @@ async def test_quarantined_late_callback_consumes_exact_answer_before_routing() 
     )
     answer = queue.reserve_answer("root-session", _answer(pending))
     assert queue.begin_cutover(root_session_id="root-session") is True
-    rail = RootPermissionQueueRail(queue)
+    claimed = []
+    rail = RootPermissionQueueRail(queue, answer_claimed=claimed.append)
     token = bind_root_permission_request(
         root_session_id="root-session",
         request_id="resume-request",
@@ -443,6 +463,7 @@ async def test_quarantined_late_callback_consumes_exact_answer_before_routing() 
         reset_root_permission_request(token)
 
     assert queue.get(answer.card.key) is None
+    assert not claimed
 
 
 def test_invalid_mixed_snapshot_quarantines_root() -> None:
@@ -564,3 +585,26 @@ def test_finish_active_cannot_consume_pending_or_resuming_cards() -> None:
 
     assert queue.finish_active(answer.card.key) is False
     assert queue.get(answer.card.key) == answer.card
+
+
+def test_a_snapshot_with_client_tool_calls_beside_cards_projects_the_head_card() -> None:
+    from openjiuwen.core.single_agent.interrupt import ClientToolRequest
+
+    queue = RootPermissionQueue(id_factory=lambda: "invocation-1")
+    pending = _pending(queue, "call-1")
+    snapshot = queue.reconcile(
+        {
+            "result_type": "interrupt",
+            "interrupt_ids": ["read-1", "call-1"],
+            "state": [
+                {"id": "read-1", "value": ClientToolRequest(tool_name="read_page", client_request={"input": {}})},
+                _interaction(pending),
+            ],
+        },
+        root_session_id="root-session",
+    )
+
+    # The client answers its calls apart; the card is the head the user answers.
+    assert [card.key for card in snapshot.cards] == [pending.key]
+    assert snapshot.interactions[0]["id"] == "call-1"
+    queue.raise_if_quarantined("root-session")

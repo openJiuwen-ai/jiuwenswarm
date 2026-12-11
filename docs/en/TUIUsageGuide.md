@@ -6,6 +6,8 @@
 
 ## Slash command reference
 
+When a pending question is longer than the terminal can show, use **Page Up** and **Page Down** to read the full question before answering. Resizing the terminal can reveal more answer choices without discarding your selection.
+
 Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/`. Gateway-side slash behavior: [Slash Commands Reference](SlashCommands.md).
 
 ### Command table
@@ -30,7 +32,7 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/evolve_simplify` | - | Organize / merge evolution notes for a Skill | `/evolve_simplify myskill merge duplicates` | Agent / Team |
 | `/init` | - | Initialize `JIUWENSWARM.md` / `JIUWENSWARM.local.md` in **Code mode** | `/init` | **`code.*` only** |
 | `/mcp` | - | Manage MCP servers | `/mcp list`, `/mcp add ...` | All |
-| `/mode` | - | Switch or view mode | `/mode`, `/mode code`, `/mode team` | All |
+| `/mode` | - | Switch or view mode | `/mode`, `/mode agent`, `/mode team` | All |
 | `/permissions` | - | Set allow / ask / deny for tools in `permissions.tools` | `/permissions ask write_file` | All |
 | `/plan` | - | Enter agent planning mode or send a planning request | `/plan`, `/plan open`, `/plan migration steps` | Not `team` |
 | `/rename` | - | View / rename / clear session title | `/rename`, `/rename title`, `/rename clear` | All |
@@ -54,3 +56,28 @@ Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/f
 | `/swarmflows` | `/swarmworkflows` | Full-screen SwarmFlow run tree | `/swarmflows` | **Recommended `team`** (requires `/swarmflow on`) |
 
 > SwarmFlow walkthrough: **[TUI SwarmFlow Guide](TUISwarmFlowGuide.md)**.
+
+
+## JiuwenMemory, environments and session commands
+
+TUI defaults to Code. `/mode agent` and `/mode team` preserve the current work/code environment and plan state. Explicit cross-environment switches are rejected: use `/new --work` or `/new --code [directory]`. `/plan` keeps the same memory scene. TUI carries role selection in the next chat request; it does not use Web's `mode.set`.
+
+`/new`, `/clear` and `/reset` share environment arguments. No arguments inherit the current binding; `--work` does not bind the startup directory. Invalid arguments, inaccessible directories or failed creation leave the current session intact. `/persist --code "directory" -- <task>` creates a persistent coding session and preserves the task text after `--`. Restoring a session restores its saved mode, project and plugin selection, regardless of startup cwd. If session details cannot be loaded, restoration reports a failure; `/persist` reports that the first task was not sent. Reconnect or resume the session before retrying. `/init` and `/simplify` require a coding session; use `/new --code [directory]` from a work session.
+
+`/workspace set <directory>` updates local state only after the server rebinds the project, retaining role and plan state. `add/remove/clear` only change trusted directories, not memory ownership.
+
+`/memory` (alias `/mem`) supports individual/team work and code scenes with the managed JiuwenMemory service:
+
+| Tab / command | Behavior |
+| --- | --- |
+| `edit` | Edit the current user profile, project documents and diaries; teams also expose their team document. Missing allowed files can be created. Memory's watcher updates the index after saving. |
+| `status` | Show provider, session plugin selection, document root, project/team keys and file counts. |
+| `toggle memory_enabled` | Select or deselect `agent-memory-plugin` for this session, preserving other equipment. Applies to the next turn; disabling does not fall back to legacy memory. |
+| `toggle memory_forbidden_enabled` | Keep the existing sensitive-content filter setting. |
+| `open` | Open the relevant directories, or show paths when no graphical file manager is available. |
+
+Document management for the Local connection is not supported yet. `/memory` management requests report this limitation instead of accessing the legacy managed-service directory. Local memory in conversations keeps its existing integration.
+
+The default document root is `<data-root>/profile/agent/memory/managed-http/`. `USER.md` contains the profile. The selected project can have individual documents in `memory/<project>/` and shared documents in `memory/team_memory/projects/<encoded-project>/`; both are listed. Team documents are selected from `memory/team_memory/teams/` using the server-bound team key. Client-supplied project/team keys cannot expand this scope. Existing instruction files remain editable; legacy automatic-memory files are neither migrated nor deleted. Native memory retains its existing management RPCs and Code extraction switch.
+
+IM keeps its existing session/mode commands and gains no project selection or `/memory` console. In group digital-avatar mode, `enable_memory=true` allows reads only; false blocks reads and writes. Write tools and automatic writes are blocked before queue admission. Ordinary single chats and normal teams retain their existing access.

@@ -1,3 +1,4 @@
+import type { ApplicationFailure } from '../applicationPlugins/applicationFailure';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -5,35 +6,45 @@
  */
 
 import { create } from 'zustand';
+import { mergeTeamTaskProgress } from './teamTaskNormalize';
+import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import i18n from '../i18n';
+import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+import { findModelBySelectionName } from '../features/free-models/loginModelName';
+import {
+  buildConversationModelPayload,
+} from '../multi-session/state/conversationModelSelection';
 import {
   isSingleAgentContextUsageSnapshot,
   isTeamLeaderContextUsageSnapshot,
   parseContextUsageSnapshot,
 } from '../features/contextUsage/contextUsageModel';
+import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
   AgentMode,
   ModelEntry,
+  ModelGroup,
+  ModelSelection,
   Message,
   ContextCompressionRuntime,
   ContextCompressionSummary,
   ContextUsageSnapshot,
+  SessionTokenUsageSnapshot,
   TeamMemberContextCompressionState,
 } from '../types';
-import {
-  createTaskProgressBaseline,
-  mergeTaskProgressBaseline,
-  registerConfirmedTaskCreation,
-  type TaskProgressBaseline,
-} from '../features/teamTaskProgressBaseline';
-import type { AgentGroupSelectionIntent, AgentSelectionIntent } from '../features/agentManagement/types';
+import type {
+  AgentGroupIdentity,
+  AgentGroupSelectionIntent,
+  AgentSelectionIntent,
+} from '../features/agentManagement/types';
 import {
   loadTeamConnectionPresentation,
   saveTeamConnectionPresentation,
   type TeamConnectionPresentation,
 } from '../features/teamConnectionPresentation';
 import { isAgentGroupSelected } from '../features/agentManagement/port';
-import { isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
+import { isPtcAgentMode, isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
 import {
   applyWorkflowUpdate as applyWorkflowUpdateImpl,
   reassembleAgentFieldParts,
@@ -42,16 +53,201 @@ import {
   type WorkflowRun,
 } from '../components/teamArea/workflowTypes';
 import { requestAgentDetail, requestPhaseAgents } from '../services/webClient';
+import type { TeamBootstrapMode, TeamDispatchMode } from '../features/teamDispatch/featureConfig';
+import type { TeamLeaderHarness } from '../features/teamDispatch/leaderHarness';
+import { mergeTaskTimeline, type TeamTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import {
   normalizeTeamLeaderIdentity,
   type TeamLeaderIdentity,
 } from '../features/teamLeaderIdentity';
+import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
 
 const MODE_STORAGE_KEY = 'jiuwenclaw_mode';
 const MODEL_STORAGE_KEY = 'jiuwenclaw_selected_model';
+const MODEL_SELECTION_STORAGE_KEY = 'jiuwenclaw_last_model_selection';
+const LEGACY_MODEL_STORAGE_KEY = 'jiuwenclaw_last_legacy_model';
 const AGENT_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_selection';
 const AGENT_GROUP_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_group_selection';
 const TRANSIENT_NEW_CONVERSATION_ID = 'new';
+// 持久层里顶替专家 id 的哨兵值：待解绑（clear）意图必须落盘，否则页面刷新后会读回
+// keep，下一条消息省略 agent_template_name 时后端会从旧快照回填已删除的专家。
+// 专家 id 来自目录（uuid / runtimePackageName），不会与该哨兵撞值。
+const AGENT_SELECTION_CLEAR_SENTINEL = '__agent_selection_cleared__';
+
+/**
+ * Enterprise config.get boolean contract parsers (shared with the regression
+ * tests — do not re-implement the parsing inline).
+ *
+ * The enterprise config panel serializes booleans as "true"/"false" strings
+ * (the `_bool_text` shape), so a strict `!== false` comparison silently
+ * treats the string "false" as allowed.
+ */
+
+/** Enterprise gate: missing key (community) allows; string "false" denies. */
+export function parseSwarmflowGate(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() !== 'false';
+}
+
+/** Landing-page default: only an explicitly delivered "true" mirrors as on. */
+export function parseSwarmflowDefaultEnabled(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
+
+function loadLastModelSelection(): ModelSelection | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(MODEL_SELECTION_STORAGE_KEY);
+    if (!raw) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const selection = value as Partial<ModelSelection>;
+    if ((selection.type !== 'model' && selection.type !== 'model_group') || typeof selection.id !== 'string') {
+      return null;
+    }
+    const id = selection.id.trim();
+    if (!id) return null;
+    if (selection.type === 'model') return { type: 'model', id };
+    return {
+      type: 'model_group',
+      id,
+      ...(typeof selection.route_id === 'string' && selection.route_id.trim()
+        ? { route_id: selection.route_id.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function loadLastLegacyModelName(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try { return localStorage.getItem(LEGACY_MODEL_STORAGE_KEY)?.trim() || null; } catch { return null; }
+}
+
+function cacheLastLegacyModelName(name: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LEGACY_MODEL_STORAGE_KEY, name);
+    localStorage.removeItem(MODEL_SELECTION_STORAGE_KEY);
+  } catch { /* noop */ }
+}
+
+export function cacheLastModelSelection(selection: ModelSelection): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(MODEL_SELECTION_STORAGE_KEY, JSON.stringify(selection));
+    localStorage.removeItem(LEGACY_MODEL_STORAGE_KEY);
+  } catch { /* noop */ }
+}
+
+/** New chats restore the last stable selection, then fall back default-group -> custom -> free -> empty. */
+export function resolveNewConversationModelSelection(
+  models: ModelEntry[],
+  groups: ModelGroup[],
+  cachedSelection: ModelSelection | null,
+): ModelSelection | null {
+  if (cachedSelection?.type === 'model') {
+    const cachedModel = models.find((model) => model.model_id === cachedSelection.id);
+    if (cachedModel) return { type: 'model', id: cachedSelection.id };
+  } else if (cachedSelection?.type === 'model_group') {
+    const cachedGroup = groups.find(
+      (group) => group.model_group_id === cachedSelection.id && group.enabled !== false,
+    );
+    if (cachedGroup) {
+      const routeId = cachedSelection.route_id?.trim();
+      if (!routeId || cachedGroup.routes.some((route) => route.route_id === routeId && route.enabled !== false)) {
+        return routeId
+          ? { type: 'model_group', id: cachedSelection.id, route_id: routeId }
+          : { type: 'model_group', id: cachedSelection.id };
+      }
+    }
+  }
+  const defaultGroup = groups.find(
+    (group) => group.is_default === true && group.enabled !== false && Boolean(group.model_group_id?.trim()),
+  );
+  if (defaultGroup?.model_group_id) {
+    return { type: 'model_group', id: defaultGroup.model_group_id };
+  }
+  const fallback = models.find((model) => model.is_free !== true && Boolean(model.model_id?.trim()))
+    ?? models.find((model) => model.is_free === true && Boolean(model.model_id?.trim()));
+  return fallback?.model_id ? { type: 'model', id: fallback.model_id } : null;
+}
+
+/** Keep a still-valid selection; otherwise resolve the same fallback as a new conversation. */
+export function resolveAvailableModelSelection(
+  selection: ModelSelection | null,
+  models: ModelEntry[],
+  groups: ModelGroup[],
+): ModelSelection | null {
+  return resolveNewConversationModelSelection(models, groups, selection);
+}
+
+/**
+ * True while models.list / groups have not arrived yet.
+ * An empty catalog must not be treated as “selection deleted” (#5860): refresh during
+ * goal execution often restores metadata before the catalog, and clearing then falls
+ * back to the default model.
+ */
+export function isModelCatalogPending(models: ModelEntry[], groups: ModelGroup[]): boolean {
+  return models.length === 0 && groups.length === 0;
+}
+
+export function isModelSelectionAvailable(
+  selection: ModelSelection | null,
+  models: ModelEntry[],
+  groups: ModelGroup[],
+): boolean {
+  if (selection?.type === 'model') return models.some((model) => model.model_id === selection.id);
+  if (selection?.type !== 'model_group') return false;
+  const group = groups.find((item) => item.model_group_id === selection.id && item.enabled !== false);
+  if (!group) return false;
+  const routeId = selection.route_id?.trim();
+  return !routeId || group.routes.some((route) => route.route_id === routeId && route.enabled !== false);
+}
+
+function applyResolvedModelSelection(
+  runtime: SessionRuntime,
+  selection: ModelSelection | null,
+  models: ModelEntry[],
+): SessionRuntime {
+  const selectedModel = selection?.type === 'model'
+    ? models.find((model) => model.model_id === selection.id)
+    : null;
+  return {
+    ...runtime,
+    selectedModelSelection: selection,
+    selectedModelName: selection?.type === 'model_group'
+      ? null
+      : selectedModel?.model_name ?? (selection ? runtime.selectedModelName : null),
+  };
+}
+
+function restoreNewConversationSelection(
+  runtime: SessionRuntime,
+  models: ModelEntry[],
+  groups: ModelGroup[],
+): SessionRuntime {
+  // Catalog refresh can briefly omit groups; keep the draft group until the user
+  // changes it. Historical sessions heal via ChatModelSelector / session restore.
+  if (runtime.selectedModelSelection?.type === 'model_group') return runtime;
+  const legacyName = loadLastLegacyModelName();
+  const legacyModel = findModelBySelectionName(models, legacyName);
+  if (legacyName && (legacyModel || models.length === 0)) {
+    return {
+      ...runtime,
+      selectedModelName: legacyModel?.model_name ?? legacyName,
+      selectedModelSelection: legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null,
+    };
+  }
+  const cached = loadLastModelSelection();
+  const selection = isModelSelectionAvailable(cached, models, groups)
+    ? cached
+    : !cached && isModelSelectionAvailable(runtime.selectedModelSelection, models, groups)
+      ? runtime.selectedModelSelection
+      : resolveNewConversationModelSelection(models, groups, cached);
+  return applyResolvedModelSelection(runtime, selection, models);
+}
 
 function clearStoredAgentSelection(sessionId: string): void {
   if (typeof localStorage === 'undefined') return;
@@ -87,9 +283,9 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
     const selectedId = (parsed as Record<string, unknown>)[sessionId];
-    return typeof selectedId === 'string' && selectedId.trim()
-      ? { kind: 'select', id: selectedId }
-      : { kind: 'keep' };
+    if (typeof selectedId !== 'string' || !selectedId.trim()) return { kind: 'keep' };
+    if (selectedId.trim() === AGENT_SELECTION_CLEAR_SENTINEL) return { kind: 'clear' };
+    return { kind: 'select', id: selectedId };
   } catch {
     return { kind: 'keep' };
   }
@@ -116,6 +312,11 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
       : {};
     if (intent.kind === 'select' && intent.id.trim()) {
       selections[sessionId] = intent.id;
+    } else if (intent.kind === 'clear') {
+      // clear 不能落成"删除记录"：刷新后 loadAgentSelectionIntent 会读回 keep，
+      // 待解绑意图丢失，后端继续挂着已删除的专家。写成哨兵让意图活过刷新，
+      // 发送成功消费回 keep 时再由 clearAgentSelectionIntent 清掉。
+      selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
     } else {
       delete selections[sessionId];
     }
@@ -135,6 +336,38 @@ function sameAgentSelectionIntent(
 ): boolean {
   if (left.kind !== right.kind) return false;
   return left.kind !== 'select' || right.kind === 'select' && left.id === right.id;
+}
+
+// 专家被删除后清理持久层里所有指向它的会话选择；未挂载的会话运行时会在
+// loadAgentSelectionIntent 时从这份存储复活选择，所以必须在这里一并清掉。
+// 「使用/快捷输入」入口写入的选择 id 是 runtimePackageName，持久层里两种标识都可能出现。
+function clearStoredAgentSelectionsForAgent(identities: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    if (!stored) return;
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const selections = { ...(parsed as Record<string, unknown>) };
+    let changed = false;
+    for (const [sessionId, value] of Object.entries(selections)) {
+      if (typeof value === 'string' && identities.includes(value.trim())) {
+        // 改写成待解绑哨兵而不是删除记录：该会话挂的就是被删专家，删除记录会让
+        // 重启后的会话读回 keep，发送时后端从旧快照回填已删除专家而报错；写哨兵
+        // 则复活成 clear，下一次发送显式携带空串解绑。
+        selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (Object.keys(selections).length === 0) {
+      localStorage.removeItem(AGENT_SELECTION_STORAGE_KEY);
+    } else {
+      localStorage.setItem(AGENT_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+    }
+  } catch {
+    // Browser storage can be unavailable in private/restricted contexts.
+  }
 }
 
 function clearStoredAgentGroupSelection(sessionId: string): void {
@@ -225,9 +458,10 @@ function saveModeToStorage(mode: AgentMode) {
 
 const DEFAULT_MODE: AgentMode = 'agent';
 
-function normalizeAgentMode(mode: unknown): AgentMode {
+export function normalizeAgentMode(mode: unknown): AgentMode {
   if (typeof mode !== 'string') return DEFAULT_MODE;
   if (isTeamAgentMode(mode)) return 'team';
+  if (isPtcAgentMode(mode)) return 'ptc';
   // 后端 session.mode 可能是新命名 `agent.{work|code}.plan`，先剥掉 plan 后缀
   // 再归一化（旧 `team.plan.*` / `team.code.*` 已被上面的 isTeamAgentMode 拦截）。
   const normalized = stripPlanSuffix(mode.trim().toLowerCase());
@@ -269,6 +503,7 @@ export function resolveEffectiveModel(
       (m) => m.alias === displayed || m.model_name === displayed,
     ) ??
     chatAvailableModels.find((m) => (m.alias || m.model_name) === displayed) ??
+    findModelBySelectionName(chatAvailableModels, displayed) ??
     chatAvailableModels[0]
   );
 }
@@ -303,47 +538,13 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
-
-function normalizeExecutionContent(content?: string): string {
-  return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-function isDuplicateFinalExecutionEvent(
-  existing: TeamMemberExecutionEvent,
-  next: TeamMemberExecutionEvent
-): boolean {
-  if (existing.kind !== 'final' || next.kind !== 'final') {
-    return false;
-  }
-  if (existing.member_id !== next.member_id) {
-    return false;
-  }
-  if (!normalizeExecutionContent(existing.content)) {
-    return false;
-  }
-  if (normalizeExecutionContent(existing.content) !== normalizeExecutionContent(next.content)) {
-    return false;
-  }
-  return Math.abs((existing.timestamp || 0) - (next.timestamp || 0)) <= FINAL_EVENT_DUPLICATE_WINDOW_MS;
-}
-
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  const deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of events) {
-    const duplicateIndex = deduped.findIndex((item) => isDuplicateFinalExecutionEvent(item, event));
-    if (duplicateIndex >= 0) {
-      deduped[duplicateIndex] = {
-        ...deduped[duplicateIndex],
-        ...event,
-        id: deduped[duplicateIndex].id,
-        timestamp: Math.min(deduped[duplicateIndex].timestamp || event.timestamp, event.timestamp),
-      };
-      continue;
-    }
-    deduped.push(event);
+  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
+  let deduped: TeamMemberExecutionEvent[] = [];
+  for (const event of [...events].reverse()) {
+    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
   }
   return deduped;
 }
@@ -367,10 +568,6 @@ export interface TeamTaskEvent {
   content?: string;
   /** Swarmflow run that produced this task (absent on plain team tasks). */
   workflow_run_id?: string;
-  /** Run paused: the board's time-eased progress must hold, not creep or reset. */
-  progress_frozen?: boolean;
-  /** Wall-clock at which progress_frozen flipped true (the easing clock stops here). */
-  progress_frozen_at?: number;
   // Truncation observability flags — backend may set these on team.task.created/
   // updated events when the title/content exceeded the wire limit. Purely
   // passthrough: the store does not render a badge; the inline marker
@@ -391,7 +588,19 @@ export type TeamTaskStatus =
   | 'completed'
   | 'cancelled';
 
+const RUNNING_TEAM_BOARD_STATUSES: ReadonlySet<TeamTaskStatus> = new Set([
+  'planning',
+  'in_progress',
+  'in_review',
+]);
+
+function isRunningTeamBoardStatus(status: TeamTaskStatus): boolean {
+  return RUNNING_TEAM_BOARD_STATUSES.has(status);
+}
+
 export interface TeamTask {
+  /** Technical diagnostics supplied by application tasks, separate from their summary. */
+  failure?: ApplicationFailure;
   task_id: string;
   title?: string;
   content?: string;
@@ -407,6 +616,8 @@ export interface TeamTask {
   progress_frozen?: boolean;
   /** Wall-clock at which progress_frozen flipped true (the easing clock stops here). */
   progress_frozen_at?: number;
+  /** Lost execution requires a task transition, rather than a session-wide resume. */
+  progress_frozen_reason?: 'runtime_unavailable';
   // Truncation observability flags — set by the backend on team.task.created/
   // updated events when title/content exceeded the wire limit. Carried through
   // the normalize/upsert pipeline; a status-only event MUST NOT reset these
@@ -422,7 +633,7 @@ export interface TeamTask {
 // The store then preserves the task's existing status instead of resetting it.
 export type TeamTaskUpsert = Omit<TeamTask, 'status'> & { status?: TeamTaskStatus };
 
-interface TeamMember {
+export interface TeamMember {
   id: string;
   member_id: string;
   status: string;
@@ -434,6 +645,12 @@ interface TeamMember {
   role?: string;
   /** 外部 CLI 后端名（claude / codex / ...），普通成员为空 */
   cli_agent?: string | null;
+  /** 产生该成员的 swarmflow run（镜像 worker 才有，真实队友无此字段） */
+  workflow_run_id?: string;
+  /** 专家节点引用的专家团成员名（镜像的专家 worker 才有） */
+  agent_template?: string | null;
+  /** 专家的展示名（镜像的专家 worker 才有） */
+  display_name?: string | null;
 }
 
 /** 增量成员事件里的空字段不得覆盖已知值：返回 next，空则回退 prev。 */
@@ -476,6 +693,11 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_arguments?: unknown;
+  tool_success?: boolean;
+  tool_output?: unknown;
+  /** 来自重连/刷新后的重放帧（runtime_event.replayed），时间不可作为事实来源。 */
+  replayed?: boolean;
   files?: Array<{
     name: string;
     size?: number;
@@ -485,21 +707,34 @@ export interface TeamMemberExecutionEvent {
   }>;
 }
 
+export interface AppMarketPreview {
+  appId: string;
+  name: string;
+  instanceId: string;
+}
+
 /**
  * 单个 session 的运行态。
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
+  /** Stable `{type,id}` selection; preferred over model_name for runtime/session APIs. */
+  selectedModelSelection: ModelSelection | null;
   projectDirectory: string | null;
   /** 新会话草稿值；真实 Session 创建后由后端 metadata 的权威值覆盖。 */
   persistSession: boolean;
   contextUsageSnapshot: ContextUsageSnapshot | null;
+  tokenUsageSnapshot: SessionTokenUsageSnapshot | null;
   teamTaskEvents: TeamTaskEvent[];
+  /** 子话题时间线用的任务流转事件（逐条追加，不按 task 合并）。 */
+  teamTaskTimeline: TeamTaskTimelineEntry[];
   teamTasks: TeamTask[];
-  teamTaskProgressBaseline: TaskProgressBaseline;
   teamMembers: TeamMember[];
+  /** 已离队（shut_down）成员目录：不在名册上，只供任务卡片等按 member_id 查名字 / 头像。 */
+  teamDepartedMembers: TeamMember[];
   teamConnectionPresentation: TeamConnectionPresentation | null;
   teamLeaderMemberIds: string[];
   teamHumanShareCommands: HumanShareCommand[];
@@ -520,37 +755,115 @@ export interface SessionRuntime {
   agentGroupBindingPending: string | null;
   /** 首次 AgentGroup 绑定时锁定的 leader 身份；普通 Team 为 null。 */
   teamLeaderIdentity: TeamLeaderIdentity | null;
+  /** 本会话已选 AgentGroup 的展示身份；目录卸载后仍用于历史消息展示。 */
+  teamGroupIdentity: AgentGroupIdentity | null;
   /**
    * 本会话期间持续启用的插件id/MCP名，由输入框"+"菜单"扩展"面板的开关控制。与
    * selectedSkills 不同：这两个字段发 chat.send 后不清空，会一直带在每条消息里，直到用户在
    * 面板里手动关闭开关。恢复历史会话时由后端 session_equipment 快照重新填充。
    */
   enabledPlugins: string[];
+  draftDisabledPlugins: string[];
   enabledMcps: string[];
+  /**
+   * 已经做过默认打开决定的预置连接器。在这份名单里的保持用户留下的开关；
+   * 不在名单里的新预置连接器仍默认打开。
+   */
+  appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
   extensionsHydrated: boolean;
   /** 本会话是否启用 swarmflow（会话级，随 chat.send 下发） */
   enableSwarmflow: boolean;
   /** 本会话 swarmflow token 上限（留空=不限） */
   swarmflowBudget: number | null;
+  /** 企业 swarmflow token 上限（快照；用户预算只能在此范围内收紧，留空=不设上限） */
+  swarmflowBudgetCap: number | null;
+  /** 企业是否允许使用 swarmflow（门禁快照；false 时隐藏启用入口） */
+  swarmflowAllowed: boolean;
+  /**
+   * 用户是否对 swarmflow 开关表态过（会话级）。
+   * undefined = 未表态：chat.send 省略 enable_swarmflow，后端按 会话持久化 >
+   * 企业 default_enabled > config.yaml 兜底（企业 default_enabled 由此生效）；
+   * true = 表态过：chat.send 携带 enable_swarmflow=Boolean(enableSwarmflow)，
+   * 用户显式开/关都优先后端档位。
+   * 不变量：enableSwarmflow === true ⇒ swarmflowTouched === true。
+   */
+  swarmflowTouched?: boolean;
+  /**
+   * 本会话 team 成员是否使用独立 Git 身份（会话级，code 模式随 chat.send 下发）。
+   * undefined = 用户未拨过：不随请求发送，后端沿用已提交的会话设置。
+   */
+  independentGitIdentity?: boolean;
+  /**
+   * 本会话团队的任务调度模式（会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：开关默认关闭（自主模式）。团队建好后不可再改。
+   */
+  teamDispatchMode?: TeamDispatchMode;
+  /**
+   * 本会话团队的建队方式（调度模式的子开关，会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：子开关默认关闭（Leader 自己 build_team）。团队建好后不可再改。
+   */
+  teamBootstrapMode?: TeamBootstrapMode;
+  /**
+   * 本会话团队是否允许人类成员加入（HITT，会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：开关默认打开。团队建好后不可再改。
+   */
+  teamEnableHitt?: boolean;
+  /**
+   * 本会话团队 Leader 运行的 harness（会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 未选过：取配置文件的 leader.cli_agent。团队建好后不可再改。
+   */
+  teamLeaderHarness?: TeamLeaderHarness;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
+  /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
+  taskProgressEstimates: Record<string, number>;
 }
 
-function createEmptyRuntime(sessionId?: string): SessionRuntime {
+function retainTaskProgressEstimates(runtime: SessionRuntime, tasks: TeamTask[]): Record<string, number> {
+  const removed = new Set(runtime.teamTasks.map((task) => task.task_id));
+  for (const task of tasks) {
+    if (task.status === 'completed' || task.status === 'cancelled') removed.add(task.task_id);
+    else removed.delete(task.task_id);
+  }
+  const estimates = runtime.taskProgressEstimates ?? {};
+  if (!Object.keys(estimates).some((id) => removed.has(id))) return estimates;
+  return Object.fromEntries(Object.entries(estimates).filter(([id]) => !removed.has(id)));
+}
+
+function createEmptyRuntime(
+  sessionId: string,
+  availableModels: ModelEntry[] = [],
+  availableModelGroups: ModelGroup[] = [],
+): SessionRuntime {
+  const legacyName = sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadLastLegacyModelName() : null;
+  const legacyModel = findModelBySelectionName(availableModels, legacyName);
+  const restoreLegacyName = Boolean(legacyName && (legacyModel || availableModels.length === 0));
+  const restoredSelection = sessionId === TRANSIENT_NEW_CONVERSATION_ID
+    ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection())
+    : null;
+  const restoredModel = restoredSelection?.type === 'model'
+    ? availableModels.find((model) => model.model_id === restoredSelection.id)
+    : null;
   return {
-    mode: loadModeFromStorage(),
-    selectedModelName: (() => {
-      if (typeof localStorage === 'undefined') return null;
-      try { return localStorage.getItem(MODEL_STORAGE_KEY); } catch { return null; }
-    })(),
+    // Only the new-conversation draft inherits the last selected mode.
+    // Existing Sessions restore their own mode from backend metadata.
+    mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
+    selectedModelName: restoreLegacyName
+      ? legacyModel?.model_name ?? legacyName
+      : restoredModel?.model_name ?? null,
+    selectedModelSelection: restoreLegacyName
+      ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
+      : restoredSelection,
     projectDirectory: null,
     persistSession: false,
     contextUsageSnapshot: null,
+    tokenUsageSnapshot: null,
     teamTaskEvents: [],
+    teamTaskTimeline: [],
     teamTasks: [],
-    teamTaskProgressBaseline: createTaskProgressBaseline(),
     teamMembers: [],
+    teamDepartedMembers: [],
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
     teamHumanShareCommands: [],
@@ -564,12 +877,18 @@ function createEmptyRuntime(sessionId?: string): SessionRuntime {
     agentGroupBinding: null,
     agentGroupBindingPending: null,
     teamLeaderIdentity: null,
+    teamGroupIdentity: null,
     enabledPlugins: [],
+    draftDisabledPlugins: [],
     enabledMcps: [],
+    appliedPresetMcps: [],
     extensionsHydrated: false,
     enableSwarmflow: false,
     swarmflowBudget: null,
+    swarmflowBudgetCap: null,
+    swarmflowAllowed: true,
     workflowRuns: [],
+    taskProgressEstimates: {},
   };
 }
 
@@ -581,18 +900,39 @@ interface SessionState {
   availableTools: string[];
   memoryUsage: MemoryUsage;
   availableModels: ModelEntry[];
-  /** 过滤 is_default=true 的模型，供聊天窗口 ModelSelector 使用 */
+  /** A successful catalog snapshot has arrived, including an empty catalog. */
+  modelsLoaded: boolean;
+  /** All configured models available to the chat picker, including non-default connections. */
   chatAvailableModels: ModelEntry[];
+  /** models.list 返回的模型组目录，供选择器与设置页共用 */
+  availableModelGroups: ModelGroup[];
   /** 后端配置的默认模型 ID，供集群模式和新建会话取用，不受任何会话手动切换模型影响 */
   defaultModelName: string | null;
+
+  /**
+   * 企业 swarmflow 门禁的全局信号（config.get 的 swarmflow_allowed）。
+   * null = 信号未获取（个人版 payload 不产键 / fetchConfig 未完成）——此时
+   * 欢迎页 runtime 保持默认放行；false = 企业 fail-closed，欢迎页 runtime
+   * 创建即隐藏开关（欢迎页 runtime 会被反复 remove/ensure，不能只写一次）。
+   */
+  swarmflowGate: boolean | null;
+  /**
+   * 企业 default_enabled 的全局镜像（config.get 的 swarmflow_default_enabled）。
+   * true = 管理面显式「新会话默认开」：欢迎页 runtime 创建即镜像 enableSwarmflow=true
+   * （不置 touched——用户未表态，chat.send 省略字段，后端 default_enabled 档照常
+   * 生效，UI 只是镜像）。false/null = 未下发或未获取，开关维持默认关。
+   */
+  swarmflowDefaultEnabled: boolean;
 
   // B 类 session 级字段
   runtimes: Record<string, SessionRuntime>;
 
   // Runtime 管理方法
   ensureRuntime: (sessionId: string) => SessionRuntime;
+  initializeDefaultModel: (sessionId: string) => void;
   getRuntime: (sessionId: string | null) => SessionRuntime | undefined;
   getEffectiveModelName: (sessionId: string | null) => string | null;
+  getModelSelectionPayload: (sessionId: string) => Record<string, unknown>;
   removeRuntime: (sessionId: string) => void;
 
   // A 类 actions（不加 sessionId）
@@ -604,9 +944,14 @@ interface SessionState {
   setConnected: (connected: boolean) => void;
   setAvailableTools: (tools: string[]) => void;
   receiveContextUsage: (payload: unknown) => void;
+  receiveSessionTokenUsage: (payload: unknown) => void;
   setMemoryUsage: (memoryUsage: Partial<MemoryUsage> | null) => void;
   setAvailableModels: (models: ModelEntry[], activeModel?: string) => void;
-  setSelectedModelName: (sessionId: string, name: string) => void;
+  setAvailableModelGroups: (groups: ModelGroup[]) => void;
+  setSelectedModelName: (sessionId: string, name: string | null) => void;
+  setSelectedModelSelection: (sessionId: string, selection: ModelSelection | null) => void;
+  /** Prefer stable selection; fall back to model_name only when no selection is set. */
+  getOutgoingModelParams: (sessionId: string) => Record<string, unknown>;
 
   // B 类 actions（加 sessionId）
   setMode: (sessionId: string, mode: AgentMode) => void;
@@ -614,14 +959,22 @@ interface SessionState {
   setPersistSession: (sessionId: string, enabled: boolean) => void;
   setTeamTaskEvents: (sessionId: string, events: TeamTaskEvent[]) => void;
   addTeamTaskEvent: (sessionId: string, event: TeamTaskEvent) => void;
+  setTeamTaskTimeline: (sessionId: string, entries: TeamTaskTimelineEntry[]) => void;
+  appendTeamTaskTimeline: (sessionId: string, entries: TeamTaskTimelineEntry[]) => void;
   setTeamTasks: (sessionId: string, tasks: TeamTask[]) => void;
-  registerConfirmedTeamTaskCreation: (sessionId: string, taskId: string) => void;
-  mergeTeamTaskProgressBaseline: (sessionId: string, baseline: TaskProgressBaseline) => void;
+  setTaskProgressEstimates: (sessionId: string, estimates: Record<string, number>) => void;
   upsertTeamTask: (sessionId: string, task: TeamTaskUpsert) => void;
   updateTeamTask: (sessionId: string, taskId: string, patch: Partial<TeamTask>) => void;
+  /** Team pause：冻结仍在跑的任务板行，立刻停转圈（不改 status，便于续跑）。 */
+  freezeRunningTeamTasks: (sessionId: string, frozenAt?: number, reason?: TeamTask['progress_frozen_reason']) => void;
+  /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
+  thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
+  setTeamDepartedMembers: (sessionId: string, members: TeamMember[]) => void;
+  /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
+  rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
   setTeamConnectionPresentation: (sessionId: string, presentation: TeamConnectionPresentation | null) => void;
-  clearTeamConnectionPresentation: (sessionId: string, memberId?: string) => void;
+  clearTeamConnectionPresentation: (sessionId: string, memberId?: string, preserveUnavailable?: boolean) => void;
   setTeamLeaderMemberIds: (sessionId: string, memberIds: string[]) => void;
   addTeamLeaderMemberId: (sessionId: string, memberId: string) => void;
   /** 输入栏已选技能：追加（去重） */
@@ -632,30 +985,46 @@ interface SessionState {
   clearSelectedSkills: (sessionId: string) => void;
   /** 设置/清除会话级元数据（skill-creator 统一入口等场景） */
   setSessionMetadata: (sessionId: string, metadata: Record<string, unknown> | null) => void;
+  setAppMarketPreview: (sessionId: string, preview: AppMarketPreview | undefined) => void;
   /** 输入栏智能体选择：选择、清空或恢复为不修改 */
   setAgentSelectionIntent: (sessionId: string, intent: AgentSelectionIntent) => void;
   clearAgentSelectionIntent: (sessionId: string, expectedIntent?: AgentSelectionIntent) => void;
+  /** 专家（Agent 定义）被删除时，按定义 id 与 runtimePackageName 双标识级联清理所有会话里的引用 */
+  clearAgentSelectionForAgent: (identities: string[]) => void;
   setAgentGroupSelectionIntent: (sessionId: string, intent: AgentGroupSelectionIntent) => void;
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
+  setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
   addEnabledPlugin: (sessionId: string, pluginId: string) => void;
   /** 本会话启用插件：移除指定项 */
   removeEnabledPlugin: (sessionId: string, pluginId: string) => void;
   /** 本会话启用插件：清空 */
   clearEnabledPlugins: (sessionId: string) => void;
-  /** 本会话启用MCP：追加（去重） */
-  addEnabledMcp: (sessionId: string, mcpName: string) => void;
+  setDraftPluginEnabled: (pluginId: string, enabled: boolean) => void;
+  /** 本会话启用MCP：追加（去重）。hydrate 为 false 时不把会话标成已确定装备。 */
+  addEnabledMcp: (sessionId: string, mcpName: string, options?: { hydrate?: boolean }) => void;
   /** 本会话启用MCP：移除指定项 */
   removeEnabledMcp: (sessionId: string, mcpName: string) => void;
   /** 本会话启用MCP：清空 */
   clearEnabledMcps: (sessionId: string) => void;
+  /**
+   * 全局默认装备预勾选：无快照的新会话首次打开扩展面板时，用全局
+   * 默认 MCP 集整体初始化 enabledMcps 并标记 hydrated——之后首条消息会带显式数组
+   * （语义与后端第三级回填等价，所见即所发）。只在未 hydrate 的会话上调用：已 hydrate
+   * 说明后端快照已恢复或用户已手动改过，整体替换会覆盖用户选择。
+   * 企业预置连接器会以 hydrate:false 先写入 enabledMcps；预填时保留这些已打开的预置。
+   * 没有预置时结果与只写默认集相同。
+   */
+  prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
+  /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
+  markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
     sessionId: string,
-    equipment: { plugin_names?: string[]; mcp?: string[] },
+    equipment: { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] },
   ) => void;
   addTeamMember: (sessionId: string, member: TeamMember) => void;
   updateTeamMemberStatus: (sessionId: string, memberId: string, newStatus: string, timestamp?: number) => void;
@@ -683,7 +1052,26 @@ interface SessionState {
   /** 增量合并一条 workflow 更新到 workflowRuns */
   applyWorkflowUpdate: (sessionId: string, workflow: WorkflowRun) => void;
   /** 设置/关闭用户配置 enableSwarmflow 与预算 swarmflowBudget（配置态，非视图态） */
-  setSwarmflowActive: (sessionId: string, active: boolean, budget?: number | null) => void;
+  setSwarmflowActive: (
+    sessionId: string,
+    active: boolean,
+    budget?: number | null,
+    touched?: boolean,
+  ) => void;
+  setSwarmflowTouched: (sessionId: string, touched: boolean) => void;
+  /** 设置本会话的企业 swarmflow 门禁快照（false 时禁用启用入口） */
+  setSwarmflowAllowed: (sessionId: string, allowed: boolean) => void;
+  setSwarmflowGate: (allowed: boolean) => void;
+  setSwarmflowDefaultEnabled: (enabled: boolean) => void;
+  /** 设置本会话的企业 swarmflow 预算上限快照（null=不设上限） */
+  setSwarmflowBudgetCap: (sessionId: string, cap: number | null) => void;
+  setIndependentGitIdentity: (sessionId: string, enabled: boolean) => void;
+  /** 设置本会话团队的任务调度模式（显式值，随 chat.send 下发并持久化到会话 metadata） */
+  setTeamDispatchMode: (sessionId: string, mode: TeamDispatchMode) => void;
+  /** 设置本会话团队的建队方式（调度模式子开关；显式值，随 chat.send 下发并持久化到会话 metadata） */
+  setTeamBootstrapMode: (sessionId: string, mode: TeamBootstrapMode) => void;
+  setTeamLeaderHarness: (sessionId: string, harness: TeamLeaderHarness) => void;
+  setTeamEnableHitt: (sessionId: string, enabled: boolean) => void;
   /** 懒加载 phase 完整 agents（command.workflows get_phase） */
   loadPhaseAgents: (
     sessionId: string,
@@ -710,18 +1098,56 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     usedPercent: null,
   },
   availableModels: [],
+  modelsLoaded: false,
   chatAvailableModels: [],
+  availableModelGroups: [],
   defaultModelName: null,
+  // 企业 swarmflow 门禁的全局信号（config.get 下发）：null = 未获取（个人版
+  // payload 不产键 / 启动早期）。欢迎页 runtime 重建时按它收敛 swarmflowAllowed。
+  swarmflowGate: null,
+  // 企业 default_enabled 的全局镜像：true 时欢迎页 runtime 创建即开（见上）。
+  swarmflowDefaultEnabled: false,
+
   runtimes: {},
 
   ensureRuntime: (sessionId) => {
-    const existing = get().runtimes[sessionId];
+    const state = get();
+    const existing = state.runtimes[sessionId];
     if (existing) return existing;
-    const runtime = createEmptyRuntime(sessionId);
+    const runtime = createEmptyRuntime(sessionId, state.chatAvailableModels, state.availableModelGroups);
+    // 欢迎页 runtime 的门禁对齐全局信号：欢迎页 runtime 会被反复
+    // remove/ensure（建会话后 removeRuntime('new')、回欢迎页再建），默认
+    // swarmflowAllowed=true 会让企业 fail-closed 的欢迎页开关重新出现——
+    // fetchConfig 只在启动时写一次，必须在这里按最新全局信号收敛。
+    // null = 信号未获取（个人版 / fetchConfig 未完成），保持默认放行。
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && state.swarmflowGate === false) {
+      runtime.swarmflowAllowed = false;
+    }
+    // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
+    // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
+    // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    // 仅 team 模式镜像：swarmflow 是团队能力（开关入口 isTeamMode 门卫、
+    // 执行在后端 team 侧），agent 模式镜像为开只会让「动态工作流」标签
+    // 凭空出现在单 agent 会话上并压制计划模式。
+    if (
+      sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.mode === 'team'
+      && runtime.swarmflowAllowed !== false
+      && state.swarmflowDefaultEnabled
+    ) {
+      runtime.enableSwarmflow = true;
+    }
     set((state) => ({
       runtimes: { ...state.runtimes, [sessionId]: runtime },
     }));
     return runtime;
+  },
+
+  initializeDefaultModel: (sessionId) => {
+    const runtime = get().ensureRuntime(sessionId);
+    if (runtime.selectedModelSelection || runtime.selectedModelName) return;
+    const defaultModelName = get().defaultModelName;
+    if (defaultModelName) get().setSelectedModelName(sessionId, defaultModelName);
   },
 
   getRuntime: (sessionId) => {
@@ -734,6 +1160,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const state = get();
     const runtime = state.runtimes[sessionId];
     if (!runtime) return null;
+    // Group selections intentionally have no model_name identity; callers that still
+    // need a display/legacy name should not invent one from active_model/default.
+    if (runtime.selectedModelSelection?.type === 'model_group') {
+      return null;
+    }
+    if (runtime.selectedModelSelection?.type === 'model') {
+      const byId = state.availableModels.find((model) => model.model_id === runtime.selectedModelSelection?.id)
+        ?? state.chatAvailableModels.find((model) => model.model_id === runtime.selectedModelSelection?.id);
+      if (byId) return byId.model_name;
+    }
     // 不再原样吐出 runtime.selectedModelName（可能是模型改名后失配的陈旧字符串），
     // 而是走与 UI 显示（ModelSelector）相同的解析逻辑，确保发给后端的 model_name
     // 参数与界面上显示的模型永远指向同一个 entry（bug003）。
@@ -750,11 +1186,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return resolved ? resolved.model_name : runtime.selectedModelName;
   },
 
+  getOutgoingModelParams: (sessionId) => get().getModelSelectionPayload(sessionId),
+
   removeRuntime: (sessionId) => {
     set((state) => {
       const next = { ...state.runtimes };
       delete next[sessionId];
       return { runtimes: next };
+    });
+  },
+
+  getModelSelectionPayload: (sessionId) => {
+    const state = get();
+    const runtime = state.runtimes[sessionId];
+    const session =
+      state.currentSession?.session_id === sessionId
+        ? state.currentSession
+        : state.sessions.find((candidate) => candidate.session_id === sessionId);
+    const effectiveModelName = state.getEffectiveModelName(sessionId);
+    const individualModel = [...state.availableModels, ...state.chatAvailableModels].find(
+      (model) => model.model_name === effectiveModelName && Boolean(model.model_id?.trim()),
+    );
+    const selectedModelSelection = runtime?.selectedModelSelection
+      ?? (individualModel?.model_id ? { type: 'model' as const, id: individualModel.model_id.trim() } : null);
+    return buildConversationModelPayload({
+      mode: runtime?.mode,
+      selectedModelSelection,
+      cronId: session?.cron_id,
+      selectedModelName: effectiveModelName,
     });
   },
 
@@ -769,6 +1228,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const baseRuntime = existingRuntime || createEmptyRuntime(sessionId);
       const hasGroupBinding = Object.prototype.hasOwnProperty.call(normalizedSession, 'agent_group_name');
       const hasTeamLeaderIdentity = Object.prototype.hasOwnProperty.call(normalizedSession, 'team_leader_identity');
+      const hasTeamGroupIdentity = Object.prototype.hasOwnProperty.call(normalizedSession, 'team_group_identity');
       const sessionGroupBinding = typeof normalizedSession.agent_group_name === 'string' && normalizedSession.agent_group_name.trim()
         ? normalizedSession.agent_group_name.trim()
         : null;
@@ -776,6 +1236,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
         mode: normalizedSession.mode || baseRuntime.mode,
+        selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
+          ? parseModelSelection(normalizedSession.model_selection)
+          : baseRuntime.selectedModelSelection,
         persistSession: normalizedSession.persist_session === true,
         teamHistoryMessages: baseRuntime.teamHistoryMessages,
         agentGroupBinding: hasGroupBinding ? nextAgentGroupBinding : baseRuntime.agentGroupBinding,
@@ -785,6 +1248,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         teamLeaderIdentity: hasTeamLeaderIdentity
           ? normalizeTeamLeaderIdentity(normalizedSession.team_leader_identity)
           : baseRuntime.teamLeaderIdentity,
+        teamGroupIdentity: hasTeamGroupIdentity
+          ? normalizeTeamGroupIdentity(normalizedSession.team_group_identity)
+          : baseRuntime.teamGroupIdentity,
       };
       return {
         currentSession: normalizedSession,
@@ -851,6 +1317,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 切离 team 模式时自动关闭 swarmflow
       const closingSwarmflow =
         runtime.mode === 'team' && normalizedMode !== 'team' && runtime.enableSwarmflow;
+      // 进入 team 模式时按企业 default_enabled 镜像为开（未表态且门禁放行）：
+      // 镜像只在 team 模式生效（swarmflow 是团队能力，agent 模式不点亮），
+      // 与 ensureRuntime / fetchConfig 兜底同一契约——不置 touched，chat.send
+      // 省略字段走后端 default_enabled 档。仅限欢迎页草稿：非欢迎页 runtime
+      // 初值恒为 'agent'（createEmptyRuntime），恢复时序 setMode('team') 会
+      // 形成虚假的 agent→team 转换，凭空点亮已有会话的开关；其启用态由
+      // App.tsx 恢复链路的快照分支（带 team 守卫）权威恢复，显式关闭态
+      // 不会被这里的镜像翻转。企业版已有历史会话本就锁模式，此限定不损失
+      // 合法场景。
+      const mirroringSwarmflow =
+        sessionId === TRANSIENT_NEW_CONVERSATION_ID
+        && runtime.mode !== 'team' && normalizedMode === 'team'
+        && runtime.swarmflowTouched !== true
+        && runtime.swarmflowAllowed !== false
+        && state.swarmflowDefaultEnabled;
       return {
         runtimes: {
           ...state.runtimes,
@@ -866,9 +1347,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             agentGroupSelectionIntent,
             ...(normalizedMode !== 'team' ? { agentGroupBinding: null } : {}),
             ...(normalizedMode !== 'team' ? { agentGroupBindingPending: null } : {}),
+            ...(normalizedMode !== 'team' ? { teamGroupIdentity: null } : {}),
             ...(closingSwarmflow
               ? { enableSwarmflow: false, swarmflowBudget: null }
               : {}),
+            ...(mirroringSwarmflow ? { enableSwarmflow: true } : {}),
           },
         },
       };
@@ -936,6 +1419,27 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, contextUsageSnapshot: snapshot },
+        },
+      };
+    });
+  },
+
+  receiveSessionTokenUsage: (payload) => {
+    const snapshot = parseSessionTokenUsageSnapshot(payload);
+    if (!snapshot) return;
+    set((state) => {
+      const runtime = state.runtimes[snapshot.session_id];
+      if (!runtime) return state;
+      if (
+        runtime.tokenUsageSnapshot
+        && runtime.tokenUsageSnapshot.revision >= snapshot.revision
+      ) {
+        return state;
+      }
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [snapshot.session_id]: { ...runtime, tokenUsageSnapshot: snapshot },
         },
       };
     });
@@ -1011,6 +1515,48 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setTeamTaskTimeline: (sessionId, entries) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamTaskTimeline: entries },
+        },
+      };
+    });
+  },
+
+  appendTeamTaskTimeline: (sessionId, entries) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || entries.length === 0) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamTaskTimeline: mergeTaskTimeline(runtime.teamTaskTimeline, entries) },
+        },
+      };
+    });
+  },
+
+  setTaskProgressEstimates: (sessionId, estimates) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const previous = runtime.taskProgressEstimates ?? {};
+      if (Object.keys(previous).length === Object.keys(estimates).length &&
+        Object.entries(estimates).every(([id, value]) => previous[id] === value)) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, taskProgressEstimates: estimates },
+        },
+      };
+    });
+  },
+
   setTeamTasks: (sessionId, tasks) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -1021,47 +1567,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           [sessionId]: {
             ...runtime,
             teamTasks: tasks,
-            teamTaskProgressBaseline: tasks.length === 0
-              ? createTaskProgressBaseline()
-              : runtime.teamTaskProgressBaseline,
-          },
-        },
-      };
-    });
-  },
-
-  registerConfirmedTeamTaskCreation: (sessionId, taskId) => {
-    set((state) => {
-      const runtime = state.runtimes[sessionId];
-      if (!runtime) return state;
-      const baseline = registerConfirmedTaskCreation(
-        runtime.teamTasks,
-        runtime.teamTaskProgressBaseline,
-        taskId
-      );
-      if (baseline === runtime.teamTaskProgressBaseline) return state;
-      return {
-        runtimes: {
-          ...state.runtimes,
-          [sessionId]: { ...runtime, teamTaskProgressBaseline: baseline },
-        },
-      };
-    });
-  },
-
-  mergeTeamTaskProgressBaseline: (sessionId, restoredBaseline) => {
-    set((state) => {
-      const runtime = state.runtimes[sessionId];
-      if (!runtime) return state;
-      return {
-        runtimes: {
-          ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            teamTaskProgressBaseline: mergeTaskProgressBaseline(
-              runtime.teamTaskProgressBaseline,
-              restoredBaseline
-            ),
+            taskProgressEstimates: retainTaskProgressEstimates(runtime, tasks),
           },
         },
       };
@@ -1078,18 +1584,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (existingIndex >= 0) {
         const existing = runtime.teamTasks[existingIndex];
         const updatedTasks = [...runtime.teamTasks];
-        // The board's visual progress is eased from `timestamp` (task start).
-        // A later status event must not restart that clock — pause → resume
-        // would otherwise drop the bar back to 10%.
-        const frozen = task.progress_frozen ?? existing.progress_frozen;
+        // `timestamp` is the task's start time; later status events keep it.
         updatedTasks[existingIndex] = {
           ...existing,
           ...task,
           timestamp: existing.timestamp ?? task.timestamp,
-          progress_frozen: frozen,
-          progress_frozen_at: frozen
-            ? (existing.progress_frozen ? existing.progress_frozen_at : task.timestamp)
-            : undefined,
           // An event without an explicit status (e.g. a content-only update)
           // must not reset the task; keep the existing status.
           status: task.status ?? existing.status,
@@ -1106,11 +1605,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           title_original_size: task.title_original_size ?? existing.title_original_size,
           content_truncated: task.content_truncated ?? existing.content_truncated,
           content_original_size: task.content_original_size ?? existing.content_original_size,
+          ...mergeTeamTaskProgress(task, existing),
         };
         return {
           runtimes: {
             ...state.runtimes,
-            [sessionId]: { ...runtime, teamTasks: updatedTasks },
+            [sessionId]: {
+              ...runtime,
+              teamTasks: updatedTasks,
+              taskProgressEstimates: retainTaskProgressEstimates(runtime, updatedTasks),
+            },
           },
         };
       }
@@ -1118,15 +1622,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // leaving an empty title. Fall back to a placeholder built from the
       // task_id tail so the card is not rendered with a bare empty title
       // (matches the precedent in features/teamHistoryPanelRestore.ts upsertTask).
+      // Prepend so the newest card stays on top.
+      const tasks: TeamTask[] = [
+        {
+          ...task,
+          status: task.status ?? 'pending',
+          title: task.title ?? i18n.t('team.taskFallback', { id: String(task.task_id || '').slice(-6) }),
+        },
+        ...runtime.teamTasks,
+      ];
       return {
-       runtimes: {
+        runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamTasks: [{
-            ...task,
-            status: task.status ?? 'pending',
-            title: task.title ?? `任务 ${String(task.task_id || '').slice(-6)}`,
-          }, ...runtime.teamTasks],
-      },
+          [sessionId]: {
+            ...runtime,
+            teamTasks: tasks,
+            taskProgressEstimates: retainTaskProgressEstimates(runtime, tasks),
+          },
         },
       };
     });
@@ -1153,6 +1665,62 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         skills: patch.skills ?? updatedTasks[existingIndex].skills,
         files: patch.files ?? updatedTasks[existingIndex].files,
       };
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            teamTasks: updatedTasks,
+            taskProgressEstimates: retainTaskProgressEstimates(runtime, updatedTasks),
+          },
+        },
+      };
+    });
+  },
+
+  freezeRunningTeamTasks: (sessionId, frozenAt, reason) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const at = frozenAt ?? Date.now();
+      let changed = false;
+      const updatedTasks = runtime.teamTasks.map((task) => {
+        if (!isRunningTeamBoardStatus(task.status) || (task.progress_frozen && (!reason || task.progress_frozen_reason === reason))) {
+          return task;
+        }
+        changed = true;
+        return {
+          ...task,
+          progress_frozen: true,
+          progress_frozen_at: task.progress_frozen_at ?? at,
+          progress_frozen_reason: reason ?? task.progress_frozen_reason,
+        };
+      });
+      if (!changed) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamTasks: updatedTasks },
+        },
+      };
+    });
+  },
+
+  thawRunningTeamTasks: (sessionId) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      let changed = false;
+      const updatedTasks = runtime.teamTasks.map((task) => {
+        if (!task.progress_frozen || task.progress_frozen_reason === 'runtime_unavailable') return task;
+        changed = true;
+        return {
+          ...task,
+          progress_frozen: false,
+          progress_frozen_at: undefined,
+        };
+      });
+      if (!changed) return state;
       return {
         runtimes: {
           ...state.runtimes,
@@ -1183,39 +1751,72 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setTeamDepartedMembers: (sessionId, members) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamDepartedMembers: members },
+        },
+      };
+    });
+  },
+
+  rememberDepartedTeamMember: (sessionId, member) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const others = (runtime.teamDepartedMembers ?? []).filter((item) => item.member_id !== member.member_id);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamDepartedMembers: [...others, member] },
+        },
+      };
+    });
+  },
+
   setTeamConnectionPresentation: (sessionId, presentation) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || runtime.mode !== 'team') return state;
-      saveTeamConnectionPresentation(sessionId, presentation);
+      const previous = runtime.teamConnectionPresentation;
+      const next = presentation && previous?.reason === 'runtime_unavailable'
+        ? { ...previous, memberIds: Array.from(new Set([...previous.memberIds, ...presentation.memberIds])) }
+        : presentation;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: presentation,
+            teamConnectionPresentation: next,
           },
         },
       };
     });
   },
 
-  clearTeamConnectionPresentation: (sessionId, memberId) => {
+  clearTeamConnectionPresentation: (sessionId, memberId, preserveUnavailable) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       const presentation = runtime?.teamConnectionPresentation;
       if (!runtime || !presentation) return state;
+      if (preserveUnavailable && presentation.reason === 'runtime_unavailable') return state;
       const memberIds = memberId ? presentation.memberIds.filter((id) => id !== memberId) : [];
       if (memberIds.length === presentation.memberIds.length) {
         return state;
       }
-      saveTeamConnectionPresentation(sessionId, memberIds.length > 0 ? { memberIds } : null);
+      const next = memberIds.length > 0 ? { ...presentation, memberIds } : null;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: memberIds.length > 0 ? { memberIds } : null,
+            teamConnectionPresentation: next,
           },
         },
       };
@@ -1260,7 +1861,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const normalized = skill.trim();
     if (!normalized) return;
     set((state) => {
-      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       if (
         isAgentGroupSelected(
           runtime.mode,
@@ -1309,6 +1910,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setAppMarketPreview: (sessionId, preview) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return { runtimes: { ...state.runtimes, [sessionId]: { ...runtime, appMarketPreview: preview } } };
+    });
+  },
+
   setSessionMetadata: (sessionId, metadata) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -1346,6 +1955,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Keep the visible selection after a successful send; only a clear intent is
       // consumed after the server has applied the detach request.
       if (runtime.agentSelectionIntent.kind === 'select') return state;
+      // 解绑已随消息（agent_template_name: ''）生效：消费回 keep 的同时清掉持久层
+      // 里的待解绑哨兵，否则下次刷新会把 clear 读回来，之后每条消息都带空串解绑。
+      saveAgentSelectionIntent(sessionId, { kind: 'keep' });
       return {
         runtimes: {
           ...state.runtimes,
@@ -1353,6 +1965,78 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         },
       };
     });
+  },
+
+  clearAgentSelectionForAgent: (identities) => {
+    const normalized = [...new Set(identities.map((id) => id.trim()).filter(Boolean))];
+    if (normalized.length === 0) return;
+    set((state) => {
+      const next: typeof state.runtimes = {};
+      let changed = false;
+      for (const [sessionId, runtime] of Object.entries(state.runtimes)) {
+        const intent = runtime.agentSelectionIntent;
+        const equipment = runtime.metadata?.session_equipment;
+        const equipmentAgent = typeof equipment === 'object' && equipment !== null
+          ? (equipment as { agent_template_name?: unknown }).agent_template_name
+          : undefined;
+        const equipmentMatches = typeof equipmentAgent === 'string'
+          && normalized.includes(equipmentAgent.trim());
+        const intentMatches = intent.kind === 'select'
+          && normalized.includes(intent.id.trim());
+        if (!intentMatches && !equipmentMatches) {
+          next[sessionId] = runtime;
+          continue;
+        }
+        // 待发送的选择优先于旧快照：用户已明确改选别的专家（select B）但还没发送时，
+        // 不能因为快照里还挂着被删的 A 就把当前选择覆盖成 clear——那会把刚选的
+        // B 一并清掉。只把 metadata 里的旧引用同步成 B，保持与待发送载荷一致；
+        // 下一条消息会显式携带 B，后端快照随之替换，A 不会再被回填。
+        if (!intentMatches && intent.kind === 'select') {
+          let pendingMetadata = runtime.metadata;
+          if (typeof equipment === 'object' && equipment !== null) {
+            pendingMetadata = {
+              ...runtime.metadata,
+              session_equipment: {
+                ...(equipment as Record<string, unknown>),
+                agent_template_name: intent.id.trim(),
+              },
+            };
+          }
+          next[sessionId] = { ...runtime, metadata: pendingMetadata };
+          changed = true;
+          continue;
+        }
+        // 与输入栏芯片的手动移除按钮同语义：置为 clear，下一次 chat.send 显式下发
+        // agent_template_name: '' 解除后端对该专家的挂载（发送成功后由
+        // clearAgentSelectionIntent 消费回 keep）。置 keep 不够：后端会继续挂着
+        // 已删除的专家。intent 为 keep 但 equipment 里仍引用该专家的会话
+        // （如恢复时被目录守卫跳过回填的会话）也要一并进入待解除状态。
+        saveAgentSelectionIntent(sessionId, { kind: 'clear' });
+        // runtime.metadata 会随每次 chat.send 回传（useWebSocket requestMetadata，
+        // 排在 agentSelectionPayload 之后），必须同步抹掉里面的 agent_template_name，
+        // 否则已删除的专家会被每条消息重新上传给后端。
+        let nextMetadata = runtime.metadata;
+        if (typeof equipment === 'object' && equipment !== null) {
+          nextMetadata = {
+            ...runtime.metadata,
+            session_equipment: {
+              ...(equipment as Record<string, unknown>),
+              agent_template_name: '',
+            },
+          };
+        }
+        next[sessionId] = {
+          ...runtime,
+          agentSelectionIntent: { kind: 'clear' },
+          metadata: nextMetadata,
+        };
+        changed = true;
+      }
+      return changed ? { runtimes: next } : state;
+    });
+    // 未挂载会话的持久化选择也要清掉：loadAgentSelectionIntent 复活一条指向已删除
+    // 专家的 select 会让下一次发送携带不存在的 id。
+    clearStoredAgentSelectionsForAgent(normalized);
   },
 
   setAgentGroupSelectionIntent: (sessionId, intent) => {
@@ -1405,6 +2089,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             teamLeaderIdentity: normalized && (!runtime.agentGroupBinding || runtime.agentGroupBinding === normalized)
               ? runtime.teamLeaderIdentity
               : null,
+            teamGroupIdentity: normalized && (
+              runtime.teamGroupIdentity?.name === normalized
+              || runtime.teamGroupIdentity?.id === normalized
+            )
+              ? runtime.teamGroupIdentity
+              : null,
             agentGroupSelectionIntent: normalized ? { kind: 'keep' } : runtime.agentGroupSelectionIntent,
           },
         },
@@ -1437,11 +2127,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setTeamGroupIdentity: (sessionId, identity) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamGroupIdentity: identity },
+        },
+      };
+    });
+  },
+
   addEnabledPlugin: (sessionId, pluginId) => {
     const normalized = pluginId.trim();
     if (!normalized) return;
     set((state) => {
-      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       if (runtime.enabledPlugins.includes(normalized)) return state;
       return {
         runtimes: {
@@ -1476,6 +2178,25 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setDraftPluginEnabled: (pluginId, enabled) => {
+    const sessionId = TRANSIENT_NEW_CONVERSATION_ID;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const selected = runtime.enabledPlugins.filter((id) => id !== pluginId);
+      const disabled = runtime.draftDisabledPlugins.filter((id) => id !== pluginId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            enabledPlugins: enabled ? [...selected, pluginId] : selected,
+            draftDisabledPlugins: enabled ? disabled : [...disabled, pluginId],
+          },
+        },
+      };
+    });
+  },
+
   clearEnabledPlugins: (sessionId) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -1489,19 +2210,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  addEnabledMcp: (sessionId, mcpName) => {
+  addEnabledMcp: (sessionId, mcpName, options) => {
     const normalized = mcpName.trim();
     if (!normalized) return;
+    const hydrate = options?.hydrate !== false;
     set((state) => {
-      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
-      if (runtime.enabledMcps.includes(normalized)) return state;
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      if (runtime.enabledMcps.includes(normalized)) {
+        if (!hydrate || runtime.extensionsHydrated) return state;
+        return {
+          runtimes: {
+            ...state.runtimes,
+            [sessionId]: { ...runtime, extensionsHydrated: true },
+          },
+        };
+      }
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
             enabledMcps: [...runtime.enabledMcps, normalized],
-            extensionsHydrated: true,
+            extensionsHydrated: hydrate ? true : runtime.extensionsHydrated,
           },
         },
       };
@@ -1528,6 +2258,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  prefillDefaultMcps: (sessionId, mcpNames) => {
+    const names = Array.from(
+      new Set(mcpNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+    );
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      // 已 hydrate 的会话不动：后端快照恢复或用户手动修改都优先于全局默认。
+      if (runtime.extensionsHydrated) return state;
+      // 用户手动修改都会把 hydrate 置位，所以未 hydrate 时已有的名字只可能来自企业预置
+      // 连接器的默认打开（addEnabledMcp hydrate:false）。默认集仍是初始选择；已打开的
+      // 预置另保留。没有预置时与直接赋默认集相同。空默认集由调用方拦截——空默认集不预填
+      // （保持省略字段 → 后端回填在发送时活读取默认，晚于面板打开的新增默认仍能生效）。
+      const applied = new Set(runtime.appliedPresetMcps ?? []);
+      const presetKept = runtime.enabledMcps.filter((name) => applied.has(name));
+      const enabledMcps = Array.from(new Set([...names, ...presetKept]));
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            enabledMcps,
+            extensionsHydrated: true,
+          },
+        },
+      };
+    });
+  },
+
   clearEnabledMcps: (sessionId) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -1541,6 +2299,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  markPresetMcpApplied: (sessionId, mcpName) => {
+    const normalized = mcpName.trim();
+    if (!normalized) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const applied = runtime.appliedPresetMcps ?? [];
+      if (applied.includes(normalized)) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, appliedPresetMcps: [...applied, normalized] },
+        },
+      };
+    });
+  },
+
   restoreSessionEquipment: (sessionId, equipment) => {
     const normalize = (values: string[] | undefined) => Array.from(new Set(
       (Array.isArray(values) ? values : [])
@@ -1549,15 +2323,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     ));
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const next = {
+        ...runtime,
+        enabledPlugins: normalize(equipment.plugin_names),
+        enabledMcps: normalize(equipment.mcp),
+        extensionsHydrated: true,
+      };
+      if (Object.prototype.hasOwnProperty.call(equipment, 'preset_mcp_applied')) {
+        // 关闭预置只先记在内存里。后端还没这条决定时快照是 []，直接覆盖会让
+        // 随后的默认打开把刚关掉的预置重新打开。已决定的名字两边都保留。
+        next.appliedPresetMcps = normalize([
+          ...(runtime.appliedPresetMcps ?? []),
+          ...(Array.isArray(equipment.preset_mcp_applied) ? equipment.preset_mcp_applied : []),
+        ]);
+      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            enabledPlugins: normalize(equipment.plugin_names),
-            enabledMcps: normalize(equipment.mcp),
-            extensionsHydrated: true,
-          },
+          [sessionId]: next,
         },
       };
     });
@@ -1588,6 +2371,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           mode: keepKnownMemberField(member.mode, existingMember.mode),
           role: keepKnownMemberField(member.role, existingMember.role),
           cli_agent: keepKnownMemberField(member.cli_agent, existingMember.cli_agent),
+          workflow_run_id: keepKnownMemberField(
+            member.workflow_run_id,
+            existingMember.workflow_run_id,
+          ),
+          agent_template: keepKnownMemberField(member.agent_template, existingMember.agent_template),
+          display_name: keepKnownMemberField(member.display_name, existingMember.display_name),
         };
         return {
           runtimes: {
@@ -1729,47 +2518,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      const eventPatch = Object.fromEntries(
-        Object.entries(event).filter(([, value]) => value !== undefined)
-      ) as TeamMemberExecutionEvent;
-      const duplicateIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => isDuplicateFinalExecutionEvent(item, eventPatch)
-      );
-      if (duplicateIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[duplicateIndex] = {
-          ...updatedEvents[duplicateIndex],
-          ...eventPatch,
-          id: updatedEvents[duplicateIndex].id,
-          timestamp: Math.min(updatedEvents[duplicateIndex].timestamp || eventPatch.timestamp, eventPatch.timestamp),
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
-      const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
-      );
-      if (existingIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: [eventPatch, ...runtime.teamMemberExecutionEvents].slice(0, 300) },
+          [sessionId]: {
+            ...runtime,
+            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
+          },
         },
       };
     });
@@ -1844,7 +2599,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   applyWorkflowUpdate: (sessionId, workflow) => {
     set((state) => {
-      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime();
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       return {
         runtimes: {
           ...state.runtimes,
@@ -1898,18 +2653,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     get().applyWorkflowUpdate(sessionId, { ...existing, phases: updatedPhases });
   },
 
-  setSwarmflowActive: (sessionId, active, budget) => {
+  setSwarmflowActive: (sessionId, active, budget, touched) => {
     set((state) => {
       const rt = state.runtimes[sessionId];
       if (!rt) return state;
       // budget === undefined → caller 不关心,保留旧值(仅切开关);
       // budget === null   → 显式设为无限制(覆盖旧值);
       // budget 为正整数   → 设置具体上限。
-      const nextBudget = !active
+      const rawBudget = !active
         ? null
         : budget !== undefined
           ? budget
           : (rt.swarmflowBudget ?? null);
+      // 企业上限封顶：正数预算超出企业上限时收紧到上限（后端同样封顶，这里只是
+      // 让前端立即反馈，避免用户看到会被后端截断的输入值）。
+      const cap = rt.swarmflowBudgetCap;
+      const nextBudget =
+        rawBudget != null && cap != null && rawBudget > cap ? cap : rawBudget;
       return {
         runtimes: {
           ...state.runtimes,
@@ -1917,7 +2677,119 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...rt,
             enableSwarmflow: active,
             swarmflowBudget: nextBudget,
+            // touched === undefined → 内部复位（恢复清除/互斥关/切模式），表态
+            // 记录不变；显式传值 = 用户直接拨动，覆盖表态标记。
+            ...(touched !== undefined ? { swarmflowTouched: touched } : {}),
           },
+        },
+      };
+    });
+  },
+
+  setSwarmflowTouched: (sessionId, touched) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowTouched: touched },
+        },
+      };
+    });
+  },
+
+  setSwarmflowGate: (allowed) => {
+    set(() => ({ swarmflowGate: allowed }));
+  },
+
+  setSwarmflowDefaultEnabled: (enabled) => {
+    set(() => ({ swarmflowDefaultEnabled: enabled }));
+  },
+
+  setSwarmflowAllowed: (sessionId, allowed) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      if (rt.swarmflowAllowed === allowed) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowAllowed: allowed },
+        },
+      };
+    });
+  },
+
+  setSwarmflowBudgetCap: (sessionId, cap) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      if (rt.swarmflowBudgetCap === cap) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowBudgetCap: cap },
+        },
+      };
+    });
+  },
+
+  setIndependentGitIdentity: (sessionId, enabled) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return { runtimes: { ...state.runtimes, [sessionId]: { ...rt, independentGitIdentity: enabled } } };
+    });
+  },
+
+  setTeamDispatchMode: (sessionId, mode) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamDispatchMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamBootstrapMode: (sessionId, mode) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamBootstrapMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamLeaderHarness: (sessionId, harness) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamLeaderHarness: harness },
+        },
+      };
+    });
+  },
+
+  setTeamEnableHitt: (sessionId, enabled) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamEnableHitt: enabled },
         },
       };
     });
@@ -1926,14 +2798,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setAvailableModels: (models, activeModel) => {
     set((state) => {
       const defaultModels = models.filter((m) => m.is_default !== false);
-      // 没有组内默认配置时，使用其余已配置模型。
-      const chatModels = defaultModels.length > 0 ? defaultModels : models;
+      // Default status controls initialization, not whether a connection can be selected.
+      const chatModels = models;
       // 优先使用后端返回的 activeModel（默认模型），其次取第一个；状态统一保存真实
       // model_name，alias 只用于界面展示。各会话 runtime 的 selectedModelName 不在这里
       // 重置——单 Agent 和集群会话都是用户自选状态，模型列表刷新（models.updated）不应
       // 冲掉；陈旧失配的名字由 getEffectiveModelName 走 resolveEffectiveModel 兜底解析。
       const matchedModel = activeModel ? chatModels.find((m) => m.model_name === activeModel) : null;
-      const selected = (matchedModel ?? chatModels[0])?.model_name ?? null;
+      const selected = (matchedModel ?? defaultModels[0] ?? chatModels[0])?.model_name ?? null;
       if (selected) {
         try { localStorage.setItem(MODEL_STORAGE_KEY, selected); } catch { /* noop */ }
       }
@@ -1943,26 +2815,106 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 选择的模型不受影响。已创建的真实会话 runtime 依然不在此处重置。
       const runtimes = { ...state.runtimes };
       const pendingNewRuntime = runtimes['new'];
-      if (
-        pendingNewRuntime
-        && selected
-        && state.defaultModelName
-        && pendingNewRuntime.selectedModelName === state.defaultModelName
-      ) {
-        runtimes['new'] = { ...pendingNewRuntime, selectedModelName: selected };
+      if (pendingNewRuntime) {
+        runtimes['new'] = restoreNewConversationSelection(
+          pendingNewRuntime,
+          chatModels,
+          state.availableModelGroups,
+        );
       }
-      return { availableModels: models, chatAvailableModels: chatModels, defaultModelName: selected, runtimes };
+      return {
+        availableModels: models,
+        modelsLoaded: true,
+        chatAvailableModels: chatModels,
+        defaultModelName: selected,
+        runtimes,
+      };
+    });
+  },
+
+  setAvailableModelGroups: (groups) => {
+    set((state) => {
+      const pendingNewRuntime = state.runtimes[TRANSIENT_NEW_CONVERSATION_ID];
+      if (!pendingNewRuntime) return { availableModelGroups: groups };
+      // Historical sessions keep a dead selection until ChatModelSelector /
+      // session restore can fall back and persist session.selection.set (#5424).
+      return {
+        availableModelGroups: groups,
+        runtimes: {
+          ...state.runtimes,
+          [TRANSIENT_NEW_CONVERSATION_ID]: restoreNewConversationSelection(
+            pendingNewRuntime,
+            state.chatAvailableModels,
+            groups,
+          ),
+        },
+      };
     });
   },
 
   setSelectedModelName: (sessionId, name) => {
-    // 注意：这里只更新当次会话的内存态，不再写 MODEL_STORAGE_KEY——
-    // 该 key 专门保存后端配置的默认模型（见 setAvailableModels），
-    // 用户手动切模型不应污染"默认模型"这个标记，否则新建会话会继承到"最后用过的模型"。
+    const currentState = get();
+    if (!currentState.runtimes[sessionId]) return;
+    const model = name
+      ? currentState.availableModels.find((entry) => entry.model_name === name)
+        ?? currentState.chatAvailableModels.find((entry) => entry.model_name === name)
+      : null;
+    const selectionFromName: ModelSelection | null =
+      model?.model_id && model.model_id.trim()
+        ? { type: 'model', id: model.model_id.trim() }
+        : null;
+    // Historical restores and runtime updates must not change the next chat's cache.
+    // MODEL_STORAGE_KEY remains reserved for the configured backend default.
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      return { runtimes: { ...state.runtimes, [sessionId]: { ...runtime, selectedModelName: name } } };
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            selectedModelName: name,
+            // Legacy name restore should not invent a group selection; keep an
+            // existing group selection only when the caller clears the name.
+            selectedModelSelection:
+              selectionFromName
+              ?? (name ? null : runtime.selectedModelSelection?.type === 'model_group'
+                ? runtime.selectedModelSelection
+                : null),
+          },
+        },
+      };
     });
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && model && name) {
+      if (!selectionFromName) cacheLastLegacyModelName(name);
+      else if (loadLastLegacyModelName()) cacheLastModelSelection(selectionFromName);
+    }
+  },
+
+  setSelectedModelSelection: (sessionId, selection) => {
+    if (!get().runtimes[sessionId]) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      let selectedModelName = runtime.selectedModelName;
+      if (selection?.type === 'model') {
+        const model = state.availableModels.find((entry) => entry.model_id === selection.id)
+          ?? state.chatAvailableModels.find((entry) => entry.model_id === selection.id);
+        if (model) selectedModelName = model.model_name;
+      } else if (selection?.type === 'model_group') {
+        selectedModelName = null;
+      }
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            selectedModelSelection: selection,
+            selectedModelName,
+          },
+        },
+      };
+    });
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && selection) cacheLastModelSelection(selection);
   },
 }));

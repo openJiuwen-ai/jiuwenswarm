@@ -1,8 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 """Standalone AgentServer entrypoint.
 
-Phase 1 Front listens first. OpenJiuwen, extensions, and Agent Runtime load
-in the same process after ``TRANSPORT_READY`` / ``CONTROL_READY``.
+Front and Runtime Supervisor start concurrently. The Supervisor attaches a resident Worker
+over local IPC. OpenJiuwen and Agent Runtime load in that Worker, not in
+this process.
 
 Gateway should be started separately and connect to this ws server.
 Both processes share the same user workspace directory (~/.jiuwenswarm).
@@ -14,10 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
-import logging.handlers
 import os
-import sys
 import time
 
 
@@ -25,6 +23,11 @@ import time
 # PyInstaller boot time is intentionally outside this boundary.
 _PROCESS_START_T0 = time.monotonic()
 _STARTUP_IMPORT_PHASES: list[tuple[str, float]] = [("entry", _PROCESS_START_T0)]
+
+# A websocket client may never finish its close handshake. Front's HTTP/WS
+# stop must not consume the launcher's graceful-shutdown grace, which also
+# has to cover the supervisor stop and the runtime trace drain.
+_FRONT_STOP_TIMEOUT_SECONDS = 3.0
 
 
 def _mark_startup_import_phase(stage: str) -> None:
@@ -51,306 +54,339 @@ _mark_startup_import_phase("runtime_workspace_deferred")
 _mark_startup_import_phase("entry_module_ready")
 
 
-def _configure_openjiuwen_logging() -> None:
-    """Install OpenJiuwen logging after Front is already listening."""
-    from jiuwenswarm.common.media_capability_config import (
-        migrate_media_capability_switches,
+def _attach_supervisor(
+    front: object, host: str, port: int, recorder: object = None
+) -> object:
+    """Construct the supervisor and attach it to Front before WS listens.
+
+    Front serves control-plane requests as soon as ``start()`` returns, so the
+    runtime backend must already be attached when the first request arrives.
+    Worker IPC readiness is awaited separately by ``_await_supervisor_ready``.
+    """
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    supervisor = RuntimeSupervisor(
+        getattr(front, "readiness", None),
+        forwarder=getattr(front, "forwarder", None),
+        host=host,
+        port=port,
+        recorder=recorder,
     )
-    from jiuwenswarm.common.utils import (
-        apply_free_search_runtime_defaults,
-        get_root_dir,
-    )
-    from openjiuwen.core.common.logging import LogManager
-
-    migrate_media_capability_switches(_env_file)
-    apply_free_search_runtime_defaults()
-
-    _logging_yaml = get_root_dir() / "config" / "logging.yaml"
-    if _logging_yaml.exists():
-        from openjiuwen.core.common.logging.log_config import configure_log
-        configure_log(str(_logging_yaml))
-        return
-
-    try:
-        from openjiuwen.core.common.logging.log_config import configure_log_config
-
-        _oj_home = os.environ.get("JIUWENSWARM_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
-        _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
-        configure_log_config({
-            "backend": "default",
-            "level": "INFO",
-            "log_path": _oj_log_dir,
-            "log_file": "run/jiuwen.log",
-            "output": ["console", "file"],
-            "structured_output_format": "json",
-            "interface_log_file": "interface/jiuwen_interface.log",
-            "prompt_builder_interface_log_file": "interface/jiuwen_prompt_builder_interface.log",
-            "performance_log_file": "performance/jiuwen_performance.log",
-        })
-    except Exception as _log_cfg_exc:  # noqa: BLE001
-        logging.getLogger(__name__).warning(
-            "openjiuwen log config failed; using degraded logging: %s",
-            _log_cfg_exc,
-        )
-
-    for _lg in LogManager.get_all_loggers().values():
-        _lg.set_level(logging.CRITICAL)
-
-    from jiuwenswarm.common.utils import get_logs_dir
-    _logs_root = get_logs_dir()
-    _logs_root.mkdir(parents=True, exist_ok=True)
-    _perm_fmt = logging.Formatter(
-        "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    _perm_fh = logging.handlers.RotatingFileHandler(
-        _logs_root / "permissions.log",
-        maxBytes=20 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    _perm_fh.setLevel(logging.INFO)
-    _perm_fh.setFormatter(_perm_fmt)
-    _perm_sh = logging.StreamHandler()
-    _perm_sh.setLevel(logging.INFO)
-    _perm_sh.setFormatter(_perm_fmt)
-
-    _sec_logger = logging.getLogger("openjiuwen.harness.security")
-    _sec_logger.setLevel(logging.INFO)
-    if not _sec_logger.handlers:
-        _sec_logger.addHandler(_perm_fh)
-        _sec_logger.addHandler(_perm_sh)
-    _sec_logger.propagate = False
-
-    _common_logger = logging.getLogger("common")
-    _common_logger.setLevel(logging.INFO)
-
-    class _PermissionEngineFilter(logging.Filter):
-        def filter(self, record: logging.LogRecord) -> bool:
-            return "[PermissionEngine]" in record.getMessage()
-
-    _perm_filter = _PermissionEngineFilter()
-    _common_fh = logging.handlers.RotatingFileHandler(
-        _logs_root / "permissions.log",
-        maxBytes=20 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    _common_fh.setLevel(logging.INFO)
-    _common_fh.setFormatter(_perm_fmt)
-    _common_fh.addFilter(_perm_filter)
-    _common_sh = logging.StreamHandler()
-    _common_sh.setLevel(logging.INFO)
-    _common_sh.setFormatter(_perm_fmt)
-    _common_sh.addFilter(_perm_filter)
-    _common_logger.addHandler(_common_fh)
-    _common_logger.addHandler(_common_sh)
-    _common_logger.propagate = False
-
-    _perm_ns_logger = logging.getLogger("jiuwenswarm.agents.harness.common.rails.permissions")
-    _perm_ns_logger.setLevel(logging.INFO)
-    if not _perm_ns_logger.handlers:
-        _perm_ns_logger.addHandler(_perm_fh)
-        _perm_ns_logger.addHandler(_perm_sh)
-    _perm_ns_logger.propagate = False
-
-
-def _apply_runtime_entry_patches() -> None:
-    from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
-        install_shell_tool_safety_hooks,
-    )
-    from jiuwenswarm.llm_provider_compat_patch import apply_provider_compat_patches
-    from jiuwenswarm.llm_sse_patch import apply_openai_sse_invoke_patch
-
-    install_shell_tool_safety_hooks()
-    apply_provider_compat_patches()
-    try:
-        from jiuwenswarm.common.auth.login_credentials import apply_login_credential_patch
-
-        apply_login_credential_patch()
-    except Exception:  # noqa: BLE001 — 补丁装不上不该拖垮启动
-        logging.getLogger(__name__).warning("[LoginCredential] 凭据钩子安装失败", exc_info=True)
-
-    def _should_apply_sse_invoke_patch() -> bool:
-        try:
-            from jiuwenswarm.common.config import get_config
-
-            mode = (
-                get_config()
-                .get("channels", {})
-                .get("xiaoyi", {})
-                .get("mode")
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[app_agentserver] 读取 channels.xiaoyi.mode 失败，默认应用 SSE 兼容补丁: %s",
-                exc,
-            )
-            return True
-        return str(mode or "").strip() == "xiaoyi_claw"
-
-    if _should_apply_sse_invoke_patch():
-        apply_openai_sse_invoke_patch()
-
-
-def _spawn_teammate_bootstrap(stop_event: asyncio.Event, server: object) -> asyncio.Task:
-    from jiuwenswarm.agents.harness.team.remote_member_bootstrap import (
-        run_teammate_bootstrap_daemon,
-    )
-
-    get_agent_manager = getattr(server, "get_agent_manager", None)
-    return asyncio.create_task(
-        run_teammate_bootstrap_daemon(
-            stop_event=stop_event,
-            agent_manager=get_agent_manager() if callable(get_agent_manager) else None,
-        )
-    )
-
-
-def _preload_runtime_backend() -> None:
-    """OpenJiuwen-touching imports and workspace work. Must not run on Front loop."""
-    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
-        from jiuwenswarm.common.utils import prepare_runtime_workspace
-
-        prepare_runtime_workspace(cleanup_stale_descs=True, migrate_config=True)
-    # Persist missing model/model-group/route IDs before any session or agent is
-    # restored. Validation happens against the complete candidate before writing.
-    # Runs here, not at import time: Front must listen without loading config.
-    from jiuwenswarm.common.config import migrate_model_business_ids
-
-    migrate_model_business_ids()
-    from jiuwenswarm.common.model_migration import migrate_legacy_model_selections
-
-    migrate_legacy_model_selections()
-    _configure_openjiuwen_logging()
-    _apply_runtime_entry_patches()
-    import openjiuwen.core.runner  # noqa: F401
-    import jiuwenswarm.extensions.manager  # noqa: F401
-    import jiuwenswarm.extensions.registry  # noqa: F401
-    import jiuwenswarm.server.agent_ws_server  # noqa: F401
-
-
-async def _start_runtime_backend(front: object, host: str, port: int) -> object:
-    """Load OpenJiuwen / extensions / AgentWebSocketServer after Front listen."""
-    await asyncio.sleep(0)
-    startup_t0 = time.monotonic()
-
-    def log_startup_stage(stage: str) -> None:
-        logger.info(
-            "[AgentServer] startup stage=%s process_elapsed=%.2fs run_elapsed=%.2fs",
-            stage,
-            time.monotonic() - _PROCESS_START_T0,
-            time.monotonic() - startup_t0,
-        )
-
-    await asyncio.to_thread(_preload_runtime_backend)
-    await asyncio.sleep(0)
-    log_startup_stage("runtime_imports_ready")
-
-    from openjiuwen.core.runner import Runner
-    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-    from jiuwenswarm.extensions.manager import ExtensionManager
-    from jiuwenswarm.extensions.registry import ExtensionRegistry
-
-    callback_framework = Runner.callback_framework
-    extension_registry = ExtensionRegistry.create_instance(
-        callback_framework=callback_framework,
-        config={},
-        logger=logger,
-    )
-    extension_manager = ExtensionManager(registry=extension_registry)
-    log_startup_stage("extension_manager_created")
-    # AgentServer 为运行时直连进程，不加载传输类扩展（agentos / agent_client 等），
-    # 与 runtime/service.py 的加载策略保持一致；北向传输能力由独立 Gateway 承担。
-    await extension_manager.load_all_extensions(include_transport_extensions=False)
-    logger.info(
-        "[AgentServer] 扩展加载完成，共 %d 个 (elapsed %.2fs)",
-        len(extension_manager.list_extensions()),
-        time.monotonic() - startup_t0,
-    )
-    log_startup_stage("extensions_loaded")
-
-    def _construct_runtime_server() -> object:
-        return AgentWebSocketServer.get_instance(host=host, port=port)
-
-    server = await asyncio.to_thread(_construct_runtime_server)
-    await asyncio.sleep(0)
-    log_startup_stage("runtime_constructed")
-    readiness = getattr(front, "readiness", None)
-    set_hooks = getattr(server, "set_runtime_lifecycle_hooks", None)
-    if callable(set_hooks) and readiness is not None:
-        set_hooks(
-            on_ready=getattr(readiness, "mark_agent_ready", None),
-            on_warmup_retry=getattr(readiness, "note_warmup_retry", None),
-            on_failed=getattr(readiness, "mark_failed", None),
-        )
-    await server.start(bind_transport=False)
     attach = getattr(front, "attach_runtime_backend", None)
     if callable(attach):
-        attach(server)
-    log_startup_stage("runtime_backend_attached")
+        attach(supervisor)
+    return supervisor
 
-    from openjiuwen.harness.observability import install_subagent_observability_hook
 
-    install_subagent_observability_hook()
-    log_startup_stage("observability_installed")
+async def _await_supervisor_ready(
+    supervisor: object, host: str, port: int
+) -> object:
+    """Wait until Worker IPC is up.
 
-    schedule_warmup = getattr(server, "schedule_image_modality_warmup", None)
-    if callable(schedule_warmup):
-        schedule_warmup(reason="startup")
-
-    from jiuwenswarm.server.runtime.opencode_zen import (
-        warm_zen_free_models,
-        set_main_event_loop,
-        register_models_ready_callback,
+    ``AGENT_READY`` arrives later on the IPC readiness stream; this only covers
+    the transport handshake.
+    """
+    await supervisor.run_until_ipc_ready()
+    logger.info(
+        "[AgentServer] runtime worker ipc ready: ws://%s:%s pid=%s",
+        host,
+        port,
+        getattr(supervisor, "worker_pid", None),
     )
+    return supervisor
 
-    set_main_event_loop(asyncio.get_running_loop())
 
-    def _on_zen_models_ready() -> None:
-        reset_cache = getattr(server, "reset_model_cache", None)
-        if callable(reset_cache):
-            reset_cache()
-        logger.info("[AgentServer] zen free models ready: model cache reset for rebuild")
+async def _start_supervisor(
+    front: object, host: str, port: int, recorder: object = None
+) -> object:
+    """Attach the supervisor and wait until Worker IPC is up."""
+    supervisor = _attach_supervisor(front, host, port, recorder)
+    return await _await_supervisor_ready(supervisor, host, port)
 
-    register_models_ready_callback(_on_zen_models_ready)
-    zen_free_models_task = asyncio.create_task(
-        warm_zen_free_models(reason="startup"),
-        name="zen-free-models-warmup",
-    )
-    setattr(server, "_front_zen_free_models_task", zen_free_models_task)
 
-    from jiuwenswarm.observability.gateway_hints import trajectory_gateway_hint_bridge
+def _install_common_providers() -> None:
+    """装配 common 注入点的 server 侧实现（幂等）。
 
-    send_push = getattr(front, "send_push", None) or getattr(server, "send_push", None)
-    if send_push is not None:
-        trajectory_gateway_hint_bridge.bind(asyncio.get_running_loop(), send_push)
+    Front（主进程）的控制面直接处理 config.*（front/router →
+    control/config_service → config_panel handlers），其中 a2ui/team/
+    mcp_credential 域不经任何功能路径自然加载——不装配则 config.get
+    静默回退默认值、config.set 团队模板保存失败、MCP 凭证占位符不解析。
+    """
+    from jiuwenswarm.server.runtime.provider_setup import install_front
 
-    from jiuwenswarm.common.config import get_config
-    from jiuwenswarm.server.runtime.proactive_adapter import init_proactive_engine
+    install_front()
 
-    full_cfg = get_config()
-    proactive_config = full_cfg.get("proactive_recommendation", {}) if isinstance(full_cfg, dict) else {}
+
+def _replay_front_startup_phases(recorder: object, config_end_ns: int) -> None:
+    """Replay import marks and the config phase under the startup root."""
+    if recorder is None:
+        return
     try:
-        await init_proactive_engine(server, proactive_config)
-        log_startup_stage("proactive_engine_initialized")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[AgentServer] proactive engine init failed: %s", exc)
-        from jiuwenswarm.server.lifecycle import ReadinessState
+        marks = list(_STARTUP_IMPORT_PHASES)
+        for previous, current in zip(marks, marks[1:]):
+            stage = current[0]
+            handle = recorder.start(
+                f"startup.phase.{stage}",
+                parent=recorder.startup_handle,
+                level="normal",
+                mono_start=int(previous[1] * 1_000_000_000),
+                attributes={"runtime.stage": stage},
+            )
+            recorder.end(
+                handle, "success", mono_end=int(current[1] * 1_000_000_000)
+            )
+        handle = recorder.start(
+            "startup.phase.config",
+            parent=recorder.startup_handle,
+            level="normal",
+            mono_start=int(_PROCESS_START_T0 * 1_000_000_000),
+            attributes={"runtime.stage": "config"},
+        )
+        recorder.end(handle, "success", mono_end=config_end_ns)
+    except Exception:  # noqa: BLE001 - tracing must not affect startup
+        logger.warning("[AgentServer] runtime trace replay failed", exc_info=True)
 
-        if getattr(readiness, "state", None) is ReadinessState.AGENT_READY:
-            mark_degraded = getattr(readiness, "mark_degraded", None)
-            if callable(mark_degraded):
-                mark_degraded()
-    log_startup_stage("ready")
-    return server
+
+def _end_startup_phase(
+    recorder: object,
+    name: str,
+    start_ns: int,
+    outcome: str = "success",
+    reason_code: str | None = None,
+    *,
+    end_ns: int | None = None,
+    parent: object = None,
+) -> None:
+    """Close one explicit startup/shutdown phase span."""
+    if recorder is None:
+        return
+    try:
+        attributes: dict[str, object] = {"runtime.stage": name.rsplit(".", 1)[-1]}
+        if reason_code:
+            attributes["runtime.reason_code"] = reason_code
+        parent_handle = parent if parent is not None else recorder.startup_handle
+        handle = recorder.start(
+            name,
+            parent=parent_handle,
+            level="normal",
+            mono_start=start_ns,
+            attributes=attributes,
+        )
+        recorder.end(
+            handle,
+            outcome,
+            mono_end=end_ns if isinstance(end_ns, int) else time.monotonic_ns(),
+            attributes=attributes,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("[AgentServer] runtime trace phase failed", exc_info=True)
+
+
+def _close_startup_root(
+    recorder: object, outcome: str | None, reason_code: str | None
+) -> None:
+    if recorder is None:
+        return
+    try:
+        from jiuwenswarm.runtime_trace.lifecycle import close_open_startup_root
+
+        if outcome is None:
+            close_open_startup_root()
+        else:
+            close_open_startup_root(outcome=outcome, reason_code=reason_code)
+    except Exception:  # noqa: BLE001
+        logger.warning("[AgentServer] runtime trace startup close failed", exc_info=True)
+
+
+def _configure_openjiuwen_logging() -> None:
+    """Compatibility entry point; the logging policy lives with its lazy owner."""
+    from jiuwenswarm.server.front.sdk_logging import _configure_openjiuwen_logging as configure
+
+    configure()
+
+
+def _start_team_store_before_traffic() -> None:
+    """Create team tables before this process accepts chat.
+
+    Personal edition does not use the shared team store, so this returns immediately.
+    """
+    from jiuwenswarm.infrastructure.db.team_store_actor import (
+        get_team_store_actor,
+        use_shared_team_store,
+    )
+
+    if not use_shared_team_store():
+        return
+    get_team_store_actor()
 
 
 async def _run(host: str, port: int) -> None:
+    # Install stop handlers before any startup work so Ctrl+C during the
+    # (multi-second) trace attach or Front import still becomes a normal
+    # shutdown with a shutdown root instead of KeyboardInterrupt.
+    stop_event = asyncio.Event()
+    stop_signal = False
+    supervisor: object | None = None
+
+    def _on_signal() -> None:
+        nonlocal stop_signal
+        stop_signal = True
+        stop_event.set()
+        # Mark the supervisor as stopping immediately. The Worker also gets
+        # Ctrl+C and can close its IPC before this coroutine reaches the
+        # shutdown block; without this, the EOF looks like a crash and the
+        # restart path terminates a Worker that is shutting down gracefully.
+        request_stop = getattr(supervisor, "request_stop", None)
+        if callable(request_stop):
+            try:
+                request_stop()
+            except Exception:  # noqa: BLE001
+                logger.debug(
+                    "[AgentServer] supervisor stop request failed", exc_info=True
+                )
+
+    loop = asyncio.get_running_loop()
+    try:
+        import signal
+
+        loop.add_signal_handler(signal.SIGINT, _on_signal)
+        loop.add_signal_handler(signal.SIGTERM, _on_signal)
+    except (NotImplementedError, OSError):
+        # Windows event loops do not support add_signal_handler. Install a
+        # plain SIGINT/SIGBREAK handler that schedules the same callback,
+        # otherwise Ctrl+C becomes KeyboardInterrupt and skips the normal
+        # shutdown block (and its shutdown trace).
+        try:
+            import signal
+
+            def _fallback_handler(signum, frame) -> None:
+                try:
+                    loop.call_soon_threadsafe(_on_signal)
+                except RuntimeError:
+                    pass
+
+            for signal_name in ("SIGINT", "SIGBREAK"):
+                signum = getattr(signal, signal_name, None)
+                if signum is None:
+                    continue
+                try:
+                    signal.signal(signum, _fallback_handler)
+                except (ValueError, OSError):
+                    continue
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "[AgentServer] fallback signal handler install failed",
+                exc_info=True,
+            )
+
+    # Runtime trace is assembled before the Front import so a WS bind failure
+    # still leaves a startup root on disk. Disabled settings load nothing heavy.
+    trace_recorder = None
+    config_end_ns = time.monotonic_ns()
+    trace_attach_end_ns = config_end_ns
+    try:
+        from jiuwenswarm.runtime_trace.config import load_runtime_trace_settings
+
+        settings = load_runtime_trace_settings()
+        config_end_ns = time.monotonic_ns()
+        if settings.enabled:
+            from jiuwenswarm.runtime_trace.clock import ClockBase
+            from jiuwenswarm.runtime_trace.lifecycle import attach_runtime_trace
+
+            trace_recorder = attach_runtime_trace(
+                role="front",
+                settings=settings,
+                clock=ClockBase(),
+                startup_start_mono_ns=int(_PROCESS_START_T0 * 1_000_000_000),
+            )
+        trace_attach_end_ns = time.monotonic_ns()
+    except Exception:  # noqa: BLE001 - tracing must never block startup
+        logger.warning("[AgentServer] runtime trace init failed", exc_info=True)
+        trace_attach_end_ns = time.monotonic_ns()
+        trace_recorder = None
+
+    if trace_recorder is not None:
+        # Assembling the recorder imports OpenJiuwen and OpenTelemetry. Front
+        # does not load them otherwise, so this is a real, visible cold-start
+        # cost and must not hide between config and front_init.
+        _end_startup_phase(
+            trace_recorder,
+            "startup.phase.trace_attach",
+            config_end_ns,
+            end_ns=trace_attach_end_ns,
+        )
+
+    # Import phases above stop at entry_module_ready. The Front server import,
+    # logging setup, and the shell patch below import OpenJiuwen, which is a
+    # multi-second step on a cold start; cover it so the startup root has no
+    # unexplained gap before ws_listen.
+    front_init_start_ns = time.monotonic_ns()
+    _install_common_providers()
     from jiuwenswarm.server.front.server import AgentServerFront
+
+    _configure_openjiuwen_logging()
+    from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
+
+    install_shell_patch()
+    _end_startup_phase(
+        trace_recorder, "startup.phase.front_init", front_init_start_ns
+    )
 
     startup_t0 = time.monotonic()
     logger.info("[AgentServer] starting: ws://%s:%s", host, port)
+
+    # 企业版：冷加载 Manager 下发的日志级别（Pod 拉起/重建时 DB 行生效）。
+    # 放在其余冷加载之前，后续启动日志即按新级别输出。
+    try:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
+                explicit_harness_log_level,
+                reload_logging_levels_from_gateway_db,
+            )
+
+            await reload_logging_levels_from_gateway_db()
+            # 首次装配在读库之前。只有合法 harness 才再装一次。
+            # 空列、无此列、冷加载失败和单机版都保留第一次的 YAML / INFO。
+            if explicit_harness_log_level() is not None:
+                _configure_openjiuwen_logging()
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[AgentServer] logging_config cold load skipped",
+            exc_info=True,
+        )
+
+    # 企业版：冷加载配额策略 + 启动用量后台校准（离开对话热路径）。
+    try:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+                reload_quota_policies_from_gateway_db,
+            )
+
+            await reload_quota_policies_from_gateway_db(force=True)
+            logger.info(
+                "[AgentServer] workspace_quota_policy loaded from Gateway DB (if any)"
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[AgentServer] workspace_quota_policy cold load skipped",
+            exc_info=True,
+        )
+    try:
+        from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
+            start_usage_reconciler,
+        )
+
+        start_usage_reconciler()
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[AgentServer] workspace usage reconciler start skipped",
+            exc_info=True,
+        )
+
     for import_stage, marked_at in _STARTUP_IMPORT_PHASES:
         logger.info(
             "[AgentServer] startup import stage=%s process_elapsed=%.2fs",
@@ -363,139 +399,297 @@ async def _run(host: str, port: int) -> None:
         time.monotonic() - _PROCESS_START_T0,
         time.monotonic() - startup_t0,
     )
+    _replay_front_startup_phases(trace_recorder, config_end_ns)
 
-    front = AgentServerFront(host=host, port=port)
-    await front.start()
-    logger.info(
-        "[AgentServer] port listening: ws://%s:%s (elapsed %.2fs)",
-        host,
-        port,
-        time.monotonic() - startup_t0,
-    )
-    logger.info(
-        "[AgentServer] startup stage=%s process_elapsed=%.2fs run_elapsed=%.2fs control_ready=%s",
-        "agent_ws_listening",
-        time.monotonic() - _PROCESS_START_T0,
-        time.monotonic() - startup_t0,
-        front.readiness.snapshot().get("control_ready"),
-    )
+    backend_task: asyncio.Task | None = None
+    watcher: asyncio.Task | None = None
+    front: object | None = None
+    startup_outcome: str | None = None
+    startup_reason: str | None = None
+    shutdown_outcome = "success"
+    shutdown_entered = False
 
-    stop_event = asyncio.Event()
-    teammate_bootstrap_task: asyncio.Task | None = None
-    server: object | None = None
-    backend_task = asyncio.create_task(
-        _start_runtime_backend(front, host, port),
-        name="runtime-backend",
-    )
-
-    async def _watch_backend() -> None:
-        nonlocal server, teammate_bootstrap_task
-        try:
-            server = await backend_task
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("[AgentServer] runtime backend failed: %s", exc)
-            front.readiness.mark_failed(str(exc))
-            return
-        if server is None:
-            return
-        try:
-            teammate_bootstrap_task = _spawn_teammate_bootstrap(stop_event, server)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[AgentServer] teammate bootstrap daemon start failed: %s", exc)
-        logger.info(
-            "[AgentServer] runtime backend attached: ws://%s:%s (elapsed %.2fs)",
-            host,
-            port,
-            time.monotonic() - startup_t0,
+    try:
+        await asyncio.to_thread(_start_team_store_before_traffic)
+        from jiuwenswarm.server.startup_switches import (
+            http_mtls_required,
+            resolve_websocket_enabled,
+            ws_server_config,
         )
 
-    watcher = asyncio.create_task(_watch_backend(), name="runtime-backend-watch")
-
-    def _on_signal() -> None:
-        stop_event.set()
-
-    loop = asyncio.get_running_loop()
-    try:
-        import signal
-
-        loop.add_signal_handler(signal.SIGINT, _on_signal)
-        loop.add_signal_handler(signal.SIGTERM, _on_signal)
-    except (NotImplementedError, OSError):
-        pass
-
-    try:
-        await stop_event.wait()
-    except (asyncio.CancelledError, KeyboardInterrupt):
-        pass
-    finally:
-        logger.info("[AgentServer] stopping…")
-        stop_event.set()
-        begin_drain = getattr(front, "begin_drain", None)
-        if callable(begin_drain):
-            begin_drain()
-        await asyncio.sleep(0)
-        if teammate_bootstrap_task is not None:
-            teammate_bootstrap_task.cancel()
-            try:
-                await teammate_bootstrap_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning("[AgentServer] teammate bootstrap daemon stop failed: %s", exc)
-        if not watcher.done():
-            watcher.cancel()
-            try:
-                await watcher
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning("[AgentServer] runtime backend watch failed: %s", exc)
-        if not backend_task.done():
-            backend_task.cancel()
-            try:
-                await backend_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning("[AgentServer] runtime backend boot failed: %s", exc)
-        elif server is None:
-            try:
-                server = backend_task.result()
-            except Exception:
-                server = None
-        zen_task = getattr(server, "_front_zen_free_models_task", None) if server is not None else None
-        if zen_task is not None:
-            zen_task.cancel()
-            try:
-                await zen_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning("[AgentServer] zen free models warmup stop failed: %s", exc)
+        websocket_enabled = not http_mtls_required() and resolve_websocket_enabled(
+            config_section=ws_server_config(),
+        )
+        front = AgentServerFront(host=host, port=port)
+        # Attach before Front accepts traffic: control-plane requests must reach
+        # a ready runtime backend from the first connection.
+        supervisor_start_ns = time.monotonic_ns()
+        supervisor = _attach_supervisor(front, host, port, trace_recorder)
         try:
-            from jiuwenswarm.observability.gateway_hints import trajectory_gateway_hint_bridge
+            if websocket_enabled:
+                ws_start_ns = time.monotonic_ns()
+                try:
+                    await front.start()
+                except Exception:
+                    startup_outcome, startup_reason = "error", "ws_bind_failed"
+                    _end_startup_phase(
+                        trace_recorder,
+                        "startup.phase.ws_listen",
+                        ws_start_ns,
+                        "error",
+                        "ws_bind_failed",
+                    )
+                    raise
+                else:
+                    _end_startup_phase(
+                        trace_recorder, "startup.phase.ws_listen", ws_start_ns
+                    )
+                logger.info(
+                    "[AgentServer] port listening: ws://%s:%s (elapsed %.2fs)",
+                    host,
+                    port,
+                    time.monotonic() - startup_t0,
+                )
+                logger.info(
+                    "[AgentServer] startup stage=%s process_elapsed=%.2fs run_elapsed=%.2fs control_ready=%s",
+                    "agent_ws_listening",
+                    time.monotonic() - _PROCESS_START_T0,
+                    time.monotonic() - startup_t0,
+                    front.readiness.snapshot().get("control_ready"),
+                )
+            else:
+                logger.info("[AgentServer] WebSocket disabled; transport will not listen")
+        except BaseException:
+            # Front never served traffic; abandon the attached backend so the
+            # process exits without an orphaned Worker. Cleanup failure must not
+            # mask the original startup error.
+            try:
+                await supervisor.abort_startup()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[AgentServer] supervisor abort after failed startup failed",
+                    exc_info=True,
+                )
+            raise
 
-            await trajectory_gateway_hint_bridge.unbind()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[AgentServer] trajectory hint bridge unbind failed: %s", exc)
-        if server is not None:
-            stop = getattr(server, "stop", None)
-            if callable(stop):
-                await stop()
+        backend_task = asyncio.create_task(
+            _await_supervisor_ready(supervisor, host, port),
+            name="runtime-supervisor",
+        )
+
+        async def _watch_backend() -> None:
+            nonlocal supervisor, startup_outcome, startup_reason
+            try:
+                supervisor = await backend_task
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("[AgentServer] runtime supervisor failed: %s", exc)
+                startup_outcome, startup_reason = "error", "ipc_timeout"
+                mark_failed = getattr(front.readiness, "mark_failed", None)
+                if callable(mark_failed):
+                    mark_failed(str(exc))
+            finally:
+                phase_outcome = "success" if startup_outcome is None else "error"
+                _end_startup_phase(
+                    trace_recorder,
+                    "startup.phase.supervisor_start",
+                    supervisor_start_ns,
+                    phase_outcome,
+                    startup_reason,
+                )
+                if startup_outcome is None:
+                    _close_startup_root(trace_recorder, "success", None)
+                else:
+                    _close_startup_root(
+                        trace_recorder, startup_outcome, startup_reason
+                    )
+
+        watcher = asyncio.create_task(
+            _watch_backend(), name="runtime-supervisor-watch"
+        )
+
+        # 周期内存回收(gc.collect + malloc_trim):
+        # JIUWENSWARM_GC_RECLAIM_INTERVAL 秒门控,默认关闭。
+        from jiuwenswarm.server.runtime import mem_reclaimer
+        mem_reclaimer.setup()
+
         try:
-            from jiuwenswarm.agents.harness.team.team_manager import shutdown_team_observability
-            shutdown_team_observability()
-        except Exception as exc:
-            logger.warning("[AgentServer] team observability shutdown failed: %s", exc)
-        try:
-            from jiuwenswarm.agents.harness.agent_observability import (
-                shutdown_agent_observability,
+            await stop_event.wait()
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            if startup_outcome is None:
+                startup_outcome = "cancelled"
+                startup_reason = "cancel_requested"
+        finally:
+            logger.info("[AgentServer] stopping…")
+            stop_event.set()
+            _close_startup_root(trace_recorder, startup_outcome, startup_reason)
+            shutdown_entered = True
+            try:
+                from jiuwenswarm.runtime_trace.lifecycle import (
+                    start_shutdown_root,
+                )
+
+                start_shutdown_root()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[AgentServer] runtime trace shutdown root failed",
+                    exc_info=True,
+                )
+            shutdown_handle = (
+                trace_recorder.shutdown_handle
+                if trace_recorder is not None
+                else None
             )
-            shutdown_agent_observability()
-        except Exception as exc:
-            logger.warning("[AgentServer] agent observability shutdown failed: %s", exc)
-        await front.stop()
-        logger.info("[AgentServer] stopped")
+
+            def _end_shutdown_step(
+                name: str, start_ns: int, outcome: str = "success"
+            ) -> None:
+                if trace_recorder is None or shutdown_handle is None:
+                    return
+                _end_startup_phase(
+                    trace_recorder,
+                    name,
+                    start_ns,
+                    outcome,
+                    parent=shutdown_handle,
+                    end_ns=time.monotonic_ns(),
+                )
+
+            try:
+                try:
+                    from jiuwenswarm.enterprise.capabilities.workspace.usage_reconciler import (
+                        stop_usage_reconciler,
+                    )
+
+                    await stop_usage_reconciler()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[AgentServer] workspace usage reconciler stop failed: %s", exc
+                    )
+                drain_start_ns = time.monotonic_ns()
+                try:
+                    begin_drain = getattr(front, "begin_drain", None)
+                    if callable(begin_drain):
+                        begin_drain()
+                    await asyncio.sleep(0)
+                except BaseException:
+                    _end_shutdown_step(
+                        "shutdown.step.drain", drain_start_ns, "error"
+                    )
+                    raise
+                _end_shutdown_step("shutdown.step.drain", drain_start_ns)
+
+                operator_stop = bool(stop_signal or startup_outcome == "cancelled")
+                if operator_stop and trace_recorder is not None:
+                    shutdown_handle = trace_recorder.shutdown_handle
+                    if shutdown_handle is not None and not shutdown_handle.ended:
+                        # Operator stop: end the shutdown root together with the
+                        # drain step. The launcher may kill Front while the slow
+                        # supervisor/front stop awaits run, and an open root is
+                        # never exported. Later steps then become their own roots
+                        # in the same run trace; the stop itself stays visible.
+                        trace_recorder.end(
+                            shutdown_handle,
+                            "cancelled",
+                            attributes={"runtime.reason_code": "cancel_requested"},
+                        )
+
+                supervisor_stop_start_ns = time.monotonic_ns()
+                try:
+                    if supervisor is None and backend_task is not None:
+                        if backend_task.done() and not backend_task.cancelled():
+                            try:
+                                supervisor = backend_task.result()
+                            except Exception:  # noqa: BLE001
+                                supervisor = None
+                    if supervisor is not None:
+                        # Detach only. The Worker keeps its loaded Runtime for the next Front.
+                        stop = getattr(supervisor, "stop", None)
+                        if callable(stop):
+                            await stop()
+                    elif backend_task is not None and not backend_task.done():
+                        backend_task.cancel()
+                    if watcher is not None and not watcher.done():
+                        watcher.cancel()
+                    pending = [
+                        task
+                        for task in (backend_task, watcher)
+                        if task is not None and not task.done()
+                    ]
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                except BaseException:
+                    _end_shutdown_step(
+                        "shutdown.step.supervisor_stop",
+                        supervisor_stop_start_ns,
+                        "error",
+                    )
+                    raise
+                _end_shutdown_step(
+                    "shutdown.step.supervisor_stop", supervisor_stop_start_ns
+                )
+
+                front_stop_start_ns = time.monotonic_ns()
+                try:
+                    await asyncio.wait_for(
+                        front.stop(), timeout=_FRONT_STOP_TIMEOUT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "[AgentServer] front stop exceeded %.1fs; continuing "
+                        "shutdown",
+                        _FRONT_STOP_TIMEOUT_SECONDS,
+                    )
+                    _end_shutdown_step(
+                        "shutdown.step.front_stop",
+                        front_stop_start_ns,
+                        "error",
+                    )
+                except BaseException:
+                    _end_shutdown_step(
+                        "shutdown.step.front_stop",
+                        front_stop_start_ns,
+                        "error",
+                    )
+                    raise
+                else:
+                    _end_shutdown_step(
+                        "shutdown.step.front_stop", front_stop_start_ns
+                    )
+            except BaseException:
+                shutdown_outcome = "error"
+                raise
+            logger.info("[AgentServer] stopped")
+    finally:
+        if trace_recorder is not None:
+            if not shutdown_entered:
+                _close_startup_root(trace_recorder, startup_outcome, startup_reason)
+            if shutdown_outcome == "error":
+                final_outcome, final_reason = "error", None
+            elif startup_outcome == "cancelled" or stop_signal:
+                final_outcome, final_reason = "cancelled", "cancel_requested"
+            elif startup_outcome == "error" and not shutdown_entered:
+                final_outcome, final_reason = "error", startup_reason
+            else:
+                final_outcome, final_reason = "success", None
+            try:
+                from jiuwenswarm.runtime_trace.config import _DRAIN_CAP_SECONDS
+                from jiuwenswarm.runtime_trace.lifecycle import (
+                    shutdown_runtime_trace,
+                )
+
+                # Blocking here is intentional: at final process teardown a
+                # cancellable await can be interrupted by a second Ctrl+C or
+                # loop cancellation, leaving the shutdown root open and the
+                # trace undrained. The call itself is bounded by the deadline.
+                shutdown_runtime_trace(
+                    deadline_mono=time.monotonic() + _DRAIN_CAP_SECONDS,
+                    outcome=final_outcome,
+                    reason_code=final_reason,
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "[AgentServer] runtime trace drain failed", exc_info=True
+                )
 
 
 def _detect_sandbox_local_ip() -> str | None:
@@ -521,12 +715,30 @@ def _detect_sandbox_local_ip() -> str | None:
 
 
 def _resolve_bind_host() -> str:
-    """决定 agentserver 的 bind host,兼顾单机版与沙箱一体机模式。"""
+    """决定 agentserver 的 bind host,兼顾单机版与沙箱一体机模式。
+
+    优先级:
+    1. ``AGENT_SERVER_HOST`` 环境变量(显式指定,含 127.0.0.1)——保持单机版与显式配置兼容;
+    2. 沙箱环境(``JIUWENBOX_LISTEN`` 存在,表明处于 jiuwenbox 沙箱管控下)且 env 为空:
+       先读 ``SANDBOX_IP`` 快照(jiuwenbox runtime 在 create/start 时注入,与对外暴露的
+       ``ip_address`` 一致,免去运行时探测开销),缺失时再 ``_detect_sandbox_local_ip()``
+       探测沙箱本地非 loopback IP,ISOLATED 模式拿到 veth 地址,外部可达;
+    3. 其余(单机版 env 为空)回退 127.0.0.1,保持 ``os.getenv("AGENT_SERVER_HOST", "127.0.0.1")``
+       的单机默认语义不变。
+    """
     env_host = os.getenv("AGENT_SERVER_HOST", "").strip()
     if env_host:
         return env_host
 
     if os.getenv("JIUWENBOX_LISTEN"):
+        sandbox_ip = os.getenv("SANDBOX_IP", "").strip()
+        if sandbox_ip:
+            logger.info(
+                "[AgentServer] AGENT_SERVER_HOST unset in sandbox; "
+                "using SANDBOX_IP snapshot: %s",
+                sandbox_ip,
+            )
+            return sandbox_ip
         detected = _detect_sandbox_local_ip()
         if detected:
             logger.info(
@@ -544,7 +756,10 @@ def _resolve_bind_host() -> str:
 
 
 def main() -> None:
-    from jiuwenswarm.common.debug_dump import install_async_dump_handler
+    from jiuwenswarm.common.debug_dump import (
+        install_async_dump_handler,
+        install_crash_exit_handler,
+    )
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
     parser = argparse.ArgumentParser(
@@ -585,8 +800,15 @@ def main() -> None:
         else:
             port = 18092
 
+    install_crash_exit_handler("agentserver")
     install_async_dump_handler("agentserver")
-    asyncio.run(_run(host=host, port=port))
+    try:
+        asyncio.run(_run(host=host, port=port))
+    except KeyboardInterrupt:
+        # Operator stop (Ctrl+C) is a normal shutdown, not a crash. Letting it
+        # reach the crash excepthook would exit with CRASH_EXIT_CODE and make
+        # the supervisor treat the stop as a crash.
+        raise SystemExit(0) from None
 
 
 if __name__ == "__main__":

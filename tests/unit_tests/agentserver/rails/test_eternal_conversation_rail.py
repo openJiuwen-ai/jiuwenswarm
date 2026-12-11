@@ -1302,6 +1302,11 @@ async def test_rail_prefetches_relevant_pending_and_built_memory_for_user_reques
                     "content": "v1 support remains available through release 0.4.",
                 },
                 {
+                    "id": "ut-obsolete-workspace-file",
+                    "build_state": "built",
+                    "content": "AGENTS.md previously set RETIRED_WORKFLOW_012.",
+                },
+                {
                     "id": "ut-current-request",
                     "build_state": "pending",
                     "content": "A later request asks to delete the v1 alias.",
@@ -1322,6 +1327,9 @@ async def test_rail_prefetches_relevant_pending_and_built_memory_for_user_reques
     assert "ut-v1-window" in prompt
     assert "release 0.4" in prompt
     assert '"build_state": "pending"' in prompt
+    assert "RETIRED_WORKFLOW_012" not in prompt
+    result = await rail._tool.invoke({"query": "请删除 v1 入口"})
+    assert {item["id"] for item in result["matches"]} == {"ut-v1-window", "ut-current-request"}
 
 
 @pytest.mark.asyncio
@@ -1488,8 +1496,12 @@ async def test_large_foreground_context_reuses_fully_covered_projection(
         get_messages=lambda: list(messages),
         set_messages=lambda value: messages.__setitem__(slice(None), value),
     )
+    from unittest.mock import AsyncMock
+
+    projection = AsyncMock(wraps=coordinator.projection_for_boundary)
+    monkeypatch.setattr(coordinator, "projection_for_boundary", projection)
     await rail.before_invoke(SimpleNamespace(context=None, inputs=SimpleNamespace(query="next")))
-    assert rail._pending_projection is None
+    projection.assert_not_awaited()
     await rail.on_user_message(
         SimpleNamespace(
             context=context,
@@ -1498,6 +1510,7 @@ async def test_large_foreground_context_reuses_fully_covered_projection(
     )
 
     assert messages == []
+    projection.assert_awaited_once()
     replacements = [
         row
         for row in _read_jsonl(coordinator.evidence.raw_path)
@@ -1614,3 +1627,20 @@ async def test_permission_resume_stays_inside_one_natural_task(
     assert [row["type"] for row in rows].count("task-resumed") == 1
     assert [row["type"] for row in rows].count("task-finished") == 1
     assert {row["task_id"] for row in rows} == {"natural-1"}
+
+
+def test_extractor_view_excludes_workspace_file_delivery() -> None:
+    messages = [
+        {"role": "user", "content": "Keep the user decision"},
+        {"role": "user", "content": "File-derived rule", "metadata": {"jiuwenswarm.agents_md": "s1"}},
+        {"role": "tool", "name": "read_project_instructions", "content": "A discarded file rule"},
+        {"role": "tool", "name": "test", "content": "Keep actual test output"},
+    ]
+    events = [
+        {"cursor": 1, "type": "tool-result", "payload": {"tool_name": "read_project_instructions"}},
+        {"cursor": 2, "type": "model-visible-envelope", "payload": {"messages": messages}},
+    ]
+    view = _extractor_evidence(events)
+    assert view["final_visible_context"]["messages"] == [messages[0], messages[-1]]
+    assert view["raw_history_manifest"]["event_count"] == 2
+    assert [event["cursor"] for event in view["frozen_working_memory"]] == [2]

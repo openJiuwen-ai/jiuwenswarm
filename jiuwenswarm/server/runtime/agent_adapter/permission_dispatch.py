@@ -26,6 +26,15 @@ ROOT_PERMISSION_ANSWER_KEY = "_jiuwenswarm_root_permission_answer"
 ROOT_PERMISSION_HANDOFF_KEY = "_jiuwenswarm_root_permission_handoff"
 
 
+def validate_permission_answer_items(answers: Any) -> None:
+    """Validate the original Web input before dispatching the one normalized answer."""
+    if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+        raise RootPermissionQueueError("permission_queue_one_answer_required")
+    options = answers[0].get("selected_options", [])
+    if not isinstance(options, list) or len(options) > 1:
+        raise RootPermissionQueueError("permission_queue_one_answer_required")
+
+
 @dataclass(slots=True)
 class RootPermissionDispatchHandoff:
     lock: asyncio.Lock
@@ -34,6 +43,7 @@ class RootPermissionDispatchHandoff:
     accepted: bool = False
     closed: bool = False
     superseded_answer: RootPermissionAnswer | None = None
+    delivery_task: asyncio.Task[bool] | None = None
 
 
 class RootPermissionDispatch:
@@ -44,8 +54,14 @@ class RootPermissionDispatch:
 
     def prepare_resume(
         self, inputs: dict[str, Any], *, root_session_id: str, loop_session: Any,
+        client_tool_resume: bool,
+        addressed_card: ToolInvocationKeyV1 | None = None,
     ) -> dict[str, Any]:
-        """Reserve the exact head or prepare an ordinary SDK ask continuation."""
+        """Reserve the exact head or prepare an ordinary SDK ask continuation.
+
+        A client tool resume reserves no card: client results answer client
+        tool calls, never an approval (``validate_client_tool_answers``).
+        """
         self.queue.raise_if_quarantined(root_session_id)
         query = inputs.get("query")
         if not isinstance(query, InteractiveInput):
@@ -57,18 +73,15 @@ class RootPermissionDispatch:
             )
             if ((loop_session_id or "default").strip() or "default") != root_session_id:
                 raise RootPermissionQueueError("permission_queue_session_mismatch")
-        try:
-            answer = self.queue.reserve_answer(
-                root_session_id,
-                query,
-            )
-        except RootPermissionQueueError as exc:
-            if str(exc) != "permission_queue_empty":
-                raise
+        if client_tool_resume:
+            return put_root_nonpermission_resume_in_inputs(inputs, None)
+        answer = (
+            self.queue.reserve_answer(root_session_id, query, addressed_card=addressed_card)
+            if addressed_card is not None else self._reserve_card_answer(root_session_id, query)
+        )
+        if answer is None:
             if self.queue.has_live(root_session_id=root_session_id):
-                raise RootPermissionQueueError(
-                    "nonpermission_resume_permission_conflict"
-                ) from exc
+                raise RootPermissionQueueError("nonpermission_resume_permission_conflict")
             return prepare_nonpermission_resume(
                 loop_session,
                 inputs,
@@ -84,6 +97,21 @@ class RootPermissionDispatch:
         prepared["query"] = answer.interactive_input
         prepared[ROOT_PERMISSION_ANSWER_KEY] = answer
         return prepared
+
+    def _reserve_card_answer(self, root_session_id: str, query: InteractiveInput) -> RootPermissionAnswer | None:
+        """Reserve the head card ``query`` answers; None when it names no card or the queue is empty.
+
+        A card is answered by its tool call id in ``user_inputs``. An input that
+        answers only by interrupt id answers an ordinary SDK interrupt.
+        """
+        if not query.user_inputs:
+            return None
+        try:
+            return self.queue.reserve_answer(root_session_id, query)
+        except RootPermissionQueueError as exc:
+            if str(exc) != "permission_queue_empty":
+                raise
+            return None
 
     def has_live(self, root_session_id: str | None) -> bool:
         return self.queue.has_live(root_session_id=root_session_id) or self.lock.locked() or bool(

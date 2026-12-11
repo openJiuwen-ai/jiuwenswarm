@@ -1,5 +1,3 @@
-// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-
 /** Pure Team lane read model for parallel member swimlane navigation. */
 
 import type { TrajectorySubjectGroup } from './trajectorySubjects';
@@ -9,6 +7,8 @@ export type TeamMemberLaneStatus = 'running' | 'completed' | 'error' | 'idle';
 export interface TeamMemberLaneModel {
   subjectId: string;
   label: string;
+  /** Hover full name; callers fall back to `label` when absent. */
+  fullLabel?: string;
   kind: TrajectorySubjectGroup['subject']['kind'];
   status: TeamMemberLaneStatus;
   traceCount: number;

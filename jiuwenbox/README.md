@@ -20,6 +20,9 @@ isolation policy in-process by spawning `bubblewrap` directly for each sandbox
 - Python and JavaScript execution support when the corresponding runtimes exist
 - Audit logging and persisted sandbox lifecycle state
 - Inference Privacy Proxy for LLM API request routing with automatic API key injection
+- Optional `lite` runtime that executes each command in a fresh, isolated
+  process and reclaims it when the command finishes (no long-lived per-sandbox
+  daemon)
 
 ## Architecture
 
@@ -27,9 +30,12 @@ isolation policy in-process by spawning `bubblewrap` directly for each sandbox
   - FastAPI app that manages sandbox lifecycle, policy loading, audit logs, and
     API routing.
 - `server/runtime`
-  - In-process runtime adapter that translates each sandbox policy into a
-    `bubblewrap` command line and spawns it directly from the server (one
-    long-lived daemon per sandbox plus per-call background commands).
+  - In-process runtime adapter that translates each sandbox policy into an
+    isolation command and spawns it directly from the server. Two backends are
+    available: the default `process` runtime keeps one long-lived `bubblewrap`
+    daemon per sandbox plus per-call background commands; the optional `lite`
+    runtime uses a fresh one-shot process per command and reclaims it when the
+    command finishes.
 - `server/proxy_manager`
   - Manages inference privacy proxies for LLM API routing with API key injection.
 - `server/policy_reader`
@@ -55,6 +61,8 @@ isolation policy in-process by spawning `bubblewrap` directly for each sandbox
   mode uses uplink egress
 - Kernel support for Landlock and seccomp when those features are enabled
 - `nodejs` if JavaScript execution is needed
+- For the `lite` runtime: `bubblewrap`, a host Python interpreter, and libseccomp;
+  user-namespace support in the kernel (see [Lite runtime](#lite-runtime))
 
 On Ubuntu:
 
@@ -115,6 +123,77 @@ Run with the default policy:
 sudo ./run_docker.sh
 ```
 
+### Lite container image (local verification only)
+
+> The commands below are a single-machine manual recipe for **local verification
+> only**, not an engineering deployment. On OpenShift/OCP, set
+> `SANDBOX_TYPE=jiuwenbox-lite` in the deployment package instead; the package
+> injects the policy path and a non-privileged sidecar automatically.
+
+For `runtime: lite`, use the standard image built by `docker/Dockerfile`: it
+already includes the `bubblewrap` toolchain and installs Python dependencies
+system-wide, so Lite commands work inside the container without manual
+dependency-path fixes.
+
+Build it from the `jiuwenbox` directory:
+
+```bash
+cd jiuwenswarm/jiuwenbox
+docker build -t jiuwenbox:lite .
+```
+
+The Lite adapter and the enclio engine are both on `develop`; use the official
+released image directly — no local test branch is needed.
+
+Prepare a policy with `runtime: lite` at the top level (see
+[Enabling it](#enabling-it)), then run over HTTP:
+
+```bash
+docker run --rm \
+  --name jiuwenbox-lite \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
+  -v /absolute/path/to/code-agent-lite.yaml:/app/configs/code-agent-lite.yaml:ro \
+  -e JIUWENBOX_POLICY_PATH=/app/configs/code-agent-lite.yaml \
+  -p 8321:8321 \
+  jiuwenbox:lite
+```
+
+The three `--security-opt` flags only relax the container's seccomp, AppArmor
+and system-path checks so that the nested isolation can start. Do **not** add
+`--privileged`, `--cap-add SYS_ADMIN`, or `--cap-add NET_ADMIN`; the lite
+runtime does not need them.
+
+For a same-container UDS deployment, mount a socket directory and override
+`JIUWENBOX_LISTEN`:
+
+```bash
+mkdir -p /tmp/jiuwenbox-sock
+
+docker run --rm \
+  --name jiuwenbox-lite \
+  --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
+  -v /tmp/jiuwenbox-sock:/run/jiuwenbox \
+  -v /absolute/path/to/code-agent-lite.yaml:/app/configs/code-agent-lite.yaml:ro \
+  -e JIUWENBOX_LISTEN=unix:///run/jiuwenbox/jiuwenbox.sock \
+  -e JIUWENBOX_POLICY_PATH=/app/configs/code-agent-lite.yaml \
+  jiuwenbox:lite
+```
+
+For two-container HTTP, attach both containers to the same user-defined bridge
+network and point the client at `http://jiuwenbox-lite:8321`. Only the
+jiuwenbox container needs the three `--security-opt` flags above.
+
+Verify the endpoint:
+
+```bash
+curl http://127.0.0.1:8321/health
+jiuwenbox --base-url http://127.0.0.1:8321 sandbox ls
+```
+
 ### Unix Domain Socket Deployment
 
 The management HTTP API can be served over a Unix Domain Socket instead of
@@ -157,7 +236,9 @@ sudo env \
 `run_docker.sh` skips the management-API TCP port mapping under UDS mode and
 bind-mounts the host socket directory into the container; **the proxy port
 `${JIUWENBOX_PROXY_PORT:-8322}` is still mapped as TCP** because the
-Inference Privacy Proxy is an independent TCP listener.
+Inference Privacy Proxy is an independent TCP listener. Both TCP ports bind to
+`127.0.0.1` by default. Set `JIUWENBOX_HOST_BIND_IP=0.0.0.0` only for an
+intentional remote deployment, and enable `JIUWENBOX_API_TOKEN` in that case.
 
 Reach the server:
 
@@ -175,8 +256,9 @@ UDS-related env vars:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
+| `JIUWENBOX_HOST_BIND_IP` | `127.0.0.1` | Host address used by `run_docker.sh` for both published TCP ports. Set `0.0.0.0` explicitly for remote access and configure `JIUWENBOX_API_TOKEN`; do not expose an unauthenticated management API on an untrusted network. |
 | `JIUWENBOX_LISTEN` | `http://<HTTP_IP_ADDRESS>:<PORT>` | Management API listen URI; accepts `http://host:port` or `unix:///abs/socket/path`. |
-| `JIUWENBOX_UDS_MODE` | `0666` | UDS socket file permissions (octal string). The Docker default is permissive so a non-root host user can connect; for multi-tenant / hardened deployments set `0660` and pass `docker run --user $(id -u):$(id -g)`. |
+| `JIUWENBOX_UDS_MODE` | `0600` | UDS socket file permissions (octal string). Default is owner-only. To let another uid connect, set a wider mode (for example `0660`) and align the server uid/gid with `docker run --user $(id -u):$(id -g)`. |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | Container-side mount point; must match the directory in `JIUWENBOX_LISTEN`'s socket path. |
 
@@ -220,13 +302,34 @@ into per-sandbox **audit log** persistence. Files are **kept after the
 sandbox is gone**, which is the shape you want for offline inspection,
 log shipping, or postmortem debugging.
 
-> Note: the historical per-sandbox `runtime.log` and `runtime.bg-N.log`
-> files (raw daemon and background-exec stdout/stderr) were removed.
-> The audit log already carries the truncated per-command stdout/stderr,
-> which has proven to be enough for routine debugging while letting us
-> drop a class of "two files for the same thing" foot-guns. If you do
-> need the full raw byte stream, run the container with `docker run -it`
-> so the bwrap output streams to your terminal.
+Supervisor raw daemon and background-process output can be redirected through
+top-level `stdout` / `stderr` fields on `POST /api/v1/sandboxes`:
+
+```json
+{
+  "stdout": "/opt/adx/logs/runtime/agent.out",
+  "stderr": "/opt/adx/logs/runtime/agent.err"
+}
+```
+
+Omitted fields default to empty strings. For redirection, prepare a dedicated
+directory owned by the management service. Paths must be directly under
+`JIUWENBOX_RUNTIME_LOG_DIR` (default `/opt/adx/logs/runtime`, or
+`/var/log/agentos/adx_sessions/runtime` for the AgentOS profile). If ADX uses
+a custom `runtime_logs.directory`, configure the same value on Jiuwenbox.
+The directory must not be group- or world-writable. Files use mode `0600` when
+created and must be regular, service-owned files without symlinks or hard
+links. The daemon receives write-only output descriptors. Use a separate
+log pair for each sandbox. Redirected launches bypass parked warm slots.
+
+Background commands inherit only the configured streams. Unconfigured background
+streams remain discarded; synchronous `exec` still returns its captured output.
+Background status responses keep `stdout` and `stderr` empty; read the host files
+for raw output. The create/start path retains startup diagnostics and reads only
+bytes appended by this launch, ignoring old ready markers. The parent closes its
+file descriptors after readiness; long-running descendants keep writing.
+Jiuwenbox does not rotate these files; configure retention externally after
+termination. This feature applies to Supervisor, not the Conch adapter.
 
 Every operation produces **a single row** in the audit JSONL, emitted
 after the call returns so the payload carries both intent (command,
@@ -301,7 +404,19 @@ not enabled.
 | --- | --- | --- |
 | `version` | `1` | Policy schema version. Only `1` is supported today. |
 | `name` | `"default"` | Human-readable name shown by the policy API. |
+| `runtime` | `process` | Execution backend: `process` (default, long-lived daemon per sandbox) or `lite` (fresh one-shot process per command). See [Lite runtime](#lite-runtime). |
 | `environment` | `{}` | Environment variables injected into every process inside the sandbox. |
+
+#### Bundled Lite policy
+
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
+full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
+`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
+pod network and the Lite engine installs no egress/ingress firewall rules (see
+[Network modes](#network-policy)), so isolation relies on the container
+boundary. Keep `cgroup` empty. Deployment packages select this file with
+`SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
+bwrap still require on-site validation.
 
 #### `filesystem_policy`
 
@@ -311,7 +426,7 @@ not enabled.
 | `files` | Empty files created by the server and bound into the sandbox. Same shape as `directories`, with optional `permissions`. |
 | `read_only` | Sandbox-visible paths granted read-only access. These entries do not mount host paths by themselves; pair them with `bind_mounts` / `directories`. |
 | `read_write` | Sandbox-visible paths granted read-write access. Use `directories` or `bind_mounts` to make the paths exist inside the sandbox. |
-| `bind_mounts` | Explicit host-to-sandbox bind mounts with `host_path`, `sandbox_path`, and `mode` (`ro` / `rw`). `host_path` cannot be the literal `"*"`. |
+| `bind_mounts` | Explicit host-to-sandbox bind mounts with `host_path`, `sandbox_path`, and `mode` (`ro` / `rw`). `host_path` cannot be the literal `"*"`. Entries that are absent or unresolvable on the current host (including dangling symlinks) are logged as warnings and skipped instead of failing the sandbox start, so a default list may cover several distro layouts. |
 | `bind_root_entries` | Bind every **first-level** child under `host_root` to `sandbox_path/{name}`. Supports `mode`, `include_hidden` (hidden entries excluded by default), and `exclude` (fnmatch globs). Useful for bulk-mounting immediate children of `/usr` and similar trees. |
 | `device` | Device nodes exposed inside the sandbox with `bwrap --dev-bind`; each item has `host_path` and `sandbox_path`. |
 
@@ -423,7 +538,7 @@ not affect isolation and are returned for display only.
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `idle_timeout` | `null` (disabled) | Maximum idle duration in seconds. `null` / `0` / negative disables reaping. Idle means time since the last exec / file IO / list-dir API call; `get_sandbox` / `list_sandboxes` / `get_logs` do not refresh the timer. |
+| `idle_timeout` | `null` (disabled) | Maximum idle duration in seconds. `null` / `0` / negative disables reaping. A sandbox is considered idle only when no operation (exec / background exec / background job query, list, or kill / file IO / list-dir / search) is in flight, no background job is running, and the last activity (including operation or background job completion) is older than `idle_timeout`; `get_sandbox` / `list_sandboxes` / `get_logs` do not refresh the timer. |
 | `idle_check_interval` | `60` | Reaper poll interval in seconds. Must be `> 0`. |
 
 #### `inference_privacy_proxies`
@@ -561,6 +676,91 @@ network:
       - 22
 ```
 
+## Lite runtime
+
+The default `process` runtime keeps one long-lived daemon per sandbox and runs
+background commands as additional child processes. The optional `lite` runtime
+takes a different approach: every command runs in a fresh isolated process that
+is reclaimed when the command finishes. A sandbox still has a stable id, a
+persistent workspace, and the same management API, but there is no resident
+process between calls. This suits workloads where each tool call is independent
+and you prefer a smaller, shorter-lived process footprint.
+
+### Enabling it
+
+Add `runtime: lite` to the **top level of the effective policy file** — the file
+you pass via `JIUWENBOX_POLICY_PATH`, or the one resolved from
+`sandbox.policy_file` when jiuwenswarm spawns the server. There is no CLI flag or
+environment variable for this switch. For package-based OCP deployment,
+`SANDBOX_TYPE=jiuwenbox-lite` selects the lite policy file indirectly via the
+deployment package; when running jiuwenbox directly, the switch
+is still the top-level `runtime: lite` in the effective policy file.
+
+```yaml
+version: 1
+name: code-agent-lite
+runtime: lite
+filesystem_policy:
+  directories:
+    - path: "/srv/workspaces/project"
+      permissions: 0o700
+network:
+  mode: isolated
+  egress:
+    default: deny
+    allowed_domains:
+      - "api.example.com"
+```
+
+The sandbox id must still be supplied through the normal create/exec API; the
+policy field only selects the backend. An explicit `sandbox_runtime` value on a
+create request takes precedence over the policy field. Accepted values are
+`bwrap` (the default `process` runtime), `conch`, and `lite`.
+
+### Behavior worth knowing
+
+- One-shot execution: each `exec` builds a fresh isolation process; there is no
+  warm pool and no daemon to keep alive between calls.
+- Persistent files: the sandbox workspace is created on the host and reused
+  across commands, so file changes made by one command are visible to the next.
+  Files outside the authorized policy are not visible inside the sandbox.
+- Network: `network.mode` is passed through unchanged. `isolated` uses the
+  policy's egress allow-list; `host` shares the host network namespace, in which
+  case in-sandbox egress/ingress rules are not installed (as with the default
+  runtime). Use `isolated` when you need egress restrictions.
+- Capabilities and LSM: the lite runtime does not ask for extra Linux
+  capabilities. In container deployments you may need to relax seccomp,
+  AppArmor, and system-path restrictions so that the nested isolation can start;
+  see [Lite container image](#lite-container-image) for the exact container-side
+  setup.
+- State: sandboxes created with this backend are recorded with `runtime=lite`
+  and no daemon pid. Existing sandboxes keep the backend chosen at creation
+  time; changing the policy affects newly created sandboxes only.
+
+### Host configuration
+
+| Env var | Default | Description |
+| --- | --- | --- |
+| `JIUWENBOX_LITE_BWRAP` | `bwrap` on `PATH`, else `/usr/bin/bwrap` | Path to the `bubblewrap` binary. |
+| `JIUWENBOX_LITE_SANDBOX_PYTHON` | `/usr/bin/python3` | Python interpreter made available inside the sandbox. |
+| `JIUWENBOX_LITE_BACKING_ROOT` | `/tmp/jiuwenbox-lite-runs-<uid>` | Host directory holding per-run backing data, including per-sandbox workspaces; must be writable by the server. |
+
+### Verifying the setup
+
+With a policy that sets `runtime: lite` loaded by the server, create a sandbox
+and run a command through the normal API or CLI:
+
+```bash
+jiuwenbox sandbox create          # inspect the returned id
+jiuwenbox sandbox exec "<id>" -- /bin/pwd
+```
+
+The status file under `~/.jiuwenbox/sandboxes/` should show `"runtime": "lite"`
+and no pid. For container deployments, start from
+[Lite container image](#lite-container-image) instead of the default image. For
+the full case matrix (lite adapter, HTTP layer, and container topologies), see
+`tests/manual/lite_e2e_matrix.py` in the source tree.
+
 ## Enabling jiuwenbox from jiuwenswarm's config file
 
 jiuwenswarm decides **whether the sandbox is on, which jiuwenbox to talk to, whether to spawn its own jiuwenbox subprocess, and which policy file to use** via the `sandbox` section of its `config.yaml`. The TUI's `/sandbox` command writes back to the same section, so you can also pre-populate it by hand.
@@ -643,7 +843,7 @@ sandbox:
 
 Under this mode agent-server **does not** try to spawn jiuwenbox, and `sandbox.policy_file` has **no effect** (the policy is whatever you passed to `jiuwenbox-server` via `JIUWENBOX_DEFAULT_POLICY_PATH`). See [`Start The Server`](#start-the-server) and [`Unix Domain Socket Deployment`](#unix-domain-socket-deployment) above for how to start jiuwenbox-server in TCP or UDS mode.
 
-For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `HEARTBEAT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
+For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
 
 
 ## Remote MCP

@@ -4,10 +4,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { webRequest } from "../../services/webClient";
+import { installSkillWithPlan } from '../../components/SkillPanel/SkillPackInstallPlan';
 import { getSkillAvatar } from "../../utils/skillAvatar";
 
 /** 与后端 TEAM_SKILLS_HUB_BASE_URL 默认值一致（info 请求失败时的回退） */
-const DEFAULT_TEAMSKILLS_HUB_BASE_URL = "https://teamskills.openjiuwen.com";
+const DEFAULT_TEAMSKILLS_HUB_BASE_URL = "https://swarmskills.openjiuwen.com";
 
 type LoadState = "idle" | "loading" | "success" | "error";
 
@@ -52,6 +53,8 @@ export function TeamSkillsHubModal({
   const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
   const [hubBaseUrl, setHubBaseUrl] = useState(DEFAULT_TEAMSKILLS_HUB_BASE_URL);
   const messageTimerRef = useRef<number | null>(null);
+  // Latest-wins sequence: responses from superseded searches must not write state.
+  const searchSeqRef = useRef(0);
 
   const withSession = useCallback(
     (params?: Record<string, unknown>) => ({
@@ -98,6 +101,8 @@ export function TeamSkillsHubModal({
   useEffect(() => {
     if (embedded && query.trim()) {
       const q = query.trim();
+      // Latest-wins sequence: responses from superseded searches must not write state.
+      const seq = ++searchSeqRef.current;
       setLoadState("loading");
       setMessage(null);
       void (async () => {
@@ -107,12 +112,14 @@ export function TeamSkillsHubModal({
             detail?: string;
             skills?: TeamSkillsHubSkillItem[];
           }>("skills.teamskillshub.search", withSession({ q, limit: 50 }));
+          if (seq !== searchSeqRef.current) return;
           if (!data.success) {
             throw new Error(data.detail || t("skills.teamskillshub.errors.searchFailed"));
           }
           setResults(data.skills || []);
           setLoadState("success");
         } catch (error) {
+          if (seq !== searchSeqRef.current) return;
           console.error(error);
           setResults([]);
           setLoadState("error");
@@ -165,6 +172,7 @@ export function TeamSkillsHubModal({
   const handleSearch = useCallback(async () => {
     const q = query.trim();
     if (!q) return;
+    const seq = ++searchSeqRef.current;
     setLoadState("loading");
     setMessage(null);
     try {
@@ -173,12 +181,14 @@ export function TeamSkillsHubModal({
         detail?: string;
         skills?: TeamSkillsHubSkillItem[];
       }>("skills.teamskillshub.search", withSession({ q, limit: 50 }));
+      if (seq !== searchSeqRef.current) return;
       if (!data.success) {
         throw new Error(data.detail || t("skills.teamskillshub.errors.searchFailed"));
       }
       setResults(data.skills || []);
       setLoadState("success");
     } catch (error) {
+      if (seq !== searchSeqRef.current) return;
       console.error(error);
       setResults([]);
       setLoadState("error");
@@ -195,17 +205,21 @@ export function TeamSkillsHubModal({
       setInstallingAssetId(item.asset_id);
       setMessage(null);
       try {
-        const data = await webRequest<{
+        const data = await installSkillWithPlan<{
           success: boolean;
+          cancelled?: boolean;
           detail?: string;
-          skill?: { name: string };
+          skill?: { name: string; display_name?: string };
         }>("skills.teamskillshub.install", withSession({ asset_id: item.asset_id, force: false }));
+        if (data.cancelled) return;
         if (!data.success) {
           throw new Error(data.detail || t("skills.teamskillshub.errors.installFailed"));
         }
         const skillName = data.skill?.name || item.name;
         setInstalledNames((prev) => new Set([...prev, skillName]));
-        showMessage("success", t("skills.teamskillshub.messages.installed", { name: skillName }));
+        showMessage("success", t("skills.teamskillshub.messages.installed", {
+          name: item.display_name || item.name || data.skill?.display_name || skillName,
+        }));
         await onInstalled?.(skillName);
       } catch (error) {
         console.error(error);
@@ -227,17 +241,17 @@ export function TeamSkillsHubModal({
       <div className="flex flex-col h-full" data-testid="team-skills-hub-modal" data-variant="embedded">
         <div className="overflow-auto flex-1 min-h-0" data-testid="team-skills-hub-modal-body">
           {message && message.type === "success" && (
-            <div className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", width: "564px", height: "40px" }} data-testid="team-skills-hub-modal-message" data-variant="success">
+            <div className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", maxWidth: "564px", height: "40px" }} data-testid="team-skills-hub-modal-message" data-variant="success">
               <span className="w-4 h-4 rounded-full bg-[var(--color-feedback-success-indicator)] flex items-center justify-center flex-shrink-0">
                 <svg className="w-3 h-3 text-text-inverse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                 </svg>
               </span>
-              {message.text.replace("√", "")}
+              <span className="truncate">{message.text.replace("√", "")}</span>
               <button
                 type="button"
                 onClick={() => showMessage("success", "")}
-                className="ml-auto w-6 h-6 flex items-center justify-center hover:bg-card/30 rounded-full "
+                className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
                 data-testid="team-skills-hub-modal-message-dismiss"
               >
                 <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -261,7 +275,7 @@ export function TeamSkillsHubModal({
           {loadState === "success" && (
             <div className={`mt-4 flex-1 min-h-0 overflow-y-auto ${viewMode === "grid" ? "flex flex-wrap gap-4 content-start" : "space-y-3"}`} data-testid="team-skills-hub-modal-results">
                 {results.length === 0 ? (
-                  <div className="text-sm text-text-muted" data-testid="team-skills-hub-modal-empty">{t("skills.teamskillshub.noResults")}</div>
+<div className="text-sm text-text-muted" data-testid="team-skills-hub-modal-empty">{t("skills.teamskillshub.noResults")}</div>
                 ) : (
                   results.map((item) => {
                     const isInstalled =
@@ -411,17 +425,17 @@ export function TeamSkillsHubModal({
 
         <div className="p-5 overflow-auto flex-1 min-h-0" data-testid="team-skills-hub-modal-body">
           {message && message.type === "success" && (
-            <div className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", width: "564px", height: "40px" }} data-testid="team-skills-hub-modal-message" data-variant="success">
+            <div className="fixed top-4 right-4 z-[9999] rounded-[4px] text-sm text-text shadow-lg flex items-center gap-3 px-4" style={{ backgroundColor: "var(--color-feedback-success-toast)", maxWidth: "564px", height: "40px" }} data-testid="team-skills-hub-modal-message" data-variant="success">
               <span className="w-4 h-4 rounded-full bg-[var(--color-feedback-success-indicator)] flex items-center justify-center flex-shrink-0">
                 <svg className="w-3 h-3 text-text-inverse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                 </svg>
               </span>
-              {message.text.replace("√", "")}
+              <span className="truncate">{message.text.replace("√", "")}</span>
               <button
                 type="button"
                 onClick={() => showMessage("success", "")}
-                className="ml-auto w-6 h-6 flex items-center justify-center hover:bg-card/30 rounded-full "
+                className="ml-auto w-6 h-6 flex-shrink-0 flex items-center justify-center hover:bg-card/30 rounded-full "
                 data-testid="team-skills-hub-modal-message-dismiss"
               >
                 <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -440,7 +454,7 @@ export function TeamSkillsHubModal({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+              onKeyDown={(e) => e.key === "Enter" && loadState !== "loading" && handleSearch()}
               placeholder={t("skills.teamskillshub.searchPlaceholder")}
               className="flex-1 min-w-0 px-3 py-2 rounded-md bg-secondary border border-border text-sm text-text placeholder:text-text-muted"
               data-testid="team-skills-hub-modal-search-input"
@@ -464,7 +478,7 @@ export function TeamSkillsHubModal({
             <div className="mt-4 flex min-h-0 max-h-[50vh] flex-col gap-2" data-testid="team-skills-hub-modal-results">
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                 {results.length === 0 ? (
-                  <div className="text-xs text-text-muted" data-testid="team-skills-hub-modal-empty">{t("skills.teamskillshub.noResults")}</div>
+<div className="text-xs text-text-muted" data-testid="team-skills-hub-modal-empty">{t("skills.teamskillshub.noResults")}</div>
                 ) : (
                   results.map((item) => {
                     const isInstalled =

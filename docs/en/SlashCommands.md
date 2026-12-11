@@ -1,7 +1,9 @@
 # Slash Commands Reference
 
-This document categorizes commands by **parsing location**: `TUI Local Parsing` and `Gateway / Agent Parsing`.
+Commands are grouped by entry point: `TUI Local Parsing`, `Web Local Parsing`, and `Gateway / Agent Parsing`.
 For quick reference of current behavior; final implementation follows the code.
+
+Chat text that reaches AgentServer follows the 0.2.8 behavior: `/name` or `/name body` that neither a native command nor an extension claims is passed unchanged to the Agent, including scheduled-task text. The Agent handles any skill use. Recognized commands still parse arguments according to their own syntax; adding a body does not universally turn a command into chat. This does not change earlier TUI/Gateway routing or separate `command.*` requests.
 
 ---
 
@@ -43,6 +45,59 @@ Executed locally in the terminal UI, not through Gateway control pipeline.
 | `/swarmflows` | Full-screen SwarmFlow run tree viewer (alias `/swarmworkflows`, same guide) |
 
 > Note: `/mode` controlled switching logic is primarily on Gateway side, see "`/mode` and `/switch`" below. The TUI local command additionally supports `/mode plan` and `/mode team.normal`; see the TUI guide for details.
+
+### Web Local Parsing (Chat Input)
+
+The single-agent chat composer preserves the existing 0.2.8 controls. Availability still follows the current mode and edition settings.
+
+| Command | Without a body | With a nonempty body |
+| --- | --- | --- |
+| `/fork` | Copy the current conversation and switch to it; requires an existing session | Send the original text as chat; the body is not a branch name |
+| `/plan` | Toggle Plan for the next message | Send the original text as chat; the prefix does not enable Plan |
+| `/compact` | Compact the current conversation; requires an existing session | Still compact, ignoring the body |
+| `/goal` | Arm the Goal tag so the next message supplies the objective | Exact pause/resume/clear control the goal; set followed by a body or other arguments set the objective, including get/stop |
+| `/persist` | On the welcome page, request a task body; in an existing session, reject changes | On the welcome page, create a Persist session and submit the task without the prefix; reject changes to existing sessions |
+
+Busy-state guards, Goal interlocks, overwrite confirmation, and argument errors do not fall back to chat.
+The Team composer skips these local controls, but welcome-page session creation still recognizes `/persist`.
+Scheduled tasks and API requests carrying a raw query bypass the composer; these names remain chat when neither a native backend handler nor an extension claims them.
+Registered extension commands execute according to their matching rules. A valid claim with no text still consumes the command without starting an ordinary Agent turn.
+
+Use `/extension` in a single-agent Web conversation to manage V2 extension packages.
+It also works immediately in a new conversation, before sending the first chat message.
+The browser sends structured management requests directly. These commands do not start a model turn.
+This entry is unavailable in TUI, IM, or Team chats.
+
+| Command | Description |
+| --- | --- |
+| `/extension` | Show usage |
+| `/extension install <absolute ZIP file path>` | Install one ZIP; show its package_id, version and installation directory |
+| `/extension query [package_id]` | Query all packages or one package; show package_id, version, status and directory |
+| `/extension uninstall <package_id>` | Uninstall a package and delete its installed copy |
+| `/extension reload <package_id>` | Hot-reload the installed copy without uninstalling first |
+
+```text
+/extension install "D:\extension packages\demo.zip"
+/extension query demo.pkg
+```
+
+Installation accepts only existing `.zip` files at absolute paths; directories are rejected.
+Paths containing spaces can be pasted directly; surrounding quotes are also supported.
+This reads a file by path and does not upload it through the browser. For remote deployments,
+place the ZIP where the running service can read it first.
+After an AgentServer package is installed, WebUI slots in open conversations automatically send ready again;
+the plugin interface can appear without manually refreshing the page.
+After installation, edit code in the returned **Installation directory**, then run `/extension reload demo.pkg`.
+The directory is configured by `extensions.install_dir` in `config.yaml`, defaulting to
+`~/.jiuwenswarm/extension_pkgs/<package_id>/<version>/`; use the actual path in the response.
+Editing the original ZIP does not update the installed copy. Startup loads packages from the configured store
+and no longer installs repository examples automatically.
+
+Uninstalling deletes the installed copy; save any edits you need to keep first.
+Use the explicitly labeled `package_id` from query results for uninstall and reload.
+It has 1–128 characters, starts with an ASCII letter or digit, and permits ASCII letters, digits, dots,
+underscores and hyphens. Spaces and consecutive dots are forbidden. It differs from an extension unit ID.
+Failures show their cause. If the result is unconfirmed or times out, query the current state before repeating an operation.
 
 ### Gateway / Agent Parsing (Controlled Channel)
 
@@ -657,7 +712,7 @@ Parsed **locally by the TUI**, this command sends a dedicated RPC `command.simpl
 
 - **Scope**: reuse / quality / efficiency **only**. Security vulnerabilities (injection, XSS, hard-coded secrets, auth flaws, etc.) are **out of scope** — do not fix or report them here. Use `/security-review` for a read-only security report.
 - **Alias**: None.
-- **Applicable modes**: **`code.*` only**. Non-code mode shows an error prompting `Run /mode code first`.
+- **Applicable modes**: **Coding environments only**. In a non-coding TUI session, use `/new --code [directory]` to create a coding session before `/simplify`. The original session remains available through `/resume`.
 - **Parsing location**: TUI local (not a Gateway controlled channel); unavailable in IM.
 
 #### Usage
@@ -797,6 +852,10 @@ If `config.yaml` has no hooks configured, displays `No hooks configured.` with a
 
 #### Hooks Concept Overview
 
+User-configured tool hooks also apply to sub-agent and swarm-member tool calls.
+For these calls, hook input includes the child's `session_id` and `subagent_type`
+(`"swarm_member"` for unnamed swarm members).
+
 Hooks are extension logic that executes automatically when specific events fire. 17 events are supported:
 
 | Event | Execution Layer | Trigger |
@@ -827,6 +886,7 @@ Two hook types are supported:
 | `prompt` | Invokes LLM review. `$ARGUMENTS` in the template is replaced with JSON context, `$TOOL_NAME` with the tool name. LLM response JSON with `decision: "block"` blocks the operation. | `prompt`, `timeout` (default 15s), `model` |
 
 - **Blocking**: Exit code 2 (command) or `decision: "block"` (prompt) blocks the current operation (e.g., skip tool call) and feeds the reason back to the model.
+- **PreToolUse termination**: Blocking skips that tool and other tools in the batch that have not started executing, including after approval resumes, preserves the reason in their tool messages, and returns it as the final response. The current agent execution and task loop end without another model call to retry. A blocked Goal round, including a resumed approval, marks the original Goal as `blocked` and removes its queued continuations; resolve the hook restriction before explicitly resuming it. `PostToolUse` does not run for skipped tools; users can still submit a new request. Other parallel tools that have already started are not rolled back.
 - **Input Modification**: PreToolUse hooks can modify tool input parameters via `modifiedInput` in stdout JSON.
 - **Additional Context**: Extra information can be injected into tool results or model context via `additionalContext` in stdout JSON.
 - **Global Toggle**: `hooks.disable_all_hooks: true` in `config.yaml` disables all hooks.

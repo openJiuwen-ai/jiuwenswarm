@@ -1,29 +1,52 @@
 from __future__ import annotations
 
+import importlib
+import inspect
+import logging
 from typing import Any
 
-from jiuwenswarm.extensions.sdk import (
+from agent_gateway.extensions.sdk import (
     ApplicationPluginExtension,
     ApplicationPluginServices,
     FrontendContribution,
     WebSocketRouteContribution,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
-    QWEN_OMNI_PROXY_PATH,
-    serve_qwen_omni_websocket,
-)
-from jiuwenswarm.extensions.video_duplex.backend.video_live import (
-    register_video_live_handler,
-    video_duplex_enabled,
-)
+
+from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _load_backend() -> Any:
+    """Check required capabilities before registering any plugin resources."""
+    backend = "jiuwenswarm.extensions.video_duplex.backend"
+    required = {
+        f"{backend}.realtime_context": ("RealtimeContextRestorer", "ContextRestoreExpired"),
+        f"{backend}.error_details": ("duplex_failure",),
+        "agent_gateway.extensions.video_duplex.backend.tasks.bridge": ("GatewayTaskEndpoint",),
+    }
+    for name, attributes in required.items():
+        module = importlib.import_module(name)
+        for attribute in attributes:
+            if not callable(getattr(module, attribute, None)):
+                raise ImportError(f"Required full-duplex capability unavailable: {name}.{attribute}")
+    tools = importlib.import_module(f"{backend}.realtime_tools")
+    try:
+        inspect.signature(tools.qwen_omni_tools).bind(queue_manager=True)
+    except (TypeError, ValueError) as exc:
+        raise ImportError("qwen_omni_tools does not support queue_manager") from exc
+    return importlib.import_module(f"{backend}.video_live")
 
 
 class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
     plugin_id = "video-duplex"
 
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+
     def is_enabled(self) -> bool:
-        return video_duplex_enabled()
+        return self._backend.video_duplex_enabled()
 
     async def initialize(self, config: Any) -> None:
         del config
@@ -31,6 +54,9 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
     async def shutdown(self) -> None:
         manager = getattr(self, "_task_manager", None)
         if manager is not None:
+            registry = getattr(manager, "duplex_bridges", None)
+            if registry is not None:
+                await registry.close()
             await manager.close()
 
     def bind_web_channel(
@@ -38,7 +64,7 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
         channel: Any,
         services: ApplicationPluginServices,
     ) -> None:
-        self._task_manager = register_video_live_handler(
+        self._task_manager = self._backend.register_video_live_handler(
             channel,
             agent_client=services.require_agent_client(),
             normalize_media_attachments=services.normalize_media_attachments,
@@ -70,6 +96,16 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
                 if not isinstance(clear_secrets, bool):
                     raise ValueError("clear_secrets must be a boolean")
                 settings.update_settings(values, clear_secrets=clear_secrets)
+            except MultimodalError as exc:
+                await channel.send_response(
+                    ws,
+                    req_id,
+                    ok=False,
+                    error=exc.code,
+                    code="BAD_REQUEST",
+                    payload={**exc.payload, "detail_key": exc.payload["message_key"]},
+                )
+                return
             except ValueError as exc:
                 await channel.send_response(
                     ws,
@@ -112,6 +148,26 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
             local_only=True,
             available_when_disabled=True,
         )
+
+        async def test_connection(ws, req_id, params, session_id):  # noqa: ANN001
+            del params, session_id
+            try:
+                from jiuwenswarm.extensions.video_duplex.backend.connection_check import check_saved_connection
+
+                await check_saved_connection()
+            except Exception:  # noqa: BLE001 - do not expose provider URLs or credentials
+                await channel.send_response(
+                    ws, req_id, ok=False,
+                    error="Model connection failed. Check the saved endpoint, API key and model.",
+                    code="CONNECTION_FAILED",
+                )
+                return
+            await channel.send_response(ws, req_id, ok=True, payload={"connected": True})
+
+        channel.register_method(
+            "video.duplex.settings.test", test_connection,
+            local_only=True, available_when_disabled=True,
+        )
         channel.register_method(
             "video.duplex.settings.update",
             update_settings,
@@ -126,12 +182,16 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
         )
 
     def websocket_routes(self) -> tuple[WebSocketRouteContribution, ...]:
-        return (
+        from .backend.realtime_gateway import available_providers
+
+        return tuple(
             WebSocketRouteContribution(
-                path=QWEN_OMNI_PROXY_PATH,
-                endpoint=serve_qwen_omni_websocket,
+                path=adapter.PROXY_PATH,
+                endpoint=(adapter.bind_websocket(self) if hasattr(adapter, "bind_websocket")
+                          else adapter.serve_websocket),
                 available_when_disabled=True,
-            ),
+            )
+            for adapter in available_providers().values()
         )
 
     def frontend_contributions(self) -> tuple[FrontendContribution, ...]:
@@ -151,6 +211,15 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
 
 
 async def register_extensions(registry: Any) -> list[VideoDuplexApplicationPlugin]:
-    extension = VideoDuplexApplicationPlugin()
+    try:
+        backend = _load_backend()
+    except (ImportError, AttributeError) as exc:
+        logger.error(
+            "Full-duplex plugin skipped: incompatible or incomplete dependencies (%s: %s). "
+            "Install compatible Swarm, Gateway, Core and protocol versions, then restart Gateway.",
+            type(exc).__name__, exc,
+        )
+        return []
+    extension = VideoDuplexApplicationPlugin(backend)
     registry.register_application_plugin(extension)
     return [extension]

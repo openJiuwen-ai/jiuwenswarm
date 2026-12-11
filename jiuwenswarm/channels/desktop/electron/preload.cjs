@@ -1,4 +1,5 @@
-const { contextBridge, ipcRenderer } = require('electron');
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
@@ -10,8 +11,38 @@ const frontendOnly = (() => {
   }
 })();
 
+const launchId = (() => {
+  try {
+    return ipcRenderer.sendSync('desktop:launch-id');
+  } catch {
+    return '';
+  }
+})();
+
 const desktopApi = Object.freeze({
   isElectron: true,
+  presentation: Object.freeze({
+    open: config => invoke('desktop:presentation:open', config),
+    update: (key, payload) => invoke('desktop:presentation:update', key, payload),
+    close: key => invoke('desktop:presentation:close', key),
+    transitionWorkspace: (key, options) => invoke('desktop:presentation:transition-workspace', key, options),
+    respond: (generation, result) => invoke('desktop:presentation:respond', generation, result),
+    resize: (key, width, height) => invoke('desktop:presentation:resize', key, width, height),
+    move: (key, deltaX, deltaY) => invoke('desktop:presentation:move', key, deltaX, deltaY),
+    hitTest: (key, interactive) => invoke('desktop:presentation:hit-test', key, interactive),
+    children: (key, generation, windows) => invoke('desktop:presentation:children', key, generation, windows),
+    onRequest: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('desktop:presentation:request', listener);
+      return () => ipcRenderer.removeListener('desktop:presentation:request', listener);
+    },
+    onClosed: callback => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('desktop:presentation:closed', listener);
+      return () => ipcRenderer.removeListener('desktop:presentation:closed', listener);
+    },
+  }),
+  launchId,
   apiBase: frontendOnly ? 'http://127.0.0.1:19000' : '',
   wsBase: frontendOnly ? 'ws://127.0.0.1:19000' : '',
   minimizeWindow: () => invoke('desktop:minimize-window'),
@@ -20,6 +51,19 @@ const desktopApi = Object.freeze({
   getCloseAction: () => invoke('desktop:get-close-action'),
   setCloseAction: action => invoke('desktop:set-close-action', action),
   openExternalUrl: url => invoke('desktop:open-external-url', url),
+  openAppLink: url => invoke('desktop:open-app-link', url),
+  openMarketApp: (appId, url, title, embedded) => invoke('desktop:open-market-app', appId, url, title, embedded === true),
+  closeMarketApp: appId => invoke('desktop:close-market-app', appId),
+  setMarketAppViewport: (appId, bounds, focus) => invoke('desktop:set-market-app-viewport', appId, bounds, focus === true),
+  reloadMarketApp: appId => invoke('desktop:reload-market-app', appId),
+  getMarketAppResources: () => invoke('desktop:market-app-resources'),
+  captureOAuthToken: options => invoke('desktop:capture-oauth-token', options),
+  exportShareImage: (sessionId, locale) => invoke('desktop:export-share-image', sessionId, locale),
+  onShareImageExportProgress: callback => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('desktop:share-image-export-progress', listener);
+    return () => ipcRenderer.removeListener('desktop:share-image-export-progress', listener);
+  },
   downloadFile: (url, filename) => invoke('desktop:download-file', url, filename),
   installUpdate: installerPath => invoke('desktop:install-update', installerPath),
   saveDataUrl: (dataUrl, filename) => invoke('desktop:save-data-url', dataUrl, filename),
@@ -31,6 +75,14 @@ const desktopApi = Object.freeze({
   selectLocalFiles: (allowMultiple, initialDir) => invoke('desktop:select-local-files', allowMultiple, initialDir),
   selectLocalFilePath: (initialPath, title) => invoke('desktop:select-local-file-path', initialPath, title),
   describeLocalFiles: paths => invoke('desktop:describe-local-files', paths),
+  describeDroppedFiles: files => {
+    // File objects cannot cross IPC. Resolve their native paths in the preload.
+    const paths = Array.from(files, file => webUtils.getPathForFile(file));
+    if (!paths.length || paths.some(filePath => !filePath)) {
+      return Promise.resolve([]);
+    }
+    return invoke('desktop:describe-local-files', [...new Set(paths)]);
+  },
   getClipboardFiles: () => invoke('desktop:get-clipboard-files'),
   pasteClipboard: () => invoke('desktop:paste-clipboard'),
   clearHuaweiSignIn: () => invoke('auth:clear-huawei-sign-in'),
@@ -48,6 +100,26 @@ const desktopApi = Object.freeze({
     stop: sessionId => invoke('browser:stop', sessionId),
     setBounds: (bounds, sessionId) => invoke('browser:set-bounds', bounds, sessionId),
     setVisible: (visible, sessionId, focus) => invoke('browser:set-visible', visible, sessionId, focus !== false),
+    listDownloads: () => invoke('browser:list-downloads'),
+    downloadAction: (downloadId, action) => invoke('browser:download-action', downloadId, action),
+    openDownload: downloadId => invoke('browser:open-download', downloadId),
+    showDownloadInFolder: downloadId => invoke('browser:show-download-in-folder', downloadId),
+    removeDownload: downloadId => invoke('browser:remove-download', downloadId),
+    openDownloadsFolder: () => invoke('browser:open-downloads-folder'),
+    onDownloadsChanged: callback => {
+      const listener = (_event, downloads) => callback(downloads);
+      ipcRenderer.on('browser:downloads-changed', listener);
+      return () => ipcRenderer.removeListener('browser:downloads-changed', listener);
+    },
+    // Chrome 式下载气泡：锚定在工具栏下载按钮下方，原生子视图悬浮于浏览器内容之上。
+    showDownloadBubble: anchorRect => invoke('browser:show-download-bubble', anchorRect),
+    hideDownloadBubble: () => invoke('browser:hide-download-bubble'),
+    onDownloadBubbleChanged: callback => {
+      const listener = (_event, visible) => callback(visible);
+      ipcRenderer.on('browser:download-bubble-changed', listener);
+      return () => ipcRenderer.removeListener('browser:download-bubble-changed', listener);
+    },
+    setHeadless: headless => invoke('browser:set-headless', headless),
     getState: sessionId => invoke('browser:get-state', sessionId),
     listPanels: sessionId => invoke('browser:list-panels', sessionId),
     onPanelsChanged: callback => {
@@ -75,6 +147,8 @@ contextBridge.exposeInMainWorld('pywebview', {
     get_close_action: desktopApi.getCloseAction,
     set_close_action: desktopApi.setCloseAction,
     open_external_url: desktopApi.openExternalUrl,
+    open_app_link: desktopApi.openAppLink,
+    capture_oauth_token: desktopApi.captureOAuthToken,
     download_file: desktopApi.downloadFile,
     install_update: desktopApi.installUpdate,
     save_data_url: desktopApi.saveDataUrl,

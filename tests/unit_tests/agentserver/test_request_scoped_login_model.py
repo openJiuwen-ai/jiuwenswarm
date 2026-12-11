@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import pytest
+from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 
 from jiuwenswarm.common.auth import login_credentials
 from jiuwenswarm.common.auth.login_credentials import placeholder_api_key
-from jiuwenswarm.common.e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
@@ -52,6 +52,21 @@ def test_builds_the_model_from_the_forwarded_id_token():
 def test_global_index_suffix_is_stripped_from_the_model_name():
     model = _adapter()._request_scoped_login_model(_request(AUTH), "GLM-5.2#3")
     assert model.model_config.model_name == "GLM-5.2"
+
+
+def test_request_scoped_login_model_uses_single_agent_timeouts_only():
+    from openjiuwen.core.foundation.llm import ModelClientConfig
+
+    adapter = _adapter()
+    adapter._config_base_cache = {"models": {"stream_first_chunk_timeout": 237, "stream_idle_timeout": 143}}
+    adapter._session_instance_mode = "agent"
+    model = adapter._request_scoped_login_model(_request(AUTH), "GLM-5.2")
+    assert model.model_client_config.stream_first_chunk_timeout == 237
+    assert model.model_client_config.stream_idle_timeout == 143
+
+    adapter._session_instance_mode = "team"
+    model = adapter._request_scoped_login_model(_request(AUTH), "GLM-5.2")
+    assert model.model_client_config.stream_idle_timeout == ModelClientConfig.model_fields["stream_idle_timeout"].default
 
 
 @pytest.mark.parametrize(

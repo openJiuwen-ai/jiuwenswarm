@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, NamedTuple
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.kv_cache_affinity_config import (
@@ -15,49 +16,91 @@ from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_
 
 
 def is_kv_cache_affinity_enabled(config: dict[str, Any] | None = None) -> bool:
-    cfg = config if isinstance(config, dict) else get_config()
+    """企业版：显式 config / 代码默认；个人版：config 或 config.yaml。"""
+    from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+        resolve_runtime_config_for_advanced_switches,
+    )
+
+    cfg = resolve_runtime_config_for_advanced_switches(config=config)
     return is_affinity_enabled(cfg)
 
 
-def create_default_kv_cache_model():
-    """Build a fallback only when the default is the sole affinity model."""
-    config = get_config()
-    defaults = get_default_models(config)
-    entry = next(
-        (
-            item
-            for item in defaults
-            if isinstance(item, dict) and item.get("is_default") is True
-        ),
-        defaults[0] if defaults and isinstance(defaults[0], dict) else None,
+def _stable_config_value(value: Any) -> str:
+    """Return a comparable representation for nested routing configuration."""
+
+    try:
+        return json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+class _KVCacheTargetIdentity(NamedTuple):
+    """Stable identity of one physical KVC control target."""
+
+    provider: str
+    api_base: str
+    model_name: str
+    endpoint_profile: str
+    api_key: str
+    custom_headers: str
+    kv_cache: str
+
+
+def _kv_cache_target_identity(
+    client: dict[str, Any],
+) -> _KVCacheTargetIdentity:
+    """Identify one physical KVC control target, independent of config source."""
+
+    extensions = client.get("extensions")
+    extensions = extensions if isinstance(extensions, dict) else {}
+    return _KVCacheTargetIdentity(
+        provider=str(
+            client.get("legacy_client_provider") or client.get("client_provider") or ""
+        ).strip(),
+        api_base=str(client.get("api_base") or "").strip().rstrip("/"),
+        model_name=str(client.get("model_name") or "").strip(),
+        endpoint_profile=str(client.get("endpoint_profile") or "").strip(),
+        api_key=str(client.get("api_key") or ""),
+        custom_headers=_stable_config_value(client.get("custom_headers") or {}),
+        kv_cache=_stable_config_value(extensions.get("kv_cache") or {}),
     )
-    if entry is not None:
-        client = dict(entry.get("model_client_config") or {})
-        request = dict(entry.get("model_config_obj") or {})
-        # No persisted binding identifies a cold Session's original model.
-        # A default flag alone is not evidence that this Session used it.
-        affinity_model_count = sum(
-            has_kv_cache_affinity_capability(item.get("model_client_config") or {})
-            for item in defaults
-            if isinstance(item, dict)
-        )
-        if not has_kv_cache_affinity_capability(client) or affinity_model_count != 1:
-            return None
-    else:
-        model_config = (config.get("models") or {}).get("default") or {}
-        react_config = config.get("react") or {}
-        client = dict(
-            model_config.get("model_client_config")
-            or react_config.get("model_client_config")
-            or {}
-        )
-        request = dict(
-            model_config.get("model_config_obj")
-            or react_config.get("model_config_obj")
-            or {}
-        )
-    if not client:
+
+
+def _select_unique_affinity_entry(
+    entries: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Select one physical affinity target without guessing between targets."""
+
+    targets: dict[_KVCacheTargetIdentity, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        client = entry.get("model_client_config") or {}
+        if (not isinstance(client, dict) or not str(client.get("model_name") or "").strip()
+                or not has_kv_cache_affinity_capability(client)):
+            continue
+        targets.setdefault(_kv_cache_target_identity(client), entry)
+    if len(targets) != 1:
         return None
+    return next(iter(targets.values()))
+
+
+def create_default_kv_cache_model():
+    """Build a fallback from the one unambiguous KVC control target.
+
+    Consider configured defaults and AgentOS entries together. Multiple physical
+    targets remain ambiguous; normal inference and live-session bindings select
+    their own actual model independently.
+    """
+    config = get_config()
+    candidates = get_default_models(config)
+    entry = _select_unique_affinity_entry(candidates)
+    if entry is None:
+        return None
+    client = dict(entry.get("model_client_config") or {})
+    request = dict(entry.get("model_config_obj") or {})
 
     from openjiuwen.core.foundation.llm import (
         Model,

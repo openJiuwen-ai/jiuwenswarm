@@ -1,7 +1,16 @@
+import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessageSquare, Wrench } from 'lucide-react';
-import { Chevron, StatusIcon, getTaskStatusLabel, type ProcessDetailRow, type ProcessItem, type TaskStatus } from './shared';
+import { ToolActionIcon } from '../ChatPanel/ToolActionIcon';
+import { getToolIconKey } from '../ChatPanel/toolCategory';
+import {
+  Chevron,
+  StatusIcon,
+  getTaskStatusLabel,
+  type ProcessDetailRow,
+  type ProcessItem,
+  type TaskStatus,
+} from './shared';
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
@@ -58,10 +67,14 @@ function buildProcessDetailRows(item: ProcessItem, t: Translate): ProcessDetailR
     ];
   }
 
+  const taskStatusLabel =
+    item.progressFrozen && item.status === 'in_progress'
+      ? t('team.taskEvents.paused')
+      : getTaskStatusLabel(item.status as TaskStatus);
   return [
     [t('team.process.fields.eventType'), item.raw?.type || '-'],
     [t('team.process.fields.taskId'), item.raw?.task_id || '-'],
-    [t('team.process.fields.taskStatus'), getTaskStatusLabel(item.status as TaskStatus)],
+    [t('team.process.fields.taskStatus'), taskStatusLabel],
     [t('team.process.fields.description'), item.subtitle || '-'],
   ];
 }
@@ -133,7 +146,7 @@ export function ProcessListCard({
             ];
             if (index < items.length - 1) {
               nodes.push(
-                <div key={`divider-${item.id}`} className="flex h-4 py-px pl-[20px]">
+                <div key={`divider-${item.id}`} className="flex h-4 py-[3px] pl-[20px]">
                   <span className="w-[1px] h-[10px] -translate-x-1/2 rounded-full bg-border" />
                 </div>,
               );
@@ -148,20 +161,26 @@ export function ProcessListCard({
 
 function ProcessIcon({ item }: { item: ProcessItem }) {
   if (item.type === 'message') {
+    // 协作消息统一用「发送消息」信封图标，与工具图标同源（testid 与执行项互斥归一，data-variant 区分）
     return (
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted">
-        <MessageSquare size={13} />
-      </span>
+      <ToolActionIcon
+        iconKey="sendMessage"
+        className="flex h-4 w-4 shrink-0 items-center justify-center text-muted"
+        testId="team-area-process-item-icon"
+      />
     );
   }
   if (item.type === 'execution') {
+    // 与 chat-panel 共用同一套设计稿图标；无对应动作 → 扳手兜底
     return (
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted">
-        <Wrench size={13} />
-      </span>
+      <ToolActionIcon
+        iconKey={getToolIconKey(item.execution?.tool_name ?? '')}
+        className="flex h-4 w-4 shrink-0 items-center justify-center text-muted"
+        testId="team-area-process-item-icon"
+      />
     );
   }
-  return <StatusIcon status={item.status as TaskStatus} />;
+  return <StatusIcon status={item.status as TaskStatus} frozen={item.progressFrozen} />;
 }
 
 function ProcessDetail({ item }: { item: ProcessItem }) {
@@ -173,6 +192,7 @@ function ProcessDetail({ item }: { item: ProcessItem }) {
       className="border-t border-border bg-secondary px-12 py-3 text-xs text-text"
       data-testid="team-area-process-detail"
     >
+      {item.event && <MessageDeliveryInfo event={item.event} />}
       <div className="space-y-2">
         {rows.map(([label, value]) => (
           <div key={label} className="grid grid-cols-[72px_minmax(0,1fr)] gap-3">

@@ -11,6 +11,19 @@ import os
 from typing import Any
 
 
+MULTIMODAL_TOOL_GROUPS = {
+    "vision tools": ("image_ocr", "visual_question_answering"),
+    "audio tools": ("audio_transcription", "audio_question_answering", "audio_metadata"),
+    "video tool": ("video_understanding",),
+    "generate_image tool": ("generate_image",),
+    "generate_video tools": ("generate_video", "check_video_status"),
+    "generate_visual tool": ("generate_visual",),
+}
+MULTIMODAL_TOOL_NAMES = frozenset(
+    name for names in MULTIMODAL_TOOL_GROUPS.values() for name in names
+)
+
+
 def _parse_bool(val: Any, default: bool = False) -> bool:
     if val is None:
         return default
@@ -115,6 +128,18 @@ def multimodal_model_enabled(
 
     # Deterministic compatibility for workspaces created before explicit flags.
     return complete_multimodal_model_configured(config_base, model_type)
+
+
+def get_enabled_multimodal_model_config(
+    config_base: dict[str, Any], model_type: str,
+) -> dict[str, Any]:
+    """Return the configured model only when the tool capability is ready."""
+    if not (
+        multimodal_model_enabled(config_base, model_type)
+        and complete_multimodal_model_configured(config_base, model_type)
+    ):
+        return {}
+    return _get_model_config(config_base, model_type)
 
 
 def _get_embed_model_name(embed_cfg: dict[str, Any], model_type: str) -> str:

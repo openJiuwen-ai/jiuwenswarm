@@ -1,7 +1,9 @@
 # Slash 命令速查表
 
-本文档按**解析位置**拆分：`TUI 本地解析` 与 `Gateway / Agent 侧解析`。  
+本文档按**入口与解析位置**拆分：`TUI 本地解析`、`Web 本地解析` 与 `Gateway / Agent 侧解析`。
 用于快速查阅当前行为，最终实现以代码为准。
+
+已到达 AgentServer 的聊天文本沿用 0.2.8 的规则：原生命令和扩展均未接管的 `/名称` 或 `/名称 正文` 保留原文交给 Agent，包括定时任务正文；是否使用相应技能由 Agent 处理。已识别命令仍按各自语法处理参数，不能将所有带正文的命令都视为普通消息。此规则不改变 TUI/Gateway 的前置命令路由或独立 `command.*` 请求。
 
 ---
 
@@ -43,6 +45,56 @@
 | `/swarmflows` | 全屏 SwarmFlow 运行树查看器（别名 `/swarmworkflows`，同上） |
 
 > 说明：本页的 `/mode` 与 `/switch` 以 Gateway 受控通道行为为主。TUI 本地命令另支持 `/mode plan`、`/mode team.normal`，详见 [TUI 使用指南](TUI使用指南.md)。
+
+### Web 本地解析（输入框命令）
+
+单 Agent 普通聊天输入框沿用 0.2.8 的既有控制语义；功能可用性仍受当前模式与版本配置约束。
+
+| 命令 | 不带正文 | 带非空正文 |
+| --- | --- | --- |
+| `/fork` | 复制并切换到会话副本，需要已有会话 | 保留原文作为普通消息，不将正文作为分支名称 |
+| `/plan` | 切换 Plan 开关，下一条消息使用相应状态 | 保留原文作为普通消息，不因前缀自动开启 Plan |
+| `/compact` | 压缩当前会话上下文，需要已有会话 | 仍执行压缩，忽略正文 |
+| `/goal` | 打开目标标签，下一条消息作为目标正文 | 精确的 pause/resume/clear 控制目标；set 后正文或其他参数设置目标；get/stop 也作为目标正文 |
+| `/persist` | 欢迎页提示缺少任务；已有会话提示只能在创建时开启 | 欢迎页创建 Persist 会话并提交去掉前缀的任务；已有会话拒绝修改 |
+
+忙态、目标互斥、覆盖确认或参数错误导致命令被拦截时，不自动回退为普通消息。
+Team 输入框不执行上述本地控制，但欢迎页的 `/persist` 仍会被会话创建流程识别。
+定时任务或 API 直接提交原始 query 不经过输入框；这些名称未被后端原生处理器或扩展接管时仍是普通消息。
+扩展注册的自定义命令则按其匹配条件执行；有效接管即使没有文字返回，也不会再启动普通 Agent 轮次。
+
+在单 Agent 模式的输入框输入 `/extension`，可管理 V2 扩展包。
+新建对话后即可使用，无需先发送聊天消息。
+命令由浏览器解析后直接调用管理接口，不作为普通对话交给模型。
+本入口暂不接入 TUI、IM 和 Team 会话。
+
+| 命令 | 说明 |
+| --- | --- |
+| `/extension` | 显示用法 |
+| `/extension install <ZIP 文件的绝对路径>` | 安装一个 ZIP 扩展包，成功后显示 package_id、版本和安装目录 |
+| `/extension query [package_id]` | 查询全部或指定包，显示 package_id、版本、状态和安装目录 |
+| `/extension uninstall <package_id>` | 卸载指定包并删除安装副本 |
+| `/extension reload <package_id>` | 从安装副本热重载，不先卸载 |
+
+例如，先安装并查询：
+
+```text
+/extension install "D:\extension packages\demo.zip"
+/extension query demo.pkg
+```
+
+安装只接受现有 `.zip` 文件的绝对路径，不接受目录。支持直接粘贴含空格的路径，也兼容外层引号。
+这是按路径读取文件，不会通过浏览器上传文件；远程部署时，需要先将 ZIP 放到运行服务能读取的位置。
+AgentServer 扩展包安装成功后，已打开会话中的 WebUI 槽位会自动重新就绪，显示插件界面无需手动刷新网页。
+安装成功后，按响应中的“安装目录”修改代码，再执行 `/extension reload demo.pkg`。
+安装位置由 `config.yaml` 的 `extensions.install_dir` 决定，默认是
+`~/.jiuwenswarm/extension_pkgs/<package_id>/<version>/`，以响应的实际路径为准。
+修改最初的 ZIP 不会改变安装副本。启动只加载配置安装目录中的包，不再自动安装源码中的示例包。
+
+卸载会删除安装副本，需要保留的修改请先保存。`package_id` 是查询结果中明确标注的扩展包标识，
+卸载和重载时使用该值。它由 1～128 个字符组成，以英文字母或数字开头，只允许英文字母、数字、
+点、下划线和连字符，不允许空格或连续两个点；它与包内扩展单元的 ID 不同。
+操作失败时展示错误原因；结果未确认或超时时先查询核对，不自动重复操作。
 
 ### Gateway / Agent 侧解析（受控通道）
 
@@ -669,7 +721,7 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 
 - **范围**：仅复用 / 质量 / 效率。安全漏洞（注入、XSS、硬编码密钥、鉴权缺陷等）**不在范围内**，此处既不修复也不报告；请用 `/security-review` 获取只读的安全审查报告。
 - **别名**：无。
-- **适用模式**：**仅 `code.*`**。非 code 模式下提示先执行 `/mode code`。
+- **适用模式**：**仅编码环境**。TUI 非编码会话需先执行 `/new --code [目录]` 新建编码会话，再运行 `/simplify`；原会话仍保留，可通过 `/resume` 恢复。
 - **解析位置**：TUI 本地（非 Gateway 受控通道），IM 不可用。
 
 #### 用法
@@ -805,6 +857,9 @@ TUI 通过 `hooks.list` RPC 请求 Gateway，Gateway 从 `config.yaml` 的 `hook
 
 #### Hooks 概念速览
 
+用户配置的工具 hooks 也适用于子 Agent 和 swarm 成员的工具调用。
+此时 hook 输入包含子 Agent 的 `session_id` 和 `subagent_type`（未命名的 swarm 成员使用 `"swarm_member"`）。
+
 Hooks 是在特定事件触发时自动执行的扩展逻辑，支持以下 17 种事件：
 
 | 事件 | 执行层 | 触发时机 |
@@ -835,6 +890,7 @@ Hooks 是在特定事件触发时自动执行的扩展逻辑，支持以下 17 �
 | `prompt` | 调用 LLM 审查。模板中 `$ARGUMENTS` 替换为 JSON 上下文，`$TOOL_NAME` 替换为工具名。LLM 响应中的 JSON `decision: "block"` 可阻断。 | `prompt`、`timeout`（默认 15s）、`model` |
 
 - **阻断行为**：退出码 2（command）或 `decision: "block"`（prompt）会阻止当前操作（如跳过工具调用），并将原因反馈给模型。
+- **PreToolUse 终止**：阻断时跳过该工具及同批尚未开始执行的工具（包括审批恢复后的调用），将原因保留在工具消息并作为最终响应返回，结束当前 Agent 执行及任务循环，不再调用模型自动重试。Goal 轮次（包括其审批恢复）被阻断时，会将原 Goal 标记为 `blocked` 并清除其排队的续跑任务，需解决 Hook 限制后显式恢复。被跳过工具的 `PostToolUse` 不会执行；用户仍可发起新的请求。已经开始执行的其他并行工具不会被撤销。
 - **输入修改**：PreToolUse hook 可通过 stdout JSON 的 `modifiedInput` 字段修改工具输入参数。
 - **附加上下文**：可通过 stdout JSON 的 `additionalContext` 字段注入额外信息到工具结果或模型上下文。
 - **全局开关**：`config.yaml` 中 `hooks.disable_all_hooks: true` 可禁用所有 hooks。

@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from jiuwenswarm.common.e2a.constants import (
+from e2a.constants import (
     E2A_RESPONSE_STATUS_SUCCEEDED,
     E2A_WIRE_INTERNAL_METADATA_KEYS,
     E2A_WIRE_SERVER_PUSH_KEY,
 )
-from jiuwenswarm.common.e2a.models import E2AProvenance, E2AResponse, IdentityOrigin, utc_now_iso
-from jiuwenswarm.common.e2a.wire_codec import encode_agent_chunk_for_wire
+from e2a.models import E2AProvenance, E2AResponse, IdentityOrigin, utc_now_iso
+from e2a.wire_codec import encode_agent_chunk_for_wire
 from jiuwenswarm.common.schema.agent import AgentResponseChunk
 
 _CONVERTER = "jiuwenswarm.server.gateway_push.wire:build_server_push_wire"
@@ -53,6 +53,7 @@ def build_server_push_wire(msg: dict[str, Any]) -> dict[str, Any]:
         channel_id=str(msg.get("channel_id", "")),
         payload=msg.get("payload"),
         is_complete=bool(msg.get("is_complete", False)),
+        agent_ref=msg.get("agent_ref"),
     )
     wire = encode_agent_chunk_for_wire(
         chunk,

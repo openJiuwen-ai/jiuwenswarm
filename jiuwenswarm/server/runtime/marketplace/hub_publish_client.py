@@ -18,11 +18,14 @@ from urllib.parse import urlparse
 
 import httpx
 
+from jiuwenswarm.server.runtime.marketplace.asset_publish_context import publish_traceparent
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
+    APP_UPLOAD_BODY_BYTES,
     PublishIdentity,
     PublishProtocolError,
     PublishResult,
 )
+from jiuwenswarm.server.runtime.marketplace.hub_asset_port import hub_tls_verification_enabled
 from jiuwenswarm.server.runtime.marketplace.hub_client import HttpHubTransport
 from jiuwenswarm.server.runtime.marketplace.hub_publish_port import parse_publish_result
 
@@ -86,12 +89,16 @@ class PublishRequest:
     version_desc: str = ""
     visibility: Literal["public", "private"] = "public"
     force: bool = False
+    transport_profile: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.identity, PublishIdentity) or not isinstance(
-            self.artifact_path, Path
-        ):
+        if not isinstance(self.identity, PublishIdentity) or not isinstance(self.artifact_path, Path):
             raise ValueError("Invalid prepared artifact")
+        if self.identity.kind == "skillpack":
+            if self.transport_profile not in {"legacy_skill_v1", "native_skillpack_v1"}:
+                raise ValueError("SkillPack requires an explicit transport profile")
+        elif self.transport_profile is not None:
+            raise ValueError("Only SkillPack may select a transport profile")
         if not isinstance(self.artifact_sha256, str) or not re.fullmatch(
             r"[0-9a-f]{64}", self.artifact_sha256
         ):
@@ -117,6 +124,16 @@ class PublishRequest:
                 raise ValueError("Invalid or oversized metadata")
 
 
+_MAX_ERROR_MESSAGE = 300
+
+
+def _safe_error_message(value: object) -> str:
+    """Keep one short line of Hub-provided guidance; never retain a raw body."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:_MAX_ERROR_MESSAGE]
+
+
 class PublishUploadError(RuntimeError):
     """Safe local error; raw response bodies and credentials are never retained."""
 
@@ -127,12 +144,14 @@ class PublishUploadError(RuntimeError):
         http_status: int | None = None,
         outcome_unknown: bool = False,
         retry_after: int | None = None,
+        message: str = "",
     ) -> None:
         super().__init__(code)
         self.code = code
         self.http_status = http_status
         self.outcome_unknown = outcome_unknown
         self.retry_after = retry_after
+        self.message = message
 
 
 class HubPublishClient:
@@ -191,7 +210,8 @@ class HubPublishClient:
                 raise PublishUploadError("artifact_changed")
             if not stat.S_ISREG(file_stat.st_mode):
                 raise PublishUploadError("invalid_artifact")
-            if file_stat.st_size > self.max_zip_bytes:
+            zip_limit = APP_UPLOAD_BODY_BYTES if request.identity.kind == "app" else self.max_zip_bytes
+            if file_stat.st_size > zip_limit:
                 raise PublishUploadError("file_too_large")
             digest = hashlib.sha256()
             first = True
@@ -229,6 +249,10 @@ class HubPublishClient:
             "visibility": request.visibility,
             "force": str(request.force).lower(),
         }
+        if request.identity.kind == "app":
+            # Hub reads these fields from the app's plugin.yaml and normalizes its tags.
+            for name in ("display_name", "description", "tags"):
+                fields.pop(name)
         if request.identity.target_asset_id is not None:
             fields["plugin_id"] = request.identity.target_asset_id
         boundary = secrets.token_hex(24)
@@ -246,6 +270,9 @@ class HubPublishClient:
             ).encode()
         )
         suffix = f"\r\n--{boundary}--\r\n".encode()
+        body_size = len(prefix) + size + len(suffix)
+        if request.identity.kind == "app" and body_size > APP_UPLOAD_BODY_BYTES:
+            raise PublishUploadError("file_too_large")
 
         async def content():
             yield prefix
@@ -269,13 +296,23 @@ class HubPublishClient:
             "Accept-Encoding": "identity",
             "X-Checksum-SHA256": request.artifact_sha256,
             "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Content-Length": str(len(prefix) + size + len(suffix)),
+            "Content-Length": str(body_size),
         }
         if auth.oauth_provider:
             headers["X-OAuth-Provider"] = auth.oauth_provider
+        keycloak = auth.oauth_provider == "keycloak"
+        traceparent = publish_traceparent()
+        if traceparent:
+            headers["traceparent"] = traceparent
+        verify_tls = (
+            request.identity.kind not in {"skill", "skillpack"} or hub_tls_verification_enabled()
+        )
         try:
             async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=False, transport=self._transport
+                timeout=self.timeout,
+                verify=verify_tls,
+                follow_redirects=False,
+                transport=self._transport,
             ) as client:
                 async with client.stream(
                     "POST",
@@ -304,7 +341,7 @@ class HubPublishClient:
                                 outcome_unknown=True,
                             )
                         raw.extend(chunk)
-                    return self._parse_response(response, raw, request)
+                    return self._parse_response(response, raw, request, keycloak=keycloak)
         except httpx.RequestError:
             raise PublishUploadError(
                 "upload_outcome_unknown", outcome_unknown=True
@@ -312,18 +349,26 @@ class HubPublishClient:
 
     @staticmethod
     def _parse_response(
-        response: httpx.Response, raw: bytearray, request: PublishRequest
+        response: httpx.Response, raw: bytearray, request: PublishRequest, *, keycloak: bool = False
     ) -> PublishResult:
         status = response.status_code
         if status != 200:
             code = "hub_request_failed"
+            message = ""
             try:
                 detail = json.loads(raw).get("detail", {})
                 candidate = detail.get("error")
                 if isinstance(candidate, str) and candidate in _KNOWN_ERRORS:
                     code = candidate
+                elif not keycloak:
+                    # Only an unrecognized rejection name needs the Hub's own guidance:
+                    # known codes already have curated local text, and their message may
+                    # carry user-specific data that must not be retained.
+                    message = _safe_error_message(detail.get("message"))
             except (ValueError, AttributeError, TypeError, RecursionError):
                 pass
+            if keycloak:
+                code = {401: "auth_required", 403: "publish_forbidden"}.get(status, code)
             retry = response.headers.get("Retry-After", "")
             retry_after = (
                 int(retry)
@@ -335,6 +380,7 @@ class HubPublishClient:
                 http_status=status,
                 outcome_unknown=status == 408 or not 400 <= status < 500,
                 retry_after=retry_after,
+                message=message,
             ) from None
         try:
             payload = json.loads(raw)
@@ -344,6 +390,7 @@ class HubPublishClient:
                 payload.get("data"),
                 request.identity,
                 expected_visibility=request.visibility,
+                transport_profile=request.transport_profile,
             )
         except (ValueError, TypeError, AttributeError, RecursionError):
             raise PublishUploadError(

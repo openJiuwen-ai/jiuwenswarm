@@ -11,6 +11,8 @@ copying + enable flipping is exercised for real.
 from __future__ import annotations
 
 import shutil
+import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,8 +24,10 @@ from jiuwenswarm.server.runtime.mcp.cli_driver import (
     CliManifest,
     CommandResult,
     ERR_BINARY_NOT_FOUND,
+    ERR_INSTALL_SCRIPT_DEP,
     _extract_url,
     _is_binary_not_found,
+    _is_powershell_script_dep,
     _parse_version,
     _pin_init_command,
     _safe_split_command,
@@ -319,6 +323,28 @@ class TestCliDriverInstall:
         assert res.error_kind == ""
         assert "ETIMEDOUT" in res.error
 
+    def test_install_powershell_script_dep_classified(self) -> None:
+        """npm postinstall could not spawn powershell → error_kind=
+        install_script_dep, surfacing the real cause (missing PowerShell)
+        instead of a misleading MCP_CLI_INCOMPLETE / MCP_RUNTIME_MISSING."""
+        runner = _FakeRunner({
+            "lark-cli.cmd --version": CommandResult(
+                "lark-cli.cmd --version", -1, stderr="not found",
+                error_kind=ERR_BINARY_NOT_FOUND,
+            ),
+            "npm install -g @larksuite/cli": CommandResult(
+                "npm install -g @larksuite/cli", 1,
+                stderr="npm ERR! command failed\nnpm ERR! spawn powershell.exe ENOENT",
+            ),
+        })
+        drv = CliDriver("feishu", _mkmanifest(), runner)
+        res = drv.install()
+        assert res.version_ok is False
+        assert res.error_kind == ERR_INSTALL_SCRIPT_DEP
+        # The post-init version probe (binary missing) must NOT override the
+        # install script's own diagnosis.
+        assert "powershell" in res.error
+
 class TestCliDriverAuth:
     def test_auth_step_skipif_skips(self) -> None:
         runner = _FakeRunner({
@@ -344,6 +370,88 @@ class TestCliDriverAuth:
         r = drv.auth_step(99)
         assert r.succeeded is False
         assert "out of range" in r.error
+
+
+def _mk_tmeet_manifest() -> CliManifest:
+    """tmeet-style: authUrlDomain without authWaitForExit."""
+    return CliManifest(
+        runtime_type="node",
+        init_cmd="npm install -g @tencentcloud/tmeet@1.0.15",
+        version_cmd="tmeet.cmd --version",
+        min_version="1.0.15",
+        auth_steps=[
+            {
+                "command": {"win32": "tmeet.cmd auth login"},
+                "authUrlDomain": "meeting.tencent.com",
+            },
+        ],
+        status_cmd="tmeet.cmd auth status",
+        status_match_str="Logged in",
+    )
+
+
+class TestCliDriverAuthUrlDomain:
+    def test_domain_step_starts_non_blocking(self) -> None:
+        """A domain step must not run on the blocking runner."""
+        runner = _FakeRunner({})
+        out = "open https://meeting.tencent.com/auth?code=abc to authorize"
+        proc = _FakeAuthProc(out)
+        drv = CliDriver("tmeet", _mk_tmeet_manifest(), runner, proc_runner=lambda cmd: (proc, out))
+        r = drv.auth_step(0)
+        assert runner.calls == []
+        assert r.succeeded is True
+        assert r.needs_user_action is True
+        assert r.auth_url == "https://meeting.tencent.com/auth?code=abc"
+
+    def test_url_printed_just_before_exit_is_captured(self, tmp_path: Path) -> None:
+        """The drain thread is joined after the exit, so the final line is kept."""
+        script = tmp_path / "print_and_exit.py"
+        script.write_text(
+            "print('open https://meeting.tencent.com/auth?code=xyz', flush=True)\n",
+            encoding="utf-8",
+        )
+        cmd = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+        drv = CliDriver("tmeet", _mk_tmeet_manifest(), _FakeRunner({}))
+        r = drv._start_auth_proc(0, cmd, "meeting.tencent.com")
+        assert r.auth_url == "https://meeting.tencent.com/auth?code=xyz"
+
+    def test_domain_step_waits_past_the_default_window(self, tmp_path: Path, monkeypatch) -> None:
+        """A slow first run still gets its URL: domain steps use the longer window."""
+        script = tmp_path / "slow_login.py"
+        script.write_text(
+            "import time\ntime.sleep(0.6)\n"
+            "print('open https://meeting.tencent.com/auth?code=slow', flush=True)\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        cmd = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+        manifest = _mk_tmeet_manifest()
+        manifest.auth_steps[0]["command"] = {"win32": cmd, "linux": cmd, "darwin": cmd}
+        monkeypatch.setattr(cli_driver, "_AUTH_URL_WAIT_S", 0.1)
+        monkeypatch.setattr(cli_driver, "_AUTH_URL_WAIT_DOMAIN_S", 3.0)
+        drv = CliDriver("tmeet", manifest, _FakeRunner({}))
+        try:
+            r = drv.auth_step(0)
+        finally:
+            cli_driver.cancel_pending_auth_proc("tmeet")
+        assert r.auth_url == "https://meeting.tencent.com/auth?code=slow"
+
+    def test_silent_login_returns_within_the_url_wait(self, tmp_path: Path, monkeypatch) -> None:
+        """A silent login must not block past _AUTH_URL_WAIT_S."""
+        script = tmp_path / "silent_login.py"
+        script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        cmd = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+        monkeypatch.setattr(cli_driver, "_AUTH_URL_WAIT_S", 0.3)
+        drv = CliDriver("tmeet", _mk_tmeet_manifest(), _FakeRunner({}))
+        started = time.monotonic()
+        try:
+            r = drv._start_auth_proc(0, cmd, "meeting.tencent.com")
+        finally:
+            cli_driver.cancel_pending_auth_proc("tmeet")
+        assert time.monotonic() - started < 5
+        assert r.succeeded is True
+        assert r.needs_user_action is True
+        assert r.auth_url is None
 
 
 class TestCliDriverStatus:
@@ -716,6 +824,17 @@ class TestBinaryNotFoundDetection:
     def test_generic_oserror_not_binary_missing(self) -> None:
         assert _is_binary_not_found(OSError("broken pipe")) is False
 
+    def test_powershell_script_dep_patterns(self) -> None:
+        assert _is_powershell_script_dep("npm ERR! spawn powershell.exe ENOENT")
+        assert _is_powershell_script_dep(
+            "'powershell' is not recognized as an internal or external command"
+        )
+        # Generic ENOENT / network errors must NOT be classified as a
+        # PowerShell dependency.
+        assert not _is_powershell_script_dep("npm ERR! spawn dws.cmd ENOENT")
+        assert not _is_powershell_script_dep("npm ERR! code ETIMEDOUT registry timeout")
+        assert not _is_powershell_script_dep("")
+
 
 class TestClassifyInstallFailure:
     """_classify_install_failure maps an InstallResult onto a CliConnectError
@@ -764,6 +883,16 @@ class TestClassifyInstallFailure:
             "dingtalk", self._mk(error="request failed: ECONNREFUSED 127.0.0.1:443"),
         )
         assert exc.code == CODE_INSTALL_NETWORK
+
+    def test_script_dep_maps_to_install_script_dep(self) -> None:
+        from jiuwenswarm.server.runtime.mcp.registry import CODE_INSTALL_SCRIPT_DEP, _classify_install_failure
+        exc = _classify_install_failure(
+            "dingtalk",
+            self._mk(error="npm ERR! spawn powershell.exe ENOENT",
+                     error_kind="install_script_dep"),
+        )
+        assert exc.code == CODE_INSTALL_SCRIPT_DEP
+        assert exc.install_cmd == "npm install -g dingtalk-workspace-cli"
 
     def test_other_failure_maps_to_cli_incomplete(self) -> None:
         from jiuwenswarm.server.runtime.mcp.registry import (

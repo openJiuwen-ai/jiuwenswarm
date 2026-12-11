@@ -79,11 +79,13 @@ def _pick_level(global_lv: str | None, user_lv: str | None, session_lv: str | No
     for lv in (global_lv, user_lv):
         if lv == "deny":
             return "deny"
+    if session_lv == "allow":
+        return "allow"
+    if user_lv == "allow":
+        return "allow"
     for lv in (global_lv, user_lv):
         if lv == "ask":
             return "ask"
-    if session_lv == "allow" and global_lv not in ("deny", "ask") and user_lv not in ("deny", "ask"):
-        return "allow"
     for lv in (global_lv, user_lv, session_lv):
         if lv == "allow":
             return "allow"
@@ -101,17 +103,21 @@ def _merge_list_of_dicts(*layers: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
-# P1 product table. Later modes overlay action from a mode-specific map.
-# Catalog builtins already carry YAML default action; this only fills host rules.
-_P1_SEVERITY_TO_ACTION = {
-    "LOW": "allow",
-    "MEDIUM": "allow",
-    "HIGH": "ask",
-    "CRITICAL": "deny",
-}
+def _apply_product_p1_rule_actions(
+    rules: list[dict[str, Any]],
+    *,
+    permission_mode: Any = None,
+) -> list[dict[str, Any]]:
+    """Fill host rules missing ``action`` via severity + ``permission_mode``.
 
+    Catalog builtins already carry YAML default action; this only fills host
+    rules. Mapping lives in agent-core ``severity_to_action`` (required by the
+    openjiuwen pin); ImportError must surface rather than silently widen.
+    """
+    from openjiuwen.harness.security.permission_engine.toolguard.severity_mapping import (
+        severity_to_action,
+    )
 
-def _apply_product_p1_rule_actions(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     filled: list[dict[str, Any]] = []
     for rule in rules:
         if not isinstance(rule, dict):
@@ -121,8 +127,7 @@ def _apply_product_p1_rule_actions(rules: list[dict[str, Any]]) -> list[dict[str
         if isinstance(action, str) and action.strip():
             filled.append(item)
             continue
-        sev = str(item.get("severity") or "").strip().upper()
-        mapped = _P1_SEVERITY_TO_ACTION.get(sev)
+        mapped = severity_to_action(item.get("severity"), permission_mode)
         if mapped:
             item["action"] = mapped
         filled.append(item)
@@ -234,6 +239,21 @@ def _fail_closed(reason: str, enabled: bool) -> dict[str, Any]:
     }
 
 
+def compose_installed_permissions(global_permissions: dict[str, Any], *, session_id: str | None,
+                                  auto_mode: bool) -> dict[str, Any]:
+    """Compose the installed global policy with current user and session rules."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
+        permission_storage_lock, read_permission_layers_locked,
+    )
+
+    with permission_storage_lock(session_id):
+        _, user, session = read_permission_layers_locked(session_id, global_permissions=global_permissions)
+        return compose_host_effective_permissions(
+            global_permissions=global_permissions, user_permissions=user,
+            session_permissions=session, session_id=session_id, auto_mode=auto_mode,
+        )
+
+
 def compose_host_effective_permissions(
     *,
     global_permissions: dict[str, Any] | None = None,
@@ -241,11 +261,28 @@ def compose_host_effective_permissions(
     session_permissions: dict[str, Any] | None = None,
     session_id: str | None = None,
     agent_permissions: dict[str, Any] | None = None,
+    auto_mode: bool = False,
 ) -> dict[str, Any]:
-    """Effective = Global ⊕ User ⊕ Session. ``agent_permissions`` is ignored in P1."""
+    """Effective = Global ⊕ User ⊕ Session. ``agent_permissions`` is ignored in P1.
+
+    Whole-tool deny still wins. User allow relaxes Global ask; Session allow
+    relaxes User/Global ask. Session deny/ask fields are dropped.
+    """
     _ = (session_id, agent_permissions)
     try:
         g = _as_dict(global_permissions)
+        if auto_mode:
+            from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
+                normalize_permissions_for_runtime,
+            )
+
+            g = normalize_permissions_for_runtime(compose_host_effective_permissions(
+                global_permissions=g,
+            ))
+            # The engine projection is authoritative after normalization. Old
+            # list mirrors must not turn its ASK back into ALLOW during compose.
+            for key in ("allow_tools", "ask_tools", "deny_tools"):
+                g.pop(key, None)
         u = _as_dict(user_permissions)
         s = {
             k: v
@@ -282,7 +319,8 @@ def compose_host_effective_permissions(
         if "enabled" not in out:
             out["enabled"] = False
         out["rules"] = _apply_product_p1_rule_actions(
-            _merge_list_of_dicts(g.get("rules"), u.get("rules"), s.get("rules"))
+            _merge_list_of_dicts(g.get("rules"), u.get("rules"), s.get("rules")),
+            permission_mode=out.get("permission_mode"),
         )
         out["approval_overrides"] = _merge_list_of_dicts(
             g.get("approval_overrides"),

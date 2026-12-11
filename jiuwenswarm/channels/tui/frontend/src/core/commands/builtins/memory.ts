@@ -32,6 +32,10 @@ interface MemoryEditResult {
 
 interface MemoryStatusResult {
   current_mode: string;
+  document_root?: string;
+  document_error?: string;
+  project?: string;
+  team?: string;
   storage_mode: string;
   engine: string;
   enabled: boolean;
@@ -54,7 +58,7 @@ interface MemoryStatusResult {
   project_memory?: {
     files_count: number;
     total_chars: number;
-    max_chars: number;
+    max_chars?: number;
     project_dir?: string;
   };
   coding_memory?: {
@@ -83,6 +87,7 @@ interface MemoryToggleResult {
 
 interface MemoryOpenResult {
   memory_dir: string;
+  directories?: { label: string; path: string }[];
   project_memory_dir: string;
   project_dir?: string;
   coding_memory_dir?: string;
@@ -239,9 +244,6 @@ function discoverMemoryFilesFromFs(cwd: string): MemoryFile[] {
 }
 
 function modeToShort(mode: string): string {
-  // 新三段命名 agent.code.* / team.code.* 也是 code profile；agent.work.* 归到 canonical "agent"。
-  if (mode.startsWith("code") || mode.startsWith("agent.code") || mode.startsWith("team.code")) return "code";
-  if (mode.startsWith("agent")) return "agent";
   return mode;
 }
 
@@ -251,8 +253,8 @@ export async function collectOrderedMemoryFiles(
   ctx: import("../types.js").CommandContext,
   mode: string,
 ): Promise<{ files: MemoryFile[]; userMemoryPath: string; gitRoot: string | null; projectDir: string }> {
-  const projectDir = ctx.getCurrentProjectDir();
-  const listPayload = await ctx.request<{ files: MemoryFile[] }>("memory.list", { mode });
+  const listPayload = await ctx.request<{ files: MemoryFile[]; project_dir?: string }>("memory.list", { mode });
+  const projectDir = listPayload.project_dir || ctx.getCurrentProjectDir() || process.cwd();
   const files = listPayload.files ?? [];
 
   // Frontend-side unguarded traversal to fill gaps
@@ -326,6 +328,7 @@ export async function collectOrderedMemoryFiles(
   if (!userMemoryFile) {
     orderedFiles.push(probeFile(userMemoryPath, "JIUWENSWARM.md", "user"));
   }
+  orderedFiles.unshift(...files.filter((file) => file.kind === "profile" || file.kind.startsWith("document_")));
   return { files: orderedFiles, userMemoryPath, gitRoot, projectDir };
 }
 
@@ -616,6 +619,10 @@ async function showMemoryStatus(
     items.push({ label: "Current Mode", value: payload.current_mode });
     items.push({ label: "Storage Mode", value: payload.storage_mode });
     items.push({ label: "Engine", value: payload.engine });
+    if (payload.document_error) items.push({ label: "Documents unavailable", value: payload.document_error });
+    if (payload.document_root) items.push({ label: "Document Root", value: payload.document_root });
+    if (payload.project) items.push({ label: "Memory Project", value: payload.project });
+    if (payload.team) items.push({ label: "Memory Team", value: payload.team });
 
     // 开关值行：镜像当前 mode 的 toggle 集合（registry 单一数据源）
     for (const t of togglesForMode(mode)) {
@@ -656,7 +663,7 @@ async function showMemoryStatus(
       });
       items.push({
         label: "Project Memory Chars",
-        value: `${payload.project_memory.total_chars} / ${payload.project_memory.max_chars}`,
+        value: String(payload.project_memory.total_chars),
       });
       if (payload.project_memory.project_dir) {
         items.push({
@@ -726,7 +733,7 @@ async function showMemoryStatus(
 // ---- MemoryActionRegistry: 单一数据源（按 mode 过滤）----
 // 消除 TOGGLE_KEYS(4) 与 toggle completion(3) 漂移；开关集合按 mode 自适应。
 // agent mode: memory_enabled / memory_forbidden_enabled
-// code mode:  memory_enabled / auto_coding_memory / memory_forbidden_enabled
+// Native Code also retains its existing automatic extraction switch.
 
 type MemoryModeCategory = "agent" | "code";
 
@@ -743,8 +750,7 @@ const TOGGLE_DEFS: ToggleDef[] = [
     key: "memory_enabled",
     label: "Memory",
     modes: ["agent", "code"],
-    getConfigPath: (mode) =>
-      mode === "code" ? "modes.code.memory.enabled" : `modes.agent.${mode}.memory.enabled`,
+    getConfigPath: () => "Current session: agent-memory-plugin",
     readValue: (p) => p.enabled,
   },
       // {
@@ -755,13 +761,6 @@ const TOGGLE_DEFS: ToggleDef[] = [
       //   readValue: (p) => p.proactive,
       // },
   {
-    key: "auto_coding_memory",
-    label: "Auto coding memory",
-    modes: ["code"],
-    getConfigPath: () => "modes.code.memory.auto_coding_memory",
-    readValue: (p) => p.auto_coding_memory ?? false,
-  },
-  {
     key: "memory_forbidden_enabled",
     label: "Forbidden filter",
     modes: ["agent", "code"],
@@ -771,12 +770,20 @@ const TOGGLE_DEFS: ToggleDef[] = [
 ];
 
 function modeCategory(shortMode: string): MemoryModeCategory {
-  return shortMode === "code" ? "code" : "agent";
+  return shortMode.includes(".code.") || shortMode.startsWith("code") ? "code" : "agent";
 }
 
-function togglesForMode(shortMode: string): ToggleDef[] {
+function togglesForMode(shortMode: string, engine = "jiuwen"): ToggleDef[] {
   const cat = modeCategory(shortMode);
-  return TOGGLE_DEFS.filter((t) => t.modes.includes(cat));
+  const defs = [...TOGGLE_DEFS];
+  if (engine !== "jiuwen") {
+    defs[0] = { ...defs[0], getConfigPath: () => `modes.${cat}.memory.enabled` };
+    defs.splice(1, 0, {
+      key: "auto_coding_memory", label: "Auto coding memory", modes: ["code"],
+      getConfigPath: () => "modes.code.memory.auto_coding_memory", readValue: (p) => !!p.auto_coding_memory,
+    });
+  }
+  return defs.filter((t) => t.modes.includes(cat));
 }
 
 async function toggleMemory(
@@ -799,10 +806,10 @@ async function showToggleList(
   const mode = modeToShort(ctx.mode);
   try {
     const payload = await ctx.request<MemoryStatusResult>("memory.status", {
-      mode,
+      mode, selection_only: true,
     });
 
-    const items = togglesForMode(mode).map((t) => {
+    const items = togglesForMode(mode, payload.engine).map((t) => {
       const current = t.readValue(payload);
       return {
         label: t.key,
@@ -838,7 +845,8 @@ async function toggleByKey(
   key: string,
 ): Promise<void> {
   const mode = modeToShort(ctx.mode);
-  const defs = togglesForMode(mode);
+  const status = await ctx.request<MemoryStatusResult>("memory.status", { mode, selection_only: true });
+  const defs = togglesForMode(mode, status.engine);
   const validKeys = defs.map((t) => t.key);
   if (!validKeys.includes(key)) {
     ctx.addItem(
@@ -887,6 +895,9 @@ async function openMemoryDir(
       options.push({ label: "Coding Memory Dir", value: payload.coding_memory_dir });
     }
     options.push({ label: "Project Dir", value: payload.project_memory_dir });
+    for (const directory of payload.directories ?? []) {
+      options.push({ label: directory.label, value: directory.path });
+    }
     if (payload.project_dir) {
       options.push({ label: "User Project Dir", value: payload.project_dir });
     }
@@ -1025,7 +1036,11 @@ export function createMemoryCommand(): SlashCommand {
         action: async (ctx, args) => {
           await toggleMemory(ctx, args);
         },
-        completion: async (ctx) => togglesForMode(modeToShort(ctx.mode)).map((t) => t.key),
+        completion: async (ctx) => {
+          const mode = modeToShort(ctx.mode);
+          const status = await ctx.request<MemoryStatusResult>("memory.status", { mode, selection_only: true });
+          return togglesForMode(mode, status.engine).map((t) => t.key);
+        },
       },
       {
         name: "open",

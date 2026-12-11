@@ -1,7 +1,7 @@
 .asset-publish-drawer {
   width: min(550px, 100vw);
   height: 100%;
-  background: var(--color-surface-panel);
+  background: var(--color-surface-popover);
   color: var(--color-text-primary);
   border-left: 1px solid var(--color-border-default);
   display: flex;
@@ -9,6 +9,27 @@
   box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
   font-size: 14px;
   line-height: 20px;
+}
+
+.asset-publish-pack-members {
+  margin-block: 16px;
+  padding: 16px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+}
+
+.asset-publish-pack-members ul {
+  list-style: none;
+  padding: 0;
+}
+
+.asset-publish-pack-members li {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.asset-publish-pack-members li:last-child {
+  border-bottom: 0;
 }
 
 .asset-publish-drawer button:not([data-testid='asset-publish-close']) {
@@ -59,6 +80,17 @@
   color: var(--color-feedback-danger);
   font-size: 12px;
   line-height: 18px;
+}
+
+/* The app version is registered locally; make the locked field self-evident. */
+.asset-publish-drawer .ui-input:read-only {
+  color: var(--color-text-tertiary);
+  background: var(--color-surface-muted);
+  cursor: default;
+}
+
+.asset-publish-drawer .ui-input:read-only:hover {
+  border-color: var(--color-border-input-strong);
 }
 
 .asset-publish-checkbox {
@@ -139,6 +171,38 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.asset-publish-resource-summary[data-variant='app'] {
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+}
+.asset-publish-resource-summary[data-variant='app'] .asset-publish-resource-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+}
+.asset-publish-resource-summary[data-variant='app'] .asset-publish-resource-copy {
+  flex: 1;
+  gap: 6px;
+}
+.asset-publish-resource-summary[data-variant='app'] .asset-publish-resource-copy strong {
+  font-size: 18px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.asset-publish-resource-summary[data-variant='app'] .asset-publish-resource-meta:empty {
+  display: none;
+}
+.asset-publish-resource-summary[data-variant='app'] .asset-publish-resource-description {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .asset-publish-account-card {
   position: relative;
   display: grid;
@@ -172,6 +236,11 @@
   background: transparent;
   color: var(--color-link, var(--color-control-emphasis));
   font-size: 12px;
+}
+.asset-publish-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .asset-publish-provider-options,
 .asset-publish-account-note {
@@ -253,6 +322,24 @@
   font-weight: 500;
   list-style-position: inside;
 }
+.asset-publish-advanced > summary::after,
+.asset-publish-records-fold > summary::after {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin-inline-start: auto;
+  margin-inline-end: 3px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  content: '';
+  transform: rotate(-45deg);
+}
+
+.asset-publish-advanced[open] > summary::after,
+.asset-publish-records-fold[open] > summary::after {
+  transform: rotate(45deg);
+}
+
 .asset-publish-advanced-content {
   padding: 4px 0 2px;
 }
@@ -295,7 +382,7 @@
 }
 .asset-publish-result-card[data-variant='queued'] .asset-publish-result-icon,
 .asset-publish-result-card[data-variant='uploading'] .asset-publish-result-icon,
-.asset-publish-result-card[data-variant='unknown'] .asset-publish-result-icon {
+.asset-publish-result-card[data-variant='unconfirmed'] .asset-publish-result-icon {
   background: var(--color-skill-notice-surface);
   color: var(--color-control-emphasis);
 }
@@ -456,9 +543,9 @@
   background: var(--color-feedback-danger-subtle);
   color: var(--color-feedback-danger);
 }
-.asset-publish-record-status[data-variant='published'] {
-  background: var(--color-feedback-success-subtle, #ecfdf3);
-  color: var(--color-feedback-success, #16803c);
+.asset-publish-record-status[data-variant='submitted'] {
+  background: var(--color-feedback-success-subtle);
+  color: var(--color-feedback-success);
 }
 
 .asset-publish-hint {

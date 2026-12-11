@@ -1,15 +1,12 @@
+import { findSessionProject } from '../../features/workspace/projectTypes';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal, flushSync } from 'react-dom';
-import { Archive, Check, ChevronDown, CircleAlert, Code2, Workflow } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isEnterprise } from '../../edition';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
 import { webClient } from '../../services/webClient';
-import { getArchiveErrorCode, getArchiveErrorFinishingCause, batchResultFinishingCause, archivedTaskClient, findBatchSessionResult } from '../../features/workspace/archivedTaskClient';
-import { requestSettingsModule } from '../../features/settings/settingsNavigation';
-import { DeleteDialog } from '../dialogs/Dialogs';
-import { ProjectArchiveDialog, resolveProjectArchiveSessionCount } from './ProjectArchiveDialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, toast } from '../../components/ui';
 import {
   PROJECT_SESSION_PAGE_SIZE,
   useWorkspaceStore,
@@ -17,46 +14,53 @@ import {
   filterJobsForProject,
   type SidebarCronJob,
 } from '../../stores';
-import type { AgentMode, ProjectInfo, Session } from '../../types';
+import { shouldDiscoverCronActiveSessions } from '../../features/cron/cronActiveSessionDiscovery';
+import type { AgentMode, ProjectInfo, Session, WorkMode } from '../../types';
 import {
-  getConversationMenuItems,
+  formatSessionTime,
   getProjectNewLabel,
-  getProjectMenuItems,
-  getProjectSessionMenuItems,
   getSessionActivityAt,
+  getSessionErrorMessage,
   getSessionIndicator,
   getTaskStatusLabel,
+  getViewedSessionId,
   sortSessionsForSidebar,
-  type SidebarMenuAction,
-  type SidebarMenuItem,
 } from './sidebarModel';
-import { ProjectCreateMenu } from './ProjectCreateMenu';
 import { projectCreateErrorKey } from './projectCreateErrors';
-import { projectRegistryClient } from '../../features/workspace/projectRegistryClient';
+import { SidebarMenu } from './SidebarMenu';
+import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
-  isProjectDirectoryPickerSupported,
-  selectProjectDirectory,
 } from '../../features/workspace/projectDirectoryPicker';
+import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
-import AddProjectIcon from '../../assets/work-mode/add-project.svg?react';
 import ArrowRightIcon from '../../assets/work-mode/arrow-right.svg?react';
 import CollapseIcon from '../../assets/work-mode/collapse.svg?react';
 import CloseIcon from '../../assets/work-mode/close.svg?react';
 import CronIcon from '../../assets/定时任务.svg?react';
-import DeleteIcon from '../../assets/work-mode/delete.svg?react';
-import EditIcon from '../../assets/work-mode/edit.svg?react';
 import FolderFoldIcon from '../../assets/work-mode/folder-fold.svg?react';
 import FolderIcon from '../../assets/work-mode/folder.svg?react';
-import LoadingIcon from '../../assets/subagent/loading.svg?react';
-import MoreIcon from '../../assets/work-mode/more-rimless.svg?react';
+import { LoadingSpinner } from '../../components/ui/LoadingSpinner/LoadingSpinner';
 import NewTaskIcon from '../../assets/work-mode/new-task.svg?react';
 import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
+import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+
+const pluginTaskStyles: WebUIStyleOverrides = {
+  Button: {
+    unstyled: true,
+    className: 'conversation-sidebar__new min-w-0 disabled:cursor-not-allowed disabled:opacity-50',
+    activeClassName: 'is-active',
+    icon: <ClipboardList aria-hidden />,
+    iconClassName: 'flex shrink-0 items-center justify-center',
+    labelClassName: 'min-w-0 truncate',
+  },
+  Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
+};
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -88,8 +92,11 @@ export type NewConversationOptions = {
    * enterNewConversation / onUseExample。
    */
   metadata?: Record<string, unknown>;
-  /** 为 true 时用 replaceState 进入 /chat/new，避免浏览器后退回到已离开的会话 URL。 */
-  replaceHistory?: boolean;
+  /**
+   * 删除/归档当前活动会话后进入新对话时置位：不把已删除会话带入 previous_session_id，
+   * 并由路由 replace 到 /chat/new，避免浏览器后退回到已删除会话。
+   */
+  clearPreviousSession?: boolean;
 };
 
 function isDefaultProject(project: ProjectInfo): boolean {
@@ -98,8 +105,16 @@ function isDefaultProject(project: ProjectInfo): boolean {
 
 interface ConversationSidebarProps {
   activeSessionId: string | null;
+  revealSessionId?: string | null;
+  onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
   onSelect: (session: Session) => void;
+  onSelectDesignSession?: (project: ProjectInfo, sessionId: string) => void;
+  activeDesignSessionId?: string;
+  /** 主区域正在显示设计画布；workMode 持久化且不随路由切回，不能用它判断用户在看哪个会话 */
+  designCanvasOpen?: boolean;
+  /** 项目软删除成功后回调；上层可按 workMode 决定是否需要路由回退等 */
+  onProjectRemoved?: (projectId: string, workMode: WorkMode) => void;
   /** 跳转到"定时任务"主面板；该入口原来在最左侧图标栏，现移到工作小窗口的"新建任务"下方 */
   onOpenCron: () => void;
   /** 当前是否正停留在定时任务面板，用于给下面这个入口按钮加选中态 */
@@ -110,21 +125,27 @@ interface ConversationSidebarProps {
   floating?: boolean;
   /** 切换侧边栏收起/展开 */
   onToggleCollapse?: () => void;
+  /** 隐藏模式行内的收起按钮（例如设计画布页把按钮挪到顶栏） */
+  hideCollapseButton?: boolean;
+  /** 收起态 hover 图标触发的临时展开（peek）：以悬浮层显示但不带蒙层，指针移开即收起 */
+  peek?: boolean;
+  /** peek 保活/收起用：面板根的鼠标进出（进入取消排程收起，移出排程收起） */
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }
 
 interface ConversationListItemProps {
   session: Session;
+  onReveal?: (sessionId: string) => void;
   runtime?: ChatRuntime;
   active: boolean;
   nested: boolean;
   unread: boolean;
   now: number;
   onSelect: () => void;
-  onPin: () => void;
-  onRename: () => void;
-  onArchive: () => void;
-  onDelete?: () => void;
-  menuItems: SidebarMenuItem[];
+  menuScope?: 'project' | 'conversation';
+  activeSessionId: string | null;
+  onLeaveActiveSession: () => void;
 }
 
 export function getProcessingTransitions(
@@ -146,66 +167,9 @@ export function getProcessingTransitions(
   return { snapshot, completedInBackground };
 }
 
-export function formatRelativeTime(
-  activityAt: number,
-  now: number,
-  language: string,
-  translate: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  const elapsed = Math.max(0, now - activityAt);
-  if (elapsed < 60_000) return translate('time.justNow');
-  if (elapsed < 3_600_000) return translate('time.minutesAgo', { count: Math.floor(elapsed / 60_000) });
-  if (elapsed < 86_400_000) return translate('time.hoursAgo', { count: Math.floor(elapsed / 3_600_000) });
-  if (elapsed < 604_800_000) return translate('time.daysAgo', { count: Math.floor(elapsed / 86_400_000) });
-  return new Date(activityAt).toLocaleDateString(language, { month: 'short', day: 'numeric' });
-}
-
 function getSessionTitle(session: Session, fallback: string): string {
   const raw = session.display_title?.trim() || session.title?.trim() || fallback;
   return toDisplaySessionTitle(raw) || fallback;
-}
-
-const menuIconByAction: Record<SidebarMenuAction, React.ComponentType<React.SVGProps<SVGSVGElement>>> = {
-  pin: PinIcon,
-  rename: EditIcon,
-  archive: Archive,
-  delete: DeleteIcon,
-  'archive-sessions': FolderIcon,
-};
-
-function getMenuIcon(item: SidebarMenuItem): React.ComponentType<React.SVGProps<SVGSVGElement>> {
-  if (item.action === 'pin' && item.pinned) return UnpinIcon;
-  return menuIconByAction[item.action];
-}
-
-/** 领域模型 SidebarMenuItem 到通用 DropdownMenuItem 的映射；会话行与项目行两处菜单共用 */
-function SidebarDropdownItems({
-  items,
-  onAction,
-}: {
-  items: SidebarMenuItem[];
-  onAction: (action: SidebarMenuAction) => void;
-}) {
-  return (
-    <>
-      {items.map((item) => {
-        const MenuIcon = getMenuIcon(item);
-        return (
-          <DropdownMenuItem
-            key={item.action}
-            icon={<MenuIcon aria-hidden />}
-            danger={item.danger}
-            disabled={item.disabled}
-            onSelect={() => onAction(item.action)}
-            data-testid="multi-session-conversation-menu-item"
-            data-variant={item.action}
-          >
-            {item.label}
-          </DropdownMenuItem>
-        );
-      })}
-    </>
-  );
 }
 
 function loadUnreadSessions(): Set<string> {
@@ -220,20 +184,24 @@ function loadUnreadSessions(): Set<string> {
 
 function ConversationListItem({
   session,
+  onReveal,
   runtime,
   active,
   nested,
   unread,
   now,
   onSelect,
-  onPin,
-  onRename,
-  onArchive,
-  onDelete,
-  menuItems,
+  menuScope = 'conversation',
+  activeSessionId,
+  onLeaveActiveSession,
 }: ConversationListItemProps) {
   const { t, i18n } = useTranslation();
   const itemRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onReveal) return;
+    itemRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    onReveal(session.session_id);
+  }, [onReveal, session.session_id]);
   const [menuOpen, setMenuOpen] = useState(false);
   const { tooltip: itemTooltip, handlers: itemTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: truncationTooltip, handlers: truncationTooltipHandlers } = useAdaptiveTooltip({
@@ -262,34 +230,56 @@ function ConversationListItem({
       truncationTooltipHandlers.onBlur();
     },
   };
-  const errorMessage = runtime?.error || runtime?.executionError || null;
-  const indicator = getSessionIndicator(runtime, unread, session.is_processing === true, Boolean(errorMessage));
+  const sessionProcessing = session.is_processing === true;
+  const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
+  const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
   let status: React.ReactNode;
   if (indicator === 'waiting') {
     status = (
-      <span className="conversation-list-item__status-waiting" title={getTaskStatusLabel(indicator, t)} data-testid="multi-session-conversation-list-item-status-waiting">
+      <span
+        className="conversation-list-item__status-waiting"
+        title={getTaskStatusLabel(indicator, t)}
+        data-testid="multi-session-conversation-list-item-status-waiting"
+      >
         <span>{t('multiSession.status.waiting')}</span>
       </span>
     );
   } else if (indicator === 'processing') {
     status = (
-      <span title={getTaskStatusLabel(indicator, t)} data-testid="multi-session-conversation-list-item-status-processing">
-        <LoadingIcon className="conversation-list-item__loader" aria-hidden="true" />
+      <span
+        title={getTaskStatusLabel(indicator, t)}
+        data-testid="multi-session-conversation-list-item-status-processing"
+      >
+        <LoadingSpinner />
       </span>
     );
   } else if (indicator === 'unread') {
-    status = <span className="conversation-list-item__status-dot" title={t('multiSession.completedUnread')} aria-hidden="true" data-testid="multi-session-conversation-list-item-status-unread" />;
+    status = (
+      <span
+        className="conversation-list-item__status-dot"
+        title={t('multiSession.completedUnread')}
+        aria-hidden="true"
+        data-testid="multi-session-conversation-list-item-status-unread"
+      />
+    );
   } else if (indicator === 'error') {
     status = (
-      <span title={errorMessage ?? getTaskStatusLabel(indicator, t)} data-testid="multi-session-conversation-list-item-status-error">
+      <span
+        title={errorMessage ?? getTaskStatusLabel(indicator, t)}
+        data-testid="multi-session-conversation-list-item-status-error"
+      >
         <CircleAlert className="conversation-list-item__status-error" size={14} strokeWidth={1.8} aria-hidden="true" />
       </span>
     );
   } else {
     status = (
-      <span className="conversation-list-item__status-read" title={getTaskStatusLabel(indicator, t)} data-testid="multi-session-conversation-list-item-status-read">
-        <span>{formatRelativeTime(getSessionActivityAt(session), now, i18n.language, t)}</span>
+      <span
+        className="conversation-list-item__status-read"
+        title={getTaskStatusLabel(indicator, t)}
+        data-testid="multi-session-conversation-list-item-status-read"
+      >
+        <span>{formatSessionTime(getSessionActivityAt(session), now, i18n.language, t)}</span>
       </span>
     );
   }
@@ -301,65 +291,55 @@ function ConversationListItem({
       data-testid="multi-session-conversation-list-item"
       data-variant={session.session_id}
     >
-      <button type="button" className="conversation-list-item__main" onClick={onSelect} data-testid="multi-session-conversation-list-item-main">
-        <span className="conversation-list-item__title" data-testid="multi-session-conversation-list-item-title" data-tooltip="" {...titleTooltipHandlers}>
+      <button
+        type="button"
+        className="conversation-list-item__main"
+        onClick={onSelect}
+        data-testid="multi-session-conversation-list-item-main"
+      >
+        <span
+          className="conversation-list-item__title"
+          data-testid="multi-session-conversation-list-item-title"
+          data-tooltip=""
+          {...titleTooltipHandlers}
+        >
           {title}
         </span>
-        <span className="conversation-list-item__meta" data-testid="multi-session-conversation-list-item-status" data-variant={indicator}>
+        {session.npc_session && (
+          <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
+            {t('chat.npcSessionLabel')}
+          </span>
+        )}
+        <span
+          className="conversation-list-item__meta"
+          data-testid="multi-session-conversation-list-item-status"
+          data-variant={indicator}
+        >
           {status}
         </span>
       </button>
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(open) => {
-          if (open) itemTooltipHandlers.onMouseLeave();
-          setMenuOpen(open);
-        }}
-      >
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className="conversation-list-item__actions"
-            onClick={(event) => event.stopPropagation()}
-            aria-label={t('multiSession.moreActions')}
-            data-tooltip={t('multiSession.moreActions')}
-            data-testid="multi-session-conversation-list-item-more"
-            {...(menuOpen ? {} : itemTooltipHandlers)}
-          >
-            <MoreIcon aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="bottom" align="end" data-testid="multi-session-conversation-menu">
-          <SidebarDropdownItems
-            items={menuItems}
-            onAction={(action) => {
-              switch (action) {
-                case 'pin':
-                  onPin();
-                  break;
-                case 'rename':
-                  onRename();
-                  break;
-                case 'archive':
-                  onArchive();
-                  break;
-                case 'delete':
-                  onDelete?.();
-                  break;
-              }
-            }}
-          />
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {session.type !== 'group_chat' && <SidebarMenu
+        type="session"
+        session={session}
+        scope={menuScope}
+        activeSessionId={activeSessionId}
+        onLeaveActiveSession={onLeaveActiveSession}
+        onOpenChange={setMenuOpen}
+        triggerTooltipHandlers={itemTooltipHandlers}
+      />}
       <button
         type="button"
         className="conversation-list-item__pin-action"
         onClick={(event) => {
           event.stopPropagation();
-          onPin();
+          void toggleSessionPin(session, t);
         }}
-        aria-label={session.pinned ? t('multiSession.project.unpinConversation') : t('multiSession.project.pinConversation')}
-        data-tooltip={session.pinned ? t('multiSession.project.unpinConversation') : t('multiSession.project.pinConversation')}
+        aria-label={
+          session.pinned ? t('multiSession.project.unpinConversation') : t('multiSession.project.pinConversation')
+        }
+        data-tooltip={
+          session.pinned ? t('multiSession.project.unpinConversation') : t('multiSession.project.pinConversation')
+        }
         data-testid="multi-session-conversation-list-item-pin"
         {...itemTooltipHandlers}
       >
@@ -372,37 +352,27 @@ function ConversationListItem({
 }
 
 function ProjectEntityRow({
+  project,
   title,
   path,
   isExpanded,
-  isPinned,
   hasUnreadCronResult = false,
-  defaultProject = false,
   archiveSessionsDisabled,
   onToggle,
   onNew,
-  onPin,
-  onRename,
-  onRemove,
-  onBatch,
   newLabel,
-  projectId,
+  onRemoved,
 }: {
+  project: ProjectInfo;
   title: string;
   path?: string;
   isExpanded: boolean;
-  isPinned?: boolean;
   hasUnreadCronResult?: boolean;
-  defaultProject?: boolean;
   archiveSessionsDisabled: boolean;
   onToggle: () => void;
   onNew: () => void;
-  onPin: () => void;
-  onRename: () => void;
-  onRemove: () => void;
-  onBatch: (action: 'archive') => void;
   newLabel?: string;
-  projectId?: string;
+  onRemoved?: (projectId: string) => void;
 }) {
   const { t } = useTranslation();
   const mainRef = useRef<HTMLButtonElement>(null);
@@ -433,7 +403,7 @@ function ProjectEntityRow({
     <div
       className={`conversation-entity-row conversation-sidebar__row-el${menuOpen ? ' is-menu-open' : ''}`}
       data-testid="multi-session-project-row"
-      data-variant={projectId}
+      data-variant={project.project_id}
     >
       <button
         type="button"
@@ -468,9 +438,17 @@ function ProjectEntityRow({
           </span>
         </span>
         {hasUnreadCronResult ? (
-          <span className="conversation-list-item__status-dot" aria-hidden="true" data-testid="multi-session-project-row-cron-unread" />
+          <span
+            className="conversation-list-item__status-dot"
+            aria-hidden="true"
+            data-testid="multi-session-project-row-cron-unread"
+          />
         ) : null}
-        {isExpanded ? <CollapseIcon className="conversation-entity-row__chevron" aria-hidden /> : <ArrowRightIcon className="conversation-entity-row__chevron" aria-hidden />}
+        {isExpanded ? (
+          <CollapseIcon className="conversation-entity-row__chevron" aria-hidden />
+        ) : (
+          <ArrowRightIcon className="conversation-entity-row__chevron" aria-hidden />
+        )}
       </button>
       <button
         type="button"
@@ -486,51 +464,14 @@ function ProjectEntityRow({
       >
         <PlusIcon aria-hidden />
       </button>
-      <DropdownMenu
-        open={menuOpen}
-        onOpenChange={(open) => {
-          if (open) rowTooltipHandlers.onMouseLeave();
-          setMenuOpen(open);
-        }}
-      >
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className="conversation-list-item__actions"
-            onClick={(event) => event.stopPropagation()}
-            aria-label={t('multiSession.moreActions')}
-            data-tooltip={t('multiSession.moreActions')}
-            data-testid="multi-session-project-row-more"
-            {...(menuOpen ? {} : rowTooltipHandlers)}
-          >
-            <MoreIcon aria-hidden />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="bottom" align="end" data-testid="multi-session-conversation-menu">
-          <SidebarDropdownItems
-            items={getProjectMenuItems(Boolean(isPinned), t, {
-              isDefault: defaultProject,
-              archiveSessionsDisabled,
-            })}
-            onAction={(action) => {
-              switch (action) {
-                case 'pin':
-                  onPin();
-                  break;
-                case 'rename':
-                  onRename();
-                  break;
-                case 'delete':
-                  onRemove();
-                  break;
-                case 'archive-sessions':
-                  onBatch('archive');
-                  break;
-              }
-            }}
-          />
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <SidebarMenu
+        type="project"
+        project={project}
+        archiveSessionsDisabled={archiveSessionsDisabled}
+        onRemoved={onRemoved}
+        onOpenChange={setMenuOpen}
+        triggerTooltipHandlers={rowTooltipHandlers}
+      />
       {tooltipPos && path
         ? createPortal(
             <ProjectPathTooltip id={tooltipId} title={title} path={path} anchor={tooltipPos} mainRef={mainRef} />,
@@ -604,125 +545,51 @@ function ProjectPathTooltip({
     >
       <div className="project-path-tooltip__row">
         <FolderIcon className="project-path-tooltip__icon" aria-hidden />
-        <span className="project-path-tooltip__name" data-testid="multi-session-project-path-tooltip-name">{title}</span>
+        <span className="project-path-tooltip__name" data-testid="multi-session-project-path-tooltip-name">
+          {title}
+        </span>
       </div>
       <div className="project-path-tooltip__divider" />
       <div className="project-path-tooltip__row project-path-tooltip__row--muted">
         <FolderIcon className="project-path-tooltip__icon project-path-tooltip__icon--muted" aria-hidden />
-        <span className="project-path-tooltip__path" dir="ltr" data-testid="multi-session-project-path-tooltip-path">{path}</span>
+        <span className="project-path-tooltip__path" dir="ltr" data-testid="multi-session-project-path-tooltip-path">
+          {path}
+        </span>
       </div>
-    </div>
-  );
-}
-
-function PathInputDialog({
-  title,
-  initialValue = '',
-  placeholder = '/Users/name/work/project',
-  error,
-  onCancel,
-  onSubmit,
-}: {
-  title: string;
-  initialValue?: string;
-  placeholder?: string;
-  error?: string | null;
-  onCancel: () => void;
-  onSubmit: (value: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [value, setValue] = useState(initialValue);
-
-  return (
-    <div className="conversation-path-dialog-backdrop" role="presentation" data-testid="multi-session-path-dialog-backdrop">
-      <form
-        className="conversation-path-dialog"
-        data-testid="multi-session-path-dialog"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const trimmed = value.trim();
-          if (trimmed) onSubmit(trimmed);
-        }}
-      >
-        <div className="conversation-path-dialog__title" data-testid="multi-session-path-dialog-title">{title}</div>
-        <input
-          className="conversation-path-dialog__input"
-          data-testid="multi-session-path-dialog-input"
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          placeholder={placeholder}
-          maxLength={200}
-          autoFocus
-        />
-        {error ? <div className="conversation-path-dialog__error" data-testid="multi-session-path-dialog-error">{error}</div> : null}
-        <div className="conversation-path-dialog__actions" data-testid="multi-session-path-dialog-actions">
-          <button type="button" onClick={onCancel} data-testid="multi-session-path-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={!value.trim()} data-testid="multi-session-path-dialog-confirm">{t('multiSession.project.confirm')}</button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function ProjectAddMenu({
-  onCreateBlank,
-  onSelectExisting,
-}: {
-  onCreateBlank: () => void;
-  onSelectExisting: () => void;
-}) {
-  return (
-    <div className="conversation-sidebar__add-menu" role="menu" data-testid="multi-session-project-add-menu">
-      <ProjectCreateMenu
-        onCreate={(mode) => {
-          switch (mode) {
-            case 'blank':
-              onCreateBlank();
-              break;
-            case 'existing':
-              onSelectExisting();
-              break;
-          }
-        }}
-        itemClassName="conversation-list-item__menu-item"
-        blankIcon={<AddProjectIcon aria-hidden />}
-        existingIcon={<FolderIcon aria-hidden />}
-      />
     </div>
   );
 }
 
 function ProjectCreateDialog({
-  mode,
   error,
-  initial,
   onCancel,
   onSubmit,
 }: {
-  mode: 'blank' | 'existing';
   error?: string | null;
-  initial?: { name?: string; path?: string } | null;
   onCancel: () => void;
-  onSubmit: (name: string, projectDir: string) => void;
+  onSubmit: (name: string, projectDir: string, additionalDirs: string[]) => void;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
   const [projectDir, setProjectDir] = useState('');
-  const canSubmit = Boolean(name.trim() && (mode === 'blank' || projectDir.trim()));
-
-  useEffect(() => {
-    setName(initial?.name || '');
-    setProjectDir(initial?.path || '');
-  }, [initial]);
+  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
+  const projectName = name.trim();
+  const canSubmit = Boolean(projectName);
 
   return (
-    <div className="conversation-path-dialog-backdrop" role="presentation" data-testid="multi-session-project-create-dialog-backdrop">
+    <div
+      className="conversation-path-dialog-backdrop"
+      role="presentation"
+      data-testid="multi-session-project-create-dialog-backdrop"
+    >
       <form
-        className="conversation-path-dialog"
+        className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onSubmit(name.trim(), mode === 'blank' ? '' : projectDir.trim());
+          if (canSubmit) {
+            onSubmit(projectName, projectDir.trim(), additionalDirs.filter((path) => path.trim()));
+          }
         }}
       >
         <button
@@ -732,14 +599,15 @@ function ProjectCreateDialog({
           onClick={onCancel}
           data-testid="multi-session-project-create-dialog-close"
         >
-          <CloseIcon aria-hidden />
+          <CloseIcon aria-hidden className="text-text-meta" />
         </button>
-        <div className="conversation-path-dialog__title" data-testid="multi-session-project-create-dialog-title" data-variant={mode}>
-          {mode === 'existing'
-            ? t('multiSession.project.selectExisting')
-            : t('multiSession.project.createBlank')}
+        <div
+          className="conversation-path-dialog__title"
+          data-testid="multi-session-project-create-dialog-title"
+        >
+          {t('multiSession.project.createBlank')}
         </div>
-        <input
+        <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
           value={name}
@@ -747,60 +615,26 @@ function ProjectCreateDialog({
           placeholder={t('multiSession.project.namePlaceholder')}
           autoFocus
         />
-        {mode === 'existing' ? (
-          <input
-            className="conversation-path-dialog__input"
-            data-testid="multi-session-project-create-dialog-path"
-            value={projectDir}
-            onChange={(event) => setProjectDir(event.target.value)}
-            placeholder={t('multiSession.project.pathPlaceholder')}
-          />
+        <ProjectDirectoryList primary={projectDir} onPrimaryChange={setProjectDir}
+          primaryTestId="multi-session-project-create-dialog-path"
+          directories={additionalDirs} onChange={setAdditionalDirs} />
+        {error ? (
+          <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">
+            {error}
+          </div>
         ) : null}
-        {error ? <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">{error}</div> : null}
         <div className="conversation-path-dialog__actions" data-testid="multi-session-project-create-dialog-actions">
-          <button type="button" onClick={onCancel} data-testid="multi-session-project-create-dialog-cancel">{t('multiSession.project.cancel')}</button>
-          <button type="submit" disabled={!canSubmit} data-testid="multi-session-project-create-dialog-confirm">{t('multiSession.project.confirm')}</button>
+          <button type="button" onClick={onCancel} data-testid="multi-session-project-create-dialog-cancel">
+            {t('multiSession.project.cancel')}
+          </button>
+          <button type="submit" disabled={!canSubmit} data-testid="multi-session-project-create-dialog-confirm">
+            {t('multiSession.project.createBlank')}
+          </button>
         </div>
       </form>
     </div>
   );
 }
-
-function ProjectDeleteDialog({
-  project,
-  error,
-  notice,
-  deleting,
-  onCancel,
-  onDelete,
-}: {
-  project: ProjectInfo;
-  error?: string | null;
-  notice?: string | null;
-  deleting: boolean;
-  onCancel: () => void;
-  onDelete: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <DeleteDialog
-      title={project.name}
-      dialogTitle={t('multiSession.project.removeProject')}
-      confirmLabel={t('multiSession.project.removeProjectConfirm')}
-      descriptionKey="multiSession.project.removeProjectDescription"
-      descriptionValues={{ projectName: project.name }}
-      deleting={deleting}
-      error={error ?? null}
-      notice={notice ?? null}
-      onCancel={onCancel}
-      onDelete={onDelete}
-    />
-  );
-}
-
-type RenameTarget =
-  | { kind: 'project'; id: string; value: string }
-  | { kind: 'session'; id: string; value: string };
 
 function CronJobRow({
   job,
@@ -845,9 +679,26 @@ function CronJobRow({
         data-variant={job.id}
       >
         <CronIcon className="conversation-sidebar__cron-row-icon" aria-hidden />
-        <span className="conversation-sidebar__cron-row-name" data-tooltip="" data-testid="multi-session-cron-job-row-name" {...nameTooltipHandlers}>{job.name}</span>
-        {isCronUnread && <span className="conversation-list-item__status-dot" aria-hidden="true" data-testid="multi-session-cron-job-row-unread" />}
-        {cronExpanded ? <CollapseIcon className="conversation-sidebar__cron-row-chevron" aria-hidden /> : <ArrowRightIcon className="conversation-sidebar__cron-row-chevron" aria-hidden />}
+        <span
+          className="conversation-sidebar__cron-row-name"
+          data-tooltip=""
+          data-testid="multi-session-cron-job-row-name"
+          {...nameTooltipHandlers}
+        >
+          {job.name}
+        </span>
+        {isCronUnread && (
+          <span
+            className="conversation-list-item__status-dot"
+            aria-hidden="true"
+            data-testid="multi-session-cron-job-row-unread"
+          />
+        )}
+        {cronExpanded ? (
+          <CollapseIcon className="conversation-sidebar__cron-row-chevron" aria-hidden />
+        ) : (
+          <ArrowRightIcon className="conversation-sidebar__cron-row-chevron" aria-hidden />
+        )}
       </div>
       {tooltip}
     </>
@@ -856,42 +707,38 @@ function CronJobRow({
 
 export function ConversationSidebar({
   activeSessionId,
+  revealSessionId,
+  onSessionRevealed,
   onNew,
   onSelect,
   onOpenCron,
+  onSelectDesignSession,
+  activeDesignSessionId,
+  designCanvasOpen = false,
+  onProjectRemoved,
   isCronActive,
   collapsed = false,
   floating = false,
   onToggleCollapse,
+  hideCollapseButton = false,
+  peek = false,
+  onMouseEnter,
+  onMouseLeave,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
   const runtimes = useChatStore((state) => state.runtimes);
   const [relativeTimeNow, setRelativeTimeNow] = useState(Date.now);
   const [unreadSessions, setUnreadSessions] = useState(loadUnreadSessions);
   const [pathDialogOpen, setPathDialogOpen] = useState(false);
-  const [projectCreateMode, setProjectCreateMode] = useState<'blank' | 'existing'>('existing');
   const [pathDialogError, setPathDialogError] = useState<string | null>(null);
-  const [pathDialogInitial, setPathDialogInitial] = useState<{ name?: string; path?: string } | null>(null);
-  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [pinError, setPinError] = useState<string | null>(null);
-  // 既有「移除项目」流程状态：与归档并存，互不影响
-  const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectInfo | null>(null);
-  const [projectAction, setProjectAction] = useState<'delete' | 'archive'>('delete');
-  const [deleteProjectBusy, setDeleteProjectBusy] = useState(false);
-  const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null);
-  // 归档时运行中会话被略过时的提示：展示后点确定仅关闭对话框，不再重试归档
-  const [deleteProjectNotice, setDeleteProjectNotice] = useState<string | null>(null);
-  /** 打开归档确认框时快照会话数，避免提交过程中标题随列表刷新变化 */
-  const [archiveDialogSessionCount, setArchiveDialogSessionCount] = useState<number | null>(null);
-  const [projectAddMenuOpen, setProjectAddMenuOpen] = useState(false);
   const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false);
-  const addMenuRef = useRef<HTMLDivElement>(null);
   const workModeMenuRef = useRef<HTMLDivElement>(null);
   const previousProcessing = useRef<Record<string, boolean>>({});
-  const archiveInFlightRef = useRef(new Set<string>());
+
+  const leaveActiveSession = () => onNew({ clearPreviousSession: true });
 
   useEffect(() => {
     if (!pathDialogError || pathDialogOpen) return;
@@ -910,16 +757,9 @@ export function ConversationSidebar({
     setSelectedProject,
     toggleProjectExpanded,
     createProject,
-    renameProject,
-    pinProject,
-    removeProject,
-    archiveSession,
-    removeSessionLocally,
     loadProjectSessions,
     showMoreSessions,
     collapseSessions,
-    pinSession,
-    renameSession,
     setWorkMode,
   } = useWorkspaceStore();
 
@@ -939,12 +779,17 @@ export function ConversationSidebar({
     };
   }, [workModeMenuOpen]);
 
-  const switchWorkMode = async (nextMode: 'work' | 'code') => {
+  const switchWorkMode = async (nextMode: WorkMode) => {
     setWorkModeMenuOpen(false);
+    if (enterprise && nextMode !== 'work') return;
     if (nextMode === workMode) return;
     await setWorkMode(nextMode);
     onNew();
   };
+
+  useEffect(() => {
+    if (enterprise && workMode !== 'work') void setWorkMode('work');
+  }, [enterprise, workMode, setWorkMode]);
 
   const cronJobs = useCronStore((s) => s.jobs);
   const loadCronJobs = useCronStore((s) => s.loadJobs);
@@ -956,12 +801,34 @@ export function ConversationSidebar({
   const unreadCronJobs = useCronStore((s) => s.unreadCronJobs);
   const clearCronJobUnread = useCronStore((s) => s.clearCronJobUnread);
 
+  // peek（hover 预览）实例不重复拉取：数据来自共享 store，内联实例负责加载
   useEffect(() => {
+    if (peek) return;
     void loadCronJobs();
-  }, [loadCronJobs]);
+  }, [peek, loadCronJobs]);
+
+  // 企业 HTTP：轻量轮询 list，只为发现 active_session_id（到点跑起来），
+  // 再交给后台 live；不在这里根据 last_session_id 标未读。
+  useEffect(() => {
+    if (peek || !shouldDiscoverCronActiveSessions()) return;
+    const reload = () => {
+      void loadCronJobs();
+    };
+    const intervalId = window.setInterval(reload, 5000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') reload();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [peek, loadCronJobs]);
 
   // 监听 agent 工具调用结果：当 cron 相关工具执行后刷新侧边栏定时任务
+  // peek 实例不订阅：hover 短暂挂载，避免每次进出重复订阅/退订
   useEffect(() => {
+    if (peek) return;
     const CRON_TOOL_PREFIX = 'cron_';
     const unsubscribe = webClient.on('chat.tool_result', (event) => {
       const payload = event.payload as Record<string, unknown>;
@@ -972,7 +839,7 @@ export function ConversationSidebar({
       }
     });
     return unsubscribe;
-  }, [loadCronJobs]);
+  }, [peek, loadCronJobs]);
 
   // 按项目归属定时任务
   const jobsByProject = useMemo(() => {
@@ -989,35 +856,21 @@ export function ConversationSidebar({
     return () => window.clearInterval(timer);
   }, []);
 
+  const viewedSessionId = getViewedSessionId(designCanvasOpen, activeSessionId, activeDesignSessionId);
+
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (!viewedSessionId) return;
     setUnreadSessions((current) => {
-      if (!current.has(activeSessionId)) return current;
+      if (!current.has(viewedSessionId)) return current;
       const next = new Set(current);
-      next.delete(activeSessionId);
+      next.delete(viewedSessionId);
       return next;
     });
-  }, [activeSessionId]);
+  }, [viewedSessionId]);
 
   useEffect(() => {
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
-
-  useEffect(() => {
-    if (!projectAddMenuOpen) return;
-    const close = (event: MouseEvent) => {
-      if (!addMenuRef.current?.contains(event.target as Node)) setProjectAddMenuOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setProjectAddMenuOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [projectAddMenuOpen]);
 
   const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
 
@@ -1029,24 +882,21 @@ export function ConversationSidebar({
     }
   }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
 
-  const projectByDir = useMemo(() => {
-    const byDir = new Map<string, ProjectInfo>();
-    for (const project of projects) {
-      if (project.project_dir) byDir.set(project.project_dir, project);
-    }
-    return byDir;
-  }, [projects]);
-  const defaultProject = useMemo(
-    () => projects.find(isDefaultProject),
+  const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
+
+  const pinnedProjects = useMemo(
+    () => projects.filter((project) => project.pinned && !isDefaultProject(project)),
     [projects],
   );
-
-  const pinnedProjects = useMemo(() => projects.filter((project) => project.pinned && !isDefaultProject(project)), [projects]);
-  const regularProjects = useMemo(() => projects.filter((project) => !project.pinned && !isDefaultProject(project)), [projects]);
+  const regularProjects = useMemo(
+    () => projects.filter((project) => !project.pinned && !isDefaultProject(project))
+      .sort((a, b) => b.created_at - a.created_at),
+    [projects],
+  );
   const sortedProjectSessions = useMemo(() => {
     const sorted: Record<string, Session[]> = {};
     for (const [projectId, list] of Object.entries(projectSessions)) {
-      sorted[projectId] = sortSessionsForSidebar(list);
+      sorted[projectId] = sortSessionsForSidebar(list.filter((session) => session.type !== 'group_chat'));
     }
     return sorted;
   }, [projectSessions]);
@@ -1054,7 +904,10 @@ export function ConversationSidebar({
     if (defaultProject) return sortedProjectSessions[defaultProject.project_id] || [];
     return [];
   }, [defaultProject, sortedProjectSessions]);
-  const orderedPinnedSessions = useMemo(() => sortSessionsForSidebar(pinnedSessions), [pinnedSessions]);
+  const orderedPinnedSessions = useMemo(
+    () => sortSessionsForSidebar(pinnedSessions.filter((session) => session.type !== 'group_chat')),
+    [pinnedSessions],
+  );
   const observedSidebarSessions = useMemo(() => {
     const byId = new Map<string, Session>();
     for (const session of orderedPinnedSessions) {
@@ -1073,69 +926,22 @@ export function ConversationSidebar({
       previousProcessing.current,
       observedSidebarSessions,
       runtimes,
-      activeSessionId,
+      viewedSessionId,
     );
     previousProcessing.current = snapshot;
     if (completedInBackground.length > 0) {
       setUnreadSessions((current) => new Set([...current, ...completedInBackground]));
     }
-  }, [activeSessionId, observedSidebarSessions, runtimes]);
+  }, [observedSidebarSessions, runtimes, viewedSessionId]);
 
-  async function handlePinSession(session: Session) {
-    setPinError(null);
-    try {
-      await pinSession(session.session_id, !session.pinned);
-    } catch (error) {
-      setPinError(error instanceof Error ? error.message : String(error));
-    } finally {
-      // 置顶/取消置顶后刷新所有展开的定时任务触发列表，保证触发会话实时回归/移除
-      for (const [groupId, isOpen] of Object.entries(expandedCronGroups)) {
-        if (!isOpen) continue;
-        const cronId = groupId.startsWith('cron-') ? groupId.slice(5) : groupId;
-        const job = cronJobs.find((j) => j.id === cronId);
-        if (!job) continue;
-        void loadCronSessions(job.project_id || 'default', cronId);
-      }
-    }
-  }
-
-  async function handleRenameSession(sessionId: string, title: string) {
-    await renameSession(sessionId, title);
-    // 重命名后刷新所有展开的定时任务触发列表，保证标题立即更新
-    for (const [groupId, isOpen] of Object.entries(expandedCronGroups)) {
-      if (!isOpen) continue;
-      const cronId = groupId.startsWith('cron-') ? groupId.slice(5) : groupId;
-      const job = cronJobs.find((j) => j.id === cronId);
-      if (!job) continue;
-      void loadCronSessions(job.project_id || 'default', cronId);
-    }
-  }
-
-  async function handleRenameSubmit(value: string) {
-    if (!renameTarget) return;
-    setRenameError(null);
-    setPinError(null);
-    try {
-      if (renameTarget.kind === 'project') {
-        await renameProject(renameTarget.id, value);
-      } else {
-        await handleRenameSession(renameTarget.id, value);
-      }
-      setRenameTarget(null);
-    } catch (error) {
-      setRenameError(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  async function handleCreateProject(name: string, projectDir: string) {
+  async function handleCreateProject(name: string, projectDir: string, additionalDirs: string[]) {
     setPathDialogError(null);
-    if (projectDir && (!isLikelyAbsolutePath(projectDir) || projectDir.startsWith('~/'))) {
+    if ([projectDir, ...additionalDirs].some((path) => path && !isLikelyAbsolutePath(path))) {
       setPathDialogError(t('multiSession.project.absolutePathError'));
       return;
     }
     try {
-      await createProject(name, projectDir);
-      setPathDialogInitial(null);
+      await createProject(name, projectDir, additionalDirs.length ? additionalDirs : undefined);
       setPathDialogOpen(false);
     } catch (error) {
       const errorKey = projectCreateErrorKey(error);
@@ -1143,287 +949,45 @@ export function ConversationSidebar({
     }
   }
 
-  async function handleSelectExistingProjectDirectory() {
+  function openCreateDialog() {
     setPathDialogError(null);
-    if (!isProjectDirectoryPickerSupported()) {
-      setProjectCreateMode('existing');
-      setPathDialogInitial(null);
-      setPathDialogOpen(true);
+    setPathDialogOpen(true);
+  }
+
+  function openListedSession(session: Session) {
+    if (workMode !== 'design') {
+      onSelect(session);
       return;
     }
-
-    const result = await selectProjectDirectory();
-    if (!result.ok) {
-      if (result.reason === 'cancelled') return;
-      setProjectCreateMode('existing');
-      setPathDialogInitial(null);
-      setPathDialogOpen(true);
-      setPathDialogError(
-        result.reason === 'unsupported'
-          ? t('multiSession.project.directoryPickerUnsupported')
-          : result.message || t('multiSession.project.directoryPickerFailed'),
-      );
+    const project = projects.find((item) => item.project_id === session.project_id) || defaultProject;
+    if (!project || !onSelectDesignSession) {
+      onSelect(session);
       return;
     }
-    try {
-      await createProject(result.name, result.path);
-      setPathDialogInitial(null);
-      setPathDialogOpen(false);
-    } catch (error) {
-      const errorKey = projectCreateErrorKey(error);
-      setPathDialogError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
-    }
+    setSelectedProject(project.is_default ? null : project);
+    onSelectDesignSession(project, session.session_id);
   }
 
-  // 归档错误码只用于分支判断，用户看到的是可翻译文案
-  function archiveErrorKey(error: unknown): string {
-    const code = getArchiveErrorCode(error);
-    if (code === 'SESSION_BUSY') {
-      // 会话会自行结束，引导稍后重试，而不是让用户先手动停止一个已经停过的
-      // 会话。成因不同文案不同：subagent 退出与 Team 回合收尾是两件事。
-      const cause = getArchiveErrorFinishingCause(error);
-      if (cause === 'subagent') {
-        return 'multiSession.project.errors.archiveSessionSubagentFinishing';
-      }
-      return cause === 'team'
-        ? 'multiSession.project.errors.archiveSessionFinishing'
-        : 'multiSession.project.errors.archiveSessionBusy';
-    }
-    if (code === 'FORBIDDEN') return 'multiSession.project.errors.archiveForbidden';
-    if (code === 'NOT_FOUND') return 'multiSession.project.errors.archiveNotFound';
-    return 'multiSession.project.errors.archiveFailed';
-  }
-
-  function openArchiveToastIcon() {
-    return <Archive aria-hidden size={16} strokeWidth={1.8} />;
-  }
-
-  // 移除/恢复项目失败时的可翻译文案；重名冲突、定时任务停止失败与会话运行中都给出可操作提示。
-  function projectActionErrorText(error: unknown): string {
-    const code = getArchiveErrorCode(error);
-    if (code === 'PROJECT_NAME_CONFLICT') {
-      return t('multiSession.project.errors.projectNameConflict');
-    }
-    if (code === 'CRON_STOP_FAILED') {
-      return t('multiSession.project.errors.cronStopFailed');
-    }
-    if (code === 'SESSION_BUSY') {
-      return t('multiSession.project.errors.removeSessionBusy');
-    }
-    return error instanceof Error ? error.message : String(error);
-  }
-
-  function openArchiveSuccessToast(options: {
-    content: string;
-    onUndo: () => Promise<void>;
-    replaceExisting?: boolean;
-  }) {
-    // 单会话归档替换旧提示；批量归档可能与失败 toast 并存
-    if (options.replaceExisting !== false) {
-      toast.closeAll();
-    }
-    toast.open({
-      content: options.content,
-      icon: openArchiveToastIcon(),
-      duration: 5,
-      wide: true,
-      actions: [
-        {
-          label: t('multiSession.project.archiveView'),
-          onClick: () => requestSettingsModule('archivedTasks'),
-        },
-        {
-          label: t('multiSession.project.archiveUndo'),
-          onClick: () => {
-            void (async () => {
-              try {
-                await options.onUndo();
-              } catch (error) {
-                openArchiveFailureToast(t(archiveErrorKey(error)));
-              }
-            })();
-          },
-        },
-      ],
-    });
-  }
-
-  function openArchiveFailureToast(content: string) {
-    toast.open({
-      content,
-      variant: 'error',
-      duration: 5,
-      wide: true,
-    });
-  }
-
-  async function handleArchiveSession(session: Session) {
-    const opKey = `session:${session.session_id}`;
-    if (archiveInFlightRef.current.has(opKey)) return;
-    archiveInFlightRef.current.add(opKey);
-    try {
-      await archiveSession(session.session_id);
-      flushSync(() => {
-        removeSessionLocally(session.session_id);
-        openArchiveSuccessToast({
-          content: t('multiSession.project.conversationArchived'),
-          onUndo: async () => {
-            const response = await archivedTaskClient.unarchiveSession(session.session_id);
-            const entry = findBatchSessionResult(response, session.session_id);
-            if (!entry?.ok) {
-              const error = new Error(entry?.error || 'Failed to unarchive session');
-              Object.assign(error, {
-                code: entry?.code,
-                finishing: entry?.finishing,
-                subagent_finishing: entry?.subagent_finishing,
-              });
-              throw error;
-            }
-            await useWorkspaceStore.getState().refreshWorkspaceAndCron();
-          },
-        });
-        if (activeSessionId === session.session_id) {
-          onNew({ replaceHistory: true });
-        }
-      });
-    } catch (error) {
-      openArchiveFailureToast(t(archiveErrorKey(error)));
-      await useWorkspaceStore.getState().refreshWorkspaceData();
-    } finally {
-      archiveInFlightRef.current.delete(opKey);
-    }
-  }
-
-  async function handleRemoveProject() {
-    if (!deleteProjectTarget || (projectAction === 'delete' && isDefaultProject(deleteProjectTarget))) return;
-    // 运行中会话已按需求「略过」：确定键只关闭对话框，不重试归档操作
-    if (deleteProjectNotice) {
-      setDeleteProjectNotice(null);
-      setDeleteProjectError(null);
-      setDeleteProjectTarget(null);
-      return;
-    }
-    setDeleteProjectBusy(true);
-    setDeleteProjectError(null);
-    try {
-      const projectId = deleteProjectTarget.project_id;
-      if (projectAction === 'delete') {
-        const removed = await removeProject(projectId);
-        // 项目下没有定时任务时只提示“项目已移除”；字段缺失（旧网关）沿用原文案。
-        toast.open({
-          content: removed.stopped_cron_jobs === 0
-            ? t('multiSession.project.projectRemoved')
-            : t('multiSession.project.projectRemovedSummary'),
-          variant: 'success',
-          actions: [{
-            label: t('multiSession.project.archiveUndo'),
-            onClick: () => {
-              void useWorkspaceStore.getState().restoreProject(projectId).catch((error) => {
-                toast.open({ content: projectActionErrorText(error), variant: 'error' });
-              });
-            },
-          }],
-        });
-      } else {
-        const result = await projectRegistryClient.archiveSessions(projectId);
-        const succeededIds = result.results.filter((item) => item.ok).map((item) => item.session_id);
-        const failedItems = result.results.filter((item) => !item.ok);
-        const workspace = useWorkspaceStore.getState();
-        workspace.removeSessions(succeededIds);
-        await Promise.all([workspace.loadProjects(), workspace.loadProjectSessions(projectId), workspace.loadPinnedSessions()]);
-        setDeleteProjectTarget(null);
-        setArchiveDialogSessionCount(null);
-        if (activeSessionId && succeededIds.includes(activeSessionId)) {
-          onNew({ replaceHistory: true });
-        }
-        if (succeededIds.length > 0) {
-          openArchiveSuccessToast({
-            content: t('multiSession.project.sessionsArchived', { count: succeededIds.length }),
-            replaceExisting: failedItems.length === 0,
-            onUndo: async () => {
-              const response = await archivedTaskClient.unarchiveSessions(succeededIds);
-              const failed = response.results.filter((item) => !item.ok);
-              if (failed.length) {
-                const error = new Error(failed[0]?.error || 'Failed to unarchive sessions');
-                Object.assign(error, { code: failed[0]?.code });
-                throw error;
-              }
-              // 撤销归档若命中"项目已移除"的会话，会连带恢复项目，其定时任务
-              // 重新可见（默认停用），cron 列表要一起刷新。
-              await useWorkspaceStore.getState().refreshWorkspaceAndCron();
-            },
-          });
-        }
-        if (failedItems.length > 0) {
-          const busyItems = failedItems.filter((item) => item.code === 'SESSION_BUSY');
-          const finishingItems = busyItems.filter((item) => batchResultFinishingCause(item) !== null);
-          const subagentItems = busyItems.filter((item) => batchResultFinishingCause(item) === 'subagent');
-          const failureContent = subagentItems.length === failedItems.length
-            ? t('multiSession.project.archiveBatchFailedSubagentFinishing', { count: subagentItems.length })
-            : finishingItems.length === failedItems.length
-            ? t('multiSession.project.archiveBatchFailedFinishing', { count: finishingItems.length })
-            : busyItems.length === failedItems.length
-            ? t('multiSession.project.archiveBatchFailedRunning', { count: busyItems.length })
-            : t('multiSession.project.archiveBatchFailed', { count: failedItems.length });
-          openArchiveFailureToast(failureContent);
-        }
-        return;
-      }
-      setDeleteProjectTarget(null);
-    } catch (error) {
-      if (projectAction === 'archive') {
-        setDeleteProjectTarget(null);
-        setArchiveDialogSessionCount(null);
-        openArchiveFailureToast(t(archiveErrorKey(error)));
-        return;
-      }
-      setDeleteProjectError(projectActionErrorText(error));
-    } finally {
-      setDeleteProjectBusy(false);
-    }
-  }
-
-  function renderSession(session: Session, options: { nested?: boolean; projectMenu?: boolean } = {}) {
+  function renderSession(session: Session, options: { nested?: boolean; projectMenu?: boolean; projectId?: string } = {}) {
     const nested = options.nested === true;
     const projectMenu = options.projectMenu === true;
-    const cronSession = Boolean(session.cron_id) || session.session_id.startsWith('cron_');
+    const designActive = workMode === 'design' && activeDesignSessionId === session.session_id;
+    const shouldReveal = !collapsed && options.projectId === session.project_id
+      && activeSessionId === session.session_id && revealSessionId === session.session_id;
     return (
       <ConversationListItem
         key={session.session_id}
         session={session}
+        onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
-        active={activeSessionId === session.session_id}
+        active={workMode === 'design' ? designActive : activeSessionId === session.session_id}
         nested={nested}
         unread={unreadSessions.has(session.session_id)}
         now={relativeTimeNow}
-        onSelect={() => onSelect(session)}
-        onPin={() => void handlePinSession(session)}
-        onArchive={() => void handleArchiveSession(session)}
-        onDelete={cronSession ? () => {
-          void (async () => {
-            try {
-              await archivedTaskClient.deleteSession(session.session_id);
-              removeSessionLocally(session.session_id);
-              await useWorkspaceStore.getState().refreshWorkspaceData();
-            } catch (error) {
-              const code = getArchiveErrorCode(error);
-              const message = code === 'SESSION_BUSY'
-                ? t('multiSession.project.errors.deleteSessionBusy')
-                : (error instanceof Error ? error.message : String(error));
-              toast.open({ content: message, variant: 'error' });
-            }
-          })();
-        } : undefined}
-        menuItems={cronSession
-          ? getConversationMenuItems(Boolean(session.pinned), t, { archivable: false, deletable: true })
-          : projectMenu
-          ? getProjectSessionMenuItems(Boolean(session.pinned), t)
-          : getConversationMenuItems(Boolean(session.pinned), t)}
-        onRename={() => setRenameTarget({
-          kind: 'session',
-          id: session.session_id,
-          value: getSessionTitle(session, t('multiSession.untitled')),
-        })}
+        onSelect={() => openListedSession(session)}
+        menuScope={projectMenu ? 'project' : 'conversation'}
+        activeSessionId={viewedSessionId}
+        onLeaveActiveSession={leaveActiveSession}
       />
     );
   }
@@ -1435,7 +999,10 @@ export function ConversationSidebar({
     const isCronSessionsLoading = cronSessionsLoading[job.id] ?? false;
     const isCronUnread = Boolean(unreadCronJobs[job.id]);
     return (
-      <div key={`cron-wrapper-${job.id}`} className={`conversation-sidebar__session-wrapper${nested ? ' conversation-sidebar__session-wrapper--nested' : ''}`}>
+      <div
+        key={`cron-wrapper-${job.id}`}
+        className={`conversation-sidebar__session-wrapper${nested ? ' conversation-sidebar__session-wrapper--nested' : ''}`}
+      >
         <CronJobRow
           job={job}
           cronExpanded={cronExpanded}
@@ -1451,7 +1018,12 @@ export function ConversationSidebar({
         {cronExpanded ? (
           <div className="conversation-sidebar__cron-sessions" data-testid="multi-session-cron-job-sessions">
             {isCronSessionsLoading ? (
-              <div className="conversation-sidebar__cron-sessions-loading" data-testid="multi-session-cron-job-sessions-loading">{t('common.loading')}</div>
+              <div
+                className="conversation-sidebar__cron-sessions-loading"
+                data-testid="multi-session-cron-job-sessions-loading"
+              >
+                {t('common.loading')}
+              </div>
             ) : triggerSessions.length > 0 ? (
               triggerSessions.map((ts) => (
                 <ConversationListItem
@@ -1466,33 +1038,18 @@ export function ConversationSidebar({
                     clearCronJobUnread(job.id);
                     onSelect(ts);
                   }}
-                  onPin={() => void handlePinSession(ts)}
-                  onArchive={() => void handleArchiveSession(ts)}
-                  onDelete={() => {
-                    void (async () => {
-                      try {
-                        await archivedTaskClient.deleteSession(ts.session_id);
-                        removeSessionLocally(ts.session_id);
-                        await loadCronSessions(projectId, job.id);
-                      } catch (error) {
-                        const code = getArchiveErrorCode(error);
-                        const message = code === 'SESSION_BUSY'
-                          ? t('multiSession.project.errors.deleteSessionBusy')
-                          : (error instanceof Error ? error.message : String(error));
-                        toast.open({ content: message, variant: 'error' });
-                      }
-                    })();
-                  }}
-                  menuItems={getConversationMenuItems(Boolean(ts.pinned), t, { archivable: false, deletable: true })}
-                  onRename={() => setRenameTarget({
-                    kind: 'session',
-                    id: ts.session_id,
-                    value: getSessionTitle(ts, t('multiSession.untitled')),
-                  })}
+                  menuScope="conversation"
+                  activeSessionId={activeSessionId}
+                  onLeaveActiveSession={leaveActiveSession}
                 />
               ))
             ) : (
-              <div className="conversation-sidebar__cron-sessions-empty" data-testid="multi-session-cron-job-sessions-empty">{t('multiSession.project.noSessions')}</div>
+              <div
+                className="conversation-sidebar__cron-sessions-empty"
+                data-testid="multi-session-cron-job-sessions-empty"
+              >
+                {t('multiSession.project.noSessions')}
+              </div>
             )}
           </div>
         ) : null}
@@ -1501,8 +1058,7 @@ export function ConversationSidebar({
   }
 
   function getSessionProject(session: Session): ProjectInfo | undefined {
-    if (session.project_dir === '') return defaultProject;
-    return session.project_dir ? projectByDir.get(session.project_dir) : undefined;
+    return findSessionProject(projects, session);
   }
 
   function renderSessionPagination(projectId: string, nested = false) {
@@ -1515,12 +1071,17 @@ export function ConversationSidebar({
     if (!canShowMore && !canCollapse) return null;
 
     return (
-      <div className={`conversation-sidebar__pagination${nested ? ' conversation-sidebar__pagination--nested' : ''}`} data-testid="multi-session-pagination">
+      <div
+        className={`conversation-sidebar__pagination${nested ? ' conversation-sidebar__pagination--nested' : ''}`}
+        data-testid="multi-session-pagination"
+      >
         {canShowMore ? (
           <button
             type="button"
             className="conversation-sidebar__pagination-button"
-            onClick={() => { void showMoreSessions(projectId); }}
+            onClick={() => {
+              void showMoreSessions(projectId);
+            }}
             data-testid="multi-session-pagination-show-more"
           >
             {t('multiSession.showMore')}
@@ -1530,7 +1091,9 @@ export function ConversationSidebar({
           <button
             type="button"
             className="conversation-sidebar__pagination-button"
-            onClick={() => { void collapseSessions(projectId); }}
+            onClick={() => {
+              void collapseSessions(projectId);
+            }}
             data-testid="multi-session-pagination-collapse"
           >
             {t('multiSession.collapse')}
@@ -1541,20 +1104,19 @@ export function ConversationSidebar({
   }
 
   function renderProject(project: ProjectInfo) {
+    const sessionsLoaded = Object.prototype.hasOwnProperty.call(projectSessions, project.project_id);
     const sessionsForProject = sortedProjectSessions[project.project_id] || [];
     const expanded = Boolean(expandedProjectIds[project.project_id]);
-    const hasUnreadCronResult = (jobsByProject.get(project.project_id) || []).some(
-      (job) => Boolean(unreadCronJobs[job.id]),
+    const hasUnreadCronResult = (jobsByProject.get(project.project_id) || []).some((job) =>
+      Boolean(unreadCronJobs[job.id]),
     );
     // 折叠项目可能尚未加载会话列表，不能只看 sessionsForProject.length；
     // 用后端统计的会话总数兜底判断项目是否还有普通会话
-    const nonPinnedSessionCount =
-      projectSessionTotals[project.project_id] ?? project.session_count;
+    const nonPinnedSessionCount = projectSessionTotals[project.project_id] ?? project.session_count;
 
     const hasPinnedOrdinarySession = pinnedSessions.some((session) => {
       const belongsToProject =
-        session.project_id === project.project_id ||
-        getSessionProject(session)?.project_id === project.project_id;
+        session.project_id === project.project_id || getSessionProject(session)?.project_id === project.project_id;
 
       const isCronSession =
         Boolean(session.cron_id) ||
@@ -1564,58 +1126,45 @@ export function ConversationSidebar({
       return belongsToProject && !isCronSession;
     });
 
-    const archiveSessionsDisabled =
-      nonPinnedSessionCount === 0 && !hasPinnedOrdinarySession;
+    const archiveSessionsDisabled = nonPinnedSessionCount === 0 && !hasPinnedOrdinarySession;
 
     return (
-      <div key={project.project_id} className="conversation-sidebar__group" data-testid="multi-session-project-group" data-variant={project.project_id}>
+      <div
+        key={project.project_id}
+        className="conversation-sidebar__group"
+        data-testid="multi-session-project-group"
+        data-variant={project.project_id}
+      >
         <ProjectEntityRow
+          project={project}
           title={project.name}
           path={project.project_dir || undefined}
           isExpanded={expanded}
-          isPinned={project.pinned}
           hasUnreadCronResult={hasUnreadCronResult}
-          defaultProject={isDefaultProject(project)}
           archiveSessionsDisabled={archiveSessionsDisabled}
           newLabel={getProjectNewLabel(project.name, t)}
-          projectId={project.project_id}
           onToggle={() => toggleProjectExpanded(project.project_id)}
           onNew={() => {
             setSelectedProject(project);
             onNew({ preserveProject: true, project });
           }}
-          onPin={() => {
-            if (isDefaultProject(project)) return;
-            void pinProject(project.project_id, !project.pinned);
-          }}
-          onRename={() => {
-            if (isDefaultProject(project)) return;
-            setRenameError(null);
-            setRenameTarget({ kind: 'project', id: project.project_id, value: project.name });
-          }}
-          onRemove={() => {
-            if (isDefaultProject(project)) return;
-            setProjectAction('delete');
-            setDeleteProjectError(null);
-            setDeleteProjectNotice(null);
-            setDeleteProjectTarget(project);
-          }}
-          onBatch={(action) => {
-            setProjectAction(action);
-            setDeleteProjectError(null);
-            setDeleteProjectNotice(null);
-            if (action === 'archive') {
-              setArchiveDialogSessionCount(resolveProjectArchiveSessionCount(project, projectSessionTotals, pinnedSessions));
-            }
-            setDeleteProjectTarget(project);
-          }}
+          onRemoved={(projectId) => onProjectRemoved?.(projectId, workMode)}
         />
         {expanded ? (
           <div className="conversation-sidebar__group-list" data-testid="multi-session-project-group-list">
-            {(jobsByProject.get(project.project_id) || []).map((job) => renderCronJob(job, project.project_id, true))}
-            {sessionsForProject.length > 0 ? sessionsForProject.map((session) => renderSession(session, { nested: true, projectMenu: true })) : (
-              (jobsByProject.get(project.project_id) || []).length === 0 ? <div className="conversation-sidebar__empty" data-testid="multi-session-project-group-empty">{t('multiSession.project.noConversations')}</div> : null
-            )}
+            {workMode !== 'design'
+              ? (jobsByProject.get(project.project_id) || []).map((job) => renderCronJob(job, project.project_id, true))
+              : null}
+            {sessionsForProject.length > 0 ? (
+              sessionsForProject.map((session) => renderSession(session, {
+                nested: true, projectMenu: true, projectId: project.project_id,
+              }))
+            ) : sessionsLoaded &&
+              (workMode === 'design' || (jobsByProject.get(project.project_id) || []).length === 0) ? (
+              <div className="conversation-sidebar__empty" data-testid="multi-session-project-group-empty">
+                {t('multiSession.project.noConversations')}
+              </div>
+            ) : null}
             {renderSessionPagination(project.project_id, true)}
           </div>
         ) : null}
@@ -1623,252 +1172,269 @@ export function ConversationSidebar({
     );
   }
 
-  const hasPinnedSection = pinnedProjects.length > 0 || orderedPinnedSessions.length > 0;
+  const hasPinnedSection = (!enterprise && pinnedProjects.length > 0) || orderedPinnedSessions.length > 0;
 
-  const showOverlay = floating && !collapsed;
+  // peek（hover 预览）不带蒙层：蒙层属于"固定展开"态，peek 的消失由指针移开驱动
+  const showOverlay = floating && !collapsed && !peek;
 
   return (
     <>
-    {showOverlay && (
-      <div className="conversation-sidebar__overlay" data-testid="multi-session-sidebar-overlay" onClick={onToggleCollapse} />
-    )}
-    <aside className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`} aria-label={t('multiSession.conversations')} data-testid="multi-session-sidebar">
-      <div className="conversation-sidebar__inner">
-        <div ref={workModeMenuRef} className="conversation-sidebar__mode" data-testid="multi-session-work-mode">
-        <button
-          type="button"
-          className="conversation-sidebar__mode-trigger"
-          onClick={() => setWorkModeMenuOpen((open) => !open)}
-          aria-haspopup="menu"
-          aria-expanded={workModeMenuOpen}
-          data-testid="multi-session-work-mode-trigger"
-        >
-          <span data-testid="multi-session-work-mode-label" data-variant={workMode}>{workMode === 'code' ? t('codeMode.code') : t('codeMode.work')}</span>
-          <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />
-        </button>
-        {workModeMenuOpen ? (
-          <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
-            <button
-              type="button"
-              className={workMode === 'work' ? 'is-active' : ''}
-              onClick={() => void switchWorkMode('work')}
-              role="menuitemradio"
-              aria-checked={workMode === 'work'}
-              data-testid="multi-session-work-mode-menu-work"
-            >
-              <Workflow size={17} />
-              <span>
-                <strong>{t('codeMode.work')}</strong>
-                <small>{t('codeMode.workDescription')}</small>
-              </span>
-              {workMode === 'work' ? <Check size={16} /> : null}
-            </button>
-            <button
-              type="button"
-              className={workMode === 'code' ? 'is-active' : ''}
-              onClick={() => void switchWorkMode('code')}
-              role="menuitemradio"
-              aria-checked={workMode === 'code'}
-              data-testid="multi-session-work-mode-menu-code"
-            >
-              <Code2 size={17} />
-              <span>
-                <strong>{t('codeMode.code')}</strong>
-                <small>{t('codeMode.codeDescription')}</small>
-              </span>
-              {workMode === 'code' ? <Check size={16} /> : null}
-            </button>
-          </div>
-        ) : null}
-        <button
-          type="button"
-          className="conversation-sidebar__mode-collapse"
+      {showOverlay && (
+        <div
+          className="conversation-sidebar__overlay"
+          data-testid="multi-session-sidebar-overlay"
           onClick={onToggleCollapse}
-          aria-label={t('common.collapse') || 'Collapse'}
-          data-testid="multi-session-sidebar-collapse"
-        >
-          <PanelCollapseIcon aria-hidden />
-        </button>
-        </div>
-        <div className="conversation-sidebar__operations" data-testid="multi-session-operations">
-        <button type="button" className="conversation-sidebar__new" onClick={() => {
-          setSelectedProject(null);
-          setPinError(null);
-          onNew();
-        }}
-        data-testid="multi-session-new-conversation-button">
-          <NewTaskIcon aria-hidden />
-          <span data-testid="multi-session-new-conversation-label">{t('multiSession.newConversation')}</span>
-        </button>
-        <button
-          type="button"
-          className={`conversation-sidebar__new${isCronActive ? ' is-active' : ''}`}
-          onClick={onOpenCron}
-          data-testid="multi-session-open-cron-button"
-        >
-          <CronIcon aria-hidden />
-          <span data-testid="multi-session-open-cron-label">{t('nav.cron')}</span>
-        </button>
-        </div>
-        <div className="conversation-sidebar__body" data-testid="multi-session-sidebar-body">
-        {hasPinnedSection ? (
-          <div className="conversation-sidebar__group conversation-sidebar__group--pinned" data-testid="multi-session-pinned-group">
-            <div className="conversation-sidebar__section-heading" data-testid="multi-session-pinned-group-heading">
-              <span className="conversation-sidebar__label" data-testid="multi-session-pinned-group-label">{t('multiSession.project.pinned')}</span>
-            </div>
-            <div className="conversation-sidebar__group-list" data-testid="multi-session-pinned-group-list">
-              {orderedPinnedSessions.map((session) => {
-                const project = getSessionProject(session);
-                return renderSession(session, {
-                  projectMenu: Boolean(project && !isDefaultProject(project)),
-                });
-              })}
-              {pinnedProjects.map((project) => renderProject(project))}
-            </div>
-          </div>
-        ) : null}
-        {pinError ? (
-          <div className="conversation-sidebar__error" role="alert" data-testid="multi-session-pin-error">
-            {t('multiSession.project.pinFailed')}: {pinError}
-          </div>
-        ) : null}
-        {pathDialogError && !pathDialogOpen ? (
-          <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="multi-session-path-error-toast">
-            <div className="app-session-toast" role="status" aria-live="polite" data-testid="multi-session-path-error-toast-message">
-              {pathDialogError}
-            </div>
-          </div>
-        ) : null}
-        <div className="conversation-sidebar__group conversation-sidebar__project-add" ref={addMenuRef} data-testid="multi-session-project-add-group">
-          <div className="conversation-sidebar__section-heading" data-testid="multi-session-project-add-heading">
-            <span className="conversation-sidebar__label" data-testid="multi-session-project-add-label">{t('multiSession.project.projects')}</span>
-            <div className="conversation-sidebar__section-actions">
+        />
+      )}
+      <aside
+        className={`conversation-sidebar${floating ? ' is-floating' : ''}${collapsed ? ' is-collapsed' : ''}`}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        aria-label={t('multiSession.conversations')}
+        data-testid="multi-session-sidebar"
+      >
+        <div className="conversation-sidebar__inner">
+          <div ref={workModeMenuRef} className="conversation-sidebar__mode" data-testid="multi-session-work-mode">
             <button
               type="button"
-              className="conversation-sidebar__section-action"
+              className="conversation-sidebar__mode-trigger"
               onClick={() => {
-                setProjectAddMenuOpen((open) => !open);
+                if (!enterprise) setWorkModeMenuOpen((open) => !open);
               }}
-              aria-label={t('multiSession.project.newProject')}
-              aria-haspopup="menu"
-              aria-expanded={projectAddMenuOpen}
-              data-tooltip={t('multiSession.project.newProject')}
-              data-testid="multi-session-new-project-button"
-              {...newProjectTooltipHandlers}
+              aria-haspopup={enterprise ? undefined : 'menu'}
+              aria-expanded={enterprise ? undefined : workModeMenuOpen}
+              style={enterprise ? { cursor: 'default' } : undefined}
+              data-testid="multi-session-work-mode-trigger"
             >
-              <PlusIcon aria-hidden />
+              <span data-testid="multi-session-work-mode-label" data-variant={enterprise ? 'work' : workMode}>
+                {!enterprise && workMode === 'code'
+                  ? t('codeMode.code')
+                  : !enterprise && workMode === 'design'
+                    ? t('nav.design')
+                    : t('codeMode.work')}
+              </span>
+              {!enterprise && <ChevronDown size={15} className={workModeMenuOpen ? 'is-open' : ''} />}
             </button>
-            </div>
-          </div>
-          {projectAddMenuOpen ? (
-            <ProjectAddMenu
-              onCreateBlank={() => {
-                setProjectAddMenuOpen(false);
-                setProjectCreateMode('blank');
-                setPathDialogError(null);
-                setPathDialogInitial(null);
-                setPathDialogOpen(true);
-              }}
-              onSelectExisting={() => {
-                setProjectAddMenuOpen(false);
-                void handleSelectExistingProjectDirectory();
-              }}
-            />
-          ) : null}
-          <div className="conversation-sidebar__group-list" data-testid="multi-session-project-add-list">
-            {regularProjects.length === 0 ? (
-              <div className="conversation-sidebar__empty" data-testid="multi-session-project-add-empty">{t('multiSession.project.noProjects')}</div>
+            {!enterprise && workModeMenuOpen ? (
+              <div className="conversation-sidebar__mode-menu" role="menu" data-testid="multi-session-work-mode-menu">
+                <button
+                  type="button"
+                  className={workMode === 'work' ? 'is-active' : ''}
+                  onClick={() => void switchWorkMode('work')}
+                  role="menuitemradio"
+                  aria-checked={workMode === 'work'}
+                  data-testid="multi-session-work-mode-menu-work"
+                >
+                  <Workflow size={17} />
+                  <span>
+                    <strong>{t('codeMode.work')}</strong>
+                    <small>{t('codeMode.workDescription')}</small>
+                  </span>
+                  {workMode === 'work' ? <Check size={16} /> : null}
+                </button>
+                <button
+                  type="button"
+                  className={workMode === 'code' ? 'is-active' : ''}
+                  onClick={() => void switchWorkMode('code')}
+                  role="menuitemradio"
+                  aria-checked={workMode === 'code'}
+                  data-testid="multi-session-work-mode-menu-code"
+                >
+                  <Code2 size={17} />
+                  <span>
+                    <strong>{t('codeMode.code')}</strong>
+                    <small>{t('codeMode.codeDescription')}</small>
+                  </span>
+                  {workMode === 'code' ? <Check size={16} /> : null}
+                </button>
+                <button
+                  type="button"
+                  className={workMode === 'design' ? 'is-active' : ''}
+                  onClick={() => void switchWorkMode('design')}
+                  role="menuitemradio"
+                  aria-checked={workMode === 'design'}
+                  data-testid="multi-session-work-mode-menu-design"
+                >
+                  <Palette size={17} />
+                  <span>
+                    <strong>{t('nav.design')}</strong>
+                    <small>{t('designer.subtitle')}</small>
+                  </span>
+                  {workMode === 'design' ? <Check size={16} /> : null}
+                </button>
+              </div>
             ) : null}
-            {regularProjects.map((project) => renderProject(project))}
+            {onToggleCollapse && !hideCollapseButton && (
+              <button
+                type="button"
+                className="conversation-sidebar__mode-collapse"
+                onClick={onToggleCollapse}
+                aria-label={t(peek ? 'common.expandAndPin' : 'common.collapse')}
+                title={t(peek ? 'common.expandAndPin' : 'common.collapse')}
+                data-testid="multi-session-sidebar-collapse"
+              >
+                <PanelCollapseIcon aria-hidden />
+              </button>
+            )}
           </div>
-        </div>
-        <div className="conversation-sidebar__group conversation-sidebar__group--conversations" data-testid="multi-session-conversations-group">
-          <div className="conversation-sidebar__section-heading" data-testid="multi-session-conversations-heading">
-            <span className="conversation-sidebar__label" data-testid="multi-session-conversations-label">{t('multiSession.conversations')}</span>
+          <div className="conversation-sidebar__operations" data-testid="multi-session-operations">
             <button
               type="button"
-              className="conversation-sidebar__section-new"
+              className="conversation-sidebar__new"
               onClick={() => {
                 setSelectedProject(null);
-                setPinError(null);
                 onNew();
               }}
-              aria-label={t('multiSession.project.newConversation')}
-              data-tooltip={t('multiSession.project.newConversation')}
-              data-testid="multi-session-conversations-new-button"
-              {...conversationsTooltipHandlers}
+              data-testid="multi-session-new-conversation-button"
             >
-              <PlusIcon aria-hidden />
+              <NewTaskIcon aria-hidden />
+              <span data-testid="multi-session-new-conversation-label">{t('multiSession.newConversation')}</span>
             </button>
+            {workMode !== 'design' ? (
+              <button
+                type="button"
+                className={`conversation-sidebar__new${isCronActive ? ' is-active' : ''}`}
+                onClick={onOpenCron}
+                data-testid="multi-session-open-cron-button"
+              >
+                <CronIcon aria-hidden />
+                <span data-testid="multi-session-open-cron-label">{t('nav.cron')}</span>
+              </button>
+            ) : null}
+            <WebUINavigationHost
+              slotId="task.function"
+              className="min-w-0"
+              instanceClassName="flex min-w-0 flex-col gap-2"
+              styles={pluginTaskStyles}
+            />
           </div>
-          <div className="conversation-sidebar__group-list" data-testid="multi-session-conversations-list">
-            {defaultProject ? (jobsByProject.get(defaultProject.project_id) || []).map((job) => renderCronJob(job, defaultProject.project_id)) : null}
-            {conversationSessions.length > 0 ? conversationSessions.map((session) => renderSession(session)) : (
-              (!defaultProject || (jobsByProject.get(defaultProject.project_id) || []).length === 0) ? <div className="conversation-sidebar__empty" data-testid="multi-session-conversations-empty">{t('multiSession.project.noConversations')}</div> : null
+          <div className="conversation-sidebar__body" data-testid="multi-session-sidebar-body">
+            {hasPinnedSection ? (
+              <div
+                className="conversation-sidebar__group conversation-sidebar__group--pinned"
+                data-testid="multi-session-pinned-group"
+              >
+                <div className="conversation-sidebar__section-heading" data-testid="multi-session-pinned-group-heading">
+                  <span className="conversation-sidebar__label" data-testid="multi-session-pinned-group-label">
+                    {t('multiSession.project.pinned')}
+                  </span>
+                </div>
+                <div className="conversation-sidebar__group-list" data-testid="multi-session-pinned-group-list">
+                  {orderedPinnedSessions.map((session) => {
+                    const project = getSessionProject(session);
+                    return renderSession(session, {
+                      projectMenu: Boolean(project && !isDefaultProject(project)),
+                    });
+                  })}
+                  {!enterprise && pinnedProjects.map((project) => renderProject(project))}
+                </div>
+              </div>
+            ) : null}
+            {pathDialogError && !pathDialogOpen ? (
+              <div
+                className="app-toast-wrapper app-toast-wrapper--top-center"
+                data-testid="multi-session-path-error-toast"
+              >
+                <div
+                  className="app-session-toast"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="multi-session-path-error-toast-message"
+                >
+                  {pathDialogError}
+                </div>
+              </div>
+            ) : null}
+            {!enterprise && (
+            <div
+              className="conversation-sidebar__group conversation-sidebar__project-add"
+              data-testid="multi-session-project-add-group"
+            >
+              <div className="conversation-sidebar__section-heading" data-testid="multi-session-project-add-heading">
+                <span className="conversation-sidebar__label" data-testid="multi-session-project-add-label">
+                  {t('multiSession.project.projects')}
+                </span>
+                <div className="conversation-sidebar__section-actions">
+                  <button
+                    type="button"
+                    className="conversation-sidebar__section-action"
+                    onClick={openCreateDialog}
+                    aria-label={t('multiSession.project.newProject')}
+                    aria-haspopup="dialog"
+                    data-tooltip={t('multiSession.project.newProject')}
+                    data-testid="multi-session-new-project-button"
+                    {...newProjectTooltipHandlers}
+                  >
+                    <PlusIcon aria-hidden />
+                  </button>
+                </div>
+              </div>
+              <div className="conversation-sidebar__group-list" data-testid="multi-session-project-add-list">
+                {regularProjects.length === 0 ? (
+                  <div className="conversation-sidebar__empty" data-testid="multi-session-project-add-empty">
+                    {t('multiSession.project.noProjects')}
+                  </div>
+                ) : null}
+                {regularProjects.map((project) => renderProject(project))}
+              </div>
+            </div>
             )}
-            {defaultProject ? renderSessionPagination(defaultProject.project_id, false) : null}
+            <div
+              className="conversation-sidebar__group conversation-sidebar__group--conversations"
+              data-testid="multi-session-conversations-group"
+            >
+              <div className="conversation-sidebar__section-heading" data-testid="multi-session-conversations-heading">
+                <span className="conversation-sidebar__label" data-testid="multi-session-conversations-label">
+                  {t('multiSession.conversations')}
+                </span>
+                <button
+                  type="button"
+                  className="conversation-sidebar__section-new"
+                  onClick={() => {
+                    setSelectedProject(null);
+                    onNew();
+                  }}
+                  aria-label={t('multiSession.project.newConversation')}
+                  data-tooltip={t('multiSession.project.newConversation')}
+                  data-testid="multi-session-conversations-new-button"
+                  {...conversationsTooltipHandlers}
+                >
+                  <PlusIcon aria-hidden />
+                </button>
+              </div>
+              <div className="conversation-sidebar__group-list" data-testid="multi-session-conversations-list">
+                {workMode !== 'design' && defaultProject
+                  ? (jobsByProject.get(defaultProject.project_id) || []).map((job) =>
+                      renderCronJob(job, defaultProject.project_id),
+                    )
+                  : null}
+                {conversationSessions.length > 0 ? (
+                  conversationSessions.map((session) => renderSession(session, { projectId: defaultProject?.project_id }))
+                ) : workMode === 'design' ||
+                  !defaultProject ||
+                  (jobsByProject.get(defaultProject.project_id) || []).length === 0 ? (
+                  <div className="conversation-sidebar__empty" data-testid="multi-session-conversations-empty">
+                    {t('multiSession.project.noConversations')}
+                  </div>
+                ) : null}
+                {defaultProject ? renderSessionPagination(defaultProject.project_id, false) : null}
+              </div>
+            </div>
           </div>
         </div>
-        </div>
-      </div>
-      {pathDialogOpen ? (
-        <ProjectCreateDialog
-          mode={projectCreateMode}
-          error={pathDialogError}
-          initial={pathDialogInitial}
-          onCancel={() => {
-            setPathDialogError(null);
-            setPathDialogInitial(null);
-            setPathDialogOpen(false);
-          }}
-          onSubmit={(name, projectDir) => void handleCreateProject(name, projectDir)}
-        />
-      ) : null}
-      {renameTarget ? (
-        <PathInputDialog
-          title={t('multiSession.project.rename')}
-          initialValue={renameTarget.value}
-          placeholder={t('multiSession.project.renamePlaceholder')}
-          error={renameError}
-          onCancel={() => {
-            setRenameError(null);
-            setPinError(null);
-            setRenameTarget(null);
-          }}
-          onSubmit={(value) => void handleRenameSubmit(value)}
-        />
-      ) : null}
-      {deleteProjectTarget && projectAction === 'archive' ? (
-        <ProjectArchiveDialog
-          open
-          sessionCount={archiveDialogSessionCount}
-          archiving={deleteProjectBusy}
-          onCancel={() => {
-            if (deleteProjectBusy) return;
-            setArchiveDialogSessionCount(null);
-            setDeleteProjectTarget(null);
-          }}
-          onConfirm={() => { void handleRemoveProject(); }}
-        />
-      ) : null}
-      {deleteProjectTarget && projectAction === 'delete' ? (
-        <ProjectDeleteDialog
-          project={deleteProjectTarget}
-          deleting={deleteProjectBusy}
-          error={deleteProjectError}
-          notice={deleteProjectNotice}
-          onCancel={() => {
-            if (deleteProjectBusy) return;
-            setDeleteProjectError(null);
-            setDeleteProjectNotice(null);
-            setDeleteProjectTarget(null);
-          }}
-          onDelete={() => { void handleRemoveProject(); }}
-        />
-      ) : null}
-      {conversationsTooltip}
-      {newProjectTooltip}
-    </aside>
+        {pathDialogOpen ? (
+          <ProjectCreateDialog
+            error={pathDialogError}
+            onCancel={() => {
+              setPathDialogError(null);
+              setPathDialogOpen(false);
+            }}
+            onSubmit={(name, projectDir, additionalDirs) => void handleCreateProject(name, projectDir, additionalDirs)}
+          />
+        ) : null}
+        {conversationsTooltip}
+        {newProjectTooltip}
+      </aside>
     </>
   );
 }

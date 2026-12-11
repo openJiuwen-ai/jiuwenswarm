@@ -14,6 +14,8 @@ import { useTranslation } from 'react-i18next';
 import { Loader2, X } from 'lucide-react';
 import { Switch } from '../Switch';
 import { SettingRow } from '../../features/settings/components/SettingRow';
+import { SettingItemRenderer } from '../../features/settings/components/SettingItemRenderer';
+import { personalContextCapacitySetting } from '../../features/settings/modules/personalContext/capacitySetting';
 import ModelPicker from '../ModelPicker';
 import { usePersonalContextStore } from '../../stores';
 import { useSessionStore } from '../../stores';
@@ -75,6 +77,8 @@ export function PersonalContextSettingsPanel({
   const masterEnabled = config.master_enabled ?? (config.collection_enabled || config.agent_use_enabled);
 
   const [error, setError] = useState<string | null>(null);
+  const [capacityEditing, setCapacityEditing] = useState(false);
+  const handleCapacityEditingChange = useCallback((_id: string, editing: boolean) => setCapacityEditing(editing), []);
   const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [gitcodeModalOpen, setGitcodeModalOpen] = useState(false);
 
@@ -82,6 +86,7 @@ export function PersonalContextSettingsPanel({
   // 因此"是否已配置"以 status.configured 为准，而非 config.configured。
   const isConfigured = status?.configured === true || config.collection_enabled === true;
   const fetchActive = hasRunningFetchTask(status);
+  const runtimeStopping = status?.state === 'STOPPING';
 
   useEffect(() => {
     if (!isConnected) return;
@@ -127,9 +132,9 @@ export function PersonalContextSettingsPanel({
   const isFetchStillRunning = useCallback(async (): Promise<boolean> => {
     try {
       const fresh = await pcApi.getStatus();
-      return hasRunningFetchTask(fresh);
+      return fresh.state === 'STOPPING' || hasRunningFetchTask(fresh);
     } catch {
-      return false;
+      return true;
     }
   }, []);
 
@@ -327,15 +332,20 @@ export function PersonalContextSettingsPanel({
           description={t(
             configNeedsReconciliation
               ? 'personalContext.settings.collectionReconciling'
-              : 'personalContext.settings.masterEnableHint',
+              : runtimeStopping
+                ? 'personalContext.settings.collectionStoppingRetry'
+                : 'personalContext.settings.masterEnableHint',
           )}
         >
           <Switch
+            data-testid="personal-context-master-switch"
             checked={masterEnabled}
             onChange={handleMasterEnabled}
             disabled={
               !isConnected ||
+              capacityEditing ||
               configNeedsReconciliation ||
+              runtimeStopping ||
               !!pendingWrites.collection_enabled ||
               !!pendingWrites.agent_use_enabled
             }
@@ -350,13 +360,16 @@ export function PersonalContextSettingsPanel({
               description={t(
                 configNeedsReconciliation
                   ? 'personalContext.settings.collectionReconciling'
-                  : 'personalContext.settings.enableHint',
+                  : runtimeStopping
+                    ? 'personalContext.settings.collectionStoppingRetry'
+                    : 'personalContext.settings.enableHint',
               )}
             >
               <Switch
+                data-testid="personal-context-collection-switch"
                 checked={config.collection_enabled}
                 onChange={handleEnabled}
-                disabled={!isConnected || configNeedsReconciliation || !!pendingWrites.collection_enabled}
+                disabled={!isConnected || capacityEditing || configNeedsReconciliation || runtimeStopping || !!pendingWrites.collection_enabled}
               />
             </SettingRow>
 
@@ -382,6 +395,13 @@ export function PersonalContextSettingsPanel({
               </select>
             </SettingRow>
 
+            {/* Knowledge capacity uses the shared Settings field contract. */}
+            <SettingItemRenderer
+              item={personalContextCapacitySetting}
+              disabled={!isConnected || configNeedsReconciliation || runtimeStopping}
+              onEditingChange={handleCapacityEditingChange}
+            />
+
             {/* 上下文整理模型 */}
             <SettingRow
               title={t('personalContext.settings.model')}
@@ -395,6 +415,7 @@ export function PersonalContextSettingsPanel({
                   const idx = availableModels.findIndex((m) => m.model_name === modelName);
                   if (idx >= 0) handleModel(idx);
                 }}
+                includeModelGroups={false}
                 disabled={!isConnected || !!pendingWrites.model_index || visibleModels.length === 0}
               />
             </SettingRow>
@@ -410,7 +431,7 @@ export function PersonalContextSettingsPanel({
               <div className="pc-settings__auth-cards">
                 {/* 飞书 */}
                 <div className="pc-settings__auth-card">
-                  <div className="pc-settings__auth-icon pc-settings__auth-icon--feishu"><img src={feishuLogo} alt="飞书" /></div>
+                  <div className="pc-settings__auth-icon pc-settings__auth-icon--feishu"><img src={feishuLogo} alt={t('personalContext.provider.feishu')} /></div>
                   <span className="pc-settings__auth-name">{t('personalContext.provider.feishu')}</span>
                   <button
                     type="button"

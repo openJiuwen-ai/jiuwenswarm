@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import ctypes
 import http.client
@@ -26,7 +27,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from logging.handlers import RotatingFileHandler
 
@@ -49,12 +50,25 @@ from jiuwenswarm.common.startup_diagnostics import (
     select_blocking_doctor_check,
     select_startup_failure,
 )
+from jiuwenswarm.common.paths import (
+    get_gateway_config_dir,
+    get_updates_dir,
+)
 from jiuwenswarm.common.utils import (
+    ensure_gateway_config,
     get_user_workspace_dir,
+    get_config_dir,
+    get_infra_data_dir,
     get_logs_dir,
+    prepare_local_gateway_config,
     prepare_runtime_workspace,
     wait_for_pid_exit,
     wait_for_tcp_port,
+)
+from jiuwenswarm.common.update_shutdown import (
+    create_shutdown_receipt,
+    complete_shutdown_receipt,
+    require_clean_shutdown,
 )
 from jiuwenswarm.instance_manager.config import (
     BASE_PORTS,
@@ -72,14 +86,18 @@ APP_CHILD_FLAG = "--desktop-run-app"
 WEB_CHILD_FLAG = "--desktop-run-web"
 AGENT_CHILD_FLAG = "--desktop-run-agent"
 GATEWAY_CHILD_FLAG = "--desktop-run-gateway"
+RECOVERY_CHILD_FLAG = "--extension-recovery-sidecar"
 UPDATE_HELPER_FLAG = "--desktop-install-update"
 DESKTOP_ENV_FLAG = "JIUWENSWARM_DESKTOP"
 STARTUP_TIMEOUT_SECONDS = 120.0
 STARTUP_DOCTOR_TIMEOUT_SECONDS = DOCTOR_TIMEOUT_SECONDS + 15.0
+DESKTOP_SHUTDOWN_TIMEOUT_SECONDS = 30.0
+DESKTOP_SHUTDOWN_GRACE_SECONDS = 5.0
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 DESKTOP_BLOB_CHUNK_SIZE = 1024 * 1024
 MAX_JAVASCRIPT_SAFE_INTEGER = 9_007_199_254_740_991
 _MACOS_RUNTIME_REF: weakref.ReferenceType[Any] | None = None
+
 DESKTOP_WINDOW_PREFERENCES_FILENAME = "desktop-window.json"
 CLOSE_ACTION_ASK = "ask"
 CLOSE_ACTION_HIDE = "hide"
@@ -89,8 +107,94 @@ VALID_CLOSE_ACTIONS = frozenset(
 )
 
 
+# Only the current frontend origin may request microphone access.
+_WK_MEDIA_CAPTURE_MICROPHONE = 1  # WKMediaCaptureTypeMicrophone
+_WK_PERMISSION_GRANT = 1  # WKPermissionDecisionGrant
+_WK_PERMISSION_DENY = 2  # WKPermissionDecisionDeny
+
+
+def _install_macos_media_capture_permission(get_frontend_url: Callable[[], str]) -> None:
+    """给 pywebview 的 WKUIDelegate 补上媒体授权回调。
+
+    pywebview 的 BrowserDelegate 没实现
+    webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:，
+    WKWebView 因此直接拒绝 getUserMedia（NotAllowedError，不弹框）。
+    回调只在网页调用 getUserMedia 时触发，所以启动阶段不会要权限；
+    放行后首次使用由 macOS 弹系统麦克风授权。getDisplayMedia 不走这个回调。
+    """
+    if sys.platform != "darwin":
+        return
+    try:
+        import objc  # type: ignore[import-not-found]
+        from webview.platforms.cocoa import BrowserView
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[desktop] media permission hook unavailable: %s", exc)
+        return
+    delegate_cls = BrowserView.BrowserDelegate
+    if getattr(delegate_cls, "_jiuwenswarm_media_permission_installed", False):
+        return
+
+    def media_permission(_self, _webview, origin, _frame, media_type, decision_handler):
+        allowed = False
+        try:
+            expected = urlsplit(get_frontend_url())
+            default_port = 443 if expected.scheme == "https" else 80
+            expected_origin = (expected.scheme, expected.hostname, expected.port or default_port)
+            request_origin = (
+                str(origin.protocol()), str(origin.host()), int(origin.port()) or default_port,
+            )
+            allowed = (
+                expected.scheme in {"http", "https"}
+                and request_origin == expected_origin
+                and int(media_type) == _WK_MEDIA_CAPTURE_MICROPHONE
+            )
+        except (AttributeError, TypeError, ValueError):
+            pass
+        logger.info(
+            "[desktop] media capture request type=%s allowed=%s",
+            media_type, allowed,
+        )
+        decision_handler(_WK_PERMISSION_GRANT if allowed else _WK_PERMISSION_DENY)
+
+    objc.classAddMethods(
+        delegate_cls,
+        [
+            objc.selector(
+                media_permission,
+                selector=b"webView:requestMediaCapturePermissionForOrigin:"
+                b"initiatedByFrame:type:decisionHandler:",
+                signature=b"v@:@@@q@?",
+            )
+        ],
+    )
+    delegate_cls._jiuwenswarm_media_permission_installed = True  # pylint: disable=protected-access
+
+
+def _macos_display_capture_supported() -> bool:
+    """WKWebView 的 getDisplayMedia 只能经 ScreenCaptureKit 系统选屏框拿到画面。
+
+    选屏框类 SCContentSharingPicker 自 macOS 14 起才有；更早的系统 WebKit
+    只弹“允许共享屏幕”确认，之后永远拿不到画面，网页收到 NotAllowedError，
+    与用户取消无法区分。这里把能力告诉前端，不支持时直接降级纯语音。
+    """
+    if sys.platform != "darwin":
+        return True
+    try:
+        from Foundation import NSBundle  # type: ignore[import-not-found]
+        import objc  # type: ignore[import-not-found]
+
+        bundle = NSBundle.bundleWithPath_("/System/Library/Frameworks/ScreenCaptureKit.framework")
+        if bundle is None or not bundle.load():
+            return False
+        objc.lookUpClass("SCContentSharingPicker")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[desktop] screen capture picker unavailable: %s", exc)
+        return False
+
+
 def _desktop_window_preferences_path() -> Path:
-    return get_user_workspace_dir() / "config" / DESKTOP_WINDOW_PREFERENCES_FILENAME
+    return get_config_dir() / DESKTOP_WINDOW_PREFERENCES_FILENAME
 
 
 def _load_close_action() -> str | None:
@@ -164,6 +268,25 @@ DATA_URL_EXPORT_SPECS = {
         allowed_suffixes=frozenset({".json"}),
         allowed_parameters=frozenset({"charset=utf-8"}),
         file_types=("JSON Archive (*.json)",),
+    ),
+    # Trajectory panel exports (.trajectory.zip / .trajectory.jsonl). Keep in
+    # sync with BLOB_EXPORT_SPECS in electron/main.cjs (contract test).
+    "application/zip": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".zip"}),
+        allowed_parameters=frozenset(),
+        file_types=("ZIP Archive (*.zip)",),
+    ),
+    # Windows registry often maps .zip to this legacy alias, and the download
+    # response may carry it; treat it as the same archive format.
+    "application/x-zip-compressed": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".zip"}),
+        allowed_parameters=frozenset(),
+        file_types=("ZIP Archive (*.zip)",),
+    ),
+    "application/jsonl": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".jsonl"}),
+        allowed_parameters=frozenset({"charset=utf-8"}),
+        file_types=("JSONL Archive (*.jsonl)",),
     ),
 }
 DesktopSaveResult = dict[str, bool]
@@ -382,7 +505,7 @@ def resolve_desktop_ports(
 
 
 def _cleanup_stale_update_artifacts() -> None:
-    updates_dir = get_user_workspace_dir() / ".updates"
+    updates_dir = get_updates_dir()
     if not updates_dir.is_dir():
         return
 
@@ -420,6 +543,8 @@ def _build_child_command(name: str, extra_args: list[str] | None = None) -> list
             flag = AGENT_CHILD_FLAG
         elif name == "gateway":
             flag = GATEWAY_CHILD_FLAG
+        elif name == "recovery":
+            flag = RECOVERY_CHILD_FLAG
         elif name == "app":
             flag = APP_CHILD_FLAG
         else:
@@ -428,7 +553,9 @@ def _build_child_command(name: str, extra_args: list[str] | None = None) -> list
     elif name == "agent":
         base = [sys.executable, "-m", "jiuwenswarm.server.app_agentserver"]
     elif name == "gateway":
-        base = [sys.executable, "-m", "jiuwenswarm.gateway.app_gateway"]
+        base = [sys.executable, "-m", "agent_gateway.app_gateway"]
+    elif name == "recovery":
+        base = [sys.executable, "-m", "jiuwenswarm.common.system_plugin_recovery_sidecar"]
     elif name == "app":
         base = [sys.executable, "-m", "jiuwenswarm.app"]
     elif name == "web":
@@ -448,6 +575,9 @@ def _build_child_env(
 ) -> dict[str, str]:
     env = os.environ.copy()
     env[DESKTOP_ENV_FLAG] = "1"
+    if name == "gateway":
+        prepare_local_gateway_config(env)
+        env.setdefault("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(get_gateway_config_dir()))
     # 桌面锁定: 仅 web 静态服务的对话页面入口需要校验 token,
     # 其他子进程不注入, API/WS 保持原有访问规则。
     if desktop_token and name == "web":
@@ -473,6 +603,7 @@ def _build_child_env(
     env["AGENT_SERVER_PORT"] = str(ports["agent_server"])
     env["AGENT_PORT"] = str(ports["agent_server"])
     env["FRONTEND_PORT"] = str(ports["frontend"])
+    env["OFFICE_TLS_PORT"] = str(ports["office_tls"])
     # Gateway prefers AGENT_SERVER_URL over AGENT_SERVER_PORT; drop any stale
     # URL from the parent shell so the remapped port is used.
     env.pop("AGENT_SERVER_URL", None)
@@ -570,7 +701,7 @@ def _start_process(
 # web 子进程 import 的大头是 jiuwenswarm 自身, 放在最前优先预热; openjiuwen
 # 与 C 扩展库主要服务 app 子进程。预读块加大到 64KB 以覆盖归档多页。
 _WARMUP_PACKAGES = (
-    "jiuwenswarm", "openjiuwen", "faiss", "pymilvus", "google", "a2ui",
+    "jiuwenswarm", "openjiuwen", "pymilvus", "google", "a2ui",
     "sqlite_vec", "tree_sitter", "tiktoken", "tiktoken_ext",
 )
 _WARMUP_READ_BYTES = 64 * 1024
@@ -670,12 +801,21 @@ def _wait_for_port_release(host: str, port: int, timeout: float = 15.0) -> bool:
     return wait_for_tcp_port(host, port, timeout=timeout, target_state="disconnected")
 
 
+def _shutdown_runtime_before_update() -> None:
+    from jiuwenswarm.server.supervisor.shutdown import shutdown_resident_worker
+
+    result = asyncio.run(shutdown_resident_worker(timeout=30, include_legacy=True))
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError(f"Worker shutdown incomplete: {result}")
+
+
 def _launch_windows_installer_helper(
     installer_path: str,
     app_executable: str,
     parent_pid: int = 0,
     backend_port: int = BACKEND_PORT,
     frontend_port: int = FRONTEND_PORT,
+    shutdown_receipt: str = "",
 ) -> None:
     target = Path(installer_path).expanduser().resolve()
 
@@ -692,8 +832,11 @@ def _launch_windows_installer_helper(
         frontend_port,
     )
 
-    _wait_for_port_release(BACKEND_HOST, backend_port, timeout=15.0)
-    _wait_for_port_release(FRONTEND_HOST, frontend_port, timeout=15.0)
+    require_clean_shutdown(shutdown_receipt)
+    _shutdown_runtime_before_update()
+    if (not _wait_for_port_release(BACKEND_HOST, backend_port, timeout=15.0)
+            or not _wait_for_port_release(FRONTEND_HOST, frontend_port, timeout=15.0)):
+        raise TimeoutError("Update stopped: backend/frontend ports are still occupied")
     logger.info("[update-helper] ports released, proceeding with install")
 
     try:
@@ -710,7 +853,7 @@ def _launch_windows_installer_helper(
 class _WindowApi:
     def __init__(self, runtime: "DesktopRuntime") -> None:
         self._runtime = runtime
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" and hasattr(runtime, "paste_clipboard"):
             # Expose only where the host implements the native paste command.
             self.paste_clipboard = runtime.paste_clipboard
 
@@ -743,8 +886,6 @@ class _WindowApi:
     @staticmethod
     def open_external_url(url: str) -> bool:
         """Open SkillHub OAuth in the system browser, outside the desktop WebView."""
-        from urllib.parse import urlsplit
-
         base = (
             os.getenv("SKILLHUB_OAUTH_BASE_URL")
             or os.getenv("TEAM_SKILLS_HUB_BASE_URL")
@@ -759,6 +900,101 @@ class _WindowApi:
         }:
             return False
         return bool(webbrowser.open(url))
+
+    @staticmethod
+    def open_app_link(url: str) -> bool:
+        """Open an MCP App's ``ui/open-link`` URL in the system browser.
+
+        Only plain http(s) URLs without embedded credentials are accepted.
+        """
+        parsed = urlsplit(str(url))
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        if parsed.username or parsed.password:
+            return False
+        return bool(webbrowser.open(parsed.geturl()))
+
+    @staticmethod
+    def capture_oauth_token(options: dict) -> dict | None:
+        """隐式授权一键授权（对齐 Electron 的 desktop:capture-oauth-token）。
+
+        部分远程 MCP（如百度网盘）官方只提供隐式授权：授权成功 302 到厂商的
+        login_success 静态页，access_token 放在 URL # 片段里。授权直链不硬编码
+        （百度个人体验密钥会不定期变更，设计文档风险 #1），而是实时抓取厂商文档页
+        HTML 提取当前链接。随后开一个 pywebview 子窗加载授权页，轮询地址栏 URL
+        截取成功页片段里的 access_token。抓取失败、用户关窗或超时返回 None，
+        前端保持手动粘贴。
+        """
+        import html as html_module
+        import re
+        import urllib.request
+        from urllib.parse import parse_qs
+
+        if not isinstance(options, dict):
+            return None
+        doc_url = str(options.get("docPageUrl") or "").strip()
+        success_prefix = str(options.get("successUrlPrefix") or "").strip()
+        title = str(options.get("title") or "").strip()[:64] or "授权"
+        try:
+            doc_parts = urlsplit(doc_url)
+            success_parts = urlsplit(success_prefix)
+        except ValueError:
+            return None
+        success_origin = f"{success_parts.scheme}://{success_parts.netloc}"
+        # 校验：仅 https、不带内嵌凭据；成功页前缀必须是该 origin 下的路径。
+        if doc_parts.scheme != "https" or "@" in doc_parts.netloc:
+            return None
+        if success_parts.scheme != "https" or not success_prefix.startswith(f"{success_origin}/"):
+            return None
+
+        # 从文档页 HTML 提取当前授权直链：必须落在成功页同源、路径含 authorize。
+        try:
+            with urllib.request.urlopen(doc_url, timeout=10) as resp:  # noqa: S310 已校验 https
+                page = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        except (OSError, ValueError) as exc:
+            logger.warning("[desktop] fetch oauth doc page failed: %s", exc)
+            return None
+        pattern = re.escape(success_origin) + r"/[\w./-]*authorize\?[^\"'<>\s]+"
+        match = re.search(pattern, page)
+        if not match:
+            return None
+        authorize_url = html_module.unescape(match.group(0))
+        try:
+            auth_parts = urlsplit(authorize_url)
+        except ValueError:
+            return None
+        if f"{auth_parts.scheme}://{auth_parts.netloc}" != success_origin:
+            return None
+
+        state = {"closed": False, "token": None}
+        win = webview.create_window(title, url=authorize_url, width=480, height=720)
+        if win is None:
+            return None
+
+        def _on_closed() -> None:
+            state["closed"] = True
+
+        win.events.closed += _on_closed
+        # js_api 在独立线程执行，阻塞轮询不会卡住 UI；JS 侧 promise 一直等到返回。
+        deadline = time.monotonic() + 300
+        while not state["closed"] and time.monotonic() < deadline:
+            try:
+                current = win.get_current_url() or ""
+            except Exception:  # noqa: BLE001 窗口中途销毁
+                break
+            if current.startswith(success_prefix):
+                params = parse_qs(urlsplit(current).fragment)
+                token = (params.get("access_token") or [""])[0].strip()
+                if token:
+                    state["token"] = token
+                    break
+            time.sleep(0.3)
+        if not state["closed"]:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        return {"accessToken": state["token"]} if state["token"] else None
 
     def install_update(self, installer_path: str) -> bool:
         return self._runtime.install_update(installer_path)
@@ -1088,12 +1324,17 @@ class DesktopRuntime:
         # 窗口首次导航 URL 携带 ?dt=<token> 换取 HttpOnly Cookie 后凭 Cookie
         # 访问, 浏览器直接打开对话页面时返回 403。
         self.desktop_token = secrets.token_urlsafe(32)
+        self.recovery_session_id = uuid.uuid4().hex
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.window = None
         self._lock = threading.Lock()
+        self._file_dialog_lock = threading.Lock()
         self._blob_save_lock = threading.Lock()
         self._blob_save_transfers: dict[str, _BlobSaveTransfer] = {}
         self._is_shutting_down = False
+        self._shutdown_complete = threading.Event()
+        self._shutdown_deadline = 0.0
+        self._update_shutdown_receipt: Path | None = None
         self._allow_window_close = False
         self._tray_icon = None
         self._tray_menu = None
@@ -1145,7 +1386,7 @@ class DesktopRuntime:
         ``wait`` seconds for a still-shutting-down Gateway from an upgrade
         restart to release the lock, then raises if a live holder remains.
         """
-        from jiuwenswarm.instance_manager.lock import GatewayLock
+        from agent_gateway.gateway_lock import GatewayLock
 
         workspace = get_user_workspace_dir()
         holder = GatewayLock.find_holder(workspace)
@@ -1227,6 +1468,138 @@ class DesktopRuntime:
             raise RuntimeError("desktop startup cancelled")
         return process
 
+    @staticmethod
+    def _stop_recovery_backends(processes: list[subprocess.Popen[bytes]]) -> None:
+        """Confirm Front/service exit before retiring this application's Worker."""
+        from jiuwenswarm.common.process_supervision import terminate_service_tree
+        from jiuwenswarm.server.supervisor.shutdown import shutdown_application_worker
+
+        for process in processes:
+            if process.poll() is None:
+                terminate_service_tree(process.pid, timeout=12.0)
+            if process.poll() is None:
+                raise RuntimeError("Recovery restart refused a service that has not exited")
+        if not shutdown_application_worker(workspace=get_user_workspace_dir()):
+            raise RuntimeError("Recovery restart refused an incomplete Worker shutdown")
+
+    def _restart_backend_processes(self) -> None:
+        """Cold-restart the backend pair after an explicit recovery state change."""
+        with self._lock:
+            if self._is_shutting_down:
+                return
+            current = [self.processes.get("gateway"), self.processes.get("agent")]
+        self._stop_recovery_backends([process for process in current if process is not None])
+        self._raise_if_startup_cancelled()
+        self._preflight_gateway_singleton()
+        restarted: list[subprocess.Popen[bytes]] = []
+        try:
+            agent_process = self._start_managed_process("agent", _build_child_command("agent"))
+            restarted.append(agent_process)
+            _ensure_process_running("agent", agent_process)
+            gateway_process = self._start_managed_process("gateway", _build_child_command("gateway"))
+            restarted.append(gateway_process)
+            _ensure_process_running("gateway", gateway_process)
+            _wait_for_tcp(
+                BACKEND_HOST, self.ports["agent_server"], STARTUP_TIMEOUT_SECONDS, process=agent_process,
+            )
+            _wait_for_tcp(
+                BACKEND_HOST, self.backend_port, STARTUP_TIMEOUT_SECONDS, process=gateway_process,
+            )
+        except Exception:
+            if restarted:
+                self._stop_recovery_backends(list(reversed(restarted)))
+            raise
+
+    def _watch_backend_pair(self) -> None:
+        """Keep recovery restart handling alive after either backend exits."""
+        from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
+
+        recovery = SystemPluginRecovery()
+        recovery_failed = False
+        failed_pair: tuple[
+            subprocess.Popen[bytes], subprocess.Popen[bytes]
+        ] | None = None
+        while True:
+            with self._lock:
+                if self._is_shutting_down:
+                    return
+                agent = self.processes.get("agent")
+                gateway = self.processes.get("gateway")
+            try:
+                restart_requested = recovery.consume_backend_restart(
+                    self.recovery_session_id
+                )
+            except Exception:  # noqa: BLE001 - recovery must not stop desktop supervision
+                logger.warning(
+                    "[desktop] could not read system plugin recovery restart request",
+                    exc_info=True,
+                )
+                restart_requested = False
+            if restart_requested:
+                logger.info(
+                    "[desktop] restarting AgentServer and Gateway after system plugin recovery"
+                )
+                try:
+                    self._restart_backend_processes()
+                    recovery_failed = False
+                    failed_pair = None
+                except Exception:  # noqa: BLE001 - keep the independent recovery page available
+                    logger.exception(
+                        "[desktop] could not restart backend services after system plugin recovery"
+                    )
+                    recovery_failed = True
+                continue
+            if recovery_failed:
+                time.sleep(0.25)
+                continue
+            if agent is None or gateway is None:
+                time.sleep(0.25)
+                continue
+
+            current_pair = (agent, gateway)
+            if failed_pair is not None and failed_pair != current_pair:
+                failed_pair = None
+            if failed_pair is not None:
+                if agent.poll() is not None and gateway.poll() is not None:
+                    with self._lock:
+                        if self.processes.get("agent") is agent:
+                            self.processes.pop("agent", None)
+                        if self.processes.get("gateway") is gateway:
+                            self.processes.pop("gateway", None)
+                    failed_pair = None
+                time.sleep(0.25)
+                continue
+
+            exited = (
+                ("agent", agent)
+                if agent.poll() is not None
+                else (("gateway", gateway) if gateway.poll() is not None else None)
+            )
+            if exited is not None:
+                exited_name, _ = exited
+                peer_name, peer_process = (
+                    ("gateway", gateway)
+                    if exited_name == "agent"
+                    else ("agent", agent)
+                )
+                logger.error(
+                    "[desktop] %s exited after startup; terminating %s peer",
+                    exited_name,
+                    peer_name,
+                )
+                if peer_process.poll() is None:
+                    try:
+                        _terminate_process_tree(peer_process)
+                    except Exception:  # noqa: BLE001 - recovery supervision must remain available
+                        logger.exception(
+                            "[desktop] could not terminate %s after %s exited",
+                            peer_name,
+                            exited_name,
+                        )
+                failed_pair = current_pair
+                continue
+            time.sleep(0.25)
+
     def start_services(
         self, on_web_ready: Callable[[], None] | None = None
     ) -> None:
@@ -1236,6 +1609,16 @@ class DesktopRuntime:
         # in-flight upgrade restart (old gateway shutting down) can release
         # the lock before we fail.
         self._preflight_gateway_singleton()
+        os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = self.recovery_session_id
+        try:
+            from jiuwenswarm.common.system_plugin_recovery import begin_system_plugin_recovery_session
+
+            begin_system_plugin_recovery_session()
+        except Exception:  # noqa: BLE001 - recovery history must not block desktop startup
+            logger.warning(
+                "[desktop] could not create system plugin recovery startup record",
+                exc_info=True,
+            )
         # 先起后台预读, 与后续子进程拉起/端口等待并行, 不阻塞 start_services.
         _warmup_page_cache_background()
         # web 只需打包内的静态资源；先拉起它，使其冻结 EXE 导入与 Desktop
@@ -1257,10 +1640,16 @@ class DesktopRuntime:
 
         agent_process: subprocess.Popen[bytes] | None = None
         gateway_process: subprocess.Popen[bytes] | None = None
+        recovery_process: subprocess.Popen[bytes] | None = None
         try:
             # 在 Desktop 进程中只做一次工作区迁移/补齐，随后直接拉起
             # AgentServer 与 Gateway。跳过 app supervisor 可省去一个冻结 EXE。
             prepare_runtime_workspace()
+            ensure_gateway_config()
+            recovery_process = self._start_managed_process(
+                "recovery", _build_child_command("recovery")
+            )
+            _ensure_process_running("recovery", recovery_process)
             agent_process = self._start_managed_process(
                 "agent", _build_child_command("agent")
             )
@@ -1275,6 +1664,8 @@ class DesktopRuntime:
                 _terminate_process_tree(agent_process)
             if gateway_process is not None:
                 _terminate_process_tree(gateway_process)
+            if recovery_process is not None:
+                _terminate_process_tree(recovery_process)
             raise
 
         # The guarded startup above either raises or assigns both processes.
@@ -1363,6 +1754,8 @@ class DesktopRuntime:
                 _terminate_process_tree(agent_process)
                 _terminate_process_tree(gateway_process)
                 _terminate_process_tree(web_process)
+                if recovery_process is not None:
+                    _terminate_process_tree(recovery_process)
                 terminated_after_error = True
 
         while any(waiter.is_alive() for waiter in waiters):
@@ -1384,6 +1777,8 @@ class DesktopRuntime:
                 _terminate_process_tree(agent_process)
                 _terminate_process_tree(gateway_process)
                 _terminate_process_tree(web_process)
+                if recovery_process is not None:
+                    _terminate_process_tree(recovery_process)
             for exc in startup_errors[1:]:
                 logger.error("[desktop] startup waiter also failed: %r", exc)
             raise startup_errors[0]
@@ -1392,35 +1787,8 @@ class DesktopRuntime:
         # jiuwenswarm.app). Preserve the supervisor's paired-lifecycle rule:
         # if either backend exits after startup, promptly stop its peer so it
         # cannot keep ports, cron jobs, or the gateway singleton lock alive.
-        def _watch_backend_pair() -> None:
-            while True:
-                with self._lock:
-                    if self._is_shutting_down:
-                        return
-                exited = (
-                    ("agent", agent_process)
-                    if agent_process.poll() is not None
-                    else (("gateway", gateway_process) if gateway_process.poll() is not None else None)
-                )
-                if exited is not None:
-                    exited_name, _ = exited
-                    peer_name, peer_process = (
-                        ("gateway", gateway_process)
-                        if exited_name == "agent"
-                        else ("agent", agent_process)
-                    )
-                    logger.error(
-                        "[desktop] %s exited after startup; terminating %s peer",
-                        exited_name,
-                        peer_name,
-                    )
-                    if peer_process.poll() is None:
-                        _terminate_process_tree(peer_process)
-                    return
-                time.sleep(0.25)
-
         threading.Thread(
-            target=_watch_backend_pair,
+            target=self._watch_backend_pair,
             name="desktop-backend-pair-watch",
             daemon=True,
         ).start()
@@ -1836,6 +2204,21 @@ class DesktopRuntime:
             self.window.minimize()
         return False
 
+    @staticmethod
+    def _bytes_from_download_data_url(url: str) -> bytes:
+        """Decode a FileReader-style data URL used by file-preview text downloads."""
+        if not isinstance(url, str) or not url.startswith("data:"):
+            raise ValueError("not_data_url")
+        _header, separator, payload = url.partition(",")
+        if not separator:
+            raise ValueError("invalid_data_url")
+        metadata = _header[5:].split(";")
+        if metadata and metadata[-1].lower() == "base64":
+            return base64.b64decode(payload, validate=True)
+        from urllib.parse import unquote_to_bytes
+
+        return unquote_to_bytes(payload)
+
     def download_file(self, url: str, filename: str) -> DesktopSaveResult:
         """选择保存位置并在实际写入完成后返回结果。"""
         try:
@@ -1859,7 +2242,16 @@ class DesktopRuntime:
             )
             os.close(temp_fd)
             temp_path = Path(temp_name)
-            urllib.request.urlretrieve(url, temp_path)
+            # File-preview text downloads (e.g. manifest.json) pass a data: URL.
+            if isinstance(url, str) and url.startswith("data:"):
+                temp_path.write_bytes(self._bytes_from_download_data_url(url))
+            else:
+                # urllib 的 HTTP 请求行只接受 ASCII：中文文件名/空格等非 ASCII 字符
+                # 必须先百分号编码，否则抛 UnicodeEncodeError，表现为桌面端下载失败。
+                # safe 保留 URL 结构字符与已有的 %xx 转义，避免二次编码。
+                urllib.request.urlretrieve(
+                    quote(url, safe=":/?#[]@!$&'()*+,;=%"), temp_path
+                )
             os.replace(temp_path, target_path)
             temp_path = None
             logger.info("[desktop] file downloaded to: %s", target_path)
@@ -1892,7 +2284,7 @@ class DesktopRuntime:
 
         download_dir = Path.home() / "Downloads"
         download_dir.mkdir(parents=True, exist_ok=True)
-        selected_paths = self.window.create_file_dialog(
+        selected_paths = self._open_native_file_dialog(
             webview.FileDialog.SAVE,
             directory=str(download_dir),
             save_filename=self._sanitize_filename(filename),
@@ -1904,13 +2296,22 @@ class DesktopRuntime:
             return Path(selected_paths)
         return Path(selected_paths[0])
 
+    def _open_native_file_dialog(self, dialog_type: Any, **kwargs: Any) -> Any:
+        if not self._file_dialog_lock.acquire(blocking=False):
+            logger.info("[desktop] native file dialog already open; ignore duplicate request")
+            return None
+        try:
+            return self.window.create_file_dialog(dialog_type, **kwargs)
+        finally:
+            self._file_dialog_lock.release()
+
     def select_project_directory(self) -> str | None:
         if self.window is None or not hasattr(self.window, "create_file_dialog"):
             logger.error("[desktop] project directory picker unavailable")
             return None
 
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.FOLDER,
                 directory=str(Path.home()),
                 allow_multiple=False,
@@ -2130,14 +2531,16 @@ class DesktopRuntime:
             logger.error("[desktop] local file picker unavailable")
             return []
 
-        from jiuwenswarm.channels.web.file_picker import (
+        # M0-b：file_picker 已迁 gateway 仓侧；desktop 仅需"记住上次目录"两个
+        # 纯函数——本地副本（与 gateway 侧状态文件同路径，行为等价）。
+        from jiuwenswarm.channels.desktop.picker_dir_state import (
             remember_file_picker_dir,
             resolve_file_picker_initial_dir,
         )
 
         start_dir = resolve_file_picker_initial_dir(initial_dir)
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=start_dir,
                 allow_multiple=bool(allow_multiple),
@@ -2183,7 +2586,7 @@ class DesktopRuntime:
 
         file_types = ("Executable files (*.exe)", "All files (*.*)") if sys.platform == "win32" else ()
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=initial_dir,
                 allow_multiple=False,
@@ -2220,7 +2623,7 @@ class DesktopRuntime:
             logger.warning("[desktop] failed to stat selected file %s: %s", path, exc)
             return None
 
-        from jiuwenswarm.channels.web.file_picker import attachment_mime_type
+        from jiuwenswarm.channels.desktop.picker_dir_state import attachment_mime_type
 
         mime_type = attachment_mime_type(filename)
         absolute = str(path)
@@ -2337,6 +2740,8 @@ class DesktopRuntime:
         require ``copy`` — ``move``/``none`` are rejected and show the forbidden
         cursor.
         """
+        if not _macos_display_capture_supported():
+            self._run_js("window.__JIUWEN_DESKTOP_SCREEN_CAPTURE__ = false;")
         self._run_js(
             """
 (function () {
@@ -2345,7 +2750,13 @@ class DesktopRuntime:
   // Durable stub: never leave Python without a callable ingest hook.
   if (typeof window.__JIUWEN_INGEST_LOCAL_FILES__ !== 'function') {
     window.__JIUWEN_INGEST_LOCAL_FILES__ = function (detail) {
-      try { window.__JIUWEN_DROP_QUEUE__.push(detail); } catch (err) {}
+      try {
+        // Same rule as localFilePicker.ts: do not replay a drop into a later
+        // chat when the composer was not mounted.
+        if (document.querySelector('.chat-panel-shell')) {
+          window.__JIUWEN_DROP_QUEUE__.push(detail);
+        }
+      } catch (err) {}
       window.dispatchEvent(new CustomEvent('jiuwen-desktop-local-files', { detail: detail }));
     };
   }
@@ -2369,6 +2780,26 @@ class DesktopRuntime:
         if (!item || item.kind !== 'file' || typeof item.webkitGetAsEntry !== 'function') return false;
         var entry = item.webkitGetAsEntry();
         return Boolean(entry && entry.isDirectory);
+      });
+    } catch (err) {
+      return false;
+    }
+  }
+  // WinRAR and similar archive/mail clients expose dragged entries as Shell
+  // virtual files rather than real filesystem entries. Passing those objects to
+  // pywebview's document drop handler makes WebView2 call
+  // postMessageWithAdditionalObjects and can crash the renderer. Reject them
+  // before the pywebview listener serializes the DataTransfer.
+  function hasVirtualFiles(dt) {
+    if (!dt || !dt.items) return false;
+    try {
+      var fileItems = Array.from(dt.items).filter(function (item) {
+        return item && item.kind === 'file';
+      });
+      if (!fileItems.length) return false;
+      return fileItems.some(function (item) {
+        if (typeof item.webkitGetAsEntry !== 'function') return false;
+        return item.webkitGetAsEntry() === null;
       });
     } catch (err) {
       return false;
@@ -2417,6 +2848,12 @@ class DesktopRuntime:
     window.addEventListener('drop', function (e) {
       if (!hasFiles(e.dataTransfer)) return;
       e.preventDefault();
+      if (hasVirtualFiles(e.dataTransfer)) {
+        e.stopImmediatePropagation();
+        window.dispatchEvent(new CustomEvent('jiuwen-desktop-virtual-file-drop-rejected'));
+        endDrag();
+        return;
+      }
       if (hasDirectory(e.dataTransfer)) {
         e.stopImmediatePropagation();
         window.dispatchEvent(new CustomEvent('jiuwen-desktop-directory-drop-rejected'));
@@ -2443,6 +2880,12 @@ class DesktopRuntime:
       e.stopImmediatePropagation();
       // Preserve the anti-navigation default prevention the bridge used to give.
       e.preventDefault();
+    }, false);
+    document.addEventListener('drop', function (e) {
+      if (!hasFiles(e.dataTransfer) || !hasVirtualFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      window.dispatchEvent(new CustomEvent('jiuwen-desktop-virtual-file-drop-rejected'));
     }, false);
   }
 })();
@@ -2749,6 +3192,7 @@ class DesktopRuntime:
             return False
 
         app_executable = Path(sys.executable).resolve()
+        self._update_shutdown_receipt = create_shutdown_receipt(get_updates_dir())
 
         if os.name == "nt":
             ok = self._launch_windows_install_helper(target, app_executable)
@@ -2767,7 +3211,7 @@ class DesktopRuntime:
 
     def _launch_macos_install_helper(self, target: Path, app_executable: Path) -> bool:
         parent_pid = os.getpid()
-        updates_dir = get_user_workspace_dir() / ".updates"
+        updates_dir = get_updates_dir()
         updates_dir.mkdir(parents=True, exist_ok=True)
 
         if not os.access(updates_dir, os.W_OK):
@@ -2799,6 +3243,7 @@ class DesktopRuntime:
         q_log_file = shlex.quote(str(log_file))
         q_temp_target = shlex.quote(f"{install_target}.new")
         q_old_target = shlex.quote(f"{install_target}.old")
+        q_shutdown_receipt = shlex.quote(str(getattr(self, "_update_shutdown_receipt", "")))
 
         helper_content = f"""#!/bin/bash
 set -e
@@ -2818,6 +3263,9 @@ while kill -0 "{parent_pid}" 2>/dev/null; do
 done
 echo "[helper] parent process exited"
 
+# Confirm resident Runtime shutdown before replacing any installed archive.
+{shlex.quote(str(app_executable))} --desktop-run-worker-lifecycle --shutdown-worker --timeout 30 --shutdown-receipt {q_shutdown_receipt}
+
 # Wait for backend/frontend ports to release
 wait_port_release() {{
     local port=$1
@@ -2830,7 +3278,8 @@ wait_port_release() {{
         fi
         sleep 0.5
     done
-    echo "[helper] warning: port $port ($name) still in use after 15s, proceeding anyway"
+    echo "[helper] port $port ($name) still in use after 15s; keeping installed app"
+    return 1
 }}
 wait_port_release {backend_port} backend
 wait_port_release {frontend_port} frontend
@@ -2926,10 +3375,9 @@ echo "=== install helper finished: $(date) ==="
         )
         return True
 
-    @staticmethod
-    def _launch_linux_install_helper(target: Path, app_executable: Path) -> bool:
+    def _launch_linux_install_helper(self, target: Path, app_executable: Path) -> bool:
         parent_pid = os.getpid()
-        updates_dir = get_user_workspace_dir() / ".updates"
+        updates_dir = get_updates_dir()
         updates_dir.mkdir(parents=True, exist_ok=True)
 
         if not os.access(updates_dir, os.W_OK):
@@ -2945,6 +3393,7 @@ echo "=== install helper finished: $(date) ==="
         q_install_dir = shlex.quote(install_dir)
         q_backup_dir = shlex.quote(backup_dir)
         q_executable = shlex.quote(f"{install_dir}/{EXECUTABLE_NAME}")
+        q_shutdown_receipt = shlex.quote(str(getattr(self, "_update_shutdown_receipt", "")))
 
         helper_content = f"""#!/bin/bash
 set -e
@@ -2954,6 +3403,7 @@ while kill -0 "$PARENT_PID" 2>/dev/null; do
 done
 
 BACKUP={q_backup_dir}
+{q_executable} --desktop-run-worker-lifecycle --shutdown-worker --timeout 30 --shutdown-receipt {q_shutdown_receipt}
 if [ -d {q_install_dir} ]; then
     mv {q_install_dir} "$BACKUP"
 fi
@@ -2994,6 +3444,8 @@ nohup {q_executable} >/dev/null 2>&1 &
                 str(self.backend_port),
                 "--frontend-port",
                 str(self.frontend_port),
+                "--shutdown-receipt",
+                str(getattr(self, "_update_shutdown_receipt", "")),
             ],
         )
         logger.info("[desktop] launching update helper: %s", helper_cmd)
@@ -3009,29 +3461,74 @@ nohup {q_executable} >/dev/null 2>&1 &
         with self._lock:
             if self._is_shutting_down:
                 return
+            deadline = time.monotonic() + DESKTOP_SHUTDOWN_TIMEOUT_SECONDS
+            self._shutdown_deadline = deadline
             self._is_shutting_down = True
             self._startup_cancelled.set()
             processes = list(self.processes.values())
 
-        self._abort_all_blob_saves()
-        deadline = time.monotonic() + 8.0
-        logger.info("[desktop] shutting down child processes")
+        try:
+            self._abort_all_blob_saves()
+            shutdown_ok = True
+            logger.info("[desktop] shutting down child processes")
 
-        for process in processes:
-            if process.poll() is None:
-                _terminate_process_tree(process)
+            for process in processes:
+                if process.poll() is None:
+                    try:
+                        _terminate_process_tree(process)
+                    except (OSError, RuntimeError):
+                        shutdown_ok = False
+                        logger.exception("[desktop] service tree cleanup incomplete")
 
-        while time.monotonic() < deadline:
-            if all(process.poll() is not None for process in processes):
-                break
-            time.sleep(0.2)
+            # A previous launch may own a resident Worker even before this
+            # application's first service is registered. Final exit owns both.
+            from jiuwenswarm.server.supervisor.shutdown import shutdown_resident_worker
+            try:
+                result = asyncio.run(
+                    shutdown_resident_worker(
+                        timeout=max(.001, deadline - time.monotonic()),
+                        include_legacy=True,
+                    )
+                )
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    shutdown_ok = False
+                    logger.error("[desktop] resident Worker final shutdown incomplete: %s", result)
+            except Exception:
+                shutdown_ok = False
+                logger.exception("[desktop] resident Worker final shutdown incomplete")
 
-        for process in processes:
-            if process.poll() is None:
-                _kill_process_tree(process)
+            while time.monotonic() < deadline:
+                if all(process.poll() is not None for process in processes):
+                    break
+                time.sleep(0.2)
 
-        with self._lock:
-            self.processes.clear()
+            for process in processes:
+                if process.poll() is None:
+                    shutdown_ok = False
+                    try:
+                        _kill_process_tree(process)
+                    except (OSError, RuntimeError):
+                        logger.exception("[desktop] forced service tree cleanup incomplete")
+
+            with self._lock:
+                self.processes.clear()
+            receipt = getattr(self, "_update_shutdown_receipt", None)
+            if receipt is not None:
+                try:
+                    complete_shutdown_receipt(receipt, ok=shutdown_ok)
+                except (OSError, RuntimeError):
+                    logger.exception("[desktop] failed to record update shutdown receipt")
+        finally:
+            self._shutdown_complete.set()
+
+    def shutdown_and_wait(self) -> None:
+        """Finish desktop cleanup before the main thread exits."""
+        self.shutdown()
+        # The owner shares its deadline with the main thread. Allow time after
+        # it for final process cleanup and writing the update receipt.
+        remaining = self._shutdown_deadline + DESKTOP_SHUTDOWN_GRACE_SECONDS - time.monotonic()
+        if not self._shutdown_complete.wait(timeout=max(0.0, remaining)):
+            logger.error("[desktop] shutdown did not complete within the shutdown budget")
 
     @staticmethod
     def _clear_wkwebview_system_cache() -> None:
@@ -3092,6 +3589,7 @@ nohup {q_executable} >/dev/null 2>&1 &
         storage_path = get_user_workspace_dir() / "tmp" / "webview"
         storage_path.mkdir(parents=True, exist_ok=True)
         self._clear_webview_http_cache(storage_path)
+        _install_macos_media_capture_permission(lambda: self.frontend_display_url)
 
         self.window = webview.create_window(
             window_title,
@@ -3430,31 +3928,10 @@ if(bridgeNeverResponded||bridgeStoppedResponding){
 
 
 def _psutil_terminate(pid: int, force: bool = False) -> None:
-    """Terminate a process and all its descendants using psutil.
+    """Signal owned services while preserving resident Worker branches."""
+    from jiuwenswarm.common.process_supervision import signal_service_tree
 
-    Unlike ``taskkill.exe``, this is a pure-Python operation that does not
-    spawn an external console process, avoiding console window flashes on
-    Windows (console=False builds).
-    """
-    try:
-        import psutil
-
-        parent = psutil.Process(pid)
-        # 获取所有子孙进程（在杀父进程之前先拿到完整列表）
-        children = parent.children(recursive=True)
-        kill_fn = (lambda p: p.kill()) if force else (lambda p: p.terminate())
-        # 先杀子孙，再杀父进程，避免子孙变成孤儿
-        for child in reversed(children):
-            try:
-                kill_fn(child)
-            except psutil.NoSuchProcess:
-                pass
-        try:
-            kill_fn(parent)
-        except psutil.NoSuchProcess:
-            pass
-    except Exception:  # noqa: BLE001
-        pass
+    signal_service_tree(pid, force=force)
 
 
 def _terminate_process_tree(process: subprocess.Popen[bytes]) -> None:
@@ -3495,6 +3972,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--installer-path", default="", help=argparse.SUPPRESS)
     parser.add_argument("--app-executable", default="", help=argparse.SUPPRESS)
     parser.add_argument("--parent-pid", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--shutdown-receipt", default="", help=argparse.SUPPRESS)
     parser.add_argument(
         "--backend-port", type=int, default=BACKEND_PORT, help=argparse.SUPPRESS
     )
@@ -3539,6 +4017,7 @@ def main() -> None:
             args.parent_pid,
             backend_port=args.backend_port,
             frontend_port=args.frontend_port,
+            shutdown_receipt=args.shutdown_receipt,
         )
         return
 
@@ -3563,7 +4042,7 @@ def main() -> None:
             debug=args.debug,
         )
     finally:
-        runtime.shutdown()
+        runtime.shutdown_and_wait()
 
 
 if __name__ == "__main__":

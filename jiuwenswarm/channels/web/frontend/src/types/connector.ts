@@ -25,7 +25,7 @@
 
 export type ConnectorIntegrationType = 'stdio-mcp' | 'cli' | 'remote-mcp' | 'skill-only';
 export type ConnectorConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
-export type ConnectorSource = 'built_in' | 'customize' | 'hub';
+export type ConnectorSource = 'built_in' | 'customize' | 'hub' | 'preset';
 // connectorStore.busyMap 的取值——per-name 进行中的重操作种类（原来只是个 boolean，卡片一律显示
 // "连接中"，2026-08-11 用户发现点"解绑"卡片却显示"连接中"才暴露这个问题：busy 态需要知道具体
 // 是哪种操作才能给出准确文案，见 mcpState.ts busyLabelKey）。
@@ -51,9 +51,27 @@ export interface ConnectorSummary {
   icon?: string | null;
   // "我的"vs"广场"归属的唯一依据，见文件头注释。
   source: ConnectorSource;
+  /** Hub / multi-source catalogue id; absent for built_in / customize. */
+  sourceId?: string;
   installed: boolean;
+  /** Catalogue / remote latest version (enterprise SPI list keeps this when installed). */
   version?: string;
+  /** Local ledger version when installed (enterprise SPI list). */
+  installedVersion?: string;
+  /** True when installedVersion differs from version (enterprise SPI list). */
+  hasUpdate?: boolean;
   tags?: string[];
+  /** Content update time (Unix ms) used by list sorting and detail display. */
+  updateTime?: number;
+  /** True only for form-created local MCPs (edit entry on the detail page). */
+  editable?: boolean;
+  /** Hub popularity fields, reserved for future UI use. */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface ConnectorInstallResponse {
@@ -63,11 +81,23 @@ export interface ConnectorInstallResponse {
   connect?: ConnectorConnectResponse;
 }
 
+export interface ConnectorUninstallResult {
+  id: string;
+  package_name?: string;
+  source?: string;
+  ok: boolean;
+  code?: string;
+  error?: string;
+  applied?: boolean;
+}
+
 export interface ConnectorUninstallResponse {
   type: 'uninstalled';
-  item: { id: string; name: string; removed: boolean };
-  applied: boolean;
+  /** Legacy single-item field, still returned by older backends. */
+  item?: { id: string; name: string; removed: boolean; already_removed?: boolean };
+  applied?: boolean;
   error?: string;
+  results?: ConnectorUninstallResult[];
 }
 
 export interface ConnectorTool {
@@ -96,12 +126,18 @@ export interface ConnectorDetail extends ConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeoutS?: number;
+  /** Runtime extension: Keycloak token endpoint for X-Actor-Token. */
+  dynamicTokenUrl?: string;
+  sslVerify?: boolean;
+  serverTlsVerify?: boolean;
 }
 
 export type ConnectorConnectResponseType =
   | 'connected'
   | 'credentials_required'
   | 'auth_required'
+  // mcp.install 内联的 connect 步骤失败（下载成功但连不上）。mcp.connect 本身失败走 ok:false。
+  | 'connect_failed'
   // mcp.cancel_connect 收尾 hold-open 的 connect/wait_auth 时返回（用户中途放弃连接/授权）。
   | 'cancelled';
 
@@ -117,22 +153,37 @@ export interface ConnectorConnectResponse {
   name?: string;
   applied?: boolean;
   error?: string;
+  // connect_failed 分支专属字段：结构化错误码 + 缺失依赖/安装命令，
+  // 与 mcp.connect 失败时 WebError.code/payload 下发的字段同义。
+  code?: string;
+  runtime?: string;
+  installCmd?: string;
+  /** MCP_HTTP_ERROR 的服务端状态码。 */
+  status?: string;
   item?: Record<string, unknown>;
   installedSkills?: string[];
   serverIdScope?: string;
   // credentials_required 分支专属字段
   credentialsRequired?: boolean;
   requiredTokens?: string[];
-  credentialKind?: 'token';
+  credentialKind?: 'token' | 'oauth';
   title?: string;
   description?: string;
   docUrl?: string | null;
   docLabel?: string;
+  // 连接器声明了隐式授权能力时下发：oauthDocUrl 是含当前授权链接的厂商文档页
+  // （不硬编码直链，跟随官方密钥轮换），桌面端抓取该页提取直链后开窗自动截取 token
+  // （一键授权）；Web 端忽略这两个字段、保持手动粘贴
+  oauthDocUrl?: string;
+  oauthSuccessPrefix?: string;
   fields?: Record<string, ConnectorCredentialField>;
   // auth_required 分支专属字段
   stepIndex?: number;
   stepsTotal?: number;
+  authPending?: boolean;
+  hostOAuth?: boolean;
   authUrl?: string | null;
   authDomain?: string;
   command?: string;
+  flow?: string;
 }

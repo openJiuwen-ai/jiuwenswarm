@@ -90,6 +90,7 @@ async def test_persist_session_is_create_identity_but_not_warm_key() -> None:
     manager.warm_pool = warm_pool
     manager._session_create_token_lock = asyncio.Lock()
     manager._session_create_tokens = {}
+    manager._session_create_tokens_max = 8192
     params = {
         "channel_id": "web",
         "project_id": "default",
@@ -108,6 +109,12 @@ async def test_persist_session_is_create_identity_but_not_warm_key() -> None:
     with pytest.raises(ValueError, match="different session parameters"):
         await manager.claim_prewarmed_session(**params, persist_session=False)
     assert warm_pool.claim_calls == 1
+
+    role_params = {**params, "create_token": "role-token", "execution_profile": "app_role",
+                   "role_instructions": "fisherman"}
+    await manager.claim_prewarmed_session(**role_params)
+    with pytest.raises(ValueError, match="different session parameters"):
+        await manager.claim_prewarmed_session(**{**role_params, "role_instructions": "researcher"})
 
 
 @pytest.fixture
@@ -148,6 +155,160 @@ def test_prewarm_is_disabled_unless_the_environment_opts_in(
 
     monkeypatch.setenv("JIUWENSWARM_AGENT_PREWARM", "1")
     assert build()._enabled is True
+
+
+@pytest.mark.asyncio
+async def test_default_web_work_slot_prepares_the_claimed_session(monkeypatch, tmp_path):
+    monkeypatch.delenv("JIUWENSWARM_AGENT_PREWARM", raising=False)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.get_agent_sessions_dir", lambda: tmp_path)
+    from agent_gateway.common.work_mode import DEFAULT_PROJECT_ID_WORK
+
+    class WorkspaceAgent(_FakeRootAgent):
+        async def prepare_session(self, *, session_id, speculative_prewarm, **kwargs):
+            assert speculative_prewarm is True
+            workspace = tmp_path / session_id
+            workspace.mkdir()
+            (workspace / "scratch").write_text("prewarm", encoding="utf-8")
+            await super().prepare_session(session_id=session_id, **kwargs)
+
+    agent = WorkspaceAgent()
+    agent.prepare_kernel = pytest.fail
+    pool = AgentWarmPool(_FakeManager(agent), default_web_work=True)
+    try:
+        stats = await pool.sync(["web", "tui"], config={"model": "default"})
+        assert stats["target"] == 1
+        await _wait_until(lambda: bool(pool._slots))
+        key = pool.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_WORK,
+                            project_dir=None, work_mode="work")
+        claim = await pool.claim(key)
+        assert claim.prewarm_hit
+        assert claim.session_id == agent.prepared[0]
+        assert not (tmp_path / claim.session_id / "metadata.json").exists()
+        claimed_metadata = tmp_path / claim.session_id / "metadata.json"
+        claimed_metadata.write_text('{"mode":"agent.work.normal"}', encoding="utf-8")
+        pool.clear_marker(claim.session_id)
+        await pool.wait_for_session(claim.session_id)
+        code_key = pool.make_key(channel_id="web", project_id="other-project",
+                                 project_dir=str(tmp_path), work_mode="code")
+        assert (await pool.claim(code_key)).prewarm_status == "bypassed"
+        # Resume the idle pump so the retired, unclaimed replacement has a workspace.
+        await pool.begin_foreground()
+        await pool.end_foreground()
+        await _wait_until(lambda: len(agent.prepared) == 2 and bool(pool._slots))
+        unclaimed = tmp_path / agent.prepared[1]
+        assert unclaimed.is_dir()
+    finally:
+        await pool.close()
+    assert not unclaimed.exists()
+    assert claimed_metadata.is_file()
+    monkeypatch.setenv("JIUWENSWARM_AGENT_PREWARM", "0")
+    disabled = AgentWarmPool(_FakeManager(agent), default_web_work=True)
+    try:
+        assert (await disabled.sync(["web"], config={}))["target"] == 0
+        assert (await disabled.claim(key)).prewarm_status == "bypassed"
+    finally:
+        await disabled.close()
+
+
+@pytest.mark.asyncio
+async def test_bypassed_foreground_waits_for_preparation_cleanup(monkeypatch, tmp_path):
+    monkeypatch.delenv("JIUWENSWARM_AGENT_PREWARM", raising=False)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.get_agent_sessions_dir", lambda: tmp_path)
+    cleanup_started = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+
+    class CleanupAgent(_ControlledRootAgent):
+        async def cleanup_session_runtime(self, session_id):
+            cleanup_started.set()
+            await allow_cleanup.wait()
+            return await super().cleanup_session_runtime(session_id)
+
+    agent = CleanupAgent()
+    pool = AgentWarmPool(_FakeManager(agent), default_web_work=True)
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: bool(agent.started))
+        code_key = pool.make_key(channel_id="web", project_id="code-project",
+                                 project_dir=str(tmp_path), work_mode="code")
+        assert (await pool.claim(code_key)).prewarm_status == "bypassed"
+        first = asyncio.create_task(pool.begin_foreground())
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        second = asyncio.create_task(pool.begin_foreground())
+        await asyncio.sleep(0)
+        assert not first.done() and not second.done()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        allow_cleanup.set()
+        await asyncio.wait_for(second, timeout=1)
+        assert agent.cleaned == agent.started
+        assert pool._foreground_count == 1
+        await pool.end_foreground()
+        assert pool._foreground_count == 0
+    finally:
+        allow_cleanup.set()
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_foreground_waits_for_promoted_preparation_without_cancelling_it(isolated_pool):
+    from agent_gateway.common.work_mode import DEFAULT_PROJECT_ID_WORK
+
+    agent = _ControlledRootAgent()
+    pool = isolated_pool(agent)
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: bool(agent.started))
+        key = pool.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_WORK,
+                            project_dir=None, work_mode="work")
+        claim = await pool.claim(key)
+        assert claim.prewarm_status == "warming"
+        assert claim.session_id == agent.started[0]
+        foreground = asyncio.create_task(pool.begin_foreground())
+        await asyncio.sleep(0)
+        assert not foreground.done()
+        assert agent.cancelled == []
+        agent.gates[claim.session_id].set()
+        await asyncio.wait_for(foreground, timeout=1)
+        await pool.wait_for_session(claim.session_id)
+        assert agent.prepared == [claim.session_id]
+        await pool.end_foreground()
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_preparation_cancelled_before_first_dispatch_can_replenish(isolated_pool):
+    agent = _FakeRootAgent()
+    pool = isolated_pool(agent)
+    try:
+        await pool.sync(["web"], config={})
+        await pool.begin_foreground()
+        assert agent.prepared == []
+        await pool.end_foreground()
+        await _wait_until(lambda: bool(pool._slots))
+        assert len(agent.prepared) == 1
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_prewarm_keeps_default_web_slot_kernel_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("JIUWENSWARM_AGENT_PREWARM", "1")
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.project_store.list_projects", lambda **_: [])
+    from unittest.mock import AsyncMock
+
+    agent = _FakeRootAgent()
+    agent.prepare_kernel = AsyncMock()
+    pool = AgentWarmPool(_FakeManager(agent), default_web_work=True)
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: bool(pool._slots))
+        agent.prepare_kernel.assert_awaited_once_with(mode="agent")
+        assert agent.prepared == []
+    finally:
+        await pool.close()
 
 
 @pytest.mark.asyncio

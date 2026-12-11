@@ -19,7 +19,7 @@ from jiuwenswarm.server.runtime.team_binding_store import (
 def test_default_store_uses_agent_teams_home(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         team_binding_store,
-        "get_user_workspace_dir",
+        "get_workspace_root_dir",
         lambda: tmp_path,
     )
     monkeypatch.setattr(
@@ -54,13 +54,12 @@ def test_default_store_migrates_legacy_bindings(monkeypatch, tmp_path) -> None:
     )
     monkeypatch.setattr(
         team_binding_store,
-        "get_user_workspace_dir",
+        "get_workspace_root_dir",
         lambda: tmp_path,
     )
     monkeypatch.setattr(
-        team_binding_store,
-        "get_agent_root_dir",
-        lambda: tmp_path / "agent",
+        "jiuwenswarm.common.paths.get_agent_root_dir",
+        lambda tenant_key=None: tmp_path / "agent",
     )
 
     store = TeamBindingStore()
@@ -91,6 +90,67 @@ def test_team_binding_store_creates_and_persists_binding(tmp_path) -> None:
     assert reloaded is not None
     assert reloaded.team_name == "research_team"
     assert reloaded.session_ids == ("sess-a", "sess-b")
+
+
+def test_team_binding_store_persists_team_model_selection(tmp_path) -> None:
+    path = tmp_path / "teams" / "bindings.json"
+    store = TeamBindingStore(path)
+    store.create(team_name="research_team", template_id="default")
+
+    updated = store.set_team_selection(
+        team_name="research_team",
+        selection={"type": "model_group", "id": "group-a"},
+    )
+
+    assert store.get_team_selection("research_team") == {
+        "type": "model_group",
+        "id": "group-a",
+    }
+    assert updated.model_selection == {
+        "type": "model_group",
+        "id": "group-a",
+    }
+    reloaded = TeamBindingStore(path).get("research_team")
+    assert reloaded is not None
+    assert reloaded.model_selection == {
+        "type": "model_group",
+        "id": "group-a",
+    }
+
+
+def test_team_binding_store_clears_only_the_model_selection(tmp_path) -> None:
+    path = tmp_path / "bindings.json"
+    store = TeamBindingStore(path)
+    store.create(team_name="research_team", template_id="default", template_snapshot={"k": "v"})
+    store.bind_session(team_name="research_team", session_id="sess-a")
+    store.set_team_selection(team_name="research_team", selection={"type": "model", "id": "mdl-a"})
+    before = store.get("research_team").to_dict()
+
+    store.clear_team_selection("research_team")
+
+    after = TeamBindingStore(path).get("research_team").to_dict()
+    assert "model_selection" not in after
+    ignored = {"model_selection", "updated_at"}
+    assert {k: v for k, v in after.items() if k not in ignored} == {
+        k: v for k, v in before.items() if k not in ignored
+    }
+    # Nothing to clear, and an unknown Team, are both no-ops.
+    store.clear_team_selection("research_team")
+    store.clear_team_selection("missing")
+    assert store.get("research_team").to_dict() == after
+    assert store.get("missing") is None
+
+
+def test_team_binding_store_rejects_invalid_model_selection(tmp_path) -> None:
+    store = TeamBindingStore(tmp_path / "bindings.json")
+    store.create(team_name="research_team", template_id="default")
+
+    with pytest.raises(TeamBindingStoreError) as exc_info:
+        store.set_team_selection(
+            team_name="research_team",
+            selection={"type": "unknown", "id": "x"},
+        )
+    assert exc_info.value.code == "BAD_REQUEST"
 
 
 def test_team_binding_store_unbinds_deleted_session(tmp_path) -> None:

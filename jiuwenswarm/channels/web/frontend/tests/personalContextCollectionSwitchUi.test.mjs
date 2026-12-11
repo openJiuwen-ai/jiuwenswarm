@@ -21,9 +21,10 @@ const config = {
   fetch_services: [],
 };
 let reconciling = true;
+let runtimeState = 'STOPPED';
 globalThis.__pcSettingsState = () => ({
   config,
-  status: { configured: true },
+  status: { configured: true, state: runtimeState },
   loadingConfig: false,
   pendingWrites: {},
   configNeedsReconciliation: reconciling,
@@ -54,6 +55,7 @@ await build({
         plugin.onResolve({ filter: /personalContextApi$/ }, () => ({ path: 'api', namespace: 'test' }));
         plugin.onResolve({ filter: /ModelPicker$/ }, () => ({ path: 'model-picker', namespace: 'test' }));
         plugin.onResolve({ filter: /Toast\/toastStore$/ }, () => ({ path: 'toast', namespace: 'test' }));
+        plugin.onResolve({ filter: /SettingItemRenderer$/ }, () => ({ path: 'setting-item', namespace: 'test' }));
         plugin.onLoad({ filter: /.*/, namespace: 'test' }, (args) => ({
           contents: {
             i18n: 'export const useTranslation = () => ({ t: (key) => key });',
@@ -62,6 +64,7 @@ await build({
             api: 'export const STRATEGY_OPTIONS = []; export const hasRunningFetchTask = () => false; export const isFetchTaskRunningError = () => false; export const pcApi = {};',
             'model-picker': 'export default function ModelPicker() { return null; }',
             toast: 'export const toast = { open() {} };',
+            'setting-item': 'export const SettingItemRenderer = () => null;',
           }[args.path],
         }));
       },
@@ -92,4 +95,15 @@ test('verification messages are localized in Chinese and English', async () => {
     assert.ok(locale.personalContext.settings.collectionReconciling);
     assert.ok(locale.personalContext.settings.collectionTimeoutReconciling);
   }
+});
+
+test('a STOPPING runtime keeps master and collection switches disabled after config is loaded', () => {
+  reconciling = false;
+  runtimeState = 'STOPPING';
+  const markup = renderToStaticMarkup(createElement(PersonalContextSettingsPanel, { isConnected: true }));
+  const switches = [...markup.matchAll(/<button[^>]*role="switch"[^>]*>/g)].map(([tag]) => tag);
+  assert.ok(switches[0]?.includes('disabled'));
+  assert.ok(switches[1]?.includes('disabled'));
+  assert.ok(markup.includes('personalContext.settings.collectionStoppingRetry'));
+  runtimeState = 'STOPPED';
 });

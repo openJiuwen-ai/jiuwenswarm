@@ -32,13 +32,13 @@ from openjiuwen.agent_teams.harness.manifest import (
     param_field,
 )
 from openjiuwen.harness.prompts import resolve_language
-
-from jiuwenswarm.agents.swarm.context import SwarmBuildContext
-from jiuwenswarm.common.mode_matrix import (
+from agent_gateway.common.mode_matrix import (
     is_code_profile_mode,
     is_team_mode,
     is_team_plan_mode,
 )
+
+from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 # Provider name constants; namespaced under the shared "swarm." prefix.
 CODE_RUNTIME_PROMPT = "swarm.code_runtime_prompt"
 CODE_PROJECT_MEMORY = "swarm.code_project_memory"
+CODE_AGENT_MD = "swarm.code_agent_md"
 PERMISSION_INTERRUPT = "swarm.permission_interrupt"
 CODE_CODING_MEMORY = "swarm.code_coding_memory"
 CODE_AGENT_MODE = "swarm.code_agent_mode"
@@ -78,6 +79,20 @@ def _is_team_plan_leader(ctx: SwarmBuildContext) -> bool:
     return is_team_plan_mode(ctx.mode) and ctx.role == "leader"
 
 
+def _preferred_as_runtime_language(config: dict[str, Any] | None) -> str:
+    """Map yaml / memo preferred_language to harness ``cn`` / ``en``."""
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_preferred_language,
+    )
+
+    mapped = to_runtime_language(resolve_preferred_language())
+    if mapped is not None:
+        return resolve_language(mapped)
+    mapped = to_runtime_language((config or {}).get("preferred_language"))
+    return resolve_language(mapped)
+
+
 def code_runtime_language(ctx: SwarmBuildContext) -> str:
     """Resolve the code member's runtime-prompt language.
 
@@ -92,14 +107,14 @@ def code_runtime_language(ctx: SwarmBuildContext) -> str:
         The resolved language code ("en" or the configured preferred language).
     """
     if _is_team_plan_leader(ctx):
-        return resolve_language((ctx.config or {}).get("preferred_language", "zh"))
+        return _preferred_as_runtime_language(ctx.config)
     return "en"
 
 
 def structured_ask_user_language(ctx: SwarmBuildContext) -> str:
     """Resolve the StructuredAskUserRail language for team/code profiles."""
     if ctx.role == "leader" and (is_team_mode(ctx.mode) or is_team_plan_mode(ctx.mode)):
-        return resolve_language((ctx.config or {}).get("preferred_language", "zh"))
+        return _preferred_as_runtime_language(ctx.config)
     return code_runtime_language(ctx)
 
 
@@ -136,6 +151,14 @@ class CodeRuntimePromptInput(ConstructionInput):
         attr="project_dir",
         description="Resolved user project directory.",
     )
+    trusted_dirs: list[str] | None = context_field(
+        attr="trusted_dirs",
+        description="Additional workspace roots bound to this Web chat.",
+    )
+    member_workspace_root: str | None = context_field(
+        resolver=_workspace_root,
+        description="The member's own workspace when no project is bound.",
+    )
 
 
 @harness_element(
@@ -158,10 +181,48 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         # regular team profile; otherwise mode falls back to "unknown".
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
-        rail.set_runtime_paths(cwd=inp.project_dir, project_dir=inp.project_dir)
+        rail.set_runtime_paths(
+            cwd=inp.project_dir or ctx.resolve_member_work_dir() or inp.member_workspace_root,
+            project_dir=inp.project_dir,
+            workspace_dir=inp.member_workspace_root,
+        )
+        if inp.channel == "web":
+            rail.set_trusted_dirs(inp.trusted_dirs)
         return rail
     except Exception as exc:
         logger.warning("[swarm.code_runtime_prompt] create failed: %s", exc)
+        return None
+
+
+class CodeAgentMdInput(ConstructionInput):
+    """Construction inputs for the code member project-instruction rail."""
+
+    project_dir: str | None = context_field(
+        attr="project_dir",
+        description="Resolved user project directory (search root for instruction files).",
+    )
+
+
+@harness_element(
+    kind=ElementKind.RAIL,
+    name=CODE_AGENT_MD,
+    description="Code-member project instruction attachment (agent.md / claude.md, "
+    "nearest hit from the session working directory upward within three levels).",
+    input_model=CodeAgentMdInput,
+)
+def build_code_agent_md(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
+    """Build the AgentMdPromptRail for code members (prompt attachment)."""
+    from jiuwenswarm.agents.harness.code.rails.agent_md_prompt_rail import (
+        AgentMdPromptRail,
+    )
+
+    try:
+        inp = CodeAgentMdInput.resolve(params, ctx)
+        rail = AgentMdPromptRail()
+        rail.set_runtime_paths(cwd=inp.project_dir)
+        return rail
+    except Exception as exc:
+        logger.warning("[swarm.code_agent_md] create failed: %s", exc)
         return None
 
 
@@ -278,13 +339,16 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             apply_permission_trusted_dirs,
             build_permission_rail,
         )
-        # Skip cron executions: the scheduler tags every cron request with
-        # ``request_metadata["cron"]`` (see ``CronScheduler._stream_team_round``
-        # at jiuwenswarm/gateway/cron/scheduler.py). The ``channel_id == "__cron__"``
-        # fallback covers single-agent sessions where the SDK may not propagate
-        # ``request_metadata`` into ``SwarmBuildContext``.
+        from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+        from jiuwenswarm.enterprise import is_enterprise
+
+        # Enterprise cron always mounts the guardrail (independent of A4P).
+        # Personal cron keeps the unattended default: skip unless A4P is on.
+        # ``request_metadata["cron"]`` / ``channel_id == "__cron__"`` mark
+        # unattended runs (see CronScheduler team/single-agent paths).
         request_meta = getattr(ctx, "request_metadata", None) or {}
-        if request_meta.get("cron") or getattr(ctx, "channel_id", None) == "__cron__":
+        is_cron = bool(request_meta.get("cron") or getattr(ctx, "channel_id", None) == "__cron__")
+        if is_cron and not is_enterprise() and not is_a4p_preauthorization_active(ctx.config or {}):
             return None
 
         inp = PermissionInterruptInput.resolve(params, ctx)
@@ -293,6 +357,7 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             llm=None,
             model_name=inp.model_name,
             session_id=getattr(ctx, "session_id", None) or None,
+            channel_id=getattr(ctx, "channel_id", ""),
         )
         if rail is not None:
             apply_permission_trusted_dirs(
@@ -333,6 +398,10 @@ class CodeCodingMemoryInput(ConstructionInput):
 )
 def build_code_coding_memory(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
     """Build CodingMemoryRail and publish it on ``ctx.extras`` for code_agent reuse."""
+    from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
+    if uses_jiuwen_team_memory(ctx.config or {}, ctx.mode):
+        return None
+
     try:
         from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
             create_coding_memory_rail,
@@ -374,9 +443,7 @@ def build_code_agent_mode(params: dict[str, Any], ctx: SwarmBuildContext) -> Any
                 WorkAgentModeRail,
             )
 
-            language = resolve_language(
-                (ctx.config or {}).get("preferred_language", "zh")
-            )
+            language = _preferred_as_runtime_language(ctx.config)
             notification = (
                 _TEAM_PLAN_EXIT_NOTIFICATION_EN
                 if language == "en"
@@ -474,7 +541,7 @@ def build_code_task_planning(params: dict[str, Any], ctx: SwarmBuildContext) -> 
     try:
         from jiuwenswarm.agents.harness.code.rails import CodeTaskPlanningRail
 
-        return CodeTaskPlanningRail()
+        return CodeTaskPlanningRail(enable_task_reminders=params.get("enable_task_reminders", True))
     except Exception as exc:
         logger.warning("[swarm.code_task_planning] create failed: %s", exc)
         return None
@@ -535,7 +602,7 @@ def build_user_hooks(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
         inp = UserHooksInput.resolve(params, ctx)
         hooks_config = load_hooks_config({"hooks": inp.hooks_section})
         if getattr(hooks_config, "events", None):
-            return UserHookRail(hooks_config)
+            return UserHookRail(hooks_config, subagent_type=ctx.member_name or "swarm_member")
         return None
     except Exception as exc:
         logger.warning("[swarm.user_hooks] create failed: %s", exc)

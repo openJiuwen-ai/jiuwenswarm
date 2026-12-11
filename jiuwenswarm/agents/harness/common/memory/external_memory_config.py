@@ -34,8 +34,9 @@ def get_memory_engine(config: Optional[Dict[str, Any]] = None) -> str:
     Controls which memory subsystems are allowed to mount.
     Default: builtin (backward-compatible with configs that predate this flag).
     """
-    cfg = config if config is not None else _load_config()
-    mem = (cfg or {}).get("memory", {}) if isinstance(cfg, dict) else {}
+    from .config import get_memory_section
+
+    mem = get_memory_section(config)
     value = str(mem.get("engine") or "builtin").strip().lower()
     return value if value in _VALID_ENGINES else "builtin"
 
@@ -54,8 +55,9 @@ def get_external_memory_config(
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return the `memory.external` section with defaults filled in."""
-    cfg = config if config is not None else _load_config()
-    mem = (cfg or {}).get("memory", {}) if isinstance(cfg, dict) else {}
+    from .config import get_memory_section
+
+    mem = get_memory_section(config)
     ext = mem.get("external", {}) if isinstance(mem, dict) else {}
     if not isinstance(ext, dict):
         ext = {}
@@ -65,6 +67,9 @@ def get_external_memory_config(
         "user_id": ext.get("user_id") or _DEFAULT_USER,
         "scope_id": ext.get("scope_id") or _DEFAULT_SCOPE,
         "allowed_plugins": ext.get("allowed_plugins") or [],
+        # P2（atomgit 2026-11-18 延续）：memory.external.plugins.<provider_name>
+        # 为通用插件的参数下发节——builder 据此把 config 透传给 build_provider。
+        "plugins": ext.get("plugins") or {},
         "openjiuwen": ext.get("openjiuwen") or {},
         "mem0": ext.get("mem0") or {},
         "openviking": ext.get("openviking") or {},

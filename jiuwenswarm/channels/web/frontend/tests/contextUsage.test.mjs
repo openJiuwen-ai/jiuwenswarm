@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   formatContextPercent,
-  formatContextLimitTokens,
   formatContextTokens,
   getContextRingPercent,
   parseContextUsageSnapshot,
@@ -153,9 +152,11 @@ test('uses backend ratios even when they differ from locally calculated token sh
   assert.equal(formatContextPercent(0.2584), '25.8%');
   assert.equal(formatContextTokens(999), '999');
   assert.equal(formatContextTokens(1250), '1.3K');
-  assert.equal(formatContextLimitTokens(50 * 1024), '50K');
-  assert.equal(formatContextLimitTokens(256 * 1024), '256K');
-  assert.equal(formatContextLimitTokens(1024 * 1024), '1M');
+  assert.equal(formatContextTokens(128_000), '128K');
+  assert.equal(formatContextTokens(200_000), '200K');
+  assert.equal(formatContextTokens(999_999), '1000K');
+  assert.equal(formatContextTokens(1_000_000), '1M');
+  assert.equal(formatContextTokens(1_250_000), '1.3M');
 });
 
 test('routes single-agent root snapshots by product session, never the currently visible session', () => {
@@ -266,6 +267,45 @@ test('replaces overview, parts and KV together and accepts a new request after s
     store.removeRuntime(sessionId);
     store.ensureRuntime(sessionId);
     assert.equal(useSessionStore.getState().getRuntime(sessionId).contextUsageSnapshot, null);
+  } finally {
+    store.removeRuntime(sessionId);
+  }
+});
+
+test('session token totals are session-scoped and ignore older or malformed snapshots', () => {
+  const store = useSessionStore.getState();
+  const sessionId = fixture.product_session_id;
+  const usage = (revision, inputTokens) => ({
+    schema_version: 1,
+    revision,
+    session_id: sessionId,
+    main: {
+      input_tokens: inputTokens,
+      output_tokens: 20,
+      input_calls: 1,
+      output_calls: 1,
+      calls_total: 1,
+    },
+    others: {
+      input_tokens: 10,
+      output_tokens: 5,
+      input_calls: 1,
+      output_calls: 1,
+      calls_total: 1,
+    },
+  });
+
+  store.ensureRuntime(sessionId);
+  try {
+    store.receiveSessionTokenUsage(usage(2, 40));
+    store.receiveSessionTokenUsage(usage(1, 30));
+    store.receiveSessionTokenUsage({ ...usage(3, 20), main: { input_tokens: -1 } });
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).tokenUsageSnapshot.main.input_tokens, 40);
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).tokenUsageSnapshot.others.output_tokens, 5);
+    assert.equal(useSessionStore.getState().getRuntime('other-session')?.tokenUsageSnapshot, undefined);
+    store.removeRuntime(sessionId);
+    store.ensureRuntime(sessionId);
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).tokenUsageSnapshot, null);
   } finally {
     store.removeRuntime(sessionId);
   }

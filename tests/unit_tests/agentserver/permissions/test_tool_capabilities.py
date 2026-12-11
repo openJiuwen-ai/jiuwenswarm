@@ -169,6 +169,15 @@ def test_search_and_fetch_tools_remain_network(tool_name: str) -> None:
     assert classify_tool(tool_name).category == "network"
 
 
+def test_diff_files_is_a_static_read_path_tool() -> None:
+    info = classify_tool("diff_files")
+
+    assert info.category == "path"
+    assert info.operation_family == "workspace_read"
+    assert info.static_side_effects == frozenset()
+    assert info.facts_source == "host_static"
+
+
 def test_playwright_browser_mcp_wrapper_uses_browser_policy_domain() -> None:
     info = classify_tool("mcp_playwright-official_browser_navigate")
     assert info.category == "browser"
@@ -326,7 +335,10 @@ def test_read_pdf_is_a_static_read_path_tool() -> None:
 
 
 def test_host_todo_tools_have_static_authority() -> None:
-    assert classify_tool("todo_get").operation_family == "task_state"
+    info = classify_tool("todo_write")
+    assert info.operation_family == "task_state"
+    assert info.facts_source == "host_static"
+    assert info.high_flex is False
 
 
 @pytest.mark.parametrize("tool_name", ["todo_insert", "todo_complete", "todo_remove"])

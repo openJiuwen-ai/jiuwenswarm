@@ -14,6 +14,7 @@ from typing import Any
 
 from openjiuwen.harness.security import PermissionSceneHookInput
 
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.common.permission_tools import normalize_permission_tool_name
 from jiuwenswarm.agents.harness.common.rails.permissions.send_file_path_guard import (
     SEND_FILE_TOOL_NAME,
@@ -42,6 +43,9 @@ class PolicyEvaluation:
     source: str = "permission_engine"
     path_result: SendFilePathGuardResult | None = None
     external_paths: tuple[str, ...] = ()
+    manual_approval_required: bool = False
+    bound_internal_action: bool = False
+    action_display: ActionDisplay | None = None
 
 
 class OpenJiuwenPolicyEvaluator:
@@ -62,13 +66,25 @@ class OpenJiuwenPolicyEvaluator:
             path_guard_evaluator or SendFilePathGuardEvaluator()
         )
 
-    async def evaluate(self, invocation: Any) -> PolicyEvaluation:
-        """Return the policy-only decision for one tool invocation."""
+    async def permits_written_client_allow(self, invocation: Any) -> bool:
+        """A written client allow still obeys Smart's hard denials."""
+        return (await self.evaluate(invocation)).level != DENY_LEVEL
+
+    async def evaluate(
+        self,
+        invocation: Any,
+        *,
+        scene_approval_is_final: bool = False,
+    ) -> PolicyEvaluation:
+        """Evaluate without approval UI; manual rails can make scene approval final."""
         normalized_tool_name = self._normalize_tool_name(invocation.tool_name)
         tool_args = self._parse_tool_args(invocation.tool_call, invocation.tool_args)
         engine = getattr(self._base_rail, "_engine", None)
         effective_config = self._effective_permission_config()
-        refresh_failed = False
+        refresh_failed = bool(
+            effective_config is None
+            and callable(getattr(getattr(self._base_rail, "_host", None), "get_permissions_snapshot", None))
+        )
         if engine is not None and effective_config is not None:
             try:
                 self._apply_config(engine, effective_config)
@@ -82,7 +98,9 @@ class OpenJiuwenPolicyEvaluator:
             tool_args=tool_args,
             engine=engine,
         )
-        if scene_decision is not None and scene_decision.level == DENY_LEVEL:
+        if scene_decision is not None and (
+            scene_decision.level == DENY_LEVEL or scene_approval_is_final
+        ):
             return scene_decision
 
         if engine is None:
@@ -99,6 +117,10 @@ class OpenJiuwenPolicyEvaluator:
             )
         else:
             try:
+                # A scene hook may await another callback. Reapply this call's
+                # captured input before the synchronous Core policy pipelines.
+                if effective_config is not None:
+                    self._apply_config(engine, effective_config)
                 result = await engine.check_permission(
                     tool_name=normalized_tool_name,
                     tool_args=tool_args,
@@ -207,23 +229,30 @@ class OpenJiuwenPolicyEvaluator:
         return None
 
     def _effective_permission_config(self) -> dict[str, Any] | None:
+        from jiuwenswarm.runtime.run_permissions import overlay_run_permissions
         runtime_config = self._runtime_permission_config()
         if runtime_config is not None:
-            return runtime_config
+            return overlay_run_permissions(runtime_config)
 
         host = getattr(self._base_rail, "_host", None)
         snapshot_getter = getattr(host, "get_permissions_snapshot", None)
         try:
-            snapshot = snapshot_getter() if callable(snapshot_getter) else None
+            invoke = getattr(self._base_rail, "_invoke_permissions_hook", None)
+            snapshot = (
+                invoke(snapshot_getter) if callable(snapshot_getter) and callable(invoke)
+                else snapshot_getter() if callable(snapshot_getter) else None
+            )
         except Exception:
             logger.exception("[PolicyEval] permission snapshot refresh failed")
             snapshot = None
         if isinstance(snapshot, Mapping):
-            return dict(snapshot)
+            return overlay_run_permissions(dict(snapshot))
+        if callable(snapshot_getter):
+            return None
 
         static_config = getattr(self._base_rail, "_static_config", None)
         if isinstance(static_config, Mapping):
-            return dict(static_config)
+            return overlay_run_permissions(dict(static_config))
         return None
 
     def _runtime_permission_config(self) -> dict[str, Any] | None:
@@ -284,6 +313,7 @@ def _evaluation_from_permission_result(result: Any) -> PolicyEvaluation:
         reason=reason,
         matched_rule=matched_rule,
         external_paths=external_paths or (),
+        manual_approval_required=getattr(result, "manual_approval_required", False) is True,
     )
 
 
@@ -348,4 +378,5 @@ def _strictest_evaluation(
         source=strictest.source,
         path_result=path_result,
         external_paths=tuple(external_paths),
+        manual_approval_required=any(item.manual_approval_required for item in candidates),
     )

@@ -1,6 +1,9 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
-import { useConnectorStore } from '../stores/connectorStore';
+import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
+import { useAgentCatalogStore } from '../stores/agentCatalogStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
+import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
 
 /**
  * 会话内"扩展"面板（ChatPanel/ExtensionPickerPanel.tsx）的启用开关只在用户点击那一刻校验过
@@ -14,6 +17,9 @@ import { useConnectorStore } from '../stores/connectorStore';
  * 校验依据跟 ExtensionPickerPanel.tsx 面板本身"何时把开关渲染成可点"的判断完全一致：插件要
  * installed && connectionState==='connected'；MCP 要能在 connectorStore.connectors（builtin+
  * local 合并视图，见该 store 头注释）里查到且 connectionState==='connected'。
+ *
+ * Work mode uses built-in TTSE; the code plugin is pruned even before catalog metadata arrives.
+ * Equipment restoration also uses this gate so stale server selections cannot re-enable TTSE.
  *
  * 过滤掉的失效项会同步调用 removeEnabledPlugin/removeEnabledMcp 从这个会话的开关状态里摘除
  * （用户明确要求：让面板开关同步变回关闭，不要"发了但开关看着还是开着"的认知不一致）。
@@ -30,6 +36,10 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
 
   const plugins: string[] = [];
   for (const id of runtime.enabledPlugins) {
+    if (isPluginBlockedInWorkMode(id, useWorkspaceStore.getState().workMode)) {
+      sessionStore.removeEnabledPlugin(sessionId, id);
+      continue;
+    }
     const installedState = installed[id];
     const connectionState = pluginConnectionStateMap[id];
     // Metadata can arrive before the marketplace list after a page refresh.
@@ -68,24 +78,49 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
  */
 export function restoreSessionEquipment(
   sessionId: string,
-  equipment: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] },
+  equipment: {
+    agent_template_name?: string;
+    plugin_names?: string[];
+    mcp?: string[];
+    preset_mcp_applied?: string[];
+  },
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
+  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
+  pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
-    sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    // 快照里的专家可能已被删除：目录已加载时按专家是否仍存在分派——存在则按快照
+    // 恢复选择，已删除则写入待解绑意图（见下方 else 分支）。目录未加载
+    // （catalog 为 null，如刚刷新页面）时维持原行为，等输入区目录刷新兜底。
+    const knownCatalog = useAgentCatalogStore.getState().catalog;
+    const expertKnown = !knownCatalog
+      || knownCatalog.some((item) => item.id === agentName || item.runtimePackageName === agentName);
+    if (expertKnown) {
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    } else {
+      // 目录已加载但快照引用的专家已被删除：不能停留在 keep——发送契约会省略
+      // agent_template_name，服务端遇到缺失字段会从会话快照回填已删除的专家，
+      // 首条消息直接报错。仅在服务端保留绑定的历史会话（本地从未有过选择记录）
+      // 删除时的级联清理覆盖不到，只能在这里补上待解绑意图：落盘为哨兵活过刷新，
+      // 首条 chat.send 显式携带空串解除挂载，发送成功后由 clearAgentSelectionIntent
+      // 消费回 keep。
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'clear' });
+    }
   }
 }
 
 export function buildExtensionSendPayload(
   sessionId: string,
-): { plugin_names?: string[]; mcp?: string[] } {
+): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
+  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);
   return {
     plugin_names: plugins,
     mcp: mcps,
+    preset_mcp_applied: runtime.appliedPresetMcps ?? [],
   };
 }

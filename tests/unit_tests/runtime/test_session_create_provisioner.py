@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -31,6 +33,12 @@ class _State:
 class _Manager:
     def __init__(self, state: _State) -> None:
         self.state = state
+        self._created = 0
+
+    async def create_session(self, channel_id: str = "", session_id: str | None = None) -> str:
+        self._created += 1
+        self.state.events.append(f"create_session:{self._created}")
+        return f"member-session-{self._created}"
 
     async def claim_prewarmed_session(self, **kwargs: Any) -> Any:
         self.state.events.append("claim")
@@ -89,6 +97,15 @@ def _input(**overrides: Any) -> SessionCreateInput:
     return SessionCreateInput(**values)
 
 
+@pytest.fixture(autouse=True)
+def _reset_created_session_metadata_cache() -> Iterator[None]:
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    session_metadata.remove_session_metadata_cache("created-session")
+    yield
+    session_metadata.remove_session_metadata_cache("created-session")
+
+
 def _install_product_hooks(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -111,6 +128,226 @@ def _install_product_hooks(
         "_is_prewarm_model_eligible",
         staticmethod(lambda _model: True),
     )
+
+
+@pytest.mark.asyncio
+async def test_app_role_create_persists_configuration_and_disables_prewarm(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    original = provisioner._agent_manager.claim_prewarmed_session
+    captured = {}
+
+    async def claim(**kwargs):
+        captured.update(kwargs)
+        return await original(**kwargs)
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+    prepared = await provisioner.prepare_session_create(_input(execution_profile="app_role", role_instructions="Fisherman"))
+    metadata = get_session_metadata(prepared.result.session_id)
+    assert metadata["execution_profile"] == "app_role"
+    assert metadata["role_instructions"] == "Fisherman"
+    assert metadata["npc_session"] is True
+    assert prepared.result.npc_session is True
+    assert captured["prewarm_eligible"] is False
+    assert prepared.result.moa_enabled is False
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_explicit_npc_marker_is_independent_of_execution_profile(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata, patch_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input(npc_session=True))
+    session_id = prepared.result.session_id
+    metadata = get_session_metadata(session_id)
+    assert prepared.result.execution_profile == "default"
+    assert prepared.result.npc_session is True
+    assert to_session_info(metadata)["npc_session"] is True
+    assert patch_session_metadata(session_id, {"npc_session": False})["npc_session"] is True
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", [
+    {"execution_profile": "unknown"},
+    {"execution_profile": "app_role"},
+    {"execution_profile": "app_role", "role_instructions": "rules", "persist_session": True},
+    {"execution_profile": "app_role", "role_instructions": "rules", "mode": "team"},
+    {"role_instructions": "rules", "npc_team": {"members": [{"name": "a", "role_instructions": "r"}]}},
+    {"role_instructions": "rules", "role_tools": ["web_search"]},
+])
+async def test_invalid_role_configuration_is_rejected_before_session_claim(monkeypatch, tmp_path, overrides):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError):
+        await provisioner.prepare_session_create(_input(**overrides))
+    assert "claim" not in state.events
+
+
+@pytest.mark.asyncio
+async def test_app_role_rejects_tool_equipment_before_claim(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="tools are not supported"):
+        await provisioner.prepare_session_create(_input(
+            execution_profile="app_role",
+            role_instructions="Chief rules.",
+            role_tools=["web_search"],
+        ))
+    assert "claim" not in state.events
+
+
+@pytest.mark.asyncio
+async def test_app_role_team_creates_native_roster_without_independent_sessions(monkeypatch, tmp_path):
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+    from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
+
+    from jiuwenswarm.agents.harness import team as team_package
+    from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
+    from jiuwenswarm.runtime.app_role import validate_app_role_request
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state, target_is_team=True)
+    monkeypatch.setenv("OPENJIUWEN_HOME", str(tmp_path))
+
+    class TeamManager:
+        async def prepare_session_switch(self, *_args, **_kwargs):
+            state.events.append("team.prepare")
+
+    monkeypatch.setattr(team_package, "get_team_manager", lambda _channel: TeamManager())
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input(
+        execution_profile="app_role",
+        role_instructions="You are the chief.",
+        mode="team",
+        work_mode="code",
+        npc_team={"members": [{"name": "fisherman", "role_instructions": "You are the fisherman."}]},
+    ))
+    metadata = get_session_metadata(prepared.result.session_id)
+    assert metadata["mode"] == "team.code.normal"
+    assert "npc_member_sessions" not in metadata
+    validate_app_role_request(metadata, {"mode": "team"})
+    with pytest.raises(ValueError, match="mode is fixed"):
+        validate_app_role_request(metadata, {"mode": "agent"})
+
+    spec = build_app_role_team_spec(
+        TeamAgentSpec(team_name="npc-test", agents={"leader": DeepAgentSpec()}), metadata,
+    )
+    assert (spec.team_mode, spec.bootstrap_mode, spec.dispatch_mode) == ("predefined", "framework", "scheduled")
+    assert spec.spawn_mode == "inprocess"
+    assert [member.member_name for member in spec.predefined_members] == ["fisherman"]
+    assert "You are the fisherman." in spec.predefined_members[0].prompt
+    member = spec.agents["fisherman"]
+    assert not member.enable_sys_operation
+    assert "npc-test" in member.workspace.root_path
+    agent = spec.build()
+    assert agent.harness.sys_operation is None
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_npc_team_create_cascades_member_sessions(monkeypatch, tmp_path):
+    from openjiuwen.harness.tools.web import _common
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    original = provisioner._agent_manager.claim_prewarmed_session
+    captured = {}
+
+    async def claim(**kwargs):
+        captured.update(kwargs)
+        return await original(**kwargs)
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+    prepared = await provisioner.prepare_session_create(_input(
+        execution_profile="app_role",
+        role_instructions="You are the village chief.",
+        title="Village Office",
+        npc_team={
+            "members": [
+                {"name": "fisherman", "role_instructions": "Old fisherman rules.", "title": "Island · Fisherman"},
+                {"name": "merchant", "role_instructions": "Merchant rules."},
+            ]
+        },
+    ))
+    leader = get_session_metadata(prepared.result.session_id)
+    assert leader["npc_team"]["members"][0]["name"] == "fisherman"
+    assert "role_tools" not in leader
+    bindings = leader["npc_member_sessions"]
+    assert set(bindings) == {"fisherman", "merchant"}
+    assert "role_tools" not in captured
+    assert captured["npc_team"]["members"][0]["name"] == "fisherman"
+
+    fisherman = get_session_metadata(bindings["fisherman"])
+    merchant = get_session_metadata(bindings["merchant"])
+    assert fisherman["execution_profile"] == "app_role"
+    assert fisherman["role_instructions"] == "Old fisherman rules."
+    assert fisherman["npc_member"] == {
+        "leader_session_id": prepared.result.session_id, "name": "fisherman",
+    }
+    assert "role_tools" not in fisherman
+    assert fisherman["project_id"] == leader["project_id"]
+    assert fisherman["work_mode"] == leader["work_mode"]
+    assert fisherman["persist_session"] is False
+    assert fisherman["title"] == "Island · Fisherman"
+    assert merchant["title"] == "Village Office · merchant"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_npc_team_token_retry_conflict_is_rejected(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        init_session_metadata,
+    )
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    init_session_metadata(
+        session_id="created-session",
+        channel_id="web",
+        title="Existing",
+        mode="agent",
+        execution_profile="app_role",
+        role_instructions="You are the village chief.",
+        npc_team={"members": [{"name": "fisherman", "role_instructions": "Old fisherman rules."}]},
+    )
+    with pytest.raises(SessionProvisionError, match="conflicts with the session execution profile"):
+        await provisioner.prepare_session_create(_input(
+            execution_profile="app_role",
+            role_instructions="You are the village chief.",
+            npc_team={"members": [{"name": "merchant", "role_instructions": "Different roster."}]},
+        ))
+    # The stored roster must be untouched by the rejected retry.
+    assert get_session_metadata("created-session")["npc_team"]["members"][0]["name"] == "fisherman"
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_role_instructions_before_claim(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="role_instructions requires execution_profile='app_role'") as error:
+        await provisioner.prepare_session_create(_input(
+            channel_id="ag-ui",
+            role_instructions="Help with the counter.",
+        ))
+    assert error.value.code == "BAD_REQUEST"
+    assert state.events == []
+    assert not (tmp_path / "created-session" / "metadata.json").exists()
 
 
 @pytest.mark.asyncio
@@ -148,6 +385,160 @@ async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+async def test_new_session_persists_default_memory_selection(monkeypatch, tmp_path, legacy_opt_out):
+    from jiuwenswarm.agents.harness.common.memory import plugin
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    monkeypatch.setattr(plugin, "get_config", lambda: {"memory": {"engine": "none"}} if legacy_opt_out else {})
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
+    plugin.ensure_memory_plugin_installed()
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input())
+    try:
+        expected = [plugin.MEMORY_PLUGIN_ID]
+        assert get_session_equipment(prepared.result.session_id).get("plugin_names") == expected
+        assert (prepared.result.session_equipment or {}).get("plugin_names") == expected
+    finally:
+        await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_moa_create_persists_selection_and_bypasses_normal_warm_pool(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: {"experimental": {"multi_model_collaboration_enabled": False}})
+    monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.resolve_moa_settings", lambda *_: ({}, None, "fingerprint"))
+    provisioner = _provisioner(state)
+    original_claim = provisioner._agent_manager.claim_prewarmed_session
+    claim_kwargs = {}
+
+    async def claim(**kwargs):
+        claim_kwargs.update(kwargs)
+        result = await original_claim(**kwargs)
+        result.session_id = "moa-created-session"
+        return result
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+    prepared = await provisioner.prepare_session_create(_input(model_selection={"type": "model_group", "id": "test-group"}, moa_enabled=False))
+    assert claim_kwargs["prewarm_eligible"] is False
+    assert claim_kwargs["moa_enabled"] is True
+    assert prepared.result.moa_enabled is True
+    assert get_session_metadata(prepared.result.session_id)["moa_enabled"] is True
+    assert get_session_metadata(prepared.result.session_id)["model_selection"]["id"] == "test-group"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_single_member_group_can_create_agent_session(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    config = {
+        "models": {
+            "defaults": [{
+                "model_id": "member", "is_default": True,
+                "model_client_config": {
+                    "model_name": "member-model", "client_provider": "OpenAI",
+                    "api_base": "https://example.test/v1", "api_key": "test-credential",
+                },
+            }],
+            "groups": [{
+                "model_group_id": "single-group", "enabled": True,
+                "routes": [{"route_id": "primary", "model_id": "member"}],
+            }],
+        },
+    }
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(
+        _input(model_selection={"type": "model_group", "id": "single-group"}),
+    )
+
+    assert prepared.result.created is True
+    assert prepared.result.moa_enabled is True
+    assert get_session_metadata(prepared.result.session_id)["model_selection"] == {
+        "type": "model_group", "id": "single-group", "route_id": None,
+    }
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_cron_create_replaces_deleted_model_selection(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    config = {"models": {"defaults": [{
+        "model_id": "current", "is_default": True,
+        "model_client_config": {"model_name": "current"},
+    }]}}
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.common.model_catalog.get_config", lambda: config)
+    provisioner = _provisioner(state)
+    original_claim = provisioner._agent_manager.claim_prewarmed_session
+
+    async def claim(**kwargs):
+        result = await original_claim(**kwargs)
+        result.session_id = "cron-created-session"
+        return result
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+    prepared = await provisioner.prepare_session_create(_input(
+        cron_id="cron-job", model_selection={"type": "model", "id": "deleted"},
+    ))
+    assert get_session_metadata(prepared.result.session_id)["model_selection"]["id"] == "current"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.parametrize("mode, work_mode", [("agent", "work"), ("code", "code")])
+@pytest.mark.asyncio
+async def test_moa_creation_without_jev_keeps_the_selected_model_group(monkeypatch, tmp_path, mode, work_mode):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    config = {"models": {
+        "defaults": [{
+            "model_id": f"member-{index}", "is_default": index == 0,
+            "model_client_config": {
+                "model_name": f"member-model-{index}", "client_provider": "OpenAI",
+                "api_base": "https://example.test/v1", "api_key": "fixture-credential",
+            },
+        } for index in range(2)],
+        "groups": [{
+            "model_group_id": "test-group", "enabled": True,
+            "routes": [{"route_id": f"route-{index}", "model_id": f"member-{index}"} for index in range(2)],
+        }],
+    }}
+    monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    provisioner = _provisioner(state)
+    selection = {"type": "model_group", "id": "test-group"}
+    prepared = await provisioner.prepare_session_create(_input(
+        mode=mode, work_mode=work_mode, model_selection=selection,
+    ))
+    try:
+        assert prepared.result.created is True
+        assert prepared.result.moa_enabled is True
+        assert get_session_metadata(prepared.result.session_id)["model_selection"] == {
+            **selection, "route_id": None,
+        }
+    finally:
+        await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
 async def test_team_prepare_finishes_before_create_result(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -176,6 +567,38 @@ async def test_team_prepare_finishes_before_create_result(
 
     assert state.events[-1:] == ["team.prepare"]
     assert prepared.state is SessionProvisionState.PREPARED
+
+
+@pytest.mark.asyncio
+async def test_create_code_team_keeps_canonical_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """创建链路保留 canonical 元数据，不全局回显请求中的旧 mode。"""
+    from jiuwenswarm.agents.harness import team as team_package
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+    )
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state, target_is_team=True)
+
+    class TeamManager:
+        async def prepare_session_switch(self, *_args: Any, **_kwargs: Any) -> None:
+            state.events.append("team.prepare")
+
+    monkeypatch.setattr(
+        team_package, "get_team_manager", lambda _channel: TeamManager()
+    )
+
+    prepared = await _provisioner(state).prepare_session_create(
+        _input(mode="team", work_mode="code")
+    )
+
+    assert prepared.state is SessionProvisionState.PREPARED
+    meta = get_session_metadata("created-session")
+    assert meta["mode"] == "team.code.normal"
+    assert "wire_mode" not in meta
 
 
 @pytest.mark.asyncio
@@ -317,7 +740,7 @@ async def test_non_explicit_tui_with_project_id_skips_project_creation(
         "get_project_by_id",
         # lifecycle.guard 在会话创建准入时读取 hidden（项目归档屏障）。
         lambda _project_id, cache_bust=True: SimpleNamespace(
-            work_mode="code", hidden=False
+            work_mode="code", hidden=False, project_dir=str(tmp_path),
         ),
     )
 
@@ -574,6 +997,8 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
     first = _provisioner(state)
@@ -583,16 +1008,22 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
         requested_session_id="shared-explicit-session",
         create_token="",
         work_mode="code",
+        model_mode="manual",
+        model_selection={"type": "model", "id": "original"},
     )
 
     first_prepared = await first.prepare_session_create(explicit)
-    second_prepare = asyncio.create_task(second.prepare_session_create(explicit))
+    updated = replace(explicit, model_mode="auto", model_selection={"type": "model", "id": "updated"})
+    second_prepare = asyncio.create_task(second.prepare_session_create(updated))
     await asyncio.sleep(0)
     assert not second_prepare.done()
 
     await first.abort_session_provision(first_prepared)
     second_prepared = await asyncio.wait_for(second_prepare, timeout=0.2)
     assert second_prepared.result.created is False
+    metadata = get_session_metadata("shared-explicit-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "updated"
     await second.abort_session_provision(second_prepared)
 
 
@@ -665,7 +1096,9 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     monkeypatch.setattr(
         project_store,
         "get_project_by_id",
-        lambda _project_id, *, cache_bust: SimpleNamespace(work_mode="code"),
+        lambda _project_id, *, cache_bust: project_store.Project(
+            project_id="project-1", name="code", project_dir=str(tmp_path), work_mode="code",
+        ),
     )
 
     with pytest.raises(SessionProvisionError) as captured:
@@ -682,3 +1115,135 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     assert str(captured.value) == (
         f"work_mode mismatch: project is 'code'{' ' * 37}but request specified 'work'"
     )
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_team_before_creation(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="ordinary Work"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui", is_swarm=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_create_persists_model_mode_with_selection(monkeypatch, tmp_path, model_mode):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    published = []
+    original_replace = session_metadata._atomic_replace
+
+    def replace(source, destination, **kwargs):
+        if destination.name == "metadata.json":
+            published.append(json.loads(source.read_text(encoding="utf-8")))
+        return original_replace(source, destination, **kwargs)
+
+    monkeypatch.setattr(session_metadata, "_atomic_replace", replace)
+    prepared = await provisioner.prepare_session_create(_input(
+        model_mode=model_mode, model_selection={"type": "model", "id": "chosen-model"},
+    ))
+    assert published[0]["model_mode"] == model_mode
+    assert published[0]["model_selection"]["id"] == "chosen-model"
+    metadata = session_metadata.get_session_metadata(prepared.result.session_id, cache_bust=True)
+    assert metadata["model_mode"] == model_mode
+    assert metadata["model_selection"]["id"] == "chosen-model"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.parametrize("params", [
+    {"model_mode": "default", "model_selection": {"type": "model", "id": "chosen"}},
+    {"model_mode": "auto"},
+    {"model_mode": "auto", "model_selection": {"type": "model_group", "id": "group"}},
+])
+def test_create_rejects_invalid_model_policy(params):
+    with pytest.raises(SessionProvisionError, match="model_mode"):
+        _input(**params)
+
+
+@pytest.mark.asyncio
+async def test_web_project_roots_survive_promotion_and_cold_restore(monkeypatch, tmp_path):
+    from pathlib import Path
+    from xml.etree import ElementTree
+
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+
+    from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.gateway_adapter.project_adapter import _create_project, _rename_project
+    from jiuwenswarm.server.runtime.session import project_store, session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(project_store, "get_agent_root_dir", lambda: tmp_path)
+    project_store.invalidate_cache()
+    monkeypatch.setattr(interface, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface, "get_memory_mode", lambda _config: "disabled")
+    a, b = (str(tmp_path / name) for name in ("orders&api", "orders-web"))
+    for path in (a, b):
+        folder = Path(path)
+        folder.mkdir()
+        (folder / "AGENTS.md").write_text(folder.name, encoding="utf-8")
+
+    created, error, _ = _create_project({"name": "orders", "project_dir": a, "additional_dirs": [a, b, b]}, "web")
+    assert not error
+    pid = created["project_id"]
+    provisioner = _provisioner(state)
+    ids = iter(("workspace-before", "workspace-after"))
+
+    async def claim(**_kwargs):
+        return SimpleNamespace(session_id=next(ids), prewarm_hit=False, prewarm_status="new")
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+
+    async def new_chat():
+        prepared = await provisioner.prepare_session_create(_input(project_id=pid))
+        await provisioner.commit_session_provision(
+            prepared, timing=prepared.commit_timing,
+            context=SessionProvisionCommitContext(foreground_scope_id="project-test"),
+        )
+        return prepared.result.session_id
+
+    before = await new_chat()
+    project = project_store.get_project_by_id(pid)
+    revision = project.edit_revision
+    project_store.update_project_git(project)
+    project_store.set_project_pinned(pid, True)
+    edit = {"project_id": pid, "name": "orders", "expected_revision": revision,
+            "project_dir": b, "additional_dirs": [a]}
+    assert _rename_project(edit)[1] is None
+    assert _rename_project(edit)[2] == "PROJECT_REVISION_CONFLICT"
+    after = await new_chat()
+
+    for sid, primary, other in ((before, a, b), (after, b, a)):
+        session_metadata.remove_session_metadata_cache(sid)
+        metadata = session_metadata.get_session_metadata(sid, cache_bust=True)
+        assert metadata["workspace_snapshot"] == {"cwd": primary, "workspace_roots": [primary, other]}
+        request = AgentRequest(
+            request_id=sid, session_id=sid, channel_id="web",
+            params={"query": "hello", "project_dir": other, "cwd": other, "trusted_dirs": [other]},
+        )
+        inputs, _, turn = interface.JiuWenSwarm().build_inputs(request)
+        assert inputs["project_dir"] == inputs["cwd"] == primary
+        assert inputs["trusted_dirs"] == [other]
+        assert "trusted_dirs" not in turn.render()
+        rail = RuntimePromptRail(channel="web")
+        attachments = PromptAttachmentManager()
+        agent = SimpleNamespace(config=SimpleNamespace(model_name="test"), prompt_attachment_manager=attachments)
+        rail.init(agent)
+        rail.set_runtime_paths(cwd=inputs["cwd"], project_dir=inputs["project_dir"])
+        rail.set_trusted_dirs(inputs["trusted_dirs"])
+        ctx = AgentCallbackContext(agent=agent, session=SimpleNamespace(get_session_id=lambda: sid))
+        await rail.before_model_call(ctx)
+        rendered = attachments.render(await attachments.collect_for_session(sid))
+        start = rendered.index("<environment_context>")
+        end = rendered.index("</environment_context>", start) + len("</environment_context>")
+        env = ElementTree.fromstring(rendered[start:end])
+        assert env.findtext("cwd") == primary
+        assert [root.text for root in env.findall("filesystem/workspace_roots/root")] == [primary, other]
+        assert f"# Project instructions (AGENTS.md)\n\n{Path(primary).name}" in rendered

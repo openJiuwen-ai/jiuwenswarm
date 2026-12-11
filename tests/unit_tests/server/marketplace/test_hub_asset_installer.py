@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,44 @@ def test_group_archive_root_allows_nested_expert_manifests(tmp_path):
     member.mkdir(parents=True)
     (root / "manifest.json").write_text('{"package_type":"agent_group"}')
     (member / "manifest.json").write_text('{"package_type":"agent_template"}')
+    assert _find_package_root(tmp_path, "agent_group") == root
+
+
+def test_plugin_archive_root_allows_nested_skill_manifests(tmp_path):
+    """包内子资产的 manifest.json 不是包根，不能被算成「多个 manifest」（#6602）。"""
+    root = tmp_path / "my-plugin"
+    skill = root / "skills" / "helper"
+    skill.mkdir(parents=True)
+    (root / "manifest.json").write_text('{"package_type":"plugin"}')
+    (skill / "manifest.json").write_text('{"package_type":"skill"}')
+    assert _find_package_root(tmp_path, "plugin") == root
+
+
+def test_plugin_archive_single_child_allows_nested_manifests(tmp_path):
+    root = tmp_path / "my-plugin"
+    nested = root / "skills" / "helper"
+    nested.mkdir(parents=True)
+    (root / "manifest.json").write_text('{"package_type":"plugin"}')
+    (nested / "manifest.json").write_text('{"package_type":"skill"}')
+    assert _find_package_root(tmp_path, "plugin") == root
+
+
+def test_archive_rejects_sibling_package_roots(tmp_path):
+    """同级出现多个包根仍视为非法，避免误把其中一个当成整包。"""
+    for name in ("first", "second"):
+        pkg = tmp_path / name
+        pkg.mkdir()
+        (pkg / "manifest.json").write_text('{"package_type":"plugin"}')
+    with pytest.raises(ValueError, match="exactly one manifest.json"):
+        _find_package_root(tmp_path, "plugin")
+
+
+def test_group_archive_root_wins_over_nested_group_manifests(tmp_path):
+    root = tmp_path / "group"
+    member = root / "agents" / "sub-group"
+    member.mkdir(parents=True)
+    (root / "manifest.json").write_text('{"package_type":"agent_group"}')
+    (member / "manifest.json").write_text('{"package_type":"agent_group"}')
     assert _find_package_root(tmp_path, "agent_group") == root
 
 
@@ -212,3 +251,58 @@ async def test_install_rejects_existing_destination_without_overwriting_it(
         )
 
     assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.asyncio
+async def test_install_uses_resolved_alias_for_same_named_hub_asset(
+    tmp_path: Path,
+) -> None:
+    """Two Hub assets may share one package name; the resolver picks the local id."""
+    destination_root = tmp_path / "packages"
+    state = HubInstallStateStore(tmp_path / "state")
+    committed: list[str] = []
+
+    result = await install_hub_asset_package(
+        kind="plugin",
+        asset_id="asset-second",
+        destination_root=destination_root,
+        state_store=state,
+        package_name_validator=lambda value: value,
+        package_validator=lambda _root, _expected: None,
+        package_id_resolver=lambda package_name, _asset: f"{package_name}-2",
+        on_committed=lambda record: committed.append(record.package_id),
+        hub_port=_HubPort(),
+        downloader=_Downloader(),
+    )
+
+    assert result.package_id == "runtime-package-2"
+    assert result.destination == destination_root / "runtime-package-2"
+    assert (result.destination / "payload.txt").is_file()
+    assert result.record.package_id == "runtime-package-2"
+    assert committed == ["runtime-package-2"]
+    assert state.get("asset-second").package_id == "runtime-package-2"
+
+
+@pytest.mark.asyncio
+async def test_install_rejects_artifact_name_that_is_neither_hub_nor_alias(
+    tmp_path: Path,
+) -> None:
+    """An alias only tolerates the Hub package name inside the archive."""
+
+    class ForeignArtifactPort(_HubPort):
+        async def resolve_download(self, request):
+            artifact = await super().resolve_download(request)
+            return replace(artifact, package_name="some-other-package")
+
+    with pytest.raises(ValueError, match="artifact package name mismatch"):
+        await install_hub_asset_package(
+            kind="plugin",
+            asset_id="asset-second",
+            destination_root=tmp_path / "packages",
+            state_store=HubInstallStateStore(tmp_path / "state"),
+            package_name_validator=lambda value: value,
+            package_validator=lambda _root, _expected: None,
+            package_id_resolver=lambda package_name, _asset: f"{package_name}-2",
+            hub_port=ForeignArtifactPort(),
+            downloader=_Downloader(),
+        )

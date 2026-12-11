@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { JSDOM } from 'jsdom';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
+import { WorkbookChart } from '../node_modules/.cache/spreadsheet-preview/SpreadsheetPreview.js';
 import {
   artifactBinaryPreviewUrl,
   artifactDownloadUrl,
@@ -103,8 +109,12 @@ test('uses signed download URLs without decoding them into local file paths', ()
 
   const taskResource = { path: 'agent/workspace/report.xlsx' };
   assert.equal(artifactDownloadUrl(taskResource), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
-  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
+  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx&inline=1');
   assert.equal(artifactTextPreviewUrl(taskResource, 'https://example.test'), '/file-api/file-content?path=agent%2Fworkspace%2Freport.xlsx&encoding=auto');
+
+  // HTML 产物走 path 分支（企业版 raw-file）也必须显式带 inline=1 以触发内联渲染。
+  const htmlResource = { path: 'agent/workspace/report.html' };
+  assert.equal(artifactBinaryPreviewUrl(htmlResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.html&inline=1');
 });
 
 test('builds exact virtual-axis offsets including hidden rows', () => {
@@ -159,6 +169,37 @@ test('centres categories and allocates non-overlapping clustered bands', () => {
 test('keeps zero as the upper boundary for an all-negative chart', () => {
   assert.deepEqual(ensureNonZeroAxisSpan(-40, 0, 10), { minimum: -40, maximum: 0 });
   assert.deepEqual(ensureNonZeroAxisSpan(0, 0, 10), { minimum: 0, maximum: 10 });
+});
+
+function renderPiePaths(values) {
+  const chart = { type: 'pie', series: [{ categories: ['A', 'B'], values }] };
+  const markup = renderToStaticMarkup(createElement(WorkbookChart, { chart, style: {} }));
+  return Array.from(JSDOM.fragment(markup).querySelectorAll('svg path'), path => path.getAttribute('d'));
+}
+
+test('renders identical pie slices for proportional fractional and integer values', () => {
+  const whole = renderPiePaths([2, 3]);
+  assert.equal(whole.length, 2);
+  assert.notEqual(whole[0], whole[1]);
+  assert.deepEqual(renderPiePaths([0.2, 0.3]), whole);
+});
+
+test('draws a full pie without a radial stroke when only one value is positive', () => {
+  for (const values of [[0.4, 0], [0, 2], [0.4, -0.1]]) {
+    const paths = renderPiePaths(values);
+    const positive = values.findIndex(value => value > 0);
+    const disk = paths[positive];
+    assert.equal(disk.match(/\bA\b/g)?.length, 2);
+    assert.doesNotMatch(disk, /\bL\b/);
+    assert.doesNotMatch(paths[1 - positive], /\b[AL]\b/);
+  }
+});
+
+test('keeps zero-total pie slice coordinates finite', () => {
+  const paths = renderPiePaths([0, 0]);
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0], paths[1]);
+  assert.doesNotMatch(paths[0], /NaN|Infinity/);
 });
 
 test('parses workbook sheets, formatting, merges and cached formula results', async () => {
@@ -220,6 +261,53 @@ test('parses workbook sheets, formatting, merges and cached formula results', as
   assert.equal(themeStyle.backgroundColor, '#FFFFFF');
 });
 
+for (const date1904 of [false, true]) {
+  test(`preserves workbook date and time in a non-UTC timezone (date1904=${date1904})`, async () => {
+    const source = new ExcelJS.Workbook();
+    source.properties.date1904 = date1904;
+    const sheet = source.addWorksheet('Schedule');
+    const date = new Date('2026-12-02T20:30:00.000Z');
+    sheet.getCell('A1').value = date;
+    sheet.getCell('B1').value = { formula: 'A1', result: date };
+    sheet.getCell('A1').numFmt = 'yyyy-mm-dd hh:mm';
+    sheet.getCell('B1').numFmt = 'yyyy-mm-dd hh:mm';
+    sheet.getCell('C1').value = 13.75 / 24;
+    sheet.getCell('C1').numFmt = 'hh:mm';
+
+    // Load SSF in a separate process so its date epoch is initialized in the test timezone.
+    const parserUrl = new URL('../node_modules/.cache/spreadsheet-preview/spreadsheetWorkbookParser.js', import.meta.url);
+    const script = `
+      import { readFileSync } from 'node:fs';
+      const { parseSpreadsheetWorkbook } = await import(process.argv[1]);
+      const workbook = await parseSpreadsheetWorkbook(readFileSync(0));
+      console.log(JSON.stringify(workbook.sheets[0].rows[0].cells.map(cell => cell.text)));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script, parserUrl.href], {
+      env: { ...process.env, TZ: 'Asia/Shanghai' },
+      input: await source.xlsx.writeBuffer(),
+      encoding: 'utf8',
+    });
+    assert.deepEqual(JSON.parse(output), ['2026-12-02 20:30', '2026-12-02 20:30', '13:45']);
+  });
+}
+
+test('preserves Excel dates around the 1900 leap-day boundary', async () => {
+  const source = new ExcelJS.Workbook();
+  source.properties.date1904 = false;
+  const sheet = source.addWorksheet('1900 dates');
+
+  // Write the raw serials so the fixture exercises ExcelJS's read conversion.
+  for (const [index, serial] of [1, 59, 60, 61].entries()) {
+    const row = sheet.addRow([serial, { formula: `A${index + 1}`, result: serial }]);
+    row.getCell(1).numFmt = 'yyyy-mm-dd';
+    row.getCell(2).numFmt = 'yyyy-mm-dd';
+  }
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const dates = ['1900-01-01', '1900-02-28', '1900-02-29', '1900-03-01'];
+  assert.deepEqual(parsed.sheets[0].rows.map(row => row.cells.map(cell => cell.text)), dates.map(date => [date, date]));
+});
+
 test('uses the shared Office font stack for unavailable workbook fonts', async () => {
   assert.equal(
     officeFontStack('Aptos', '宋体'),
@@ -249,6 +337,19 @@ test('keeps a formula visible when the workbook has no cached result', async () 
   sheet.getCell('A1').value = { formula: 'NOW()' };
   const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
   assert.equal(parsed.sheets[0].rows[0].cells[0].text, '=NOW()');
+});
+
+test('renders the error code when a formula caches an error result', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Errors');
+  sheet.getCell('A1').value = { formula: '1/0', result: { error: '#DIV/0!' } };
+  sheet.getCell('B1').value = { error: '#DIV/0!' };
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows[0].cells;
+
+  assert.deepEqual(cells.map(cell => cell.text), ['#DIV/0!', '#DIV/0!']);
+  assert.equal(cells[0].formula, '1/0');
 });
 
 test('applies common conditional-formatting rules without recalculating formulas', async () => {
@@ -309,4 +410,30 @@ test('keeps spreadsheet preview messages complete in Chinese and English', async
     assert.match(locale.artifacts.spreadsheetTooLarge, /\{\{size\}\}/);
     assert.match(locale.artifacts.spreadsheetTableLabel, /\{\{sheet\}\}/);
   }
+});
+
+async function windowsPackagedWorkbook(buffer) {
+  const source = await JSZip.loadAsync(buffer);
+  const archive = new JSZip();
+  for (const entry of Object.values(source.files)) {
+    if (entry.dir) continue;
+    archive.file(entry.name.replace(/\//g, '\\'), await entry.async('uint8array'));
+  }
+  return archive.generateAsync({ type: 'arraybuffer' });
+}
+
+test('opens a workbook whose ZIP entries use the Windows path separator', async () => {
+  // Windows PowerShell 5.1's Compress-Archive stores `xl\workbook.xml`, which
+  // ExcelJS looks up by exact name.
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Data');
+  sheet.getCell('A1').value = 'Windows packaged';
+  sheet.getCell('B2').value = 42;
+
+  const parsed = await parseSpreadsheetWorkbook(await windowsPackagedWorkbook(await source.xlsx.writeBuffer()));
+  assert.equal(parsed.sheets.length, 1);
+  assert.equal(parsed.sheets[0].name, 'Data');
+  const cells = new Map(parsed.sheets[0].rows.flatMap(row => row.cells.map(cell => [`${cell.row}:${cell.column}`, cell])));
+  assert.equal(cells.get('1:1').text, 'Windows packaged');
+  assert.equal(cells.get('2:2').text, '42');
 });

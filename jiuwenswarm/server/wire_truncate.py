@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent_gateway.common.mode_matrix import is_team_mode
+
 # ---------------------------------------------------------------------------
 # Wire byte budgets
 # ---------------------------------------------------------------------------
@@ -49,6 +51,18 @@ _TEAM_HISTORY_FRAME_OVERHEAD_BYTES = 1024
 _WORKFLOW_AGENT_FIELD_PART_BYTES = 32 * 1024
 _WORKFLOW_LIST_DEFAULT_LIMIT = 50
 _WORKFLOW_LIST_MAX_LIMIT = 200
+# Verify-group card fields carried in the phase summary (get_workflow): the
+# tree header needs identity + verdict; per-vote feedback is heavy text and
+# only arrives via get_agent, so it is not slimmed here.
+_VERIFY_GROUP_SUMMARY_KEYS = (
+    "id", "label", "verify_id", "status", "threshold", "reviewers",
+    "reviewer_labels", "reviewer_roles", "verdict", "started_at", "settled_at",
+    "outcome",
+)
+# Per-vote fields kept in the summary: join keys + verdict chips only.
+_VERIFY_VOTE_SUMMARY_KEYS = (
+    "name", "agent_id", "kind", "role", "decision", "score", "voted",
+)
 _WORKFLOW_PHASE_DEFAULT_LIMIT = 20
 _WORKFLOW_PHASE_MAX_LIMIT = 100
 _WORKFLOW_AGENT_DEFAULT_LIMIT = 50
@@ -62,13 +76,16 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.reasoning",
         "chat.final",
         "chat.tool_call",
+        "chat.client_tool_request",
         "chat.tool_result",
         "chat.subtask_update",
         "chat.subagent_activity",
+        "chat.ptc_activity",
         "chat.usage_summary",
         "chat.file",
         "chat.ask_user_question",
         "chat.ask_user_answer",
+        "chat.ask_user_closed",
         "chat.error",
         "team.message",
         "context.usage",
@@ -78,10 +95,36 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
     }
 )
 
+# 人数上限通知要在刷新后读回来。其它 chat.notice（例如图片工具降级）不进历史。
+_HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
+    "requested_team_size",
+    "team_predefined_size",
+    "team_quota",
+    "team_teammate_quota",
+})
+
+
+def history_assistant_event_is_restorable(record: dict) -> bool:
+    """True when an assistant history row should survive a session refresh."""
+    event_type = record.get("event_type")
+    if event_type == "chat.ask_user_question" and record.get("source") == "confirm_interrupt":
+        questions = record.get("questions")
+        # The CUA approval rail emits one question with this persisted header.
+        # Keep the original approval in storage without replaying it as a clarification.
+        question = questions[0] if isinstance(questions, list) and len(questions) == 1 else None
+        if isinstance(question, dict) and question.get("header") == "操作确认: cua_agent":
+            return False
+    if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
+        return True
+    if event_type != "chat.notice":
+        return False
+    return record.get("notice_type") in _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES
+
 _HISTORY_COLLAPSE_KEEP_KEYS = {
     "id",
     "role",
     "request_id",
+    "tool_call_id",
     "channel_id",
     "session_id",
     "timestamp",
@@ -96,6 +139,7 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "is_goal_objective_message",
     "is_goal_completed_message",
     "evidence",
+    "payload_refs",
     "agent_template_name",
 }
 
@@ -116,6 +160,10 @@ _WORKFLOW_LIST_SUMMARY_KEEP_KEYS = (
     # Cold-start marker: the list row is what the tree renders first after a
     # session reopen, and the buttons key their greying on it.
     "recovered",
+    # Run attribution (None = no team context): the executor badge renders
+    # from the list row on a cold reopen — the same cold-start argument as
+    # "recovered"; the detail view shares these keep keys.
+    "executor",
 )
 
 
@@ -224,13 +272,62 @@ def _minimal_history_record_for_wire(record: dict[str, Any]) -> dict[str, Any]:
     return minimal
 
 
+def _restore_mcp_app_block(original: dict[str, Any], sanitized: dict[str, Any]) -> None:
+    """Keep an MCP App tool result (``raw_output.mcp_app``) byte-for-byte.
+
+    The app's ``structuredContent`` is data the app parses; depth/list/string
+    truncation would hand it values like ``"<truncated>"`` where it expects
+    numbers and crash it on history restore. The per-record size budget below
+    still applies: an oversized record collapses and drops the block entirely.
+    """
+    raw_output = original.get("raw_output")
+    block = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
+    sanitized_raw = sanitized.get("raw_output")
+    if isinstance(block, dict) and isinstance(sanitized_raw, dict):
+        sanitized_raw["mcp_app"] = block
+
+
+def is_restorable_history_record(record: Any) -> bool:
+    """Return whether a stored record belongs in the public main transcript."""
+    if not isinstance(record, dict):
+        return False
+    role = record.get("role")
+    content = record.get("content")
+    has_content = isinstance(content, str) and bool(content.strip())
+    has_media = (
+        isinstance(record.get("media_items"), list) and bool(record["media_items"])
+    ) or (
+        isinstance(record.get("mediaItems"), list) and bool(record["mediaItems"])
+    )
+    files = record.get("files")
+    if isinstance(files, dict):
+        has_media = has_media or (
+            isinstance(files.get("uploaded_images"), list)
+            and bool(files["uploaded_images"])
+        )
+    if role == "user":
+        mode = record.get("mode", "")
+        if is_team_mode(mode):
+            channel_id = record.get("channel_id", "")
+            if channel_id not in ("web", "tui"):
+                return False
+        return has_content or has_media
+    if role == "tool":
+        return bool(record.get("tool_call_id"))
+    event_type = record.get("event_type")
+    if not event_type:
+        return has_content
+    return history_assistant_event_is_restorable(record)
+
+
 def _sanitize_history_record_for_wire(record: Any) -> dict[str, Any]:
     """Sanitize one history record, collapsing if it exceeds the per-record budget."""
     if not isinstance(record, dict):
         return {"content": _sanitize_history_wire_value(record), "truncated": True}
-    sanitized = _sanitize_history_wire_value(record)
+    sanitized = _sanitize_history_wire_value({key: value for key, value in record.items() if key != "_session_append"})
     if not isinstance(sanitized, dict):
         return {"content": str(sanitized), "truncated": True}
+    _restore_mcp_app_block(record, sanitized)
     if _json_wire_size(sanitized) <= _HISTORY_WIRE_RECORD_MAX_BYTES:
         return sanitized
     return _collapse_oversized_history_record(sanitized)
@@ -275,7 +372,7 @@ def split_history_record_for_stream(
     metadata = {
         key: _sanitize_history_wire_value(value)
         for key, value in record.items()
-        if key != "content"
+        if key not in ("content", "_session_append")
     }
     full = {**metadata, "content": content}
 
@@ -448,6 +545,25 @@ def _workflow_phase_summary(phase: dict[str, Any]) -> dict[str, Any]:
     for opt_key in ("phase_type", "parent_phase", "nested_phase", "iteration"):
         if opt_key in phase:
             out[opt_key] = phase[opt_key]
+    # Verify group cards ride on the summary so a page refresh still renders
+    # the containers. Per-vote feedback is heavy text — strip it; the tree
+    # header only needs label/status/threshold/reviewer_labels/verdict and
+    # the votes' join keys.
+    groups = phase.get("verify_groups")
+    if isinstance(groups, list) and groups:
+        slim_groups = []
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            slim: dict[str, Any] = {
+                k: g[k] for k in _VERIFY_GROUP_SUMMARY_KEYS if g.get(k) is not None
+            }
+            slim["votes"] = [
+                {k: v[k] for k in _VERIFY_VOTE_SUMMARY_KEYS if v.get(k) is not None}
+                for v in g.get("votes", []) if isinstance(v, dict)
+            ]
+            slim_groups.append(slim)
+        out["verify_groups"] = slim_groups
     out["detail_pending"] = True
     return out
 
@@ -457,10 +573,18 @@ def _workflow_phase_summary(phase: dict[str, Any]) -> dict[str, Any]:
 # get_agent is the universal layer for full agent content. A short preview
 # (~200 chars) of outcome/error is carried so the tree row can show a
 # one-line stub without a per-agent RPC; the full text is still get_agent.
+# Token split / cache and the fork-lineage keys ride along so the tree row's
+# chips and fork badge survive a refresh (the summary is what the page load
+# renders from).
 _WORKFLOW_AGENT_SUMMARY_KEEP_KEYS = (
     "id", "name", "status", "model", "kind", "node_type",
     "started_at", "completed_at", "duration_ms", "token_count",
-    "correlation_id",
+    "input_token_count", "output_token_count", "cache_token_count",
+    "correlation_id", "member_name", "parent_session_id",
+    # Node identity the tree renders the avatar / subtitle from; a cold restore
+    # rebuilds every row from this summary, so losing them repaints experts and
+    # third-party nodes as plain workers.
+    "agent_type", "agent_template", "display_name",
 )
 _WORKFLOW_AGENT_SUMMARY_PREVIEW_CHARS = 200
 
@@ -708,6 +832,8 @@ __all__ = [
     "_WORKFLOW_AGENT_MAX_LIMIT",
     "_SPLITTABLE_AGENT_FIELDS",
     "_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES",
+    "history_assistant_event_is_restorable",
+    "is_restorable_history_record",
     "_json_wire_size",
     "_coerce_int",
     "_truncate_string_by_bytes",

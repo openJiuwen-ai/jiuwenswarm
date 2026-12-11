@@ -1,5 +1,3 @@
-// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-
 /** Version pins and semantic names accepted by the observability profile. */
 
 import { GEN_AI_ATTRIBUTES } from './gen-ai-semconv.generated.ts'
@@ -99,6 +97,7 @@ export const OPENJIUWEN_ATTRIBUTES = {
   stepId: OPENJIUWEN_SEMCONV.OJ_STEP_ID,
   stepNumber: OPENJIUWEN_SEMCONV.OJ_STEP_NUMBER,
   inferenceId: OPENJIUWEN_SEMCONV.OJ_INFERENCE_ID,
+  inferenceInputObserved: OPENJIUWEN_SEMCONV.OJ_INFERENCE_INPUT_OBSERVED,
   executionSubjectId: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_ID,
   executionSubjectDisplayName: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_DISPLAY_NAME,
   executionSubjectKind: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_KIND,
@@ -107,6 +106,10 @@ export const OPENJIUWEN_ATTRIBUTES = {
   executionSubjectRequestNumber: OPENJIUWEN_SEMCONV.OJ_EXECUTION_SUBJECT_REQUEST_NUMBER,
   trajectoryKind: OPENJIUWEN_SEMCONV.OJ_TRAJECTORY_RECORD_KIND,
   requestPurpose: OPENJIUWEN_SEMCONV.OJ_REQUEST_PURPOSE,
+  goalId: OPENJIUWEN_SEMCONV.OJ_GOAL_ID,
+  goalAttemptNumber: OPENJIUWEN_SEMCONV.OJ_GOAL_ATTEMPT_NUMBER,
+  goalAssessmentId: OPENJIUWEN_SEMCONV.OJ_GOAL_ASSESSMENT_ID,
+  goalStrategy: OPENJIUWEN_SEMCONV.OJ_GOAL_STRATEGY,
   contextOperationId: OPENJIUWEN_SEMCONV.OJ_CONTEXT_OPERATION_ID,
   compactionNumber: OPENJIUWEN_SEMCONV.OJ_COMPACTION_NUMBER,
   requestNumber: OPENJIUWEN_SEMCONV.OJ_REQUEST_NUMBER,
@@ -116,6 +119,9 @@ export const OPENJIUWEN_ATTRIBUTES = {
   totalCost: OPENJIUWEN_SEMCONV.OJ_GEN_AI_USAGE_TOTAL_COST,
   totalLatencyMs: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_TOTAL_LATENCY_MS,
   timePerOutputTokenMs: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_TPOT_MS,
+  timeToFirstByteMs: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_TIME_TO_FIRST_BYTE_MS,
+  timeToFirstTokenMs: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN_MS,
+  requestRetryCount: OPENJIUWEN_SEMCONV.OJ_REQUEST_RETRY_COUNT,
   promptTokenIds: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_PROMPT_TOKEN_IDS,
   completionTokenIds: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_COMPLETION_TOKEN_IDS,
   logprobs: OPENJIUWEN_SEMCONV.OJ_GEN_AI_RESPONSE_LOGPROBS,
@@ -156,4 +162,4 @@ export const STREAM_FRAME_KINDS = [
 ] as const
 
 /** Request purposes that select the trajectory request inspector. */
-export const REQUEST_PURPOSES = ['assistant', 'compaction'] as const
+export const REQUEST_PURPOSES = ['assistant', 'compaction', 'goal_assessment'] as const

@@ -2445,6 +2445,59 @@ test('provisional inference projects running lifecycle without a fabricated end 
   assert.equal(request.completedAt, null);
 });
 
+function setDoubleAttribute(span, key, value) {
+  const current = span.attributes.find(attribute => attribute.key === key);
+  if (current === undefined) {
+    span.attributes.push({ key, value: { doubleValue: value } });
+    return;
+  }
+  current.value = { doubleValue: value };
+}
+
+function firstInferenceSpan(records) {
+  return spansOf(records).find(span => span.attributes.some(attribute => (
+    attribute.key === 'openjiuwen.trajectory.record.kind'
+      && attribute.value.stringValue === 'inference'
+  )));
+}
+
+test('assistant timing prefers time to first token over a framing-only first chunk', async () => {
+  const records = await fixtureRecords('standard-records.json');
+  const inferenceSpan = firstInferenceSpan(records);
+  assert.ok(inferenceSpan);
+  setDoubleAttribute(inferenceSpan, GEN_AI_ATTRIBUTES.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, 0.28);
+  setDoubleAttribute(inferenceSpan, 'openjiuwen.gen_ai.response.time_to_first_token_ms', 4000);
+  setDoubleAttribute(inferenceSpan, 'openjiuwen.gen_ai.response.time_to_first_byte_ms', 150);
+  setIntAttribute(inferenceSpan, 'openjiuwen.request.retry_count', 1);
+  const identity = `${inferenceSpan.traceId}:${inferenceSpan.spanId}`;
+
+  const assistant = cellsOf(projectOtelTrajectory(records))
+    .find(cell => cell.recordId === `${identity}:assistant`);
+
+  assert.ok(assistant);
+  const metrics = assistant.assistantMetrics;
+  assert.equal(metrics.firstTokenTime - metrics.stepStartTime, 4000);
+  assert.equal(metrics.firstByteTime - metrics.stepStartTime, 150);
+  assert.equal(metrics.retryCount, 1);
+});
+
+test('assistant timing falls back to the first chunk when time to first token is absent', async () => {
+  const records = await fixtureRecords('standard-records.json');
+  const inferenceSpan = firstInferenceSpan(records);
+  assert.ok(inferenceSpan);
+  setDoubleAttribute(inferenceSpan, GEN_AI_ATTRIBUTES.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, 0.5);
+  const identity = `${inferenceSpan.traceId}:${inferenceSpan.spanId}`;
+
+  const assistant = cellsOf(projectOtelTrajectory(records))
+    .find(cell => cell.recordId === `${identity}:assistant`);
+
+  assert.ok(assistant);
+  const metrics = assistant.assistantMetrics;
+  assert.equal(metrics.firstTokenTime - metrics.stepStartTime, 500);
+  assert.equal(metrics.firstByteTime, null);
+  assert.equal(metrics.retryCount, null);
+});
+
 test('every inference keeps an independent request identity inside a shared step', async () => {
   const records = await fixtureRecords('agent-loop-records.json');
   for (const record of records) {
@@ -3287,6 +3340,28 @@ test('content the store no longer holds is told apart from a silent model', () =
   );
 });
 
+test('an inference rebuilt without its request is told apart from a silent model', () => {
+  const record = legacyInferenceRecord({
+    output: 'never rebuilt',
+    requestNumber: 1,
+    spanId: 'e'.repeat(16),
+    startTimeUnixNano: 1_000_000,
+    stepId: 'step-1',
+    stepNumber: 1,
+  });
+  // A harness whose request logs never arrived reports the reply alone; here
+  // it had not yet seen any of the reply's content.
+  const attributes = record.resourceSpans[0].scopeSpans[0].spans[0].attributes;
+  const output = attributes.find(entry => entry.key === 'gen_ai.output.messages');
+  output.value = { stringValue: JSON.stringify([{ role: 'assistant', parts: [] }]) };
+  attributes.push({ key: 'openjiuwen.inference.input_observed', value: { boolValue: false } });
+
+  const assistant = cellsOf(projectOtelTrajectory([record])).find(cell => cell.kind === 'message');
+
+  assert.equal(assistant.text, 'Output not observed (request logs did not arrive)');
+  assert.equal(assistant.assistantMetrics.inputObserved, false);
+});
+
 test('a resumed run does not present the messages it resumed with as newly said', () => {
   // A restart commits a baseline: the whole window, not the change. Every
   // message the run resumed with is in it, so without comparing against the
@@ -3463,4 +3538,163 @@ test('a turn that answered and then failed shows the failure after what it did',
   assert.equal(failure.text, 'exceeded retry limit, last status: 429 Too Many Requests');
   // The turn already shows what it was handed, on the call that read it.
   assert.equal(cells.filter(cell => cell.text.startsWith('<team-inbound')).length, 0);
+});
+
+function recordingJsonParse(run) {
+  const parsed = [];
+  const original = JSON.parse;
+  JSON.parse = function recordedParse(text, reviver) {
+    parsed.push(text);
+    return original.call(this, text, reviver);
+  };
+  try {
+    run();
+  } finally {
+    JSON.parse = original;
+  }
+  return parsed;
+}
+
+test('a span that no model call reads never parses the request it restates', () => {
+  const history = JSON.stringify([structuredMessage('user', 'restated history only')]);
+  const tools = JSON.stringify([{ name: 'restated_tool_only', parameters: {} }]);
+  const instructions = JSON.stringify([{ type: 'text', content: 'restated instructions only' }]);
+  const record = {
+    resourceSpans: [{
+      scopeSpans: [{
+        spans: [{
+          traceId: 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
+          spanId: '0000000000000001',
+          name: 'execute_tool bash',
+          startTimeUnixNano: '1000',
+          endTimeUnixNano: '2000',
+          attributes: [
+            v2Attribute('gen_ai.conversation.id', 'lazy-session'),
+            v2Attribute('gen_ai.tool.name', 'bash'),
+            v2Attribute('gen_ai.input.messages', history),
+            v2Attribute('gen_ai.tool.definitions', tools),
+            v2Attribute('gen_ai.system_instructions', instructions),
+          ],
+        }],
+      }],
+    }],
+  };
+
+  const parsed = recordingJsonParse(() => projectOtelTrajectory([record]));
+
+  assert.equal(parsed.includes(history), false);
+  assert.equal(parsed.includes(tools), false);
+  assert.equal(parsed.includes(instructions), false);
+});
+
+test('model calls restating the same tool list parse it once', () => {
+  const tools = JSON.stringify([{
+    name: 'shared_tool_list_probe',
+    description: 'stated by every call',
+    parameters: { type: 'object' },
+  }]);
+  const records = [1, 2].map(requestNumber => {
+    const record = legacyInferenceRecord({
+      output: `answer ${requestNumber}`,
+      requestNumber,
+      spanId: `000000000000000${requestNumber}`,
+      startTimeUnixNano: requestNumber * 10_000,
+      stepId: `step-${requestNumber}`,
+      stepNumber: requestNumber,
+    });
+    setStringAttribute(spansOf([record])[0], 'gen_ai.tool.definitions', tools);
+    return record;
+  });
+
+  const parsed = recordingJsonParse(() => projectOtelTrajectory(records));
+
+  assert.equal(parsed.filter(text => text === tools).length, 1);
+});
+
+test('projecting a schema-v2 record never reads an attribute it does not use', () => {
+  // A value stated by reference assembles its whole history on each read;
+  // looking up the event kind or subject must not read every other value.
+  let reads = 0;
+  const restated = {};
+  Object.defineProperty(restated, 'stringValue', {
+    enumerable: true,
+    get: () => {
+      reads += 1;
+      return '[]';
+    },
+  });
+  const record = v2Record({
+    eventId: 'event-restated',
+    sequence: 1,
+    payload: contextCommit('window-restated', null, [
+      contextMessage('m1', 'user', 'hello', 'external_user'),
+    ], []),
+  });
+  spansOf([record])[0].attributes.push({ key: 'openjiuwen.test.restated', value: restated });
+
+  projectOtelTrajectory([record], { v2Reducer: createTrajectoryV2Reducer() });
+
+  assert.equal(reads, 0);
+});
+
+
+function goalRequest(sequence, purpose, answer, { failed = false, subjectId = 'leader', attempt = 1 } = {}) {
+  const record = compactionAttemptRecord({ sequence, compactionNumber: 0, failed, subjectId });
+  const span = spansOf([record])[0];
+  setStringAttribute(span, 'openjiuwen.request.purpose', purpose);
+  setStringAttribute(span, 'openjiuwen.goal.id', 'goal-1');
+  span.attributes.push(v2Attribute('openjiuwen.goal.attempt.number', attempt, true));
+  setStringAttribute(span, 'openjiuwen.goal.assessment.id', `assessment-${sequence}`);
+  setStringAttribute(span, 'openjiuwen.goal.strategy', 'hybrid');
+  setStringAttribute(span, 'gen_ai.system_instructions', JSON.stringify([{ type: 'text', content: purpose === 'goal_assessment' ? 'ASSESSOR ONLY' : 'EXECUTOR ONLY' }]));
+  setStringAttribute(span, 'gen_ai.input.messages', JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: purpose === 'goal_assessment' ? 'judge the work' : 'deliver the work' }] }]));
+  setStringAttribute(span, 'gen_ai.output.messages', JSON.stringify([{ role: 'assistant', parts: [{ type: 'text', content: answer }] }]));
+  span.attributes.push(v2Attribute('gen_ai.usage.input_tokens', 11, true));
+  span.attributes.push(v2Attribute('gen_ai.usage.output_tokens', 3, true));
+  return record;
+}
+
+test('goal assessor has its own request and input baseline without entering execution steps', () => {
+  const before = goalRequest(1, 'assistant', 'first output');
+  const assessment = goalRequest(2, 'goal_assessment', '{"status":"continue","evidence":"missing report"}');
+  const after = goalRequest(3, 'assistant', 'report delivered');
+  const snapshot = projectOtelTrajectory([before, assessment, after]);
+  const main = cellsOf(snapshot);
+  assert.equal(snapshot.requests.length, 2);
+  assert.ok(main.some(cell => cell.text === 'first output'));
+  assert.ok(main.some(cell => cell.text === 'report delivered'));
+  assert.ok(!main.some(cell => (cell.text ?? '').includes('ASSESSOR ONLY')));
+  assert.ok(!main.some(cell => (cell.text ?? '').includes('missing report')));
+  assert.ok(snapshot.turns[0].groups.some(group => group.title.includes('Goal #1')));
+  assert.equal(snapshot.goalAssessments.length, 1);
+  const isolated = snapshot.goalAssessments[0];
+  assert.equal(isolated.result, 'continue');
+  assert.equal(isolated.attempt, 1);
+  assert.equal(isolated.goalId, 'goal-1');
+  assert.equal(isolated.strategy, 'hybrid');
+  assert.equal(isolated.request.purpose, 'goal_assessment');
+  assert.ok(isolated.request.traceDetail);
+  assert.ok(cellsOf(isolated).some(cell => (cell.text ?? '').includes('ASSESSOR ONLY')));
+  assert.ok(cellsOf(isolated).some(cell => (cell.text ?? '').includes('missing report')));
+  assert.equal(isolated.request.usage.input, 11);
+  assert.equal(isolated.request.usage.output, 3);
+});
+
+test('multiple goal rounds and failed evaluator requests remain isolated on replay', () => {
+  const records = [
+    goalRequest(1, 'assistant', 'work'),
+    goalRequest(2, 'goal_assessment', '{"status":"continue","evidence":"more work"}'),
+    goalRequest(3, 'assistant', 'more work done', { attempt: 2 }),
+    goalRequest(4, 'goal_assessment', '', { failed: true, attempt: 2 }),
+    goalRequest(5, 'goal_assessment', '{"status":"complete","evidence":"all done"}', { attempt: 2 }),
+  ];
+  const projector = createTrajectoryV2Reducer();
+  projectOtelTrajectory(records.slice(0, 3), { v2Reducer: projector });
+  const live = projectOtelTrajectory(records, { v2Reducer: projector });
+  const replay = projectOtelTrajectory(records);
+  assert.deepEqual(live, replay);
+  assert.equal(live.requests.length, 2);
+  assert.equal(live.goalAssessments.length, 3);
+  assert.equal(live.goalAssessments[1].request.status, 'error');
+  assert.equal(live.goalAssessments[2].result, 'complete');
 });

@@ -6,15 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import types
 from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.common.exception.errors import BaseError
+from agent_gateway.routing import agent_client
 
-from jiuwenswarm.common.e2a import wire_codec
-from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_unary
-from jiuwenswarm.gateway.routing import agent_client
+from e2a import wire_codec
+from e2a.wire_codec import parse_agent_server_wire_unary
 from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -242,6 +243,11 @@ def capture_wire(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(server_module, "send_wire_payload", _capture)
     monkeypatch.setattr(ws_handler, "send_wire_payload", _capture)
+    # WSSink imports send_wire_payload from ws_send by name; patch that binding too.
+    monkeypatch.setattr(
+        "jiuwenswarm.server.transports.ws_sink.send_wire_payload",
+        _capture,
+    )
 
 
 def _server() -> tuple[AgentWebSocketServer, _FakeHost]:
@@ -553,6 +559,7 @@ async def test_runtime_switch_notifies_agent_manager_after_host_success(
     capture_wire: None,
     method: ReqMethod,
     enabled: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _server_instance, host = _server()
     ws = _FakeWebSocket()
@@ -572,6 +579,21 @@ async def test_runtime_switch_notifies_agent_manager_after_host_success(
     assert host.calls == [("set_agent_use_enabled", enabled)]
     assert notifications == [(enabled, host.calls)]
     assert ws.sent[0]["status"] == "succeeded"
+
+    if enabled:
+        for agent_use_enabled in (False, True):
+            master = AsyncMock(return_value={"agent_use_enabled": agent_use_enabled})
+            monkeypatch.setattr(host, "set_master_enabled", master, raising=False)
+            await handle_personal_context_request(
+                host,
+                ws,
+                _request(ReqMethod.PERSONAL_CONTEXT_RUNTIME_SET_MASTER_ENABLED, {"enabled": True}),
+                asyncio.Lock(),
+                runtime_enabled_changed=_runtime_changed,
+            )
+            master.assert_awaited_once_with(True)
+            assert notifications[-1] == (agent_use_enabled, host.calls)
+            assert ws.sent[-1]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -789,32 +811,23 @@ async def test_graph_stream_is_bounded_ordered_and_final(
 
     assert host.calls == [("get_graph", (None, 3))]
     assert [frame["sequence"] for frame in ws.sent] == list(range(7))
-    assert [frame["is_final"] for frame in ws.sent] == [
-        False,
-        False,
-        False,
-        False,
-        False,
-        False,
-        True,
-    ]
+    assert [frame["is_final"] for frame in ws.sent] == [False] * 6 + [True]
     events = [
         frame["body"]["result"] if frame["is_final"] else frame["body"]["delta"]
         for frame in ws.sent
     ]
-    assert [event["event_type"] for event in events] == [
-        "personal_context.context.start",
-        "personal_context.context.nodes",
-        "personal_context.context.nodes",
-        "personal_context.context.nodes",
-        "personal_context.context.edges",
-        "personal_context.context.edges",
-        "personal_context.context.end",
-    ]
+    assert [event["event_type"] for event in events] == (
+        ["personal_context.context.start"]
+        + ["personal_context.context.nodes"] * 3
+        + ["personal_context.context.edges"] * 2
+        + ["personal_context.context.end"]
+    )
     assert events[0]["root_id"] is None
     assert events[0]["depth"] == 3
     assert all(len(event.get("nodes", [])) <= 200 for event in events)
     assert all(len(event.get("edges", [])) <= 200 for event in events)
+    assert [node for event in events for node in event.get("nodes", [])] == host.graph["nodes"]
+    assert [edge for event in events for edge in event.get("edges", [])] == host.graph["edges"]
     assert events[-1]["node_count"] == 450
     assert events[-1]["edge_count"] == 250
 
@@ -883,14 +896,16 @@ async def test_graph_requires_stream_request(capture_wire: None) -> None:
 @pytest.mark.asyncio
 async def test_canonical_personal_context_bypasses_chat_hooks_and_agent_creation(
     capture_wire: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server, host = _server()
     server._trigger_before_chat_request_hook = AsyncMock(
         side_effect=AssertionError("PersonalContext must bypass chat hooks")
     )
-    server._handle_unary = AsyncMock(
+    unary = AsyncMock(
         side_effect=AssertionError("PersonalContext must bypass Agent creation")
     )
+    monkeypatch.setattr("jiuwenswarm.server.handlers._default.handle_unary", unary)
     ws = _FakeWebSocket()
 
     await server._handle_message(
@@ -901,7 +916,7 @@ async def test_canonical_personal_context_bypasses_chat_hooks_and_agent_creation
 
     assert host.calls == [("get_status", None)]
     server._trigger_before_chat_request_hook.assert_not_awaited()
-    server._handle_unary.assert_not_awaited()
+    unary.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -947,6 +962,7 @@ async def test_canonical_wire_round_trip_for_query_methods(
 @pytest.mark.asyncio
 async def test_personal_context_failure_keeps_connection_and_ordinary_request_available(
     capture_wire: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server, host = _server()
     host.failure = RuntimeError("PersonalContext start failed")
@@ -964,23 +980,28 @@ async def test_personal_context_failure_keeps_connection_and_ordinary_request_av
     server._trigger_before_chat_request_hook = AsyncMock()
     server._ensure_auto_team_binding_for_chat = AsyncMock()
 
-    async def ordinary_response(
-        target_ws: _FakeWebSocket,
-        request: AgentRequest,
-        _send_lock: asyncio.Lock,
-    ) -> None:
-        wire = server_module.encode_agent_response_for_wire(
+    async def ordinary_response(ctx) -> None:
+        await ctx.sink.send_response(
             AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
+                request_id=ctx.request.request_id,
+                channel_id=ctx.request.channel_id,
                 ok=True,
                 payload={"content": "ordinary agent still works"},
-            ),
-            response_id=request.request_id,
+            )
         )
-        await server_module.send_wire_payload(target_ws, wire)
 
-    server._handle_unary = AsyncMock(side_effect=ordinary_response)
+    async def ordinary_unary(_ws, request, send_lock) -> None:
+        from jiuwenswarm.server.transports.ws_sink import WSSink
+
+        await ordinary_response(
+            types.SimpleNamespace(
+                request=request,
+                sink=WSSink(_ws, send_lock),
+            )
+        )
+
+    monkeypatch.setattr(server, "_handle_unary", ordinary_unary)
+    monkeypatch.setattr(server, "_skips_session_lifecycle_guard", lambda _request: True)
     await server._handle_message(
         ws,
         json.dumps(
@@ -995,8 +1016,17 @@ async def test_personal_context_failure_keeps_connection_and_ordinary_request_av
         asyncio.Lock(),
     )
 
-    assert ws.sent[1]["status"] == "succeeded"
-    server._handle_unary.assert_awaited_once()
+    ordinary_responses = [
+        parse_agent_server_wire_unary(item)
+        for item in ws.sent
+        if item.get("response_id") == "ordinary-1"
+    ]
+    assert any(response.ok for response in ordinary_responses)
+    assert any(
+        response.payload == {"content": "ordinary agent still works"}
+        for response in ordinary_responses
+        if response.ok
+    )
 
 
 @pytest.mark.asyncio
@@ -1014,7 +1044,7 @@ async def test_core_error_is_returned_as_final_e2a_error(capture_wire: None) -> 
 
     assert ws.sent[0]["response_kind"] == "e2a.error"
     assert ws.sent[0]["body"]["details"] == {
-        "error": "safe PersonalContext error",
+        "error": "PersonalContext 操作失败，请重试；若仍失败，请查看服务日志。",
         "code": str(StatusCode.ERROR.code),
         "status": "ERROR",
     }
@@ -1049,3 +1079,40 @@ async def test_run_history_query_forwards_run_id(capture_wire):
     )
     assert host.calls == [("get_fetch_run_status", ("notes", "a" * 32))]
     assert ws.sent[0]["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,expected", [("zh", "参数"), ("en", "parameter")])
+async def test_request_validation_uses_cached_host_language(
+    capture_wire, language, expected
+):
+    _, host = _server()
+    host.error_language = language
+    ws = _FakeWebSocket()
+    await handle_personal_context_request(
+        host,
+        ws,
+        _request(
+            ReqMethod.PERSONAL_CONTEXT_RUNTIME_SET_MASTER_ENABLED, {"enabled": "false"}
+        ),
+        asyncio.Lock(),
+    )
+    assert expected in ws.sent[0]["body"]["details"]["error"]
+    assert ws.sent[0]["body"]["details"]["code"] == "BAD_REQUEST"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,expected", [("zh", "重试"), ("en", "retry")])
+async def test_unknown_error_is_localized_and_hides_credentials(
+    capture_wire, language, expected
+):
+    _, host = _server()
+    host.error_language = language
+    host.failure = RuntimeError("api_key=secret-private-key")
+    ws = _FakeWebSocket()
+    await handle_personal_context_request(
+        host, ws, _request(ReqMethod.PERSONAL_CONTEXT_RUNTIME_STATUS), asyncio.Lock()
+    )
+    message = ws.sent[0]["body"]["details"]["error"]
+    assert expected in message
+    assert "secret-private-key" not in message

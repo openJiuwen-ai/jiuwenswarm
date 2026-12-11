@@ -15,14 +15,14 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from openjiuwen.agent_teams.paths import configure_openjiuwen_home, get_agent_teams_home, team_home
-from jiuwenswarm.agents.harness.team.config_loader import (
+from jiuwenswarm.common.team_template_config import (
     TeamTemplateNotFoundError,
     get_team_template_snapshot,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_workspace_root_dir
 from jiuwenswarm.server.runtime.team_binding_store import validate_team_name
 
-configure_openjiuwen_home(get_user_workspace_dir())
+configure_openjiuwen_home(get_workspace_root_dir())
 
 TEAM_ENTITY_META_DIR = ".team-meta"
 TEAM_ENTITY_FILE = "team.yaml"
@@ -280,3 +280,20 @@ def ensure_team_entity_for_binding(
         created_at=float(created_at) if isinstance(created_at, (int, float)) else None,
         store=store,
     )
+
+
+# --------------------------------------------------------------------------- #
+# common 注入点自注册：import 即注册，供 common 经
+# ``common.external_providers.provider("team_entity_store")`` 反向取用（分层规则 R1）。
+# --------------------------------------------------------------------------- #
+def _register_common_provider() -> None:
+    import sys
+
+    from e2a.provider_domains import PROVIDER_DOMAIN_TEAM_ENTITY_STORE
+
+    from jiuwenswarm.common.external_providers import register
+
+    register(PROVIDER_DOMAIN_TEAM_ENTITY_STORE, sys.modules[__name__])
+
+
+_register_common_provider()

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
+from dataclasses import replace
 from collections.abc import Mapping
 from typing import Any
 
+from openjiuwen.core.foundation.tool import is_client_tool
+from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
 from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentCloseTool,
     SubagentListTool,
@@ -14,6 +18,9 @@ from openjiuwen.harness.tools.subagent.subagent_tools import (
     SubagentSpawnTool,
     SubagentWaitTool,
 )
+
+from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import plan_hard_rejected
+from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.code_tool_bindings import trusted_code_route
 
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.artifact_authorization import (
     _send_file_execution_grant_for_allow,
@@ -45,6 +52,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models
     ToolInvocation,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import NATIVE_PATH_ACCESS
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import ShellPathScope, shell_path_call
+from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_stream_metadata import (
+    peek_reviewer_tool_result_metadata,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_binding import resolve_tool_binding
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.readonly_tool_bindings import (
     trusted_readonly_binding,
@@ -57,7 +68,6 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.review
     _is_allow_once_confirmation,
     _is_rejection_confirmation,
     _parse_confirmation_payload,
-    _should_degrade_auto_confirm,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.runtime_result import (
     _is_openjiuwen_runtime_context,
@@ -66,6 +76,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_ask_user import (
     ASK_USER_TOOL_NAME,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import (
+    session_observation_args_valid,
     ALLOW_LEVEL,
     ASK_LEVEL,
     DENY_LEVEL,
@@ -87,17 +98,8 @@ from jiuwenswarm.agents.harness.common.rails.permissions.openjiuwen_contract imp
     build_rejected_permission_response,
     classify_permission_result,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
-    current_permission_owner_scope,
-)
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import (
     root_context_failure_from_context,
-)
-from jiuwenswarm.agents.harness.common.rails.permissions.send_file_approval_scope import (
-    parse_human_approval_scope,
-)
-from jiuwenswarm.agents.harness.common.rails.permissions.session_deny import (
-    evaluate_session_deny,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     optional_root_permission_queue,
@@ -107,6 +109,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     tool_invocation_key_from_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
+    ActionDisplay,
     DecisionRoute,
     ToolDecisionFacts,
     build_tool_decision_facts,
@@ -118,6 +121,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls imp
 from jiuwenswarm.agents.harness.common.tools.search_tools import (
     DEFAULT_SEARCH_MAX_RESULTS,
 )
+from jiuwenswarm.runtime.run_permissions import overlay_run_permissions
 from jiuwenswarm.server.runtime.sandbox_no_host_fallback import (
     clear_no_host_fallback,
     require_no_host_fallback,
@@ -177,25 +181,81 @@ class AutoPermissionBeforeToolMixin:
     async def before_tool_call(self, *args: Any, **kwargs: Any) -> Any:
         """Evaluate the current root tool call once."""
 
+        from jiuwenswarm.runtime.run_permissions import RUN_PERMISSIONS
+
+        levels = RUN_PERMISSIONS.get()
+        if levels is None:
+            # SDK workers can predate the adapter's request ContextVar binding.
+            levels = getattr(self, "run_permission_levels", None)
+        run_token = RUN_PERMISSIONS.set(levels)
         native_token = NATIVE_PATH_ACCESS.set(None)
         try:
-            return await self._before_tool_call_impl(*args, **kwargs)
+            invocation = _extract_invocation(args, kwargs)
+            from ..skill_authorization.permission_bridge import gate_handled
+
+            if invocation.ctx is not None and gate_handled(invocation.ctx):
+                return None
+            if plan_hard_rejected(invocation.ctx):
+                return await self._before_tool_call_impl(*args, **kwargs)
+            capture = getattr(self.base_rail, "permission_check_context", None)
+            context = (
+                capture(_resolve_session_id(invocation.ctx, kwargs))
+                if callable(capture) else nullcontext()
+            )
+            skill_capture = getattr(self.base_rail, "skill_check_context", None)
+            skill_context = skill_capture(invocation.ctx) if callable(skill_capture) else nullcontext()
+            with shell_path_call() as scope, skill_context, context:
+                return await self._before_tool_call_impl(*args, shell_path_scope=scope, **kwargs)
         except asyncio.CancelledError:
             invocation = _extract_invocation(args, kwargs)
             key = tool_invocation_key_from_context(invocation.ctx)
             queue = optional_root_permission_queue()
             if key is not None and queue is not None:
                 queue.finish_active(key)
+            artifact_owner = getattr(self, "session_artifact_paths", None)
+            if artifact_owner is not None and key is not None:
+                artifact_owner.clear_pending(key)
             raise
         finally:
             NATIVE_PATH_ACCESS.reset(native_token)
+            RUN_PERMISSIONS.reset(run_token)
 
-    async def _before_tool_call_impl(self, *args: Any, **kwargs: Any) -> Any:
+    async def _client_tool_permission(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any], invocation: ToolInvocation
+    ) -> Any:
+        """Judge a client tool by the rules as the user wrote them; the reviewer cannot judge it.
+
+        Smart turns an allow it cannot classify into an ask for its reviewer,
+        which would ask the user about every client tool call. The call runs
+        when the written rules allow it and Smart's own evaluation does not
+        deny it. Any other call goes to the base rail, as in manual mode.
+        """
+        written = self._written_permissions() if self._written_permissions is not None else self.permission_config
+        tool_args = normalize_invocation_tool_args(invocation.tool_name, invocation.tool_args)
+        level, _ = evaluate_tiered_policy(overlay_run_permissions(written), invocation.tool_name, tool_args)
+        if level == ALLOW_LEVEL and await self.policy_evaluator.permits_written_client_allow(invocation):
+            return None
+        return await self._call_base_rail(args, kwargs, invocation)
+
+    @staticmethod
+    def _native_permission_answer(ctx: Any, tool_call_id: str | None) -> Any | None:
+        """Let a host adapter supply an SDK-attributed answer for this exact call."""
+        return None
+
+    async def _before_tool_call_impl(
+        self, *args: Any, shell_path_scope: ShellPathScope | None = None, **kwargs: Any,
+    ) -> Any:
         """Evaluate auto-permission guards before delegating to the base rail."""
         clear_no_host_fallback()
         clear_send_file_execution_grant()
         clear_trusted_search_producer()
         invocation = _extract_invocation(args, kwargs)
+        artifact_key = tool_invocation_key_from_context(invocation.ctx)
+        artifact_owner = getattr(self, "session_artifact_paths", None)
+        if artifact_owner is not None and artifact_key is not None:
+            artifact_owner.clear_pending(artifact_key)
+        if plan_hard_rejected(invocation.ctx):
+            return None
         wrapper_resume = consume_permission_wrapper_resume(invocation.ctx)
         context_extra = getattr(invocation.ctx, "extra", None)
         if invocation.ctx is not None and invocation.tool_name == "mcp_fetch_webpage":
@@ -210,6 +270,10 @@ class AutoPermissionBeforeToolMixin:
             return None
         if invocation.tool_name == ASK_USER_TOOL_NAME:
             return await self._call_base_rail(args, kwargs, invocation)
+        if invocation.ctx is not None and is_client_tool(
+            invocation.ctx.agent.ability_manager.get(invocation.tool_name)
+        ):
+            return await self._client_tool_permission(args, kwargs, invocation)
         invocation_resume = root_permission_resume_from_context(invocation.ctx)
 
         trusted_send_resolution = _resolve_trusted_send_identity(
@@ -221,11 +285,11 @@ class AutoPermissionBeforeToolMixin:
             invocation.tool_args
         )
         invocation = _repair_invocation_args_for_execution(invocation)
-        invocation, command_contract_error = (
-            _normalize_command_invocation_for_execution(invocation, kwargs)
+        invocation, command_contract_error = await _normalize_command_invocation_for_execution(
+            invocation, kwargs, shell_path_scope=shell_path_scope,
         )
         invocation, native_contract_error = _normalize_native_path_invocation_for_execution(
-            invocation, kwargs, workspace_root=self.workspace_root,
+            invocation, kwargs, workspace_root=self.native_workspace_root,
         )
         command_contract_error = command_contract_error or native_contract_error
         normalized_args = normalize_invocation_tool_args(
@@ -283,8 +347,13 @@ class AutoPermissionBeforeToolMixin:
             tool_call_id=tool_call_id,
             kwargs=kwargs,
         )
+        native_answer = self._native_permission_answer(invocation.ctx, tool_call_id)
         if invocation_resume is not None:
             request_id = invocation_resume.card.key.request_id
+            user_input = invocation_resume.user_input
+        elif native_answer is not None:
+            user_input = native_answer.value
+        manual_resume = invocation_resume is not None or native_answer is not None
 
         def runtime_result(
             result: Any,
@@ -333,20 +402,53 @@ class AutoPermissionBeforeToolMixin:
                 decision_source=decision_source,
             )
             if (
-                invocation_resume is not None
-                and decision_source == "manual_approval"
+                decision_source == "policy_evaluator"
+                and policy_evaluation.level == ALLOW_LEVEL
                 and classify_permission_result(result) == "allow"
             ):
                 self._record_reviewer_success_metadata(
                     invocation.ctx,
                     facts,
                     tool_call_id=tool_call_id,
-                    reason="manual_approval",
+                    reason="policy_allow",
                     metadata={
-                        "decision_source": "manual_approval",
+                        "decision_source": "policy_evaluator",
                         "reviewer_status": "approved",
                         "final_reviewer_status": "approved",
                     },
+                )
+            if self.session_artifact_paths is not None and artifact_key is not None:
+                if result is None or classify_permission_result(result) == "allow":
+                    self.session_artifact_paths.stage(
+                        artifact_key, tool_name=facts.tool_name,
+                        tool_args=facts.untrusted_args, facts=facts, writer=self.artifact_writer,
+                    )
+            if (
+                manual_resume
+                and decision_source == "manual_approval"
+                and classify_permission_result(result) == "allow"
+            ):
+                approval_metadata = peek_reviewer_tool_result_metadata(
+                    getattr(invocation.ctx, "extra", None), tool_call_id=tool_call_id,
+                ) or {}
+                reason = (
+                    "manual_allow_once_remember_unavailable"
+                    if approval_metadata.get("reviewer_reason_code") == "manual_allow_once_remember_unavailable"
+                    else "manual_approval"
+                )
+                success_metadata = {
+                    "decision_source": "manual_approval",
+                    "reviewer_status": "approved",
+                    "final_reviewer_status": "approved",
+                }
+                if reason != "manual_approval":
+                    success_metadata["reviewer_reason_code"] = reason
+                self._record_reviewer_success_metadata(
+                    invocation.ctx,
+                    facts,
+                    tool_call_id=tool_call_id,
+                    reason=reason,
+                    metadata=success_metadata,
                 )
             self._emit_permission_result_observation(
                 facts,
@@ -361,7 +463,7 @@ class AutoPermissionBeforeToolMixin:
                 result,
             )
 
-        if invocation_resume is not None and _is_rejection_confirmation(user_input):
+        if manual_resume and _is_rejection_confirmation(user_input):
             facts = build_tool_decision_facts(
                 invocation.tool_name,
                 normalized_args,
@@ -369,17 +471,14 @@ class AutoPermissionBeforeToolMixin:
                 platform_trusted_root=self.platform_trusted_root,
                 original_args_were_valid_object=original_args_were_valid_object,
             )
+            if invocation_resume is not None and invocation_resume.card.request is not None:
+                display = ActionDisplay.from_permission_card(invocation_resume.card.request.metadata or {})
+                if display is not None:
+                    facts = replace(facts, action_display=display)
             no_host_fallback = requires_no_host_fallback(
                 facts.tool_name,
                 tool_category=facts.tool_category,
             )
-            if session_id:
-                self.session_deny_store.record_denial(
-                    session_id=session_id,
-                    tool_name=facts.tool_name,
-                    tool_args=facts.untrusted_args,
-                    reason="user_rejected",
-                )
             self._emit_audit(
                 facts,
                 decision=DENY_LEVEL,
@@ -391,12 +490,6 @@ class AutoPermissionBeforeToolMixin:
                 decision_source="manual_approval",
             )
 
-        session_decision = evaluate_session_deny(
-            self.session_deny_store,
-            session_id=session_id,
-            tool_name=invocation.tool_name,
-            tool_args=normalized_args,
-        )
         policy_evaluation = await self.policy_evaluator.evaluate(invocation)
         send_paths = (
             policy_evaluation.path_result.canonical_paths
@@ -412,6 +505,8 @@ class AutoPermissionBeforeToolMixin:
             external_paths=policy_evaluation.external_paths,
             send_paths=send_paths,
         )
+        if policy_evaluation.action_display is not None:
+            facts = replace(facts, action_display=policy_evaluation.action_display)
         no_host_fallback = requires_no_host_fallback(
             facts.tool_name,
             tool_category=facts.tool_category,
@@ -422,7 +517,7 @@ class AutoPermissionBeforeToolMixin:
         )
         readonly_binding_verified = bool(
             facts.capability.operation_family == "internal_readonly"
-            and trusted_readonly_binding(invocation, session_id)
+            and trusted_readonly_binding(invocation, session_id, owner_agent=getattr(self, "_owner_agent", None))
         )
 
         if trusted_send_resolution is not None:
@@ -469,15 +564,6 @@ class AutoPermissionBeforeToolMixin:
                 build_denied_permission_response(command_contract_error),
                 decision_source="final_gate",
             )
-        if session_decision is not None:
-            return runtime_result(
-                self._deny(
-                    facts,
-                    session_decision.reason,
-                    decision_source="session_deny",
-                ),
-                decision_source="session_deny",
-            )
         if policy_evaluation.level == DENY_LEVEL:
             return runtime_result(
                 self._deny(
@@ -487,7 +573,15 @@ class AutoPermissionBeforeToolMixin:
                 ),
                 decision_source="policy_evaluator",
             )
+        if policy_evaluation.manual_approval_required:
+            base_result = await self._call_base_rail(args, kwargs, invocation)
+            return runtime_result(base_result, decision_source="manual_approval")
         if policy_evaluation.source == "fail_closed":
+            if manual_resume or policy_evaluation.reason == "policy_config_refresh_failed":
+                return runtime_result(
+                    build_denied_permission_response(policy_evaluation.reason),
+                    decision_source="policy_evaluator",
+                )
             return runtime_result(
                 build_manual_approval_required_response(policy_evaluation.reason),
                 decision_source="policy_evaluator",
@@ -522,18 +616,6 @@ class AutoPermissionBeforeToolMixin:
                 ),
                 decision_source="manual_approval",
             )
-        human_send_scope = None
-        if path_policy_requires_approval and initial_confirmation_payload:
-            if (
-                "reviewer_override_token" not in initial_confirmation_payload
-                and not _contains_retired_task_scope_confirmation(
-                    initial_confirmation_payload
-                )
-            ):
-                human_send_scope = parse_human_approval_scope(
-                    initial_confirmation_payload
-                )
-
         if is_file_delivery_action(facts) and has_user_file_delivery_prohibition(
             file_delivery_constraint_text(original_user_intent)
         ):
@@ -570,35 +652,19 @@ class AutoPermissionBeforeToolMixin:
             )
         if facts.capability.operation_family == "internal_readonly" and not readonly_binding_verified:
             domain_route = DecisionRoute(ASK_LEVEL, "readonly_tool_binding_unverified", "manual_only")
+        if session_observation_args_valid(facts.tool_name, facts.untrusted_args) is False:
+            domain_route = DecisionRoute(ASK_LEVEL, "readonly_tool_arguments_unverified", "manual_only")
 
-        if _is_rejection_confirmation(user_input):
-            if invocation_resume is None:
-                self._emit_audit(
-                    facts,
-                    decision=DENY_LEVEL,
-                    reason="tool_invocation_resume_required",
-                    degraded=False,
-                )
-                return runtime_result(
-                    build_denied_permission_response("tool_invocation_resume_required"),
-                    decision_source="root_permission_queue",
-                )
-            if session_id:
-                self.session_deny_store.record_denial(
-                    session_id=session_id,
-                    tool_name=facts.tool_name,
-                    tool_args=facts.untrusted_args,
-                    reason="user_rejected",
-                )
+        if _is_rejection_confirmation(user_input) and not manual_resume:
             self._emit_audit(
                 facts,
                 decision=DENY_LEVEL,
-                reason="user_rejected",
+                reason="tool_invocation_resume_required",
                 degraded=False,
             )
             return runtime_result(
-                build_rejected_permission_response("user_rejected"),
-                decision_source="manual_approval",
+                build_denied_permission_response("tool_invocation_resume_required"),
+                decision_source="root_permission_queue",
             )
 
         if wrapper_resume:
@@ -606,18 +672,25 @@ class AutoPermissionBeforeToolMixin:
             # call. Static guards above still apply; the inner runs all rails.
             return runtime_result(None, decision_source="permission_wrapper_resume")
 
-        override_result: PermissionHandlingResult = (
-            await self._consume_reviewer_override(
-                facts,
-                invocation=invocation,
-                user_input=user_input,
-                domain_route=domain_route,
-            )
-        )
-        if override_result.handled:
+        if manual_resume:
+            base_result = await self._call_base_rail(args, kwargs, invocation)
             return runtime_result(
-                override_result.result,
-                decision_source=override_result.decision_source,
+                base_result, decision_source="manual_approval",
+                explicit_send_authorization=True,
+            )
+
+        # Complete Core policy ALLOW includes the latest User/Session grants.
+        # Runtime binding failures remain a separate execution boundary.
+        binding_unverified = bool(
+            domain_route is not None and domain_route.reason in {
+                "subagent_runtime_control_binding_unverified",
+                "readonly_tool_binding_unverified",
+                "readonly_tool_arguments_unverified",
+            }
+        )
+        if policy_evaluation.level == ALLOW_LEVEL and not binding_unverified:
+            return runtime_result(
+                None, decision_source="policy_evaluator",
                 explicit_send_authorization=True,
             )
 
@@ -658,93 +731,6 @@ class AutoPermissionBeforeToolMixin:
                 session_auto_confirm.result,
                 decision_source=session_auto_confirm.decision_source,
             )
-
-        exact_human_send_scope = bool(
-            path_policy_requires_approval
-            and policy_evaluation.path_result is not None
-            and policy_evaluation.path_result.ask_accesses
-            and human_send_scope in {"session", "permanent"}
-        )
-        if (
-            _should_degrade_auto_confirm(facts, user_input)
-            and not exact_human_send_scope
-        ):
-            self._emit_audit(
-                facts,
-                decision="allow",
-                reason="auto_confirm_degraded_to_once",
-                degraded=True,
-            )
-            return runtime_result(
-                None,
-                decision_source="manual_approval",
-                explicit_send_authorization=True,
-            )
-
-        initial_ask_accesses = (
-            policy_evaluation.path_result.ask_accesses
-            if path_policy_requires_approval
-            and policy_evaluation.path_result is not None
-            else ()
-        )
-        initial_session_scope_match = bool(
-            initial_ask_accesses
-            and user_input is None
-            and self.send_file_session_approval_store.matches(
-                owner_scope=current_permission_owner_scope(),
-                session_id=session_id,
-                tool_name=facts.tool_name,
-                accesses=initial_ask_accesses,
-            )
-        )
-        if path_policy_requires_approval and (
-            initial_session_scope_match or human_send_scope in {"session", "permanent"}
-        ):
-            if initial_session_scope_match:
-                self._emit_audit(
-                    facts,
-                    decision=ALLOW_LEVEL,
-                    reason="send_file_session_approval",
-                    degraded=False,
-                )
-                return runtime_result(
-                    None,
-                    decision_source="manual_approval",
-                    explicit_send_authorization=True,
-                )
-            if human_send_scope in {
-                "session",
-                "permanent",
-            }:
-                outcome = self.send_file_approval_bridge.apply(
-                    scope=human_send_scope,
-                    owner_scope=current_permission_owner_scope(),
-                    session_id=session_id,
-                    tool_name=facts.tool_name,
-                    tool_args=dict(facts.untrusted_args),
-                    ask_accesses=initial_ask_accesses,
-                )
-                self._emit_audit(
-                    facts,
-                    decision=ALLOW_LEVEL,
-                    reason=(
-                        f"send_file_{human_send_scope}_approval"
-                        if outcome.remembered
-                        else f"send_file_{human_send_scope}_degraded_to_once"
-                    ),
-                    degraded=not outcome.remembered,
-                    extra={
-                        "approval_scope": human_send_scope,
-                        "approval_remembered": outcome.remembered,
-                        "approval_persisted": outcome.persisted,
-                        "approval_scope_reason": outcome.reason,
-                    },
-                )
-                return runtime_result(
-                    None,
-                    decision_source="manual_approval",
-                    explicit_send_authorization=True,
-                )
 
         if _is_allow_once_confirmation(user_input):
             if (
@@ -794,6 +780,7 @@ class AutoPermissionBeforeToolMixin:
             facts,
             subagent_runtime_control_verified=subagent_runtime_control_verified,
             readonly_binding_verified=readonly_binding_verified,
+            bound_internal_action=policy_evaluation.bound_internal_action,
         ) is not None:
             self._record_reviewer_success_metadata(
                 invocation.ctx,
@@ -866,6 +853,14 @@ class AutoPermissionBeforeToolMixin:
                 decision_source="policy_evaluator",
             )
 
+        code_route = trusted_code_route(
+            invocation, facts, path_requires_approval=path_policy_requires_approval,
+            owner_agent=getattr(self, "_owner_agent", None),
+        )
+        if code_route is not None:
+            self._emit_audit(facts, decision="allow", reason=code_route, degraded=False)
+            return runtime_result(None, decision_source=code_route)
+
         reviewer_result: PermissionHandlingResult = await run_reviewer()
         if reviewer_result.handled:
             return runtime_result(
@@ -910,13 +905,6 @@ class AutoPermissionBeforeToolMixin:
         base_result = await self._call_base_rail(args, kwargs, invocation)
         result_class = classify_permission_result(base_result)
         if result_class == "user_rejection":
-            if session_id:
-                self.session_deny_store.record_denial(
-                    session_id=session_id,
-                    tool_name=facts.tool_name,
-                    tool_args=facts.untrusted_args,
-                    reason="user_rejected",
-                )
             self._emit_audit(
                 facts, decision=DENY_LEVEL, reason="user_rejected", degraded=False
             )

@@ -1,2 +1,3 @@
 export const AGENT_NAME_MAX_LENGTH = 50;
 export const AGENT_DESCRIPTION_MAX_LENGTH = 2000;
+export const AGENT_CUSTOM_TAG_MAX_LENGTH = 20;

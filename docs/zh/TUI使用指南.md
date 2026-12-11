@@ -117,6 +117,8 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 ## Slash 命令参考
 
+待回答的问题超出终端可见范围时，可用 **Page Up** 和 **Page Down** 阅读全文再作答。放大终端可以看到更多选项，已选内容会保留。
+
 ### 一览：按解析位置区分
 
 | 类型 | 说明 |
@@ -126,7 +128,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 当前 **已注册** 的顶层命令来自 `createBuiltinCommands()`（`registry.ts`），按名称排序如下表。
 
-> **与文档 [Slash命令表.md](Slash命令表.md) 的差异**：`jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/` 下另有 `cancel.ts`、`new.ts`、`sessions.ts` 等实现文件，但当前没有把它们注册为独立顶层命令。`/new` 仍然可用，因为它是 `/clear` 的别名；默认构建没有独立 `/cancel`，中断任务请优先使用 **`Ctrl+C`**（第一次中断，连按两次退出）。`/switch` 仅在 `agentos-tui` 托管环境（`AGENTOS_TUI_SUPERVISED=1`）中注册，用于 `/switch claude`、`/switch list` 等第三方 TUI handoff；它不同于 Gateway 受控频道的模式切换指令。Gateway 侧行为仍以 `jiuwenswarm/gateway/slash_command.py` 与 Slash命令表为准。
+> **与文档 [Slash命令表.md](Slash命令表.md) 的差异**：`jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/` 下另有 `cancel.ts`、`new.ts`、`sessions.ts` 等实现文件，但当前没有把它们注册为独立顶层命令。`/new` 仍然可用，因为它是 `/clear` 的别名；默认构建没有独立 `/cancel`，中断任务请优先使用 **`Ctrl+C`**（第一次中断，连按两次退出）。`/switch` 仅在 `agentos-tui` 托管环境（`AGENTOS_TUI_SUPERVISED=1`）中注册，用于 `/switch claude`、`/switch list` 等第三方 TUI handoff；它不同于 Gateway 受控频道的模式切换指令。Gateway 侧行为仍以 `gateway/slash_command.py` 与 Slash命令表为准。
 
 ### 命令总表
 
@@ -150,7 +152,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 | `/evolve_simplify` | - | 整理、合并某技能的演进经验 | `/evolve_simplify myskill 合并重复经验` | Agent / Team |
 | `/init` | - | 在 **Code 模式** 下初始化 `JIUWENSWARM.md` / `JIUWENSWARM.local.md` | `/init` | **仅 `code.*`** |
 | `/mcp` | - | 管理 MCP 服务 | `/mcp list`、`/mcp add ...` | 全部 |
-| `/mode` | - | 切换或查看模式 | `/mode`、`/mode code`、`/mode team` | 全部 |
+| `/mode` | - | 切换或查看模式 | `/mode`、`/mode agent`、`/mode team` | 全部 |
 | `/permissions` | - | 设置 `permissions.tools` 中单工具的 allow/ask/deny | `/permissions ask write_file` | 全部 |
 | `/plan` | - | 进入 Agent 规划模式，或发送规划请求 | `/plan`、`/plan open`、`/plan 迁移步骤` | 非 `team` |
 | `/rename` | - | 查看/重命名/清空当前会话标题 | `/rename`、`/rename 标题`、`/rename clear` | 全部 |
@@ -206,23 +208,18 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 ### 重点命令说明
 
-#### `/mode` 与子模式切换
+#### `/mode`、会话环境与项目
 
-- **`/mode`**（`mode.ts`）  
-  - 无参数：显示当前模式。  
-  - TUI 当前接受：`agent`、`plan`、`agent.plan`、`agent.fast`、`code`、`code.normal`、`code.team`、`team`、`team.normal`。
-  - 实际映射：`agent` / `plan` → `agent.plan`；`code` → `code.normal`；`team.normal` → `team`；其它直达值保持不变。
-  - 切换时会尝试调用 `mode.set` RPC，同时更新本地 UI 状态；如果后端不支持 `mode.set`，TUI 仍会在后续发送消息时通过当前模式传递。
-  - 从 `team` / `code.team` 离开 Team 族且当前有 Team 任务运行时，TUI 会先弹出确认，确认后发送 `chat.interrupt` 再切换。
-- **与 Gateway 受控通道的差异**：受控通道只接受 `/mode agent|code|team|agent.plan|agent.fast|code.normal|code.team`；`/mode plan`、`/mode team.normal` 是 TUI 本地命令能力，不属于 Gateway slash 白名单。
-- **同族子模式**：可用 **`/mode agent.fast`**、**`/mode code.normal`**、**`/mode code.team`** 等直达；**`/switch plan|fast|normal|team`** 在 `switch.ts` 中实现，但 **默认 TUI 注册表未注册**。
+- TUI 默认编码环境。`/mode agent`、`/mode team` 保留当前 work/code 环境和计划状态，只切换单人／团队；无参数时显示当前模式。
+- 可显式指定 `agent.work`、`agent.code`、`team.work`、`team.code` 及其 `.normal/.plan` 形式。同一会话中跨 work/code 的 `/mode` 会被拒绝，请使用 `/new --work` 或 `/new --code [目录]`。
+- `/plan` 切换当前场景的计划状态；`/plan <说明>` 保留环境和角色并发送规划任务。`/mode plan` 等兼容入口保留。
+- 团队任务运行时保留中断确认。TUI 不调用 Web 专用 `mode.set`，选择的角色和计划状态由下一条对话请求提交；服务端拒绝跨环境请求。IM 原有模式规则不变。
 
-#### `/workspace`（可信目录）
+#### `/workspace`（项目与可信目录）
 
-- 系统默认工作空间：`~/.jiuwenswarm/agent/workspace`（始终可用）。
-- `add`：默认路径为当前工作目录；成功后会 `command.add_dir` 同步到服务端并 `remember: true`。
-- `set`：重置为单个可信目录；若已有列表会二次确认。
-- 详见 [Slash命令表.md](Slash命令表.md) 的 `/workspace` 小节。
+- `get` 显示实际目录；`add/remove/clear` 管理文件操作的可信目录，不改变记忆所属项目。
+- `set <目录>` 在服务端完成项目重绑定后，更新本地目录、环境和记忆范围，并保留单人／团队和计划状态。失败时保留旧绑定。
+- `set` 是已有的同会话项目／环境变更入口；工作环境与编码环境的普通切换请新开会话。
 
 #### `/agents`（Agent 管理）
 
@@ -279,7 +276,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 #### `/init`（仅 Code 模式）
 
-- 必须在 `code.*` 下执行；否则提示先 `/mode code`。
+- 必须在 `code.*` 下执行；否则提示先通过 `/new --code [目录]` 新建编码会话，原会话可通过 `/resume` 恢复。
 - 需能解析工作目录：优先 `trustedDirs[0]`，否则 `process.cwd()`；无法解析时提示先 `/workspace set <path>`。
 - 交互选择范围：团队共享 `JIUWENSWARM.md`、个人 `JIUWENSWARM.local.md` 或两者；然后向后端发送编排提示（`logAsUser: false`）。
 - 详见 [Slash命令表.md](Slash命令表.md) 与源码 `init.ts`。
@@ -443,26 +440,23 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 #### `/memory`（记忆管理）
 
-- 别名：`/mem`。
-- 无参数时打开**页签控制台**（仿 StatusView），含 4 个页签：`edit` / `status` / `toggle` / `open`，默认停在 `edit` 页签。
-- 子命令：
-  - `edit [path]` — 编辑记忆文件；无参数时进入 `edit` 页签（展示 Project memory（Checked in at）/ Local memory（Saved in）/ User memory（Saved in），Enter 用 `$EDITOR` 打开），带路径时直接用 `$EDITOR` 打开（不打开页签控制台）。
-  - `status` — 打开 `status` 页签，展示：Engine（`builtin (local)`）、按模式自适应的开关行（`✓ on` / `✗ off`）、运行时记忆统计（agent 模式 "Auto Memory"、code 模式 "Coding Memory"）、Project Memory 统计、External Memory（如果有）；不展示 Current Mode、Index/FTS5/Vector/Cache。
-  - `toggle [key]` — 切换记忆开关；无参数时进入 `toggle` 页签列出可切换项，带 key 时直接切换（不打开页签控制台）。
-  - `open` — 打开 `open` 页签，按模式自适应展示目录（agent 模式：Memory Dir / Project Dir / User Project Dir；code 模式：Coding Memory Dir / Project Dir / User Project Dir），Enter 直接打开系统文件管理器。
-- 页签控制台交互：
-  - `←` / `→` — 切换页签（循环）。
-  - `↑` / `↓` — 在列表项间移动光标。
-  - `Enter` — 执行当前页签操作（edit 编辑文件、toggle 切换开关、open 打开目录）。
-  - `Ctrl+O` — 在 `edit` / `open` 页签切换显示完整路径与相对路径，切换页签时重置为默认（相对路径）。
-  - `Esc` — 关闭页签控制台。
-- `toggle` 页签展示格式（只显示 key，不显示英文 label，有 `✓ on` / `✗ off` 状态标记和中文描述，无 `·` 分隔符）。可切换项按当前 mode 过滤：
-  - agent mode：`memory_enabled`（记忆功能总开关）、`memory_proactive`（对话中自动搜索和记录）、`memory_forbidden_enabled`（过滤敏感信息）；
-  - code mode：`memory_enabled`（记忆功能总开关）、`auto_coding_memory`（每轮对话后自动提取记忆（需总开关开启））、`memory_forbidden_enabled`（过滤敏感信息）。
-  - 切换后若需重启会话生效会给出提示。
-- Tab 补全：`/memory edit ` 后显示文件列表（路径用 `getDisplayPath` 展示，去重）；`/memory toggle ` 后显示当前 mode 的 key 列表；均支持前缀过滤。
-- `/memory edit <path>` 只允许打开已存在且通过记忆目录路径校验的文件，不负责创建缺失文件；运行时 auto/coding memory 文件为只读。
-- 示例：`/memory`（打开控制台）、`/memory status`、`/memory toggle memory_enabled`、`/memory edit memory/MEMORY.md`。
+`/memory`（别名 `/mem`）打开 `edit/status/toggle/open` 四个页签。左右键切换页签，上下键选择，Enter 操作，Esc 退出；Ctrl+O 切换完整路径显示。
+
+使用 Swarm 托管的 JiuwenMemory 服务时，单人／团队的工作和编码场景均支持：
+
+| 入口 | 行为 |
+| --- | --- |
+| `/memory edit` | 列出当前用户画像、项目长期记忆及日记、共享项目文档；团队场景增加团队文档。Enter 用编辑器打开，缺失的允许文件可创建。保存后由 Memory 看门狗更新索引。 |
+| `/memory status` | 显示 Provider、会话插件状态、实际文档根、项目／团队键和文件统计。 |
+| `/memory toggle memory_enabled` | 开关当前会话的 `agent-memory-plugin`，保留其它装备，下一回合生效；关闭后不回退旧记忆。 |
+| `/memory toggle memory_forbidden_enabled` | 沿用现有敏感内容过滤配置，与插件开关分别管理。 |
+| `/memory open` | 打开当前文档目录；无图形环境时显示路径。 |
+
+Local 接入的文档管理尚未适配，`/memory` 管理请求会明确提示不支持，不会操作原托管服务的目录；对话中的 Local 记忆能力仍沿用既有接入。
+
+文档根由 Swarm 托管 Memory 服务决定，默认是数据根下的 `profile/agent/memory/managed-http/`。
+`USER.md` 存用户画像；当前项目既可能有 `memory/<项目键>/` 下的单人文档，也可能有 `memory/team_memory/projects/<编码后的项目键>/` 下的共享文档，管理列表同时展示。团队文档位于 `memory/team_memory/teams/` 下当前团队对应的目录。
+项目和团队键来自服务端会话绑定，不能通过命令参数任意切到其他范围。界面中仍保留 `JIUWENSWARM.md`、`.jiuwen/rules` 等指令文件；旧自动记忆文件不迁移或删除。原生记忆路线保留原有管理接口和编码自动提取开关。
 
 #### `/sandbox`（沙箱模式管理）
 
@@ -479,6 +473,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 - `excluded_commands` 的匹配：按 simple-command 叶子做 fnmatch；写 glob 时建议覆盖参数（例如 `"git *"`）。混合管道会本地/远端拆分执行，不安全结构则整条进沙箱。本质仍是沙箱穿透口，不要对 `rm -rf` / `curl` 这类高风险命令使用。
 - add / remove 严格校验：`exclude add` 已存在 pattern、`exclude remove` 不存在 pattern 都会报错；`files allow|deny` 在同 bucket 已有 path 或对侧 bucket 已有 path（allow/deny 冲突）会报错，先 `files remove` 再 add；`files remove` 没匹配到也会报错。避免"看起来执行了实际什么也没改"。
 - 写入策略：`allow` / `deny` 控制写访问（rw/ro），不是 Unix 八进制权限；支持「父 allow + 子 deny」，不支持「子 allow + 父 deny」。
+- **Team 模式成员**：开启沙箱后，团队成员（leader / teammate / 专家成员）的命令也进入各自的 jiuwenbox 沙箱——每个 spec 条目一间独立容器，运行期派生成员（spawn 出来的专家、任务审查者、工作流工人）跟随其基座成员的容器。降级行为全部有日志：沙箱未启用时成员本地执行（无日志，预期行为）；endpoint 未解析、沙箱类型非 jiuwenbox 时输出 warning 并本地执行。存活 team 不感知 `/sandbox enable` 热更，需重建 team 或新会话生效。分布式 teammate 节点按本机配置重建成员沙箱，详见 `分布式Team.md`。
 - 示例：`/sandbox enable`、`/sandbox status`、`/sandbox files allow ./tmp/`、`/sandbox exclude add "git *"`。
 
 #### `/review`（代码审查 PR）
@@ -505,7 +500,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 #### `/simplify`（代码精简审查）
 
 - **别名**：无。
-- **适用模式**：**仅 `code.*`**。非 code 模式下提示先执行 `/mode code`。
+- **适用模式**：**仅 `code.*`**。非 code 模式下提示先执行 `/new --code [目录]` 新建编码会话；原会话可通过 `/resume` 恢复。
 - TUI 本地解析，调用 `command.simplify` RPC（30 秒超时）获取服务端生成的三阶段审查 prompt，然后通过 `ctx.sendMessage(prompt, ..., { logAsUser: false })` 注入为 Agent 消息。
 - 可选参数 `[target]`：附加关注点（文件路径、模块名或特定审查维度）。
 - **执行流程**：校验 code 模式 → RPC 获取 prompt → 注入 Agent → Agent 执行三阶段审查并自动修复。
@@ -526,9 +521,10 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
   - **Hook 详情卡片**：每个 hook 按 Type、Command/Prompt、Timeout、Shell、Status 展示。
 - 无配置时：显示 `No hooks configured.`，提示通过 `/config edit` 编辑配置。
 - Hooks 概念：
+  - 用户配置的工具 hooks 也适用于子 Agent 和 swarm 成员的工具调用。此时 hook 输入包含子 Agent 的 `session_id` 和 `subagent_type`（未命名的 swarm 成员使用 `"swarm_member"`）。
   - **17 种触发事件**：Agent Rail 层（`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`Stop`、`PermissionRequest`、`PermissionDenied`、`SubagentStart`、`SubagentStop`、`BeforeModelCall`、`AfterModelCall`）和 Gateway 层（`UserPromptSubmit`、`SessionStart`、`SessionEnd`、`Notification`、`ConfigChange`、`InstructionsLoaded`、`Setup`）。
   - **2 种 Hook 类型**：`command`（执行 shell 命令，退出码 0 = 成功、2 = 阻断）和 `prompt`（LLM 审查，响应 JSON `decision: "block"` 阻断）。
-  - **阻断行为**：PreToolUse 阻断可跳过工具调用并将原因反馈给模型。
+  - **阻断行为**：PreToolUse 阻断会跳过该工具及同批尚未执行的工具（包括审批恢复后的调用），将原因保留在工具消息并作为最终响应返回，结束当前 Agent 执行及任务循环，不再自动重试。Goal 轮次（包括其审批恢复）被阻断时，会将原 Goal 标记为 `blocked` 并清除其排队的续跑任务，需解决 Hook 限制后显式恢复；用户可发起新的请求。
   - **输入修改**：PreToolUse hook 可通过 stdout JSON 的 `modifiedInput` 修改工具参数。
   - **附加上下文**：可通过 stdout JSON 的 `additionalContext` 注入信息到工具结果或模型上下文。
   - **全局开关**：`config.yaml` 中 `hooks.disable_all_hooks: true` 禁用所有 hooks。
@@ -538,7 +534,9 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 - 若 `session is busy`（正在处理），`/clear` 会拒绝执行，需先中断任务（**`Ctrl+C`** 第一次中断；默认构建无 `/cancel` 命令）。
 - `/clear` 会调用后端 `session.create` 创建全新会话，由 AgentServer 分配并返回新的 `session_id`，随后切换会话、清空 transcript 并恢复新会话的空历史；它不是只清理当前屏幕。
-- `/new`、`/reset` 是 `/clear` 的别名，执行相同的新建会话流程。若 `session.create` 失败，TUI 保持在原会话，不会先行切换到一个本地生成的 ID。
+- `/new` 与 `/clear`、`/reset` 共用环境参数：无参数继承当前环境、项目、角色和计划状态；`--work` 创建不绑定启动目录的工作会话；`--code [目录]` 创建编码会话并校验目录。互斥参数、目录无效或创建失败时保留原会话。
+- `/persist <任务>` 新建持久会话并发送首条任务。指定编码目录时使用 `/persist --code "目录" -- <任务>`，`--` 后的任务正文完整保留。
+- 恢复已有会话时使用已保存的模式、项目和插件选择，启动目录不同不会重新绑定记忆。元数据读取失败时明确报告恢复失败；`/persist` 会提示首条任务未发送，请重新连接或恢复该会话后重试。
 
 ---
 
@@ -712,7 +710,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 ### 推荐工作流
 
 1. **进入 Code 模式**  
-   ` /mode code` → 默认 `code.normal`。
+   `/new --code [目录]` → 新建编码会话。
 2. **划定可信目录**  
    ` /workspace add .` 或 ` /workspace set /path/to/repo`，确保 Agent 文件工具允许访问你的工程树。
 3. **（可选）项目级说明文件**  
@@ -740,7 +738,7 @@ jiuwenswarm-tui --session "$(printf 'a%.0s' {1..200})"  # 超 128 → 长度超�
 
 | 现象 | 处理 |
 |------|------|
-| `/init` 提示需要 Code 模式 | 先执行 `/mode code` |
+| `/init` 提示需要 Code 模式 | 先执行 `/new --code [目录]` |
 | 无法写文件或总被要求确认 | 确认处于 `code.normal` |
 | 文件路径不在允许范围 | 使用 `/workspace add` 将仓库根或子目录加入可信列表 |
 | 连接失败 | 检查 Gateway 是否监听、`--url` 是否正确、防火墙 |

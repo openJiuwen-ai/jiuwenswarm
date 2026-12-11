@@ -63,3 +63,14 @@ test('plan survives incremental updates and uses the existing planning item form
   assert.match(result[1].title, /Queued/);
   assert.match(result[2].title, /Failed/);
 });
+
+test('task projection keeps technical diagnostics separate and clears them on a newer update', () => {
+  store.setState({ sessions: {} });
+  store.getState().upsert('diagnostics', { ...task('failure', 'failed'),
+    detail: '状态：后台任务\n原因：服务暂时不可用。', failure: {kind:'application_failure',version:1,namespace:'videoLive.failure',domain:'task',from:'running',to:'failed',operation:'execute_task',code:'service',detail:'HTTP 503 request_id=card-42'} });
+  const [card] = display(store.getState().sessions.diagnostics, labels);
+  assert.doesNotMatch(card.content, /HTTP 503|request_id/);
+  assert.match(card.failure.detail, /request_id=card-42/);
+  store.getState().upsert('diagnostics', { ...task('failure', 'failed', 2), failure: undefined });
+  assert.equal(display(store.getState().sessions.diagnostics, labels)[0].failure, undefined);
+});

@@ -38,6 +38,28 @@ def _make_request(
     )
 
 
+async def _call(server, handler_name, ws, request, send_lock=None):
+    """调用统一 mcp 入口。``handler_name`` 保留仅为旧用例调用签名兼容。"""
+    from contextlib import nullcontext
+
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
+
+    del handler_name
+    ctx = build_ws_request_context(server, ws, request, send_lock or asyncio.Lock())
+    mask = server.__dict__.get("_mask_sensitive_fields")
+    patcher = (
+        patch(
+            "jiuwenswarm.server.runtime.mcp.connection_ops._mask_sensitive_fields",
+            mask,
+        )
+        if mask is not None
+        else nullcontext()
+    )
+    with patcher:
+        await handle_mcp_request(ctx)
+
+
 class _FakeWS:
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -103,9 +125,7 @@ class TestHandleMcpList:
     @pytest.mark.anyio
     async def test_list_returns_marketplace_connectors(self) -> None:
         """mcp.list returns {type:list, items:[...]} from marketplace registry."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(req_method=ReqMethod.MCP_LIST)
         send_lock = asyncio.Lock()
@@ -133,7 +153,7 @@ class TestHandleMcpList:
             "jiuwenswarm.server.runtime.mcp.marketplace.list_mcps_with_hub",
             new=AsyncMock(return_value=fake_marketplace),
         ):
-            await server._handle_mcp_list(ws, request, send_lock)
+            await _call(server, "handle_mcp_list", ws, request, send_lock)
 
         assert len(ws.sent) == 1
         payload = _extract_payload(json.loads(ws.sent[0]))
@@ -146,9 +166,7 @@ class TestHandleMcpList:
     @pytest.mark.anyio
     async def test_list_passes_filter_param(self) -> None:
         """mcp.list forwards filter/cache controls; invalid filters use builtin."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         send_lock = asyncio.Lock()
 
@@ -160,8 +178,24 @@ class TestHandleMcpList:
             cache_mode: str | None = None,
             refresh: bool = False,
             query: str = "",
+            category_id: str = "",
+            order_by: str = "",
+            desc: bool = True,
+            source_id: str | None = None,
+            metadata: Any = None,
+            manager: Any = None,
+            request: Any = None,
         ) -> list[dict[str, Any]]:
-            captured.update(filter=filter, cache_mode=cache_mode, refresh=refresh, query=query)
+            del source_id, metadata, manager, request
+            captured.update(
+                filter=filter,
+                cache_mode=cache_mode,
+                refresh=refresh,
+                query=query,
+                category_id=category_id,
+                order_by=order_by,
+                desc=desc,
+            )
             return [{"name": "github", "connection_state": "disconnected"}]
 
         # 显式 local → 透传 local
@@ -169,7 +203,7 @@ class TestHandleMcpList:
             "jiuwenswarm.server.runtime.mcp.marketplace.list_mcps_with_hub",
             side_effect=_fake,
         ):
-            await server._handle_mcp_list(
+            await _call(server, "handle_mcp_list", 
                 ws,
                 _make_request(
                     req_method=ReqMethod.MCP_LIST,
@@ -187,40 +221,51 @@ class TestHandleMcpList:
             "cache_mode": "prefer_cache",
             "refresh": True,
             "query": "github",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
-        # 无 filter → 兜底 builtin
+        # 无 filter → handler 传 None，由 marketplace 按版本人设默认
+        captured.clear()
         with patch(
             "jiuwenswarm.server.runtime.mcp.marketplace.list_mcps_with_hub",
             side_effect=_fake,
         ):
-            await server._handle_mcp_list(
+            await _call(server, "handle_mcp_list", 
                 ws,
                 _make_request(req_method=ReqMethod.MCP_LIST, params={}),
                 send_lock,
             )
         assert captured == {
-            "filter": "builtin",
+            "filter": None,
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
-        # 非法值 → 兜底 builtin
+        # 非法值原样透传，由 marketplace 校验/兜底
+        captured.clear()
         with patch(
             "jiuwenswarm.server.runtime.mcp.marketplace.list_mcps_with_hub",
             side_effect=_fake,
         ):
-            await server._handle_mcp_list(
+            await _call(server, "handle_mcp_list", 
                 ws,
                 _make_request(req_method=ReqMethod.MCP_LIST, params={"filter": "bogus"}),
                 send_lock,
             )
         assert captured == {
-            "filter": "builtin",
+            "filter": "bogus",
             "cache_mode": None,
             "refresh": False,
             "query": "",
+            "category_id": "",
+            "order_by": "",
+            "desc": True,
         }
 
 
@@ -230,9 +275,7 @@ class TestHandleMcpShow:
     @pytest.mark.anyio
     async def test_show_returns_connector_detail(self) -> None:
         """mcp.show with name returns {type:detail, item:{...}}."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(
             req_method=ReqMethod.MCP_SHOW,
@@ -256,7 +299,7 @@ class TestHandleMcpShow:
             "jiuwenswarm.server.runtime.mcp.marketplace.show_mcp_with_hub",
             new=AsyncMock(return_value=fake_detail),
         ):
-            await server._handle_mcp_show(ws, request, send_lock)
+            await _call(server, "handle_mcp_show", ws, request, send_lock)
 
         assert len(ws.sent) == 1
         payload = _extract_payload(json.loads(ws.sent[0]))
@@ -267,9 +310,7 @@ class TestHandleMcpShow:
     @pytest.mark.anyio
     async def test_show_unknown_name_returns_not_found(self) -> None:
         """mcp.show with unknown name -> ok=False, code=MCP_NOT_FOUND."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(
             req_method=ReqMethod.MCP_SHOW,
@@ -281,7 +322,7 @@ class TestHandleMcpShow:
             "jiuwenswarm.server.runtime.mcp.marketplace.show_mcp_with_hub",
             new=AsyncMock(return_value=None),
         ):
-            await server._handle_mcp_show(ws, request, send_lock)
+            await _call(server, "handle_mcp_show", ws, request, send_lock)
 
         assert len(ws.sent) == 1
         wire = json.loads(ws.sent[0])
@@ -295,14 +336,12 @@ class TestHandleMcpShow:
     @pytest.mark.anyio
     async def test_show_missing_name_returns_bad_request(self) -> None:
         """mcp.show with no name -> ok=False, code=MCP_BAD_REQUEST."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(req_method=ReqMethod.MCP_SHOW, params={})
         send_lock = asyncio.Lock()
 
-        await server._handle_mcp_show(ws, request, send_lock)
+        await _call(server, "handle_mcp_show", ws, request, send_lock)
 
         assert len(ws.sent) == 1
         wire = json.loads(ws.sent[0])
@@ -317,9 +356,7 @@ class TestHandleMcpInstall:
 
     @pytest.mark.anyio
     async def test_install_returns_installed_package(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(
             req_method=ReqMethod.MCP_INSTALL,
@@ -332,9 +369,15 @@ class TestHandleMcpInstall:
             "jiuwenswarm.server.runtime.mcp.marketplace.install_hub_mcp",
             new=install,
         ):
-            await server._handle_mcp_install(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_install", ws, request, asyncio.Lock())
 
-        install.assert_awaited_once_with("mcp-asset-uuid")
+        install.assert_awaited_once_with(
+            "mcp-asset-uuid",
+            source_id=None,
+            version_id=None,
+            package_name=None,
+            metadata=None,
+        )
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "installed"
         assert payload["item"]["name"] == "hub-mcp"
@@ -343,9 +386,7 @@ class TestHandleMcpInstall:
     @pytest.mark.anyio
     async def test_install_embeds_connect_result(self) -> None:
         """Embed the connect result in the Hub install response."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = SimpleNamespace(
             probe_mcp_live_connection=AsyncMock(return_value=(True, "")),
             sync_mcp_credentials=Mock(),
@@ -383,7 +424,7 @@ class TestHandleMcpInstall:
                 new=set_state,
             ),
         ):
-            await server._handle_mcp_install(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_install", ws, request, asyncio.Lock())
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "installed"
@@ -395,9 +436,7 @@ class TestHandleMcpInstall:
     @pytest.mark.anyio
     async def test_install_probe_failure_keeps_hub_install_retryable(self) -> None:
         """Keep a downloaded Hub package retryable when its probe fails."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = SimpleNamespace(
             probe_mcp_live_connection=AsyncMock(return_value=(False, "unreachable")),
             sync_mcp_credentials=Mock(),
@@ -426,7 +465,7 @@ class TestHandleMcpInstall:
                 new=rollback,
             ),
         ):
-            await server._handle_mcp_install(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_install", ws, request, asyncio.Lock())
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "installed"
@@ -436,15 +475,13 @@ class TestHandleMcpInstall:
 
     @pytest.mark.anyio
     async def test_install_requires_asset_id(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         with patch(
             "jiuwenswarm.server.runtime.mcp.marketplace.install_hub_mcp",
             new=AsyncMock(side_effect=ValueError("Hub MCP asset id is required")),
         ):
-            await server._handle_mcp_install(
+            await _call(server, "handle_mcp_install", 
                 ws,
                 _make_request(req_method=ReqMethod.MCP_INSTALL),
                 asyncio.Lock(),
@@ -460,9 +497,7 @@ class TestHandleMcpUninstall:
 
     @pytest.mark.anyio
     async def test_uninstall_returns_removed_package(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         request = _make_request(
             req_method=ReqMethod.MCP_UNINSTALL,
@@ -472,19 +507,25 @@ class TestHandleMcpUninstall:
             "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
             return_value={"id": "mcp-asset-uuid", "name": "hub-mcp", "removed": True},
         ):
-            await server._handle_mcp_uninstall(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_uninstall", ws, request, asyncio.Lock())
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["item"]["removed"] is True
+        assert payload["applied"] is True
+        assert payload["results"] == [
+            {
+                "id": "mcp-asset-uuid",
+                "package_name": "hub-mcp",
+                "source": "hub",
+                "ok": True,
+            }
+        ]
 
     @pytest.mark.anyio
     async def test_uninstall_applies_runtime_removal_clears_credentials_and_refreshes_skills(
         self,
     ) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         order: list[tuple[str, str] | tuple[str]] = []
 
         class _AM:
@@ -504,7 +545,7 @@ class TestHandleMcpUninstall:
             "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
             return_value={"id": "asset-uuid", "name": "hub-mcp", "removed": True},
         ):
-            await server._handle_mcp_uninstall(
+            await _call(server, "handle_mcp_uninstall", 
                 ws,
                 _make_request(
                     req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
@@ -519,9 +560,7 @@ class TestHandleMcpUninstall:
 
     @pytest.mark.anyio
     async def test_uninstall_runtime_failure_is_degraded_success(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         cleared: list[str] = []
         refreshed: list[bool] = []
 
@@ -541,7 +580,7 @@ class TestHandleMcpUninstall:
             "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
             return_value={"id": "asset-uuid", "name": "hub-mcp", "removed": True},
         ):
-            await server._handle_mcp_uninstall(
+            await _call(server, "handle_mcp_uninstall", 
                 ws,
                 _make_request(
                     req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
@@ -551,16 +590,17 @@ class TestHandleMcpUninstall:
 
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "uninstalled"
-        assert payload["applied"] is False
-        assert payload["error"] == "runtime remove failed"
+        assert payload["applied"] is True
+        result = payload["results"][0]
+        assert result["ok"] is True
+        assert result["applied"] is False
+        assert result["error"] == "runtime remove failed"
         assert cleared == ["hub-mcp"]
         assert refreshed == [True]
 
     @pytest.mark.anyio
     async def test_uninstall_propagates_request_cancellation(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         apply_started = asyncio.Event()
         apply_release = asyncio.Event()
         apply_finished = asyncio.Event()
@@ -592,7 +632,7 @@ class TestHandleMcpUninstall:
             return_value={"id": "asset-uuid", "name": "hub-mcp", "removed": True},
         ):
             handler = asyncio.create_task(
-                server._handle_mcp_uninstall(
+                _call(server, "handle_mcp_uninstall", 
                     ws,
                     _make_request(
                         req_method=ReqMethod.MCP_UNINSTALL,
@@ -615,15 +655,13 @@ class TestHandleMcpUninstall:
 
     @pytest.mark.anyio
     async def test_uninstall_unknown_asset_returns_not_found(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         ws = _FakeWS()
         with patch(
             "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
             side_effect=KeyError("not installed"),
         ):
-            await server._handle_mcp_uninstall(
+            await _call(server, "handle_mcp_uninstall", 
                 ws,
                 _make_request(
                     req_method=ReqMethod.MCP_UNINSTALL,
@@ -633,8 +671,12 @@ class TestHandleMcpUninstall:
             )
 
         payload = _extract_payload(json.loads(ws.sent[0]))
-        assert payload["type"] == "uninstall_failed"
-        assert payload["code"] == "MCP_NOT_FOUND"
+        assert payload["type"] == "uninstalled"
+        assert payload["applied"] is False
+        result = payload["results"][0]
+        assert result["id"] == "unknown"
+        assert result["ok"] is False
+        assert result["code"] == "MCP_NOT_FOUND"
 
 
 
@@ -646,8 +688,7 @@ class TestHandleMcpConnect:
         """mcp.connect installs + connects (state=connected) but does NOT load
         the MCP into the agent — session-level enable is per chat.send. No
         apply_mcp_change, no reload; returns type=connected."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         probed = []
         class _AM:
@@ -667,11 +708,8 @@ class TestHandleMcpConnect:
         with patch(
             "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
             return_value=fake_entry,
-        ), patch(
-            "jiuwenswarm.server.agent_ws_server.get_config",
-            return_value={},
         ):
-            await server._handle_mcp_connect(ws, request, send_lock)
+            await _call(server, "handle_mcp_connect", ws, request, send_lock)
         assert len(ws.sent) == 1
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connected"
@@ -683,12 +721,11 @@ class TestHandleMcpConnect:
     @pytest.mark.anyio
     async def test_connect_missing_name_returns_bad_request(self) -> None:
         """mcp.connect with no name -> MCP_BAD_REQUEST."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = type("AM", (), {"apply_mcp_change": lambda self_inner, n, a, **kw: None})()
         ws = _FakeWS()
         request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={})
-        await server._handle_mcp_connect(ws, request, asyncio.Lock())
+        await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "bad_request"
         assert payload["code"] == "MCP_BAD_REQUEST"
@@ -696,8 +733,7 @@ class TestHandleMcpConnect:
     @pytest.mark.anyio
     async def test_connect_credentials_required_returns_prompt_no_reload(self) -> None:
         """Form B missing token: type=credentials_required, no reload triggered."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         class _AM:
             async def apply_mcp_change(self_inner, name, action, *, enabled=True, target_channel_id=None):
@@ -716,7 +752,7 @@ class TestHandleMcpConnect:
                 "credential_kind": "token",
             },
         ):
-            await server._handle_mcp_connect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "credentials_required"
         assert payload["required_tokens"] == ["GITHUB_TOKEN"]
@@ -732,8 +768,7 @@ class TestHandleMcpConnect:
         (it received a string, not an array). The credentials_required branch
         must pass item fields through unmasked (they are metadata, not secrets).
         """
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         # Use the REAL _mask_sensitive_fields 鈥?no stub.
         applied = []
         class _AM:
@@ -752,7 +787,7 @@ class TestHandleMcpConnect:
                 "credential_kind": "token",
             },
         ):
-            await server._handle_mcp_connect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "credentials_required"
         assert payload["required_tokens"] == ["GITHUB_TOKEN", "ANOTHER_TOKEN"]
@@ -761,8 +796,7 @@ class TestHandleMcpConnect:
     @pytest.mark.anyio
     async def test_connect_remote_unreachable_redacts_probe_details_and_rolls_back(self, tmp_path) -> None:
         """Probe failures must not expose credentials through the WebSocket payload."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         class _AM:
             async def apply_mcp_change(self_inner, name, action, *, enabled=True, target_channel_id=None):
@@ -809,22 +843,57 @@ class TestHandleMcpConnect:
             "jiuwenswarm.server.runtime.mcp.registry._packages_dir",
             return_value=tmp_path,
         ):
-            await server._handle_mcp_connect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
+        assert payload["code"] == "MCP_CONNECT_TIMEOUT"
+        assert payload["error"] == "Connect timed out; check the server"
         assert "AK-SENTINEL" not in json.dumps(payload)
         assert "SK-SENTINEL" not in json.dumps(payload)
         assert removed == ["github"]   # entry rolled back
         assert len(applied) == 0     # unreachable → no reload
 
     @pytest.mark.anyio
+    async def test_connect_auth_rejected_wipes_stored_token(self) -> None:
+        """A 401 from the probe surfaces MCP_AUTH_REJECTED and wipes the token."""
+        server = SimpleNamespace()
+
+        class _AM:
+            async def probe_mcp_live_connection(self_inner, name):
+                return False, "auth rejected (HTTP 401)"
+
+        server._agent_manager = _AM()
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "qcc"})
+        fake_entry = {
+            "name": "qcc",
+            "transport": "streamable-http",
+            "url": "https://agent.qcc.com/mcp/company/stream",
+            "headers": {"Authorization": "${QICHACHA_API_KEY}"},
+            "enabled": True,
+            "server_id_scope": "mcp:qcc",
+        }
+        rolled_back = []
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            return_value=fake_entry,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_AUTH_REJECTED"
+        assert payload["error"] == "Authentication rejected by the server; check the token"
+        assert rolled_back == [("qcc", {"wipe_credentials": True})]
+
+    @pytest.mark.anyio
     async def test_connect_remote_reachable_proceeds_to_connected(self) -> None:
         """Remote-mcp host up: probe passes, state flips to connected.
         No apply_mcp_change — the MCP loads into the agent only on chat.send."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         probed = []
         class _AM:
@@ -848,11 +917,8 @@ class TestHandleMcpConnect:
         with patch(
             "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
             return_value=fake_entry,
-        ), patch(
-            "jiuwenswarm.server.agent_ws_server.get_config",
-            return_value={},
         ):
-            await server._handle_mcp_connect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "connected"
         assert payload["applied"] is True
@@ -865,8 +931,7 @@ class TestHandleMcpConnect:
         connect time, not deferred to chat.send. If the probe fails the entry
         is rolled back and connect_failed is reported — the user never sees a
         phantom "connected" for an MCP whose subprocess can't start."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         probed = []
         class _AM:
@@ -892,23 +957,53 @@ class TestHandleMcpConnect:
             return_value=fake_entry,
         ), patch(
             "jiuwenswarm.server.runtime.mcp.registry.rollback_failed_connect",
-            side_effect=lambda n: rolled_back.append(n),
+            side_effect=lambda n, **kwargs: rolled_back.append((n, kwargs)),
+        ):
+            await _call(server, "handle_mcp_connect", ws, request, asyncio.Lock())
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["type"] == "connect_failed"
+        assert payload["code"] == "MCP_COMMAND_NOT_FOUND"
+        assert payload["error"] == "Command 'npx' not found on PATH"
+        assert payload["command"] == "npx"
+        assert probed == ["context7"]  # stdio was probed at connect time
+        # Not an auth rejection → the stored token (if any) is kept.
+        assert rolled_back == [("context7", {"wipe_credentials": False})]
+        assert len(applied) == 0
+
+    @pytest.mark.anyio
+    async def test_connect_host_oauth_returns_auth_required(self) -> None:
+        """Host-managed OAuth (Canva) returns the auth_required sentinel."""
+        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server._mask_sensitive_fields = lambda item: item
+        ws = _FakeWS()
+        request = _make_request(req_method=ReqMethod.MCP_CONNECT, params={"name": "canva"})
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
+            return_value={
+                "name": "canva",
+                "integration_type": "remote-mcp",
+                "auth_required": True,
+                "auth_pending": True,
+                "host_oauth": True,
+                "step_index": 0,
+                "steps_total": 1,
+                "auth_url": None,
+                "credential_kind": "oauth",
+            },
         ):
             await server._handle_mcp_connect(ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
-        assert payload["type"] == "connect_failed"
-        assert payload["code"] == "MCP_UNREACHABLE"
-        assert payload["error"] == "MCP live-connect probe failed"
-        assert probed == ["context7"]  # stdio was probed at connect time
-        assert rolled_back == ["context7"]  # entry rolled back
-        assert len(applied) == 0
+        assert payload["type"] == "auth_required"
+        assert payload["host_oauth"] is True
+        assert payload["credential_kind"] == "oauth"
+        assert payload["auth_pending"] is True
 
 
 class TestHandleMcpDisconnect:
     @pytest.mark.anyio
     async def test_disconnect_removes_and_reloads(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         class _AM:
             async def apply_mcp_change(self_inner, name, action, *, enabled=True, target_channel_id=None):
@@ -920,11 +1015,8 @@ class TestHandleMcpDisconnect:
         with patch(
             "jiuwenswarm.server.runtime.mcp.registry.disconnect_mcp",
             return_value={"name": "github", "transport": "http"},
-        ), patch(
-            "jiuwenswarm.server.agent_ws_server.get_config",
-            return_value={},
         ):
-            await server._handle_mcp_disconnect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_disconnect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "disconnected"
         assert payload["name"] == "github"
@@ -932,8 +1024,7 @@ class TestHandleMcpDisconnect:
 
     @pytest.mark.anyio
     async def test_disconnect_unknown_returns_not_found(self) -> None:
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = type("AM", (), {"apply_mcp_change": lambda self_inner, n, a, **kw: None})()
         ws = _FakeWS()
         request = _make_request(req_method=ReqMethod.MCP_DISCONNECT, params={"name": "nope"})
@@ -941,7 +1032,7 @@ class TestHandleMcpDisconnect:
             "jiuwenswarm.server.runtime.mcp.registry.disconnect_mcp",
             side_effect=KeyError("mcp 'nope' not found"),
         ):
-            await server._handle_mcp_disconnect(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_disconnect", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "disconnect_failed"
         assert payload["code"] == "MCP_NOT_FOUND"
@@ -955,9 +1046,7 @@ class TestHandleMcpDeleteCustom:
         """Connected: clear_mcp_credentials is called BEFORE delete_custom_mcp
         so _mcp_env_keys can still read the credential store; then handler
         tears down live server + refreshes skill rails."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
         cleared = []
         refreshed = []
@@ -989,7 +1078,7 @@ class TestHandleMcpDeleteCustom:
             "jiuwenswarm.server.runtime.mcp.registry.delete_custom_mcp",
             side_effect=_delete_stub,
         ):
-            await server._handle_mcp_delete_custom(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_delete_custom", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "deleted"
         assert payload["name"] == "my-mcp"
@@ -1004,9 +1093,7 @@ class TestHandleMcpDeleteCustom:
     @pytest.mark.anyio
     async def test_delete_registered_skips_live_teardown(self) -> None:
         """Registered (not connected): apply_mcp_change never called."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         applied = []
 
         class _AM:
@@ -1029,7 +1116,7 @@ class TestHandleMcpDeleteCustom:
             "jiuwenswarm.server.runtime.mcp.registry.delete_custom_mcp",
             return_value={"name": "draft-mcp", "removed": True, "was_connected": False},
         ):
-            await server._handle_mcp_delete_custom(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_delete_custom", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "deleted"
         assert payload["applied"] is True
@@ -1038,9 +1125,7 @@ class TestHandleMcpDeleteCustom:
     @pytest.mark.anyio
     async def test_delete_builtin_returns_bad_request(self) -> None:
         """Built-in: ValueError -> bad_request / MCP_BAD_REQUEST."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = type(
             "AM", (), {"apply_mcp_change": lambda self_inner, n, a, **kw: None}
         )()
@@ -1055,7 +1140,7 @@ class TestHandleMcpDeleteCustom:
                 "MCP 'amap' is a built-in marketplace package and cannot be deleted"
             ),
         ):
-            await server._handle_mcp_delete_custom(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_delete_custom", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "bad_request"
         assert payload["code"] == "MCP_BAD_REQUEST"
@@ -1063,9 +1148,7 @@ class TestHandleMcpDeleteCustom:
     @pytest.mark.anyio
     async def test_delete_unknown_returns_not_found(self) -> None:
         """No state record -> KeyError -> delete_failed / MCP_NOT_FOUND."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
         server._agent_manager = type(
             "AM", (), {"apply_mcp_change": lambda self_inner, n, a, **kw: None}
         )()
@@ -1078,7 +1161,7 @@ class TestHandleMcpDeleteCustom:
             "jiuwenswarm.server.runtime.mcp.registry.delete_custom_mcp",
             side_effect=KeyError("mcp 'nope' not found in state"),
         ):
-            await server._handle_mcp_delete_custom(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_delete_custom", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "delete_failed"
         assert payload["code"] == "MCP_NOT_FOUND"
@@ -1087,9 +1170,7 @@ class TestHandleMcpDeleteCustom:
     async def test_delete_apply_failure_still_reports_state_deleted(self) -> None:
         """Live teardown raises after state already deleted -> ok=True,
         applied=False with the error (server clears on next reload)."""
-        from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-
-        server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+        server = SimpleNamespace()
 
         class _AM:
             async def apply_mcp_change(self_inner, name, action, *, enabled=True, target_channel_id=None):
@@ -1111,7 +1192,7 @@ class TestHandleMcpDeleteCustom:
             "jiuwenswarm.server.runtime.mcp.registry.delete_custom_mcp",
             return_value={"name": "my-mcp", "removed": True, "was_connected": True},
         ):
-            await server._handle_mcp_delete_custom(ws, request, asyncio.Lock())
+            await _call(server, "handle_mcp_delete_custom", ws, request, asyncio.Lock())
         payload = _extract_payload(json.loads(ws.sent[0]))
         assert payload["type"] == "deleted"
         assert payload["applied"] is False

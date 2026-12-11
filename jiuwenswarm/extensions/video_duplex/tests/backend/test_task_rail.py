@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from openjiuwen.core.runner.callback.errors import AbortError
 
-from jiuwenswarm.extensions.video_duplex.backend.tasks.rail import (
+from jiuwenswarm.server.runtime.video_task.rail import (
     VoiceAgentTaskRail,
 )
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
@@ -46,7 +46,7 @@ async def test_host_installs_task_rail_only_for_managed_session_before_start(
     session = SimpleNamespace(pre_run=AsyncMock())
     monkeypatch.setattr(interface_deep, "create_agent_session", lambda **_: session)
     monkeypatch.setattr(
-        kv_cache_application_runtime, "get_kv_cache_runtime", lambda: None
+        kv_cache_application_runtime, "get_kv_cache_runtime", lambda _config=None: None
     )
 
     async def start(**kwargs):
@@ -125,8 +125,8 @@ async def test_callbacks_ignore_ordinary_and_child_requests_and_reject_closed_bi
 
 
 async def test_active_root_without_execution_marker_cannot_bypass_checkpoint(routed_task):
-    from jiuwenswarm.extensions.video_duplex.backend.tasks.bridge import RemoteTaskEndpoint
-    from jiuwenswarm.extensions.video_duplex.backend.tasks.execution import (
+    from jiuwenswarm.server.runtime.video_task.bridge import RemoteTaskEndpoint
+    from jiuwenswarm.server.runtime.video_task.execution import (
         TaskExecutionBinding,
     )
 

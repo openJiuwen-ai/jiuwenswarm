@@ -4,22 +4,41 @@
  * 工具面板，显示 Todo 列表和状态信息
  */
 
+import { settleUnavailableTeamRuntime } from '../../features/teamRuntimeInterruption';
+import { MemberExecutionStatus } from '../teamArea/MemberExecutionStatus';
+import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresentation';
+import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useTranslation } from 'react-i18next';
-import { useChatStore, useSessionStore, useTodoStore } from '../../stores';
+import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Info } from 'lucide-react';
+import { Building2, Info } from 'lucide-react';
+import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
+import { OrganizationTeamsList } from '../teamArea/OrganizationTeamsList';
 import { useSessionArtifacts, useSessionArtifactsCount } from '../ArtifactsPanel';
 import { useTaskPlanningMetrics } from '../teamArea';
 import { ExpandedPanel } from '../teamArea/ExpandedPanel';
+import { isEnterprise } from '../../edition';
 import { loadTeamHistoryPanelState } from '../../features/teamHistoryPanelRestore';
+import { restoreOrganizationGroupHistory } from '../../features/teamOrganization/groupHistory';
+import { mergeTaskTimeline } from '../teamArea/groupChatTimeline';
+import { mergeEnterpriseTeamTasks } from '../../stores/teamSliceApply';
 import { TaskPlanningPanel } from '../teamArea/TaskPlanningPanel';
 import { TeamMembersPanel } from '../teamArea/TeamMembersPanel';
+import { TEAM_PANEL_MIN_WIDTH_PX } from '../teamArea/teamPanelLayout';
 import { CompactTaskList } from '../teamArea/CompactTaskList';
+import { RunGroupHeader } from '../teamArea/RunGroupHeader';
+import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { FileIcon } from '../FileIcon';
 import { CollapsibleSection } from './CollapsibleSection';
+import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
+import { mergeRestoredExecutionEvents } from '../../features/teamMemberExecutionMerge';
+import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
-import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
-import { getMemberPlainName, type TabType, type TeamDetailTab } from '../teamArea/shared';
+import { isTeamPanelTeammate } from '../../features/teamLeaderIdentity';
+import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberPlainName, type TabType, type TeamDetailTab } from '../teamArea/shared';
+import { useWebUIPluginPanelTabs } from '../../features/webui';
+import type { useWebUIPanels } from '../../features/webui';
+
 import type { TeamTask, TeamTaskStatus } from '../../stores/sessionStore';
 import type { ProjectInfo, TodoItem, TodoStatus } from '../../types';
 import teamIcon from '../../assets/team.svg';
@@ -36,13 +55,17 @@ import type { CodeReviewTarget } from '../../features/code-mode/types';
 import { useCodeGitDiffWatch } from '../../features/code-mode/useCodeGitDiffWatch';
 import { type SingleAgentToolTab } from '../../features/singleAgentPanelState';
 import { useBrowserAgentActivity } from '../../features/browserAgentActivity';
+import { resolveSubagentDisplayName } from '../../features/subagent/subagentNormalizer';
+import { useDesktopBrowserHeadless } from '../../features/desktopBrowserDisplay';
 import { closeDesktopBrowserTab, openFileInDesktopBrowser, useDesktopBrowserTabFlags } from '../../features/desktopBrowserFile';
 import { SubagentExpandedPanel } from '../subagent/SubagentExpandedPanel';
-import { SubagentStatusIcon } from '../subagent/SubagentStatusIcon';
 import { useSubagentStore, selectSubagents } from '../../stores/subagentStore';
 import { useMinWidth } from '../../hooks/useResponsive';
 import { DesktopBrowserPane } from '../DesktopBrowserPane';
+import { AppMarketPreviewReload, AppMarketSessionPreview } from '../AppMarketPanel/AppMarketSessionPreview';
 import './ToolPanel.css';
+import { SessionAssetList } from '../../features/sessionAssets/SessionAssetList';
+import { selectSessionAssets, useSessionAssetsStore } from '../../features/sessionAssets/sessionAssets';
 import { applicationTasksToTeamTasks, EMPTY_APPLICATION_TASKS, useApplicationTaskStore } from '../../applicationPlugins/taskProgressStore';
 
 /** 规划/性能模式下把 TodoItem 降级映射为 TeamTask，复用 TaskPlanningPanel 紧凑态样式 */
@@ -65,9 +88,10 @@ function todoItemToTeamTask(todo: TodoItem): TeamTask {
 }
 
 interface ToolPanelProps {
+  webUIPanels: ReturnType<typeof useWebUIPanels>;
   sessionId?: string;
   project?: ProjectInfo | null;
-  isNewSessionPromotion?: boolean;
+  consumeNewSessionPromotion?: (sessionId: string) => boolean;
   teamAreaExpanded: boolean;
   teamAreaActiveTab: TabType;
   teamAreaActiveDetailTab: TeamDetailTab;
@@ -90,37 +114,15 @@ interface ToolPanelProps {
   setSingleAgentPanelSelectedSubagentId: (subagentId: string | null) => void;
   shouldFullscreen?: boolean;
   onCloseFloating?: () => void;
-}
-
-function isEmptyValue(value: unknown): boolean {
-  return value === undefined || value === null || value === '';
-}
-
-function mergeById<T>(historyItems: T[], currentItems: T[], getId: (item: T) => string): T[] {
-  const itemsById = new Map<string, T>(historyItems.map(item => [getId(item), item]));
-  currentItems.forEach(item => {
-    const id = getId(item);
-    const existing = itemsById.get(id);
-    if (existing && typeof existing === 'object' && typeof item === 'object') {
-      // Partial WS state may omit fields — merge with persisted history to avoid data loss
-      const merged = { ...existing } as Record<string, unknown>;
-      for (const [key, value] of Object.entries(item as Record<string, unknown>)) {
-        if (!isEmptyValue(value) || isEmptyValue(merged[key])) {
-          merged[key] = value;
-        }
-      }
-      itemsById.set(id, merged as T);
-    } else {
-      itemsById.set(id, item);
-    }
-  });
-  return Array.from(itemsById.values());
+  /** 成员对话模式的输入栏：以 user 身份给该成员发消息（相当于在团队里 @ 该成员）。 */
+  onSendTeamMemberMessage?: (memberId: string, text: string) => Promise<boolean>;
 }
 
 export function ToolPanel({
+  webUIPanels,
   sessionId,
   project = null,
-  isNewSessionPromotion = false,
+  consumeNewSessionPromotion,
   teamAreaExpanded,
   teamAreaActiveTab,
   teamAreaActiveDetailTab,
@@ -143,33 +145,38 @@ export function ToolPanel({
   setSingleAgentPanelSelectedSubagentId,
   shouldFullscreen = false,
   onCloseFloating,
+  onSendTeamMemberMessage,
 }: ToolPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const organizationUiEnabled = useTeamOrganizationUiEnabled();
   const isConnected = useSessionStore((state) => state.isConnected);
   const activeSessionId = useChatStore(s => s.activeSessionId);
+  const conversationId = useOrganizationConversationKey(activeSessionId);
   const mode = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const resolvedSessionId = sessionId ?? activeSessionId ?? '';
-  const teamMembers = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamMembers ?? []);
+  const appMarketPreview = useSessionStore(s => s.runtimes[resolvedSessionId]?.appMarketPreview);
+  const teamMembers = useSessionStore(s => s.runtimes[conversationId]?.teamMembers ?? []);
   const teamConnectionPresentation = useSessionStore((s) =>
     s.runtimes[activeSessionId ?? '']?.mode === 'team'
-      ? (s.runtimes[activeSessionId ?? '']?.teamConnectionPresentation ?? null)
+      ? (s.runtimes[conversationId]?.teamConnectionPresentation ?? null)
       : null,
   );
-  const teamHistoryMessages = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamHistoryMessages ?? []);
+  const teamHistoryMessages = useSessionStore(s => s.runtimes[conversationId]?.teamHistoryMessages ?? []);
   const setTeamMembers = useSessionStore(s => s.setTeamMembers);
   const setTeamTaskEvents = useSessionStore(s => s.setTeamTaskEvents);
+  const setTeamTaskTimeline = useSessionStore(s => s.setTeamTaskTimeline);
   const setTeamTasks = useSessionStore(s => s.setTeamTasks);
-  const mergeTeamTaskProgressBaseline = useSessionStore(s => s.mergeTeamTaskProgressBaseline);
   const setTeamMemberExecutionEvents = useSessionStore(s => s.setTeamMemberExecutionEvents);
   const setTeamHistoryMessages = useSessionStore(s => s.setTeamHistoryMessages);
   const setTeamHumanShareCommands = useSessionStore(s => s.setTeamHumanShareCommands);
-  const isProcessing = useChatStore(s => s.runtimes[activeSessionId ?? '']?.isProcessing ?? false);
+  const isProcessing = useChatStore(s => s.runtimes[conversationId]?.isProcessing ?? false);
   const [planningExpanded, setPlanningExpanded] = useState(false);
   const [teamPlanningExpanded, setTeamPlanningExpanded] = useState(false);
   const [teamMembersExpanded, setTeamMembersExpanded] = useState(false);
   const [artifactsExpanded, setArtifactsExpanded] = useState(false);
-  const { completedTasks: teamCompletedTasks, progressTasks, teamTasks, totalTasks: teamTotalTasks, now } = useTaskPlanningMetrics();
+  const { teamTasks } = useTaskPlanningMetrics();
   const artifactsCount = useSessionArtifactsCount();
+  const sessionAssetCount = useSessionAssetsStore(selectSessionAssets(activeSessionId)).length;
   const subagentCount = useSubagentStore(state => Object.keys(state.runtimes[resolvedSessionId]?.subagentsById ?? {}).length);
   const subagentRuntime = useSubagentStore(state => state.runtimes[resolvedSessionId]);
   const subagentList = selectSubagents(subagentRuntime);
@@ -177,13 +184,13 @@ export function ToolPanel({
     () =>
       subagentList.map(subagent => ({
         task_id: subagent.subagent_id,
-        title: subagent.display_name,
+        title: resolveSubagentDisplayName(subagent, i18n.language),
         content: subagent.role || subagent.task_description || undefined,
         status: (subagent.status === 'running' ? 'in_progress' : 'completed') as TeamTaskStatus,
         assignee: subagent.subagent_id,
         timestamp: subagent.updated_at,
       })),
-    [subagentList],
+    [subagentList, i18n.language],
   );
   const [subagentsExpanded, setSubagentsExpanded] = useState(false);
   const sessionArtifacts = useSessionArtifacts();
@@ -234,39 +241,44 @@ export function ToolPanel({
       status: 'completed' as const,
     }));
   }, [messages, toolExecutions]);
-  const teamLeaderMemberIds = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.teamLeaderMemberIds ?? []);
+  const teamLeaderMemberIds = useSessionStore(s => s.runtimes[conversationId]?.teamLeaderMemberIds ?? []);
   const memberTasks = useMemo(
     () =>
       teamMembers
-        .filter(member => {
-          const memberKeys = [member.member_id, member.name || ''].map(v =>
-            v
-              .trim()
-              .toLowerCase()
-              .replace(/[\s_-]+/g, ''),
-          );
-          return !(
-            isTeamLeaderMember(member.member_id) ||
-            member.mode === 'leader' ||
-            member.mode === 'team_leader' ||
-            teamLeaderMemberIds.some(leaderId =>
-              memberKeys.includes(
-                leaderId
-                  .trim()
-                  .toLowerCase()
-                  .replace(/[\s_-]+/g, ''),
-              ),
-            )
-          );
-        })
+        .filter(member => isTeamPanelTeammate(member, teamLeaderMemberIds))
         .map(member => ({
           task_id: member.member_id,
           title: `@${member.member_id} ${getMemberPlainName(member)}`,
           status: 'completed' as const,
           assignee: member.member_id,
+          workflow_run_id: member.workflow_run_id,
         })),
     [teamMembers, teamLeaderMemberIds],
   );
+  // 镜像的 swarmflow worker 按 run 分组展示；真实队友（无 workflow_run_id）平铺。
+  const teamWorkflowRuns = useSessionStore((s) => s.runtimes[conversationId ?? '']?.workflowRuns ?? []);
+  const memberRunGroups = useMemo(
+    () => groupByWorkflowRun(memberTasks, teamWorkflowRuns),
+    [memberTasks, teamWorkflowRuns],
+  );
+  // 成员行头像：镜像 worker 按 agent.name 哈希（与树视图同源），真实队友按 member_id。
+  const memberRowAvatar = (task: TeamTask) => {
+    const member = teamMembers.find((item) => item.member_id === task.assignee);
+    return (
+      <TeamMemberAvatar
+        member={member ? getMemberAvatarKey(member) : task.assignee ?? ''}
+        identity={member ? getMemberAvatarIdentity(member) : undefined}
+        alt={task.title ?? ''}
+        className="h-4 w-4 rounded-full shrink-0"
+        imageClassName="rounded-full"
+      />
+    );
+  };
+  const memberRowStatus = (task: TeamTask) => {
+    const member = teamMembers.find(item => item.member_id === task.assignee);
+    return member ? <MemberExecutionStatus member={member}
+      showIdleStatus={shouldPresentTeamMemberIdle(member.member_id, member.status, teamConnectionPresentation)} /> : null;
+  };
   // 规划/性能模式下复用 TaskPlanningPanel 紧凑态：把 TodoItem 降级为 TeamTask
   const todos = useTodoStore(s => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const codeProject = project?.work_mode === 'code' && !project.is_default ? project : null;
@@ -278,7 +290,13 @@ export function ToolPanel({
   });
   const codeReviewPanel =
     canReviewCode && codeProject && sessionId ? (
-      <CodeReviewPanel project={codeProject} sessionId={sessionId} target={codeReviewTarget} diffWatch={codeGitDiffWatch} isProcessing={isProcessing} />
+      <CodeReviewPanel
+        project={codeProject}
+        sessionId={sessionId}
+        target={codeReviewTarget}
+        diffWatch={codeGitDiffWatch}
+        isProcessing={isProcessing}
+      />
     ) : undefined;
   const todoTeamTasks = useMemo(() => todos.map(todoItemToTeamTask), [todos]);
   const applicationTasks = useApplicationTaskStore((s) => s.sessions[activeSessionId ?? ''] ?? EMPTY_APPLICATION_TASKS);
@@ -302,11 +320,10 @@ export function ToolPanel({
     () => [...applicationPlanningTasks, ...teamTasks],
     [applicationPlanningTasks, teamTasks],
   );
-  const teamPlanningProgress = useMemo(
-    () => [...applicationPlanningTasks, ...progressTasks],
-    [applicationPlanningTasks, progressTasks],
+  const teamCompletedTasks = useMemo(
+    () => teamTasks.filter((task) => task.status === 'completed').length,
+    [teamTasks],
   );
-  const applicationCompleted = applicationPlanningTasks.filter((task) => task.status === 'completed').length;
   const todoCompletedTasks = planningTasks.filter((task) => task.status === 'completed').length;
   const hydratedTeamHistorySessionRef = useRef<string | null>(null);
   const loadingTeamHistorySessionRef = useRef<string | null>(null);
@@ -316,12 +333,12 @@ export function ToolPanel({
   const isElectron = Boolean(window.jiuwenDesktop?.isElectron);
   const hasBrowserAgentActivity = useBrowserAgentActivity(resolvedSessionId);
   const desktopBrowserTabFlags = useDesktopBrowserTabFlags(resolvedSessionId);
+  const browserHeadless = useDesktopBrowserHeadless();
   const showBrowserTab =
-    isElectron && !desktopBrowserTabFlags.closed && (hasBrowserAgentActivity || desktopBrowserTabFlags.requested);
-  const handleTabClose = (tab: string) => {
-    if (tab === 'browser') closeDesktopBrowserTab();
-  };
-
+    isElectron &&
+    !browserHeadless &&
+    !desktopBrowserTabFlags.closed &&
+    (hasBrowserAgentActivity || desktopBrowserTabFlags.requested);
   useEffect(() => {
     if (!onCloseFloating || isUltraWide) return;
     const handler = (e: MouseEvent) => {
@@ -342,20 +359,17 @@ export function ToolPanel({
   }, [onCloseFloating, isUltraWide]);
 
   useEffect(() => {
-    if (mode !== 'team' || !isConnected || !sessionId || !(sessionId.startsWith('sess_') || sessionId.startsWith('web_'))) {
+    if (mode !== 'team' || !isConnected || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       if (sessionId) setTeamHistoryMessages(sessionId, []);
       hydratedTeamHistorySessionRef.current = null;
       loadingTeamHistorySessionRef.current = null;
       return;
     }
-    if (isNewSessionPromotion) {
+    if (consumeNewSessionPromotion?.(sessionId)) {
       setTeamHistoryMessages(sessionId, []);
       hydratedTeamHistorySessionRef.current = sessionId;
       loadingTeamHistorySessionRef.current = null;
       return;
-    }
-    if (hydratedTeamHistorySessionRef.current !== sessionId) {
-      setTeamHistoryMessages(sessionId, []);
     }
     if (hydratedTeamHistorySessionRef.current === sessionId) {
       return;
@@ -365,35 +379,67 @@ export function ToolPanel({
     }
 
     const controller = new AbortController();
+    hydratedTeamHistorySessionRef.current = null;
     loadingTeamHistorySessionRef.current = sessionId;
+    setTeamHistoryMessages(sessionId, []);
+    const initialRoster = useSessionStore.getState().runtimes[sessionId];
+    const historyTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
     void loadTeamHistoryPanelState(sessionId, controller.signal)
       .then(historyState => {
+        if (controller.signal.aborted) return;
         loadingTeamHistorySessionRef.current = null;
         hydratedTeamHistorySessionRef.current = sessionId;
+        restoreOrganizationGroupHistory(sessionId, historyState);
         const current = useSessionStore.getState().runtimes[sessionId];
-        const mergedMembers = mergeById(historyState.members, current?.teamMembers ?? [], member => member.member_id);
-        if (mergedMembers.length > 0) {
-          setTeamMembers(sessionId, mergedMembers);
-        }
+        const { members: mergedMembers, departedMembers } = mergeRestoredTeamRoster(historyState, initialRoster, current);
+        setTeamMembers(sessionId, mergedMembers);
+        useSessionStore.getState().setTeamDepartedMembers(sessionId, departedMembers);
 
         const mergedTaskEvents = mergeById(historyState.taskEvents, current?.teamTaskEvents ?? [], event => event.task_id);
         // Always apply — an empty restored list must clear stale events too.
         setTeamTaskEvents(sessionId, mergedTaskEvents);
+        // 时间线：历史为底，叠加恢复期间已到的实时事件（去重见 mergeTaskTimeline）。
+        setTeamTaskTimeline(sessionId, mergeTaskTimeline(historyState.taskTimeline, current?.teamTaskTimeline ?? []));
 
         // History/snapshot is the authoritative board after restore. Never import
         // live-only task_ids (LLM `id` orphans left in the waiting column from
         // a prior optimistic upsert). Always setTeamTasks — including [] — so
         // an empty restore actually clears those orphans instead of leaving
         // the previous store contents untouched.
-        const restoredTaskIds = new Set(historyState.tasks.map(task => task.task_id));
-        const liveTasksForMerge = (current?.teamTasks ?? []).filter(task => restoredTaskIds.has(task.task_id));
-        const mergedTasks = mergeById(historyState.tasks, liveTasksForMerge, task => task.task_id);
-        setTeamTasks(sessionId, mergedTasks);
-        mergeTeamTaskProgressBaseline(sessionId, historyState.taskProgressBaseline);
+        if (isEnterprise()) {
+          const liveTasks = current?.teamTasks ?? [];
+          const noMembers = mergedMembers.length === 0;
+          if (historyState.tasks.length === 0) {
+            if (noMembers) {
+              setTeamTasks(sessionId, []);
+            }
+          } else {
+            setTeamTasks(sessionId, mergeEnterpriseTeamTasks(liveTasks, historyState.tasks));
+          }
+        } else {
+          const restoredTaskIds = new Set(historyState.tasks.map(task => task.task_id));
+          const liveTasksForMerge = (current?.teamTasks ?? []).filter(task => restoredTaskIds.has(task.task_id));
+          const mergedTasks = mergeById(historyState.tasks, liveTasksForMerge, task => task.task_id);
+          setTeamTasks(sessionId, mergedTasks);
+        }
+        // History may restore in_progress without progress_frozen; re-apply
+        // session pause freeze after the board is rebuilt (enterprise HTTP refresh).
+        // develop 无 mergeTeamTaskProgressBaseline，只接 freeze。
+        if (useChatStore.getState().getRuntime(sessionId)?.isPaused) {
+          useSessionStore.getState().freezeRunningTeamTasks(sessionId);
+        }
 
-        const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], event => event.id);
-        if (mergedExecutionEvents.length > 0) {
-          setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
+
+        // 同一次调用在实时、重放、历史三条路径下的 id 不同；调用/结果按 (member, kind,
+        // tool_call_id) 合并且历史时间优先，重放来的重复 final 丢弃（见 teamMemberExecutionMerge）。
+        const mergedExecutionEvents = mergeRestoredExecutionEvents(historyState.executionEvents, current?.teamMemberExecutionEvents ?? []);
+        setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
+        for (const [teamId, events] of Object.entries(historyState.organizationExecutionEvents ?? {})) {
+          const key = conversationKey(sessionId, teamId);
+          const store = useSessionStore.getState();
+          store.ensureRuntime(key);
+          const live = useSessionStore.getState().runtimes[key]?.teamMemberExecutionEvents ?? [];
+          setTeamMemberExecutionEvents(key, mergeRestoredExecutionEvents(events, live));
         }
 
         const mergedHumanShareCommands = mergeById(
@@ -406,9 +452,13 @@ export function ToolPanel({
         }
 
         setTeamHistoryMessages(sessionId, historyState.messages);
+        if (historyState.runtimeAvailable === false) {
+          settleUnavailableTeamRuntime(sessionId, historyTurnRevision);
+        }
       })
       .catch(error => {
-        loadingTeamHistorySessionRef.current = null;
+        if (controller.signal.aborted) return;
+        if (loadingTeamHistorySessionRef.current === sessionId) loadingTeamHistorySessionRef.current = null;
         if (error instanceof DOMException && error.name === 'AbortError') {
           return;
         }
@@ -417,11 +467,11 @@ export function ToolPanel({
 
     return () => {
       controller.abort();
+      if (loadingTeamHistorySessionRef.current === sessionId) loadingTeamHistorySessionRef.current = null;
     };
   }, [
     isConnected,
-    isNewSessionPromotion,
-    mergeTeamTaskProgressBaseline,
+    consumeNewSessionPromotion,
     mode,
     sessionId,
     setTeamHistoryMessages,
@@ -429,28 +479,68 @@ export function ToolPanel({
     setTeamMemberExecutionEvents,
     setTeamMembers,
     setTeamTaskEvents,
+    setTeamTaskTimeline,
     setTeamTasks,
   ]);
 
   const panelExpanded = mode === 'team' ? teamAreaExpanded : singleAgentPanelExpanded;
+  const nativePanelTab = mode === 'team' ? teamAreaActiveTab : singleAgentPanelActiveTab;
+  // Discovery mounts the slot and keeps every contribution available; the plus button creates a
+  // blank plugin tab whose picker converts that tab into the chosen plugin tab.
+  const pluginTabs = useWebUIPluginPanelTabs({
+    slotId: 'conversation.panel.right',
+    sessionId: resolvedSessionId && resolvedSessionId !== 'new' ? resolvedSessionId : null,
+    panels: webUIPanels.panels,
+    hiddenPanels: webUIPanels.hiddenPanels,
+    renderPanel: webUIPanels.renderPanel,
+    openRequest: webUIPanels.openRequest,
+    consumeOpenRequest: webUIPanels.consumeOpenRequest,
+    enabled: mode !== 'auto_harness',
+    expanded: panelExpanded,
+  });
+
+  const handleTabClose = (tab: string) => {
+    if (tab === 'browser') {
+      closeDesktopBrowserTab();
+      return;
+    }
+    if (tab === 'app') {
+      useSessionStore.getState().setAppMarketPreview(resolvedSessionId, undefined);
+      return;
+    }
+    pluginTabs.closeTab(tab);
+  };
+
+  const handlePanelTabChange = (key: string) => {
+    if (pluginTabs.selectTab(key)) return;
+    pluginTabs.selectNativeTab();
+    if (mode === 'team') {
+      setTeamAreaActiveTab(key as TabType);
+      if (key === 'team') setTeamAreaSelectedMemberId('');
+    } else {
+      setSingleAgentPanelActiveTab(key as SingleAgentToolTab);
+    }
+  };
 
   if (panelExpanded && mode !== 'auto_harness') {
     const isTeam = mode === 'team';
     const testId = isTeam ? 'tool-panel-expanded-team' : 'tool-panel-expanded-single-agent';
 
     return (
-      <div data-testid={testId} className="bg-panel h-full overflow-hidden flex-1 flex flex-col min-w-[512px]">
-        <div className="h-full bg-panel flex flex-col overflow-hidden">
+      <div
+        data-testid={testId}
+        className="tool-panel-expanded h-full overflow-hidden flex flex-1 flex-col min-w-[320px]"
+        style={isTeam ? { minWidth: TEAM_PANEL_MIN_WIDTH_PX } : undefined}
+      >
+        <div className="tool-panel-expanded-content h-full flex flex-col overflow-hidden">
           <ExpandedPanel
-            activeTab={isTeam ? teamAreaActiveTab : singleAgentPanelActiveTab}
-            onTabChange={
-              isTeam
-                ? tab => {
-                    setTeamAreaActiveTab(tab as TabType);
-                    if (tab === 'team') setTeamAreaSelectedMemberId('');
-                  }
-                : tab => setSingleAgentPanelActiveTab(tab as SingleAgentToolTab)
-            }
+            activeTab={pluginTabs.activeTabKey ?? nativePanelTab}
+            onTabChange={handlePanelTabChange}
+            additionalPanels={pluginTabs.tabs}
+            addTab={{
+              label: t('toolPanel.plugins.add'),
+              onOpen: pluginTabs.openDraft,
+            }}
             onTabClose={handleTabClose}
             onCollapse={
               isTeam
@@ -468,11 +558,25 @@ export function ToolPanel({
             onArtifactSelect={isTeam ? setTeamAreaSelectedArtifactId : setSingleAgentPanelSelectedArtifactId}
             middleTab={
               isTeam
-                ? { key: 'team', label: t('team.membersTab'), icon: <img src={teamIcon} width={16} height={16} aria-hidden="true" /> }
-                : { key: 'subagents', label: t('subagent.title'), icon: <img src={teamIcon} width={16} height={16} aria-hidden="true" /> }
+                ? {
+                    key: 'team',
+                    label: t('team.membersTab'),
+                    icon: <img src={teamIcon} width={16} height={16} aria-hidden="true" />,
+                  }
+                : {
+                    key: 'subagents',
+                    label: t('subagent.title'),
+                    icon: <img src={teamIcon} width={16} height={16} aria-hidden="true" />,
+                  }
             }
             showMiddleTab={isTeam ? true : subagentCount > 0}
             showBrowserTab={showBrowserTab}
+            additionalTab={appMarketPreview ? {
+              key: 'app', label: appMarketPreview.name, closable: true, closeLabel: t('appMarket.hidePane'),
+              actions: <AppMarketPreviewReload preview={appMarketPreview} />,
+              content: <AppMarketSessionPreview key={`${resolvedSessionId}:${appMarketPreview.instanceId}`}
+                sessionId={resolvedSessionId} preview={appMarketPreview} />,
+            } : undefined}
             resolveActiveTab={(tab, count, review) => {
               if (tab === 'artifacts' && count > 0) return 'artifacts';
               if (tab === 'browser') return showBrowserTab ? 'browser' : 'planning';
@@ -486,6 +590,7 @@ export function ToolPanel({
                 <TeamMembersPanel
                   variant="expanded"
                   members={teamMembers}
+                  tasks={teamTasks}
                   connectionPresentation={teamConnectionPresentation}
                   selectedMemberId={teamAreaSelectedMemberId ?? ''}
                   selectedMember={teamMembers.find(m => m.member_id === teamAreaSelectedMemberId) ?? null}
@@ -493,6 +598,7 @@ export function ToolPanel({
                   historyMessages={teamHistoryMessages}
                   onSelectMember={setTeamAreaSelectedMemberId}
                   onDetailTabChange={setTeamAreaActiveDetailTab}
+                  onSendMemberMessage={onSendTeamMemberMessage}
                 />
               ) : (
                 <SubagentExpandedPanel
@@ -507,12 +613,11 @@ export function ToolPanel({
                 <TaskPlanningPanel
                   variant="expanded"
                   tasks={teamPlanningTasks}
-                  progressTasks={teamPlanningProgress}
-                  now={now}
+                  metricTasks={teamTasks}
                   members={teamMembers}
-                  totalTasks={teamTotalTasks + applicationPlanningTasks.length}
-                  completedTasks={teamCompletedTasks + applicationCompleted}
-                  statusIconAtEnd={isTeam}
+                  totalTasks={teamTasks.length}
+                  completedTasks={teamCompletedTasks}
+                  statusIconAtEnd
                 />
               ) : (
                 <TaskPlanningPanel
@@ -538,8 +643,9 @@ export function ToolPanel({
   const planningProps = isTeam
     ? {
         tasks: teamPlanningTasks,
-        totalTasks: teamTotalTasks + applicationPlanningTasks.length,
-        completedTasks: teamCompletedTasks + applicationCompleted,
+        metricTasks: teamTasks,
+        totalTasks: teamTasks.length,
+        completedTasks: teamCompletedTasks,
         expanded: teamPlanningExpanded,
       }
     : {
@@ -549,6 +655,7 @@ export function ToolPanel({
         expanded: planningExpanded,
       };
   const expandTo = (tab: TabType | SingleAgentToolTab, teamMemberId?: string) => {
+    pluginTabs.selectNativeTab();
     if (isTeam) {
       setTeamAreaActiveTab(tab as TabType);
       if (tab === 'team') {
@@ -584,7 +691,7 @@ export function ToolPanel({
             hideHeader
             hideExpandButton
             hideAssignee={!isTeam}
-            statusIconAtEnd={isTeam}
+            statusIconAtEnd
             title={t('chat.recentTasks')}
             maxCollapsedCount={4}
             {...planningProps}
@@ -610,19 +717,71 @@ export function ToolPanel({
           defaultCollapsed
           autoExpandOnContent
         >
-          <CompactTaskList
-            tasks={memberTasks}
-            members={teamMembers}
-            hideAssignee
-            maxCollapsedCount={4}
-            expanded={teamMembersExpanded}
-            emptyText={t('team.noMemberData')}
-            emptyIllustration={emptyMembersIcon}
-            renderStatusIcon={task => (
-              <TeamMemberAvatar member={task.assignee ?? ''} alt={task.title ?? ''} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
-            )}
-            onTaskClick={memberId => expandTo('team', memberId)}
-          />
+          {memberTasks.length === 0 ? (
+            <CompactTaskList
+              tasks={[]}
+              members={teamMembers}
+              hideAssignee
+              maxCollapsedCount={4}
+              expanded={teamMembersExpanded}
+              emptyText={t('team.noMemberData')}
+              emptyIllustration={emptyMembersIcon}
+            />
+          ) : (
+            <>
+              {memberRunGroups.ungrouped.length > 0 && (
+                <CompactTaskList
+                  tasks={memberRunGroups.ungrouped}
+                  members={teamMembers}
+                  hideAssignee
+                  maxCollapsedCount={4}
+                  expanded={teamMembersExpanded}
+                  emptyText={t('team.noMemberData')}
+                  emptyIllustration={emptyMembersIcon}
+                  renderTaskIcon={memberRowAvatar}
+                  renderStatusIcon={memberRowStatus}
+                  statusIconAtEnd
+                  onTaskClick={memberId => expandTo('team', memberId)}
+                />
+              )}
+              {memberRunGroups.groups.map(group => {
+                const visible = teamMembersExpanded ? group.items : group.items.slice(0, 4);
+                const remaining = teamMembersExpanded ? 0 : group.items.length - visible.length;
+                return (
+                  <div key={group.runId} className="border-b border-border last:border-b-0">
+                    <RunGroupHeader name={group.name} shortId={group.shortId} status={group.status} runId={group.runId} executor={group.executor} />
+                    <CompactTaskList
+                      tasks={visible}
+                      members={teamMembers}
+                      hideAssignee
+                      maxCollapsedCount={4}
+                      expanded={teamMembersExpanded}
+                      renderTaskIcon={memberRowAvatar}
+                      renderStatusIcon={memberRowStatus}
+                      statusIconAtEnd
+                      onTaskClick={memberId => expandTo('team', memberId)}
+                    />
+                    {remaining > 0 && <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>}
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </CollapsibleSection>
+      ),
+    },
+    isTeam && organizationUiEnabled && {
+      key: 'organization',
+      testId: 'tool-panel-organization-pane',
+      render: () => (
+        <CollapsibleSection
+          title={t('team.org.tab')}
+          icon={<Building2 size={16} aria-hidden="true" />}
+          onExpand={() => expandTo('organization')}
+          dataTestId="tool-panel-organization"
+          defaultCollapsed
+        >
+          <OrganizationTeamsList />
         </CollapsibleSection>
       ),
     },
@@ -650,18 +809,19 @@ export function ToolPanel({
             tasks={subagentTasks}
             members={[]}
             hideAssignee
-            statusIconAtEnd
             maxCollapsedCount={4}
             expanded={subagentsExpanded}
             emptyText={t('subagent.empty')}
             emptyIllustration={emptyMembersIcon}
-            renderStatusIcon={task => {
-              const subagent = subagentList.find(s => s.subagent_id === task.task_id);
-              if (!subagent) return null;
-              return <SubagentStatusIcon status={subagent.status} closedReason={subagent.closed_reason} turnOutcome={subagent.turn_outcome} />;
-            }}
+            renderStatusIcon={() => null}
             renderTaskIcon={task => (
-              <TeamMemberAvatar member={task.assignee ?? ''} alt={task.title ?? ''} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
+              <TeamMemberAvatar
+                member={task.assignee ?? ''}
+                avatarUrl={subagentRuntime?.subagentsById[task.task_id]?.avatar}
+                alt={task.title ?? ''}
+                className="h-4 w-4 rounded-full shrink-0"
+                imageClassName="rounded-full"
+              />
             )}
             onTaskClick={taskId => {
               setSingleAgentPanelSelectedSubagentId(taskId);
@@ -705,6 +865,23 @@ export function ToolPanel({
           </CollapsibleSection>
         ),
       },
+    {
+      key: 'assets',
+      testId: 'tool-panel-assets-pane',
+      render: () => (
+        <CollapsibleSection
+          title={t('sessionAssets.title')}
+          icon={<img src={artifactsIcon} width={16} height={16} aria-hidden="true" />}
+          childCount={sessionAssetCount}
+          dataTestId="tool-panel-assets"
+          defaultCollapsed
+          autoExpandOnContent
+          showExpandButton={false}
+        >
+          <SessionAssetList hideTitle />
+        </CollapsibleSection>
+      ),
+    },
     {
       key: 'artifacts',
       testId: 'tool-panel-artifacts-pane',
@@ -764,7 +941,9 @@ export function ToolPanel({
             hideAssignee
             emptyText={t('references.empty')}
             emptyIllustration={emptyReferencesIcon}
-            renderStatusIcon={() => <img src={skillIcon} width={16} height={16} aria-hidden="true" className="shrink-0" />}
+            renderStatusIcon={() => (
+              <img src={skillIcon} width={16} height={16} aria-hidden="true" className="shrink-0" />
+            )}
           />
         </CollapsibleSection>
       ),
@@ -776,8 +955,15 @@ export function ToolPanel({
   }[];
 
   return (
-    <div ref={floatingPanelRef} data-testid="tool-panel-collapsed" className="bg-panel py-0 pl-6 pr-4 tool-panel-floating">
-      <div className="bg-panel flex flex-col">
+    <div
+      ref={floatingPanelRef}
+      data-testid="tool-panel-collapsed"
+      className="py-0 tool-panel-floating pl-6 pr-4"
+    >
+      <div
+        className="tool-panel-collapsed-content flex min-w-0 flex-col"
+        data-testid="tool-panel-collapsed-content"
+      >
         {collapsedSections.map(section => (
           <div key={section.key} data-testid={section.testId}>
             {section.render()}

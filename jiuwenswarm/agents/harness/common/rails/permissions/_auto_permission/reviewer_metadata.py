@@ -11,6 +11,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models
 from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import (
     redact_text,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
     DecisionRoute,
     ToolDecisionFacts,
@@ -19,12 +20,25 @@ from jiuwenswarm.agents.harness.common.workspace_paths import sanitize_review_ui
 
 _MANUAL_STATUSES = frozenset({"manual", "fallback", "timed_out", "aborted"})
 
+_REVIEWER_RESPONSE_ERRORS = frozenset({
+    "invalid_json", "forbidden_field", "missing_field", "unknown_field",
+    "invalid_field", "unknown_outcome", "missing_manual_field",
+})
+
 _DISPLAY_MESSAGES = {
+    "policy_allow": (
+        "当前权限规则已允许此操作，无需再次审批。",
+        "Your permission settings already allow this action. No approval needed.",
+    ),
     "completed": ("宿主权限检查已完成。", "Host permission checks completed."),
     "denied": ("宿主权限检查拒绝了此操作。", "Host permission checks denied this operation."),
     "deterministic_allow": (
         "宿主权限规则已确认该操作满足自动执行条件。",
         "Host permission rules verified that this operation meets automatic execution conditions.",
+    ),
+    AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED: (
+        "团队已恢复运行，但先前的用户授权上下文未完整恢复。请确认本次操作。",
+        "The team resumed without its complete prior authorization context. Please confirm this operation.",
     ),
     "execution_provider_contract_unverified": (
         "Host 无法验证当前工具的执行 provider 合同，因此需要人工确认；人工允许不会改变工具的实际执行环境。",
@@ -32,13 +46,14 @@ _DISPLAY_MESSAGES = {
         "confirmation is required. Manual approval does not change the tool's actual "
         "execution environment.",
     ),
-    "low_confidence": (
-        "自动审批结论的置信度低于当前阈值，已转人工审批。",
-        "AutoReviewer confidence was below the configured threshold; manual review is required.",
-    ),
     "manual_approval": (
         "用户已通过人工审批允许此操作。",
         "The user allowed this operation through manual approval.",
+    ),
+    "manual_allow_once_remember_unavailable": (
+        "本次已允许，但未能记住授权；后续调用仍按当前权限规则评审。",
+        "Allowed this invocation, but the permission was not remembered. "
+        "Future calls follow the current permission rules.",
     ),
     "manual_required": (
         "当前权限证据不足以自动批准，请人工核对工具参数和风险。",
@@ -46,8 +61,30 @@ _DISPLAY_MESSAGES = {
         "the tool parameters and risks manually.",
     ),
     "reviewer_fallback": (
-        "自动审批响应无法通过宿主校验，未形成可信结论。",
-        "The AutoReviewer response did not pass host validation and produced no trusted decision.",
+        "智能审批未能完成判断，已转人工审批。",
+        "Smart approval could not complete the decision; manual review is required.",
+    ),
+    "reviewer_input_unavailable": (
+        "调用信息缺失或无效，未调用审查模型，已转人工审批。",
+        "Call information is missing or invalid; the reviewer model was not called. Manual review is required.",
+    ),
+    "reviewer_response_invalid": (
+        "智能审批结果格式不符合要求，已转人工审批。",
+        "The smart approval response has an invalid format; manual review is required.",
+    ),
+    "client_exception": (
+        "智能审批服务异常，未取得有效结论，已转人工审批。",
+        "The smart approval service failed without a valid decision; manual review is required.",
+    ),
+    "reviewer_payload_too_large": (
+        "完整审查正文超出字节预算，未调用审查模型，已转人工审批。",
+        "The complete review payload exceeds the byte budget; "
+        "the reviewer model was not called. Manual review is required.",
+    ),
+    "reviewer_redaction_incomplete": (
+        "秘密值遮挡后无法完整核验调用结构，未调用审查模型，已转人工审批。",
+        "Secret redaction prevents a complete review of the call structure; "
+        "the reviewer model was not called. Manual review is required.",
     ),
     "reviewer_outcome_not_allowed": (
         "自动审批给出的结论超出宿主策略允许范围，已转人工审批。",
@@ -78,19 +115,13 @@ _MANUAL_HINTS = {
 
 def _configured_reviewer_display_language() -> str:
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
 
-        config = get_config()
-        if isinstance(config, Mapping):
-            return (
-                "en"
-                if str(config.get("preferred_language") or "").strip().lower()
-                == "en"
-                else "zh"
-            )
+        return resolve_preferred_language()
     except Exception:
-        return "zh"
-    return "zh"
+        return "en"
 
 
 def _localized(pair: tuple[str, str], language: str) -> str:
@@ -128,6 +159,25 @@ def _text(
     )
 
 
+def _reason_text(
+    metadata: Mapping[str, object],
+    *keys: str,
+    default: str = "",
+) -> str:
+    """Keep the complete final reason; audit applies its own redaction.
+
+    Upstream reviewer payload validation requires non-empty string reasons.
+    Unlike _text, skip non-string and empty values without string coercion,
+    trying keys in order and returning default when none match. Preserve the
+    selected text without redaction or truncation.
+    """
+    for key in keys:
+        value = metadata.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return default
+
+
 def _reviewer_status(metadata: Mapping[str, object]) -> str:
     status = _text(metadata, "final_reviewer_status", "reviewer_status")
     if status:
@@ -151,20 +201,37 @@ def _host_display_reason(
     reason_code = _text(metadata, "manual_reason_code", "reviewer_reason_code", default=reason)
     fallback = _text(metadata, "fallback_reason", "reviewer_fallback_reason")
     source = _text(metadata, "decision_source")
-    if reason_code in {"execution_provider_contract_unverified", "user_rejected"}:
+    if reason_code in {
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
+        "execution_provider_contract_unverified", "user_rejected", "manual_allow_once_remember_unavailable",
+    }:
         key = reason_code
     elif status == "timed_out" or fallback == "reviewer_timeout":
         key = "reviewer_timeout"
-    elif fallback == "low_confidence":
-        key = "low_confidence"
     elif reason_code == "reviewer_outcome_not_allowed":
         key = "reviewer_outcome_not_allowed"
+    elif fallback == "client_exception":
+        key = "client_exception"
+    elif fallback in _REVIEWER_RESPONSE_ERRORS:
+        key = "reviewer_response_invalid"
+    elif fallback in {"reviewer_payload_missing", "reviewer_payload_invalid"}:
+        key = "reviewer_input_unavailable"
+    elif fallback == "reviewer_redaction_incomplete":
+        key = "reviewer_redaction_incomplete"
+    elif fallback == "reviewer_payload_too_large":
+        key = "reviewer_payload_too_large"
     elif fallback or reason_code == "reviewer_fallback":
         key = "reviewer_fallback"
     elif source.startswith("deterministic_"):
         key = "deterministic_allow"
     elif source == "manual_approval" and status in {"approved", "deterministic_allow"}:
         key = "manual_approval"
+    elif (
+        source == "policy_evaluator"
+        and reason == "policy_allow"
+        and status == "approved"
+    ):
+        key = "policy_allow"
     elif status in _MANUAL_STATUSES:
         key = "manual_required"
     elif status in {"denied", "blocked"}:
@@ -215,12 +282,11 @@ def _reviewer_ui_metadata(
     evidence = (
         host_summary
         if downgraded_allow
-        else _text(
+        else _reason_text(
             merged,
             "evidence_summary",
             "reviewer_reason_summary",
             default=reason,
-            max_length=_REVIEWER_UI_TEXT_MAX_LENGTH,
         )
         if natural_language
         else _host_display_reason(
@@ -230,6 +296,11 @@ def _reviewer_ui_metadata(
             language=language,
         )
     )
+    if facts.action_display is not None:
+        display = facts.action_display
+        merged["tool_category"] = display.category
+        merged["risk_level"] = display.risk_tier
+        merged["action_summary"] = _localized(display.summary, language)
     action_summary = _text(
         merged,
         "action_summary",
@@ -274,12 +345,11 @@ def _reviewer_ui_metadata(
         merged["manual_reason_summary"] = (
             host_summary
             if downgraded_allow
-            else _text(
+            else _reason_text(
                 merged,
                 "manual_reason_summary",
                 "reviewer_reason_summary",
                 default=reason,
-                max_length=_REVIEWER_UI_TEXT_MAX_LENGTH,
             )
             if natural_language
             else evidence
@@ -309,7 +379,13 @@ def _with_host_owned_manual_review_display(
     if not route.requires_manual:
         return dict(metadata), None
     language = _configured_reviewer_display_language()
-    if route.no_auto_allow_reason == "code_parse_error":
+    display = facts.action_display
+    if (route.no_auto_allow_reason == "facts_source_unverified"
+            and display is not None and display.manual_reason):
+        summary = _text({"reason": _localized(display.manual_reason, language)}, "reason",
+                        max_length=_REVIEWER_UI_TEXT_MAX_LENGTH)
+        summary = sanitize_review_ui_value(summary, facts.workspace_root)
+    elif route.no_auto_allow_reason == "code_parse_error":
         summary = _localized(
             (
                 "代码无法解析，静态读写和导入检查未执行，因此需要人工审批。",

@@ -26,6 +26,8 @@ _SAFE_ERRORS = frozenset(
         "upload_timeout",
         "upload_failed",
         "network_error",
+        "auth_required",
+        "publish_forbidden",
         "unauthorized",
         "permission_denied",
         "checksum_required",
@@ -91,6 +93,7 @@ def _request_json(request: PublishRequest) -> str:
             "version_desc": request.version_desc,
             "visibility": request.visibility,
             "force": request.force,
+            "transport_profile": request.transport_profile,
         }
     )
 
@@ -123,6 +126,7 @@ def _safe_error(value: dict | None) -> str | None:
         "http_status",
         "outcome_unknown",
         "retry_after",
+        "message",
     }:
         raise PublishStoreError("invalid_record")
     if not isinstance(value.get("code"), str) or value["code"] not in _SAFE_ERRORS:
@@ -439,6 +443,23 @@ class PublishStore:
         with self._lock:
             return self._record(self._operation(scope, operation_id))
 
+    def discard_uncommitted_draft(self, scope: str, draft_id: str) -> Path | None:
+        """Release only a draft that has never become an upload operation."""
+        with self._transaction():
+            draft = self._db.execute(
+                "SELECT * FROM publish_drafts WHERE scope=? AND draft_id=?", (scope, draft_id),
+            ).fetchone()
+            if draft is None:
+                return None
+            operation = self._db.execute(
+                "SELECT 1 FROM publish_operations WHERE scope=? AND draft_id=?", (scope, draft_id),
+            ).fetchone()
+            if operation:
+                return None
+            artifact = _request(draft["request_json"]).artifact_path
+            self._db.execute("DELETE FROM publish_drafts WHERE scope=? AND draft_id=?", (scope, draft_id))
+            return artifact
+
     def records(self, scope: str, kind: str, local_id: str) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
@@ -448,14 +469,15 @@ class PublishStore:
             ).fetchall()
             return [self._record(row) for row in rows]
 
-    def local_status(self, kind: str, local_id: str) -> str:
+    def local_status(self, kind: str, local_id: str, *, scope: str | None = None) -> str:
         """Workspace asset summary only; never expose account-scoped records or IDs."""
         with self._lock:
             rows = self._db.execute(
                 """SELECT o.execution_status, o.result_json FROM publish_operations o
                 JOIN publish_drafts d USING(draft_id)
-                WHERE d.kind=? AND d.local_id=? ORDER BY o.created_at DESC, o.rowid DESC""",
-                (kind, local_id),
+                WHERE d.kind=? AND d.local_id=? AND (? IS NULL OR o.scope=?)
+                ORDER BY o.created_at DESC, o.rowid DESC""",
+                (kind, local_id, scope, scope),
             ).fetchall()
         completed = [
             json.loads(row["result_json"])

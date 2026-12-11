@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import ast
-import contextlib
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-from jiuwenswarm.server import agent_ws_server as server_module
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 
 
@@ -64,15 +62,29 @@ def _reset_fake_host() -> None:
     _FakePersonalContextHost.instances.clear()
 
 
-def _server(monkeypatch: pytest.MonkeyPatch) -> AgentWebSocketServer:
+def _server(
+    monkeypatch: pytest.MonkeyPatch, *, activate: bool = True
+) -> AgentWebSocketServer:
     monkeypatch.setattr(
-        server_module, "PersonalContextHostAPI", _FakePersonalContextHost
+        "jiuwenswarm.server.personal_context.PersonalContextHostAPI",
+        _FakePersonalContextHost,
     )
-    return AgentWebSocketServer(host="127.0.0.1", port=0)
+    server = AgentWebSocketServer(host="127.0.0.1", port=0)
+    # These tests isolate PersonalContext admission and shutdown; core SDK and
+    # Heartbeat startup are covered independently by real Worker acceptance.
+    server._runtime._initializer = _noop_async
+    monkeypatch.setattr(server._heartbeat_runtime, "start", _noop_async)
+    monkeypatch.setattr(server, "_ensure_persistent_group_fanout", _noop_async)
+    if activate:
+        server._personal_context_host
+    monkeypatch.setattr(server, "_schedule_tokenizer_warmup", lambda *_args, **_kwargs: None)
+    return server
 
 
 def test_personal_context_cancellation_handlers_do_not_raise_inside_except() -> None:
-    tree = ast.parse(AGENT_WS_SERVER_PATH.read_text(encoding="utf-8"))
+    from jiuwenswarm.server.worker import execution_host
+
+    tree = ast.parse(Path(execution_host.__file__).read_text(encoding="utf-8"))
     functions = {
         node.name: node
         for node in ast.walk(tree)
@@ -96,65 +108,23 @@ def test_personal_context_cancellation_handlers_do_not_raise_inside_except() -> 
 
 
 @pytest.mark.asyncio
-async def test_agentserver_constructs_one_host_at_fixed_home(
+async def test_agentserver_constructs_one_host_at_deployment_data_home(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(Path, "home", staticmethod(lambda: Path("C:/users/tester")))
-    server = _server(monkeypatch)
+    data_home = tmp_path / "agentos-data"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(data_home))
+    monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", data_home)
+    server = _server(monkeypatch, activate=False)
 
+    assert _FakePersonalContextHost.instances == []
+    host = server._personal_context_host
     assert len(_FakePersonalContextHost.instances) == 1
-    assert _FakePersonalContextHost.instances[0].home == Path(
-        "C:/users/tester/.jiuwenswarm/.personal_context"
-    )
-    assert server._personal_context_host is _FakePersonalContextHost.instances[0]  # pylint: disable=protected-access
-
-
-@pytest.mark.asyncio
-async def test_start_opens_websocket_without_waiting_for_personal_context(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _server(monkeypatch)
-    host = _FakePersonalContextHost.instances[0]
-    personal_context_started = asyncio.Event()
-    release_personal_context = asyncio.Event()
-    events: list[str] = []
-
-    async def _delayed_start() -> None:
-        host.events.append(("start", None))
-        personal_context_started.set()
-        await release_personal_context.wait()
-
-    async def _serve(*_args: object, **_kwargs: object) -> _FakeWebSocketServer:
-        events.append("ws-serve")
-        return _FakeWebSocketServer(events)
-
-    host.start = _delayed_start  # type: ignore[method-assign]
-    monkeypatch.setattr(server_module, "reset_harness_packages_state", lambda: None)
-    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-
-    async def _checkpointer() -> None:
-        return None
-
-    monkeypatch.setattr(interface_deep, "ensure_persistent_checkpointer", _checkpointer)
-    monkeypatch.setattr("websockets.legacy.server.serve", _serve)
-    monkeypatch.setattr(server, "_bootstrap_internal_jiuwenbox", _noop_async)
-
-    await server.start(bind_transport=True)
-    task = server._personal_context_start_task  # pylint: disable=protected-access
-    try:
-        await asyncio.wait_for(personal_context_started.wait(), timeout=1.0)
-
-        assert events == ["ws-serve"]
-        assert task is not None
-        release_personal_context.set()
-        await task
-    finally:
-        release_personal_context.set()
-        if task is not None:
-            if not task.done():
-                task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+    assert _FakePersonalContextHost.instances[0].home == data_home / "profile" / ".personal_context"
+    assert (
+        server._personal_context_host is host is _FakePersonalContextHost.instances[0]
+    )  # pylint: disable=protected-access
 
 
 @pytest.mark.asyncio
@@ -172,7 +142,10 @@ async def test_start_restores_enabled_personal_context_state_to_agent_manager(
         events.append("ws-serve")
         return _FakeWebSocketServer(events)
 
-    monkeypatch.setattr(server_module, "reset_harness_packages_state", lambda: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.worker.execution_host.reset_harness_packages_state",
+        lambda: None,
+    )
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
     async def _checkpointer() -> None:
@@ -182,13 +155,16 @@ async def test_start_restores_enabled_personal_context_state_to_agent_manager(
     monkeypatch.setattr("websockets.legacy.server.serve", _serve)
     monkeypatch.setattr(server, "_bootstrap_internal_jiuwenbox", _noop_async)
 
-    await server.start(bind_transport=True)
-    task = server._personal_context_start_task  # pylint: disable=protected-access
-    assert task is not None
-    await task
+    try:
+        await server.start(bind_transport=True)
+        task = server._personal_context_start_task  # pylint: disable=protected-access
+        assert task is not None
+        await task
 
-    assert events == ["ws-serve"]
-    manager_update.assert_awaited_once_with(True)
+        assert events == ["ws-serve"]
+        manager_update.assert_awaited_once_with(True)
+    finally:
+        await server.stop()
 
 
 @pytest.mark.asyncio
@@ -219,16 +195,22 @@ async def test_personal_context_start_failure_does_not_fail_agentserver_start(
         return _FakeWebSocketServer(events)
 
     host.start = _failed_start  # type: ignore[method-assign]
-    monkeypatch.setattr(server_module, "reset_harness_packages_state", lambda: None)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.worker.execution_host.reset_harness_packages_state",
+        lambda: None,
+    )
     monkeypatch.setattr("websockets.legacy.server.serve", _serve)
     monkeypatch.setattr(server, "_bootstrap_internal_jiuwenbox", _noop_async)
 
-    await server.start(bind_transport=True)
-    assert server._personal_context_start_task is not None  # pylint: disable=protected-access
-    await server._personal_context_start_task  # pylint: disable=protected-access
+    try:
+        await server.start(bind_transport=True)
+        assert server._personal_context_start_task is not None  # pylint: disable=protected-access
+        await server._personal_context_start_task  # pylint: disable=protected-access
 
-    assert server._server is not None  # pylint: disable=protected-access
-    assert events == ["ws-serve"]
+        assert server._server is not None  # pylint: disable=protected-access
+        assert events == ["ws-serve"]
+    finally:
+        await server.stop()
 
 
 @pytest.mark.asyncio

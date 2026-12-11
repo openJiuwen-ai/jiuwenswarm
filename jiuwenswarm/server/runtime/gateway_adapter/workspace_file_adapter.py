@@ -27,6 +27,8 @@ import logging
 import mimetypes
 import os
 import stat
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Final
 
@@ -42,7 +44,10 @@ from jiuwenswarm.server.runtime.attachments.media_attachments import (
     discard_session_upload,
     normalize_chat_media_attachments,
 )
-from jiuwenswarm.server.runtime.attachments.upload_storage import unique_upload_path
+from jiuwenswarm.server.runtime.attachments.upload_storage import (
+    atomic_write_unique,
+    unique_upload_path,
+)
 from jiuwenswarm.server.runtime.gateway_adapter.base import (
     GatewayAdapter,
     build_error_response,
@@ -63,6 +68,105 @@ _IMAGE_EXTENSIONS: Final[frozenset[str]] = frozenset(
 _SELECT_IMAGE_MAX_BYTES: Final[int] = 4 * 1024 * 1024
 # Keep base64 + E2A envelope well below the internal 8 MiB frame limit.
 _VERIFIED_DOWNLOAD_CHUNK_MAX_BYTES: Final[int] = 512 * 1024
+#: workspace.download 走 E2A content_b64 的原始字节上限（与 Gateway
+#: ``E2A_PAYLOAD_MAX_BYTES`` 对齐）。更大文件改签发 verified download token，
+#: 由 ``/file-api/download`` 分块拉取，避免单帧 PayloadTooBig 打断内部 WS。
+_WORKSPACE_E2A_INLINE_MAX_BYTES: Final[int] = 4 * 1024 * 1024
+_WORKSPACE_DOWNLOAD_TOKEN_TTL_SECONDS: Final[int] = 600
+
+
+def _workspace_e2a_inline_max_bytes() -> int:
+    try:
+        from agent_gateway.routing.agent_http_bridge import E2A_PAYLOAD_MAX_BYTES
+
+        return int(E2A_PAYLOAD_MAX_BYTES)
+    except Exception:  # noqa: BLE001
+        return _WORKSPACE_E2A_INLINE_MAX_BYTES
+
+
+def _workspace_download_response(
+    service: Any,
+    relative_path: Any,
+    *,
+    session_id: str,
+    user_id: str,
+) -> dict[str, Any]:
+    """小文件 inline base64；超过 E2A 安全上限则签发 verified download token。"""
+    blob = service.download_payload(relative_path)
+    content = blob.get("content") or b""
+    if not isinstance(content, (bytes, bytearray)):
+        content = bytes(content)
+    filename = str(blob.get("filename") or "download.bin")
+    content_type = str(blob.get("content_type") or "application/octet-stream")
+    size_bytes = len(content)
+    inline_max = _workspace_e2a_inline_max_bytes()
+    if size_bytes <= inline_max:
+        return {
+            "filename": filename,
+            "content_type": content_type,
+            "size_bytes": size_bytes,
+            "content_b64": base64.b64encode(content).decode("ascii"),
+        }
+
+    from jiuwenswarm.common.file_download_token import build_verified_asset_download_info
+    from jiuwenswarm.common.verified_download_assets import (
+        get_verified_download_asset_owner,
+    )
+
+    owner = get_verified_download_asset_owner()
+    expires_at = time.time() + _WORKSPACE_DOWNLOAD_TOKEN_TTL_SECONDS
+    # 目录 zip / 已读入内存的内容：落临时文件再 stage；普通文件可 reference。
+    source_path: Path | None = None
+    try:
+        rel = str(relative_path or "").strip()
+        if rel:
+            candidate = service.resolve(rel)
+            if candidate.is_file() and candidate.stat().st_size == size_bytes:
+                source_path = candidate
+    except Exception:  # noqa: BLE001
+        source_path = None
+
+    if source_path is not None:
+        asset = owner.stage(
+            source_path,
+            file_name=filename,
+            expires_at=0,
+            reference_only=True,
+        )
+    else:
+        suffix = Path(filename).suffix[:32] or ".bin"
+        fd, tmp_name = tempfile.mkstemp(prefix="ws-dl-", suffix=suffix)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+            asset = owner.stage(
+                Path(tmp_name),
+                file_name=filename,
+                expires_at=expires_at,
+            )
+        finally:
+            # G.FIO.04：mkstemp 产物必须 os.unlink（静态规则不认 Path.unlink）。
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+
+    try:
+        info = build_verified_asset_download_info(
+            asset,
+            filename,
+            session_id=session_id,
+            user_id=user_id,
+        )
+        owner.commit(asset)
+    except Exception:
+        owner.revoke(asset)
+        raise
+    return {
+        "filename": filename,
+        "content_type": content_type,
+        "size_bytes": size_bytes,
+        "download_token": info["download_token"],
+        "download_url": info["download_url"],
+    }
 
 
 def _parse_optional_str(params: dict[str, Any], key: str) -> str | None:
@@ -114,12 +218,47 @@ class WorkspaceFileAdapter(GatewayAdapter):
             ReqMethod.FILE_IMPORT_URL.value,
             ReqMethod.FILE_UPLOAD_CHUNK.value,
             ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK.value,
+            ReqMethod.FILE_READ_UPLOAD_CHUNK.value,
             ReqMethod.IM_FILE_PERSIST.value,
+            ReqMethod.WORKSPACE_TREE.value,
+            ReqMethod.WORKSPACE_PREVIEW.value,
+            ReqMethod.WORKSPACE_USAGE.value,
+            ReqMethod.WORKSPACE_ENTRIES_DELETE.value,
+            ReqMethod.WORKSPACE_DOWNLOAD.value,
         }
     )
 
     async def handle(self, request: AgentRequest) -> AgentResponse:
         method = request.req_method
+        if method is not None and method.value.startswith("workspace."):
+            return await self._handle_workspace(request)
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise() and method in {ReqMethod.MEDIA_PERSIST, ReqMethod.DOCUMENT_PERSIST}:
+            from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+            root = TenantContext.current_tenant_root()
+            params = request.params or {}
+            for field in ("media_items", "documents"):
+                for item in params.get(field) or []:
+                    if not isinstance(item, dict):
+                        continue
+                    for key in ("path", "original_path"):
+                        raw_path = item.get(key)
+                        if not raw_path:
+                            continue
+                        outside = (
+                            root is None
+                            or not Path(raw_path).resolve().is_relative_to(
+                                root.resolve()
+                            )
+                        )
+                        if outside:
+                            return build_error_response(
+                                request,
+                                "attachment outside tenant workspace",
+                                code="FORBIDDEN",
+                            )
         if method == ReqMethod.MEDIA_PERSIST:
             return await self._handle_media_persist(request)
         if method == ReqMethod.MEDIA_DISCARD:
@@ -138,12 +277,107 @@ class WorkspaceFileAdapter(GatewayAdapter):
             return await self._handle_upload_chunk(request)
         if method == ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK:
             return await self._handle_verified_download_chunk(request)
+        if method == ReqMethod.FILE_READ_UPLOAD_CHUNK:
+            return await self._handle_read_upload_chunk(request)
         if method == ReqMethod.IM_FILE_PERSIST:
             return await self._handle_im_file_persist(request)
         return build_error_response(
             request,
             f"unsupported method: {method}",
             code="BAD_REQUEST",
+        )
+
+    async def _handle_workspace(self, request: AgentRequest) -> AgentResponse:
+        from jiuwenswarm.enterprise.capabilities.workspace.service import (
+            WorkspaceError,
+            WorkspaceService,
+        )
+        from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+            get_cached_used,
+            mark_usage_active,
+            measure_and_cache,
+        )
+        from jiuwenswarm.common.utils import get_multi_tenant_user_workspace_dir
+        from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+        params = request.params if isinstance(request.params, dict) else {}
+        service = WorkspaceService(get_multi_tenant_user_workspace_dir())
+
+        def _force_refresh(raw_params: dict[str, Any]) -> bool:
+            # HTTP query ``force_refresh=1`` 经 Gateway _coerce_query_value 会变成 int 1。
+            raw = raw_params.get("force_refresh")
+            if raw is True or raw == 1:
+                return True
+            if isinstance(raw, str) and raw.strip().lower() in {"1", "true", "yes", "on"}:
+                return True
+            return False
+
+        def _resolve_used_bytes() -> int:
+            group_id, bot_id, user_id = TenantAgentPool.extract_triple(request)
+            root = service.tenant_root
+            if _force_refresh(params):
+                return measure_and_cache(
+                    root, user_id=user_id, group_id=group_id, bot_id=bot_id
+                )
+            mark_usage_active(root, user_id=user_id, group_id=group_id, bot_id=bot_id)
+            return get_cached_used(root)
+
+        def execute():
+            if request.req_method == ReqMethod.WORKSPACE_TREE:
+                return service.list_tree(params.get("relative_path"))
+            if request.req_method == ReqMethod.WORKSPACE_PREVIEW:
+                # 与 Gateway parse_preview_max_bytes 对齐：缺省 512KiB / 硬顶 1MiB；
+                # 非法值抛 ValueError → 上层映射为 BAD_REQUEST。
+                raw_max = params.get("max_bytes")
+                if raw_max is None or raw_max == "":
+                    limit = 512 * 1024
+                else:
+                    if isinstance(raw_max, bool):
+                        raise ValueError("max_bytes must be a positive integer")
+                    try:
+                        limit = int(raw_max)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("max_bytes must be a positive integer") from exc
+                    if limit <= 0:
+                        raise ValueError("max_bytes must be a positive integer")
+                limit = min(limit, 1024 * 1024)
+                return service.preview_file(params.get("relative_path"), max_bytes=limit)
+            if request.req_method == ReqMethod.WORKSPACE_ENTRIES_DELETE:
+                paths = params.get("relative_paths")
+                if not isinstance(paths, list):
+                    raise ValueError("relative_paths must be a list")
+                data = service.delete_entries(paths)
+                # 删除会改磁盘占用：必须重新 du 并回写缓存，否则 Gateway
+                # upsert_usage_cache 会一直沿用删前用量（对齐 !7494 语义）。
+                group_id, bot_id, user_id = TenantAgentPool.extract_triple(request)
+                used = measure_and_cache(
+                    service.tenant_root,
+                    user_id=user_id,
+                    group_id=group_id,
+                    bot_id=bot_id,
+                )
+                data = {**data, "used_bytes": used}
+                return data
+            if request.req_method == ReqMethod.WORKSPACE_DOWNLOAD:
+                _gid, _bid, uid = TenantAgentPool.extract_triple(request)
+                return _workspace_download_response(
+                    service,
+                    params.get("relative_path"),
+                    session_id=str(request.session_id or ""),
+                    user_id=str(uid or ""),
+                )
+            # usage：按设计只回 used_bytes；limit/status 由 Gateway 现算。
+            return {"used_bytes": _resolve_used_bytes()}
+
+        try:
+            payload = await asyncio.to_thread(execute)
+        except WorkspaceError as exc:
+            return build_error_response(request, exc.message, code=exc.code)
+        except (ValueError, TypeError):
+            return build_error_response(request, "invalid workspace request", code="BAD_REQUEST")
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload=payload, metadata=request.metadata,
         )
 
     async def _handle_media_persist(self, request: AgentRequest) -> AgentResponse:
@@ -377,9 +611,9 @@ class WorkspaceFileAdapter(GatewayAdapter):
         workspace = get_agent_workspace_dir()
         base_dir = workspace / f"{platform}_files" / "downloads" / category
         try:
-            base_dir.mkdir(parents=True, exist_ok=True)
-            target = unique_upload_path(base_dir / filename)
-            target.write_bytes(content)
+            # 独占创建（O_EXCL）完成同名去重：check-then-write 在并发同名请求
+            # 下会相互覆盖（atomic_write_unique 关闭该竞态窗口）。
+            target = atomic_write_unique(base_dir / filename, content)
         except OSError as exc:
             logger.exception("[WorkspaceFileAdapter] im.file_persist write failed: %s", exc)
             return build_error_response(request, f"failed to persist attachment: {exc}", code="INTERNAL_ERROR")
@@ -435,8 +669,12 @@ class WorkspaceFileAdapter(GatewayAdapter):
             return build_error_response(request, "path_outside_workspace", code="BAD_REQUEST")
         try:
             if not resolved_path:
-                target = unique_upload_path(target)
-            await asyncio.to_thread(_append_upload_chunk, target, chunk)
+                # 首块用独占创建（O_EXCL）认领同名去重槽位：并发首块
+                # check-then-write 会写进同一路径互相覆盖。后续块 append 到
+                # 本上传已认领的 resolved_path，无同名竞态。
+                target = await asyncio.to_thread(atomic_write_unique, target, chunk)
+            else:
+                await asyncio.to_thread(_append_upload_chunk, target, chunk)
             size = target.stat().st_size
         except OSError as exc:
             logger.warning("[WorkspaceFileAdapter] file.upload_chunk write failed: %s", exc)
@@ -449,11 +687,35 @@ class WorkspaceFileAdapter(GatewayAdapter):
             metadata=request.metadata,
         )
 
+    async def _handle_read_upload_chunk(self, request: AgentRequest) -> AgentResponse:
+        from jiuwenswarm.server.runtime.attachments.upload_storage import (
+            UPLOAD_READ_CHUNK_BYTES, read_session_upload_chunk,
+        )
+
+        params = request.params or {}
+        try:
+            payload = await asyncio.to_thread(
+                read_session_upload_chunk, request.session_id or "", str(params.get("path") or ""),
+                int(params.get("offset", 0)), int(params.get("limit", UPLOAD_READ_CHUNK_BYTES)),
+            )
+        except PermissionError:
+            return build_error_response(request, "upload access denied", code="FORBIDDEN")
+        except FileNotFoundError:
+            return build_error_response(request, "upload not found", code="NOT_FOUND")
+        except (ValueError, TypeError):
+            return build_error_response(request, "invalid upload request", code="BAD_REQUEST")
+        except OSError:
+            return build_error_response(request, "upload is unavailable", code="FORBIDDEN")
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload=payload, metadata=request.metadata,
+        )
+
     async def _handle_verified_download_chunk(
         self,
         request: AgentRequest,
     ) -> AgentResponse:
-        """Validate and read one bounded Smart Approval sealed-asset chunk."""
+        """Validate and read one bounded authorized-file chunk."""
         params = request.params if isinstance(request.params, dict) else {}
         token = str(params.get("token") or "").strip()
         try:
@@ -487,6 +749,13 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 code="FORBIDDEN",
             )
 
+        from jiuwenswarm.enterprise import is_enterprise
+        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+        tenant_key = TenantContext.current_tenant_key()
+        if is_enterprise() and (not tenant_key or payload.get("tenant_key") != tenant_key):
+            return build_error_response(request, "download context mismatch", code="FORBIDDEN")
+
         try:
             claimed_size = int(payload.get("size"))
         except (TypeError, ValueError):
@@ -495,7 +764,8 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 "verified asset claims are invalid",
                 code="FORBIDDEN",
             )
-        if claimed_size < 0 or offset > claimed_size:
+        reference_only = payload.get("exp") == 0
+        if claimed_size < 0 or (not reference_only and offset > claimed_size):
             return build_error_response(
                 request,
                 "verified asset range is invalid",
@@ -508,11 +778,19 @@ class WorkspaceFileAdapter(GatewayAdapter):
         try:
             file_descriptor = os.open(file_path, flags, 0o400)
             file_stat = os.fstat(file_descriptor)
+            if reference_only:
+                claimed_size = file_stat.st_size
             if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size != claimed_size:
                 return build_error_response(
                     request,
                     "verified asset changed after authorization",
                     code="FORBIDDEN",
+                )
+            if offset > claimed_size:
+                return build_error_response(
+                    request,
+                    "verified asset range is invalid",
+                    code="BAD_REQUEST",
                 )
             os.lseek(file_descriptor, offset, os.SEEK_SET)
             data = os.read(file_descriptor, min(limit, claimed_size - offset))
@@ -527,7 +805,9 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 os.close(file_descriptor)
 
         name = Path(str(payload.get("name") or "download")).name or "download"
-        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        from jiuwenswarm.common.file_download_token import guess_download_mime_type
+
+        mime_type = guess_download_mime_type(name)
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
@@ -555,6 +835,24 @@ class WorkspaceFileAdapter(GatewayAdapter):
         params = request.params if isinstance(request.params, dict) else {}
         raw_files = params.get("files")
         overwrite = bool(params.get("overwrite", False))
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if is_enterprise():
+            from jiuwenswarm.server.runtime.attachments.obs_attachments import import_obs_files
+            from jiuwenswarm.enterprise.capabilities.workspace.quota import WorkspaceQuotaExceeded
+
+            try:
+                imported = await asyncio.to_thread(import_obs_files, request)
+            except WorkspaceQuotaExceeded:
+                return build_error_response(request, "WORKSPACE_QUOTA_EXCEEDED", code="WORKSPACE_QUOTA_EXCEEDED")
+            except (ValueError, OSError):
+                return build_error_response(request, "invalid attachment import", code="BAD_REQUEST")
+            except Exception:
+                return build_error_response(request, "object store unavailable", code="SERVICE_UNAVAILABLE")
+            return AgentResponse(
+                request_id=request.request_id, channel_id=request.channel_id,
+                ok=True, payload={"files": imported}, metadata=request.metadata,
+            )
         if not isinstance(raw_files, list):
             return build_error_response(
                 request, "files must be a list", code="BAD_REQUEST"
@@ -595,39 +893,117 @@ def _append_upload_chunk(target: Path, chunk: bytes) -> None:
 
 def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[str, Any]:
     """下载单个外部 url 文件到注入 workspace 并返回带本地 path 的元数据。"""
-    import mimetypes as _mimetypes
+    import ipaddress
+    import urllib.parse
     import urllib.request
 
     file_url = str(item.get("url") or item.get("uri") or "").strip()
     if not file_url:
         raise ValueError("missing url for file import")
-    fallback_name = "download"
-    try:
-        fallback_name = Path(file_url.split("?")[0]).name or "download"
-    except (ValueError, IndexError):
-        pass
-    filename = str(
-        item.get("name") or item.get("filename") or fallback_name
-    ).strip() or "download"
 
-    workspace_dir = get_agent_workspace_dir()
+    def validate_url(url: str) -> None:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("file import url must use http or https")
+        if parsed.username or parsed.password:
+            raise ValueError("file import url must not contain credentials")
+        host = parsed.hostname.strip("[]").rstrip(".").lower()
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            try:
+                import socket
+
+                addresses = [
+                    ipaddress.ip_address(info[4][0])
+                    for info in socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+                ]
+            except (OSError, ValueError) as exc:
+                raise ValueError("file import url host could not be resolved") from exc
+        if not addresses or any(
+            not address.is_global or address.is_loopback or address.is_private
+            or address.is_link_local or address.is_multicast or address.is_reserved
+            or address.is_unspecified
+            for address in addresses
+        ):
+            raise ValueError("file import url must target a public network address")
+
+    validate_url(file_url)
+
+    class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            validate_url(newurl)
+            allowed = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if allowed is None:
+                raise ValueError("file import redirect target is not allowed")
+            return allowed
+
+    fallback_name = Path(urllib.parse.unquote(urllib.parse.urlparse(file_url).path)).name
+    raw_filename = str(
+        item.get("name") or item.get("filename") or fallback_name or "download"
+    ).strip()
+    if Path(raw_filename).name != raw_filename or raw_filename in {"", ".", ".."}:
+        raise ValueError("file import name must be a plain file name")
+    if any(character in raw_filename for character in ("/", "\\", "\x00")):
+        raise ValueError("file import name must be a plain file name")
+    filename = raw_filename
+
+    workspace_dir = get_agent_workspace_dir().resolve()
     workspace_dir.mkdir(parents=True, exist_ok=True)
     target = workspace_dir / filename if overwrite else unique_upload_path(workspace_dir / filename)
+    if target.parent != workspace_dir or target.is_symlink():
+        raise ValueError("file import target must stay inside the workspace")
 
     req = urllib.request.Request(file_url, headers={"User-Agent": "jiuwenswarm-agent"})
-    with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
-        with open(target, "wb") as out:
-            while True:
-                chunk = upstream.read(65536)
-                if not chunk:
-                    break
-                out.write(chunk)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SafeRedirectHandler())
+    temp_name: str | None = None
+    created_target = False
+    try:
+        # The safe handler rejects private/redirected schemes before urllib
+        # creates a second request. Failures remove only files created by this
+        # call, so an existing target is never deleted.
+        with opener.open(req, timeout=60) as upstream:
+            if overwrite:
+                descriptor, temp_name = tempfile.mkstemp(
+                    dir=workspace_dir, prefix=f".{filename}.", suffix=".part"
+                )
+                with os.fdopen(descriptor, "wb") as out:
+                    while True:
+                        chunk = upstream.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            else:
+                with open(target, "xb") as out:
+                    created_target = True
+                    while True:
+                        chunk = upstream.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+        if temp_name is not None:
+            os.replace(temp_name, target)
+            temp_name = None
+    except Exception:
+        if created_target:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        # G.FIO.04: remove the exact filename returned by mkstemp directly.
+        if temp_name is not None and os.path.exists(temp_name):
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
     size = 0
     try:
         size = target.stat().st_size
     except OSError:
         pass
-    mime_type, _ = _mimetypes.guess_type(target.name)
+    mime_type, _ = mimetypes.guess_type(target.name)
     return {
         **item,
         "path": str(target),

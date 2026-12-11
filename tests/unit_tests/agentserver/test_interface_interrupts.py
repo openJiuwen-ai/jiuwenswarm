@@ -4,19 +4,30 @@
 
 from __future__ import annotations
 
-import pytest
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
+from e2a.constants import (
+    E2A_CANCEL_SOURCE_CLIENT_DISCONNECT,
+    E2A_INTERNAL_CANCEL_SOURCE_KEY,
+)
+
+from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
 from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
 from jiuwenswarm.server.runtime.agent_adapter.interface import (
     _is_ask_user_answer_resume,
     _should_record_user_history,
 )
-from jiuwenswarm.common.e2a.constants import (
-    E2A_CANCEL_SOURCE_CLIENT_DISCONNECT,
-    E2A_INTERNAL_CANCEL_SOURCE_KEY,
-)
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.runtime.session.model import (
+    TEAM_PAUSE_FENCE_GENERATION_PARAM,
+    TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM,
+)
+
+test_logger = logging.getLogger("tests.interface_interrupts")
 
 
 class _InterruptHarness(JiuWenSwarm):
@@ -33,12 +44,32 @@ class _FakeTeamManager:
         self.pause_result = pause_result
         self.cancel_result = cancel_result
         self.pause_calls: list[tuple[str, str]] = []
+        self.pause_fences: list[tuple[int | None, frozenset[str] | None]] = []
         self.cancel_calls: list[tuple[str, str]] = []
         self.cancel_dispositions: list[str | None] = []
+        self.broadcast_events: list[dict] = []
 
-    async def pause_session_runtime(self, session_id: str, reason: str = "") -> bool:
+    async def pause_session_runtime(
+        self,
+        session_id: str,
+        reason: str = "",
+        *,
+        generation: int | None = None,
+        expected_request_ids: frozenset[str] | None = None,
+    ) -> PauseSessionResult:
         self.pause_calls.append((session_id, reason))
-        return self.pause_result
+        self.pause_fences.append((generation, expected_request_ids))
+        if self.pause_result:
+            return PauseSessionResult(
+                work_stopped=True,
+                resumable=True,
+                outcome="parked",
+            )
+        return PauseSessionResult(
+            work_stopped=False,
+            resumable=False,
+            outcome="failed",
+        )
 
     async def cancel_session_runtime(
         self,
@@ -50,6 +81,61 @@ class _FakeTeamManager:
         self.cancel_calls.append((session_id, reason))
         self.cancel_dispositions.append(workflow_disposition)
         return self.cancel_result
+
+    async def broadcast_event(
+        self,
+        session_id: str,
+        event: dict,
+        *,
+        channel_id: str | None = None,
+    ) -> bool:
+        self.broadcast_events.append(event)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_external_interrupt_keeps_stream_consumer_for_aborted_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claw = _InterruptHarness()
+    response = AgentResponse(
+        request_id="req-cancel",
+        channel_id="web",
+        payload={
+            "event_type": "chat.interrupt_result",
+            "intent": "cancel",
+            "success": True,
+            "message": "已请求取消 External Harness 任务",
+        },
+    )
+    adapter = SimpleNamespace(
+        process_interrupt=AsyncMock(return_value=response),
+        is_external_harness_session=lambda session_id: session_id == "external-session",
+    )
+    monkeypatch.setattr(claw, "_ensure_adapter", lambda mode=None: adapter)
+    monkeypatch.setattr(claw, "_adapter_mode_for_request", lambda request: "deep")
+    monkeypatch.setattr(
+        claw.session_manager_for_test,
+        "cancel_session_task",
+        AsyncMock(side_effect=AssertionError("External stream consumer must remain")),
+    )
+    monkeypatch.setattr(
+        claw,
+        "_cancel_team_work_for_session",
+        AsyncMock(side_effect=AssertionError("External cancel must not use team cleanup")),
+    )
+    request = AgentRequest(
+        request_id="req-cancel",
+        channel_id="web",
+        session_id="external-session",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"intent": "cancel", "mode": "agent"},
+    )
+
+    result = await claw.process_interrupt_for_test(request)
+
+    assert result is response
+    adapter.process_interrupt.assert_awaited_once_with(request)
 
 
 def _build_team_interrupt_request(
@@ -111,19 +197,31 @@ async def test_team_interrupt_pause_like_intents_use_team_manager(
 
     response = await claw.process_interrupt_for_test(_build_team_interrupt_request(intent))
 
-    assert response.payload == {
-        "event_type": "chat.interrupt_result",
-        "intent": intent,
-        "success": True,
-        "message": expected_message,
-    }
-    assert cancelled == [("team-session-1", f"interrupt(intent={intent}): ", 5.0)]
     if intent == "pause":
+        assert response.payload == {
+            "event_type": "chat.interrupt_result",
+            "intent": intent,
+            "success": True,
+            "message": expected_message,
+            "work_stopped": True,
+            "resumable": True,
+            "outcome": "parked",
+            "has_active_task": True,
+        }
         assert fake_manager.pause_calls == [("team-session-1", f"interrupt(intent={intent}): ")]
+        # No Runtime fence injection on this legacy path: unfenced pause.
+        assert fake_manager.pause_fences == [(None, None)]
         assert fake_manager.cancel_calls == []
     else:
+        assert response.payload == {
+            "event_type": "chat.interrupt_result",
+            "intent": intent,
+            "success": True,
+            "message": expected_message,
+        }
         assert fake_manager.cancel_calls == [("team-session-1", f"interrupt(intent={intent}): ")]
         assert fake_manager.pause_calls == []
+    assert cancelled == [("team-session-1", f"interrupt(intent={intent}): ", 5.0)]
 
 
 @pytest.mark.asyncio
@@ -163,6 +261,153 @@ async def test_team_interrupt_resume_is_ack_only(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
+async def test_team_pause_leaves_terminal_delivery_to_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The adapter must not duplicate Runtime's Session completion broadcast."""
+    claw = _InterruptHarness()
+    fake_manager = _FakeTeamManager(pause_result=True)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_manager,
+    )
+    monkeypatch.setattr(
+        claw.session_manager_for_test,
+        "cancel_session_task",
+        AsyncMock(),
+    )
+
+    response = await claw.process_interrupt_for_test(_build_team_interrupt_request("pause"))
+
+    assert response.payload["success"] is True
+    assert fake_manager.broadcast_events == []
+    test_logger.info("Team adapter returned pause success without a duplicate waiter frame")
+
+
+@pytest.mark.asyncio
+async def test_team_pause_failure_does_not_broadcast_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed pause leaves state unchanged; no terminal frame may be emitted."""
+    claw = _InterruptHarness()
+    fake_manager = _FakeTeamManager(pause_result=False)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_manager,
+    )
+    monkeypatch.setattr(
+        claw.session_manager_for_test,
+        "cancel_session_task",
+        AsyncMock(),
+    )
+
+    await claw.process_interrupt_for_test(_build_team_interrupt_request("pause"))
+
+    assert fake_manager.broadcast_events == []
+
+
+@pytest.mark.asyncio
+async def test_team_pause_fence_refusal_skips_session_task_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fence-refused pause must not cancel the session's newer-round tasks.
+
+    The fence exists precisely because a round admitted after the snapshot
+    may already own the session; a session-keyed task cancel would kill its
+    work, so the refusal path leaves cleanup to the newer round.
+    """
+    claw = _InterruptHarness()
+    fake_manager = _FakeTeamManager(pause_result=False)
+    cancelled: list[tuple[str, str, float | None]] = []
+
+    async def _fake_cancel_session_task(
+        session_id: str,
+        reason: str = "",
+        wait_timeout: float | None = None,
+    ) -> None:
+        cancelled.append((session_id, reason, wait_timeout))
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_manager,
+    )
+    monkeypatch.setattr(claw.session_manager_for_test, "cancel_session_task", _fake_cancel_session_task)
+
+    request = _build_team_interrupt_request("pause")
+    request.params[TEAM_PAUSE_FENCE_GENERATION_PARAM] = 2
+    request.params[TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM] = ["req-round-16"]
+
+    response = await claw.process_interrupt_for_test(request)
+
+    assert response.payload["success"] is False
+    assert fake_manager.pause_fences == [(2, frozenset({"req-round-16"}))]
+    assert cancelled == []
+
+
+@pytest.mark.asyncio
+async def test_team_pause_empty_fence_keeps_round_check_armed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty fence list still arms the round check with an empty set.
+
+    Empty means nothing was live when the Runtime snapshotted, so any active
+    round is newer and must be refused — the fence must not degrade to an
+    unfenced pause that skips the check entirely.
+    """
+    claw = _InterruptHarness()
+    fake_manager = _FakeTeamManager(pause_result=False)
+    cancelled: list[tuple[str, str, float | None]] = []
+
+    async def _fake_cancel_session_task(
+        session_id: str,
+        reason: str = "",
+        wait_timeout: float | None = None,
+    ) -> None:
+        cancelled.append((session_id, reason, wait_timeout))
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_manager,
+    )
+    monkeypatch.setattr(claw.session_manager_for_test, "cancel_session_task", _fake_cancel_session_task)
+
+    request = _build_team_interrupt_request("pause")
+    request.params[TEAM_PAUSE_FENCE_GENERATION_PARAM] = 7
+    request.params[TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM] = []
+
+    response = await claw.process_interrupt_for_test(request)
+
+    assert response.payload["success"] is False
+    assert fake_manager.pause_fences == [(7, frozenset())]
+    assert cancelled == []
+
+
+@pytest.mark.asyncio
+async def test_team_cancel_does_not_broadcast_pause_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel goes through its own teardown path; no pause terminal frame."""
+    claw = _InterruptHarness()
+    fake_manager = _FakeTeamManager(cancel_result=True)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda channel_id=None: fake_manager,
+    )
+    monkeypatch.setattr(
+        claw.session_manager_for_test,
+        "cancel_session_task",
+        AsyncMock(),
+    )
+
+    await claw.process_interrupt_for_test(_build_team_interrupt_request("cancel"))
+
+    assert fake_manager.broadcast_events == []
+
+
+@pytest.mark.asyncio
 async def test_code_team_interrupt_uses_team_manager_without_team_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -196,6 +441,10 @@ async def test_code_team_interrupt_uses_team_manager_without_team_flag(
         "intent": "pause",
         "success": True,
         "message": "团队已暂停",
+        "work_stopped": True,
+        "resumable": True,
+        "outcome": "parked",
+        "has_active_task": True,
     }
     assert cancelled == [("team-session-1", "interrupt(intent=pause): ", 5.0)]
     assert fake_manager.pause_calls == [("team-session-1", "interrupt(intent=pause): ")]
@@ -219,6 +468,15 @@ async def test_team_cancel_workflow_disposition_from_cancel_source(
     metadata: dict | None,
     expected_disposition: str,
 ) -> None:
+    from jiuwenswarm.server.runtime import team_recovery
+
+    recovery_stops = []
+
+    def stop_recovery(session_id, reason):
+        recovery_stops.append((session_id, reason))
+        return False
+
+    monkeypatch.setattr(team_recovery, "stop", stop_recovery)
     claw = _InterruptHarness()
     fake_manager = _FakeTeamManager(cancel_result=True)
 
@@ -247,6 +505,9 @@ async def test_team_cancel_workflow_disposition_from_cancel_source(
     assert response.payload["success"] is True
     assert fake_manager.cancel_calls == [("team-session-1", "interrupt(intent=cancel): ")]
     assert fake_manager.cancel_dispositions == [expected_disposition]
+    assert recovery_stops == (
+        [("team-session-1", "cancelled")] if expected_disposition == "stop" else []
+    )
 
 
 def test_is_ask_user_answer_resume_identifies_ask_user_interrupt_answer_payload():
@@ -316,7 +577,12 @@ async def test_deliver_control_input_persists_ask_user_answer_with_original_requ
     monkeypatch.setattr(claw, "_build_inputs", _fake_build_inputs)
 
     # 替身 reconcile_session_mcp：no-op。
-    async def _fake_reconcile(_sid, _mcp, *, model_name=None, history_before_request_id=None):
+    async def _fake_reconcile(
+        _sid, _mcp, *, model_name=None, history_before_request_id=None,
+        execution_request=None,
+        retain_moa_snapshot=False, model_selection=None, moa_enabled=None, moa_can_access=None,
+    ):
+        assert retain_moa_snapshot is True
         return None
     monkeypatch.setattr(claw, "reconcile_session_mcp", _fake_reconcile)
 
@@ -395,7 +661,12 @@ def _build_control_input_harness(claw: _InterruptHarness, monkeypatch: pytest.Mo
     """
     monkeypatch.setattr(claw, "_build_inputs", lambda _request: ({}, "local", None))
 
-    async def _fake_reconcile(_sid, _mcp, *, model_name=None, history_before_request_id=None):
+    async def _fake_reconcile(
+        _sid, _mcp, *, model_name=None, history_before_request_id=None,
+        execution_request=None,
+        retain_moa_snapshot=False, model_selection=None, moa_enabled=None, moa_can_access=None,
+    ):
+        assert retain_moa_snapshot is True
         return None
     monkeypatch.setattr(claw, "reconcile_session_mcp", _fake_reconcile)
 
@@ -435,6 +706,56 @@ def _ask_user_answer_resume_request(answers: list[dict] | None = None) -> AgentR
             "mode": "agent",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_deliver_control_input_binds_expert_packages_for_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """企业版续聊不走 process_message，仍要看到当次请求带上的专家包名单。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.capabilities.experts.request_packages._is_user_owned",
+        lambda kind, package_id: False,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.capabilities.experts.request_packages._candidate_ids",
+        lambda kind, package_id: {package_id},
+    )
+    claw = _InterruptHarness()
+    _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
+    seen: list[bool] = []
+
+    async def _fake_stream_impl(_self, _request, _inputs):
+        from jiuwenswarm.enterprise.capabilities.experts.request_packages import allows
+
+        seen.append(allows("agent_template", "granted-expert"))
+        yield AgentResponseChunk(
+            request_id="req-resume-new-456",
+            channel_id="web",
+            payload={"event_type": "chat.final", "content": "继续"},
+            is_complete=True,
+        )
+
+    set_fake_stream(_fake_stream_impl)
+    request = AgentRequest(
+        request_id="req-resume-new-456",
+        channel_id="web",
+        session_id="web-sess-1",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "source": "ask_user_interrupt",
+            "request_id": "req-original-123",
+            "answers": [{"question": "用哪种方案?", "selected_options": ["方案A"]}],
+            "mode": "agent",
+        },
+        metadata={
+            "expert_packages": [{"kind": "agent_template", "id": "granted-expert"}],
+        },
+    )
+    async for _ in claw.deliver_control_input(request):
+        pass
+    assert seen == [True]
 
 
 @pytest.mark.asyncio
@@ -488,7 +809,7 @@ async def test_deliver_control_input_non_empty_final_clears_pending_deltas(
 ) -> None:
     # 非空 chat.final：正文由 final 承载，前面累积的 delta 不再合并落盘（避免重复）。
     # 同时验证 timestamp 语义对齐 pms：非空 final 传 segment_started_at（首个 delta 时刻），
-    # _resolve_final_record_timestamp 据此把 completed_at 存入 extra、timestamp 用起始时刻。
+    # resolve_final_record_timestamp 据此把 completed_at 存入 extra、timestamp 用起始时刻。
     # 用单调递增 time.time 序列确保 segment_started_at < completed_at（否则该函数走
     # >= 早退分支、不 setdefault completed_at，断言失效）。
     import jiuwenswarm.server.runtime.agent_adapter.interface as _iface

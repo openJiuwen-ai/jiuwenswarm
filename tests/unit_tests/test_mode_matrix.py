@@ -1,10 +1,7 @@
 """Web 组合模式解析与 TUI 历史模式直通的回归测试。"""
 
 import pytest
-
-from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.common.schema.message import Mode
-from jiuwenswarm.common.mode_matrix import (
+from agent_gateway.common.mode_matrix import (
     NEW_AGENT_WORK_NORMAL,
     NEW_AGENT_WORK_PLAN,
     NEW_AGENT_CODE_NORMAL,
@@ -20,6 +17,9 @@ from jiuwenswarm.common.mode_matrix import (
     is_team_mode,
     resolve_request_mode,
 )
+
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import Mode
 from jiuwenswarm.server.agent_ws_server import (
     _apply_resolved_mode_to_request,
     resolve_agent_request_mode,
@@ -28,6 +28,19 @@ from jiuwenswarm.server.agent_ws_server import (
 
 def _resolve(params):
     return resolve_request_mode(params, resolve_agent_request_mode)
+
+
+@pytest.mark.parametrize("work_mode", [None, "work", "code"])
+def test_minimal_is_an_independent_non_plan_profile(work_mode):
+    resolved = _resolve({"mode": "minimal", "work_mode": work_mode, "plan_mode": True})
+    assert (resolved.manager_mode, resolved.sub_mode, resolved.canonical_mode) == ("minimal", None, "minimal")
+    assert not resolved.is_code_profile
+    assert not resolved.is_plan
+    assert not resolved.is_team
+    assert is_single_agent_mode("minimal")
+    request = AgentRequest(request_id="minimal-route", params={"mode": "minimal", "work_mode": work_mode})
+    assert _apply_resolved_mode_to_request(request, work_mode=work_mode) == ("minimal", None)
+    assert request.params["mode"] == "minimal"
 
 
 def test_request_preserves_original_mode_when_web_composition_rewrites_it():

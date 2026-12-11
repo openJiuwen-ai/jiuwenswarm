@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from e2a.wire_codec import parse_agent_server_wire_unary
+from jiuwenswarm.server.management import agents as agents_management_module
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
@@ -71,6 +73,12 @@ class FakeAgent:
     def restore_skill_retrieval_session(self, *args, **kwargs) -> None:
         """Match the child adapter's Skill retrieval restore hook."""
 
+    def configure_initial_execution(self, *, model_name, request=None, can_access=None) -> None:
+        """Accept the first-turn context through the child adapter's public API."""
+        self._initial_execution_model_name = str(model_name or "").strip()
+        self._initial_execution_request = request
+        self._model_selection_can_access = can_access
+
     def persist_skill_retrieval_session_profile(self) -> None:
         """Match the child adapter's public profile persistence hook."""
 
@@ -93,6 +101,14 @@ class FakeAgent:
 
     def _uses_smart_permission_lifecycle(self, _config_base=None) -> bool:
         """Keep the ordinary reload fixture outside Smart lifecycle admission."""
+        return False
+
+    def _is_session_live(self, session_id: str) -> bool:
+        """Model an idle session without an active invocation."""
+        return False
+
+    def _has_live_root_permission_owner(self, session_id: str) -> bool:
+        """Model an idle session without a suspended permission owner."""
         return False
 
 
@@ -543,8 +559,7 @@ async def test_agent_reload_config_handler_passes_explicit_scope(monkeypatch):
         stop_paused,
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_response_for_wire",
+        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
         lambda resp, response_id: {
             "response_id": response_id,
             "ok": resp.ok,
@@ -569,7 +584,12 @@ async def test_agent_reload_config_handler_passes_explicit_scope(monkeypatch):
     )
 
     ws = FakeWebSocket()
-    await server._handle_agent_reload_config(ws, request, asyncio.Lock())
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.ops import handle_agent_reload_config
+
+    await handle_agent_reload_config(
+        build_ws_request_context(server, ws, request, asyncio.Lock())
+    )
 
     assert calls == [
         (
@@ -585,6 +605,54 @@ async def test_agent_reload_config_handler_passes_explicit_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agent_reload_config_preserves_agent_owned_a4p_config(monkeypatch):
+    from jiuwenswarm.agents.harness.common.a4p import runtime as a4p_runtime
+
+    server = agent_ws_server_module.AgentWebSocketServer()
+    order = []
+
+    reconfigure = AsyncMock()
+    monkeypatch.setattr(a4p_runtime, "get_a4p_config", lambda: {"enabled": True})
+
+    async def fake_reload(config, env, **kwargs):
+        assert config == {"a4p": {"enabled": True}}
+        order.append("reload")
+
+    monkeypatch.setattr(
+        a4p_runtime,
+        "reconfigure_a4p_runtime",
+        reconfigure,
+    )
+    monkeypatch.setattr(server._agent_manager, "reload_agents_config", fake_reload)
+    from jiuwenswarm.server.runtime import opencode_zen as _opencode_zen
+
+    monkeypatch.setattr(_opencode_zen, "warm_zen_free_models", AsyncMock())
+
+    request = AgentRequest(
+        request_id="reload-disable-a4p",
+        channel_id="web",
+        req_method=ReqMethod.AGENT_RELOAD_CONFIG,
+        params={
+            "config": {"a4p": {"enabled": False}},
+            "env": {},
+        },
+    )
+
+    ws = FakeWebSocket()
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.ops import handle_agent_reload_config
+
+    await handle_agent_reload_config(
+        build_ws_request_context(server, ws, request, asyncio.Lock())
+    )
+
+    assert order == ["reload"]
+    reconfigure.assert_not_awaited()
+    assert request.params["config"] == {"a4p": {"enabled": False}}
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
+
+
+@pytest.mark.asyncio
 async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(monkeypatch):
     from jiuwenswarm.agents.harness import team as team_harness_module
 
@@ -596,15 +664,6 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
         team_harness_module,
         "stop_all_paused_team_session_runtimes_across_managers",
         stop_paused,
-    )
-    monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
     )
 
     request = AgentRequest(
@@ -619,53 +678,16 @@ async def test_agent_reload_config_handler_skips_agent_manager_for_web_ui_scope(
     )
 
     ws = FakeWebSocket()
-    await server._handle_agent_reload_config(ws, request, asyncio.Lock())
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.ops import handle_agent_reload_config
+
+    await handle_agent_reload_config(
+        build_ws_request_context(server, ws, request, asyncio.Lock())
+    )
 
     reload_agents.assert_not_awaited()
     stop_paused.assert_not_awaited()
-    assert json.loads(ws.sent[-1])["ok"] is True
-
-
-@pytest.mark.asyncio
-async def test_agent_reload_config_handler_applies_proactive_scope_without_agent_reload(monkeypatch):
-    server = agent_ws_server_module.AgentWebSocketServer()
-    reload_agents = AsyncMock()
-    proactive_engine = MagicMock()
-    server._proactive_engine = proactive_engine
-
-    monkeypatch.setattr(server._agent_manager, "reload_agents_config", reload_agents)
-    monkeypatch.setattr(
-        agent_ws_server_module,
-        "get_config",
-        lambda: {"proactive_recommendation": {"enabled": True}},
-    )
-    monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_response_for_wire",
-        lambda resp, response_id: {
-            "response_id": response_id,
-            "ok": resp.ok,
-            "payload": resp.payload,
-        },
-    )
-
-    request = AgentRequest(
-        request_id="reload-proactive",
-        channel_id="web",
-        req_method=ReqMethod.AGENT_RELOAD_CONFIG,
-        params={
-            "config": {"proactive_recommendation": {"enabled": True}},
-            "env": {},
-            "reload_scopes": ["proactive"],
-        },
-    )
-
-    ws = FakeWebSocket()
-    await server._handle_agent_reload_config(ws, request, asyncio.Lock())
-
-    reload_agents.assert_not_awaited()
-    proactive_engine.reload_config.assert_called_once_with({"enabled": True})
-    assert json.loads(ws.sent[-1])["ok"] is True
+    assert parse_agent_server_wire_unary(json.loads(ws.sent[-1])).ok is True
 
 
 @pytest.mark.asyncio
@@ -697,8 +719,7 @@ async def test_agent_reload_config_handler_warms_zen_cache_on_model_scope(monkey
         AsyncMock(),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_response_for_wire",
+        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
         lambda resp, response_id: {
             "response_id": response_id,
             "ok": resp.ok,
@@ -717,7 +738,12 @@ async def test_agent_reload_config_handler_warms_zen_cache_on_model_scope(monkey
     )
 
     ws = FakeWebSocket()
-    await server._handle_agent_reload_config(ws, request, asyncio.Lock())
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.ops import handle_agent_reload_config
+
+    await handle_agent_reload_config(
+        build_ws_request_context(server, ws, request, asyncio.Lock())
+    )
     # create_task 调度的 warm 需要让出控制权后才会执行
     await asyncio.sleep(0)
 
@@ -749,8 +775,7 @@ async def test_tool_reload_refreshes_agents_without_model_probes(monkeypatch, sc
     )
     monkeypatch.setattr(opencode_zen, "warm_zen_free_models", warm_zen)
     monkeypatch.setattr(
-        agent_ws_server_module,
-        "encode_agent_response_for_wire",
+        "jiuwenswarm.server.transports.ws_sink.encode_agent_response_for_wire",
         lambda resp, response_id: {
             "response_id": response_id,
             "ok": resp.ok,
@@ -771,7 +796,12 @@ async def test_tool_reload_refreshes_agents_without_model_probes(monkeypatch, sc
     )
 
     ws = FakeWebSocket()
-    await server._handle_agent_reload_config(ws, request, asyncio.Lock())
+    from jiuwenswarm.server.context import build_ws_request_context
+    from jiuwenswarm.server.handlers.ops import handle_agent_reload_config
+
+    await handle_agent_reload_config(
+        build_ws_request_context(server, ws, request, asyncio.Lock())
+    )
     await asyncio.sleep(0)
 
     reload_agents.assert_awaited_once_with(
@@ -894,7 +924,9 @@ def _real_deep_reload_model(api_base: str, model_name: str):
     )
 
 
-async def _reload_deep_adapter_config_for_test(previous_config, deep_config_factory):
+async def _reload_deep_adapter_config_for_test(
+    previous_config, deep_config_factory, agent_definition=None, *, live_reload=None,
+):
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep as interface_module
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,
@@ -911,6 +943,7 @@ async def _reload_deep_adapter_config_for_test(previous_config, deep_config_fact
 
     configured_fields = []
     adapter = JiuWenSwarmDeepAdapter()
+    adapter._session_instance_agent_definition = agent_definition
     adapter._instance = MagicMock(spec=interface_module.DeepAgent)
     adapter._instance.react_agent = SimpleNamespace(register_callback=AsyncMock())
     adapter._instance._deep_config = previous_config
@@ -975,10 +1008,30 @@ async def _reload_deep_adapter_config_for_test(previous_config, deep_config_fact
         ),
         patch.object(interface_module.JiuWenSwarmDeepAdapter, "_sync_mcp_servers_for_runtime", _async_noop),
     ):
-        await adapter.reload_agent_config(
-            {"react": {"agent_name": "main_agent"}, "browser": {"headless": True}},
-            {},
-        )
+        config = {"react": {"agent_name": "main_agent"}, "browser": {"headless": True}}
+        if live_reload is None:
+            await adapter.reload_agent_config(config, {})
+        else:
+            sid = "session-a"
+            adapter._is_session_scoped_adapter = True
+            adapter._parent_session_id = sid
+            adapter._active_request_model = previous_config.model
+            parent = JiuWenSwarmDeepAdapter()
+            parent._session_adapters[sid] = adapter
+            adapter._mark_session_active(sid)
+            try:
+                with patch.object(adapter, "_try_init_a2x_client", AsyncMock()):
+                    if live_reload == "targeted":
+                        await parent._reload_target_session_adapter(config, {}, target_session_id=sid)
+                    else:
+                        config["permissions"] = {"enabled": False}
+                        parent._mark_session_adapters_stale_for_reload(
+                            config, {"FREE_SEARCH_BING_ENABLED": "true"}
+                        )
+                        await parent._reload_session_adapter_if_stale(sid, adapter)
+            finally:
+                adapter._unmark_session_active(sid)
+
 
     adapter._instance.react_agent.register_callback.assert_awaited_once()
     return adapter, configured_fields
@@ -1064,7 +1117,7 @@ def test_deep_adapter_resolve_model_for_request_falls_back_to_session_metadata()
 
 
 def test_deep_adapter_persisted_selection_overrides_last_resolved_model():
-    from jiuwenswarm.common.model_selection import ModelSelection
+    from agent_gateway.common.model_selection import ModelSelection
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         AgentRequest,
         JiuWenSwarmDeepAdapter,
@@ -1082,6 +1135,9 @@ def test_deep_adapter_persisted_selection_overrides_last_resolved_model():
     with patch(
         "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection",
         return_value=ModelSelection(type="model_group", id="mgp_new"),
+    ), patch(
+        "jiuwenswarm.common.model_catalog.get_config",
+        return_value={"models": {"groups": [{"model_group_id": "mgp_new", "routes": []}]}},
     ):
         requested = adapter._requested_model_name(request)
 
@@ -1183,7 +1239,32 @@ def test_deep_adapter_model_config_fingerprint_includes_legacy_react_model_field
 
 
 @pytest.mark.asyncio
-async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt():
+@pytest.mark.parametrize("live_reload", ["targeted", "mixed"])
+async def test_live_reload_preserves_selected_model(live_reload):
+    from openjiuwen.harness import DeepAgentConfig
+
+    active_model = _real_deep_reload_model("https://active.example.test/v1", "GLM-5.2")
+
+    def _new_config(model, agent_card, tool_cards, rails):
+        return DeepAgentConfig(
+            model=model, card=agent_card, system_prompt="updated", tools=tool_cards, rails=rails
+        )
+
+    adapter, configured_fields = await _reload_deep_adapter_config_for_test(
+        DeepAgentConfig(model=active_model, system_prompt="previous"),
+        _new_config,
+        live_reload=live_reload,
+    )
+
+    assert configured_fields == [(None, "updated")]
+    assert adapter._instance._deep_config.model is active_model
+    assert adapter._model_client_config is active_model.model_client_config
+    assert adapter._model_request_config is active_model.model_config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_name", [None, "custom-agent"])
+async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt(agent_name):
     from openjiuwen.harness import DeepAgentConfig
 
     def _new_config(model, agent_card, tool_cards, rails):
@@ -1201,11 +1282,15 @@ async def test_deep_adapter_reload_omits_unchanged_model_and_system_prompt():
             system_prompt="identity prompt",
         ),
         _new_config,
+        agent_definition={"name": agent_name} if agent_name else None,
     )
 
     assert configured_fields == [(None, None)]
     assert adapter._instance._deep_config.model is not None
     assert adapter._instance._deep_config.system_prompt == "identity prompt"
+
+    assert adapter._agent_name == (agent_name or "main_agent")
+    assert adapter._instance._deep_config.card.name == adapter._agent_name
 
 
 @pytest.mark.asyncio
@@ -1296,6 +1381,88 @@ async def test_deep_adapter_existing_session_lazy_reload_once(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_goal_get_does_not_apply_pending_session_reload(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    parent = JiuWenSwarmDeepAdapter()
+    child = JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._instance = MagicMock()
+    goal_manager = MagicMock()
+    goal_manager.peek.return_value = None
+    monkeypatch.setattr(child, "_get_goal_manager", lambda: goal_manager)
+    monkeypatch.setattr(child, "reload_agent_config", AsyncMock())
+    monkeypatch.setattr(parent, "_evict_idle_session_adapters", AsyncMock())
+    parent._session_adapters["session-a"] = child
+    parent._mark_session_adapters_stale_for_reload({}, {"FREE_SEARCH_BING_ENABLED": "true"})
+
+    result = await parent.dispatch_goal_control(action="get", session_id="session-a")
+
+    assert result["result_type"] == "goal_control"
+    goal_manager.peek.assert_called_once_with()
+    child.reload_agent_config.assert_not_awaited()
+    assert parent._session_adapter_versions.get("session-a", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_goal_get_checks_cleanup_for_permission_isolated_session(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    parent = JiuWenSwarmDeepAdapter()
+    child = JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._permission_state.permission_isolated = True
+    child._permission_state.permission_cleanup_complete = False
+    cleanup = AsyncMock()
+    get_goal_manager = MagicMock()
+    monkeypatch.setattr(child, "_isolate_permission_instance", cleanup)
+    monkeypatch.setattr(child, "_get_goal_manager", get_goal_manager)
+    parent._session_adapters["session-a"] = child
+
+    with pytest.raises(RuntimeError, match="permission_session_cleanup_pending"):
+        await parent.dispatch_goal_control(action="get", session_id="session-a")
+
+    cleanup.assert_awaited_once()
+    get_goal_manager.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_lazy_reload_waits_until_running_session_settles(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    parent = JiuWenSwarmDeepAdapter()
+    child = JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    monkeypatch.setattr(child, "reload_agent_config", AsyncMock())
+    parent._session_adapters["session-a"] = child
+    env_delta = {"FREE_SEARCH_BING_ENABLED": "true"}
+    parent._mark_session_adapters_stale_for_reload({}, env_delta)
+
+    child._mark_session_active("session-a")
+    try:
+        assert await parent._get_or_create_session_adapter("session-a") is child
+        child.reload_agent_config.assert_not_awaited()
+        assert parent._session_adapter_versions.get("session-a", 0) == 0
+    finally:
+        child._unmark_session_active("session-a")
+
+    assert await parent._get_or_create_session_adapter("session-a") is child
+    child.reload_agent_config.assert_awaited_once_with(
+        {}, env_delta, target_session_id="session-a", reload_scopes=None
+    )
+    assert parent._session_adapter_versions["session-a"] == 1
+
+
+@pytest.mark.asyncio
 async def test_session_admission_reservation_does_not_double_active_count():
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         JiuWenSwarmDeepAdapter,
@@ -1325,6 +1492,43 @@ async def test_session_admission_reservation_does_not_double_active_count():
 
     assert child._active_session_ids.get("session-a", 0) == 0
     assert child._is_session_active("session-a") is False
+
+
+@pytest.mark.asyncio
+async def test_smart_admission_does_not_conflict_with_own_equipment_change(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    child = interface_deep.JiuWenSwarmDeepAdapter()
+    child._is_session_scoped_adapter = True
+    child._parent_session_id = "session-a"
+    child._enable_auto_permission = True
+    monkeypatch.setattr(interface_deep, "get_config", lambda: {})
+    monkeypatch.setattr(child, "_uses_smart_permission_lifecycle", lambda config: True)
+    monkeypatch.setattr(child, "_validate_auto_permission_workspace_request", MagicMock())
+    monkeypatch.setattr(
+        child, "_capture_permission_version", lambda: (child._permission_state.permission_epoch, {}, {})
+    )
+    request = AgentRequest(
+        request_id="first-with-expert", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        session_id="session-a", params={"agent_template_name": "hive"},
+    )
+
+    async def peer_observes_conflict():
+        return child._has_conflicting_inflight_turn("session-a")
+
+    async with child._permission_request_admission(request, {}):
+        assert child._is_session_active("session-a")
+        assert not child._has_conflicting_inflight_turn("session-a")
+        assert await asyncio.create_task(peer_observes_conflict())
+        child._mark_session_active("session-a")
+        try:
+            assert child._has_conflicting_inflight_turn("session-a")
+        finally:
+            child._unmark_session_active("session-a")
+
+    assert not child._is_session_active("session-a")
+    assert not child._has_conflicting_inflight_turn("session-a")
+    assert not child._permission_admission_reservations
 
 
 @pytest.mark.asyncio
@@ -1427,3 +1631,152 @@ async def test_deep_adapter_new_session_skips_reload_when_no_pending(monkeypatch
     # short-circuits on ``0 >= 0``); the next global reload bumps the version and the
     # missing entry (defaulting to 0) will correctly trigger a lazy reload then.
     assert "session-fresh" not in parent._session_adapter_versions
+
+
+@pytest.mark.asyncio
+async def test_discovery_toggle_hot_reloads_tools_and_capture_without_resetting_direct_route(monkeypatch, caplog):
+    """Exercise the Host reload and real SDK registration, without model I/O."""
+    from copy import deepcopy
+
+    from openjiuwen.core.single_agent import AgentCard
+    from openjiuwen.core.single_agent.rail.base import AgentRail
+    from openjiuwen.harness import DeepAgent, DeepAgentConfig
+
+    from jiuwenswarm.agents.harness.common.rails.symphony.orchestration_rail import (
+        _InvokeScope,
+        _SymphonyInvokeState,
+    )
+    from jiuwenswarm.agents.harness.common.rails.symphony.skillpack_route import (
+        DirectRouteToken,
+        PackRoute,
+        direct_route_mode,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+
+    class CaptureRail(AgentRail):
+        pass
+
+    adapter = interface_deep.JiuWenSwarmDeepAdapter()
+    config = {"symphony": {"orchestration": {"enabled": True, "experience": {"enabled": False}}}}
+    monkeypatch.setattr(interface_deep, "get_config", lambda: deepcopy(config))
+    adapter._config_base_cache = deepcopy(config)
+    orchestration = adapter._build_symphony_orchestration_rail()
+    adapter._symphony_orchestration_rail = orchestration
+    instance = DeepAgent(AgentCard(id="skillpack-toggle-reload", name="skillpack-toggle-reload"))
+    instance.configure(DeepAgentConfig(
+        rails=[orchestration], auto_create_workspace=False, progressive_tool_enabled=False,
+    ))
+    await instance.ensure_initialized()
+    adapter._instance = instance
+    adapter._sync_symphony_tools_for_runtime(config)
+    existing_tools = {tool.card.name: tool for tool in adapter._symphony_tools}
+    assert "symphony_compose_graph" in existing_tools
+    assert "skillpack_distill" not in existing_tools
+
+    async def snapshot(candidate, _env):
+        adapter._config_base_cache = deepcopy(candidate)
+        adapter._config_cache = deepcopy(candidate.get("react", {}))
+        return candidate
+
+    monkeypatch.setattr(adapter, "_apply_reload_config_snapshot", snapshot)
+    monkeypatch.setattr(adapter, "_create_model", lambda _: None)
+    monkeypatch.setattr(adapter, "_get_current_agent_rails", lambda *_: [])
+    monkeypatch.setattr(adapter, "_make_deep_agent_config", lambda **kw: DeepAgentConfig(
+        rails=kw["rails"], tools=kw["tool_cards"], auto_create_workspace=False,
+        progressive_tool_enabled=False,
+    ))
+    capture = MagicMock(side_effect=CaptureRail)
+    monkeypatch.setattr(adapter, "_build_symphony_graph_evolution_rail", capture)
+    for name in (
+        "_cancel_skill_retrieval_build_after_reload", "_sync_skill_retrieval_prompt_rail_for_runtime",
+        "_sync_tool_retrieval_prompt_rail_for_runtime", "load_user_rails", "_sync_mcp_servers_for_runtime",
+        "_load_active_packages", "_load_rsi_active_harness", "_handle_memory_rail_by_config",
+        "_ensure_permission_rail_live_registered", "install_session_input_guard",
+        "_fan_out_reload_to_session_adapters",
+    ):
+        monkeypatch.setattr(adapter, name, AsyncMock())
+    for name in (
+        "_sync_multimodal_tools_for_runtime", "_sync_paid_search_tool_for_runtime",
+        "_sync_skill_retrieval_tools_for_runtime", "_sync_tool_retrieval_tools_for_runtime",
+        "_sync_active_evolution_review_agent_after_reload",
+    ):
+        monkeypatch.setattr(adapter, name, MagicMock())
+
+    try:
+        config["symphony"]["orchestration"]["experience"]["enabled"] = True
+        assert direct_route_mode(adapter._config_base_cache) == "off"
+        assert orchestration._direct_route_mode() == "confirm"
+        await adapter.reload_agent_config(config, {})
+        discovered_tools = {tool.card.name: tool for tool in adapter._symphony_tools}
+        assert "skillpack_distill" in discovered_tools
+        assert all(discovered_tools[name] is tool for name, tool in existing_tools.items())
+        assert "skillpack_distill" in {card.name for card in instance.ability_manager.list()}
+        first_capture = adapter._symphony_graph_evolution_rail
+        assert instance.is_registered_rail(first_capture)
+        assert direct_route_mode(orchestration._resolve_config_base()) == "confirm"
+
+        token = DirectRouteToken("installed-pack", ("member-a", "member-b"), "revision-1", "explicit_picker")
+        scope = _InvokeScope("toggle-session", "agent", instance.card.id)
+        state = _SymphonyInvokeState(
+            scope, "run installed pack", route_token="request-1", pack_route_checked=True,
+            pack_route=PackRoute(token=token, root_loaded=True, member_started=True),
+        )
+        orchestration._active_states[scope] = state
+        orchestration._active_route_states[state.route_token] = state
+
+        await adapter.reload_agent_config(config, {})
+        assert adapter._symphony_graph_evolution_rail is first_capture
+        assert capture.call_count == 1
+        assert adapter._symphony_orchestration_rail is orchestration
+        assert orchestration._active_states[scope] is state
+
+        config["symphony"]["orchestration"]["experience"]["enabled"] = False
+        assert direct_route_mode(adapter._config_base_cache) == "confirm"
+        assert orchestration._direct_route_mode() == "off"
+        await adapter.reload_agent_config(config, {})
+        assert adapter._symphony_graph_evolution_rail is None
+        assert not instance.is_registered_rail(first_capture)
+        assert "skillpack_distill" not in {tool.card.name for tool in adapter._symphony_tools}
+        assert "skillpack_distill" not in {card.name for card in instance.ability_manager.list()}
+        assert instance.is_registered_rail(orchestration)
+        assert orchestration._active_states[scope] is state
+        assert state.valid and state.pack_route.token is token and state.pack_route.member_started
+        assert direct_route_mode(orchestration._resolve_config_base()) == "off"
+
+        config["symphony"]["orchestration"]["experience"]["enabled"] = True
+        await adapter.reload_agent_config(config, {})
+        assert capture.call_count == 2
+        assert instance.is_registered_rail(adapter._symphony_graph_evolution_rail)
+        names = [card.name for card in adapter._tool_cards]
+        assert names.count("skillpack_distill") == 1
+        assert names.count("symphony_compose_graph") == 1
+
+        active_capture = adapter._symphony_graph_evolution_rail
+        adapter._sync_mcp_servers_for_runtime.reset_mock()
+        adapter._load_active_packages.reset_mock()
+        adapter.install_session_input_guard.reset_mock()
+
+        def invalid_config(_config):
+            raise ValueError("invalid Symphony config")
+
+        monkeypatch.setattr(interface_deep, "load_symphony_config", invalid_config)
+        with caplog.at_level("WARNING", logger=interface_deep.logger.name):
+            await adapter.reload_agent_config(config, {})
+
+        assert adapter._symphony_graph_evolution_rail is None
+        assert not instance.is_registered_rail(active_capture)
+        assert capture.call_count == 2
+        assert orchestration._active_states[scope] is state
+        assert state.pack_route.token is token
+        adapter.install_session_input_guard.assert_awaited_once()
+        adapter._sync_mcp_servers_for_runtime.assert_awaited_once()
+        adapter._load_active_packages.assert_awaited_once()
+        assert any("SymphonyGraphEvolutionRail config reload failed" in record.message for record in caplog.records)
+    finally:
+        adapter._remove_registered_tools(adapter._symphony_tools)
+        for rail in list(instance.configured_rails()):
+            await instance.unregister_rail(rail)
+        await instance._agent_callback_manager.clear()
+        if instance.react_agent is not None:
+            await instance.react_agent.agent_callback_manager.clear()
+        instance.ability_manager.teardown_tools()

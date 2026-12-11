@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from agent_gateway.common.mode_matrix import is_code_profile_mode
+
 from jiuwenswarm.agents.harness.common.memory import (
     get_memory_manager,
     is_memory_enabled,
@@ -28,13 +30,12 @@ from jiuwenswarm.agents.harness.common.rails.project_memory import (
 )
 from jiuwenswarm.common.coding_memory_paths import resolve_project_coding_memory_dir
 from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.mode_matrix import is_code_profile_mode
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 
 logger = logging.getLogger(__name__)
 
 
-def _is_forbidden_enabled(config: dict[str, Any] | None) -> bool:
+def is_forbidden_enabled(config: dict[str, Any] | None) -> bool:
     mem_cfg = (config or {}).get("memory", {}) if isinstance(config, dict) else {}
     forbidden = mem_cfg.get("forbidden_memory_definition", {})
     return bool(forbidden.get("enabled", False))
@@ -366,7 +367,7 @@ async def handle_memory_status(
         "engine": get_memory_engine(config),
         "enabled": enabled,
         "proactive": proactive,
-        "forbidden_enabled": _is_forbidden_enabled(config),
+        "forbidden_enabled": is_forbidden_enabled(config),
         # auto_memory_enabled: agent mode 读全局（保留兼容）；code mode 读 auto_coding_memory
         "auto_memory_enabled": is_auto_memory_enabled(mode, config),
         # auto_coding_memory: 仅 code mode 有意义；agent mode 返回 None（UI 不展示）
@@ -466,7 +467,7 @@ async def handle_memory_toggle(
     config = get_config()
 
     if key == "memory_forbidden_enabled":
-        old = _is_forbidden_enabled(config)
+        old = is_forbidden_enabled(config)
         new = not old
         update_memory_forbidden_enabled_in_config(new)
         return {

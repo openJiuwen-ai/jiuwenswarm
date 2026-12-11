@@ -5,9 +5,15 @@ import {
   bindPendingPermissionCard,
   clearPermissionQuestions,
   consumePendingQuestion,
+  dropAnsweredAskUserQuestions,
   enqueuePendingQuestions,
+  isAnsweredAskUserQuestion,
+  isQuestionAnswered,
+  isStaleSwarmflowHumanReply,
+  markQuestionsAnswered,
   pendingQuestionIdentity,
   shouldClearPermissionQuestionsForLifecycleEvent,
+  swarmflowHumanQuestions,
 } from '../node_modules/.cache/pending-question-queue/pendingQuestionQueue.mjs';
 
 function permission(cardId, text = cardId) {
@@ -46,7 +52,7 @@ test('updates one card in place and consumes only that card', () => {
 
 test('rejects malformed and multi-question permission payloads', () => {
   assert.deepEqual(enqueuePendingQuestions([], permission('')), []);
-  assert.deepEqual(enqueuePendingQuestions([], permission('x'.repeat(129))), []);
+  assert.deepEqual(enqueuePendingQuestions([], permission('x'.repeat(513))), []);
   assert.deepEqual(
     enqueuePendingQuestions([], {
       ...permission('card-a'),
@@ -131,7 +137,18 @@ for (const count of [1, 2]) {
   });
 }
 
-for (const card of [undefined, null, '', ' ', 12, {}, 'x'.repeat(129)]) {
+for (const size of [128, 129, 512]) {
+  test(`call-ID alias of ${size} characters retains identity and binding`, () => {
+    const callId = 'c'.repeat(size);
+    const payload = { ...permission(callId), request_id: callId };
+    assert.equal(enqueuePendingQuestions([], payload).length, 1);
+    assert.deepEqual(bindPendingPermissionCard([{ selected_options: ['allow_once'] }], payload.questions), [
+      { selected_options: ['allow_once'], card_id: callId },
+    ]);
+  });
+}
+
+for (const card of [undefined, null, '', ' ', 12, {}, 'x'.repeat(513)]) {
   test(`an explicit invalid card (${String(card)}) never downgrades to legacy`, () => {
     const payload = permission(card);
     assert.deepEqual(enqueuePendingQuestions([], payload), []);
@@ -147,4 +164,90 @@ test('mixed cards, missing questions, and invalid legacy request identities fail
   for (const request_id of ['', ' ', null, 12, 'x'.repeat(513)]) {
     assert.deepEqual(enqueuePendingQuestions([], { ...legacy(), request_id }), []);
   }
+});
+
+function askUser(requestId) {
+  return {
+    request_id: requestId,
+    source: 'ask_user_interrupt',
+    questions: [{ header: '调研对象', question: '指什么？', options: [{ label: 'A' }] }],
+  };
+}
+
+test('answered ask_user questions are recognised per session and dropped from the queue', () => {
+  const answered = askUser('call-answered');
+  const pending = askUser('call-pending');
+  markQuestionsAnswered('session-a', ['call-answered']);
+
+  assert.equal(isAnsweredAskUserQuestion('session-a', answered), true);
+  assert.equal(isAnsweredAskUserQuestion('session-a', pending), false);
+  assert.equal(isAnsweredAskUserQuestion('session-b', answered), false);
+  assert.deepEqual(dropAnsweredAskUserQuestions('session-a', [answered, pending]), [pending]);
+});
+
+test('history can query answered request ids without a source while live filtering stays source-specific', () => {
+  markQuestionsAnswered('history-source-query', ['answered-without-source']);
+  assert.equal(isQuestionAnswered('history-source-query', 'answered-without-source'), true);
+  assert.equal(isQuestionAnswered('other-source-query', 'answered-without-source'), false);
+  assert.equal(isQuestionAnswered('history-source-query', 'unknown'), false);
+  assert.equal(isAnsweredAskUserQuestion('history-source-query', {
+    request_id: 'answered-without-source', questions: [],
+  }), false);
+  assert.equal(isAnsweredAskUserQuestion('history-source-query', {
+    ...permission('source-query'), request_id: 'answered-without-source',
+  }), false);
+});
+
+test('answered request ids only filter ask_user questions', () => {
+  markQuestionsAnswered('session-a', ['resume-request']);
+  const card = permission('card-a');
+
+  assert.equal(isAnsweredAskUserQuestion('session-a', card), false);
+  assert.deepEqual(dropAnsweredAskUserQuestions('session-a', [card]), [card]);
+});
+
+test('answered request ids ignore blank values and stay bounded', () => {
+  markQuestionsAnswered('session-a', ['', ' ']);
+  assert.equal(isAnsweredAskUserQuestion('session-a', askUser('')), false);
+
+  markQuestionsAnswered('session-bounded', ['call-oldest']);
+  markQuestionsAnswered('session-bounded', Array.from({ length: 600 }, (_, i) => `call-${i}`));
+  assert.equal(isAnsweredAskUserQuestion('session-bounded', askUser('call-oldest')), false);
+  assert.equal(isAnsweredAskUserQuestion('session-bounded', askUser('call-599')), true);
+});
+
+test('a re-delivered question replaces the stored interrupt id', () => {
+  const ask = (interruptId) => ({
+    request_id: 'ask-request',
+    source: 'ask_user_interrupt',
+    interruptId,
+    questions: [{ header: 'Question', question: 'Continue?', options: [] }],
+  });
+  const queue = enqueuePendingQuestions(enqueuePendingQuestions([], ask('a')), ask('b'));
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].interruptId, 'b');
+});
+
+test('not_active is recognised only on the reply receipt carrying ok:false', () => {
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: false }), true);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active' }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: true }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', success: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'gate_closed', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'Team is initializing, please try again later', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 404, ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({}), false);
+});
+
+test('a stale swarmflow reply clears only swarmflow human cards', () => {
+  const human = {
+    request_id: 'swarmflow:wf_x:Ask:human:0',
+    source: 'swarmflow_human',
+    questions: [{ header: 'Confirmation', question: 'Continue?', options: [{ label: 'Yes' }] }],
+  };
+  const ask = askUser('call-keep');
+  const card = permission('card-keep');
+
+  assert.deepEqual(swarmflowHumanQuestions([human, ask, card]), [human]);
+  assert.deepEqual(swarmflowHumanQuestions([ask, card]), []);
 });

@@ -16,6 +16,8 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
+from jiuwenswarm.common.config import coerce_config_bool
+
 from .external_memory_config import (
     build_openjiuwen_provider_config,
     get_external_memory_config,
@@ -57,7 +59,12 @@ def build_external_memory_rail(
         elif provider_name == "jiuwenmemory":
             provider = _build_jiuwen_provider(ext_cfg, config)
         else:
-            provider = _load_plugin_provider(provider_name, ext_cfg.get("allowed_plugins") or None)
+            provider = _load_plugin_provider(
+                provider_name,
+                ext_cfg.get("allowed_plugins") or None,
+                (ext_cfg.get("plugins") or {}).get(provider_name),
+                {"user_id": ext_cfg.get("user_id"), "scope_id": ext_cfg.get("scope_id")},
+            )
     except Exception as exc:
         logger.warning(
             "[ExternalMemoryBuilder] build provider '%s' failed: %s",
@@ -100,7 +107,9 @@ def _build_mem0_provider(ext_cfg: Dict[str, Any]):
     api_key = mem0_cfg.get("api_key") or os.environ.get("MEM0_API_KEY", "")
     user_id = mem0_cfg.get("user_id") or os.environ.get("MEM0_USER_ID", "jiuwenswarm-user")
     agent_id = mem0_cfg.get("agent_id") or os.environ.get("MEM0_AGENT_ID", "jiuwenswarm")
-    rerank = bool(mem0_cfg.get("rerank", True))
+    # Missing key keeps the provider default (True); an explicit null stays
+    # disabled, matching the pre-coerce bool() semantics.
+    rerank = coerce_config_bool(mem0_cfg.get("rerank", True), False)
 
     provider = Mem0MemoryProvider(
         api_key=api_key,
@@ -200,8 +209,8 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
       httpx — ``POST /v1/<verb>``. No local engine; just a network client.
       ``httpx`` is a jiuwenswarm core dependency.
     - ``sdk``: builds the ``agent-memory`` kernel **in-process** via
-      ``from api import assemble`` and calls it directly — no HTTP hop. The
-      ``jiuwen.sdk`` config block is the agent-memory two-level namespace dict
+      ``from jiuwen_memory.api import assemble`` and calls it directly — no HTTP hop.
+      The ``jiuwen.sdk`` config block is the agent-memory two-level namespace dict
       (globals + kv_store/fulltext_store/vector_store/llm/embedder/tokenizer);
       credentials (llm_api_key / embedder_api_key) live under ``globals`` because
       that's where agent-memory's build functions read them. Requires
@@ -235,8 +244,8 @@ def _build_jiuwen_provider(ext_cfg: Dict[str, Any], full_config: Optional[Dict[s
     mode = str(j_cfg.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "server")).strip().lower()
     tenant_id = j_cfg.get("tenant_id") or os.environ.get("JIUWEN_MEMORY_TENANT_ID", "default")
     user_id = j_cfg.get("user_id") or os.environ.get("JIUWEN_MEMORY_USER_ID", "")
-    infer_turns = bool(j_cfg.get("infer_turns", True))
-    save_assistant_turns = bool(j_cfg.get("save_assistant_turns", False))
+    infer_turns = coerce_config_bool(j_cfg.get("infer_turns", True), False)
+    save_assistant_turns = coerce_config_bool(j_cfg.get("save_assistant_turns", False), False)
 
     if mode == "sdk":
         # jiuwen.sdk holds the flat kv/vector/db backend selection; LLM and
@@ -479,7 +488,9 @@ def _strip_embeddings_suffix(base_url: str) -> str:
     return base_url
 
 
-def _load_plugin_provider(name: str, allowed: Optional[list] = None):
+def _load_plugin_provider(name: str, allowed: Optional[list] = None,
+                          plugin_cfg: Optional[dict] = None,
+                          identity: Optional[dict] = None):
     try:
         from .plugin_discovery import load_memory_plugin
     except ImportError:
@@ -488,4 +499,10 @@ def _load_plugin_provider(name: str, allowed: Optional[list] = None):
             name,
         )
         return None
-    return load_memory_plugin(name, allowed_plugins=allowed)
+    # P2（atomgit 2026-11-18 上轮延续）：docstring 契约是 build_provider(config)，
+    # 只传白名单不传 config 会让插件在生产路径恒收 {}、参数无法下发。config =
+    # 身份字段（user_id/scope_id）打底＋memory.external.plugins.<name> 子节覆盖；
+    # 整份 ext_cfg 不下发给第三方插件（其他厂商 api_key 等字段隔离）。
+    merged: dict = dict(identity or {})
+    merged.update(plugin_cfg or {})
+    return load_memory_plugin(name, merged, allowed_plugins=allowed)

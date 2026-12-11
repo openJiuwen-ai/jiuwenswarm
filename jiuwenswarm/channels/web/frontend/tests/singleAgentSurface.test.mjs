@@ -67,10 +67,40 @@ test('trajectory host relies on native sidebar controls', () => {
   assert.match(appSource, /showNavigation=\{sessionId !== NEW_CONVERSATION_ID\}/);
   assert.doesNotMatch(panelSource, /window\.setInterval/);
   assert.doesNotMatch(panelSource, /data-testid="trajectory-refresh"/);
+  const analysisToolbarSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryAnalysisToolbar.tsx', import.meta.url),
+    'utf8',
+  );
+  const analysisToolbarStyles = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryAnalysisToolbar.module.css', import.meta.url),
+    'utf8',
+  );
+  const analysisPageStyles = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryAnalysisPage.module.css', import.meta.url),
+    'utf8',
+  );
   assert.match(panelSource, /data-testid="trajectory-archive-import"/);
   assert.match(panelSource, /data-testid="trajectory-archive-export"/);
+  assert.match(analysisToolbarSource, /data-testid="trajectory-archive-import"/);
+  assert.match(analysisToolbarSource, /data-testid="trajectory-archive-export"/);
   assert.doesNotMatch(panelSource, /preferBrowserFilePicker/);
   assert.match(panelSource, /data-testid="trajectory-archive-exit"/);
+  assert.match(analysisToolbarSource, /data-testid="trajectory-archive-exit"/);
+  // Dropdown labels never wrap; squeezed panes wrap the toolbar instead of
+  // clipping its controls out of sight.
+  assert.match(
+    analysisToolbarStyles,
+    /\.menuButton\s*\{[\s\S]*?flex: none[\s\S]*?white-space: nowrap/,
+  );
+  assert.match(analysisToolbarStyles, /\.menu,\s*\.folds\s*\{[\s\S]*?flex: none/);
+  assert.match(analysisToolbarStyles, /\.root\s*\{[\s\S]*?flex-wrap: wrap/);
+  // The header summary stays one ellipsized line and the tab bar wraps under
+  // squeeze.
+  assert.match(
+    analysisPageStyles,
+    /\.summary\s*\{[\s\S]*?text-overflow: ellipsis[\s\S]*?white-space: nowrap/,
+  );
+  assert.match(analysisPageStyles, /\.tabBar\s*\{[\s\S]*?flex-wrap: wrap/);
   assert.doesNotMatch(panelSource, /if \(!active \|\| sessionId === 'new'/);
   assert.match(panelSource, /'harness\.session_finished'/);
   assert.match(panelSource, /subjectGroups\.groups\.map/);
@@ -107,11 +137,28 @@ test('trajectory host relies on native sidebar controls', () => {
   assert.doesNotMatch(teamWorkspaceStyles, /border-radius: 0\.5rem/);
   assert.match(teamWorkspaceStyles, /\.lanes[\s\S]*?overflow-y: auto/);
   assert.match(teamWorkspaceStyles, /\.laneRowExpanded[\s\S]*?flex: 0 0 100%/);
+  assert.match(
+    teamWorkspaceSource,
+    /const selected = group\.lanes\.some\([\s\S]*?css\.workflowGroupSelected/,
+  );
+  assert.match(
+    teamWorkspaceStyles,
+    /\.workflowGroupSelected \.laneRowExpanded\s*\{[\s\S]*?height: clamp\(360px, 52vh, 420px\)[\s\S]*?flex: 0 0 clamp\(360px, 52vh, 420px\)/,
+  );
+  // The selected group must size to its content: a 100%-pinned group spills its
+  // sibling operator lanes onto the next workflow group's header.
+  assert.doesNotMatch(teamWorkspaceStyles, /\.workflowGroupSelected\s*\{[\s\S]*?flex: 0 0 100%/);
+  // Folding a group closes the trajectory drawer opened inside it, so the
+  // header toggle keeps working while a lane is selected.
+  assert.match(
+    teamWorkspaceSource,
+    /const next = !expanded;\s*if \(!next && selected\) onSelectSubject\(null\);/,
+  );
   assert.match(teamWorkspaceSource, /lanesElement\.scrollTop \+= rowBounds\.top - lanesBounds\.top/);
   assert.match(chatPanelSource, /export const ChatPanel = React\.memo/);
   assert.match(
     appStyles,
-    /\.single-agent-surface--trajectory \.chat-panel-shell > :not\(\.chat-panel-header\) \{[\s\S]*?visibility: hidden;/,
+    /\.single-agent-surface--trajectory \.chat-panel-shell\s*> :not\(\.chat-panel-header\)(?:,[^{]*)?\s*\{[\s\S]*?visibility: hidden;/,
   );
   assert.match(explorerSource, /if \(!active \|\| !hasRunningCells\) return undefined/);
   assert.match(tableSource, /\{ id: 'raw', label: 'Raw Output' \}/);
@@ -154,6 +201,66 @@ function click(element) {
     bubbles: true,
     cancelable: true,
   }));
+}
+
+// Advance past a string, template literal, or comment that starts at
+// `quoteIndex`, returning the index of its last character. Escapes inside a
+// string are skipped so a quote preceded by a backslash does not end it early.
+function skipQuoted(source, quoteIndex) {
+  const quote = source[quoteIndex];
+  for (let index = quoteIndex + 1; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+    if (char === quote) return index;
+  }
+  return source.length - 1;
+}
+
+// Slice one `{ ... }` block out of source text by matching braces while
+// ignoring braces that sit inside strings or comments. A bare depth counter
+// would cut the block short (or run past it) the moment the block gains a brace
+// in a literal, so this keeps the source scans below honest as they grow.
+function sliceBraceBlock(source, openIndex) {
+  let depth = 0;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === '/' && next === '/') {
+      const lineEnd = source.indexOf('\n', index);
+      if (lineEnd === -1) break;
+      index = lineEnd;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      const blockEnd = source.indexOf('*/', index + 2);
+      if (blockEnd === -1) break;
+      index = blockEnd + 1;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      index = skipQuoted(source, index);
+      continue;
+    }
+    if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(openIndex, index + 1);
+    }
+  }
+  return null;
+}
+
+// Slice the body of the `useCallback(...)` whose declaration starts at
+// `marker`, so an assertion cannot be satisfied by a call elsewhere in the file.
+function sliceCallbackBody(source, marker) {
+  const start = source.indexOf(marker);
+  if (start === -1) return null;
+  const openIndex = source.indexOf('{', start);
+  if (openIndex === -1) return null;
+  return sliceBraceBlock(source, openIndex);
 }
 
 test('single-Agent tabs keep chat mounted and load trajectory only after first request', async () => {
@@ -442,4 +549,373 @@ test('disabled trajectory feature restores the legacy chat-only Agent surface', 
     root.unmount();
   });
   container.remove();
+});
+
+function renderDiagnosisSurface(props) {
+  return React.createElement(SingleAgentSurface, {
+    chat: React.createElement('div', { 'data-testid': 'diagnosis-chat-probe' }, 'chat'),
+    chatLabel: 'Chat',
+    mode: 'agent',
+    onViewChange: () => {},
+    tabListLabel: 'Single Agent surface',
+    trajectory: React.createElement('div', { 'data-testid': 'diagnosis-trajectory-probe' }, 'trace'),
+    trajectoryEnabled: true,
+    trajectoryLabel: 'Trajectory',
+    trajectoryRequested: false,
+    diagnosis: React.createElement('div', { 'data-testid': 'diagnosis-probe' }, 'diagnosis'),
+    ...props,
+  });
+}
+
+test('diagnosis view mounts only after the first request and never touches the trajectory view', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'chat',
+      diagnosisEnabled: true,
+      diagnosisRequested: false,
+    }));
+  });
+  assert.equal(container.querySelector('[data-testid="single-agent-diagnosis-view"]'), null);
+  assert.equal(container.querySelectorAll('[role="tab"]').length, 2);
+
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'diagnosis',
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+    }));
+  });
+  const view = container.querySelector('[data-testid="single-agent-diagnosis-view"]');
+  assert.ok(view);
+  assert.equal(view.getAttribute('aria-hidden'), 'false');
+  assert.ok(container.querySelector('[data-testid="diagnosis-probe"]'));
+  assert.equal(container.querySelector('[data-testid="single-agent-trajectory-view"]'), null);
+  assert.ok(container.querySelector('.single-agent-surface--diagnosis'));
+  // The 对话/轨迹 tab bar is not shown inside the diagnosis view.
+  assert.equal(container.querySelector('[data-testid="single-agent-surface-tabs"]'), null);
+  assert.equal(container.querySelectorAll('[role="tab"]').length, 0);
+
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'chat',
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+    }));
+  });
+  // Leaving the view keeps it mounted but hidden.
+  assert.equal(
+    container.querySelector('[data-testid="single-agent-diagnosis-view"]').getAttribute('aria-hidden'),
+    'true',
+  );
+  assert.ok(container.querySelector('[data-testid="diagnosis-probe"]'));
+
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+test('diagnosis view falls back to chat when the entry is unavailable', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'diagnosis',
+      diagnosisEnabled: false,
+      diagnosisRequested: true,
+    }));
+  });
+  assert.equal(container.querySelector('[data-testid="single-agent-diagnosis-view"]'), null);
+  assert.ok(container.querySelector('.single-agent-surface--chat'));
+  assert.equal(
+    container.querySelector('[data-testid="single-agent-chat-view"]').getAttribute('aria-hidden'),
+    'false',
+  );
+
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'diagnosis',
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+      mode: 'auto_harness',
+    }));
+  });
+  assert.equal(container.querySelector('[data-testid="single-agent-diagnosis-view"]'), null);
+
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+test('diagnosis view works without the trajectory view and the two switches stay independent', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  // Diagnosis on, trajectory view off: no tab bar and no navigation layout, but the diagnosis view opens.
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'diagnosis',
+      trajectoryEnabled: false,
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+    }));
+  });
+  assert.ok(container.querySelector('[data-testid="single-agent-diagnosis-view"]'));
+  assert.ok(container.querySelector('.single-agent-surface--diagnosis'));
+  assert.equal(container.querySelector('.single-agent-surface--navigation'), null);
+  assert.equal(container.querySelectorAll('[role="tab"]').length, 0);
+  assert.equal(container.querySelector('[data-testid="single-agent-trajectory-view"]'), null);
+
+  // The chat stays reachable and shows no tab bar while the trajectory view is off.
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'chat',
+      trajectoryEnabled: false,
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+    }));
+  });
+  assert.equal(container.querySelectorAll('[role="tab"]').length, 0);
+  assert.equal(
+    container.querySelector('[data-testid="single-agent-chat-view"]').getAttribute('aria-hidden'),
+    'false',
+  );
+
+  // A stale trajectory request falls back to chat when only diagnosis is on.
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'trajectory',
+      trajectoryEnabled: false,
+      trajectoryRequested: true,
+      diagnosisEnabled: true,
+      diagnosisRequested: true,
+    }));
+  });
+  assert.ok(container.querySelector('.single-agent-surface--chat'));
+  assert.equal(container.querySelector('[data-testid="single-agent-trajectory-view"]'), null);
+
+  // Trajectory view on, diagnosis off: the tab bar stays and the diagnosis view stays unavailable.
+  await act(async () => {
+    root.render(renderDiagnosisSurface({
+      activeView: 'diagnosis',
+      trajectoryEnabled: true,
+      diagnosisEnabled: false,
+      diagnosisRequested: true,
+    }));
+  });
+  assert.equal(container.querySelector('[data-testid="single-agent-diagnosis-view"]'), null);
+  assert.equal(container.querySelectorAll('[role="tab"]').length, 2);
+
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+test('diagnosis is the sole experimental switch and the chat trajectory tab is gone', () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const settingsSource = readFileSync(
+    new URL('../src/features/settings/modules/experimental/ExperimentalSettings.tsx', import.meta.url),
+    'utf8',
+  );
+  const definitionSource = readFileSync(
+    new URL('../src/features/settings/modules/experimental/definition.ts', import.meta.url),
+    'utf8',
+  );
+  const entry = appSource.match(/const diagnosisEntryAvailable = ([\s\S]*?);\r?\n/);
+  assert.ok(entry);
+  assert.doesNotMatch(entry[1], /trajectoryUiEnabled/);
+  assert.match(entry[1], /trajectoryDiagnosisEnabled/);
+  assert.match(appSource, /trajectoryEnabled=\{false\}/);
+  assert.match(appSource, /requestedChatSurfaceView === 'trajectory'/);
+  assert.doesNotMatch(appSource, /useTrajectoryUiEnabled|setTrajectoryUiEnabled/);
+  assert.doesNotMatch(settingsSource, /export function TrajectoryUiSetting|setTrajectoryUiEnabled/);
+  assert.doesNotMatch(definitionSource, /TrajectoryUiSetting|trajectory-ui-enabled/);
+  const diagnosisSetting = settingsSource.match(
+    /export function TrajectoryDiagnosisSetting[\s\S]*?\r?\n\}\r?\n/,
+  );
+  assert.ok(diagnosisSetting);
+  assert.doesNotMatch(diagnosisSetting[0], /trajectory_ui_enabled/);
+});
+
+test('diagnosis entry lives in the chat header and no longer in the trajectory panel', () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const chatSource = readFileSync(
+    new URL('../src/components/ChatPanel/index.tsx', import.meta.url),
+    'utf8',
+  );
+  const panelSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(chatSource, /data-testid="chat-panel-header-diagnosis-toggle"/);
+  assert.match(chatSource, /t\('trajectory\.diagnosis\.entry'\)/);
+  assert.match(appSource, /onToggleDiagnosis=\{toggleDiagnosisView\}/);
+  assert.match(appSource, /selectChatSurfaceView\(chatSurfaceView === 'diagnosis' \? 'chat' : 'diagnosis'\)/);
+  // The raw trajectory page only draws the shared axis when the analysis page asks for it.
+  assert.doesNotMatch(panelSource, /DiagnosisPanel|diagnosisOpen|trajectory\.diagnosis\./);
+  assert.match(panelSource, /sharedTimeAxis = false/);
+});
+
+test('trajectory analysis page hosts the raw trajectory and diagnosis as sub-pages', () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const pageSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryAnalysisPage.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(appSource, /TrajectoryAnalysisPage/);
+  assert.match(appSource, /onBack=\{leaveDiagnosisView\}/);
+  assert.match(pageSource, /data-testid="trajectory-analysis-back"/);
+  assert.match(pageSource, /data-testid=\{`trajectory-analysis-tab-\$\{tab\.id\}`\}/);
+  assert.match(pageSource, /<TrajectoryPanel[\s\S]*?sharedTimeAxis/);
+  assert.match(pageSource, /<DiagnosisSubpage/);
+  assert.doesNotMatch(pageSource, /DiagnosisPanel/);
+  // The trigger sits in the page header, outside both sub-pages.
+  assert.match(pageSource, /data-testid="trajectory-analysis-diagnose"/);
+  // The trajectory reports its lanes and receives the emphasised steps through additive props.
+  assert.match(pageSource, /onSubjectsChange=\{setSubjects\}/);
+  assert.match(pageSource, /highlightStepKeys: focused\.keys/);
+  // The header button enters selection mode instead of starting a run by itself.
+  assert.match(pageSource, /onClick=\{enterSelection\}/);
+  assert.match(
+    pageSource,
+    /\{\.\.\.\(selecting\s*\?\s*\{\s*selection: \{ state: selectionState, onChange: setSelectionState \},\s*fullScopeSelection: fullScope,\s*onFullScopeChange: setFullScope,\s*\}\s*:\s*\{\}\)\}/,
+  );
+  assert.match(pageSource, /<DiagnosisSelectionBar/);
+  // Sub-pages stay put while a pick is open, and Esc, hiding the page or a new session end it.
+  assert.match(pageSource, /disabled=\{selecting\}/);
+  assert.match(pageSource, /event\.key !== 'Escape' \|\| event\.defaultPrevented/);
+  assert.match(pageSource, /if \(!active\) exitSelection\(\)/);
+  assert.match(pageSource, /setPageSessionId\(sessionId\);[\s\S]*?setSelecting\(false\)/);
+  // A successful start leaves selection mode and jumps to the diagnosis sub-page; a failure keeps the pick.
+  assert.match(pageSource, /if \(!started\) return;\s*exitSelection\(\);\s*setSubpage\('diagnosis'\)/);
+});
+
+test('the analysis page draws single-Agent sessions as lanes on the shared axis', () => {
+  const panelSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(panelSource, /const laneLayout = teamMode \|\| sharedTimeAxis/);
+  assert.match(panelSource, /useSharedTimeAxis\(sharedTimeAxis, sessionId, subjectSnapshots\)/);
+  assert.match(panelSource, /collectUserInteractionWallRanges\(turns\)/);
+  assert.match(panelSource, /turnMarkers=\{sharedAxisTurnMarkers\}/);
+  assert.match(panelSource, /userTurnGapRanges: sharedAxisTurnMarkers/);
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/client/TrajectoryTimeline.tsx', import.meta.url), 'utf8'),
+    /placeUserTurnAxisEdges\(ranges, visibleDuration\)/,
+  );
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/client/TrajectoryTimeline.tsx', import.meta.url), 'utf8'),
+    /data-divider="turn"/,
+  );
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/client/TrajectoryTimeline.tsx', import.meta.url), 'utf8'),
+    /data-divider="user-turn"/,
+  );
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/client/TrajectoryTimeline.tsx', import.meta.url), 'utf8'),
+    /clipIntervalAgainstGaps\(span\.start, span\.end, userTurnGaps\)/,
+  );
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/diagnosis/diagnosisTimeSelection.ts', import.meta.url), 'utf8'),
+    /USER_TURN_GAP_FRACTION = 0\.02/,
+  );
+  assert.match(
+    readFileSync(new URL('../src/features/trajectory/diagnosis/useSharedTimeAxis.ts', import.meta.url), 'utf8'),
+    /isTeamHarnessNoiseCell\(sample\)/,
+  );
+  assert.match(panelSource, /const teamContent = laneLayout &&/);
+  // Without the selection prop the lanes stay read-only; with it they pick per agent.
+  assert.match(panelSource, /const selecting = sharedTimeAxis && selection !== undefined/);
+  assert.match(panelSource, /spanSelectsRange: selecting/);
+  // Browse/zoom uses grab-to-pan; diagnosis selection locks the viewport for brush drag.
+  assert.match(panelSource, /lockTimelineViewport: selecting/);
+  assert.match(panelSource, /agentSelection: \{/);
+  // Include checkbox only while a shared brush / full-scope pick is active.
+  assert.match(panelSource, /shouldShowIncludeToggle\(selection\.state, fullScopeSelection, subjectId\)/);
+  // Full-trajectory pick keeps lane "select all" inactive; a click narrows to that lane.
+  assert.match(panelSource, /if \(fullScopeSelection\) return false;/);
+  assert.match(
+    panelSource,
+    /toggleSelectAllOnLane\(EMPTY_DIAGNOSIS_SELECTION, subjectId, intervals\)/,
+  );
+  const workspaceSource = readFileSync(
+    new URL('../src/features/trajectory/TeamTrajectoryWorkspace.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(workspaceSource, /showIncludeToggle === true && onToggleIncluded !== undefined/);
+  assert.match(workspaceSource, /trajectory\.diagnosis\.includeAgentHint/);
+});
+
+test('scheduled team lanes retain swarmflow grouping for regular members', () => {
+  const workspaceSource = readFileSync(
+    new URL('../src/features/trajectory/TeamTrajectoryWorkspace.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(workspaceSource, /const workflowGroupingLanes = laneSections === null \? flatLanes : standaloneMembers;/);
+  assert.match(
+    workspaceSource,
+    /data-testid="team-trajectory-member-group"[\s\S]*?ungrouped\.map\(renderLane\)[\s\S]*?workflowGroups\.map\(renderWorkflowGroup\)/,
+  );
+});
+
+test('diagnosis sub-page folds finished stages and offers record management', () => {
+  const dir = '../src/features/trajectory/diagnosis/';
+  const sessionHook = readFileSync(new URL(`${dir}useDiagnosisSession.ts`, import.meta.url), 'utf8');
+  // Team sessions may 403 list before team_name exists; keep the empty state, do not banner.
+  assert.match(sessionHook, /isUnsupportedSessionMode\(error\)/);
+  assert.match(sessionHook, /LIST_UNSUPPORTED_RETRIES/);
+  const subpage = readFileSync(new URL(`${dir}DiagnosisSubpage.tsx`, import.meta.url), 'utf8');
+  const select = readFileSync(new URL(`${dir}DiagnosisRecordSelect.tsx`, import.meta.url), 'utf8');
+  assert.match(subpage, /isStageExpanded\(view\.status, userChoice\)|isStageExpanded\(view\.status/);
+  assert.match(subpage, /data-testid="trajectory-diagnosis-cancel"/);
+  // The record select sits in the page's tab bar, not inside the sub-page.
+  const page = readFileSync(new URL('../src/features/trajectory/TrajectoryAnalysisPage.tsx', import.meta.url), 'utf8');
+  assert.match(page, /<DiagnosisRecordSelect/);
+  assert.match(select, /trajectory-diagnosis-record-search/);
+  assert.match(select, /trajectory-diagnosis-record-delete-confirm/);
+});
+
+test('switching sessions drops a stale archive error and notice', () => {
+  const panelSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  // A failed import or a replay-mode notice belongs to the session that raised
+  // it. The session-change branch resets the reader, so both banners must be
+  // cleared inside that branch, not only when a later import/export/exit
+  // happens to run. Slice the branch out first: a plain `[\s\S]*?` would reach
+  // the import/export handlers that also call these setters.
+  const start = panelSource.indexOf('if (sessionChanged) {');
+  assert.notEqual(start, -1, 'session-change branch not found');
+  const branch = sliceBraceBlock(panelSource, panelSource.indexOf('{', start));
+  assert.notEqual(branch, null, 'session-change branch does not close');
+  assert.match(branch, /setArchiveError\(null\)/);
+  assert.match(branch, /setArchiveNotice\(null\)/);
+});
+
+test('async archive results are dropped after a session switch', () => {
+  const panelSource = readFileSync(
+    new URL('../src/features/trajectory/TrajectoryPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  // An import or export can still be running when the user switches sessions.
+  // The session-change branch runs synchronously at switch time, so it cannot
+  // catch a callback that fires afterwards: the writers must compare the
+  // session they started in against the one on screen now and drop the result.
+  for (const marker of ['const importArchive = useCallback', 'const exportArchive = useCallback']) {
+    const body = sliceCallbackBody(panelSource, marker);
+    assert.notEqual(body, null, `${marker} body not found`);
+    assert.match(body, /const originSession = sessionRef\.current;/);
+    assert.match(body, /sessionRef\.current !== originSession/);
+  }
 });

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -101,6 +102,25 @@ async def test_personal_context_rail_disabled_does_not_register() -> None:
 
     assert adapter._personal_context_rail is None  # pylint: disable=protected-access
     assert agent.register_attempts == []
+
+
+@pytest.mark.asyncio
+async def test_personal_context_rail_uses_the_trusted_data_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from jiuwenswarm.common import paths, utils
+
+    monkeypatch.setattr(interface_deep, "PersonalContextRail", _FakeRail)
+    homes = []
+    for name in ("deployment-a", "deployment-b"):
+        data_dir = tmp_path / name
+        monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(data_dir))
+        monkeypatch.setattr(paths, "_workspace_base_dir", None)
+        adapter = _adapter(_FakeAgent())
+        await adapter._sync_personal_context_rail("agent")
+        homes.append(adapter._personal_context_rail.home)
+        assert homes[-1] == data_dir / "profile" / ".personal_context"
+    assert homes[0] != homes[1]
 
 
 @pytest.mark.asyncio
@@ -325,6 +345,10 @@ async def test_code_modes_use_shared_personal_context_switch_and_cleanup(monkeyp
         setattr(adapter, name, None)
     for name in ("_subagent_rail", "_project_memory_rail", "_coding_memory_rail"):
         setattr(adapter, name, object())
+    monkeypatch.setattr(
+        adapter, "_active_code_config", lambda: {"modes": {"code": {"memory": {"enabled": True}}}}
+    )
+    monkeypatch.setattr(adapter, "_reconcile_coding_memory", AsyncMock())
     monkeypatch.setattr(interface_deep, "PersonalContextRail", _FakeRail)
     await adapter._update_rails_for_mode(normal)
     assert agent.register_attempts == []

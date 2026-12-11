@@ -1,7 +1,6 @@
+import { MemberExecutionStatus } from './MemberExecutionStatus';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
-import PendingIcon from '../../assets/pending.svg?react';
-import LoadingIcon from '../../assets/subagent/loading.svg?react';
-import { getMemberPlainName, getMemberStatusKey, type TeamMember } from './shared';
+import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberExpertHint, getMemberPlainName, type TeamMember } from './shared';
 
 interface TaskProgress {
   completed: number;
@@ -24,7 +23,6 @@ export function MemberListItem({
   taskProgress?: TaskProgress;
 }) {
   const displayName = getMemberPlainName(member);
-  const statusKey = getMemberStatusKey(member);
 
   const progressPercent =
     taskProgress && taskProgress.total > 0 ? Math.round((taskProgress.completed / taskProgress.total) * 100) : 0;
@@ -32,8 +30,6 @@ export function MemberListItem({
   const strokeWidth = 2;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (progressPercent / 100) * circumference;
-
-  const isRunning = statusKey === 'running';
 
   return (
     <button
@@ -49,7 +45,8 @@ export function MemberListItem({
     >
       <div className="relative shrink-0" data-testid="team-area-member-item-avatar">
         <TeamMemberAvatar
-          member={member.member_id}
+          member={getMemberAvatarKey(member)}
+          identity={getMemberAvatarIdentity(member)}
           alt={displayName}
           className="h-8 w-8 rounded-full"
           imageClassName="rounded-full"
@@ -59,6 +56,7 @@ export function MemberListItem({
         <div className="flex items-center gap-2">
           <span
             className={`${compact ? 'text-xs' : 'text-sm'} truncate font-semibold text-text`}
+            title={displayName}
             data-testid="team-area-member-item-name"
           >
             {displayName}
@@ -73,13 +71,14 @@ export function MemberListItem({
         >
           @{member.member_id}
         </div>
+        {getMemberExpertHint(member) && (
+          <div className="mt-0.5 truncate text-xs text-text-muted" data-testid="team-area-member-item-expert">
+            ★ {getMemberExpertHint(member)}
+          </div>
+        )}
       </div>
       {compact ? (
-        isRunning && !showIdleStatus ? (
-          <LoadingIcon className="h-4 w-4 shrink-0 text-muted animate-spin" />
-        ) : (
-          <PendingIcon className="w-4 h-4 text-text-muted" />
-        )
+        <MemberExecutionStatus member={member} showIdleStatus={showIdleStatus} />
       ) : taskProgress && taskProgress.total > 0 ? (
         <div className="shrink-0 relative">
           <svg width="32" height="32" className="shrink-0">
@@ -111,10 +110,8 @@ export function MemberListItem({
             {taskProgress.completed}/{taskProgress.total}
           </span>
         </div>
-      ) : isRunning && !showIdleStatus ? (
-        <LoadingIcon className="h-4 w-4 shrink-0 text-muted animate-spin" />
       ) : (
-        <PendingIcon className="w-4 h-4 shrink-0 text-text-muted" />
+        <MemberExecutionStatus member={member} showIdleStatus={showIdleStatus} />
       )}
     </button>
   );

@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,6 +15,8 @@ from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+from jiuwenswarm.server.worker import execution_requests
+from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
 
 def _request(session_id: str | None, *, params: dict | None = None) -> AgentRequest:
@@ -25,40 +29,73 @@ def _request(session_id: str | None, *, params: dict | None = None) -> AgentRequ
     )
 
 
-def _server(*, agents: dict | None = None) -> AgentWebSocketServer:
+@pytest.mark.parametrize("mode", ["agent.work.normal", "team.work.normal", "team.work.plan"])
+@pytest.mark.parametrize("active", [False, True])
+async def test_production_host_plan_status_agrees_across_ws_and_shared_handler(monkeypatch, mode, active):
+    from jiuwenswarm.runtime.plan import PlanModeController
+    from jiuwenswarm.server.context import AgentServerServices
+    from jiuwenswarm.server.handlers import session
+
+    sid = "runtime-owned-plan"
+    host = WorkerExecutionHost()
+    controller = host._runtime.plan_controller
+    if active:
+        controller.active_sessions.add(sid)
+    compatibility_controller = PlanModeController()
+    if not active:
+        compatibility_controller.active_sessions.add(sid)
+    monkeypatch.setattr(agent_ws_server_module, "_SERVER_PLAN_CONTROLLER", compatibility_controller)
+    metadata = {"session_id": sid, "channel_id": "web", "mode": mode}
+    monkeypatch.setattr(session, "get_session_metadata", lambda *_args, **_kwargs: metadata)
+    monkeypatch.setattr(execution_requests, "get_session_metadata", lambda *_args, **_kwargs: metadata)
+    wire, replies = [], []
+
+    async def send_wire(value):
+        wire.append(json.loads(value))
+
+    async def send_response(value):
+        replies.append(value)
+
+    request = _request(sid)
+    await host._handle_session_plan_status(SimpleNamespace(send=send_wire), request, asyncio.Lock())
+    await session.handle_session_plan_status(SimpleNamespace(
+        request=request, services=AgentServerServices(host), sink=SimpleNamespace(send_response=send_response),
+    ))
+    expected = active or mode == "team.work.plan"
+    assert wire[0]["body"]["result"]["in_plan"] is expected
+    assert replies[0].ok is True
+    assert replies[0].payload["in_plan"] is expected
+    assert (sid in controller.active_sessions) is active
+
+
+def _server(*, agents: dict | None = None) -> SimpleNamespace:
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._agent_manager = SimpleNamespace(agents=agents or {})
+    server._execution_runtime = lambda: SimpleNamespace(
+        plan_controller=agent_ws_server_module._SERVER_PLAN_CONTROLLER,
+    )
     return server
 
 
-async def _call_handler(server: AgentWebSocketServer, request: AgentRequest) -> AgentResponse:
+async def _call_handler(server: SimpleNamespace, request: AgentRequest) -> AgentResponse:
     captured: dict[str, AgentResponse] = {}
 
-    def _encode(resp, response_id=None):  # noqa: ARG001
-        captured["resp"] = resp
-        return {"encoded": True}
+    async def send(_sink, response):
+        captured["resp"] = response
+        return True
 
-    send_lock = AsyncMock()
-    send_lock.__aenter__ = AsyncMock(return_value=None)
-    send_lock.__aexit__ = AsyncMock(return_value=None)
-    with (
-        patch(
-            "jiuwenswarm.server.agent_ws_server.encode_agent_response_for_wire",
-            side_effect=_encode,
-        ),
-        patch(
-            "jiuwenswarm.server.agent_ws_server.send_wire_payload",
-            new=AsyncMock(),
-        ),
-    ):
-        await server._handle_session_plan_status(object(), request, send_lock)
+    server._host_services = SimpleNamespace(
+        encode_response=lambda response, **kwargs: response,
+        send=send,
+    )
+    await server._handle_session_plan_status(object(), request, asyncio.Lock())
     return captured["resp"]
 
 
 def test_combine_live_plan_mode_wins_over_metadata():
     """live plan_mode=normal 时，即使 metadata 仍是 *.plan 也算已退出。"""
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode="normal",
             session_id="s1",
             metadata_mode="agent.work.plan",
@@ -66,7 +103,7 @@ def test_combine_live_plan_mode_wins_over_metadata():
         is False
     )
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode="plan",
             session_id="s1",
             metadata_mode="agent.work.normal",
@@ -78,7 +115,7 @@ def test_combine_live_plan_mode_wins_over_metadata():
 def test_combine_team_metadata_ignores_live_plan_mode():
     """集群 plan 以 metadata.mode 为准，不被同 session 上 DeepAgent 的默认 normal 盖掉。"""
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode="normal",
             session_id="s-team",
             metadata_mode="team.work.plan",
@@ -86,7 +123,7 @@ def test_combine_team_metadata_ignores_live_plan_mode():
         is True
     )
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode="plan",
             session_id="s-team",
             metadata_mode="team.work.normal",
@@ -94,7 +131,7 @@ def test_combine_team_metadata_ignores_live_plan_mode():
         is False
     )
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode="normal",
             session_id="s-team",
             metadata_mode="team.code.plan",
@@ -105,7 +142,7 @@ def test_combine_team_metadata_ignores_live_plan_mode():
 
 def test_combine_falls_back_to_metadata_and_process_marker():
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode=None,
             session_id="s1",
             metadata_mode="team.work.plan",
@@ -113,17 +150,19 @@ def test_combine_falls_back_to_metadata_and_process_marker():
         is True
     )
     assert (
-        AgentWebSocketServer._combine_session_in_plan(
+        _server()._combine_session_in_plan(
             live_plan_mode=None,
             session_id="s1",
             metadata_mode="agent.work.normal",
         )
         is False
     )
+    import jiuwenswarm.server.agent_ws_server as agent_ws_server_module
+
     agent_ws_server_module._plan_active_sessions.add("s-marked")
     try:
         assert (
-            AgentWebSocketServer._combine_session_in_plan(
+            _server()._combine_session_in_plan(
                 live_plan_mode=None,
                 session_id="s-marked",
                 metadata_mode="agent",
@@ -159,7 +198,7 @@ async def test_handler_requires_session_id():
 @pytest.mark.asyncio
 async def test_handler_missing_session_is_not_found():
     with patch.object(
-        agent_ws_server_module,
+        execution_requests,
         "get_session_metadata",
         return_value={},
     ) as get_meta:
@@ -184,7 +223,7 @@ async def test_handler_missing_session_is_not_found():
 async def test_handler_uses_metadata_when_no_live_agent(mode, expected):
     original_meta = {"session_id": "s1", "mode": mode}
     with patch.object(
-        agent_ws_server_module,
+        execution_requests,
         "get_session_metadata",
         return_value=dict(original_meta),
     ):
@@ -196,34 +235,37 @@ async def test_handler_uses_metadata_when_no_live_agent(mode, expected):
 
 @pytest.mark.asyncio
 async def test_handler_live_plan_mode_overrides_stale_metadata():
-    server = _server()
-    server._try_read_live_plan_mode = MagicMock(return_value="normal")
     meta = {"session_id": "s1", "mode": "agent.work.plan"}
     with patch.object(
-        agent_ws_server_module,
+        execution_requests,
         "get_session_metadata",
         return_value=meta,
     ):
+        server = _server()
+        live = server._try_read_live_plan_mode = MagicMock(return_value="normal")
         resp = await _call_handler(server, _request("s1"))
     assert resp.ok is True
     assert resp.payload["in_plan"] is False
     assert meta["mode"] == "agent.work.plan"
+    import jiuwenswarm.server.agent_ws_server as agent_ws_server_module
+
     assert "s1" not in agent_ws_server_module._plan_active_sessions
+    live.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_handler_team_plan_ignores_live_agent_plan_mode():
     server = _server()
-    server._try_read_live_plan_mode = MagicMock(return_value="normal")
+    live = server._try_read_live_plan_mode = MagicMock(return_value="normal")
     with patch.object(
-        agent_ws_server_module,
+        execution_requests,
         "get_session_metadata",
         return_value={"session_id": "s-team", "mode": "team.work.plan"},
     ):
         resp = await _call_handler(server, _request("s-team"))
     assert resp.ok is True
     assert resp.payload == {"session_id": "s-team", "in_plan": True}
-    server._try_read_live_plan_mode.assert_not_called()
+    live.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -234,7 +276,7 @@ async def test_handler_does_not_start_or_switch_plan_mode():
     agent.ensure_live_session_instance = MagicMock()
     server = _server(agents={"web": {"k": agent}})
     with patch.object(
-        agent_ws_server_module,
+        execution_requests,
         "get_session_metadata",
         return_value={"mode": "agent.work.plan"},
     ):
@@ -244,7 +286,7 @@ async def test_handler_does_not_start_or_switch_plan_mode():
 
 
 def test_web_handler_registered():
-    from jiuwenswarm.gateway.channel_manager.web.app_web_handlers import (
+    from agent_gateway.channel_manager.web.app_web_handlers import (
         WebHandlersBindParams,
         _register_web_handlers,
     )
@@ -253,7 +295,7 @@ def test_web_handler_registered():
         def __init__(self):
             self.methods: dict[str, object] = {}
 
-        def register_method(self, name, handler):
+        def register_method(self, name, handler, *, local_only=False):
             self.methods[name] = handler
 
         def on_connect(self, handler):

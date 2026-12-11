@@ -1,25 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
+import time
 
 import pytest
+from openjiuwen.harness.tools.cron import CronToolContext
+from agent_gateway.cron.scheduler import CronSchedulerService
+from agent_gateway.cron.store import CronJob, CronJobStore
 
 from jiuwenswarm.agents.harness.common.tools.cron.cron_runtime import (
     _CronToolsCronBackend,
     CronRuntimeBridge,
     _extract_legacy_params,
 )
-from openjiuwen.harness.tools.cron import CronToolContext
 from jiuwenswarm.agents.harness.common.tools.cron import cron_tools as cron_tools_module
 from jiuwenswarm.agents.harness.common.tools.cron.cron_tools import CronToolRoute, CronTools
-from jiuwenswarm.gateway.cron.scheduler import CronSchedulerService
-from jiuwenswarm.gateway.cron.store import CronJob, CronJobStore
-
-import time
 
 
 class _TestableScheduler(CronSchedulerService):
@@ -85,7 +85,8 @@ class _FakeCronTools:
 
     async def run_now(self, job_id: str):
         _ = job_id
-        return {"run_id": "r-1"}
+        # 与 CronTools.run_now 的真实 ack 形状一致，不要用扁平形状掩盖适配层的取值错误。
+        return {"action": "run_now", "status": "ok", "data": {"run_id": "run-1"}}
 
 
 class _FakeGatewayPush:
@@ -259,6 +260,61 @@ async def test_cron_tools_create_job_does_not_persist_locally(tmp_path, monkeypa
     assert push.payloads[0]["body"]["action"] == "create"
     # 本地 cron_jobs.json 未被写入（单源）
     assert not (tmp_path / "cron_jobs.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["session", "selection_only_session", "explicit"])
+async def test_cron_backend_preserves_stable_model_selection(tmp_path, monkeypatch, source) -> None:
+    """Conversation-created jobs retain the selected configuration, not just its name."""
+    _setup_project_store(tmp_path, monkeypatch)
+    tools, push = _make_cron_tools(tmp_path, monkeypatch)
+    selection = {"type": "model", "id": "mdl_selected"}
+    metadata = {} if source == "explicit" else {"model_selection": selection}
+    if source == "session":
+        metadata["model"] = "same-name"
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: metadata,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
+        lambda raw: pytest.fail("Stable selections must not be resolved by legacy name"),
+    )
+    params = {
+        "name": "stable-model",
+        "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        "payload": {"kind": "agentTurn", "message": "hello"},
+    }
+    if source == "explicit":
+        params["model_selection"] = selection
+    else:
+        params["model_selection"] = {"type": "model", "id": "mdl_other"}
+    backend = _CronToolsCronBackend(tools)
+    job = await backend.create_job(
+        params, context=CronToolContext(channel_id="web", session_id="web_stable_model"),
+    )
+    assert {key: job["model_selection"][key] for key in selection} == selection
+    assert job.get("model_name") == metadata.get("model")
+    assert push.payloads[0]["body"]["data"]["model_selection"] == job["model_selection"]
+    assert not (tmp_path / "cron_jobs.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_rejects_inherited_model_group(tmp_path, monkeypatch) -> None:
+    """Inheritance must preserve the existing single-model-only cron policy."""
+    _setup_project_store(tmp_path, monkeypatch)
+    tools, push = _make_cron_tools(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: {"model_selection": {"type": "model_group", "id": "mgp_selected"}},
+    )
+    backend = _CronToolsCronBackend(tools)
+    with pytest.raises(ValueError, match="Scheduled tasks only support a single model"):
+        await backend.create_job(
+            {"name": "group", "cron_expr": "0 9 * * *", "targets": "web", "description": "hello"},
+            context=CronToolContext(channel_id="web", session_id="web_group_model"),
+        )
+    assert not push.payloads
 
 
 @pytest.mark.asyncio
@@ -481,6 +537,37 @@ async def test_cron_tools_missing_agentos_snapshot_still_forwards_mutations(
 
 
 @pytest.mark.asyncio
+async def test_agentos_cron_update_rebinds_project_without_snapshot(tmp_path, monkeypatch):
+    project_store = _setup_project_store(tmp_path, monkeypatch)
+    project_dir = tmp_path / "target-project"
+    project_dir.mkdir()
+    project = project_store.create_project("Target", str(project_dir))
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    monkeypatch.setattr(cron_tools_module, "_gateway_jobs_snapshots", {})
+    tools = CronTools()
+    existing = _make_job(user_id="user-a", work_mode="work")
+    send = AsyncMock(side_effect=[
+        {"data": existing.to_dict()},
+        {"data": {"id": existing.id, "project_id": project.project_id}},
+    ])
+    monkeypatch.setattr(tools, "_send", send)
+    token = tools.push_cron_route(CronToolRoute(request_id="req-rebind", user_id="user-a"))
+    try:
+        result = await tools.update_job(existing.id, {"project_dir": str(project_dir)})
+    finally:
+        tools.reset_cron_route(token)
+
+    assert result["project_id"] == project.project_id
+    assert [call.args for call in send.await_args_list] == [
+        ("get", {"job_id": existing.id}),
+        ("update", {
+            "job_id": existing.id,
+            "patch": {"project_id": project.project_id, "work_mode": "work"},
+        }),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_cron_tools_pending_scopes_recycled_after_ttl(tmp_path, monkeypatch) -> None:
     """pending scope 过期后由后续访问惰性回收，不随请求无限累积。"""
     tools, _ = _make_cron_tools(tmp_path, monkeypatch)
@@ -667,6 +754,43 @@ async def test_cron_backend_uses_bound_context_for_operations_without_context() 
 
 
 @pytest.mark.asyncio
+async def test_cron_backend_run_now_reads_nested_gateway_run_id() -> None:
+    """Gateway ack 的 run_id 在 data 里，适配层不能读顶层导致永远回空串。"""
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+
+    assert await backend.run_now("job-1") == "run-1"
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_run_now_stays_empty_without_ack_payload() -> None:
+    """未等到 ack（status=submitted、data=None）时保持空串，不算失败。"""
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+
+    async def _submitted(job_id: str):
+        _ = job_id
+        return {"action": "run_now", "status": "submitted", "data": None}
+
+    cron_tools.run_now = _submitted
+    assert await backend.run_now("job-1") == ""
+
+
+@pytest.mark.asyncio
+async def test_cron_backend_run_now_keeps_legacy_flat_shape_compatible() -> None:
+    """顶层 run_id 的旧形状仍要能取到，兼容其他 CronTools 实现。"""
+    cron_tools = _FakeCronTools()
+    backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
+
+    async def _flat(job_id: str):
+        _ = job_id
+        return {"run_id": "legacy-1"}
+
+    cron_tools.run_now = _flat
+    assert await backend.run_now("job-1") == "legacy-1"
+
+
+@pytest.mark.asyncio
 async def test_cron_backend_explicit_context_wins_over_bound_context() -> None:
     cron_tools = _FakeCronTools()
     backend = _CronToolsCronBackend(cron_tools=cron_tools, message_handler=None)
@@ -743,7 +867,7 @@ async def test_cron_tools_create_job_uses_route_project_id_and_work_mode(
     # 本测试断言 route 上下文 model_name 透传，不依赖外部模型配置：patch 掉
     # 严格校验，与 test_cron_tools_update_job_validates_model 保持一致。
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.common.tools.cron.cron_tools.validate_cron_model",
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
         lambda raw: str(raw).strip() or None,
     )
 
@@ -905,7 +1029,7 @@ async def test_cron_tools_update_job_validates_model(tmp_path, monkeypatch) -> N
         targets="web",
     )
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.common.tools.cron.cron_tools.validate_cron_model",
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
         lambda raw: "checked-model" if raw == "valid-model" else None,
     )
 
@@ -914,6 +1038,43 @@ async def test_cron_tools_update_job_validates_model(tmp_path, monkeypatch) -> N
     assert job["model_name"] == "checked-model"
     synced_patch = push.payloads[-1]["body"]["data"]["patch"]
     assert synced_patch["model_name"] == "checked-model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested, target_id", [("B", "mdl_b"), ("C", "mdl_c"), ("same", None)])
+async def test_cron_tools_update_job_resolves_model_identity(tmp_path, monkeypatch, requested, target_id) -> None:
+    """Aliases must switch configuration IDs even when canonical names are equal."""
+    _setup_project_store(tmp_path, monkeypatch)
+    tools, push = _make_cron_tools(tmp_path, monkeypatch)
+    await tools._local_store.create_job(
+        job_id="job-model-update", name="daily", cron_expr="0 9 * * *",
+        timezone="Asia/Shanghai", description="hello", targets="web",
+        model_name="same", model_selection={"type": "model", "id": "mdl_a"},
+    )
+    models = [
+        {"model_id": "mdl_a", "model_name": "same", "alias": "A"},
+        {"model_id": "mdl_b", "model_name": "same", "alias": "B"},
+        {"model_id": "mdl_c", "model_name": "other", "alias": "C"},
+    ]
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_catalog.ModelCatalog.list_public_models", lambda self: models,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.cron.models.validate_cron_model",
+        lambda raw: "other" if raw == "C" else "same",
+    )
+    if target_id is None:
+        with pytest.raises(ValueError, match="ambiguous"):
+            await tools.update_job("job-model-update", {"model_name": requested})
+        assert not push.payloads
+        return
+    job = await tools.update_job("job-model-update", {"model_name": requested})
+    assert job["model_selection"]["type"] == "model"
+    assert job["model_selection"]["id"] == target_id
+    assert job["model_name"] == ("other" if target_id == "mdl_c" else "same")
+    assert push.payloads[-1]["body"]["data"]["patch"]["model_selection"] == {
+        "type": "model", "id": target_id,
+    }
 
 
 @pytest.mark.asyncio
@@ -939,7 +1100,7 @@ async def test_cron_tools_create_job_tool_preserves_explicit_empty_project_dir(
     finally:
         tools.reset_cron_route(token)
 
-    assert job["project_id"] == ""
+    assert job["project_id"] == "default"
     synced = push.payloads[-1]["body"]["data"]
     assert synced["project_dir"] == ""
 
@@ -1047,16 +1208,15 @@ async def test_cron_tools_update_job_rejects_invalid_patch(tmp_path, monkeypatch
     [
         pytest.param("default", "default", id="session_default_work"),
         pytest.param("default_code", "default_code", id="session_default_code"),
-        pytest.param("", "", id="session_empty_like_manual"),
+        pytest.param("", "default", id="session_empty_like_manual"),
     ],
 )
 async def test_cron_tools_create_job_inherits_session_default_project_id(
     tmp_path, monkeypatch, session_pid, expected_pid
 ):
-    """Issue #2653：对话创建未显式传 project_id 时注入会话 project_id。
+    """Issue #2653 / #5713：对话创建未显式传 project_id 时注入会话 project_id。
 
-    会话在默认项目下会落库 default/default_code（与手动未选的空串不同）；
-    列表展示层须把二者统一显示为「-」。
+    会话为空时按通道模式落默认项目（web → default），不再产生空 project_id。
     """
     _setup_project_store(tmp_path, monkeypatch)
     tools, push = _make_cron_tools(tmp_path, monkeypatch)
@@ -1134,6 +1294,25 @@ class TestExtractLegacyParamsKindAt:
 
         assert out["timezone"] == "Asia/Tokyo"
         assert out["cron_expr"] == "0 0 9 1 1 ? 2026"
+
+    def test_kind_at_second_dst_occurrence_uses_utc(self) -> None:
+        context = SimpleNamespace(channel_id="web", session_id="sess-1")
+        payload = {
+            "schedule": {
+                "kind": "at",
+                "at": "2026-11-01T01:30:00-05:00",
+                "tz": "America/New_York",
+            },
+            "payload": {"kind": "agentTurn", "message": "提醒"},
+            "delivery": {"mode": "announce"},
+        }
+
+        out = _extract_legacy_params(payload, context=context, require_schedule=True)
+
+        # The second 01:30 in New York is 06:30Z; the local expression would
+        # have fired at the first one (05:30Z), an hour early.
+        assert out["cron_expr"] == "0 30 6 1 11 ? 2026"
+        assert out["timezone"] == "UTC"
 
     def test_kind_every_still_raises(self) -> None:
         context = SimpleNamespace(channel_id="web", session_id="sess-1")
@@ -1223,7 +1402,6 @@ class TestComputeNextRunMissedTriggerWindow:
         assert push_dt == datetime(2026, 7, 24, 18, 25, 31, tzinfo=ZoneInfo("Asia/Shanghai"))
         assert wake_dt == push_dt
         assert run_id.startswith("one-shot:")
-
     def test_missed_trigger_beyond_window_raises(self) -> None:
         svc = _TestableScheduler.__new__(_TestableScheduler)
 
@@ -1320,8 +1498,17 @@ class TestBuildToolsAllowCreate:
             await unified._func(action="add", job={"name": "spawned"})
 
     @pytest.mark.asyncio
-    async def test_unified_cron_tool_list_still_works_when_create_disabled(self) -> None:
-        tools = self._build(allow_create=False)
+    @pytest.mark.parametrize(
+        "build_kwargs",
+        [
+            pytest.param({"allow_create": False}, id="create-disabled"),
+            pytest.param({"allow_create": False, "allow_update": False}, id="update-disabled"),
+        ],
+    )
+    async def test_unified_cron_tool_list_still_works_when_create_or_update_disabled(
+        self, build_kwargs: dict
+    ) -> None:
+        tools = self._build(**build_kwargs)
         unified = next(tool for tool in tools if tool.card.name == "cron")
 
         result = await unified._func(action="list")
@@ -1427,11 +1614,50 @@ class TestBuildToolsAllowCreate:
         with pytest.raises(ValueError, match="not allowed"):
             await unified._func(action="update", jobId="job-1", patch={"name": "x"})
 
+
+class TestEnsureSchedulerStartedBackgroundTask:
+    """issue #6286：后台启动 Task 须持强引用且内部异常须记日志。"""
+
+    def _make_bridge_with_backend(self, ensure_coro_factory):
+        bridge = CronRuntimeBridge()
+        backend = MagicMock(spec=_CronToolsCronBackend)
+        backend.ensure_scheduler_started = ensure_coro_factory
+        bridge.set_backend(backend)
+        return bridge
+
     @pytest.mark.asyncio
-    async def test_unified_cron_tool_list_still_works_when_update_disabled(self) -> None:
-        tools = self._build(allow_create=False, allow_update=False)
-        unified = next(tool for tool in tools if tool.card.name == "cron")
+    async def test_holds_task_reference_and_releases_on_done(self) -> None:
+        started = asyncio.Event()
 
-        result = await unified._func(action="list")
+        async def slow_start():
+            await started.wait()
 
-        assert result == {"jobs": [{"id": "job-1"}]}
+        bridge = self._make_bridge_with_backend(slow_start)
+        bridge.ensure_scheduler_started()
+
+        assert len(bridge._scheduler_start_tasks) == 1
+        task = next(iter(bridge._scheduler_start_tasks))
+        assert not task.done()
+
+        started.set()
+        await task
+        assert bridge._scheduler_start_tasks == set()
+
+    @pytest.mark.asyncio
+    async def test_background_exception_is_logged_not_silent(self, caplog) -> None:
+        async def boom():
+            raise RuntimeError("scheduler-start-exploded")
+
+        bridge = self._make_bridge_with_backend(boom)
+        bridge.ensure_scheduler_started()
+
+        with caplog.at_level(logging.WARNING, logger="jiuwenswarm.common.utils"):
+            await asyncio.wait_for(
+                asyncio.gather(*bridge._scheduler_start_tasks), timeout=5
+            )
+
+        assert any(
+            "Background scheduler start failed" in rec.message
+            for rec in caplog.records
+            if rec.levelno == logging.WARNING
+        )

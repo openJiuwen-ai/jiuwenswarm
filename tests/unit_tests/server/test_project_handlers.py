@@ -6,6 +6,7 @@ remove / restore / pinned_sessions + session.pin + 兼容性(session.create / re
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -23,7 +24,7 @@ class _FakeWebChannel:
         self.methods: dict[str, object] = {}
         self.responses: list[dict] = []
 
-    def register_method(self, name, handler):
+    def register_method(self, name, handler, *, local_only=False):
         self.methods[name] = handler
 
     def on_connect(self, handler):
@@ -109,7 +110,7 @@ class _FakeSessionCreateAgentClient:
             )
             return SimpleNamespace(ok=response.ok, payload=response.payload)
 
-        from jiuwenswarm.common.work_mode import DEFAULT_WEB_WORK_MODE, is_default_project_id
+        from agent_gateway.common.work_mode import DEFAULT_WEB_WORK_MODE, is_default_project_id
         from jiuwenswarm.server.runtime.session import project_store
         from jiuwenswarm.server.runtime.session.session_metadata import init_session_metadata
         from jiuwenswarm.server.runtime.session.work_mode import resolve_session_work_mode_params
@@ -166,7 +167,10 @@ class _FakeSessionCreateAgentClient:
 
     @staticmethod
     def _handle_session_pin(params: dict):
-        from jiuwenswarm.server.runtime.session.session_metadata import set_session_pinned
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            SessionPinRejection,
+            set_session_pinned,
+        )
 
         sid = str(params.get("session_id") or "").strip()
         raw_pinned = params.get("pinned")
@@ -174,7 +178,12 @@ class _FakeSessionCreateAgentClient:
             return SimpleNamespace(
                 ok=False, payload={"error": "session_id required / pinned must be bool", "code": "BAD_REQUEST"},
             )
-        result = set_session_pinned(sid, raw_pinned)
+        try:
+            result = set_session_pinned(sid, raw_pinned)
+        except SessionPinRejection as exc:
+            return SimpleNamespace(
+                ok=False, payload={"error": str(exc), "code": exc.code},
+            )
         if result is None:
             return SimpleNamespace(
                 ok=False, payload={"error": "session not found", "code": "NOT_FOUND"},
@@ -188,8 +197,7 @@ class _FakeSessionCreateAgentClient:
 class _FakeRemoveRuntime:
     """project.remove busy 扫描的 AgentRuntime 桩。
 
-    ``running``/``parked`` 分别控制 ``is_session_running`` 与
-    ``has_parked_team_streams`` 的应答,模拟执行中会话与 parked 的
+    ``running``/``parked`` 控制 ``is_session_running`` 的应答,模拟执行中会话与 parked 的
     Team 常驻流。``heartbeats`` 是"仅因后台心跳在跑"的会话子集:
     ``ignore_heartbeats`` 读时排除它们,``stop_heartbeat_runs`` 停掉它们。
     """
@@ -200,8 +208,8 @@ class _FakeRemoveRuntime:
         self._heartbeats = set(heartbeats)
         self._stop_heartbeats = stop_heartbeats
         self.stopped_heartbeats: list[str] = []
-        # 心跳准入控制器桩:active_heartbeat_sessions 让移除先判断有没有心跳在跑,
-        # 没有就不必再扫一遍会话元数据。
+        self.stopped_sessions: list[tuple[str, object]] = []
+        # 心跳准入控制器桩:active_heartbeat_sessions 让移除快照包含心跳会话。
         self._admission_controller = SimpleNamespace(
             active_heartbeat_sessions=lambda: set(self._heartbeats),
         )
@@ -209,10 +217,7 @@ class _FakeRemoveRuntime:
     def is_session_running(self, session_id, *, ignore_heartbeats=False):
         if ignore_heartbeats and session_id in self._heartbeats:
             return False
-        return session_id in self._running
-
-    def has_parked_team_streams(self, session_id):
-        return session_id in self._parked
+        return session_id in self._running and session_id not in self._parked
 
     async def stop_heartbeat_runs(self, session_id):
         if session_id not in self._heartbeats or not self._stop_heartbeats:
@@ -221,6 +226,23 @@ class _FakeRemoveRuntime:
         self._running.discard(session_id)
         self.stopped_heartbeats.append(session_id)
         return True
+
+    async def stop_session_for_lifecycle(
+        self, *, channel_id, session_id, generation=None, stop_runner=False
+    ):
+        self.stopped_sessions.append((session_id, generation))
+        await self.stop_heartbeat_runs(session_id)
+        self._running.discard(session_id)
+        return True
+
+
+async def _drain_project_stops() -> None:
+    """Wait for the fire-and-forget project stop tasks."""
+    from jiuwenswarm.server.runtime.gateway_adapter import project_adapter
+
+    tasks = list(project_adapter._PROJECT_STOP_TASKS)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.fixture()
@@ -258,7 +280,7 @@ def project_store_dir(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def registered_channel(sessions_dir, project_store_dir):
-    from jiuwenswarm.gateway.channel_manager.web.app_web_handlers import (
+    from agent_gateway.channel_manager.web.app_web_handlers import (
         WebHandlersBindParams,
         _register_web_handlers,
     )
@@ -299,12 +321,12 @@ def _drain():
     _METADATA_QUEUE.join()
 
 
-def _make_session(sid, *, project_dir="", project_id="", pinned=False, pin_order=0, last_user_message_at=None, model="", cron_id="", channel_id="web"):
+def _make_session(sid, *, project_dir="", project_id="", pinned=False, pin_order=0, last_user_message_at=None, model="", cron_id="", channel_id="web", work_mode=""):
     """创建一个会话并写入指定元数据,flush 队列确保落盘。"""
     from jiuwenswarm.server.runtime.session.session_metadata import (
         init_session_metadata, update_session_metadata,
     )
-    init_session_metadata(session_id=sid, project_dir=project_dir, project_id=project_id, model=model, cron_id=cron_id, channel_id=channel_id)
+    init_session_metadata(session_id=sid, project_dir=project_dir, project_id=project_id, model=model, cron_id=cron_id, channel_id=channel_id, work_mode=work_mode)
     if pinned or pin_order:
         update_session_metadata(session_id=sid, pinned=pinned, pin_order=pin_order)
     if last_user_message_at is not None:
@@ -579,6 +601,49 @@ class TestProjectGetCronSessions:
 
     @staticmethod
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("session_project", "session_mode", "query_project"),
+        [
+            ("default_code", "code", "default"),
+            ("default", "work", "default_code"),
+        ],
+    )
+    async def test_default_project_query_spans_the_two_virtual_defaults(
+        registered_channel, sessions_dir, tmp_path, session_project, session_mode, query_project
+    ):
+        """A task without a project is queried under the work default while its
+        execution session carries the work_mode default.  Both virtual defaults
+        must resolve to the same cron job.  Explicit projects stay isolated."""
+        _make_session(
+            "cron-default-mismatch",
+            project_id=session_project,
+            work_mode=session_mode,
+            cron_id="job-default",
+            last_user_message_at=100.0,
+        )
+
+        response = await _call(
+            registered_channel,
+            "project.get_cron_sessions",
+            {"project_id": query_project, "cron_id": "job-default"},
+        )
+
+        assert response["ok"] is True
+        assert [
+            item["session_id"] for item in response["payload"]["sessions"]
+        ] == ["cron-default-mismatch"]
+
+        other_project = _make_project("Other", _abspath(tmp_path, "other-default"))
+        isolated = await _call(
+            registered_channel,
+            "project.get_cron_sessions",
+            {"project_id": other_project.project_id, "cron_id": "job-default"},
+        )
+        assert isolated["ok"] is True
+        assert isolated["payload"]["sessions"] == []
+
+    @staticmethod
+    @pytest.mark.asyncio
     async def test_name_convention_fallback_backfills_missing_cron_id(
         registered_channel, sessions_dir
     ):
@@ -759,38 +824,29 @@ class TestProjectCreate:
     @staticmethod
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scenario", [
-        pytest.param("visible_dup", id="conflict_on_visible_duplicate"),
-        pytest.param("dup_name", id="conflict_on_duplicate_name"),
-        pytest.param("hidden_name", id="conflict_on_hidden_project_name"),
+        pytest.param("reuse_dir", id="reuse_visible_duplicate_dir"),
+        pytest.param("same_name_same_dir", id="conflict_on_same_name_same_dir"),
         pytest.param("non_absolute", id="bad_request_non_absolute_path"),
         pytest.param("empty_name", id="bad_request_empty_name"),
     ])
-    async def test_conflict_and_bad_request(registered_channel, tmp_path, scenario):
-        """各类 CONFLICT 与 BAD_REQUEST 场景。"""
-        if scenario == "visible_dup":
-            # 同路径已有可见项目 → CONFLICT
-            _make_project("P1", _abspath(tmp_path, "dup"))
+    async def test_reuse_dir_and_bad_request(registered_channel, tmp_path, scenario):
+        """同目录复用新建 + 同名同目录重复创建 + 各类 BAD_REQUEST 场景。"""
+        if scenario == "reuse_dir":
+            # 同路径已有可见项目 → 复用目录,新建独立项目
+            first = _make_project("P1", _abspath(tmp_path, "dup"))
             resp = await _call(
                 registered_channel, "project.create",
                 {"name": "P2", "project_dir": _abspath(tmp_path, "dup")},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-        elif scenario == "dup_name":
-            # 不同路径、同名 → CONFLICT
-            _make_project("P1", _abspath(tmp_path, "a"))
+            assert resp["ok"] is True
+            assert resp["payload"]["restored"] is False
+            assert resp["payload"]["project_id"] != first.project_id
+        elif scenario == "same_name_same_dir":
+            # 同名 + 同目录 + 未移除 → 重复创建同一项目,拒绝
+            _make_project("P1", _abspath(tmp_path, "dup2"))
             resp = await _call(
                 registered_channel, "project.create",
-                {"name": "P1", "project_dir": _abspath(tmp_path, "b")},
-            )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-        elif scenario == "hidden_name":
-            # 新项目复用隐藏项目名称 → CONFLICT(隐藏项目名称保留)
-            _make_project("P", _abspath(tmp_path, "a"), hidden=True)
-            resp = await _call(
-                registered_channel, "project.create",
-                {"name": "P", "project_dir": _abspath(tmp_path, "b")},
+                {"name": "P1", "project_dir": _abspath(tmp_path, "dup2")},
             )
             assert resp["ok"] is False
             assert resp["code"] == "CONFLICT"
@@ -808,6 +864,31 @@ class TestProjectCreate:
 
     @staticmethod
     @pytest.mark.asyncio
+    async def test_same_name_different_dir_allowed(registered_channel, tmp_path):
+        """同 work_mode 下同名不同目录可共存;已移除的同名项目不会被恢复。"""
+        from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+
+        first = _make_project("P1", _abspath(tmp_path, "a"))
+        resp = await _call(
+            registered_channel, "project.create",
+            {"name": "P1", "project_dir": _abspath(tmp_path, "b")},
+        )
+        assert resp["ok"] is True
+        assert resp["payload"]["restored"] is False
+        assert resp["payload"]["project_id"] != first.project_id
+
+        # 移除旧项目后,同名不同目录新建仍是新建,不会恢复隐藏项目
+        await _call(registered_channel, "project.remove", {"project_id": first.project_id})
+        resp2 = await _call(
+            registered_channel, "project.create",
+            {"name": "P1", "project_dir": _abspath(tmp_path, "c")},
+        )
+        assert resp2["ok"] is True
+        assert resp2["payload"]["restored"] is False
+        assert get_project_by_id(first.project_id, cache_bust=True).hidden is True
+
+    @staticmethod
+    @pytest.mark.asyncio
     async def test_rejects_missing_existing_project_dir(registered_channel, tmp_path):
         """传 project_dir 表示选择现有项目,目录不存在时拒绝创建项目记录。"""
         missing = str(tmp_path / "missing")
@@ -817,10 +898,27 @@ class TestProjectCreate:
         assert resp["ok"] is False
         assert resp["code"] == "PROJECT_DIR_MISSING"
         assert resp["error"] == "project directory does not exist"
+    @staticmethod
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path_kind", ["filesystem_root", "home_root", "credential_dir"])
+    async def test_rejects_dangerous_project_roots(registered_channel, path_kind):
+        from pathlib import Path
+
+        if path_kind == "filesystem_root":
+            dangerous = str(Path.cwd().anchor)
+        elif path_kind == "home_root":
+            dangerous = str(Path.home())
+        else:
+            dangerous = str(Path.home() / ".ssh")
+        resp = await _call(
+            registered_channel, "project.create", {"name": "Unsafe", "project_dir": dangerous}
+        )
+        assert resp["ok"] is False
+        assert resp["code"] in {"BAD_REQUEST", "PROJECT_DIR_MISSING"}
 
 
 # ===========================================================================
-# project.rename + 名称唯一性
+# project.rename + 名称可重复
 # ===========================================================================
 class TestProjectRename:
     @staticmethod
@@ -846,12 +944,32 @@ class TestProjectRename:
 
     @staticmethod
     @pytest.mark.asyncio
+    async def test_rename_to_same_name_in_same_dir_conflicts(registered_channel, tmp_path):
+        """重命名为同目录可见项目的名称 → CONFLICT(与创建路径规则一致)。"""
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id,
+        )
+
+        pa = _abspath(tmp_path, "shared")
+        create_project_checked("P1", pa)
+        p2, _ = create_project_checked("P2", pa)
+
+        resp = await _call(
+            registered_channel, "project.rename",
+            {"project_id": p2.project_id, "name": "P1"},
+        )
+        assert resp["ok"] is False
+        assert resp["code"] == "CONFLICT"
+        assert get_project_by_id(p2.project_id, cache_bust=True).name == "P2"
+
+    @staticmethod
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("scenario", [
-        pytest.param("duplicate", id="conflict_on_duplicate_name"),
-        pytest.param("hidden", id="conflict_with_hidden_project"),
+        pytest.param("duplicate", id="duplicate_visible_name"),
+        pytest.param("hidden", id="hidden_project_name"),
     ])
-    async def test_rename_conflict(registered_channel, tmp_path, scenario):
-        """重命名为已占用名称(可见项目 / 隐藏项目)→ CONFLICT。"""
+    async def test_rename_to_taken_name_allowed(registered_channel, tmp_path, scenario):
+        """重命名为其他项目(可见 / 隐藏)已使用的名称 → 成功,名称不再唯一。"""
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
         if scenario == "duplicate":
             _make_project("P1", _abspath(tmp_path, "a"))
@@ -860,10 +978,8 @@ class TestProjectRename:
                 registered_channel, "project.rename",
                 {"project_id": p2.project_id, "name": "P1"},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
-            # 原名不变
-            assert get_project_by_id(p2.project_id, cache_bust=True).name == "P2"
+            assert resp["ok"] is True
+            assert get_project_by_id(p2.project_id, cache_bust=True).name == "P1"
         elif scenario == "hidden":
             _make_project("P", _abspath(tmp_path, "a"), hidden=True)
             p2 = _make_project("P2", _abspath(tmp_path, "b"))
@@ -871,8 +987,7 @@ class TestProjectRename:
                 registered_channel, "project.rename",
                 {"project_id": p2.project_id, "name": "P"},
             )
-            assert resp["ok"] is False
-            assert resp["code"] == "CONFLICT"
+            assert resp["ok"] is True
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1045,6 +1160,168 @@ class TestSessionPin:
         assert [s["session_id"] for s in sessions] == ["s3", "s1"]
         assert [s["pin_order"] for s in sessions] == [1, 2]
 
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_pin_rejects_cron_session_without_identity(
+        registered_channel, sessions_dir
+    ):
+        """缺 cron_id 的 ``__cron___`` 会话置顶被拒绝(FORBIDDEN),置顶后三列表
+        均不可见的盲区从入口堵死;取消置顶不受影响。"""
+        _make_session("__cron___1770000000000_abc123", channel_id="__cron__")
+
+        pin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "__cron___1770000000000_abc123", "pinned": True},
+        )
+        assert pin["ok"] is False
+        assert pin["code"] == "FORBIDDEN"
+
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
+
+        _drain()
+        meta = get_session_metadata(
+            "__cron___1770000000000_abc123", cache_bust=True, enable_writeback=False
+        )
+        assert meta.get("pinned") is not True
+        assert int(meta.get("pin_order", 0)) == 0
+
+        # 取消置顶仍放行(幂等路径不经过拒绝分支)
+        unpin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "__cron___1770000000000_abc123", "pinned": False},
+        )
+        assert unpin["ok"] is True
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_pinned_cron_session_without_id_recoverable_in_pinned_area(
+        registered_channel, sessions_dir
+    ):
+        """存量已"蒸发"会话(修复前被置顶的缺 cron_id ``cron_<ts>_<job>`` 会话)
+        在放宽准入后于置顶区可见,可再通过 UI 取消置顶恢复。"""
+        # 模拟修复前的数据:pinned 已落盘、cron_id 缺失
+        _make_session("cron_1770000000000_job-legacy", channel_id="__cron__")
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            update_session_metadata,
+        )
+
+        update_session_metadata(
+            session_id="cron_1770000000000_job-legacy", pinned=True, pin_order=1
+        )
+        _drain()
+
+        pinned = await _call(registered_channel, "project.pinned_sessions", {})
+        assert [s["session_id"] for s in pinned["payload"]["sessions"]] == [
+            "cron_1770000000000_job-legacy"
+        ]
+
+        # 置顶区可见后即可取消置顶,会话回到 cron 分组
+        unpin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "cron_1770000000000_job-legacy", "pinned": False},
+        )
+        assert unpin["ok"] is True
+        cron = await _call(
+            registered_channel,
+            "project.get_cron_sessions",
+            {"project_id": "default", "cron_id": "job-legacy"},
+        )
+        assert [
+            s["session_id"] for s in cron["payload"]["sessions"]
+        ] == ["cron_1770000000000_job-legacy"]
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_pin_allows_cron_session_with_name_identity(
+        registered_channel, sessions_dir
+    ):
+        """目录名嵌 job id 的存量 team 执行会话(cron_<ts>_<job>)可正常置顶:
+        名字里的 job id 是置顶区准入的兜底身份信号,与 cron 分组的兜底同源。"""
+        _make_session("cron_1770000000999_job-named", channel_id="__cron__")
+
+        pin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "cron_1770000000999_job-named", "pinned": True},
+        )
+        assert pin["ok"] is True
+
+        pinned = await _call(registered_channel, "project.pinned_sessions", {})
+        assert [s["session_id"] for s in pinned["payload"]["sessions"]] == [
+            "cron_1770000000999_job-named"
+        ]
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_pin_rejects_blank_channel_session_without_identity(
+        registered_channel, sessions_dir
+    ):
+        """channel_id 落空(``channel_id or ""`` 写入路径)且无 job 身份的会话,
+        置顶被拒绝(FORBIDDEN):守卫与置顶区准入共用单一谓词,非 web 渠道一律走
+        身份判定,渠道落空不再旁路守卫——否则该会话置顶后从三列表消失(与本
+        缺陷同形的盲区,atomgit-bot Medium 意见场景)。"""
+        _make_session("plain_blank_sid", channel_id="")  # 落空渠道,非 web
+
+        pin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "plain_blank_sid", "pinned": True},
+        )
+        assert pin["ok"] is False
+        assert pin["code"] == "FORBIDDEN"
+
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+        )
+
+        _drain()
+        meta = get_session_metadata(
+            "plain_blank_sid", cache_bust=True, enable_writeback=False
+        )
+        assert meta.get("pinned") is not True
+        assert int(meta.get("pin_order", 0)) == 0
+
+        # 取消置顶仍放行
+        unpin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "plain_blank_sid", "pinned": False},
+        )
+        assert unpin["ok"] is True
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_pin_allows_blank_channel_cron_session_with_identity(
+        registered_channel, sessions_dir
+    ):
+        """channel_id 落空但目录名嵌 job id 的 cron 执行会话可正常置顶并出现在
+        置顶区:cron 分组按名字兜底列出它,与准入谓词的放行口径一致,不构成盲区。"""
+        _make_session("cron_1770000001222_job-shape")  # channel_id 默认 ""
+
+        pin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "cron_1770000001222_job-shape", "pinned": True},
+        )
+        assert pin["ok"] is True
+
+        pinned = await _call(registered_channel, "project.pinned_sessions", {})
+        assert [s["session_id"] for s in pinned["payload"]["sessions"]] == [
+            "cron_1770000001222_job-shape"
+        ]
+
+        unpin = await _call(
+            registered_channel,
+            "session.pin",
+            {"session_id": "cron_1770000001222_job-shape", "pinned": False},
+        )
+        assert unpin["ok"] is True
+
 
 # ===========================================================================
 # 兼容性: 旧 session.create 不传 project_dir + session.rename
@@ -1102,6 +1379,67 @@ class TestEmptyPathProject:
         assert resp["payload"]["git"]["enabled"] is False
         assert resp["payload"]["project"]["project_id"] == resp["payload"]["project_id"]
         assert resp["payload"]["project"]["git"] == resp["payload"]["git"]
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_create_without_project_dir_inside_data_directory(
+        registered_channel, monkeypatch
+    ):
+        """默认工作目录位于数据目录内(真实安装布局)时,空白项目仍可创建并置顶。
+
+        夹具默认把 agent 根指到数据目录外;真实安装中它是
+        ``<数据目录>/profile/agent``,注册前的目录边界校验必须放行这种默认项目目录。
+        """
+        from jiuwenswarm.common import paths as common_paths
+        from jiuwenswarm.server.runtime.session import project_store
+
+        # 改回真实路径解析,让默认项目目录与数据目录保持生产上的包含关系
+        agent_root = common_paths.get_agent_root_dir()
+        monkeypatch.setattr(project_store, "get_agent_root_dir", lambda: agent_root)
+        project_store.invalidate_cache()
+        default_dir = agent_root / "workspace" / "work" / "数据目录内空白项目"
+        assert default_dir.is_relative_to(common_paths.get_user_workspace_dir()), (
+            "夹具布局已变化,本用例不再复现默认目录位于数据目录内的生产布局"
+        )
+
+        resp = await _call(
+            registered_channel, "project.create", {"name": "数据目录内空白项目"}
+        )
+        assert resp["ok"] is True, resp
+        assert resp["payload"]["project_dir"] == str(default_dir)
+        assert os.path.isdir(default_dir)
+
+        # 置顶经 save_project 落盘,与注册共用同一目录校验
+        pinned = await _call(
+            registered_channel,
+            "project.pin",
+            {"project_id": resp["payload"]["project_id"], "pinned": True},
+        )
+        assert pinned["ok"] is True, pinned
+
+    @staticmethod
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("preexisting", [False, True])
+    async def test_rejected_create_removes_only_generated_directory(
+        registered_channel, preexisting
+    ):
+        """注册被拒时只回收本次生成的空目录;已存在的目录不得删除。
+
+        ``.ssh`` 可作目录名,但注册时的目录边界校验会拒绝敏感目录名。
+        """
+        from jiuwenswarm.server.runtime.session.project_store import (
+            resolve_default_project_dir,
+        )
+
+        generated = resolve_default_project_dir(".ssh")
+        if preexisting:
+            os.makedirs(generated, exist_ok=True)
+
+        resp = await _call(registered_channel, "project.create", {"name": ".ssh"})
+
+        assert resp["ok"] is False
+        assert resp["code"] == "BAD_REQUEST"
+        assert os.path.isdir(generated) is preexisting
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1379,62 +1717,55 @@ class TestProjectRemoveRestore:
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_rejected_by_precheck_when_session_running(registered_channel, tmp_path):
-        """预检发现项目下有会话在执行:SESSION_BUSY 拒绝,不触碰 cron 停用。"""
+    async def test_remove_accepts_running_session_and_stops_in_background(registered_channel, tmp_path):
+        """运行中会话不再阻塞移除;移除立即隐藏,停止交给后台。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         _make_session("s1", project_id=proj.project_id, project_dir=pa)
         cc = registered_channel.cron_controller
-        registered_channel.agent_client.project_lifecycle["has_running_sessions"] = True
+        runtime = _FakeRemoveRuntime(running={"s1"})
+        registered_channel.agent_client.project_runtime = runtime
 
         resp = await _call(
             registered_channel, "project.remove", {"project_id": proj.project_id}
         )
-        assert resp["ok"] is False
-        assert resp["code"] == "SESSION_BUSY"
+        assert resp["ok"] is True
+        assert resp["payload"]["hidden"] is True
+        cc.hide_project_jobs.assert_awaited()
 
-        # 定时任务停用流程完全未启动:移除被拒后任务不能已被停用
-        cc.hide_project_jobs.assert_not_awaited()
-        listing = await _call(registered_channel, "project.list", {"filter": "all"})
-        assert any(
-            p["project_id"] == proj.project_id
-            for p in listing["payload"]["projects"]
-        )
+        await _drain_project_stops()
+        assert runtime.stopped_sessions == [("s1", None)]
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_requires_precheck_support(registered_channel, tmp_path):
+    async def test_remove_no_longer_requires_precheck_support(registered_channel, tmp_path):
         proj = _make_project("P", _abspath(tmp_path, "app"))
         del registered_channel.agent_client.project_lifecycle["has_running_sessions"]
 
         resp = await _call(
             registered_channel, "project.remove", {"project_id": proj.project_id}
         )
-        assert resp["ok"] is False
-        assert resp["code"] == "SERVICE_UNAVAILABLE"
-        registered_channel.cron_controller.hide_project_jobs.assert_not_awaited()
+        assert resp["ok"] is True
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_authoritative_busy_scan_blocks(registered_channel, tmp_path):
-        """commit 侧权威扫描兜底:预检漏报(竞态)时仍拒绝隐藏项目。"""
+    async def test_remove_hides_project_even_when_runtime_reports_running(registered_channel, tmp_path):
+        """提交侧不再二次扫描;运行中会话只会进入后台停止集合。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         _make_session("s_run", project_id=proj.project_id, project_dir=pa)
-        # 预检应答保持默认 has_running_sessions=False,只让 AgentServer 侧
-        # runtime 桩报告 s_run 在执行,模拟预检与提交之间的竞态窗口。
-        registered_channel.agent_client.project_runtime = _FakeRemoveRuntime(
-            running={"s_run"}
-        )
+        runtime = _FakeRemoveRuntime(running={"s_run"})
+        registered_channel.agent_client.project_runtime = runtime
 
         resp = await _call(
             registered_channel, "project.remove", {"project_id": proj.project_id}
         )
-        assert resp["ok"] is False
-        assert resp["code"] == "SESSION_BUSY"
+        assert resp["ok"] is True
 
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
-        assert get_project_by_id(proj.project_id, cache_bust=True).hidden is False
+        assert get_project_by_id(proj.project_id, cache_bust=True).hidden is True
+        await _drain_project_stops()
+        assert runtime.stopped_sessions == [("s_run", None)]
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1469,7 +1800,7 @@ class TestProjectRemoveRestore:
             scans += 1
             return collect()
 
-        monkeypatch.setattr(project_adapter, "collect_all_sessions_metadata", counted_collect)
+        monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata", counted_collect)
         response = await ProjectAdapter(runtime_probe=lambda: runtime).handle(
             AgentRequest(
                 request_id="req-busy-scan",
@@ -1481,21 +1812,24 @@ class TestProjectRemoveRestore:
             )
         )
         assert response.ok is True
-        assert scans == 1
+        # One scan for the background stop snapshot, one for the affected count.
+        assert scans == 2
         # s_idle + s_park 计入 affected(cron 执行会话与外部项目会话不计)
         assert response.payload["affected_sessions"] == 2
+        await _drain_project_stops()
+        # Parked Team streams and cron executions are not stopped here.
+        assert runtime.stopped_sessions == []
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_stops_heartbeat_instead_of_reporting_busy(
+    async def test_remove_stops_heartbeat_in_background(
         sessions_dir, project_store_dir, tmp_path,
     ):
-        """后台心跳不阻塞移除:移除停掉心跳,再读到已落定的会话。"""
+        """后台心跳不再阻塞移除;移除后由后台任务停止它。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
         from jiuwenswarm.common.schema.message import ReqMethod
         from jiuwenswarm.server.runtime.gateway_adapter.project_adapter import (
             ProjectAdapter,
-            _project_busy_sessions,
         )
 
         pa = _abspath(tmp_path, "app")
@@ -1503,8 +1837,6 @@ class TestProjectRemoveRestore:
         _make_session("s_hb", project_id=proj.project_id, project_dir=pa)
         runtime = _FakeRemoveRuntime(running={"s_hb"}, heartbeats={"s_hb"})
 
-        # 预检按"心跳已被停掉"读,不放行就会被心跳永久卡住。
-        assert _project_busy_sessions(proj.project_id, runtime) == []
         response = await ProjectAdapter(runtime_probe=lambda: runtime).handle(
             AgentRequest(
                 request_id="req-remove-heartbeat",
@@ -1516,14 +1848,15 @@ class TestProjectRemoveRestore:
             )
         )
         assert response.ok is True
+        await _drain_project_stops()
         assert runtime.stopped_heartbeats == ["s_hb"]
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_keeps_heartbeat_when_real_work_also_runs(
+    async def test_remove_stops_all_running_sessions_in_background(
         sessions_dir, project_store_dir, tmp_path,
     ):
-        """真实工作仍在跑时移除照旧被挡,且不为注定被拒的移除取消心跳。"""
+        """真实工作与心跳都进入后台停止集合,不再拒绝移除。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
         from jiuwenswarm.common.schema.message import ReqMethod
         from jiuwenswarm.server.runtime.gateway_adapter.project_adapter import (
@@ -1548,16 +1881,17 @@ class TestProjectRemoveRestore:
                 user_id="",
             )
         )
-        assert response.ok is False
-        assert response.payload.get("code") == "SESSION_BUSY"
-        assert runtime.stopped_heartbeats == []
+        assert response.ok is True
+        await _drain_project_stops()
+        assert {sid for sid, _ in runtime.stopped_sessions} == {"s_work", "s_hb"}
+        assert runtime.stopped_heartbeats == ["s_hb"]
 
     @staticmethod
     @pytest.mark.asyncio
-    async def test_remove_stays_busy_when_heartbeat_refuses_to_stop(
+    async def test_remove_hides_project_when_heartbeat_refuses_to_stop(
         sessions_dir, project_store_dir, tmp_path,
     ):
-        """心跳停不掉时移除仍报 SESSION_BUSY,不隐藏还在跑的工作。"""
+        """心跳停不掉也不再挡移除;后台放弃后项目保持隐藏。"""
         from jiuwenswarm.common.schema.agent import AgentRequest
         from jiuwenswarm.common.schema.message import ReqMethod
         from jiuwenswarm.server.runtime.gateway_adapter.project_adapter import (
@@ -1581,8 +1915,11 @@ class TestProjectRemoveRestore:
                 user_id="",
             )
         )
-        assert response.ok is False
-        assert response.payload.get("code") == "SESSION_BUSY"
+        assert response.ok is True
+        await _drain_project_stops()
+        # The stop was attempted; the run refused and the project stays hidden.
+        assert runtime.stopped_sessions == [("s_hb", None)]
+        assert runtime.stopped_heartbeats == []
 
     @staticmethod
     @pytest.mark.asyncio
@@ -1643,7 +1980,7 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_restore_happy_and_conflict(registered_channel, tmp_path):
-        """restore: 重新归属会话;冲突(可见项目 / 同名占用)时不恢复。"""
+        """restore: 重新归属会话;可见项目拒绝恢复;同名不同目录可共存。"""
         pa = _abspath(tmp_path, "app")
         proj = _make_project("P", pa)
         _make_session("s1", project_id=proj.project_id, project_dir=pa, last_user_message_at=100.0)
@@ -1670,22 +2007,45 @@ class TestProjectRemoveRestore:
         )
         assert resp_v["code"] == "CONFLICT"
 
-        # 冲突 2:name 被其他可见项目占用 → PROJECT_NAME_CONFLICT
-        # (与撤销归档连带恢复同码,前端共用同一套"先重命名占用方"文案)
+        # 同名不同目录可共存:隐藏期间已有同名可见项目,仍能恢复
         pa_c = _abspath(tmp_path, "a3")
         pb_c = _abspath(tmp_path, "b3")
         proj_c = _make_project("P3", pa_c)
         await _call(registered_channel, "project.remove", {"project_id": proj_c.project_id})
-        # 隐藏期间,另一个可见项目占用同名 "P3"
         _make_project("P3", pb_c)
         resp_c = await _call(
             registered_channel, "project.restore", {"project_id": proj_c.project_id}
         )
-        assert resp_c["ok"] is False
-        assert resp_c["code"] == "PROJECT_NAME_CONFLICT"
-        # 仍处于隐藏状态(未恢复)
+        assert resp_c["ok"] is True
         from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
-        assert get_project_by_id(proj_c.project_id, cache_bust=True).hidden is True
+        assert get_project_by_id(proj_c.project_id, cache_bust=True).hidden is False
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_restore_conflicts_when_same_name_visible_in_same_dir(registered_channel, tmp_path):
+        """恢复后会同目录同名可见重复 → PROJECT_NAME_CONFLICT,项目保持隐藏。"""
+        from jiuwenswarm.server.runtime.session.project_store import (
+            create_project_checked, get_project_by_id,
+        )
+
+        pa = _abspath(tmp_path, "dup")
+        removed, _ = create_project_checked("P", pa)
+        await _call(registered_channel, "project.remove", {"project_id": removed.project_id})
+
+        # 另一个项目复用同目录并改名成 P(此时 P 已移除,不构成两个可见项目重名)
+        visible, _ = create_project_checked("Other", pa)
+        await _call(
+            registered_channel, "project.rename",
+            {"project_id": visible.project_id, "name": "P"},
+        )
+
+        resp = await _call(
+            registered_channel, "project.restore", {"project_id": removed.project_id}
+        )
+        assert resp["ok"] is False
+        # 与撤销归档的连带恢复同码,前端共用 multiSession.project.errors.projectNameConflict
+        assert resp["code"] == "PROJECT_NAME_CONFLICT"
+        assert get_project_by_id(removed.project_id, cache_bust=True).hidden is True
 
 
 # ===========================================================================
@@ -1721,7 +2081,56 @@ def test_project_busy_scan_covers_all_channels_and_legacy_cron(monkeypatch):
         dict(session_id="cron_meta", channel_id="feishu", project_id="p", cron_id="job"),
         dict(session_id="other_running", channel_id="feishu", project_id="other"),
     ]
-    monkeypatch.setattr(project_adapter, "collect_all_sessions_metadata", lambda: sessions)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_metadata.collect_all_sessions_metadata", lambda: sessions)
     runtime = _FakeRemoveRuntime(running={s["session_id"] for s in sessions[1:]})
     assert project_adapter._project_conversation_state("p", runtime) == (1, ["feishu_running"])
     assert project_adapter._project_conversation_state("p") == (1, [])
+
+
+@pytest.mark.asyncio
+async def test_project_stop_rescan_preserves_captured_generation(
+    project_store_dir, tmp_path, monkeypatch
+):
+    from jiuwenswarm.server.runtime.gateway_adapter import project_adapter
+
+    proj = _make_project("P", _abspath(tmp_path, "app"), hidden=True)
+    runtime = _FakeRemoveRuntime()
+    monkeypatch.setattr(
+        project_adapter,
+        "_project_stop_snapshot",
+        lambda project_id, rt: [("s1", "web", 2), ("s2", "web", 3)],
+    )
+
+    await project_adapter._stop_project_sessions(
+        runtime, [("s1", "web", 1)], proj.project_id
+    )
+
+    # Existing entries keep the pre-hide generation; only new sessions use the
+    # refreshed generation.  Otherwise a reopened runtime would be stopped.
+    assert ("s1", 1) in runtime.stopped_sessions
+    assert ("s2", 3) in runtime.stopped_sessions
+
+
+@pytest.mark.asyncio
+async def test_project_stop_does_not_expand_after_restore(
+    project_store_dir, tmp_path, monkeypatch
+):
+    from jiuwenswarm.server.runtime.gateway_adapter import project_adapter
+    from jiuwenswarm.server.runtime.session import project_store
+
+    proj = _make_project("P", _abspath(tmp_path, "app"), hidden=True)
+    project_store.restore_project(proj.project_id)
+    runtime = _FakeRemoveRuntime()
+    monkeypatch.setattr(
+        project_adapter,
+        "_project_stop_snapshot",
+        lambda project_id, rt: [("s2", "web", 2)],
+    )
+
+    await project_adapter._stop_project_sessions(
+        runtime, [("s1", "web", 1)], proj.project_id
+    )
+
+    # The project was restored: the stale removal task must not pick up new
+    # sessions, but it can still stop its original snapshot (guarded by gen).
+    assert runtime.stopped_sessions == [("s1", 1)]

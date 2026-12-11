@@ -1,16 +1,17 @@
-import { PublicationDetailStatus } from '../marketplace/PublicationDetailStatus';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
+import { formatUpdateTime } from '../../features/equipmentMarketplace';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Trash2, Plus, Wrench, Link2, Plug, Loader2, X, ExternalLink, Pencil } from 'lucide-react';
+import { Wrench, Link2, Plug, X, ExternalLink, Pencil } from 'lucide-react';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
 import { localizedText } from '../../types/pluginPackage';
-import { NewConversationIcon } from './icons';
 import { DetailPromptChip, DetailSection, EntityHeader, PageCard } from '../ui';
-import { IconAvatar, PillButton, DetailLinkButton } from './Buttons';
+import { IconAvatar } from './Buttons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { usePendingConnectorFlow, PendingConnectorModals } from './usePendingConnectorFlow';
+import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
+import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 
 interface PluginDetailPageProps {
@@ -31,6 +32,8 @@ interface PluginDetailPageProps {
    * 清楚。不传就退化成纯展示（同款可选 prop 处理见 onUse）。
    */
   onUseExample?: (text: string, pluginId: string) => void;
+  /** Edit entry for local packages (item.editable=true). */
+  onEdit?: () => void;
 }
 
 // 2026-08-15 按钮矩阵再整改（去除全局启用/禁用，见
@@ -51,7 +54,7 @@ interface PluginDetailPageProps {
 //
 // 卸载会删除插件的本地文件。从“我的扩展”进入时，成功后返回“我的扩展 / 插件”；从广场进入时
 // 保持原来的详情页行为，由广场资产定义继续展示未安装状态。
-export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseExample }: PluginDetailPageProps) {
+export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseExample, onEdit }: PluginDetailPageProps) {
   const { t, i18n } = useTranslation();
   const detail = usePluginPackageStore((s) => s.detailCache[id]);
   const loadDetail = usePluginPackageStore((s) => s.loadDetail);
@@ -88,7 +91,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   // onAllConnected 里幂等重试 install（真正落盘，文档强调"再次调用同一个 install"）。
   const installFlow = usePendingConnectorFlow(
     () => {
-      clearInstallPending(id);
+      clearInstallPending(id, true);
       void install(id);
     },
     () => {
@@ -143,6 +146,9 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const updatedAt = formatUpdateTime(detail.updateTime, i18n.language);
+  const memoryHttp = detail.memoryAccess?.managed_http;
+  const localMemory = detail.memoryAccess?.mode === 'local' ? detail.memoryAccess : undefined;
   const linked = connectionState === 'connected';
   const installBusy = installing || storeBusy || installFlow.active;
 
@@ -183,7 +189,6 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
 
       <div className="detail-body relative flex-1 min-h-0 overflow-y-auto pb-6">
         {/* 头部：与 skill/agent 详情共用的 EntityHeader（头像/标题 20px/30px/标签行/操作区） */}
-        <PublicationDetailStatus kind="plugin" localId={id} />
         <EntityHeader
           testId="connector-market-plugin-detail-header"
           avatar={{ name: title, iconUrl: detail.avatar, testId: 'connector-market-plugin-detail-avatar' }}
@@ -191,56 +196,70 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
           titleTestId="connector-market-plugin-detail-name"
           tags={detail.tags.length > 0 ? detail.tags.map((tag) => localizedText(tag, i18n.language)) : undefined}
           actions={
-            <div className="flex items-center gap-3" data-testid="connector-market-plugin-detail-actions">
-              {canShowAssetPublish(installed) && <button type="button" className="rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-text" data-testid="connector-market-plugin-publish" onClick={() => openAssetPublish({ kind: 'plugin', local_id: id, avatar_url: detail.avatar || undefined })}>{t('skills.actions.publish')}</button>}
-              {/* 自定义插件（source==='local'）的编辑——后端 plugin_packages.* 目前只有
-              list/show/create/install/uninstall，没有任何 update/编辑接口（create 对已存在 id
-              会直接拒绝，不是隐式 upsert，见 backend-requests.md 需求13），先做降级占位：按钮
-              可见，点击提示"等待后端支持"，不假装真的能保存。等后端补上编辑接口后再接成真实表单
-              （参照 McpDetailPage.tsx 的 onEdit + RegisterMcpPage editName 回填这一套做法）。 */}
-              {/* 2026-08-29 用户要求：自定义插件的编辑按钮先全部隐藏（隐藏不删除），等后端编辑接口
-              就绪后去掉下面的 `&& false` 即可恢复原占位逻辑。 */}
-              {detail.source === 'local' && false && (
-                <DetailLinkButton
-                  icon={<Pencil size={14} />}
-                  label={t('connectorMarket.card.edit')}
-                  onClick={() => window.alert(t('connectorMarket.card.editNotSupportedYet'))}
-                />
-              )}
-              {(installed || detail.source === 'local') && (
-                <DetailLinkButton
-                  icon={<Trash2 size={14} />}
-                  label={t('connectorMarket.card.uninstall')}
-                  onClick={() => setConfirmUninstall(true)}
-                  danger
-                  disabled={uninstalling}
-                />
-              )}
-              {installed && (
+            /* 对齐 agent-management 详情页头部操作区：容器/按钮统一走共享类
+            .detail-actions / .detail-action（见 index.css，规格源自
+            .agent-management-detail__actions，发布/卸载为文字链接态、使用/安装为 28px 药丸） */
+            <div className="detail-actions" data-testid="connector-market-plugin-detail-actions">
+              {canShowAssetPublish(installed) && (
                 <button
                   type="button"
+                  className="detail-action"
+                  data-testid="connector-market-plugin-publish"
+                  onClick={() =>
+                    openAssetPublish({ kind: 'plugin', local_id: id, avatar_url: detail.avatar || undefined })
+                  }
+                >
+                  <PromptSendIcon aria-hidden="true" />
+                  {t('skills.actions.publish')}
+                </button>
+              )}
+              {/* Local packages are editable through plugin_packages.update: identity,
+              skills and connector bindings may all change. */}
+              {detail.source === 'local' && detail.editable !== false && onEdit && (
+                <button
+                  type="button"
+                  className="detail-action"
+                  onClick={onEdit}
+                  data-testid="connector-market-plugin-detail-edit"
+                >
+                  <Pencil size={14} />
+                  {t('connectorMarket.card.edit')}
+                </button>
+              )}
+              {(installed || detail.source === 'local') && (
+                <button
+                  type="button"
+                  className="detail-action"
+                  disabled={uninstalling}
+                  onClick={() => setConfirmUninstall(true)}
+                  data-testid="connector-market-plugin-detail-uninstall"
+                >
+                  <UninstallIcon aria-hidden="true" />
+                  {uninstalling ? t('connectorMarket.card.uninstalling') : t('connectorMarket.card.uninstall')}
+                </button>
+              )}
+              {(fromMy || installed) && onUse && (
+                <button
+                  type="button"
+                  className="detail-action detail-action--use"
                   onClick={handleUse}
-                  disabled={!linked || reconnectFlow.active}
-                  className="flex items-center gap-1 text-[13px] text-text hover:text-[color:var(--color-chat-accent)] disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={!installed || !linked || reconnectFlow.active}
                   data-testid="connector-market-plugin-detail-use"
                 >
-                  <NewConversationIcon size={14} />
                   {t('connectorMarket.card.use')}
                 </button>
               )}
-              {!installed && !installBusy && (
-                <PillButton
-                  icon={<Plus size={14} />}
-                  label={t('connectorMarket.card.install')}
+              {!fromMy && !installed && (
+                <button
+                  type="button"
+                  className="detail-action detail-action--install"
+                  disabled={installBusy}
+                  aria-busy={installBusy}
                   onClick={handleInstall}
-                />
-              )}
-              {!installed && installBusy && (
-                <PillButton
-                  icon={<Loader2 size={14} className="animate-spin" />}
-                  label={t('connectorMarket.card.installing')}
-                  disabled
-                />
+                  data-testid="connector-market-plugin-detail-install"
+                >
+                  {installBusy ? t('connectorMarket.card.installing') : t('connectorMarket.card.install')}
+                </button>
               )}
             </div>
           }
@@ -278,6 +297,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             title={t('connectorMarket.confirmUninstall.title', { name: title })}
             message={t('connectorMarket.confirmUninstallPlugin.message')}
             confirmLabel={t('connectorMarket.card.uninstall')}
+            busy={uninstalling}
             onCancel={() => setConfirmUninstall(false)}
             onConfirm={handleUninstall}
           />
@@ -288,7 +308,40 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
           title={t('connectorMarket.detail.sections.basicInfo')}
         >
           <p>{localizedText(detail.displayDescription, i18n.language)}</p>
+          {memoryHttp && (
+            <div className="flex flex-col gap-1" data-testid="connector-market-memory-service" data-variant="http">
+              <strong>{t('connectorMarket.detail.memoryAccess.managedHttp')}</strong>
+              <div>
+                {t(memoryHttp.running
+                  ? 'connectorMarket.detail.memoryAccess.serviceRunning'
+                  : 'connectorMarket.detail.memoryAccess.serviceStopped')}
+              </div>
+              {memoryHttp.running && <div>{memoryHttp.base_url}</div>}
+            </div>
+          )}
+          {localMemory && (
+            <div className="flex flex-col gap-1" data-testid="connector-market-memory-service" data-variant="local">
+              <strong>{t('connectorMarket.detail.memoryAccess.localService')}</strong>
+              <div>
+                {t(localMemory.supported === false
+                  ? 'connectorMarket.detail.memoryAccess.localUnsupported'
+                  : localMemory.configured
+                  ? 'connectorMarket.detail.memoryAccess.localConfigured'
+                  : 'connectorMarket.detail.memoryAccess.localUnconfigured')}
+              </div>
+            </div>
+          )}
         </DetailSection>
+
+        {updatedAt && (
+          <DetailSection
+            testId="connector-market-plugin-detail-update-time"
+            titleTestId="connector-market-plugin-detail-update-time-title"
+            title={t('connectorMarket.detail.updateTime')}
+          >
+            <p>{updatedAt}</p>
+          </DetailSection>
+        )}
 
         {/* "试试这样用"——照抄 McpDetailPage.tsx 同款示例区，2026-08-21 后端 show 接口新增
           quickInputs（双语对象数组，跟 MCP 的 examples: string[] 不同，要过 localizedText()）。
@@ -302,20 +355,21 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             title={t('connectorMarket.detail.sections.examples')}
           >
             <div className="detail-prompt-list" data-testid="connector-market-plugin-detail-examples">
-              {detail.quickInputs.map((quickInput) => {
+              {detail.quickInputs.map((quickInput, index) => {
                 const text = localizedText(quickInput, i18n.language);
+                if (!text) return null;
+                const key = `${text}-${index}`;
                 return onUseExample && linked ? (
                   <DetailPromptChip
-                    key={text}
+                    key={key}
                     text={text}
-                    icon={<NewConversationIcon size={12} />}
                     onClick={() => onUseExample(text, detail.runtimePackageName)}
                     testId="connector-market-plugin-detail-example"
                     variant={text}
                   />
                 ) : (
                   <DetailPromptChip
-                    key={text}
+                    key={key}
                     text={text}
                     testId="connector-market-plugin-detail-example"
                     variant={text}

@@ -423,6 +423,17 @@ export function buildAppScreenLines(snapshot: AppSnapshot, options: ScreenLayout
     if ((options.transcriptScrollOffset ?? 0) !== 0) {
       options.onTranscriptScrollOffsetChange?.(0);
     }
+    // 现象一修复：溢出截断从顶部丢行时，question 卡会被整体切出屏幕，
+    // 但键盘路由仍被其占据（隐形模态吞键）。这里把 question 卡的尾部
+    // 提示行搬进截断结果，保证卡在屏幕上至少可见一行。
+    const overflow = fixedLines.length - height;
+    const questionEnd = fixedLinesBeforeBtw.length - btwLoadingLines.length;
+    if (options.questionLines.length > 0 && overflow >= questionEnd) {
+      const questionTail = options.questionLines[options.questionLines.length - 1];
+      const clipped = fixedLines.slice(-height);
+      clipped[0] = questionTail;
+      return clipped;
+    }
     return fixedLines.slice(-height);
   }
 

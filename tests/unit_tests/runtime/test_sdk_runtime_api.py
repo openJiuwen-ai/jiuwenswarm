@@ -227,9 +227,11 @@ async def test_model_catalog_matches_adapter_buildability_and_global_indexes(
         }
 
     entries = [entry("usable-a"), entry("broken"), entry("usable-b")]
-    monkeypatch.setattr(config_module, "get_default_models", lambda: entries)
+    monkeypatch.setattr(config_module, "get_config", lambda: {"models": {"stream_idle_timeout": 180}})
+    monkeypatch.setattr(config_module, "get_default_models", lambda _config: entries)
 
     def build_model(client_config: dict, _model_config: dict) -> object:
+        assert client_config["stream_idle_timeout"] == 180
         if client_config["model_name"] == "broken":
             raise ValueError("not constructible")
         return object()
@@ -496,9 +498,6 @@ async def test_process_client_delegates_typed_answer_and_owns_lifecycle() -> Non
             calls.append(("answer", answer))
             return expected
 
-        async def cancel_all_team_stream_tasks(self, *, reason: str) -> None:
-            calls.append(("cancel_team", reason))
-
         async def close(self) -> None:
             calls.append("close")
 
@@ -523,7 +522,6 @@ async def test_process_client_delegates_typed_answer_and_owns_lifecycle() -> Non
     assert calls == [
         "start",
         ("answer", answer),
-        ("cancel_team", "[process CLI close] "),
         "close",
     ]
 
@@ -572,7 +570,13 @@ async def test_runtime_catalogs_require_one_started_lifecycle(
 
     await runtime.start()
     assert runtime.list_model_capabilities().models == ()
-    assert len(runtime.list_mode_capabilities().modes) == 4
+    assert [item.mode for item in runtime.list_mode_capabilities().modes] == [
+        "agent.work.normal",
+        "agent.work.plan",
+        "agent.code.normal",
+        "agent.code.plan",
+        "minimal",
+    ]
     assert (
         runtime.get_session(
             SessionGetInput(channel_id="process_cli", session_id="session_1")
@@ -625,7 +629,6 @@ async def test_process_client_catalogs_share_lifecycle_and_fix_channel_scope() -
         get_session=Mock(return_value=sentinel.session),
         list_sessions=Mock(return_value=sentinel.sessions),
         get_permission_snapshot=Mock(return_value=sentinel.permissions),
-        cancel_all_team_stream_tasks=AsyncMock(),
         close=AsyncMock(),
     )
     client = InProcessRuntimeClient(runtime=runtime)  # type: ignore[arg-type]
@@ -651,9 +654,6 @@ async def test_process_client_catalogs_share_lifecycle_and_fix_channel_scope() -
     runtime.get_session.assert_called_once_with(session_get)
     runtime.list_sessions.assert_called_once_with(session_list)
     runtime.get_permission_snapshot.assert_called_once_with(permissions)
-    runtime.cancel_all_team_stream_tasks.assert_awaited_once_with(
-        reason="[process CLI close] ",
-    )
     runtime.close.assert_awaited_once_with()
 
     for ambiguous_channel in ("PROCESS_CLI", " process_cli "):
@@ -1130,3 +1130,22 @@ async def test_new_execution_rejects_foreign_active_or_persisted_session() -> No
     assert runtime.get_session.call_count == 1
     runtime.invoke.assert_not_awaited()
     await runtime.close()
+
+
+@pytest.mark.parametrize("interrupt_id", ["intr-1", ""])
+def test_interaction_answer_input_carries_the_interrupt_id_only_when_given(interrupt_id: str) -> None:
+    answer = InteractionAnswerInput(
+        request_id="answer-1",
+        channel_id="process_cli",
+        session_id="session-1",
+        interaction_id="call-1",
+        answers=({"selected_options": ["allow_once"]},),
+        source="permission_interrupt",
+        interrupt_id=interrupt_id,
+    )
+
+    params = answer.to_agent_request().params
+
+    assert params["request_id"] == "call-1"
+    assert params.get("interrupt_id", "") == interrupt_id
+    assert ("interrupt_id" in params) is bool(interrupt_id)

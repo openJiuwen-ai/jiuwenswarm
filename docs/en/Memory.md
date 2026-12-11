@@ -1,10 +1,18 @@
 # Memory
 
+For SDK/HTTP access to the management page, see [Memory Portal](Memory-Portal.md).
+
 Memory gives JiuwenSwarm **persistent, cross-session recall**: important facts are written to files and retrieved with semantic search (plus optional BM25).
 
 **External Memory Providers**, supporting third-party memory services (OpenJiuwen LTM, Mem0, OpenViking) or custom plugins.
 
 ---
+
+## Enterprise configuration updates
+
+With the enterprise configuration source, Gateway persists Manager memory/task memory updates and uses the existing Runtime refresh notification after a successful write. AgentServer reads and applies persisted settings on its next enterprise configuration resolution or explicit reload. A new execution process does not need to share Python caches with Gateway. A successful API response means saved, not applied by every execution instance.
+
+Memory retains its DB overlay deep merge over YAML; Task Memory retains DB precedence. Deleting configuration restores YAML settings. Database read failures keep the last applied values and log a warning. The next configuration resolution reads the database even without a configured Runtime endpoint or after a failed notification. Running objects that do not resolve configuration again are not forcibly rebuilt. Community and YAML-only behavior remains unchanged.
 
 ## Engine Switch
 
@@ -70,6 +78,11 @@ memory:
 | `mem0` | Cloud fact extraction & semantic retrieval | `api_key` (from mem0.ai) |
 | `openviking` | ByteDance context database | `endpoint`, `api_key` |
 | `<plugin-name>` | Custom plugin | ~/.jiuwenswarm/plugins/memory/<name>/ |
+
+**Custom memory plugin contract**: place an entry module `plugin.py` under
+`~/.jiuwenswarm/plugins/memory/<name>/` exposing the factory
+`build_provider(config) -> provider | None`. The loader scans the directory,
+enforces the `allowed_plugins` whitelist, and maps any failure to a warning and None (fail-soft).
 
 #### External Memory Environment Variables
 

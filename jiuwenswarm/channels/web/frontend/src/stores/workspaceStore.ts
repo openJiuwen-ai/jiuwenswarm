@@ -16,7 +16,7 @@ const DEFAULT_CODE_PROJECT_ID = 'default_code';
 function normalizeProject(project: ProjectInfo, fallbackWorkMode: WorkMode): ProjectInfo {
   return {
     ...project,
-    work_mode: project.work_mode === 'code' || project.work_mode === 'work'
+    work_mode: project.work_mode === 'code' || project.work_mode === 'work' || project.work_mode === 'design'
       ? project.work_mode
       : fallbackWorkMode,
     git: project.git ?? {
@@ -55,8 +55,8 @@ interface WorkspaceState {
   loadPinnedSessions: (refreshEpoch?: number) => Promise<void>;
   setSelectedProject: (project: ProjectInfo | null) => void;
   toggleProjectExpanded: (projectId: string) => void;
-  createProject: (name: string, projectDir: string) => Promise<ProjectInfo>;
-  renameProject: (projectId: string, name: string) => Promise<void>;
+  createProject: (name: string, projectDir: string, additionalDirs?: string[]) => Promise<ProjectInfo>;
+  renameProject: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedRevision?: string) => Promise<void>;
   pinProject: (projectId: string, pinned: boolean) => Promise<void>;
   removeProject: (projectId: string) => Promise<ProjectRemoveResult>;
   hideProjectLocally: (projectId: string) => void;
@@ -95,6 +95,33 @@ function isDefaultProject(project: ProjectInfo): boolean {
 // 因此按当前 UI 语言在展示层替换即可，不存在覆盖用户自定义名称的风险。
 export function getProjectDisplayName(project: ProjectInfo): string {
   return isDefaultProject(project) ? i18n.t('multiSession.project.defaultProjectName') : project.name;
+}
+
+function designDefaultProject(): ProjectInfo {
+  return {
+    project_id: DEFAULT_PROJECT_ID,
+    name: i18n.t('multiSession.project.defaultProjectName'),
+    project_dir: '',
+    pinned: false,
+    pin_order: 0,
+    is_default: true,
+    hidden: false,
+    work_mode: 'design',
+    git: {
+      enabled: false,
+      repo_root: '',
+      initialized_by_jiuwenswarm: false,
+      detected_at: 0,
+      status: 'disabled',
+      branch: '',
+      error: '',
+      is_dirty: false,
+    },
+    session_count: 0,
+    last_message_at: null,
+    last_user_message_at: null,
+    created_at: 0,
+  };
 }
 
 function findDefaultProjectId(projects: ProjectInfo[]): string {
@@ -166,8 +193,9 @@ function getVisibleCount(state: WorkspaceState, projectId: string): number {
 }
 
 function normalizeActivityTime(value: number | undefined): number | null {
-  if (typeof value !== 'number') return null;
-  return value < 1e11 ? value * 1000 : value;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  const milliseconds = value < 1e11 ? value * 1000 : value;
+  return Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : null;
 }
 
 function getSessionActivityAt(session: Pick<Session, 'last_user_message_at' | 'last_message_at' | 'updated_at' | 'created_at'>): number {
@@ -287,6 +315,16 @@ function getProjectSessionListsAfterPin(
 
 /** 工作区全量刷新代数：新刷新开始时递增，过期请求在写回前丢弃，避免归档/撤销竞态导致列表闪烁。 */
 let workspaceRefreshEpoch = 0;
+let projectListRequestId = 0;
+let appliedProjectListRequestId = 0;
+let workspaceModeRevision = 0;
+let projectSessionsRequestId = 0;
+let pinnedSessionsRequestId = 0;
+const pendingProjectSessionRequests = new Map<string, number>();
+
+export function getWorkspaceModeRevision(): number {
+  return workspaceModeRevision;
+}
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workMode: readStoredWorkMode(),
@@ -302,6 +340,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setWorkMode: async (workMode) => {
     if (get().workMode === workMode) return;
+    workspaceModeRevision += 1;
+    // Invalidate pending lists even when switching back to a previously used mode.
+    appliedProjectListRequestId = ++projectListRequestId;
     persistWorkMode(workMode);
     set({
       workMode,
@@ -314,19 +355,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       expandedProjectIds: {},
       error: null,
     });
+    const activeSessionId = useChatStore.getState().activeSessionId;
+    if (workMode === 'work' && activeSessionId) {
+      useSessionStore.getState().removeEnabledPlugin(activeSessionId, 'ttse');
+    }
     await get().loadProjects();
   },
 
   loadProjects: async (refreshEpoch?: number) => {
+    const requestId = ++projectListRequestId;
     const requestedWorkMode = get().workMode;
     set({ isLoadingProjects: true, error: null });
     try {
       const payload = await projectRegistryClient.list('all', requestedWorkMode);
       if (get().workMode !== requestedWorkMode) return true;
       if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return true;
+      // Apply results in request order, without making createProject wait for later pending lists.
+      if (requestId < appliedProjectListRequestId) return true;
       const projects = (payload.projects || []).map((project) => (
         normalizeProject(project, requestedWorkMode)
       ));
+      if (requestedWorkMode === 'design' && !projects.some(isDefaultProject)) {
+        projects.push(designDefaultProject());
+      }
+      appliedProjectListRequestId = requestId;
       set((state) => {
         // 项目会话需要经过 Gateway → AgentServer，并且后端每次查询都会扫描
         // 当前用户的会话元数据。首屏若把所有历史项目默认展开，会同时触发 N 次
@@ -343,24 +395,41 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           selectedProject: state.selectedProject
             ? findProject(projects, state.selectedProject.project_id)
             : null,
-          isLoadingProjects: false,
+          isLoadingProjects: requestId === projectListRequestId ? false : state.isLoadingProjects,
         };
       });
       await get().loadPinnedSessions(refreshEpoch);
       return true;
     } catch (error) {
+      if (requestId !== projectListRequestId) return true;
+      if (get().workMode !== requestedWorkMode) return true;
+      if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return true;
       set({ isLoadingProjects: false, error: error instanceof Error ? error.message : String(error) });
       return false;
     }
   },
 
   loadProjectSessions: async (projectId, limit, refreshEpoch) => {
+    const requestedRefreshEpoch = refreshEpoch ?? workspaceRefreshEpoch;
+    if (requestedRefreshEpoch !== workspaceRefreshEpoch) return;
     const requestedLimit = limit ?? getVisibleCount(get(), projectId);
+    const mode = get().workMode;
+    const modeRevision = getWorkspaceModeRevision();
+    const requestId = ++projectSessionsRequestId;
+    pendingProjectSessionRequests.set(projectId, requestId);
+    const isCurrent = () => pendingProjectSessionRequests.get(projectId) === requestId
+      && get().workMode === mode
+      && getWorkspaceModeRevision() === modeRevision
+      && requestedRefreshEpoch === workspaceRefreshEpoch;
+    // Keep pagination intent while this read is pending so refreshes use it too.
+    set((state) => ({
+      sessionVisibility: { ...state.sessionVisibility, [projectId]: { visibleCount: requestedLimit } },
+    }));
     try {
-      const payload = await projectRegistryClient.getSessions(projectId, requestedLimit);
-      if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return;
+      const payload = await projectRegistryClient.getSessions(projectId, requestedLimit, mode);
+      if (!isCurrent()) return;
       const sessions = reconcileVisibleProjectSessions(
-        payload.sessions || [],
+        (payload.sessions || []).filter((session) => (session.work_mode || 'work') === mode),
         get().projectSessions[projectId] || [],
       );
       const total = getReconciledTotal(payload.total, sessions);
@@ -379,8 +448,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         },
       }));
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Failed to load project sessions', error);
-      set({ error: error instanceof Error ? error.message : String(error) });
+      set((state) => ({
+        error: error instanceof Error ? error.message : String(error),
+        projectSessions: Object.prototype.hasOwnProperty.call(state.projectSessions, projectId)
+          ? state.projectSessions
+          : { ...state.projectSessions, [projectId]: [] },
+      }));
+    } finally {
+      if (pendingProjectSessionRequests.get(projectId) === requestId) {
+        pendingProjectSessionRequests.delete(projectId);
+      }
     }
   },
 
@@ -396,9 +475,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   loadPinnedSessions: async (refreshEpoch) => {
+    const requestedRefreshEpoch = refreshEpoch ?? workspaceRefreshEpoch;
+    if (requestedRefreshEpoch !== workspaceRefreshEpoch) return;
+    const requestId = ++pinnedSessionsRequestId;
+    const requestedWorkMode = get().workMode;
+    const modeRevision = getWorkspaceModeRevision();
+    const isCurrent = () => requestId === pinnedSessionsRequestId
+      && get().workMode === requestedWorkMode
+      && getWorkspaceModeRevision() === modeRevision
+      && requestedRefreshEpoch === workspaceRefreshEpoch;
     try {
       const payload = await projectRegistryClient.pinnedSessions();
-      if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return;
+      if (!isCurrent()) return;
       const { workMode, projects } = get();
       const visibleProjectIds = new Set(projects.map((project) => project.project_id));
       set({
@@ -410,6 +498,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           }),
       });
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Failed to load pinned sessions', error);
       set({ error: error instanceof Error ? error.message : String(error) });
     }
@@ -423,8 +512,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     },
   })),
 
-  createProject: async (name, projectDir) => {
-    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode)).project_id;
+  createProject: async (name, projectDir, additionalDirs) => {
+    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode, additionalDirs)).project_id;
     await get().loadProjects();
     // 用同一目录 + work_mode 创建项目会恢复被隐藏的同名项目，其定时任务
     // 重新回到 cron 列表（默认停用）；cron 缓存必须跟着刷一次。
@@ -438,8 +527,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return project;
   },
 
-  renameProject: async (projectId, name) => {
-    await projectRegistryClient.rename(projectId, name);
+  renameProject: async (projectId, name, additionalDirs, primary, expectedRevision) => {
+    await projectRegistryClient.rename(projectId, name, additionalDirs, primary, expectedRevision);
     await get().loadProjects();
   },
 
@@ -450,11 +539,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   hideProjectLocally: (projectId) => {
     const ids = collectProjectSessionIds(get(), projectId);
-    const route = parseChatRoute(window.location.pathname);
-    if (route?.kind === 'chat-session' && ids.includes(route.sessionId)) {
-      window.history.replaceState(null, '', '/chat/new');
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    }
     get().removeSessions(ids);
     set((state) => ({
       projects: state.projects.filter((project) => project.project_id !== projectId),
@@ -465,12 +549,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   removeProject: async (projectId) => {
     const result = await projectRegistryClient.remove(projectId);
     get().hideProjectLocally(projectId);
-    await get().refreshWorkspaceAndCron();
     // 隐藏的项目不能再作为新建会话的默认归属：后端会拒绝它的会话绑定。
     if (get().selectedProject?.project_id === projectId) {
       const fallback = findProject(get().projects, findDefaultProjectId(get().projects));
       set({ selectedProject: fallback });
     }
+    // The mutation is complete. Slow list reconciliation must not keep the
+    // confirmation dialog busy or turn a successful removal into an error.
+    void get().refreshWorkspaceAndCron().catch((error) => {
+      console.warn('Failed to refresh workspace after project removal', error);
+    });
     return result;
   },
 
@@ -543,6 +631,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   removeSessions: (sessionIds) => {
     const ids = new Set(sessionIds);
+    // 项目菜单没有单会话菜单的当前路由回调，批量归档也必须退出已移除的会话。
+    const route = parseChatRoute(window.location.pathname);
+    if (route?.kind === 'chat-session' && ids.has(route.sessionId)) {
+      window.history.replaceState(null, '', '/chat/new');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
     for (const id of ids) useSessionStore.getState().removeSession(id);
     set((state) => ({
       projectSessions: Object.fromEntries(Object.entries(state.projectSessions).map(([id, sessions]) => [

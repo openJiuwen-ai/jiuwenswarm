@@ -14,18 +14,17 @@ import {
   parseVendorCatalog,
   rebaseModelDraft,
   reconcileModelReasoning,
+  reconcileModelOutputTokens,
   resolveModelPreset,
   selectProviderDefaultModel,
+  syncDisplayNameWithModelName,
   vendorSelectionKey,
 } from '../node_modules/.cache/settings-refactor/modules/models/modelAdapters.js';
 import { validateModelDraft } from '../node_modules/.cache/settings-refactor/modules/models/modelValidation.js';
 import {
-  addEditableModel,
+  LOGIN_MODEL_SOURCE,
   getEditableModels,
   getModelDisplayGroups,
-  promotePrimaryModel,
-  removeEditableModel,
-  setGroupDefaultModel,
 } from '../node_modules/.cache/settings-refactor/modules/models/modelListOperations.js';
 
 const root = new URL('../', import.meta.url);
@@ -90,7 +89,7 @@ test('preset protocol mapping uses only the exact server fields', () => {
     vendorSelectionKey('token_plan', 'alibaba'),
     catalog,
   );
-  assert.equal(draft.model_name, '');
+  assert.equal(draft.model_name, 'qwen-default');
   assert.equal(createModelDraft(undefined, catalog).protocol, 'openai');
   const openAi = modelDraftToEntry({ ...draft, alias: 'qwen-main', api_key: 'secret' }, undefined, catalog, true);
   assert.equal(openAi.model_provider, 'OpenAI');
@@ -109,7 +108,198 @@ test('preset protocol mapping uses only the exact server fields', () => {
   );
   assert.equal(anthropic.model_provider, 'Anthropic');
   assert.equal(anthropic.api_base, 'https://anthropic.example');
+  assert.equal(anthropic.max_tokens, 32 * 1024);
   assert.equal('endpoint_profile' in anthropic, false);
+});
+
+test('empty api_base preset keeps the address editable and never overwrites a typed value', () => {
+  const catalogWithEmptyAddress = parseVendorCatalog({
+    reasoning,
+    token_plan: [preset()],
+    coding_plan: [preset({ plan: 'coding_plan', api_base: 'https://coding.example/v1' })],
+    custom_api: [preset({
+      vendor_key: 'opencode-go',
+      display_name: 'OpenCode Go',
+      plan: 'custom_api',
+      api_base: '',
+      endpoint_profile: null,
+      default_model: '',
+      model_options: [],
+      icon_key: 'opencode-go',
+      models_endpoint: null,
+      supports_anthropic: false,
+      anthropic_base: null,
+      anthropic_client_provider: null,
+    })],
+  });
+
+  const draft = applyVendorSelection(
+    createModelDraft(undefined, catalogWithEmptyAddress),
+    vendorSelectionKey('custom_api', 'opencode-go'),
+    catalogWithEmptyAddress,
+  );
+  assert.equal(draft.api_base, '');
+
+  const typed = {
+    ...draft,
+    alias: 'opencode-go',
+    api_key: 'sk-test-not-a-real-key',
+    model_name: 'deepseek-v4.1-flash',
+    api_base: 'https://opencode.ai/zen/go/v1',
+  };
+  const entry = modelDraftToEntry(typed, undefined, catalogWithEmptyAddress, true);
+  assert.equal(entry.api_base, 'https://opencode.ai/zen/go/v1');
+  assert.equal(entry.model_name, 'deepseek-v4.1-flash');
+  assert.equal(entry.vendor_key, 'opencode-go');
+  assert.equal(entry.plan, 'custom_api');
+  assert.equal('endpoint_profile' in entry, false);
+
+  const missing = validateModelDraft(
+    { ...typed, api_base: '', api_key: '' },
+    [],
+    undefined,
+    catalogWithEmptyAddress,
+    t,
+  );
+  assert.ok(missing.api_base);
+  assert.ok(missing.api_key);
+
+  const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
+  assert.match(dialog, /custom \|\| !preset\?\.api_base/);
+});
+
+test('switching to a user-addressed preset never inherits the previous vendor address', () => {
+  const catalogWithEmptyAddress = parseVendorCatalog({
+    reasoning,
+    token_plan: [preset()],
+    coding_plan: [preset({ plan: 'coding_plan', api_base: 'https://coding.example/v1' })],
+    custom_api: [preset({
+      vendor_key: 'opencode-go',
+      display_name: 'OpenCode Go',
+      plan: 'custom_api',
+      api_base: '',
+      endpoint_profile: null,
+      default_model: '',
+      model_options: [],
+      icon_key: 'opencode-go',
+      models_endpoint: null,
+      supports_anthropic: false,
+      anthropic_base: null,
+      anthropic_client_provider: null,
+    })],
+  });
+  const selection = vendorSelectionKey('custom_api', 'opencode-go');
+  const previousEntry = {
+    alias: 'prev',
+    model_name: 'prev',
+    api_base: 'https://previous.example/v1',
+    api_key: 'k',
+    model_provider: 'OpenAI',
+    vendor_key: 'alibaba',
+  };
+
+  // Editing an entry of another vendor and saving its untouched address: the
+  // old address must not follow, or the entry would keep addressing alibaba.
+  const inheritedEntry = modelDraftToEntry(
+    {
+      ...createModelDraft(previousEntry, catalogWithEmptyAddress),
+      vendor_selection: selection,
+    },
+    previousEntry,
+    catalogWithEmptyAddress,
+    false,
+  );
+  assert.equal(inheritedEntry.api_base, '');
+  assert.equal(inheritedEntry.vendor_key, 'opencode-go');
+
+  // The dialog clears the field on a vendor switch; saving that empty draft
+  // stays empty and requires the user to name an address.
+  const switchedEntry = modelDraftToEntry(
+    { ...applyVendorSelection(createModelDraft(undefined, catalogWithEmptyAddress), selection, catalogWithEmptyAddress), alias: 'x' },
+    previousEntry,
+    catalogWithEmptyAddress,
+    true,
+  );
+  assert.equal(switchedEntry.api_base, '');
+  assert.equal(switchedEntry.vendor_key, 'opencode-go');
+
+  // An address the user typed is theirs to keep, even after switching vendors:
+  // FR-002 accepts any usable OpenCode Go address, not just one the preset knows.
+  const typedEntry = modelDraftToEntry(
+    {
+      ...applyVendorSelection(createModelDraft(undefined, catalogWithEmptyAddress), selection, catalogWithEmptyAddress),
+      alias: 'x',
+      api_base: 'https://opencode.ai/zen/go/v1',
+    },
+    previousEntry,
+    catalogWithEmptyAddress,
+    true,
+  );
+  assert.equal(typedEntry.api_base, 'https://opencode.ai/zen/go/v1');
+
+  // A brand-new entry has no previous address to inherit anyway.
+  const freshEntry = modelDraftToEntry(
+    applyVendorSelection(createModelDraft(undefined, catalogWithEmptyAddress), selection, catalogWithEmptyAddress),
+    undefined,
+    catalogWithEmptyAddress,
+    true,
+  );
+  assert.equal(freshEntry.api_base, '');
+
+  // Editing an existing entry of the same vendor keeps the address it shows,
+  // which is how an already-configured OpenCode Go entry keeps working.
+  const sameVendorEntry = modelDraftToEntry(
+    {
+      ...createModelDraft(undefined, catalogWithEmptyAddress),
+      alias: 'oc',
+      vendor_selection: selection,
+      api_base: 'https://opencode.ai/zen/go/v1',
+    },
+    {
+      alias: 'oc',
+      model_name: 'oc-model',
+      api_base: 'https://opencode.ai/zen/go/v1',
+      api_key: 'k',
+      model_provider: 'OpenAI',
+      vendor_key: 'opencode-go',
+    },
+    catalogWithEmptyAddress,
+    false,
+  );
+  assert.equal(sameVendorEntry.api_base, 'https://opencode.ai/zen/go/v1');
+});
+
+test('opencode-go vendor label resolves in both locales and falls back to a custom icon', () => {
+  const labels = source('src/features/settings/modules/models/modelVendorLabels.ts');
+  assert.match(labels, /'opencode-go': 'opencode-go'/);
+
+  const zh = JSON.parse(source('src/i18n/locales/zh.json'));
+  const en = JSON.parse(source('src/i18n/locales/en.json'));
+  assert.equal(zh.settingsPanel.models.vendors['opencode-go'], 'OpenCode Go');
+  assert.equal(en.settingsPanel.models.vendors['opencode-go'], 'OpenCode Go');
+
+  const providers = source('src/assets/providers/index.ts');
+  assert.match(providers, /getVendorLogoUrl\(vendorKey: string\): string \| undefined/);
+  assert.match(providers, /getVendorLogoUrl\(vendorKey\) \?\? customModelIcon/);
+
+  // The provider dropdown renders its own logo lookup, so the fallback has to
+  // live there too. Without it a vendor with no bundled asset draws no <img>
+  // at all and the card looks like it has lost its icon.
+  const providerSelect = source('src/features/settings/modules/models/ModelProviderSelect.tsx');
+  assert.match(providerSelect, /getVendorLogoUrl\(selected\.preset\.vendor_key\) \?\? settingsCustomModelIcon/);
+  assert.match(providerSelect, /getVendorLogoUrl\(option\.preset\.vendor_key\) \?\? settingsCustomModelIcon/);
+
+  // The address field is empty for OpenCode Go, so the placeholder is the only
+  // thing telling the user what to type. The generic hint names api.openai.com.
+  assert.deepEqual(zh.settingsPanel.models.apiBasePlaceholders, {
+    'opencode-go': '例如：https://opencode.ai/zen/go/v1',
+  });
+  assert.deepEqual(en.settingsPanel.models.apiBasePlaceholders, {
+    'opencode-go': 'e.g. https://opencode.ai/zen/go/v1',
+  });
+
+  const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
+  assert.match(dialog, /getPresetApiBasePlaceholder\(preset\.vendor_key, t\)/);
 });
 
 test('model context windows stay editable and expose common presets', () => {
@@ -157,6 +347,114 @@ test('model context windows stay editable and expose common presets', () => {
   assert.match(contextWindow, /CONTEXT_WINDOW_PRESETS = \['128K', '256K', '512K', '1M'\]/);
 });
 
+test('model output limits use protocol defaults and preserve the unlimited clear signal', () => {
+  const freshDraft = createModelDraft(undefined, catalog);
+  assert.equal(freshDraft.max_tokens, '');
+
+  const anthropicDraft = applyModelProtocol(freshDraft, 'anthropic', catalog);
+  assert.equal(anthropicDraft.max_tokens, '32K');
+
+  const validationDraft = {
+    ...freshDraft,
+    alias: 'output-validation',
+    vendor_selection: CUSTOM_VENDOR_SELECTION,
+    model_name: 'output-validation',
+    api_key: 'secret',
+    api_base: 'https://custom.example/v1',
+    protocol: 'anthropic',
+  };
+  assert.match(
+    validateModelDraft({ ...validationDraft, max_tokens: '' }, [], undefined, catalog, t).max_tokens,
+    /outputTokensRequired/,
+  );
+  assert.match(
+    validateModelDraft({ ...validationDraft, max_tokens: 'zero' }, [], undefined, catalog, t).max_tokens,
+    /outputTokensInvalid/,
+  );
+  assert.equal(
+    validateModelDraft({ ...validationDraft, protocol: 'openai', max_tokens: '' }, [], undefined, catalog, t).max_tokens,
+    undefined,
+  );
+  const defaultLowCap = reconcileModelOutputTokens({
+    ...anthropicDraft,
+    model_name: 'anthropic/claude-3-haiku-20240307-v1:0',
+  });
+  assert.equal(defaultLowCap.max_tokens, '4K');
+  assert.equal(
+    reconcileModelOutputTokens({
+      ...anthropicDraft,
+      model_name: 'claude-3.5-sonnet',
+    }).max_tokens,
+    '8K',
+  );
+  assert.match(
+    validateModelDraft(
+      {
+        ...validationDraft,
+        model_name: 'claude-3-haiku-20240307-v1:0',
+        max_tokens: '8K',
+        max_tokens_is_default: false,
+      },
+      [],
+      undefined,
+      catalog,
+      t,
+    ).max_tokens,
+    /outputTokensExceedsModelLimit/,
+  );
+
+  const limited = modelDraftToEntry(
+    {
+      ...freshDraft,
+      alias: 'custom-model',
+      vendor_selection: CUSTOM_VENDOR_SELECTION,
+      model_name: 'custom-model',
+      api_key: 'secret',
+      api_base: 'https://custom.example/v1',
+      max_tokens: '16K',
+    },
+    undefined,
+    catalog,
+    true,
+  );
+  assert.equal(limited.max_tokens, 16 * 1024);
+
+  const unlimited = modelDraftToEntry(
+    { ...createModelDraft(limited, catalog), max_tokens: '' },
+    limited,
+    catalog,
+    false,
+  );
+  assert.equal(unlimited.max_tokens, null);
+
+  const legacyAnthropic = {
+    alias: 'legacy-anthropic',
+    model_name: 'legacy-anthropic',
+    api_key: 'secret',
+    api_base: 'https://anthropic.example',
+    model_provider: 'Anthropic',
+  };
+  const legacyDraft = createModelDraft(legacyAnthropic, catalog);
+  assert.equal(legacyDraft.max_tokens, '32K');
+  assert.equal(modelDraftToEntry(legacyDraft, legacyAnthropic, catalog, false).max_tokens, undefined);
+
+  const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
+  const outputField = source('src/features/settings/modules/models/OutputTokenField.tsx');
+  assert.match(dialog, /name: 'max_tokens'/);
+  assert.match(dialog, /<OutputTokenField/);
+  assert.match(outputField, /OUTPUT_TOKEN_PRESETS/);
+  assert.match(outputField, /settings-output-token-unlimited/);
+  assert.match(outputField, /exceedsModelLimit/);
+});
+
+test('model list payload accepts and normalizes a cleared output limit', () => {
+  const page = source('src/features/settings/modules/models/ModelsSettings.tsx');
+
+  assert.match(page, /function isOptionalNumberOrNull\(value: unknown\): boolean \{[\s\S]*value === null/);
+  assert.match(page, /isOptionalNumberOrNull\(\(model as ModelEntry\)\.max_tokens\)/);
+  assert.match(page, /max_tokens: typeof model\.max_tokens === 'number' \? model\.max_tokens : undefined,/);
+});
+
 test('switching providers clears credentials before applying the next connection preset', () => {
   const startingDraft = {
     ...createModelDraft(undefined, catalog),
@@ -189,7 +487,7 @@ test('OpenAI account drafts use OAuth credentials while preserving the shared mo
   assert.equal(entry.api_key, '');
   assert.equal(entry.model_name, 'gpt-5.2-codex');
   assert.equal(entry.alias, 'my-codex');
-  assert.equal(entry.reasoning_level, 'high');
+  assert.equal(entry.reasoning_level, '');
   assert.equal('vendor_key' in entry, false);
   assert.equal('plan' in entry, false);
 });
@@ -255,7 +553,7 @@ test('provider model options are normalized and provider changes choose a valid 
   assert.equal(unresolvedLegacyDraft.model_input_mode, 'manual');
 });
 
-test('editing a model preserves an empty custom name without deriving it from the model name', () => {
+test('editing a model seeds empty display name from the model name and syncs on model changes', () => {
   const legacyModel = {
     alias: '',
     model_name: 'qwen-existing',
@@ -265,11 +563,67 @@ test('editing a model preserves an empty custom name without deriving it from th
     vendor_key: 'alibaba',
     plan: 'token_plan',
   };
-  assert.equal(createModelDraft(legacyModel, catalog).alias, '');
+  assert.equal(createModelDraft(legacyModel, catalog).alias, 'qwen-existing');
   assert.equal(createModelDraft({ ...legacyModel, alias: 'my-qwen' }, catalog).alias, 'my-qwen');
 
+  assert.equal(
+    syncDisplayNameWithModelName(
+      {
+        alias: '',
+        protocol: 'openai',
+        vendor_selection: CUSTOM_VENDOR_SELECTION,
+        model_name: 'glm-new',
+        model_input_mode: 'manual',
+        api_key: 'secret',
+        api_base: 'https://custom.example/v1',
+        reasoning_level: '',
+        context_window_tokens: '262144',
+        is_default: false,
+      },
+      '',
+    ).alias,
+    'glm-new',
+  );
+  assert.equal(
+    syncDisplayNameWithModelName(
+      {
+        alias: 'qwen-existing',
+        protocol: 'openai',
+        vendor_selection: CUSTOM_VENDOR_SELECTION,
+        model_name: 'glm-new',
+        model_input_mode: 'manual',
+        api_key: 'secret',
+        api_base: 'https://custom.example/v1',
+        reasoning_level: '',
+        context_window_tokens: '262144',
+        is_default: false,
+      },
+      'qwen-existing',
+    ).alias,
+    'glm-new',
+  );
+  assert.equal(
+    syncDisplayNameWithModelName(
+      {
+        alias: 'my-custom',
+        protocol: 'openai',
+        vendor_selection: CUSTOM_VENDOR_SELECTION,
+        model_name: 'glm-new',
+        model_input_mode: 'manual',
+        api_key: 'secret',
+        api_base: 'https://custom.example/v1',
+        reasoning_level: '',
+        context_window_tokens: '262144',
+        is_default: false,
+      },
+      'qwen-existing',
+    ).alias,
+    'my-custom',
+  );
+
   const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
-  assert.doesNotMatch(dialog, /aliasManuallyEdited|syncAliasWithModel/);
+  assert.match(dialog, /syncDisplayNameWithModelName/);
+  assert.match(dialog, /name: 'alias'[\s\S]{0,180}required: true/);
 });
 
 test('custom models never submit vendor metadata and legacy connection fields remain unchanged until edited', () => {
@@ -297,7 +651,7 @@ test('custom models never submit vendor metadata and legacy connection fields re
   assert.equal('endpoint_profile' in edited, false);
 });
 
-test('alias validation is optional, global, exact, and excludes the edited row only by origin_index', () => {
+test('display name validation is required, unique among display names, and excludes the edited row', () => {
   const models = [
     {
       model_name: 'same-model',
@@ -326,24 +680,173 @@ test('alias validation is optional, global, exact, and excludes the edited row o
     api_base: 'https://custom.example/v1',
     reasoning_level: '',
     context_window_tokens: '262144',
+    max_tokens: '32K',
     is_default: false,
   };
-  assert.equal(validateModelDraft(baseDraft, models, undefined, catalog, t).alias, undefined);
+  assert.match(validateModelDraft(baseDraft, models, undefined, catalog, t).alias, /aliasRequired/);
   assert.match(validateModelDraft({ ...baseDraft, alias: 'second' }, models, 3, catalog, t).alias, /aliasConflict/);
-  assert.match(
+  // Matching another model's ID (not its explicit display name) is allowed.
+  assert.equal(
     validateModelDraft({ ...baseDraft, alias: 'same-model' }, models, undefined, catalog, t).alias,
-    /aliasConflict/,
+    undefined,
   );
   assert.equal(validateModelDraft({ ...baseDraft, alias: 'first' }, models, 3, catalog, t).alias, undefined);
   assert.equal(
-    validateModelDraft({ ...baseDraft, model_name: 'same-model' }, models, undefined, catalog, t).model_name,
+    validateModelDraft({ ...baseDraft, alias: 'unique', model_name: 'same-model' }, models, undefined, catalog, t)
+      .model_name,
+    undefined,
+  );
+  // Model ID may match another configuration's display name (#5808).
+  assert.equal(
+    validateModelDraft({ ...baseDraft, alias: 'unique', model_name: 'second' }, models, undefined, catalog, t)
+      .model_name,
+    undefined,
+  );
+
+  // Empty-alias peers still display model_name; that visible name must stay unique.
+  const legacyDuplicateModels = [
+    {
+      model_id: 'mdl_a',
+      model_name: 'GLM-5.2',
+      alias: '',
+      api_base: 'https://one.example/v1',
+      api_key: 'one',
+      model_provider: 'OpenAI',
+    },
+    {
+      model_id: 'mdl_b',
+      model_name: 'GLM-5.2',
+      alias: '',
+      api_base: 'https://two.example/v1',
+      api_key: 'two',
+      model_provider: 'OpenAI',
+    },
+  ];
+  assert.match(
+    validateModelDraft(
+      { ...baseDraft, alias: 'GLM-5.2', model_name: 'GLM-5.2' },
+      legacyDuplicateModels,
+      { model_id: 'mdl_a' },
+      catalog,
+      t,
+    ).alias,
+    /aliasConflict/,
+  );
+  assert.match(
+    validateModelDraft(
+      { ...baseDraft, alias: 'GLM-5.2', model_name: 'glm-5.2' },
+      legacyDuplicateModels,
+      undefined,
+      catalog,
+      t,
+    ).alias,
+    /aliasConflict/,
+  );
+  assert.equal(
+    validateModelDraft(
+      { ...baseDraft, alias: 'GLM-5.2-custom', model_name: 'GLM-5.2' },
+      legacyDuplicateModels,
+      { model_id: 'mdl_a' },
+      catalog,
+      t,
+    ).alias,
+    undefined,
+  );
+
+  // Upsert edit path: entries use model_id without origin_index. Display name equal to own
+  // model_name must not be treated as a conflict with self.
+  const upsertModels = [
+    {
+      model_id: 'mdl_self',
+      model_name: 'GLM-5.3-Flash',
+      alias: 'GLM-5.3-Flash',
+      api_base: 'https://custom.example/v1',
+      api_key: 'secret',
+      model_provider: 'OpenAI',
+    },
+    {
+      model_id: 'mdl_other',
+      model_name: 'other-model',
+      alias: 'other-alias',
+      api_base: 'https://two.example/v1',
+      api_key: 'two',
+      model_provider: 'OpenAI',
+    },
+  ];
+  const upsertDraft = {
+    ...baseDraft,
+    alias: 'GLM-5.3-Flash',
+    model_name: 'GLM-5.3-Flash',
+  };
+  assert.match(validateModelDraft(upsertDraft, upsertModels, undefined, catalog, t).alias, /aliasConflict/);
+  assert.equal(
+    validateModelDraft(upsertDraft, upsertModels, { model_id: 'mdl_self' }, catalog, t).alias,
     undefined,
   );
   assert.match(
-    validateModelDraft({ ...baseDraft, alias: 'unique', model_name: 'second' }, models, undefined, catalog, t)
-      .model_name,
-    /modelNameConflict/,
+    validateModelDraft(
+      { ...upsertDraft, alias: 'other-alias' },
+      upsertModels,
+      { model_id: 'mdl_self' },
+      catalog,
+      t,
+    ).alias,
+    /aliasConflict/,
   );
+
+  // Hidden free/login models are not Settings-editable; their model_name must not
+  // block a custom display name that happens to match (#5808 review).
+  const runtimeGrantedModels = [
+    {
+      model_name: 'qwen3-max',
+      alias: '',
+      is_free: true,
+      api_base: 'https://free.example/v1',
+      api_key: '',
+      model_provider: 'OpenAI',
+    },
+    {
+      model_name: 'login-model',
+      alias: '',
+      source: LOGIN_MODEL_SOURCE,
+      api_base: 'https://login.example/v1',
+      api_key: '',
+      model_provider: 'OpenAI',
+    },
+  ];
+  assert.equal(
+    validateModelDraft(
+      { ...baseDraft, alias: 'qwen3-max', model_name: 'qwen3-max' },
+      runtimeGrantedModels,
+      undefined,
+      catalog,
+      t,
+    ).alias,
+    undefined,
+  );
+  assert.equal(
+    validateModelDraft(
+      { ...baseDraft, alias: 'login-model', model_name: 'custom-id' },
+      runtimeGrantedModels,
+      undefined,
+      catalog,
+      t,
+    ).alias,
+    undefined,
+  );
+});
+
+test('model group dialog validates unique group names and vendor switch keeps display-name sync', () => {
+  const groupDialog = source('src/features/settings/modules/models/ModelGroupDialog.tsx');
+  const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
+  assert.match(groupDialog, /modelGroups/);
+  assert.match(groupDialog, /modelGroupNameConflict/);
+  assert.match(groupDialog, /item === group \|\|[\s\S]{0,120}model_group_id/);
+  assert.match(
+    dialog,
+    /alias === previousModelName \|\| alias === previousSync[\s\S]{0,80}alias: ''/,
+  );
+  assert.match(dialog, /aliasSyncedFromModelName\.current = ''/);
 });
 
 test('model API keys accept 2048 characters and reject longer values', () => {
@@ -356,6 +859,7 @@ test('model API keys accept 2048 characters and reject longer values', () => {
     api_base: 'https://custom.example/v1',
     reasoning_level: '',
     context_window_tokens: '262144',
+    max_tokens: '32K',
     is_default: false,
   };
   assert.equal(
@@ -445,7 +949,7 @@ test('Anthropic is rejected when the exact vendor preset does not support it', (
   assert.match(validateModelDraft(draft, [], undefined, restrictedCatalog, t).protocol, /anthropicUnavailable/);
 });
 
-test('custom vendor uses server reasoning data even when there are no built-in presets', () => {
+test('custom vendor clears and ignores reasoning data even when the catalog has protocol defaults', () => {
   const emptyCatalog = parseVendorCatalog({ reasoning, token_plan: [], coding_plan: [], custom_api: [] });
   const draft = {
     alias: 'custom-only',
@@ -457,12 +961,16 @@ test('custom vendor uses server reasoning data even when there are no built-in p
     api_base: 'https://custom.example/v1',
     reasoning_level: '',
     context_window_tokens: '262144',
+    max_tokens: '32K',
     is_default: false,
   };
-  assert.deepEqual(validateModelDraft(draft, [], undefined, emptyCatalog, t), {});
-  const entry = modelDraftToEntry(draft, undefined, emptyCatalog, true);
+  const historicalDraft = { ...draft, reasoning_level: 'high' };
+  assert.deepEqual(validateModelDraft(historicalDraft, [], undefined, emptyCatalog, t), {});
+  assert.equal(reconcileModelReasoning(historicalDraft, emptyCatalog).reasoning_level, '');
+  const entry = modelDraftToEntry(historicalDraft, undefined, emptyCatalog, true);
   assert.equal(entry.model_provider, 'Anthropic');
   assert.equal(entry.api_base, 'https://custom.example/v1');
+  assert.equal(entry.reasoning_level, '');
   assert.equal('vendor_key' in entry, false);
   assert.equal('plan' in entry, false);
   assert.match(
@@ -471,7 +979,7 @@ test('custom vendor uses server reasoning data even when there are no built-in p
   );
 });
 
-test('default and deletion operations preserve identity, group semantics, and read-only filtering', () => {
+test('model listing preserves identity and read-only filtering', () => {
   const primary = { model_name: 'same', alias: 'first', is_default: true };
   const target = { model_name: 'same', alias: 'second', is_default: false };
   const other = { model_name: 'other', alias: 'third', is_default: true };
@@ -503,73 +1011,72 @@ test('default and deletion operations preserve identity, group semantics, and re
     displayGroups.slice(1).map((group) => group.items[0].model.alias),
     ['third', 'backup'],
   );
-  const promoted = promotePrimaryModel(models, target);
-  assert.equal(promoted.length, models.length);
-  assert.equal(promoted[0].alias, 'second');
-  assert.equal(promoted[0].is_default, true);
-  assert.equal(promoted.filter((model) => model.model_name === 'same' && model.is_default).length, 1);
-  const groupDefault = setGroupDefaultModel(models, target);
-  assert.equal(groupDefault.length, models.length);
-  assert.equal(groupDefault[0].alias, 'second');
-  assert.equal(groupDefault.filter((model) => model.model_name === 'same' && model.is_default).length, 1);
-  assert.throws(() => removeEditableModel([primary, agentOs], primary), /LAST_EDITABLE_MODEL/);
-});
-
-test('adding a model replaces only the placeholder primary model', () => {
-  const placeholder = { model_name: 'your-model-name', alias: 'placeholder', is_default: true };
-  const existing = { model_name: 'existing', alias: 'existing', is_default: true };
-  const added = { model_name: 'new-model', alias: 'new', is_default: false };
-  const agentOs = { model_name: 'backup', alias: 'backup', is_agentos: true };
-
-  const replaced = addEditableModel([placeholder, existing, agentOs], added);
-  assert.deepEqual(replaced.map((model) => model.alias), ['new', 'existing', 'backup']);
-  assert.equal(replaced[0].is_default, true);
-  assert.equal(replaced.includes(placeholder), false);
-
-  const appended = addEditableModel([existing, agentOs], added);
-  assert.deepEqual(appended, [existing, agentOs, added]);
-  assert.equal(appended[0], existing);
 });
 
 test('model Settings sources use the required RPCs without hardcoded vendor options or unsupported tiers', () => {
   const page = source('src/features/settings/modules/models/ModelsSettings.tsx');
+  const definition = source('src/features/settings/modules/models/definition.ts');
+  const tabLayout = source('src/features/settings/components/SettingsTabLayout.tsx');
   const dialog = source('src/features/settings/modules/models/ModelDialog.tsx');
   const provider = source('src/features/settings/modules/models/ModelProviderSelect.tsx');
   const account = source('src/features/settings/modules/models/OpenAIAccountField.tsx');
   const accountCss = source('src/features/settings/modules/models/OpenAIAccountField.css');
   const operations = source('src/features/settings/modules/models/modelListOperations.ts');
-  assert.match(page, /request<ReplaceModelsResult>\(\s*'models\.replace_all'/);
-  assert.match(page, /const refreshedPayload = await request\('models\.list'\)/);
-  assert.match(page, /setAvailableModels\(parsed\.models, parsed\.activeModel\)/);
-  assert.match(page, /const reloadModels = useCallback[\s\S]*await loadModels\(\)/);
+  assert.match(page, /request<ModelResourceResult>\(\s*'models\.upsert'/);
+  assert.match(page, /request\('models\.get', \{ model_id: nextDialog\.model\.model_id \}\)/);
+  // References come back with a rejected delete; no separate references RPC.
+  assert.doesNotMatch(page, /models\.references/);
+  assert.match(page, /MODEL_SELECTION_REFERENCED/);
+  assert.match(page, /formatModelSelectionReferenceScopes|extractModelSelectionReferences/);
+  assert.match(page, /request\('models\.delete', \{ model_id: confirmation\.model\.model_id \}/);
+  assert.doesNotMatch(page, /models\.replace_all/);
+  // Post-save refreshes share loadModels' latest-wins guard via one helper;
+  // all four save paths must go through it instead of bare models.list calls.
   assert.match(
     page,
-    /<SettingsSection\s+title=\{t\('settingsPanel\.models\.primaryModels'\)\}\s+separatedRows\s+action=\{\s*<Button variant="primary"[\s\S]{0,180}settingsPanel\.models\.addModel[\s\S]{0,40}<\/Button>\s*\}/,
+    /const refreshCatalogAfterSave = useCallback[\s\S]*?const payload = await request\('models\.list'\);[\s\S]*?if \(currentRequestId !== modelsRequestId\.current\) return;/,
   );
-  assert.match(page, /setDialog\(nextDialog\);\s*void loadCatalog\(\)/);
+  assert.equal((page.match(/await refreshCatalogAfterSave\(\)/g) ?? []).length, 4);
+  assert.match(page, /setAvailableModels\(parsed\.models, parsed\.activeModel\)/);
+  assert.match(page, /const reloadModels = useCallback[\s\S]*await loadModels\(\)/);
+  assert.match(page, /title=\{t\('settingsPanel\.models\.customModels'\)\}/);
+  assert.match(page, /<FreeModelsSettings\b/);
+  assert.match(page, /data-testid="settings-models-add-btn"/);
+  assert.match(page, /<SettingsTabLayout/);
+  assert.match(page, /testIdPrefix="settings-models"/);
+  assert.match(page, /activeTab === 'models'/);
+  assert.match(definition, /id: 'models', labelKey: 'settingsPanel\.models\.modelsTab'/);
+  assert.match(definition, /id: 'groups', labelKey: 'settingsPanel\.models\.modelGroups'/);
+  assert.match(definition, /id: 'jev', labelKey: 'settingsPanel\.models\.jevTab'/);
+  assert.match(page, /activeTab === 'jev'/);
+  assert.match(page, /<JevSettings disabled=\{disabled\}/);
+  assert.match(definition, /defaultModelSettingsTab: ModelSettingsTabId = 'models'/);
+  assert.match(tabLayout, /const \[activeTab, setActiveTab\] = useState<TabId>\(\(\) =>[\s\S]*?\?\? defaultTab,/);
+  assert.match(tabLayout, /value: tab\.id,[\s\S]*label: t\(tab\.labelKey\)/);
+  assert.match(tabLayout, /suffix: tab\.helpKey \? <HelpTips content=\{t\(tab\.helpKey\)\} size="large" \/> : undefined/);
+  assert.match(page, /if \(modelDialogOpen\) void loadCatalog\(\)/);
   assert.match(page, /type SaveModelsOptions = \{ errorScope\?: SettingsSaveErrorScope \};/);
   assert.match(page, /saveQueue\.enqueue\([\s\S]{0,320}\{ errorScope \},/);
   assert.match(page, /if \(errorScope === 'page'\) setSaveError\(message\)/);
   assert.match(
     page,
-    /await saveModels\(nextModels, dialog\.model \? 'model\.edit' : 'model\.add', \{ errorScope: 'caller' \}\)/,
+    /await saveModel\(next, dialog\.model \? 'model\.edit' : 'model\.add', \{ errorScope: 'caller' \}\)/,
   );
-  assert.match(page, /const baseName = model\.alias\?\.trim\(\) \|\| model\.model_name/);
-  assert.match(page, /`\$\{baseName\} #\$\{groupOrdinal\}`/);
-  assert.match(page, /modelDisplayGroups\.map\(\(group, displayGroupIndex\)/);
-  assert.match(page, /className="settings-model-group"/);
-  assert.match(page, /renderModelCard\(item\.model, item\.index, group\.items\.indexOf\(item\) \+ 1\)/);
-  assert.match(page, /const protocol = displayModelProtocol\(model\)/);
-  assert.match(page, /vendorKey \? getVendorLabel\(vendorKey, t\) : t\('settingsPanel\.models\.customVendor'\)/);
-  assert.match(page, /\[providerLabel, protocolLabel, model\.model_name\]\.join\(' · '\)/);
+  assert.match(page, /customName: getModelDisplayName\(model\)/);
+  assert.match(page, /metadata: formatModelMetadata\(model, t\)/);
+  assert.match(page, /models\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
+  assert.doesNotMatch(page, /getModelDisplayGroups|setGroupDefaultModel|settings-model-group"/);
   assert.match(
     page,
-    /<h3 title=\{presentation\.customName\} data-testid="settings-models-card-title" data-variant=\{model\.origin_index \?\? 'new'\}>\{presentation\.customName\}<\/h3>/,
+    /<h3[\s\S]{0,240}title=\{presentation\.customName\}[\s\S]{0,240}data-testid="settings-models-card-title"[\s\S]{0,240}>\s*\{presentation\.customName\}\s*<\/h3>/,
   );
   assert.match(
     page,
-    /<p title=\{presentation\.metadata\} data-testid="settings-models-card-metadata" data-variant=\{model\.origin_index \?\? 'new'\}>\{presentation\.metadata\}<\/p>/,
+    /<p[\s\S]{0,240}title=\{presentation\.metadata\}[\s\S]{0,240}data-testid="settings-models-card-metadata"[\s\S]{0,240}>\s*\{presentation\.metadata\}\s*<\/p>/,
   );
+  assert.match(page, /'model_groups\.upsert'/);
+  assert.match(page, /'model_groups\.delete'/);
+  assert.match(page, /setAvailableModelGroups\(parsed\.modelGroups\)/);
   assert.doesNotMatch(page, /accountMode|connectOpenAIAccount/);
   assert.doesNotMatch(dialog, /accountMode/);
   assert.doesNotMatch(page, /Promise\.all\(\[loadModels\(\), loadCatalog\(\)\]\)/);
@@ -592,7 +1099,8 @@ test('model Settings sources use the required RPCs without hardcoded vendor opti
   assert.match(provider, /useEffect\(\(\) => \{\s*if \(!open\) setQuery\(''\);\s*\}, \[open\]\)/);
   assert.doesNotMatch(provider, /useEffect\(\(\) => \{\s*if \(!open\) return;\s*setQuery\(''\)/);
   assert.match(dialog, /<OpenAIAccountSettings[\s\S]{0,260}onRequestLogout/);
-  assert.match(dialog, /confirmDisabled=\{[\s\S]{0,300}account && openAIAccount\.busy/);
+  assert.match(dialog, /const saveDisabled =[\s\S]{0,350}account && openAIAccount\.busy/);
+  assert.match(dialog, /confirmDisabled=\{saveDisabled\}/);
   assert.match(account, /OPENAI_ACCOUNT_RPC\.pendingLogin/);
   assert.match(account, /OPENAI_ACCOUNT_RPC\.startLogin/);
   assert.match(account, /OPENAI_ACCOUNT_RPC\.pollLogin/);
@@ -619,7 +1127,7 @@ test('provider search is isolated from unrelated session-store updates', () => {
 
   assert.match(
     app,
-    /const \{\s*setCurrentSession,\s*setAvailableModels,\s*setMode,\s*setTeamLeaderMemberIds,?\s*\} = useSessionStore\.getState\(\)/,
+    /const \{\s*setCurrentSession,\s*setAvailableModels,\s*setAvailableModelGroups,\s*setMode,\s*setTeamLeaderMemberIds,?\s*\} = useSessionStore\.getState\(\)/,
   );
   assert.match(
     form,
@@ -629,44 +1137,39 @@ test('provider search is isolated from unrelated session-store updates', () => {
   assert.doesNotMatch(sessionStore, /connectionStats|setConnectionStats/);
 });
 
-test('grouped models use an accessible accordion and keep only the group default visible when collapsed', () => {
+test('models are listed flat without same-name auto grouping', () => {
   const page = source('src/features/settings/modules/models/ModelsSettings.tsx');
+  const groupsPage = source('src/features/settings/modules/models/ModelGroupsSettings.tsx');
   const settingsCss = source('src/features/settings/SettingsPage.css');
+  const settingsAssets = source('src/assets/settings/index.ts');
   const zh = JSON.parse(source('src/i18n/locales/zh.json'));
   const en = JSON.parse(source('src/i18n/locales/en.json'));
 
-  assert.match(page, /import \{ Check, ChevronRight \} from 'lucide-react'/);
-  assert.match(
-    page,
-    /const \[expandedModelGroups, setExpandedModelGroups\] = useState<Record<string, boolean>>\(\{\}\)/,
-  );
-  assert.match(page, /const defaultItem = group\.items\.find\(\(\{ model \}\) => model\.is_default === true\)!/);
-  assert.match(page, /const alternativeItems = group\.items\.filter\(\(item\) => item !== defaultItem\)/);
-  assert.match(
-    page,
-    /const canSetPrimary = !readOnly && !isPrimary && \(!isDuplicate \|\| model\.is_default === true\)/,
-  );
-  assert.match(page, /\{canSetPrimary \? \(\s*<Button[\s\S]{0,480}settingsPanel\.models\.setPrimary/);
-  assert.match(
-    page,
-    /<button[\s\S]{0,240}className="settings-model-group__header"[\s\S]{0,240}aria-expanded=\{isExpanded\}[\s\S]{0,160}aria-controls=\{groupContentId\}/,
-  );
-  assert.match(page, /renderModelCard\(defaultItem\.model, defaultItem\.index, defaultOrdinal\)/);
-  assert.match(page, /className="settings-model-group__alternatives"[\s\S]{0,80}hidden=\{!isExpanded\}/);
-  assert.match(page, /settings-model-group__toggle-icon--expanded/);
-  assert.match(
-    page,
-    /<strong title=\{group\.modelName\}>\{group\.modelName\}<\/strong>\s*<\/div>\s*<span className="settings-model-group__meta" data-testid="settings-models-group-meta" data-variant=\{group\.modelName\}>[\s\S]{0,120}settingsPanel\.models\.groupMeta/,
-  );
-  assert.doesNotMatch(page, /settings-model-group__count/);
-  assert.match(settingsCss, /\.settings-model-group__header\s*\{[^}]*justify-content: space-between/s);
-  assert.match(settingsCss, /\.settings-model-group__header:hover\s*\{[^}]*var\(--color-surface-hover\)/s);
-  assert.match(settingsCss, /\.settings-model-group__toggle-icon--expanded\s*\{[^}]*rotate\(90deg\)/s);
-  assert.match(settingsCss, /\.settings-model-group > \.settings-model-card--grouped,/);
-  assert.match(settingsCss, /\.settings-model-group__alternatives\s*\{[^}]*var\(--color-surface-card\)/s);
-  assert.equal(zh.settingsPanel.models.groupMeta, '模型组 · {{count}} 个配置');
-  assert.equal(en.settingsPanel.models.groupMeta, 'Model group · {{count}} configurations');
-  assert.doesNotMatch(page, /settings-model-group__alternatives-heading/);
+  assert.match(page, /import \{ ModelGroupsSettings \} from '\.\/ModelGroupsSettings'/);
+  assert.match(groupsPage, /import \{ CheckCircle2, ChevronDown \} from 'lucide-react'/);
+  assert.doesNotMatch(groupsPage, /copyModelName|settings-models-group-route-copy-btn/);
+  assert.match(groupsPage, /settings-models-group-route-test-btn/);
+  assert.match(groupsPage, /if \(model\) onTestModel\(model, modelIndex\)/);
+  assert.match(settingsAssets, /ConnectivityIcon from '\.\/actions\/connectivity\.svg\?react'/);
+  assert.match(settingsAssets, /test: ConnectivityIcon/);
+  assert.doesNotMatch(groupsPage, /ChevronRight|expandedModelGroups|getModelDisplayGroups|setGroupDefaultModel/);
+  assert.match(page, /models\.map\(\(model, index\) => renderModelCard\(model, index\)\)/);
+  assert.doesNotMatch(page, /setPrimary|isPrimary|canSetPrimary|settings-models-card-primary-tag/);
+  assert.doesNotMatch(page, /settings-model-group__header|groupOrdinal|isDuplicate/);
+  assert.doesNotMatch(settingsCss, /\.settings-model-group\s*\{/);
+  assert.match(settingsCss, /\.settings-models-group-card\s*\{/);
+  assert.match(settingsCss, /\.settings-models-group-route\s*\{/);
+  assert.match(groupsPage, /settings-models-group-card__toggle/);
+  assert.match(page, /promoteGroupRouteDefault/);
+  assert.match(groupsPage, /settingsPanel\.models\.modelGroupsManagement/);
+  assert.equal(zh.settingsPanel.models.modelGroups, '模型组');
+  assert.equal(en.settingsPanel.models.modelGroups, 'Model groups');
+  assert.equal(zh.settingsPanel.models.modelGroupsManagement, '模型组管理');
+  assert.equal(en.settingsPanel.models.modelGroupsManagement, 'Model group management');
+  assert.equal(zh.settingsPanel.models.modelGroupRouteDefault, '组内默认');
+  assert.equal(en.settingsPanel.models.modelGroupRouteDefault, 'Group default');
+  assert.equal(zh.settingsPanel.models.groupMeta, undefined);
+  assert.equal(en.settingsPanel.models.groupMeta, undefined);
 });
 
 test('model dialog uses provider terminology and validates as part of confirmation', () => {
@@ -706,7 +1209,17 @@ test('model dialog uses provider terminology and validates as part of confirmati
   assert.ok(dialog.indexOf("name: 'api_base'") < dialog.indexOf("name: 'api_key'"));
   assert.ok(dialog.indexOf("name: 'api_key'") < dialog.indexOf("name: 'model_name'"));
   assert.ok(dialog.indexOf("name: 'model_name'") < dialog.indexOf("name: 'alias'"));
-  assert.ok(dialog.indexOf("name: 'alias'") < dialog.indexOf("name: 'reasoning_level'"));
+  assert.ok(dialog.indexOf("name: 'alias'") < dialog.indexOf("name: 'context_window_tokens'"));
+  assert.ok(dialog.indexOf("name: 'context_window_tokens'") < dialog.indexOf("name: 'max_tokens'"));
+  assert.ok(dialog.indexOf("name: 'max_tokens'") < dialog.indexOf("name: 'reasoning_level'"));
+  assert.match(
+    dialog,
+    /name: 'model_name'[\s\S]{0,400}onBlur:[\s\S]{0,220}syncDisplayNameWithModelName/,
+  );
+  assert.doesNotMatch(
+    dialog,
+    /name: 'model_name'[\s\S]{0,220}onChange:[\s\S]{0,180}syncDisplayNameWithModelName/,
+  );
   assert.doesNotMatch(dialog, /updateModelMode|enterModelId|chooseListedModel/);
   assert.match(dialog, /fetchedModelLists\.current\.has\(fetchKey\)/);
   assert.match(dialog, /fetchedModelLists\.current\.clear\(\)/);
@@ -714,9 +1227,19 @@ test('model dialog uses provider terminology and validates as part of confirmati
   assert.match(dialog, /result\.source === 'preset'[\s\S]{0,180}updateModelOptions\(\[\]\)/);
   assert.match(dialog, /const updateModelOptions = \(options: readonly string\[\]\)[\s\S]{0,160}setModelOptions/);
   assert.doesNotMatch(dialog, /const updateModelOptions[\s\S]{0,220}form\.setFieldValue\('model_name'/);
-  assert.doesNotMatch(dialog, /aliasManuallyEdited|syncAliasWithModel|form\.validate\('alias'\)/);
+  assert.match(dialog, /syncDisplayNameWithModelName/);
+  assert.match(dialog, /form\.validate\('alias'\)/);
+  assert.match(dialog, /if \(Object\.keys\(errors\)\.length\)/);
   assert.match(dialog, /account \? !openAIAccount\.authenticated : !model && !values\.vendor_selection/);
-  assert.doesNotMatch(dialog, /historicalAliasRequired|history-warning/);
+  assert.doesNotMatch(dialog, /historicalAliasRequired|history-warning|aliasManuallyEdited/);
+  assert.equal(zh.settingsPanel.models.customName, '模型展示名称');
+  assert.equal(zh.settingsPanel.models.validation.aliasRequired, '模型展示名称为必填项');
+  assert.equal(
+    zh.settingsPanel.models.validation.aliasConflict,
+    '模型展示名称必须全局唯一，不能与其他模型的展示名称重复',
+  );
+  assert.equal(en.settingsPanel.models.customName, 'Model display name');
+  assert.equal(en.settingsPanel.models.validation.aliasRequired, 'Model display name is required');
   assert.match(modelNameField, /className="settings-model-name-field__refresh"/);
   assert.match(modelNameField, /className="settings-model-name-field__toggle"/);
   assert.match(
@@ -739,12 +1262,16 @@ test('model dialog uses provider terminology and validates as part of confirmati
   assert.equal(zh.settingsPanel.models.vendor, '模型提供商');
   assert.equal(zh.settingsPanel.models.vendorPlaceholder, '请选择');
   assert.equal(zh.settingsPanel.models.apiKeyLabel, 'API Key');
+  assert.equal(zh.settingsPanel.models.outputTokens, '模型单次最大输出');
+  assert.equal(zh.settingsPanel.models.outputTokensUnlimited, '模型默认值');
   assert.equal(zh.settingsPanel.models.apiKeyTooLong, 'API Key 过长，请控制在 2048 字符以内');
   assert.equal(zh.settingsPanel.models.fetchModelsLoading, '获取中...');
   assert.equal(zh.settingsPanel.models.testingConnection, '正在测试连接…');
   assert.equal(zh.settingsPanel.models.savingModel, '正在保存…');
   assert.equal(zh.settingsPanel.models.continueSave, '忽略测试并保存');
   assert.equal(en.settingsPanel.models.vendor, 'Model provider');
+  assert.equal(en.settingsPanel.models.outputTokens, 'Maximum output per request');
+  assert.equal(en.settingsPanel.models.outputTokensUnlimited, 'Model default');
   assert.equal(en.settingsPanel.models.vendorPlaceholder, 'Select');
   assert.equal(en.settingsPanel.models.apiKeyTooLong, 'API key is too long. Use 2048 characters or fewer');
   assert.equal(en.settingsPanel.models.fetchModelsLoading, 'Fetching...');

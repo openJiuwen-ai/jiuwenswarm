@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from jiuwenswarm.common.mode_matrix import (
+from agent_gateway.common.mode_matrix import (
+    MINIMAL_MODE,
     NEW_AGENT_CODE_NORMAL,
     NEW_AGENT_CODE_PLAN,
     NEW_AGENT_WORK_NORMAL,
@@ -61,13 +62,13 @@ _SINGLE_AGENT_MODES = (
         mode=NEW_AGENT_WORK_NORMAL,
         work_mode="work",
         is_plan=False,
-        supports_custom_agent_definitions=False,
+        supports_custom_agent_definitions=True,
     ),
     RuntimeModeDescriptor(
         mode=NEW_AGENT_WORK_PLAN,
         work_mode="work",
         is_plan=True,
-        supports_custom_agent_definitions=False,
+        supports_custom_agent_definitions=True,
     ),
     RuntimeModeDescriptor(
         mode=NEW_AGENT_CODE_NORMAL,
@@ -80,6 +81,12 @@ _SINGLE_AGENT_MODES = (
         work_mode="code",
         is_plan=True,
         supports_custom_agent_definitions=True,
+    ),
+    RuntimeModeDescriptor(
+        mode=MINIMAL_MODE,
+        work_mode="code",
+        is_plan=False,
+        supports_custom_agent_definitions=False,
     ),
 )
 

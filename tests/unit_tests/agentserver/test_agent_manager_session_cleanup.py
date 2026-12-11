@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 
@@ -120,10 +121,31 @@ async def test_concurrent_get_agent_creates_one_cached_root() -> None:
 
 
 @pytest.mark.asyncio
-async def test_same_key_creation_waits_for_old_root_cleanup() -> None:
+async def test_acp_reinitialize_preserves_existing_session_agents() -> None:
+    manager = _SlowCreateAgentManager()
+    manager.allow_create.set()
+    first = await manager.initialize("acp", {"client_capabilities": {"terminal": True}})
+    work_agent = await manager.get_agent("acp")
+    code_agent = await manager.get_agent("acp", "code")
+
+    second = await manager.initialize("acp", {"client_capabilities": {"terminal": False}})
+
+    assert first == second
+    assert not work_agent.cleaned
+    assert not code_agent.cleaned
+    assert await manager.get_agent("acp") is work_agent
+    assert await manager.get_agent("acp", "code") is code_agent
+    assert manager.create_count == 2
+    assert manager.get_client_capabilities("acp") == {"terminal": False}
+
+
+@pytest.mark.asyncio
+async def test_same_key_creation_waits_for_old_root_cleanup(tmp_path) -> None:
     manager = _SlowCreateAgentManager()
     old_agent = _BlockingRootCleanupAgent()
-    cache_key = "code:normal:/tmp/shared-project"
+    project_dir = str(tmp_path / "shared-project")
+    project_key = os.path.normcase(os.path.abspath(project_dir)).casefold()
+    cache_key = f"code:normal:{project_key}"
     manager.agents["tui"] = {cache_key: old_agent}
 
     cleanup_task = asyncio.create_task(
@@ -134,7 +156,7 @@ async def test_same_key_creation_waits_for_old_root_cleanup() -> None:
     )
     await old_agent.cleanup_started.wait()
     create_task = asyncio.create_task(
-        manager.get_agent("tui", "code", "/tmp/shared-project", "normal")
+        manager.get_agent("tui", "code", project_dir, "normal")
     )
     await asyncio.sleep(0)
 
@@ -351,3 +373,26 @@ async def test_release_subagent_runtime_is_noop_without_existing_adapter() -> No
     )
 
     assert released is False
+
+
+@pytest.mark.asyncio
+async def test_workspace_lookup_skips_empty_snapshots_without_borrowing(monkeypatch):
+    from types import SimpleNamespace
+
+    manager = AgentManager()
+    snapshot = object()
+    calls = []
+
+    def lookup(session_id):
+        calls.append(session_id)
+        return snapshot
+
+    manager.agents["web"] = {
+        "empty": SimpleNamespace(get_session_workspace_paths=lambda sid: None),
+        "owner": SimpleNamespace(get_session_workspace_paths=lookup),
+    }
+    monkeypatch.setattr(manager, "_borrow_agent", lambda agent: pytest.fail("lookup borrowed an agent"))
+    assert manager.get_session_workspace_paths("web", " s1 ") is snapshot
+    assert calls == ["s1"]
+    assert manager.get_session_workspace_paths("web", " ") is None
+    assert manager.get_session_workspace_paths("missing", "s1") is None

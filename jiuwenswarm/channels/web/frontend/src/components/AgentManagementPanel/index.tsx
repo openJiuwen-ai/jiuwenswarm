@@ -1,3 +1,4 @@
+import { isEnterprise } from '../../edition';
 import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
 import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
 import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalogCache, catalogCacheOf } from '../../features/catalogCache';
@@ -10,11 +11,10 @@ import { DefinitionDetailPage } from './DefinitionDetailPage';
 import { AgentGroupEditor } from './AgentGroupEditor';
 import { AgentGroupDetailPage } from './AgentGroupDetailPage';
 import { DefinitionUploadDialog } from './AgentGroupUploadDialog';
-import { GroupCatalogPage, GROUP_PAGE_SIZE } from './GroupCatalogPage';
-import { CliAuthModal } from '../ConnectorMarket/CliAuthModal';
-import { ConnectTokenModal } from '../ConnectorMarket/ConnectTokenModal';
+import { GroupCatalogPage } from './GroupCatalogPage';
 import { PendingConnectorModals, usePendingConnectorFlow } from '../ConnectorMarket/usePendingConnectorFlow';
 import { useConnectorStore } from '../../stores/connectorStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { seedAgentCatalog } from '../../stores/agentCatalogStore';
 import { seedSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import {
@@ -22,6 +22,8 @@ import {
   AgentManagementError,
   advancePendingInstallQueue,
   createAgentGroupManagementClient,
+  deriveAgentGroupId,
+  deriveAgentId,
   createPendingInstallQueue,
   createAgentManagementClient,
   type AgentFileContent,
@@ -41,20 +43,28 @@ import {
   type SkillOption,
   type SkillListOptions,
   type RequestStatus,
+  type InstallOutcome,
+  isUncertainInstallError,
   agentManagementReducer,
   buildCatalogViewModel,
   buildGroupCatalogViewModel,
+  collectCategories,
   initialAgentManagementState,
   isPreviewableFile,
   mergeAgentDetailWithCatalog,
   mergeAgentGroupDetailWithCatalog,
 } from '../../features/agentManagement';
+import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessDenied';
+import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
+import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
+import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
-import type { ConnectorConnectResponse } from '../../types/connector';
-import { CategoryTabs, PageHeader, PageToolbarSearch, Tabs } from '../ui';
+import { Button, CategoryTabs, CloseButton, Dialog, PageHeader, PageToolbarSearch, Tabs, toast } from '../ui';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import { webRequest } from '../../services/webClient';
 
 type PanelView = 'catalog' | 'teams' | 'mine' | 'detail' | 'group-detail' | 'create' | 'group-create';
 
@@ -83,6 +93,8 @@ const EMPTY_DRAFT: AgentDraft = {
   skillRefs: [],
   mcpRefs: [],
   suggestedPrompts: [],
+  useExternalHarness: false,
+  externalHarnessProvider: 'claudecode',
 };
 
 const EMPTY_GROUP_DRAFT: AgentGroupDraft = {
@@ -101,10 +113,15 @@ const EMPTY_GROUP_DRAFT: AgentGroupDraft = {
 
 function detailToDraft(detail: AgentDetail): AgentDraft {
   const presetIds = new Set<string>(AGENT_TAG_OPTIONS.map((option) => option.id));
+  const harnessTagLabels = new Set(['三方Harness', 'External Harness']);
   const tagIds = detail.tags
     .map((tag) => tag.id)
     .filter((id): id is string => presetIds.has(id));
-  const customTags = detail.tags.filter((tag) => !presetIds.has(tag.id)).map((tag) => tag.label);
+  const customTags = detail.tags
+    .filter((tag) => !presetIds.has(tag.id) && !harnessTagLabels.has(tag.label) && !harnessTagLabels.has(tag.id))
+    .map((tag) => tag.label);
+  const provider = detail.runtime?.provider_name;
+  const useExternalHarness = provider === 'claudecode' || provider === 'codex';
   return {
     id: detail.id,
     name: detail.displayName,
@@ -113,8 +130,10 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
     tagIds,
     customTags,
     skillRefs: detail.skills.map((skill) => skill.id),
-    mcpRefs: detail.mcps.map((mcp) => mcp.id),
+    mcpRefs: useExternalHarness ? [] : detail.mcps.map((mcp) => mcp.id),
     suggestedPrompts: detail.suggestedPrompts,
+    useExternalHarness,
+    externalHarnessProvider: provider === 'codex' ? 'codex' : 'claudecode',
   };
 }
 
@@ -143,7 +162,11 @@ function getFriendlyErrorMessage(
   const code =
     error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
   if (code === 'agent_detail_empty') return translate('agentManagement.states.detailError');
+  if (code === 'pod_start_timeout') return translate('experts.podStartTimeout');
   const normalizedMessage = message.trim();
+  if (agentAccessDeniedCopyKey(normalizedMessage)) {
+    return translate('agentManagement.states.agentAccessDenied');
+  }
   if (code === 'REQUEST_TIMEOUT') return translate('network.requestTimeout');
   if (code === 'WS_NOT_READY') return translate('network.connectionUnavailable');
   if (code === 'WS_DISCONNECTED') return translate('network.connectionClosed');
@@ -176,6 +199,9 @@ function getFriendlyErrorMessage(
   }
   if (/^(?:leader|member) agent_template (?:not found|is invalid|is Team-compatible)/i.test(normalizedMessage)) {
     return translate('agentManagement.group.states.memberUnavailable');
+  }
+  if (/(?:agent_template|agent_group|plugin) skill dir must be package-relative/i.test(normalizedMessage)) {
+    return translate('agentManagement.states.uploadSkillPathNotRelative');
   }
   if (/^agent_template package not found:/i.test(normalizedMessage)) {
     return translate('agentManagement.states.agentUnavailable');
@@ -214,20 +240,6 @@ function getFriendlyErrorMessage(
   return fallback;
 }
 
-function deriveAgentId(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return slug.length >= 3 ? slug.slice(0, 50) : `agent-${Date.now().toString(36)}`;
-}
-
-function deriveAgentGroupId(name: string): string {
-  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return slug.length >= 3 ? slug.slice(0, 50) : `agent-group-${Date.now().toString(36)}`;
-}
-
 export function AgentManagementPanel({
   isActive = true,
   onUseAgent,
@@ -252,30 +264,25 @@ export function AgentManagementPanel({
   const [mineKind, setMineKind] = useState<'agent' | 'group'>('agent');
   const [detailTab, setDetailTab] = useState<'content' | 'files'>('content');
   const [query, setQuery] = useState('');
-  const [catalogPage, setCatalogPage] = useState(1);
-  const [minePage, setMinePage] = useState(1);
   const [mineQuery, setMineQuery] = useState('');
   const [category, setCategory] = useState('');
   const [groupCategory, setGroupCategory] = useState('');
   const [groupCatalogQuery, setGroupCatalogQuery] = useState('');
   const [groupMineQuery, setGroupMineQuery] = useState('');
-  const [groupCatalogPage, setGroupCatalogPage] = useState(1);
-  const [groupMinePage, setGroupMinePage] = useState(1);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [catalogPodStarting, setCatalogPodStarting] = useState(false);
   const [busySkillId, setBusySkillId] = useState<string | null>(null);
-  const [busyMcpId, setBusyMcpId] = useState<string | null>(null);
   const [detailOrigin, setDetailOrigin] = useState<'catalog' | 'mine'>('catalog');
   const [groupDetailOrigin, setGroupDetailOrigin] = useState<'teams' | 'mine'>('teams');
-  const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionNoticeError, setActionNoticeError] = useState(false);
+  const [groupRuntimeNotice, setGroupRuntimeNotice] = useState<string | null>(null);
   const [connectorFlowId, setConnectorFlowId] = useState<string | null>(null);
   const [pendingInstallQueue, setPendingInstallQueue] = useState<PendingInstallQueue>(() =>
     createPendingInstallQueue(),
   );
-  const [mcpConnectId, setMcpConnectId] = useState<string | null>(null);
-  const [mcpTokenTarget, setMcpTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
-  const [mcpAuthTarget, setMcpAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [draft, setDraft] = useState<AgentDraft>(EMPTY_DRAFT);
+  const initialAgentDraft = useRef(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -307,6 +314,9 @@ export function AgentManagementPanel({
   const [groupCreateError, setGroupCreateError] = useState<string | null>(null);
   const [groupUploadDialogOpen, setGroupUploadDialogOpen] = useState(false);
   const [groupUploadError, setGroupUploadError] = useState<string | null>(null);
+  const [pendingUninstallGroup, setPendingUninstallGroup] = useState<{ id: string; name: string } | null>(null);
+  const [pendingDeleteAgent, setPendingDeleteAgent] = useState<{ id: string; name: string } | null>(null);
+  const [pendingUninstallAgent, setPendingUninstallAgent] = useState<{ id: string; name: string } | null>(null);
   const catalogRevisionRef = useRef(0);
   const skillsRevisionRef = useRef(0);
   const panelMountedRef = useRef(false);
@@ -329,37 +339,53 @@ export function AgentManagementPanel({
   const reconnectFlowTargetRef = useRef<string | null>(null);
   const connectorError = useConnectorStore((state) => state.error);
   const clearConnectorError = useConnectorStore((state) => state.clearError);
-  const installMcpPackage = useConnectorStore((state) => state.installPackage);
   useEffect(() => {
     const request = navigationRequest;
     if (!request || request.requestId === lastNavigationRequestIdRef.current) return;
     lastNavigationRequestIdRef.current = request.requestId;
     setCreateMenuOpen(false);
-    setActionError(null);
     setActionNotice(null);
     setView('mine');
     setMineKind(request.target);
     if (request.target === 'group') {
       setGroupMineQuery('');
-      setGroupMinePage(1);
     } else {
       setMineQuery('');
-      setMinePage(1);
     }
   }, [navigationRequest]);
   const formatActionError = useCallback(
     (error: unknown, fallback: string) => getFriendlyErrorMessage(error, fallback, t),
     [t],
   );
-  const showActionNotice = useCallback((notice: string) => {
+  const showActionNotice = useCallback((notice: string, isError = false) => {
     if (actionNoticeTimerRef.current !== null) {
       window.clearTimeout(actionNoticeTimerRef.current);
     }
     setActionNotice(notice);
+    setActionNoticeError(isError);
     actionNoticeTimerRef.current = window.setTimeout(() => {
       setActionNotice(current => (current === notice ? null : current));
       actionNoticeTimerRef.current = null;
     }, 3000);
+  }, []);
+  const showActionError = useCallback((message: string, options: { inline?: boolean } = {}) => {
+    toast.open({ id: 'agent-management-action-error', content: message, variant: 'error' });
+    if (options.inline !== false) {
+      showActionNotice(message, true);
+    }
+  }, [showActionNotice]);
+  const showActionSuccess = useCallback((message: string) => {
+    toast.open({
+      id: 'agent-management-action-success',
+      content: message,
+      variant: 'success',
+      position: 'right',
+      // Match the established resource-action success toast surface (skill
+      // install/uninstall, settings save): light-green semantic background.
+      style: { backgroundColor: 'var(--color-feedback-success-toast)' },
+      testId: 'agent-management-action-notice',
+      dataVariant: 'success',
+    });
   }, []);
   const markBusy = useCallback((id: string) => {
     setBusyIds((current) => {
@@ -390,37 +416,58 @@ export function AgentManagementPanel({
 
   const [installationFilter, setInstallationFilter] = useState<InstallationFilter>('all');
   const [groupInstallationFilter, setGroupInstallationFilter] = useState<InstallationFilter>('all');
+  // 分类页签从广场可见目录（builtin+hub）动态统计（对齐插件广场）：后端 category 是
+  // manifest/Hub 自由字符串，写死枚举会导致大部分条目归不进任何页签（#5902）。
+  // 统计集合必须与列表可见集合一致——state.catalog 还含"我的"（local）条目，
+  // 否则本地专家的自定义分类会生成一个点进去为空的页签（#5902 回归）。
+  // 市场有几个分类就出几个页签，不截断、不自建 "Other" 聚合类型。
+  const plazaCatalog = useMemo(
+    () => state.catalog.filter((item) => item.source === 'builtin' || item.source === 'hub'),
+    [state.catalog],
+  );
+  const categories = useMemo(
+    () => collectCategories(plazaCatalog.map((item) => item.category)),
+    [plazaCatalog],
+  );
+  // 组目录侧 groupCatalog 已是 builtin+hub（buildGroupCatalogViewModel 在 catalog 作用域过滤），
+  // 直接统计全部分类，保持与市场一致。
+  const groupCategories = useMemo(
+    () => collectCategories(groupCatalog.map((item) => item.category)),
+    [groupCatalog],
+  );
   const catalogView = useMemo(
     () =>
-      buildCatalogViewModel(state.catalog.filter(item => matchesInstallation(item.installed, installationFilter)), {
-        scope: 'catalog',
-        category,
-        // Marketplace results are already filtered by Hub. Reapplying a
-        // client-side substring filter would discard name/tag matches.
-        query: '',
-      }),
+      buildCatalogViewModel(
+        state.catalog.filter((item) => matchesInstallation(item.installed, installationFilter)),
+        {
+          scope: 'catalog',
+          category,
+          // Marketplace results are already filtered by Hub. Reapplying a
+          // client-side substring filter would discard name/tag matches.
+          query: '',
+        },
+      ),
     [state.catalog, category, installationFilter],
 
   );
   const mineView = useMemo(
     () =>
-      buildCatalogViewModel(state.catalog.filter(item => matchesInstallation(item.installed, installationFilter)), {
+      buildCatalogViewModel(state.mineCatalog.filter(item => matchesInstallation(item.installed, installationFilter)), {
         scope: 'mine',
         category: '',
         query: mineQuery,
       }),
-    [state.catalog, mineQuery, installationFilter],
+    [state.mineCatalog, mineQuery, installationFilter],
   );
   const groupCatalogView = useMemo(
-    () => buildGroupCatalogViewModel(groupCatalog, {
-      scope: 'catalog',
-      category: groupCategory,
-      query: '',
-      installation: groupInstallationFilter,
-      page: groupCatalogPage,
-      pageSize: GROUP_PAGE_SIZE,
-    }),
-    [groupCatalog, groupCategory, groupInstallationFilter, groupCatalogPage],
+    () =>
+      buildGroupCatalogViewModel(groupCatalog, {
+        scope: 'catalog',
+        category: groupCategory,
+        query: '',
+        installation: groupInstallationFilter,
+      }),
+    [groupCatalog, groupCategory, groupInstallationFilter],
   );
   const groupMineView = useMemo(
     () => buildGroupCatalogViewModel(groupMine, {
@@ -428,42 +475,49 @@ export function AgentManagementPanel({
       category: '',
       query: groupMineQuery,
       installation: groupInstallationFilter,
-      page: groupMinePage,
-      pageSize: GROUP_PAGE_SIZE,
     }),
-    [groupMine, groupMineQuery, groupInstallationFilter, groupMinePage],
-
+    [groupMine, groupMineQuery, groupInstallationFilter],
   );
 
   const loadCatalog = useCallback(async (options: { includeTeamCompatibility?: boolean; query?: string } = {}) => {
     const revision = ++catalogRevisionRef.current;
     const requestScope = catalogScope();
     if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loading' });
+    setCatalogPodStarting(false);
     dispatch({ type: 'catalog.loading' });
     try {
       const compatibilityOptions = options.includeTeamCompatibility
         ? { includeTeamCompatibility: true }
         : {};
+      const onPodStarting = () => {
+        if (revision === catalogRevisionRef.current) setCatalogPodStarting(true);
+      };
       const [marketplaceCatalog, mineCatalog] = await Promise.all([
         client.listCatalog({
           filter: equipmentListFilter('agent', 'catalog'),
           ...compatibilityOptions,
           ...(options.query ? { query: options.query } : {}),
+          onPodStarting,
         }),
-        client.listCatalog({ filter: equipmentListFilter('agent', 'mine'), ...compatibilityOptions }),
+        client.listCatalog({
+          filter: equipmentListFilter('agent', 'mine'),
+          ...compatibilityOptions,
+          onPodStarting,
+        }),
       ]);
       if (requestScope !== catalogScope()) return;
       const cache = scheduleCatalogRefresh('agent-catalog', marketplaceCatalog.cache, () => { void loadCatalog(options); }, () => catalogRevisionRef.current === revision);
       const catalog = Array.from(
-        new Map([...mineCatalog, ...marketplaceCatalog].map((item) => [item.id, item])).values(),
+        new Map([...mineCatalog, ...marketplaceCatalog].map(item => [item.id, item])).values(),
       );
       if (revision !== catalogRevisionRef.current) return;
       withCatalogCache(catalog, cache);
       catalogRef.current = catalog;
+      setCatalogPodStarting(false);
       if (options.includeTeamCompatibility) dispatch({ type: 'catalog.compatibility.loaded' });
       // 回填共享目录缓存：聊天输入区的专家 tag 依赖它首帧解析 displayName/头像。
       if (!options.query) seedAgentCatalog(catalog);
-      dispatch({ type: 'catalog.loaded', catalog });
+      dispatch({ type: 'catalog.loaded', catalog, mineCatalog });
     } catch (error) {
       if (revision !== catalogRevisionRef.current) return;
       const message = formatActionError(error, t('agentManagement.states.loadError'));
@@ -543,87 +597,20 @@ export function AgentManagementPanel({
   }, [client]);
 
   const handleInstallSkill = useCallback(
-    async (skill: SkillOption, setError: (message: string | null) => void = setCreateError) => {
+    async (skill: SkillOption, onError: (message: string) => void) => {
       setBusySkillId(skill.id);
-      setError(null);
       try {
         await client.installSkill(skill);
         await loadSkills(view === 'group-create' ? { includeTeamMarketplace: true } : {});
       } catch (error) {
-        setError(formatActionError(error, t('agentManagement.states.actionError')));
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'skill_install_cancelled') return;
+        onError(formatActionError(error, t('agentManagement.states.actionError')));
       } finally {
         setBusySkillId(null);
       }
     },
     [client, formatActionError, loadSkills, t, view],
   );
-
-  const handleMcpFlowCompleted = useCallback(() => {
-    setMcpConnectId(null);
-    void loadMcps();
-  }, [loadMcps]);
-
-  const handleMcpFlowAborted = useCallback(
-    (reason: 'failed' | 'cancelled') => {
-      setMcpConnectId(null);
-      if (reason === 'failed') {
-        const error = useConnectorStore.getState().error;
-        setActionError(formatActionError(error, t('agentManagement.states.actionError')));
-      }
-    },
-    [formatActionError, t],
-  );
-
-  const mcpConnectFlow = usePendingConnectorFlow(handleMcpFlowCompleted, handleMcpFlowAborted);
-
-  const handleConnectMcp = useCallback(
-    (mcp: McpOption) => {
-      const runtimeName = mcp.runtimePackageName || mcp.id;
-      clearConnectorError();
-      setActionError(null);
-      setMcpConnectId(mcp.id);
-      mcpConnectFlow.start([runtimeName]);
-    },
-    [clearConnectorError, mcpConnectFlow, mcpConnectFlow.start],
-  );
-
-  const handleInstallMcp = useCallback(
-    async (mcp: McpOption) => {
-      const assetId = mcp.hubAssetId || mcp.id;
-      setBusyMcpId(mcp.id);
-      setActionError(null);
-      clearConnectorError();
-      try {
-        const response = await installMcpPackage(assetId);
-        await loadMcps();
-        const connectResult = response?.connect;
-        const runtimeName = connectResult?.name || mcp.runtimePackageName || mcp.id;
-        if (connectResult?.credentialsRequired) {
-          setMcpTokenTarget({ name: runtimeName, response: connectResult });
-        } else if (connectResult?.type === 'auth_required') {
-          setMcpAuthTarget({ name: runtimeName, response: connectResult });
-        } else if (!response) {
-          setActionError(
-            formatActionError(
-              useConnectorStore.getState().error,
-              t('agentManagement.states.actionError'),
-            ),
-          );
-        }
-      } catch (error) {
-        setActionError(formatActionError(error, t('agentManagement.states.actionError')));
-      } finally {
-        setBusyMcpId(null);
-      }
-    },
-    [clearConnectorError, formatActionError, installMcpPackage, loadMcps, t],
-  );
-
-  const handleMcpConnected = useCallback(() => {
-    setMcpTokenTarget(null);
-    setMcpAuthTarget(null);
-    void loadMcps();
-  }, [loadMcps]);
 
   // 切换到专家页面时刷新目录（面板常驻挂载、切走仅隐藏，聊天里新建的专家
   // 不会主动通知前端），沿用 SkillPanel 的激活转换检测；首次挂载也走此入口，
@@ -696,7 +683,6 @@ export function AgentManagementPanel({
       if (view !== 'detail') {
         setDetailOrigin(view === 'mine' ? 'mine' : 'catalog');
       }
-      setActionError(null);
       setActionNotice(null);
       setSelectedId(id);
       setDetailTab('content');
@@ -879,7 +865,6 @@ export function AgentManagementPanel({
 
   const retryInstallAfterConnect = useCallback(
     async (job: PendingInstallJob) => {
-      setActionError(null);
       try {
         await client.installDefinition(job.id);
         if (job.mode === 'group-picker') {
@@ -888,26 +873,25 @@ export function AgentManagementPanel({
           await refreshAfterAction(job.id);
         }
       } catch (error) {
-        setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+        showActionError(formatActionError(error, t('agentManagement.states.actionError')));
       } finally {
         clearBusy(job.id);
       }
     },
-    [clearBusy, client, formatActionError, loadCatalog, refreshAfterAction, t],
+    [clearBusy, client, formatActionError, loadCatalog, refreshAfterAction, showActionError, t],
   );
 
   const refreshAfterReconnect = useCallback(
     async (id: string) => {
-      setActionError(null);
       try {
         await refreshAfterAction(id);
       } catch (error) {
-        setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+        showActionError(formatActionError(error, t('agentManagement.states.actionError')));
       } finally {
         clearBusy(id);
       }
     },
-    [clearBusy, refreshAfterAction, t],
+    [clearBusy, refreshAfterAction, showActionError, t],
   );
 
   const settlePendingInstall = useCallback(
@@ -920,12 +904,12 @@ export function AgentManagementPanel({
         clearBusy(job.id);
         if (reason === 'failed') {
           const error = useConnectorStore.getState().error;
-          setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+          showActionError(formatActionError(error, t('agentManagement.states.actionError')));
         }
       }
       updatePendingInstallQueue((queue) => advancePendingInstallQueue(queue).queue);
     },
-    [clearBusy, formatActionError, retryInstallAfterConnect, t, updatePendingInstallQueue],
+    [clearBusy, formatActionError, retryInstallAfterConnect, showActionError, t, updatePendingInstallQueue],
   );
 
   const installFlow = usePendingConnectorFlow(
@@ -960,7 +944,7 @@ export function AgentManagementPanel({
     if (flowActive) return;
 
     const id = reconnectFlowTargetRef.current;
-    if (connectorError) setActionError(formatActionError(connectorError, t('agentManagement.states.actionError')));
+    if (connectorError) showActionError(formatActionError(connectorError, t('agentManagement.states.actionError')));
     reconnectFlowTargetRef.current = null;
     setConnectorFlowId(null);
     if (id) clearBusy(id);
@@ -972,25 +956,39 @@ export function AgentManagementPanel({
     reconnectFlow.active,
     reconnectFlow.authTarget,
     reconnectFlow.tokenTarget,
+    showActionError,
     t,
   ]);
 
-  const handleInstall = async (id: string, options: { includeTeamCompatibility?: boolean } = {}) => {
+  const handleInstall = async (
+    id: string,
+    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; onError?: (message: string) => void } = {},
+  ): Promise<InstallOutcome> => {
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     clearConnectorError();
     let queuedForConnect = false;
     try {
       const result = await client.installDefinition(id);
       if (result.kind === 'auth_required') {
-        throw new Error(t('agentManagement.states.authRequired'));
+        // The expert package is valid but needs authentication first. Keep
+        // the imported package: returning 'queued' avoids rollback and lets
+        // the user retry the install after authenticating.
+        return 'queued';
       }
       if (options.includeTeamCompatibility) {
         await loadCatalog({ includeTeamCompatibility: true });
       } else {
         await refreshAfterAction(id);
       }
+      // 安装成功反馈：右上角浅绿底成功 toast（与创建/删除成功提示同一风格）。
+      // 创建/导入流程传入 suppressSuccessToast，避免与「已创建/已导入」提示重复；
+      // failed/uncertain 走错误反馈，queued 为挂起状态，均不弹成功提示。
+      if (!options.suppressSuccessToast) {
+        const installedAgent = catalogRef.current.find(item => item.id === id);
+        showActionSuccess(t('agentManagement.states.installSuccess', { name: installedAgent?.displayName ?? id }));
+      }
+      return 'installed';
     } catch (error) {
       if (error instanceof AgentInstallPendingError) {
         queuedForConnect = true;
@@ -1001,30 +999,54 @@ export function AgentManagementPanel({
             pendingConnectors: error.pendingConnectors,
           }),
         );
-        return;
+        return 'queued';
       }
-      setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+      // The upload flow owns the final presentation: it shows the raw
+      // backend error in the notice slot, so hand the message over before
+      // the generic fallback toast here (#5678 PR review).
+      const friendly = formatActionError(error, t('agentManagement.states.actionError'));
+      options.onError?.(error instanceof Error && error.message.trim() ? error.message : friendly);
+      showActionError(friendly, {
+        inline: !options.suppressInlineError,
+      });
+      return isUncertainInstallError(error) ? 'uncertain' : 'failed';
     } finally {
       if (!queuedForConnect) clearBusy(id);
     }
   };
 
-  const handleUninstall = async (id: string) => {
+  const requestUninstallAgent = (id: string) => {
+    const before = state.detail?.id === id ? state.detail : catalogRef.current.find(item => item.id === id);
+    setPendingUninstallAgent({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallAgent = async () => {
+    if (!pendingUninstallAgent) return;
+    const { id, name } = pendingUninstallAgent;
+    await handleUninstall(id, name);
+    setPendingUninstallAgent(current => (current?.id === id ? null : current));
+  };
+
+  const handleUninstall = async (id: string, name: string) => {
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     try {
       const fromDetail = view === 'detail' && selectedId === id;
       const result = await client.uninstallDefinition(id);
+      // 卸载成功反馈：右上角浅绿底成功 toast（与安装/创建/删除成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示。
+      // 名称直接取 pendingUninstallAgent.name（requestUninstallAgent 已含 detail 兜底），
+      // 不再从 catalogRef 查找——详情页卸载不在 catalog 列表中的专家时不会退化为内部 id
+      showActionSuccess(t('agentManagement.states.uninstallSuccess', { name }));
       if (fromDetail) {
         await loadCatalog();
         goBackToCatalog();
       } else {
         await refreshAfterAction(id);
       }
-      if (result.notice) setActionNotice(result.notice);
+      if (result.notice) { setActionNoticeError(false); setActionNotice(result.notice); }
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+      showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
       clearBusy(id);
     }
@@ -1044,73 +1066,121 @@ export function AgentManagementPanel({
     [groupSelectedId, loadGroups, openGroupDetail, view],
   );
 
-  const handleUseGroup = (id: string) => {
+  // A reinstall restores the AgentGroup for sessions that were blocked by
+  // AGENT_GROUP_NOT_INSTALLED. The chat surface is unmounted on this page, so
+  // release the store directly and then notify any mounted listeners.
+  const announceAgentGroupAvailability = (id: string) => {
+    clearAgentGroupUnavailable(id);
+    window.dispatchEvent(new CustomEvent('agent-group-availability-changed', { detail: { id } }));
+  };
+
+  const getSelectableGroup = async (id: string) => {
     const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
-    if (!item?.installed || !item.capabilities.canUse) return;
+    if (!item?.installed || !item.capabilities.canUse) return null;
+    try {
+      const result = await webRequest<{ group?: { disabledRuntimes?: string[] } }>(
+        'agent_groups.show', { id: item.id },
+      );
+      const disabled = result.group?.disabledRuntimes ?? [];
+      if (disabled.length > 0) {
+        setGroupRuntimeNotice(t('chat.agentGroupRuntimeDisabled', {
+          agents: disabled.map((name) => {
+            if (name === 'claude') return 'Claude';
+            if (name === 'codex') return 'Codex';
+            return name;
+          }).join(', '),
+        }));
+        return null;
+      }
+    } catch (error) {
+      setGroupRuntimeNotice(String(error));
+      return null;
+    }
+    return item;
+  };
+
+  const handleUseGroup = async (id: string) => {
+    const item = await getSelectableGroup(id);
+    if (!item) return;
     seedSelectedAgentGroup(item);
     onUseAgentGroup?.(item.name);
   };
 
-  const handleUseGroupPrompt = (id: string, prompt: string) => {
-    const item = [...groupCatalogRef.current, ...groupMineRef.current].find(candidate => candidate.id === id);
-    if (!item?.installed || !item.capabilities.canUse) return;
+  const handleUseGroupPrompt = async (id: string, prompt: string) => {
+    const item = await getSelectableGroup(id);
+    if (!item) return;
     seedSelectedAgentGroup(item);
     onUseGroupPrompt?.(item.name, prompt);
   };
 
-  const handleInstallGroup = async (id: string) => {
+  const handleInstallGroup = async (id: string, displayName: string) => {
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
+      // 专家团安装成功反馈：右上角浅绿底成功 toast（与专家安装/创建/删除成功提示同一风格）。
+      // 展示名由调用方（GroupCard/AgentGroupDetailPage）直接传入，不再从 refs 反查；
+      // 安装失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.installSuccess', { name: displayName }));
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
+      showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
       clearBusy(id);
     }
   };
 
-  const handleUninstallGroup = async (id: string) => {
+  const requestUninstallGroup = (id: string) => {
+    const before = groupDetail?.id === id ? groupDetail : [...groupCatalogRef.current, ...groupMineRef.current].find(item => item.id === id);
+    setPendingUninstallGroup({ id, name: before?.displayName ?? id });
+  };
+
+  const confirmUninstallGroup = async () => {
+    if (!pendingUninstallGroup) return;
+    const { id, name } = pendingUninstallGroup;
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     try {
       const fromDetail = view === 'group-detail' && groupSelectedId === id;
-      const before = groupDetail?.id === id ? groupDetail : [...groupCatalogRef.current, ...groupMineRef.current].find(item => item.id === id);
       const result = await groupClient.uninstallGroup(id);
       await Promise.all([loadGroups('catalog'), loadGroups('mine')]);
-      if (fromDetail && before?.source === 'local') {
-        setView('mine');
+      if (fromDetail) {
+        setView(groupDetailOrigin);
         setMineKind('group');
-      } else if (fromDetail) {
-        await openGroupDetail(id);
+        setGroupSelectedId(null);
+        setGroupDetail(null);
       }
-      if (result.notice) setActionNotice(result.notice);
+      // 专家团卸载成功反馈：右上角浅绿底成功 toast（与专家团安装/专家卸载成功提示同一风格）；
+      // 卸载失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.uninstallSuccess', { name }));
+      if (result.notice) { setActionNoticeError(false); setActionNotice(result.notice); }
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
+      showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
       clearBusy(id);
+      setPendingUninstallGroup(null);
     }
   };
 
   const handleReconnect = async (id: string) => {
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     clearConnectorError();
     try {
       const detail = state.detail?.id === id ? state.detail : await client.getDefinition(id);
       if (detail.pendingConnectors.length === 0) {
-        setActionError(t('agentManagement.states.connectionUnavailable'));
+        showActionError(t('agentManagement.states.connectionUnavailable'));
         return;
       }
+      // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击
+      // 不得残留 reconnectFlowTargetRef/connectorFlowId，否则在途链的收尾回调会把它当成
+      // 这次请求消费（refreshAfterReconnect 刷错专家、finally 的 busy 判定失准卡死 busy）。
+      if (!reconnectFlow.start(detail.pendingConnectors)) return;
       reconnectFlowTargetRef.current = id;
       setConnectorFlowId(id);
-      reconnectFlow.start(detail.pendingConnectors);
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+      showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
       if (reconnectFlowTargetRef.current !== id) clearBusy(id);
     }
@@ -1120,9 +1190,9 @@ export function AgentManagementPanel({
     setCreateMenuOpen(false);
     setMineKind('agent');
     setDraft(EMPTY_DRAFT);
+    initialAgentDraft.current = EMPTY_DRAFT;
     setEditingId(null);
     setCreateError(null);
-    setActionError(null);
     setActionNotice(null);
     setView('create');
     if (state.skillsStatus === 'idle') void loadSkills();
@@ -1134,47 +1204,76 @@ export function AgentManagementPanel({
     setMineKind('group');
     setGroupDraft(EMPTY_GROUP_DRAFT);
     setGroupCreateError(null);
-    setActionError(null);
     setActionNotice(null);
     setView('group-create');
     void loadCatalog({ includeTeamCompatibility: true });
     void loadSkills({ includeTeamMarketplace: true });
   };
 
+  // Compare against the values actually loaded into the editor. A rejected
+  // confirmation leaves the current editor and its draft in place.
+  const confirmEditorSwitch = (dirty: boolean, proceed: () => void) => {
+    if (!dirty || window.confirm(t('agentManagement.form.unsavedTabConfirm'))) proceed();
+  };
+
   const handleEdit = async (id: string) => {
-    setActionError(null);
     setActionNotice(null);
     setCreateError(null);
     try {
       const detail = state.detail?.id === id ? state.detail : await client.getDefinition(id);
-      setDraft(detailToDraft(detail));
+      const loadedDraft = detailToDraft(detail);
+      initialAgentDraft.current = loadedDraft;
+      setDraft(loadedDraft);
       setEditingId(id);
       setView('create');
       if (state.skillsStatus === 'idle') void loadSkills();
       void loadMcps();
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.states.detailError')));
+      showActionError(formatActionError(error, t('agentManagement.states.detailError')));
     }
   };
 
   const handleCreate = async () => {
     setSaving(true);
     setCreateError(null);
-    setActionError(null);
     setActionNotice(null);
+    const isEdit = Boolean(editingId);
+    let installOutcome: InstallOutcome | undefined;
     try {
       if (editingId) {
+        // 历史兼容：已创建的超长自定义领域标签在展示与数据中继续保留，
+        // 但再次编辑保存时必须满足长度限制（需缩短或删除超长标签）；
+        // 新建表单的标签已由 AgentTagPicker 输入框 maxLength 限制
+        const overlongTags = draft.customTags.filter(tag => tag.length > AGENT_CUSTOM_TAG_MAX_LENGTH);
+        if (overlongTags.length > 0) {
+          setCreateError(t('agentManagement.form.customTagTooLong', {
+            tags: overlongTags.join('、'),
+            max: AGENT_CUSTOM_TAG_MAX_LENGTH,
+          }));
+          return;
+        }
         await client.updateAgent({ ...draft, id: editingId });
       } else {
+        const existingAgents = await client.listCatalog({ filter: 'mine' });
+        const normalizedName = draft.name.trim().toLocaleLowerCase();
+        if (existingAgents.some(agent => agent.displayName.trim().toLocaleLowerCase() === normalizedName)) {
+          setCreateError(t('agentManagement.states.duplicateName'));
+          return;
+        }
         const id = draft.id || deriveAgentId(draft.name);
         await client.createAgent({ ...draft, id });
-        await handleInstall(id);
+        installOutcome = await handleInstall(id, { suppressSuccessToast: true });
       }
       await loadCatalog();
       setEditingId(null);
       setMineQuery('');
-        setMinePage(1);
       setView('mine');
+      // handleInstall 内部捕获安装异常并以 failed/uncertain 返回（不抛出）；
+      // 这两种结果下不弹「已创建」成功提示，避免与错误 toast/内联错误同屏矛盾。
+      // 仅安装成功（installed）或排队挂起（queued）才提示创建成功。
+      if (!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain') {
+        showActionSuccess(t('agentManagement.states.createSuccess', { name: draft.name.trim() }));
+      }
     } catch (error) {
       setCreateError(formatActionError(error, t('agentManagement.form.saveError')));
     } finally {
@@ -1185,7 +1284,6 @@ export function AgentManagementPanel({
   const handleGroupCreate = async () => {
     setGroupSaving(true);
     setGroupCreateError(null);
-    setActionError(null);
     setActionNotice(null);
     try {
       const existingGroups = await groupClient.listGroups({ filter: 'local' });
@@ -1194,17 +1292,23 @@ export function AgentManagementPanel({
         setGroupCreateError(t('agentManagement.group.states.duplicateName'));
         return;
       }
+      const displayName = groupDraft.name.trim();
       const result = await groupClient.createGroup({
         ...groupDraft,
         id: groupDraft.id || deriveAgentGroupId(groupDraft.name),
       });
       await groupClient.installGroup(result.id);
+      announceAgentGroupAvailability(result.id);
       await loadGroups('mine');
       setGroupMineQuery('');
-      setGroupMinePage(1);
       setMineKind('group');
       setView('mine');
-      showActionNotice(t('agentManagement.group.states.createSuccess', { id: result.id }));
+      // Toast must use the user-facing display name, not package id (#5470).
+      showActionNotice(
+        t('agentManagement.group.states.createSuccess', {
+          name: displayName || result.id,
+        }),
+      );
     } catch (error) {
       setGroupCreateError(formatActionError(error, t('agentManagement.group.form.saveError')));
     } finally {
@@ -1212,26 +1316,43 @@ export function AgentManagementPanel({
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    const confirmed = window.confirm(t('agentManagement.confirm.deleteMessage', { name }));
-    if (!confirmed) return;
+  const requestDeleteAgent = (id: string, name: string) => {
+    setPendingDeleteAgent({ id, name });
+  };
+
+  const confirmDeleteAgent = async () => {
+    if (!pendingDeleteAgent) return;
+    const { id, name } = pendingDeleteAgent;
     markBusy(id);
-    setActionError(null);
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
+      // 会话页可能还选着这个专家：不清的话输入栏会一直挂着已删除的专家，发消息也会
+      // 因为携带不存在的专家 id 而报错。「使用/快捷输入」入口写入的是
+      // runtimePackageName，所以按定义 id + runtimePackageName 双标识匹配。
+      // 放在 loadCatalog 之前：删除成功即生效，不依赖目录刷新结果。
+      const deletedItem = catalogRef.current.find(
+        (entry) => entry.id === id || entry.runtimePackageName === id,
+      );
+      const identities = [...new Set(
+        [id, deletedItem?.runtimePackageName].filter(
+          (value): value is string => typeof value === 'string' && value.trim().length > 0,
+        ),
+      )];
+      useSessionStore.getState().clearAgentSelectionForAgent(identities);
       await loadCatalog();
       setView('mine');
+      showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
     } catch (error) {
-      setActionError(formatActionError(error, t('agentManagement.states.actionError')));
+      showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
       clearBusy(id);
+      setPendingDeleteAgent(null);
     }
   };
 
   const openUpload = () => {
     setCreateMenuOpen(false);
-    setActionError(null);
     setActionNotice(null);
     setUploadError(null);
     setUploadDialogOpen(true);
@@ -1239,7 +1360,6 @@ export function AgentManagementPanel({
 
   const openGroupUpload = () => {
     setCreateMenuOpen(false);
-    setActionError(null);
     setActionNotice(null);
     setGroupUploadError(null);
     setGroupUploadDialogOpen(true);
@@ -1250,47 +1370,91 @@ export function AgentManagementPanel({
       window.clearTimeout(actionNoticeTimerRef.current);
       actionNoticeTimerRef.current = null;
     }
-    setActionError(null);
     setActionNotice(null);
     setUploadError(null);
     setGroupUploadError(null);
     try {
-      const result = kind === 'group'
-        ? await groupClient.importGroup(path)
-        : await client.importAgentTemplate(path);
+      // Unified import entry (design contract: two-step import = staged path,
+      // then assets.import). Both dialog channels hand over a staged path:
+      // browser files via upload-temp, desktop local picks via
+      // assets.stage_local. An explicit kind skips server-side sniffing; the
+      // unified adapters delegate to the same package-manager functions the
+      // legacy per-kind methods used.
+      const result = await importAssetFromPath(path, kind === 'group' ? 'agent_group' : 'agent_template');
+      let installFailed = false;
+      let installOutcomeUnknown = false;
+      let installErrorMessage = '';
       if (kind === 'group') {
-        await groupClient.installGroup(result.id);
+        try {
+          await groupClient.installGroup(result.id);
+          announceAgentGroupAvailability(result.id);
+        } catch (installError) {
+          // The package is already imported at this point; keep the imported
+          // group visible and report "imported but install failed" instead of
+          // bubbling up as a misleading upload failure (#5431 PR review).
+          installFailed = true;
+          installErrorMessage = formatActionError(installError, t('agentManagement.states.actionError'));
+          showActionError(installErrorMessage, { inline: false });
+        }
         await loadGroups('mine');
         setMineKind('group');
         setGroupMineQuery('');
-        setGroupMinePage(1);
       } else {
-        await handleInstall(result.id);
+        const outcome = await handleInstall(result.id, {
+          suppressInlineError: true,
+          suppressSuccessToast: true,
+          onError: (message) => { installErrorMessage = message; },
+        });
+        installFailed = outcome === 'failed';
+        installOutcomeUnknown = outcome === 'uncertain';
+        if (installFailed) {
+          // A definite install failure must fail the whole upload: roll back
+          // the just-imported package so no half-imported expert is left
+          // behind. An uncertain outcome (timeout/disconnect) keeps the
+          // import: the backend may still be installing, so deleting here
+          // could remove a working expert.
+          try {
+            await client.deleteDefinition(result.id);
+          } catch { /* best-effort rollback; keep the import for a manual retry */ }
+        }
         await loadCatalog();
         setMineKind('agent');
         setMineQuery('');
-        setMinePage(1);
       }
-      setUploadDialogOpen(false);
-      setUploadError(null);
-      setGroupUploadDialogOpen(false);
-      setView('mine');
-      showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
+      if (installFailed) {
+        // Keep the dialog open and show the error inside it so the user can
+        // see what went wrong without losing the upload context (#5431).
+        if (kind === 'group') setGroupUploadError(installErrorMessage || t('agentManagement.states.actionError'));
+        else setUploadError(installErrorMessage || t('agentManagement.states.actionError'));
+      } else if (installOutcomeUnknown) {
+        if (kind === 'group') setGroupUploadError(t('agentManagement.states.installOutcomeUnknown'));
+        else setUploadError(t('agentManagement.states.installOutcomeUnknown'));
+      } else {
+        setUploadDialogOpen(false);
+        setUploadError(null);
+        setGroupUploadDialogOpen(false);
+        setView('mine');
+        showActionSuccess(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
+      }
     } catch (error) {
-      const message = formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'));
+      // Import failures carrying an ASSET_* contract code map to precise i18n
+      // guidance (e.g. ASSET_ALREADY_EXISTS tells the user to delete or rename
+      // first); anything else keeps the legacy generic fallback with details.
+      const issueKey = assetIssueKeyForKind(error, kind);
+      const message = issueKey === 'assetTransfer.errors.requestFailed'
+        ? formatActionError(error, t(kind === 'group' ? 'agentManagement.group.states.uploadError' : 'agentManagement.states.uploadError'))
+        : t(issueKey);
       if (kind === 'group') setGroupUploadError(message);
       else setUploadError(message);
     }
   };
 
   const goBackToCatalog = () => {
-    setActionError(null);
     setActionNotice(null);
     setView(detailOrigin);
   };
 
   const goBackToGroupCatalog = () => {
-    setActionError(null);
     setActionNotice(null);
     setView(groupDetailOrigin);
   };
@@ -1299,25 +1463,6 @@ export function AgentManagementPanel({
     <>
       <PendingConnectorModals flow={installFlow} />
       <PendingConnectorModals flow={reconnectFlow} />
-      <PendingConnectorModals flow={mcpConnectFlow} />
-      {mcpTokenTarget ? (
-        <ConnectTokenModal
-          name={mcpTokenTarget.name}
-          displayName={mcpOptions.find((item) => item.id === mcpTokenTarget.name)?.name || mcpTokenTarget.name}
-          iconUrl={mcpOptions.find((item) => item.id === mcpTokenTarget.name)?.icon || undefined}
-          response={mcpTokenTarget.response}
-          onCancel={() => setMcpTokenTarget(null)}
-          onConnected={handleMcpConnected}
-        />
-      ) : null}
-      {mcpAuthTarget ? (
-        <CliAuthModal
-          name={mcpAuthTarget.name}
-          initial={mcpAuthTarget.response}
-          onCancel={() => setMcpAuthTarget(null)}
-          onConnected={handleMcpConnected}
-        />
-      ) : null}
     </>
   );
 
@@ -1377,11 +1522,10 @@ export function AgentManagementPanel({
               ariaLabel={t('agentManagement.tabsLabel')}
               wrapperTestId="agent-management-primary-tabs"
               itemTestId="agent-management-primary-tab"
-              className="h-[34px] text-base"
+              className="page-tabs"
               value={isMine ? 'mine' : view}
               onChange={(nextView) => {
                 setCreateMenuOpen(false);
-                setActionError(null);
                 setActionNotice(null);
                 if (nextView === 'teams') setGroupCategory('');
                 setView(nextView as 'catalog' | 'teams' | 'mine');
@@ -1407,13 +1551,13 @@ export function AgentManagementPanel({
               />
             ) : null}
             <div className="agent-management-primary-actions" data-testid="agent-management-primary-actions">
-              {!isGroupView && <InstallationFilterSelect value={installationFilter} onChange={value => { setInstallationFilter(value); setCatalogPage(1); setMinePage(1); }} />}
-              {isGroupView && <InstallationFilterSelect value={groupInstallationFilter} onChange={value => { setGroupInstallationFilter(value); setGroupCatalogPage(1); setGroupMinePage(1); }} />}
+              {!isGroupView && <InstallationFilterSelect value={installationFilter} onChange={value => setInstallationFilter(value)} />}
+              {isGroupView && <InstallationFilterSelect value={groupInstallationFilter} onChange={value => setGroupInstallationFilter(value)} />}
               <PageToolbarSearch
                 wrapperTestId="agent-management-search"
                 inputTestId="agent-management-search-input"
                 name="agent-management-search"
-                aria-label={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView ? 'agentManagement.searchMineGroup' : isMine ? 'agentManagement.searchMine' : 'agentManagement.searchCatalog')}
+                aria-label={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
                 autoComplete="off"
                 disabled={connectorFlowId !== null}
                 value={view === 'teams' ? groupCatalogQuery : isGroupView ? groupMineQuery : isMine ? mineQuery : query}
@@ -1421,36 +1565,28 @@ export function AgentManagementPanel({
                   const nextValue = e.target.value;
                   if (view === 'teams') {
                     setGroupCatalogQuery(nextValue);
-                    setGroupCatalogPage(1);
                   } else if (isGroupView) {
                     setGroupMineQuery(nextValue);
-                    setGroupMinePage(1);
                   } else if (isMine) {
                     setMineQuery(nextValue);
-                    setMinePage(1);
                   } else {
                     setQuery(nextValue);
-                    setCatalogPage(1);
                   }
                 }}
                 onClear={() => {
                   if (view === 'teams') {
                     setGroupCatalogQuery('');
-                    setGroupCatalogPage(1);
                   } else if (isGroupView) {
                     setGroupMineQuery('');
-                    setGroupMinePage(1);
                   } else if (isMine) {
                     setMineQuery('');
-                    setMinePage(1);
                   } else {
                     setQuery('');
-                    setCatalogPage(1);
                   }
                 }}
-                placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView ? 'agentManagement.searchMineGroup' : isMine ? 'agentManagement.searchMine' : 'agentManagement.searchCatalog')}
+                placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
               />
-              {isMine ? (
+              {isMine && !isEnterprise() ? (
                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
                   <button
                     type="button"
@@ -1497,13 +1633,12 @@ export function AgentManagementPanel({
               ) : null}
             </div>
           </div>
-          {actionError ? (
-            <div className="agent-management-inline-error" role="alert" data-testid="agent-management-inline-error">
-              {actionError}
-            </div>
-          ) : null}
           {actionNotice ? (
-            <div className="agent-management-inline-notice" role="status" data-testid="agent-management-inline-notice">
+            <div
+              className={`agent-management-inline-notice${actionNoticeError ? ' agent-management-inline-notice--error' : ''}`}
+              role="status"
+              data-testid="agent-management-inline-notice"
+            >
               {actionNotice}
             </div>
           ) : null}
@@ -1513,21 +1648,20 @@ export function AgentManagementPanel({
             <GroupCatalogPage
               scope={view === 'teams' ? 'catalog' : 'mine'}
               items={view === 'teams' ? groupCatalogView.items : groupMineView.items}
-              totalItems={view === 'teams' ? groupCatalogView.totalItems : groupMineView.totalItems}
-              page={view === 'teams' ? groupCatalogView.page : groupMineView.page}
-              totalPages={view === 'teams' ? groupCatalogView.totalPages : groupMineView.totalPages}
               query={view === 'teams' ? groupCatalogQuery : groupMineQuery}
               category={view === 'teams' ? groupCategory : ''}
+              categories={view === 'teams' ? groupCategories : []}
               installation={groupInstallationFilter}
               status={view === 'teams' ? groupCatalogStatus : groupMineStatus}
               error={view === 'teams' ? groupCatalogError : groupMineError}
               busyIds={busyIds}
-              onCategoryChange={value => { setGroupCategory(value); setGroupCatalogPage(1); }}
-              onPageChange={value => view === 'teams' ? setGroupCatalogPage(value) : setGroupMinePage(value)}
-              onRetry={() => void loadGroups(
-                view === 'teams' ? 'catalog' : 'mine',
-                view === 'teams' ? groupCatalogQuery.trim() : '',
-              )}
+              onCategoryChange={setGroupCategory}
+              onRetry={() =>
+                void loadGroups(
+                  view === 'teams' ? 'catalog' : 'mine',
+                  view === 'teams' ? groupCatalogQuery.trim() : '',
+                )
+              }
               onOpen={openGroupDetail}
               onUse={handleUseGroup}
               onInstall={handleInstallGroup}
@@ -1536,20 +1670,23 @@ export function AgentManagementPanel({
           ) : (
             <CatalogPage
               scope={isMine ? 'mine' : 'catalog'}
-              page={isMine ? minePage : catalogPage}
-              onPageChange={isMine ? setMinePage : setCatalogPage}
               items={isMine ? mineView.items : catalogView.items}
               totalItems={isMine ? mineView.totalItems : catalogView.totalItems}
               query={isMine ? mineQuery : query}
               category={category}
+              categories={isMine ? [] : categories}
+              installation={installationFilter}
               status={
-                !isMine && !state.catalogError && catalogAwaitingItems(catalogView.totalItems, catalogCacheOf(state.catalog))
+                !isMine &&
+                !state.catalogError &&
+                catalogAwaitingItems(catalogView.totalItems, catalogCacheOf(state.catalog))
                   ? 'loading'
                   : state.catalogStatus
               }
               error={state.catalogError}
+              loadingText={catalogPodStarting ? t('experts.podStarting') : undefined}
               busyIds={busyIds}
-              onCategoryChange={value => { setCategory(value); setCatalogPage(1); }}
+              onCategoryChange={setCategory}
               onRetry={() => void loadCatalog(
                 !isMine && query.trim() ? { query: query.trim() } : {},
               )}
@@ -1575,8 +1712,8 @@ export function AgentManagementPanel({
           fileContent={state.fileContent}
           fileStatus={state.fileStatus}
           fileError={state.fileError}
-          actionError={actionError}
           actionNotice={actionNotice}
+          actionNoticeError={actionNoticeError}
           busy={Boolean(selectedId && busyIds.has(selectedId))}
           onBack={goBackToCatalog}
           onRetry={() => selectedId && void openDetail(selectedId)}
@@ -1595,8 +1732,8 @@ export function AgentManagementPanel({
           onUsePrompt={onUsePrompt}
           onReconnect={handleReconnect}
           onInstall={handleInstall}
-          onUninstall={handleUninstall}
-          onDelete={handleDelete}
+          onUninstall={requestUninstallAgent}
+          onDelete={requestDeleteAgent}
           onEdit={handleEdit}
         />
       )}
@@ -1610,21 +1747,18 @@ export function AgentManagementPanel({
           mcpStatus={mcpStatus}
           saving={saving}
           error={createError}
-          selectionError={actionError || createError}
           onChange={setDraft}
           onReloadSkills={loadSkills}
           onReloadMcps={loadMcps}
-          onInstallSkill={handleInstallSkill}
+          onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onConnectMcp={handleConnectMcp}
-          connectingMcpId={mcpConnectId}
-          onInstallMcp={handleInstallMcp}
-          installingMcpId={busyMcpId}
-          onCreateGroup={openGroupCreate}
+          onCreateGroup={() => confirmEditorSwitch(
+            JSON.stringify(draft) !== JSON.stringify(initialAgentDraft.current),
+            openGroupCreate,
+          )}
           onCancel={() => {
             setEditingId(null);
             setDraft(EMPTY_DRAFT);
-            setActionError(null);
             setActionNotice(null);
             setView('mine');
           }}
@@ -1647,8 +1781,8 @@ export function AgentManagementPanel({
           fileContent={groupFileContent}
           fileStatus={groupFileStatus}
           fileError={groupFileError}
-          actionError={actionError}
           actionNotice={actionNotice}
+          actionNoticeError={actionNoticeError}
           busy={Boolean(groupSelectedId && busyIds.has(groupSelectedId))}
           onBack={goBackToGroupCatalog}
           onRetry={() => groupSelectedId && void openGroupDetail(groupSelectedId)}
@@ -1658,7 +1792,7 @@ export function AgentManagementPanel({
           onUse={handleUseGroup}
           onUsePrompt={handleUseGroupPrompt}
           onInstall={handleInstallGroup}
-          onUninstall={handleUninstallGroup}
+          onUninstall={requestUninstallGroup}
         />
       )}
       {view === 'group-create' && (
@@ -1671,19 +1805,90 @@ export function AgentManagementPanel({
           skillsStatus={state.skillsStatus}
           saving={groupSaving}
           error={groupCreateError}
-          selectionError={actionError || groupCreateError}
           onChange={setGroupDraft}
           onReloadAgents={() => { void loadCatalog({ includeTeamCompatibility: true }); }}
           onReloadSkills={() => { void loadSkills({ includeTeamMarketplace: true }); }}
-          onInstallSkill={(skill) => handleInstallSkill(skill, setActionError)}
+          onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onInstallAgent={(id) => handleInstall(id, { includeTeamCompatibility: true })}
+          onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={openCreate}
-          onCancel={() => { setActionError(null); setActionNotice(null); setView('mine'); setMineKind('group'); }}
+          onCreateAgent={() => confirmEditorSwitch(
+            JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
+            openCreate,
+          )}
+          onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
           onSave={handleGroupCreate}
         />
       )}
+      <Dialog
+        open={groupRuntimeNotice !== null}
+        titleId="agent-management-group-runtime-notice-title"
+        className="agent-management-group-runtime-dialog"
+        onCancel={() => setGroupRuntimeNotice(null)}
+        onBackdropClick={() => setGroupRuntimeNotice(null)}
+      >
+        <header data-testid="agent-management-group-runtime-notice-header">
+          <h2 id="agent-management-group-runtime-notice-title"
+            data-testid="agent-management-group-runtime-notice-title">
+            {t('chat.agentGroupRuntimeDisabledTitle')}
+          </h2>
+          <CloseButton
+            testId="agent-management-group-runtime-notice-close"
+            ariaLabel={t('common.close')}
+            onClick={() => setGroupRuntimeNotice(null)}
+          />
+        </header>
+        <p data-testid="agent-management-group-runtime-notice">{groupRuntimeNotice}</p>
+        <footer data-testid="agent-management-group-runtime-notice-actions">
+          <Button variant="primary" data-testid="agent-management-group-runtime-notice-confirm"
+            onClick={() => setGroupRuntimeNotice(null)}>
+            {t('chat.agentGroupRuntimeDisabledConfirm')}
+          </Button>
+        </footer>
+      </Dialog>
+      {pendingUninstallGroup ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallGroupTitle', { name: pendingUninstallGroup.name })}
+          message={t('agentManagement.confirm.uninstallGroupMessage', { name: pendingUninstallGroup.name })}
+          confirmLabel={t('agentManagement.group.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallGroup.id)}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallGroup.id)) setPendingUninstallGroup(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallGroup();
+          }}
+        />
+      ) : null}
+      {pendingDeleteAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.deleteTitle', { name: pendingDeleteAgent.name })}
+          message={t('agentManagement.confirm.deleteMessage', { name: pendingDeleteAgent.name })}
+          confirmLabel={t('agentManagement.actions.delete')}
+          loading={busyIds.has(pendingDeleteAgent.id)}
+          onCancel={() => {
+            if (!busyIds.has(pendingDeleteAgent.id)) setPendingDeleteAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmDeleteAgent();
+          }}
+        />
+      ) : null}
+      {pendingUninstallAgent ? (
+        <ConfirmDialog
+          title={t('agentManagement.confirm.uninstallTitle', { name: pendingUninstallAgent.name })}
+          message={t('agentManagement.confirm.uninstallMessage', { name: pendingUninstallAgent.name })}
+          confirmLabel={t('agentManagement.actions.uninstall')}
+          loading={busyIds.has(pendingUninstallAgent.id)}
+          loadingLabel={t('agentManagement.actions.uninstalling')}
+          onCancel={() => {
+            if (!busyIds.has(pendingUninstallAgent.id)) setPendingUninstallAgent(null);
+          }}
+          onConfirm={() => {
+            void confirmUninstallAgent();
+          }}
+        />
+      ) : null}
       {pendingConnectorModals}
       {uploadDialog}
       {groupUploadDialog}

@@ -139,6 +139,12 @@ ClawHub URL: https://clawhub.ai/skills
 
 #### Import local skills
 
+Installs from every source, including local imports, marketplace installs, and built-in installs, reject skill names that match the installed built-in catalog or one of its members. The catalog entry itself can still be installed; use its members through the `workswarm-builtin` catalog instead of installing them separately.
+
+When importing a skill or installing one from a skill marketplace, fill in both `name` and `description` in the YAML frontmatter at the start of `SKILL.md`. Both must be non-empty strings. Leading blank lines are allowed; whitespace-only values, numbers, and lists are not accepted, and a missing name is not inferred from the filename. The same requirements apply to individual files, directories, ZIP files, and remote archives. Add a description to older remote packages that lack one before installing them.
+
+A ZIP containing member names with NUL characters, absolute paths, or `..` path traversal is rejected as a whole; correct the filenames and repackage it before retrying.
+
 Best for:
 - self-developed skills under debugging
 - skill bundles shared by others
@@ -161,7 +167,7 @@ Best for:
 
    Left sidebar → **Skills** → **Import local skill** in the top-right, enter the server-side local skill path (a `SKILL.md` file or a skill directory) in the dialog, then confirm.
 
-   > **Requirements**: the source must be an **absolute path** or a `~/...` path; `~` is expanded against the JiuwenClaw service process user's home directory on the server, not the browser user's local machine. Other relative paths are rejected. The resolved source must not be under a system/sensitive directory (e.g. `/etc`, `~/.ssh`, `C:\Windows`) or contain symbolic links. Operators may tighten the built-in blacklist via the `IMPORT_LOCAL_FORBIDDEN_DIRS` env var (comma-separated absolute paths). The `SKILL.md` must start with a `---` YAML frontmatter block containing both `name` and `description` — bare `.md` files or directories without a valid `SKILL.md` frontmatter are not importable.
+   > **Requirements**: the source must be an **absolute path** or a `~/...` path; `~` is expanded against the JiuwenClaw service process user's home directory on the server, not the browser user's local machine. Other relative paths are rejected. The resolved source must not be under a system/sensitive directory (e.g. `/etc`, `~/.ssh`, `C:\Windows`) or contain symbolic links. Operators may tighten the built-in blacklist via the `IMPORT_LOCAL_FORBIDDEN_DIRS` env var (comma-separated absolute paths). The `SKILL.md` must start with a `---` YAML frontmatter block (leading blank lines are allowed), with `name` and `description` filled in as described above — bare `.md` files or directories without a valid `SKILL.md` frontmatter are not importable.
    ![Local skill import](../assets/images/current-ui-en/12-Skills-My-Skills.png)
 
 3. **Manual copy (optional)**
@@ -190,8 +196,8 @@ The Skills management page is the main place to manage and browse all skills. Op
 |--------|------|
 | **My Skills** | Browse and search installed skills, filter by "All / Enabled / Disabled", toggle skills on/off, and open details |
 | **Skill Marketplace** | Install new skills; contains three sub-pages: **Built-in**, **SwarmSkills online search**, and **Skills online search** (SkillNet / ClawHub) |
-| **Skill Graph** | Visualize capability relationships among installed skills; see [Symphony](symphony.md) |
-| **Skill Index** | Build a local skill retrieval index and find matching skills by task need; see [Symphony](symphony.md) |
+| **Skill Graph** | Visualize capability relationships among installed skills; see [Symphony](Symphony.md) |
+| **Skill Index** | Build a local skill retrieval index and find matching skills by task need; see [Symphony](Symphony.md) |
 
 ![Skills management page](../assets/images/current-ui-en/04-Skills-Page.png)
 
@@ -227,7 +233,7 @@ In the list, use **View skill experience** to browse evolution entries for that 
 
 #### Skill graph and skill index
 
-The **Skill Graph** and **Skill Index** tabs are part of Symphony. The skill index helps the agent find candidate skills from a large installed-skill set, while the skill graph uses `can_feed` relationships to show whether skills can connect. For multi-skill orchestration, graph building, graph reading, and chat usage, see [Symphony: Skill Orchestration and Dispatch](symphony.md).
+The **Skill Graph** and **Skill Index** tabs are part of Symphony. The skill index helps the agent find candidate skills from a large installed-skill set, while the skill graph uses `can_feed` relationships to show whether skills can connect. For multi-skill orchestration, graph building, graph reading, and chat usage, see [Symphony: Skill Orchestration and Dispatch](Symphony.md).
 
 ---
 
@@ -254,7 +260,7 @@ After installing skills, you can inspect, verify, and uninstall.
 
 **Method 1: Web UI**
 
-Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here).
+Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here). The page still loads the full `skills.list` result. To page through skills, search by name or description, filter by type and source, and sort by name, call `skills.list_page` (`GET /skills/query`).
 
 **Method 2: Chat**
 
@@ -302,11 +308,19 @@ Details include:
 
 #### Uninstall skill
 
-The uninstall entry is on the **skill detail page**:
+You can uninstall one skill, or uninstall several from the list. Built-in and prebuilt skills cannot be uninstalled.
+
+The single uninstall entry is on the **skill detail page**:
 
 1. In the **My Skills** list, click the target skill to open its detail page.
 2. Click the **Uninstall** button in the top-right of the detail page and confirm.
    ![Skill uninstall](../assets/images/current-ui-en/12-Skills-My-Skills.png)
+
+The batch uninstall entry is on the **My Skills** list:
+
+1. Click **Batch uninstall**.
+2. Select the skills to uninstall. Select all applies only to visible skills in the current filter and search that are allowed to be uninstalled. A single request removes at most 50 skills.
+3. Confirm to start. Uninstalled skills leave the list. Skills that were not uninstalled stay, with the reason shown.
 
 After uninstall:
 - Skill files are removed from the `skills` directory
@@ -399,7 +413,7 @@ Show gitcode-pr details and SKILL.md content.
 
 ### Multi-skill tasks: Skill Symphony
 
-When a task needs several skills to work together, such as "recognize text from an image, translate it, write copy, and send an email," Skill Symphony can first produce a skill chain and then wait for confirmation before execution. For setup, prompt examples, and how to read the orchestration result, see [Symphony: Skill Orchestration and Dispatch](symphony.md).
+When a task needs several skills to work together, such as "recognize text from an image, translate it, write copy, and send an email," Skill Symphony can first produce a skill chain and then wait for confirmation before execution. For setup, prompt examples, and how to read the orchestration result, see [Symphony: Skill Orchestration and Dispatch](Symphony.md).
 
 ---
 
@@ -603,8 +617,8 @@ When this skill is selected, follow the instructions below.
 
 | Field | Required? | Description |
 |-------|-------------|-------------|
-| `name` | Strongly recommended | Unique skill id; prefer `kebab-case`; if omitted, some setups infer from folder name |
-| `description` | Strongly recommended | One-line purpose; pipeline validation usually requires it; avoid `<` and `>` |
+| `name` | Required | Non-empty string; prefer `kebab-case`, such as `my-custom-skill`; path separators and other invalid filename characters are not allowed |
+| `description` | Required | Non-empty string describing the skill purpose; multiline text is supported |
 | `version` / `author` | Optional | Version and author |
 | `tags` | Optional | YAML list or comma-separated string |
 | `allowed_tools` | Optional | Related tool names (comma-separated string also allowed); **actual invocation depends on agent tool config and permissions** |
@@ -626,3 +640,126 @@ The output only includes basic items such as temperature, wind speed, precipitat
 
 ### After optimization
 When you call it again, the output includes not only temperature and wind speed, but also UV intensity.
+
+---
+
+## Split Server / Client Deployment: Skill Sync API
+
+This section is for **deployment operators and client SDK integrators**. When the Server and the Client are deployed separately, each side keeps its own skill library (`~/.jiuwenswarm/agent/workspace/skills/`). Three HTTP endpoints synchronize them:
+
+| Endpoint | Method | Path | Request | Response |
+|---|---|---|---|---|
+| Diff | POST | `/skill-sync/diff` | JSON | JSON |
+| Package | POST | `/skill-sync/package` | JSON (batch) | zip binary stream |
+| Apply | POST | `/skill-sync/apply` | multipart (batch) | JSON |
+
+**Enabling** (off by default; see Section 14 of the [Configuration doc](Configuration.md)): set `skill_sync.enabled: true` plus a non-empty `skill_sync.token` in the main config, or inject the environment variable `JIUWENSKILL_SYNC_TOKEN`. All three endpoints require `Authorization: Bearer <token>`.
+
+### Sync flow
+
+```
+Client                                          Server
+  │ 1. Scan local skills/ into SkillDigest[]       │
+  │ ──── POST /skill-sync/diff ─────────────────► │ 2. Scan server skills/
+  │ ◄────────── diff result (grouped) ───────────  │ 3. Compare via state machine
+  │ 4. Pick skills to pull                          │
+  │ ──── POST /skill-sync/package ──────────────► │ 5. Build zip (excludes derived artifacts)
+  │ ◄────────── zip stream + X-Package-Sha256 ────  │ 6. Verify sha256, extract
+  │ 7. Zip client-only / newer skills               │
+  │ ──── POST /skill-sync/apply ────────────────► │ 8. Verify + install
+  │ ◄────────── install result (JSON) ──────────   │ 9. On landed skills, notify
+  │                                              │    AgentServer to rebuild agent
+  │                                              │    (skills.sync.reload)
+```
+
+### Client report unit: SkillDigest
+
+Fields of each entry in the `client_skills` array of a `diff` request:
+
+| Field | Required | Description |
+|---|---|---|
+| `name` | Yes | Identity key = skill directory name |
+| `category` | No | Normalized category: `builtin` / `local` / `marketplace` / `online` / `project` / `unknown` |
+| `source` | No | Raw source string (e.g. marketplace repo name); entries with `mcp` are excluded from sync (availability depends on local MCP connections) |
+| `skill_type` | No | `skill` / `skillpack` / `swarm_skill` / `multimodal_skill` |
+| `version` | No | Only the `current_version` from `.archive/versions/index.json`; empty string when absent (SKILL.md frontmatter is **not** consulted) |
+| `content_checksum` | Yes | Content checksum (algorithm below) |
+| `description` / `updated_at` / `builtin` | No | Display only |
+
+**`content_checksum` algorithm** (both ends must use the same version): sort files by relative path, then accumulate sha256 over `relative path + \0 + file bytes + \0` per file; excludes `.archive/`, `__pycache__/`, `*.pyc`, and symlinks. The current algorithm version is **v2** and is declared via the `checksum_algo_version` request field (integer). A mismatch returns `SKILL_SYNC_CHECKSUM_ALGO_MISMATCH` (400); the comparison result is then untrustworthy and the client must upgrade its SDK before retrying. The server-side truth lives in `archive_store.CHECKSUM_ALGO_VERSION`.
+
+### diff state machine and response
+
+| Status | Condition | Action |
+|---|---|---|
+| `server_only` | present on server only | client pulls via package |
+| `client_only` | present on client only | client pushes via apply |
+| `in_sync` | identical content_checksum | nothing to do |
+| `version_mismatch` | checksums differ, versions comparable | pull/push by version order |
+| `content_mismatch` | checksums differ, versions not comparable | **divergence**; manual decision, no auto-merge |
+
+The response is grouped by `category` (server-side category wins); each group carries a `summary` count and `items` with both sides' digests (category drift stays visible).
+
+### package: batch download
+
+Request: `{"skills": [{"name": "weather"}, {"name": "ppt", "version": "1.9.0"}], "include_archive": false}`
+
+- Omitted `version` packs current content; a specified version is read from the `.archive/versions/content/` history copy;
+- `include_archive: true` includes the `.archive/` version store — **backup/migration only**; such a package cannot be applied directly (root-level `.archive` is rejected);
+- Any missing skill/version fails the whole batch with 404 (fail-fast; the detail names `name@version`);
+- Batch quotas: 100 skills / 5000 files / 100MB uncompressed / 50MB response zip;
+- The `X-Package-Sha256` response header covers the entire body; the client should retry on mismatch.
+
+Zip layout (top-level directories are skills, compatible with single-skill import):
+
+```
+skills_sync_xxx.zip
+├── weather/           ← SKILL.md, scripts/, ...
+└── ppt-creation/
+```
+
+### apply: batch upload
+
+Multipart form fields:
+
+| Field | Required | Description |
+|---|---|---|
+| `file` | Yes | zip package (each top-level directory = one skill; the directory name must match the SKILL.md `name`) |
+| `sha256` | Yes | 64-char hex sha256 of `file`; a mismatch returns 400 without writing to disk |
+| `overwrite` | No | Default `false`; overwrite same-name skills |
+| `mode` | No | `strict` (default; any precheck failure rejects the whole batch and installs nothing) / `best_effort` (skip failures, continue with the rest) |
+
+The `origin` provenance marker is fixed server-side to `sync_client`; client-supplied form values are ignored.
+
+**v1 boundaries**: skillpack skills **cannot be pushed back** (visible in diff, packable, rejected by apply); MCP-bundled skills are excluded from sync; builtin skills cannot be overwritten via apply (403). Install semantics: a fresh install reports `version: null` (frontmatter version is not trusted); an overwrite preserves the server's existing `current_version`. Re-applying the same package: strict returns 409, best_effort records `skipped` — idempotent, no side effects.
+
+**Install-failure and rollback semantics**: per-item failures during the install stage (strict / best_effort) are **not reported via an error status** — the HTTP response stays 200 with `success: false` and details in `failed[]` (strict rejects the whole batch with 400/409 only at the precheck stage, installing nothing; once the precheck passes, an install-stage failure **does not roll back** — landed skills are listed in `applied[]`). A 500 `SKILL_SYNC_INSTALL_FAILED` is returned only for server-side exceptions (IO / runtime errors).
+
+> **Client SDK push rule**: never push a skill whose server-side digest in the diff response carries `builtin: true` (the server's builtin directory has a same-named skill) — apply always returns 403 for such entries, so pushing can never succeed. Builtin skills sync downward only (clients pull updates from the server); when builtin content diverges across ends, it converges via a server-side upgrade, never by pushing back from the client.
+>
+> Likewise, a server-side digest carrying `name_mismatch: true` (directory name differs from the SKILL.md `name`, e.g. the `skill-creator-normal` directory declaring `name: skill-creator`) **cannot be pushed back** — apply requires the directory name to match the frontmatter `name` and always returns 400 for such entries; they are pull-only, and client SDKs must skip pushing them.
+
+**Taking effect after install (server-side agent rebuild)**: apply lands skills on disk inside the web server process, while the AgentServer that owns the agent instances is a separate process. Whenever any skill actually lands (`applied` non-empty), the web process sends a `skills.sync.reload` notification over the AgentServer's internal WebSocket; the AgentServer then rebuilds its agent instance and refreshes skill listings, so **running sessions can use the new skills immediately**. The notification is best-effort: a failure (e.g. AgentServer not running) is only logged and never affects the apply response — the skills are already on disk and become effective on the next event that rebuilds the agent. No notification is sent when nothing lands (all `skipped` / install failures).
+
+**WebSocket methods**: only `skills.sync.reload` is registered on the WebSocket side (the inter-process notification sent by the web process after an HTTP apply lands skills — not an external API). `skills.sync.diff` / `package` / `apply` **have no WS route** — invoking them over WS would bypass the token auth, and the binary `zip_bytes` cannot cross JSON serialization anyway; external callers must use the authenticated HTTP `/skill-sync/*` endpoints.
+
+### Error codes
+
+| Code | HTTP | Scenario |
+|---|---|---|
+| `SKILL_SYNC_DISABLED` | 503 | API not enabled / no token configured |
+| `SKILL_SYNC_UNAUTHORIZED` | 401 | Missing or wrong Bearer token |
+| `SKILL_SYNC_INVALID_PAYLOAD` | 400 | Malformed payload / duplicate names / directory name mismatch with frontmatter name |
+| `SKILL_SYNC_CHECKSUM_MISMATCH` | 400 | apply upload sha256 mismatch |
+| `SKILL_SYNC_CHECKSUM_ALGO_MISMATCH` | 400 | diff `checksum_algo_version` differs from server; client must upgrade |
+| `SKILL_SYNC_EMPTY_PACKAGE` | 400 | package `skills` empty / apply zip has no valid skill directories |
+| `SKILL_SYNC_FILE_TOO_LARGE` | 413 | apply upload over 60MB (prechecked before reading the body; higher than the 50MB package limit to leave headroom for multipart overhead) |
+| `SKILL_SYNC_PACKAGE_TOO_LARGE` | 400 | package batch quota exceeded |
+| `SKILL_SYNC_INSTALL_FAILED` | 500 | apply server-side exception (IO / runtime error); **per-item install failures do not use this code** (200 + `success=false` + `failed[]`, see "Install-failure and rollback semantics") |
+| `SKILL_NOT_FOUND` / `SKILL_VERSION_NOT_FOUND` | 404 | package references a missing skill / version |
+| `SKILL_ALREADY_EXISTS` | 409 | apply name conflict (whole batch in strict mode) |
+| `SKILL_OPERATION_UNSUPPORTED` | 400 | apply contains a skillpack |
+| `SKILL_BUILTIN_READ_ONLY` | 403 | builtin skill cannot be overwritten |
+| `SKILL_NAME_CONFLICT` | 409 | installation name matches the installed built-in catalog or one of its members |
+
+Other package-validation errors (`SKILL_INVALID_PACKAGE` / `SKILL_UNSAFE_PATH` / `SKILL_INVALID_METADATA` / `SKILL_RESERVED_PATH`, etc.) keep their existing semantics, all mapped to 400.

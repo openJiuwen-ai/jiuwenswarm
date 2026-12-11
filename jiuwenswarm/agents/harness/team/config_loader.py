@@ -12,153 +12,65 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.agent_teams.paths import get_agent_teams_home
+from openjiuwen.harness.prompts import resolve_language
 
+from jiuwenswarm.common.team_goal_config import normalize_team_goal
+from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.auth.login_credentials import bare_model_name
-from jiuwenswarm.common.config import get_config, get_default_models
+from jiuwenswarm.common.config import coerce_config_bool, coerce_subtask_depth, get_config, get_default_models
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
+from jiuwenswarm.common.team_template_config import (
+    TeamTemplateNotFoundError,  # noqa: F401
+    _resolve_legacy_team_template,
+    _select_modes_team,
+    get_team_template_snapshot,  # noqa: F401
+    list_team_template_summaries,  # noqa: F401
+)
+
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MAX_ITERATIONS = 200
+
+def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
+    """Finish the external CLI agent entries before the team spec is built.
+
+    Each catalog of built-in models is reconciled with what its CLI last
+    reported (the configuration keeps the policy, the CLI owns the facts).
+    Enabled custom agents (user-uploaded harness providers, each extracted
+    into its own ``site-packages``) become resolvable once that directory is
+    on ``sys.path``, and get the ``openjiuwen-team-mcp`` stdio server for their
+    team tools, whose location depends on whether this is a frozen build.
+    """
+    from jiuwenswarm.common.custom_agent_runtime import (
+        activate_custom_agent_paths,
+        custom_agent_names,
+        team_mcp_server_command,
+    )
+    from jiuwenswarm.common.external_cli_catalog import apply_reported_models
+
+    entries = spec_dict.get("external_cli_agents")
+    if not isinstance(entries, list):
+        return
+    apply_reported_models(entries)
+    custom_names = set(custom_agent_names())
+    if not custom_names:
+        return
+    activate_custom_agent_paths()
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("cli_agent") in custom_names:
+            entry.setdefault("mcp_server_command", team_mcp_server_command())
+
+_DEFAULT_MAX_ITERATIONS = 1000
 _DEFAULT_COMPLETION_TIMEOUT = 600.0
+# The leader coordinates the whole team for the lifetime of a long-horizon
+# task, so its inner ReAct loop must never be cut short. ``None`` means
+# unbounded. ``completion_timeout`` is left alone: on the team path it only sets
+# the slow-round log threshold and never aborts a round.
+_LEADER_UNBOUNDED_BUDGET = {"max_iterations": None}
 _DEFAULT_AGENT_WORKSPACE = {"stable_base": True}
 _DEFAULT_TEAM_WORKSPACE = {"enabled": True}
 _DEFAULT_TRANSPORT = {"type": "inprocess"}
-
-
-class TeamTemplateNotFoundError(ValueError):
-    """Raised when a bound team references a template that no longer exists."""
-
-
-def _get_modes_team(config_base: dict[str, Any]) -> dict[str, Any]:
-    modes_raw = config_base.get("modes", {})
-    if not isinstance(modes_raw, dict):
-        return {}
-
-    teams_raw = modes_raw.get("team", {})
-    if not isinstance(teams_raw, dict):
-        return {}
-    return teams_raw
-
-
-def _resolve_legacy_team_template(config_base: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    legacy_team = config_base.get("team", {})
-    if isinstance(legacy_team, dict) and legacy_team:
-        template_id = (
-            str(legacy_team.get("team_name") or "").strip()
-            or str(legacy_team.get("name") or "").strip()
-            or "default"
-        )
-        return template_id, legacy_team
-
-    if any(key in config_base for key in ("team_name", "leader", "agents", "storage", "predefined_members")):
-        template_id = (
-            str(config_base.get("team_name") or "").strip()
-            or str(config_base.get("name") or "").strip()
-            or "default"
-        )
-        return template_id, config_base
-
-    return "", {}
-
-
-def list_team_template_summaries(config_base: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Return configured team templates from ``modes.team``."""
-    if config_base is None:
-        config_base = get_config()
-    templates: list[dict[str, Any]] = []
-    for template_id, team_raw in _get_modes_team(config_base).items():
-        if not isinstance(team_raw, dict):
-            continue
-        display_name = (
-            str(team_raw.get("display_name") or "").strip()
-            or str(team_raw.get("name") or "").strip()
-            or str(team_raw.get("team_name") or "").strip()
-            or str(template_id)
-        )
-        templates.append(
-            {
-                "template_id": str(template_id),
-                "display_name": display_name,
-                "available": True,
-                "source": f"modes.team.{template_id}",
-                "team_name": str(team_raw.get("team_name") or "").strip(),
-            }
-        )
-    if templates:
-        return templates
-
-    template_id, legacy_team = _resolve_legacy_team_template(config_base)
-    if legacy_team:
-        display_name = (
-            str(legacy_team.get("display_name") or "").strip()
-            or str(legacy_team.get("name") or "").strip()
-            or str(legacy_team.get("team_name") or "").strip()
-            or template_id
-        )
-        templates.append(
-            {
-                "template_id": template_id,
-                "display_name": display_name,
-                "available": True,
-                "source": "team",
-                "team_name": str(legacy_team.get("team_name") or "").strip(),
-            }
-        )
-    return templates
-
-
-def get_team_template_snapshot(
-    config_base: dict[str, Any] | None = None,
-    *,
-    template_id: str,
-) -> dict[str, Any]:
-    """Return a copy of the selected raw team template for team entity persistence."""
-    if config_base is None:
-        config_base = get_config()
-    resolved_template_id, team_raw = _select_modes_team(
-        config_base,
-        template_id=template_id,
-        strict_template=True,
-    )
-    snapshot = deepcopy(team_raw)
-    if resolved_template_id and not str(snapshot.get("team_name") or "").strip():
-        snapshot["team_name"] = resolved_template_id
-    return snapshot
-
-
-def _select_modes_team(
-    config_base: dict[str, Any],
-    template_id: str | None = None,
-    *,
-    strict_template: bool = False,
-) -> tuple[str, dict[str, Any]]:
-    teams_raw = _get_modes_team(config_base)
-    legacy_template_id, legacy_team = _resolve_legacy_team_template(config_base)
-    requested_template_id = str(template_id or "").strip()
-    if requested_template_id:
-        candidate = teams_raw.get(requested_template_id)
-        if isinstance(candidate, dict):
-            logger.debug("[TeamConfigLoader] selected team template: %s", requested_template_id)
-            return requested_template_id, candidate
-        if legacy_team and requested_template_id == legacy_template_id:
-            logger.debug("[TeamConfigLoader] selected legacy team template: %s", requested_template_id)
-            return legacy_template_id, legacy_team
-        if strict_template:
-            raise TeamTemplateNotFoundError(f"team template not found: {requested_template_id}")
-        logger.warning("[TeamConfigLoader] requested team template not found: %s", requested_template_id)
-
-    for team_name, team_raw in teams_raw.items():
-        if isinstance(team_raw, dict):
-            logger.debug("[TeamConfigLoader] selected team from modes.team: %s", team_name)
-            return str(team_name), team_raw
-
-    if legacy_team:
-        logger.debug("[TeamConfigLoader] selected legacy team template: %s", legacy_template_id)
-        return legacy_template_id, legacy_team
-
-    return "", {}
 
 
 def _select_first_modes_team(config_base: dict[str, Any]) -> dict[str, Any]:
@@ -210,6 +122,51 @@ def resolve_team_sqlite_db_path(config_base: dict[str, Any] | None = None) -> Pa
     return get_agent_teams_home() / conn_str
 
 
+def resolve_team_hide_dm(config_base: dict[str, Any] | None = None) -> bool:
+    """Read the plugin-query visibility policy from the selected team config.
+
+    ``hide_dm`` sits next to ``storage`` in the active team template (a
+    ``modes.team`` entry or the legacy ``team`` section): True hides direct
+    (non-broadcast) messages from ``ops.team`` queries; the default False
+    keeps direct messages visible to plugins (the previous hard-coded
+    behavior). Parsed with ``coerce_config_bool`` so env-substituted
+    strings like ``"false"`` do not flip the switch on.
+    """
+    if config_base is None:
+        config_base = get_config()
+
+    team_raw = _resolve_team_raw_for_storage(config_base)
+    if not isinstance(team_raw, dict):
+        return False
+    return coerce_config_bool(team_raw.get("hide_dm"), False)
+
+
+def resolve_team_runtime_database_config(config_base: dict[str, Any] | None = None):
+    """Database handle for team runtime reads outside a live TeamAgent.
+
+    Enterprise uses the deployment database. Personal edition uses the sqlite
+    file from team config. ``None`` means that sqlite path cannot be resolved.
+    """
+    from openjiuwen.agent_teams.schema.blueprint import StorageSpec
+    from openjiuwen.agent_teams.tools.database.config import DatabaseConfig
+
+    from jiuwenswarm.enterprise.team.runtime_storage import enterprise_team_runtime_storage
+
+    deployed = enterprise_team_runtime_storage()
+    if deployed is not None:
+        return StorageSpec(
+            type=str(deployed["type"]),
+            params=dict(deployed.get("params") or {}),
+        ).build()
+
+    if config_base is None:
+        config_base = get_config()
+    db_path = resolve_team_sqlite_db_path(config_base)
+    if db_path is None:
+        return None
+    return DatabaseConfig(db_type="sqlite", connection_string=str(db_path))
+
+
 def _entry_model_name(entry: dict[str, Any] | None) -> str:
     if not isinstance(entry, dict):
         return ""
@@ -219,20 +176,51 @@ def _entry_model_name(entry: dict[str, Any] | None) -> str:
     return str(mcc.get("model_name") or "").strip()
 
 
+def _entry_model_id(entry: dict[str, Any] | None) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("model_id") or entry.get("id") or "").strip()
+
+
 def _select_default_model_config(
     configured_entries: list[dict[str, Any]],
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
 ) -> dict[str, Any]:
     requested = (requested_model_name or "").strip()
+    wanted_id = (model_id or "").strip()
+    agentos = is_agentos_runtime()
+    if wanted_id:
+        # Duplicate custom models share model_name. The stable id is the only
+        # way to keep the page-selected endpoint instead of the first row.
+        for item in configured_entries:
+            if _entry_model_id(item) == wanted_id:
+                return item
+        if login_model_entry is not None and _entry_model_id(login_model_entry) == wanted_id:
+            return login_model_entry
+        for item in get_zen_free_model_entries():
+            if _entry_model_id(item) == wanted_id:
+                return item
     if requested:
+        # Port agent_os b8273f093's selector over develop's normalized entries.
+        # Keep their positions: models.list and the single-agent cache use the
+        # same defaults+agentos global origin_index, including placeholders.
+        if agentos and "#" in requested:
+            bare_name, _, index_part = requested.rpartition("#")
+            if bare_name and index_part.isdigit():
+                origin_index = int(index_part)
+                if 0 <= origin_index < len(configured_entries):
+                    entry = configured_entries[origin_index]
+                    if _entry_model_name(entry) == bare_name:
+                        return entry
         # When the caller (chat page) provides a requested model name, prefer
         # the entry whose ``model_client_config.model_name`` matches it so
         # team members without an explicit ``modes.team.agents.*.model`` fall
         # back to the page-selected model instead of the first list item.
         for item in configured_entries:
-            if _entry_model_name(item) == requested:
+            if _entry_model_name(item) == requested or (agentos and item.get("alias") == requested):
                 return item
 
         # Login-granted models are request-scoped and never written into
@@ -251,6 +239,13 @@ def _select_default_model_config(
             if _entry_model_name(item) == requested:
                 return item
 
+        if agentos:
+            logger.warning("[TeamConfigLoader] requested model %r not found; using configured fallback", requested)
+
+    if agentos:
+        # agent_os 5cc86e59b: an unresolved placeholder must not shadow a usable
+        # backup. Skip it only for fallback, without shifting origin_index.
+        return next((entry for entry in configured_entries if _entry_model_name(entry)), {})
     if configured_entries:
         return configured_entries[0]
 
@@ -262,12 +257,14 @@ def _resolve_default_model_config(
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve the selected model from normalized executable entries."""
     return _select_default_model_config(
         get_default_models(config_base),
         requested_model_name=requested_model_name,
         login_model_entry=login_model_entry,
+        model_id=model_id,
     )
 
 
@@ -342,11 +339,26 @@ def _merge_effective_model_entries(
     return merged
 
 
+def _prefer_entry_by_model_id(
+    entries: list[dict[str, Any]],
+    model_id: str | None,
+) -> list[dict[str, Any]]:
+    """Put the stable id first so a same-name pool lookup hits that endpoint."""
+    wanted = (model_id or "").strip()
+    if not wanted:
+        return entries
+    for index, entry in enumerate(entries):
+        if _entry_model_id(entry) == wanted and index:
+            return [entry, *entries[:index], *entries[index + 1:]]
+    return entries
+
+
 def get_effective_team_model_entries(
     config_base: dict[str, Any],
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return configured models plus the effective page-selected model."""
     configured_entries = get_default_models(config_base)
@@ -354,10 +366,21 @@ def get_effective_team_model_entries(
         configured_entries,
         requested_model_name=requested_model_name,
         login_model_entry=login_model_entry,
+        model_id=model_id,
     )
-    return _merge_effective_model_entries(
-        configured_entries,
-        selected_entry,
+    if login_model_entry is not None and selected_entry is login_model_entry:
+        # The pool rotates over entries sharing a name. Keep members that ask for
+        # the selected login model off the user's own same-named endpoint.
+        selected_name = _entry_model_name(login_model_entry)
+        configured_entries = [
+            entry for entry in configured_entries if _entry_model_name(entry) != selected_name
+        ]
+    return _prefer_entry_by_model_id(
+        _merge_effective_model_entries(
+            configured_entries,
+            selected_entry,
+        ),
+        model_id,
     )
 
 
@@ -366,11 +389,13 @@ def _build_default_model_dict(
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
 ) -> dict[str, Any]:
     model_config = _resolve_default_model_config(
         config_base,
         requested_model_name=requested_model_name,
         login_model_entry=login_model_entry,
+        model_id=model_id,
     )
     model_client_config = dict(model_config.get("model_client_config", {}))
     model_name = model_client_config.get("model_name", "")
@@ -441,11 +466,13 @@ def _build_agents_config(
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
 ) -> dict[str, Any]:
     default_model = _build_default_model_dict(
         config_base,
         requested_model_name=requested_model_name,
         login_model_entry=login_model_entry,
+        model_id=model_id,
     )
     default_workspace, max_iterations, completion_timeout = _build_agent_defaults()
 
@@ -498,6 +525,10 @@ def _build_agents_config(
             completion_timeout=completion_timeout,
         )
 
+    # Applied after the merge on purpose: a cap written by an older config
+    # template must not survive and truncate a long-running leader.
+    agents["leader"].update(_LEADER_UNBOUNDED_BUDGET)
+
     if set(agents.keys()) == {"leader"}:
         logger.info(
             "[TeamConfigLoader] agents config contains only leader; "
@@ -544,11 +575,17 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         or str(leader_raw.get("display_name", "")).strip()
         or "TeamLeader"
     )
+    # A third-party harness leader names one of external_cli_agents; core
+    # validates the pairing, so only blank values are dropped here.
+    cli_agent = str(leader_raw.get("cli_agent") or "").strip() or None
     return {
+        "goal": normalize_team_goal(leader_raw.get("goal"), path="leader.goal")
+        if team_raw.get("dispatch_mode") == "scheduled" else None,
         "member_name": leader_raw.get("member_name", "team_leader"),
         "display_name": leader_raw.get("display_name", "Team Leader"),
         "name": leader_name,
         "persona": leader_raw.get("persona", "天才项目管理专家"),
+        "cli_agent": cli_agent,
     }
 
 
@@ -621,11 +658,37 @@ def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:
     spec_dict["swarmflow_budget"] = budget_value
 
 
+def _resolve_team_runtime_language() -> str:
+    """Map UI preferred language to team harness ``cn`` / ``en``.
+
+    Always ``resolve_preferred_language()`` (memo after bind, else yaml / ``en``),
+    then ``to_runtime_language``. Does not read ``config_base`` — that would
+    reintroduce yaml/dict overriding request memo. Never passes bare ``zh``
+    into harness ``resolve_language`` (``cn`` / ``en`` only).
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_preferred_language,
+    )
+
+    # 团队语言是会话级属性：adapter 在首轮把回合语言写入会话级 memo，
+    # 这里优先读它，保证成员 rails / 工具描述不会在后续回合半途改语言。
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        session_turn_language,
+    )
+
+    mapped = to_runtime_language(
+        session_turn_language() or resolve_preferred_language()
+    )
+    return mapped if mapped is not None else "en"
+
+
 def load_team_spec_dict(
     config_base: dict[str, Any] | None = None,
     *,
     requested_model_name: str | None = None,
     login_model_entry: dict[str, Any] | None = None,
+    model_id: str | None = None,
     template_id: str | None = None,
     template_snapshot: dict[str, Any] | None = None,
     strict_template: bool = False,
@@ -664,22 +727,53 @@ def load_team_spec_dict(
         config_base,
         requested_model_name=requested_model_name,
         login_model_entry=login_model_entry,
+        model_id=model_id,
     )
     spec_dict = deepcopy(team_raw)
     spec_dict.pop("enable_team_plan", None)
+    _prepare_external_cli_agents(spec_dict)
 
     spec_dict["team_name"] = str(team_raw.get("team_name") or resolved_template_id or "team").strip() or "team"
     spec_dict["lifecycle"] = team_raw.get("lifecycle", "persistent")
     spec_dict["teammate_mode"] = team_raw.get("teammate_mode", "build_mode")
     spec_dict["spawn_mode"] = team_raw.get("spawn_mode", "inprocess")
     spec_dict["dispatch_mode"] = team_raw.get("dispatch_mode", "autonomous")
+    # Who materializes the team (F_122): the leader via build_team, or the
+    # framework on start. team_display_name / team_desc only matter under
+    # "framework" and pass through from the raw section unchanged.
+    spec_dict["bootstrap_mode"] = team_raw.get("bootstrap_mode", "leader")
     spec_dict["enable_task_verification"] = team_raw.get("enable_task_verification", False)
+    spec_dict["enable_member_messaging"] = team_raw.get("enable_member_messaging", False)
+    # Scheduled members split their task into subtasks (core F_128); 0 = off.
+    spec_dict["max_subtask_depth"] = coerce_subtask_depth(team_raw.get("max_subtask_depth", 0))
     spec_dict["enable_hitt"] = team_raw.get("enable_hitt", True)
     spec_dict["enable_permissions"] = _resolve_enable_permissions(config_base)
+    # Require an explicit boolean opt-in for message delivery modes.
+    spec_dict["enable_message_delivery_modes"] = (
+        (config_base.get("experimental") or {}).get("team_message_delivery_enabled", False) is True
+    )
+    # Experimental switch drives both frontend UI and backend org tools.
+    spec_dict["enable_organization"] = bool(
+        (config_base.get("experimental") or {}).get("team_organization_ui_enabled", False)
+    )
     _apply_swarmflow_budget(spec_dict, team_raw.get("swarmflow_budget"))
+    # Team-level key forcing swarmflow workers into progressive exposure; the
+    # spec field is named progressive_tool on the engine side. Leader /
+    # teammate members (and, through the teammate base spec, workers) follow
+    # the top-level progressive_tool_enabled switch in config_specs instead.
+    spec_dict["progressive_tool"] = bool(spec_dict.pop("swarmflow_progressive_tool", False))
     spec_dict["leader"] = _build_leader_spec(team_raw)
+    spec_dict["member_goal"] = normalize_team_goal(team_raw.get("member_goal"), path="member_goal")
+    if spec_dict["leader"]["goal"] is not None or spec_dict["member_goal"] is not None:
+        from openjiuwen.agent_teams.schema.blueprint import LeaderSpec, TeamAgentSpec
+
+        if "goal" not in LeaderSpec.model_fields or "member_goal" not in TeamAgentSpec.model_fields:
+            raise ValueError("Team Goal requires an updated openjiuwen dependency")
+        if spec_dict["leader"]["goal"] is not None and spec_dict["leader"]["cli_agent"]:
+            raise ValueError("leader.goal is not supported for a CLI leader")
+
     spec_dict["agents"] = agents
-    spec_dict["language"] = str(config_base.get("preferred_language", "zh")).strip().lower()
+    spec_dict["language"] = _resolve_team_runtime_language()
 
     workspace_spec = _build_workspace_spec(team_raw)
     if workspace_spec is not None:
@@ -693,9 +787,15 @@ def load_team_spec_dict(
     elif "predefined_members" in spec_dict:
         spec_dict.pop("predefined_members", None)
 
-    storage_raw = team_raw.get("storage", {})
-    if storage_raw:
-        spec_dict["storage"] = _resolve_storage_config(storage_raw)
+    from jiuwenswarm.enterprise.team.runtime_storage import enterprise_team_runtime_storage
+
+    deployed = enterprise_team_runtime_storage()
+    if deployed is not None:
+        spec_dict["storage"] = deployed
+    else:
+        storage_raw = team_raw.get("storage", {})
+        if storage_raw:
+            spec_dict["storage"] = _resolve_storage_config(storage_raw)
 
     logger.info(
         "[TeamConfigLoader] team config loaded: team_name=%s, lifecycle=%s, agents=%s, predefined_members=%s",

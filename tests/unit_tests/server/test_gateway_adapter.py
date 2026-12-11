@@ -10,14 +10,15 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from agent_gateway.common.work_mode import DEFAULT_WEB_WORK_MODE
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.common.work_mode import DEFAULT_WEB_WORK_MODE
 from jiuwenswarm.server.runtime.gateway_adapter import (
     AdapterRegistry,
     ConfigAdapter,
@@ -34,6 +35,14 @@ from jiuwenswarm.server.runtime.gateway_adapter.base import (
 from jiuwenswarm.server.runtime.harmonyos.harmonyos_project import (
     HarmonyOSProjectError,
 )
+
+
+@pytest.fixture(autouse=True)
+def register_config_dependencies(monkeypatch):
+    from jiuwenswarm.common import external_providers
+    from jiuwenswarm.server.runtime.a2ui import integration
+
+    monkeypatch.setitem(external_providers._providers, "a2ui", integration)
 
 
 def _request(
@@ -71,7 +80,9 @@ async def test_workspace_upload_chunks_stay_in_injected_user_dir(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Large AgentOS uploads are routed as bounded E2A chunks, not Gateway files."""
-    from jiuwenswarm.server.runtime.gateway_adapter import workspace_file_adapter as module
+    from jiuwenswarm.server.runtime.gateway_adapter import (
+        workspace_file_adapter as module,
+    )
 
     monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(module, "is_path_within_user_dirs", lambda path: Path(path).is_relative_to(tmp_path))
@@ -107,9 +118,117 @@ async def test_workspace_upload_chunks_stay_in_injected_user_dir(
 
 
 @pytest.mark.asyncio
+async def test_upload_chunk_concurrent_same_name_does_not_clobber(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发同 target_rel_path 首块必须各自占用唯一文件（独占创建）。
+
+    重建 A1g 删除的 test_persist_media_locally_concurrent_same_name_
+    does_not_clobber 并发守护：E2A 分块路径首块的 check-then-write 竞态
+    （unique_upload_path 后非原子 open）回归时本测试必须失败。
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from jiuwenswarm.server.runtime.gateway_adapter import (
+        workspace_file_adapter as module,
+    )
+
+    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path.resolve())
+    monkeypatch.setattr(
+        module,
+        "is_path_within_user_dirs",
+        lambda path: Path(path).is_relative_to(tmp_path.resolve()),
+    )
+    adapter = WorkspaceFileAdapter()
+
+    def _first_chunk(index: int):
+        return asyncio.run(
+            adapter.handle(
+                _request(
+                    ReqMethod.FILE_UPLOAD_CHUNK,
+                    {
+                        "upload_id": f"u-{index}",
+                        "target_rel_path": "agent/sessions/s1/uploads/report.bin",
+                        "data": base64.b64encode(f"chunk-{index}".encode()).decode("ascii"),
+                        "final": True,
+                    },
+                )
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(pool.map(_first_chunk, range(16)))
+
+    assert all(resp.ok for resp in responses), [
+        resp.payload for resp in responses if not resp.ok
+    ]
+    paths = [Path(resp.payload["path"]) for resp in responses]
+    assert len(set(paths)) == 16
+    assert {path.read_bytes() for path in paths} == {
+        f"chunk-{index}".encode() for index in range(16)
+    }
+
+
+@pytest.mark.asyncio
+async def test_im_file_persist_concurrent_same_name_does_not_clobber(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发同名 IM 附件必须各自占用唯一文件（独占创建，不静默覆盖）。"""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+        lambda: tmp_path,
+    )
+    adapter = WorkspaceFileAdapter()
+
+    def _persist(index: int):
+        data = f"content-{index}".encode()
+        return asyncio.run(
+            adapter.handle(
+                _request(
+                    ReqMethod.IM_FILE_PERSIST,
+                    {
+                        "platform": "feishu",
+                        "category": "files",
+                        "filename": "report.txt",
+                        "data": base64.b64encode(data).decode("ascii"),
+                    },
+                )
+            )
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(pool.map(_persist, range(16)))
+
+    assert all(resp.ok for resp in responses)
+    paths = [Path(resp.payload["path"]) for resp in responses]
+    assert len(set(paths)) == 16
+    assert {path.read_bytes() for path in paths} == {
+        f"content-{index}".encode() for index in range(16)
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reference_only,current_content,expected_content",
+    [
+        (False, b"longer current original content", b"approved-content"),
+        (True, b"longer current original content", b"longer current original content"),
+        (True, b"x", b"x"),
+        (True, b"", b""),
+    ],
+)
 async def test_workspace_verified_download_revalidates_every_bounded_chunk(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    reference_only: bool,
+    current_content: bytes,
+    expected_content: bytes,
 ) -> None:
     from jiuwenswarm.agents.harness.common.tools.verified_download_assets import (
         VerifiedDownloadAssetOwner,
@@ -127,7 +246,8 @@ async def test_workspace_verified_download_revalidates_every_bounded_chunk(
     asset = owner.stage(
         source,
         file_name=source.name,
-        expires_at=10_000_000_000,
+        expires_at=0 if reference_only else 10_000_000_000,
+        reference_only=reference_only,
     )
     manager = WebFileDownloadManager("s" * 32, asset_owner=owner)
     monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
@@ -137,6 +257,7 @@ async def test_workspace_verified_download_revalidates_every_bounded_chunk(
         session_id="current-session",
     )
     adapter = WorkspaceFileAdapter()
+    source.write_bytes(current_content)
 
     first = await adapter.handle(
         _request(
@@ -145,9 +266,22 @@ async def test_workspace_verified_download_revalidates_every_bounded_chunk(
         )
     )
     assert first.ok is True
-    assert base64.b64decode(first.payload["data_base64"]) == b"approved"
+    assert base64.b64decode(first.payload["data_base64"]) == expected_content[:8]
     assert first.payload["name"] == source.name
-    assert first.payload["size"] == len(b"approved-content")
+    assert first.payload["size"] == len(expected_content)
+    tail = await adapter.handle(_request(
+        ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK,
+        {"token": token, "offset": max(0, len(expected_content) - 3), "limit": 8},
+    ))
+    assert tail.ok
+    assert base64.b64decode(tail.payload["data_base64"]) == expected_content[-3:]
+    assert tail.payload["eof"] is True
+    past_end = await adapter.handle(_request(
+        ReqMethod.FILE_DOWNLOAD_VERIFIED_CHUNK,
+        {"token": token, "offset": len(expected_content) + 1, "limit": 8},
+    ))
+    assert not past_end.ok
+    assert past_end.payload["code"] == "BAD_REQUEST"
 
     owner.revoke(asset)
     rejected = await adapter.handle(
@@ -158,6 +292,7 @@ async def test_workspace_verified_download_revalidates_every_bounded_chunk(
     )
     assert rejected.ok is False
     assert rejected.payload["code"] == "FORBIDDEN"
+    assert source.read_bytes() == current_content
 
 
 @pytest.mark.asyncio
@@ -198,6 +333,14 @@ def patched_sessions(monkeypatch: pytest.MonkeyPatch):
 
 
 class TestSessionAdapter:
+    @pytest.fixture(autouse=True)
+    def checkpoint_store(self, monkeypatch):
+        """Session cleanup owns its checkpoint state, including the real release hook."""
+        from openjiuwen.core.session.checkpointer import CheckpointerFactory
+        from openjiuwen.core.session.checkpointer.inmemory import InMemoryCheckpointer
+
+        monkeypatch.setattr(CheckpointerFactory, "_default_checkpointer", InMemoryCheckpointer())
+
     async def test_history_list_turns_is_handled_as_session_rpc(self, monkeypatch) -> None:
         from jiuwenswarm.agents.harness.common import session_ops_service
 
@@ -312,9 +455,26 @@ class TestSessionAdapter:
 
     async def test_get_metadata(self, monkeypatch) -> None:
         """session.get_metadata：OK 返回 metadata；不存在返回 NOT_FOUND（与 Web fallback 语义一致）。"""
+        captured: dict[str, object] = {}
+
+        def _read(sid, cache_bust=False, *, enable_writeback=True):
+            captured["sid"] = sid
+            captured["cache_bust"] = cache_bust
+            captured["enable_writeback"] = enable_writeback
+            return {"session_id": sid, "mode": "agent", "model": "m1"}
+
+        async def _not_paused(_sid: str) -> bool:
+            return False
+
+        # GET_METADATA stays on SessionAdapter (live PAUSED OR into is_paused),
+        # not session_repository — patch the adapter import.
         monkeypatch.setattr(
-            "jiuwenswarm.server.control.repositories.session_repository.get_session_metadata",
-            lambda sid, cache_bust=False: {"session_id": sid, "mode": "agent", "model": "m1"},
+            "jiuwenswarm.server.runtime.gateway_adapter.session_adapter.get_session_metadata",
+            _read,
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.agents.harness.team.team_manager.is_team_session_paused",
+            _not_paused,
         )
         resp = await SessionAdapter().handle(
             _request(ReqMethod.SESSION_GET_METADATA, {"session_id": "sess-1"})
@@ -322,10 +482,17 @@ class TestSessionAdapter:
         assert resp.ok is True
         assert resp.payload["session_id"] == "sess-1"
         assert resp.payload["model"] == "m1"
+        assert resp.payload["is_paused"] is False
+        assert captured["cache_bust"] is True
+        # Adapter path always uses default writeback; enable_writeback param is Front-only.
+        assert captured["enable_writeback"] is True
+
+        def _empty(sid, cache_bust=False, *, enable_writeback=True):
+            return {}
 
         monkeypatch.setattr(
-            "jiuwenswarm.server.control.repositories.session_repository.get_session_metadata",
-            lambda sid, cache_bust=False: {},
+            "jiuwenswarm.server.runtime.gateway_adapter.session_adapter.get_session_metadata",
+            _empty,
         )
         resp = await SessionAdapter().handle(
             _request(ReqMethod.SESSION_GET_METADATA, {"session_id": "missing"})
@@ -371,6 +538,32 @@ class TestSessionAdapter:
         )
         assert resp.ok is True
         assert resp.payload == {"pinned": True, "pin_order": 3}
+
+    async def test_pin_rejection_maps_to_forbidden(self, monkeypatch) -> None:
+        """置顶被服务端拒绝时必须映射为 FORBIDDEN，而不是 INTERNAL_ERROR。
+
+        走 ``SessionAdapter.handle`` 的真实分发（委托
+        ``session_repository.handle_pin``），确认前端能按错误码展示专门提示，
+        而不是退化成通用失败文案。
+        """
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            SessionPinRejection,
+        )
+
+        def reject(sid, pinned):
+            raise SessionPinRejection(
+                "cron execution session without cron_id cannot be pinned"
+            )
+
+        monkeypatch.setattr(
+            "jiuwenswarm.server.control.repositories.session_repository.set_session_pinned",
+            reject,
+        )
+        resp = await SessionAdapter().handle(
+            _request(ReqMethod.SESSION_PIN, {"session_id": "sess-1", "pinned": True})
+        )
+        assert resp.ok is False
+        assert resp.payload["code"] == "FORBIDDEN"
 
     async def test_color_set(self, monkeypatch) -> None:
         """查询模式返回当前色值；非法色值拒绝（白名单与 TUI 一致）。"""
@@ -422,6 +615,7 @@ class TestSessionAdapter:
         """
         evict_calls: list[dict] = []
         metadata_reads: list[bool] = []
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
             lambda sid, cache_bust=False: (
@@ -439,6 +633,38 @@ class TestSessionAdapter:
         assert resp.payload["code"] == "AGENT_UNAVAILABLE"
         assert evict_calls == []
         assert metadata_reads == [True]
+
+    async def test_enterprise_offline_team_delete_purges_by_session(self, monkeypatch) -> None:
+        purged: list[dict] = []
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+        monkeypatch.setenv("GATEWAY_DB_TYPE", "mysql")
+        monkeypatch.setenv("GATEWAY_DB_HOST", "127.0.0.1")
+        monkeypatch.setenv("GATEWAY_DB_PORT", "3306")
+        monkeypatch.setenv("GATEWAY_DB_USER", "team")
+        monkeypatch.setenv("GATEWAY_DB_PASSWORD", "team")
+        monkeypatch.setenv("GATEWAY_DB_NAME", "team")
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+            lambda sid, cache_bust=False: {"mode": "team"},
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.enterprise.team.session_cleanup.purge_team_for_deleted_session",
+            lambda **kwargs: purged.append(kwargs),
+        )
+        resp = await SessionAdapter().handle(
+            _request(
+                ReqMethod.SESSION_DELETE,
+                {"session_id": "sess-team-1", "user_id": "user-1"},
+                user_id="user-1",
+            )
+        )
+        assert resp.ok is False
+        assert resp.payload["code"] == "AGENT_UNAVAILABLE"
+        assert purged == [{
+            "session_id": "sess-team-1",
+            "owner_user_id": "user-1",
+            "require_owner": True,
+        }]
 
     async def test_session_delete_missing_offline_returns_runtime_result_without_evict(
         self, monkeypatch, tmp_path,
@@ -486,10 +712,10 @@ class TestSessionAdapter:
 
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-            lambda: affinity_enabled,
+            lambda *_args, **_kwargs: affinity_enabled,
         )
         runtime = object()
-        def get_runtime():
+        def get_runtime(*_args, **_kwargs):
             assert affinity_enabled, "OFF must not look up or create KVC runtime"
             return runtime
         monkeypatch.setattr(
@@ -509,6 +735,9 @@ class TestSessionAdapter:
         )
 
         class _Session:
+            async def release(self):
+                return True
+
             async def release_kvc(self):
                 evict_calls.append(
                     {
@@ -578,6 +807,9 @@ class TestSessionAdapter:
         )
 
         class _Session:
+            async def release(self):
+                return True
+
             async def release_kvc(self):
                 return True
 
@@ -614,6 +846,9 @@ class TestSessionAdapter:
         )
 
         class _Session:
+            async def release(self):
+                return True
+
             async def release_kvc(self):
                 return True
 
@@ -759,6 +994,191 @@ class TestWorkspaceFileAdapter:
         assert resp.ok is True
         assert resp.payload["files"][0]["path"] == str(tmp_path / "y.txt")
 
+    async def test_import_url_rejects_local_url_and_path_traversal(self, monkeypatch, tmp_path) -> None:
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path / "workspace",
+        )
+        outside = tmp_path / "outside.txt"
+        outside.write_text("do-not-overwrite", encoding="utf-8")
+        for item in (
+            {"url": "file:///etc/passwd", "name": "local.txt"},
+            {"url": "http://127.0.0.1/secret", "name": "private.txt"},
+            {"url": "https://example.com/payload", "name": str(outside)},
+            {"url": "https://example.com/payload", "name": "../../outside.txt"},
+            {"url": "https://example.com/payload", "name": "..\\outside.txt"},
+        ):
+            with pytest.raises(ValueError):
+                _import_url_file(item, overwrite=True)
+        assert outside.read_text(encoding="utf-8") == "do-not-overwrite"
+        assert not (tmp_path / "workspace").exists()
+
+    async def test_import_url_rechecks_redirect_and_cleans_failed_download(self, monkeypatch, tmp_path) -> None:
+        import socket
+        import urllib.error
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))],
+        )
+
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path / "workspace",
+        )
+
+        class Response:
+            def __init__(self, url: str):
+                self.url = url
+                self.read_once = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size: int):
+                if self.read_once:
+                    return b""
+                self.read_once = True
+                return b"partial"
+
+        class Opener:
+            def open(self, request, timeout):
+                if "redirect" in request.full_url:
+                    error = urllib.error.HTTPError(
+                        request.full_url, 302, "redirect", {"Location": "file:///etc/passwd"}, None,
+                    )
+                    for handler in safe_handlers:
+                        if isinstance(handler, urllib.request.HTTPRedirectHandler):
+                            handler.redirect_request(
+                                request, None, error.code, error.msg, error.headers,
+                                error.headers["Location"],
+                            )
+                    raise error
+                response = Response(request.full_url)
+                return response
+
+        safe_handlers = []
+        monkeypatch.setattr(
+            "urllib.request.build_opener",
+            lambda *handlers: safe_handlers.extend(handlers) or Opener(),
+        )
+        with pytest.raises(ValueError):
+            _import_url_file({"url": "https://example.com/redirect", "name": "redirect.txt"})
+        redirect_handler = next(
+            handler for handler in safe_handlers
+            if isinstance(handler, urllib.request.HTTPRedirectHandler)
+        )
+        with pytest.raises(ValueError):
+            redirect_handler.redirect_request(
+                urllib.request.Request("https://example.com/start"),
+                None, 302, "redirect", {}, "file:///etc/passwd",
+            )
+        with pytest.raises(ValueError):
+            _import_url_file({"url": "https://example.com/redirect", "name": "redirect.txt"})
+        assert not (tmp_path / "workspace" / "redirect.txt").exists()
+        result = _import_url_file({"url": "https://example.com/file.txt", "name": "ok.txt"})
+        assert result["size"] == 7
+        assert (tmp_path / "workspace" / "ok.txt").read_bytes() == b"partial"
+
+    @staticmethod
+    def _install_fake_url_download(monkeypatch, workspace: Path, chunks: list) -> None:
+        """Route ``_import_url_file`` to a fake public host and canned chunks."""
+        import socket
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))],
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: workspace,
+        )
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size: int):
+                if not chunks:
+                    return b""
+                chunk = chunks.pop(0)
+                if isinstance(chunk, Exception):
+                    raise chunk
+                return chunk
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: Opener())
+
+    async def test_import_url_overwrite_replaces_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=True 替换同名文件，且不残留临时文件。"""
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"replaced"])
+
+        result = _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+
+        assert result["path"] == str(workspace / "data.txt")
+        assert (workspace / "data.txt").read_bytes() == b"replaced"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+    async def test_import_url_overwrite_failure_keeps_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=True 下载失败时保留原文件，只清理本次创建的临时文件。"""
+        import urllib.error
+
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"partial", OSError("connection reset")])
+
+        with pytest.raises(OSError):
+            _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+        class OfflineOpener:
+            def open(self, request, timeout):
+                raise urllib.error.URLError("offline")
+
+        monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: OfflineOpener())
+        with pytest.raises(urllib.error.URLError):
+            _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+    async def test_import_url_without_overwrite_keeps_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=False 遇到同名文件时改用唯一后缀，不删除已有文件。"""
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"second"])
+
+        result = _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"})
+
+        assert result["filename"] == "data-1.txt"
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert (workspace / "data-1.txt").read_bytes() == b"second"
+
     async def test_im_file_persist(self, monkeypatch, tmp_path) -> None:
         """IM 附件落盘注入目录；非法 base64 拒绝（决策 D6）。"""
         import base64 as _b64
@@ -883,6 +1303,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 
@@ -1228,6 +1652,7 @@ async def test_config_adapter_keeps_browser_config_in_agentserver_directory(monk
 
     current = {"browser": {"chrome_path": "/agent/chrome", "headless": False}}
     updates: list[dict] = []
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.setattr(config_module, "get_config", lambda: current)
     monkeypatch.setattr(config_module, "update_browser_in_config", lambda payload: updates.append(payload))
     adapter = ConfigAdapter()
@@ -1237,7 +1662,12 @@ async def test_config_adapter_keeps_browser_config_in_agentserver_directory(monk
         _request(ReqMethod.PATH_SET, {"chrome_path": "/agent/new-chrome", "headless": True})
     )
 
-    assert got.payload == {"chrome_path": "/agent/chrome", "headless": False}
+    assert got.payload == {
+        "chrome_path": "/agent/chrome", "headless": False, "decision_mode": "llm",
+        "decision_provider": "typesafe", "jev_key_configured": False,
+        "decision_model": "jev-1.13.0", "decision_api_base": "https://api.typesafe.ai/v1",
+        "decision_display_name": "",
+    }
     assert updates == [{"chrome_path": "/agent/new-chrome", "headless": True}]
     assert changed.metadata["config_changed"] is True
     assert changed.metadata["browser_runtime_restart"] is True
@@ -1255,12 +1685,19 @@ async def test_config_adapter_resolves_platform_browser_path_for_runtime_restart
         }
     }
     monkeypatch.setattr(config_module, "get_config", lambda: current)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
 
     response = await ConfigAdapter().handle(_request(ReqMethod.PATH_GET))
 
     assert response.payload == {
         "chrome_path": "/agent/chrome",
         "headless": True,
+        "decision_mode": "llm",
+        "decision_provider": "typesafe",
+        "jev_key_configured": False,
+        "decision_model": "jev-1.13.0",
+        "decision_api_base": "https://api.typesafe.ai/v1",
+        "decision_display_name": "",
     }
 
 
@@ -1279,6 +1716,244 @@ async def test_config_adapter_resolves_env_browser_path_for_runtime_restart(monk
     response = await ConfigAdapter().handle(_request(ReqMethod.PATH_GET))
 
     assert response.payload["chrome_path"] == "/agent/chrome"
+
+
+def _browser_writes(monkeypatch, current: dict) -> list[tuple[str, object]]:
+    from jiuwenswarm.common import config as config_module
+
+    writes: list[tuple[str, object]] = []
+    monkeypatch.setattr(config_module, "get_config", lambda: current)
+    monkeypatch.setattr(config_module, "update_browser_in_config", lambda p: writes.append(("browser", p)))
+    monkeypatch.setattr(config_module, "update_browser_decision_in_config", lambda u: writes.append(("decision", u)))
+    return writes
+
+
+def _set(**decision) -> AgentRequest:
+    return _request(ReqMethod.PATH_SET, {"chrome_path": "", "headless": True, **decision})
+
+
+_BROWSER = ("browser", {"chrome_path": "", "headless": True})
+_JEV_CONFIG = {"browser": {"decision": {"mode": "llm", "provider": "openrouter", "api_key_env": "TEST_JEV_UI_KEY"}}}
+_requires_jev = pytest.mark.skipif(
+    importlib.util.find_spec("openjiuwen.harness.tools.browser_move.decision") is None,
+    reason="installed openjiuwen has no Jev decision support",
+)
+
+
+@pytest.mark.asyncio
+async def test_config_adapter_reports_the_jev_setup_but_never_the_key(monkeypatch) -> None:
+    """The Browser settings page shows what the next browser task will use; the key stays server-side."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-secret-value")
+    _browser_writes(monkeypatch, {"browser": {"decision": {"mode": "shadow", "provider": "openrouter"}}})
+    response = await ConfigAdapter().handle(_request(ReqMethod.PATH_GET))
+    assert response.payload["decision_mode"] == "shadow"
+    assert response.payload["decision_provider"] == "openrouter"
+    assert response.payload["jev_key_configured"] is True
+    assert "synthetic-secret-value" not in repr(response.payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decision",
+    [{"decision_mode": "shadow"}, {"decision_mode": "hybrid"}, {"decision_mode": "turbo"}, {"decision_provider": "x"}],
+)
+async def test_config_adapter_refuses_jev_settings_that_cannot_run(monkeypatch, decision) -> None:
+    """Without a key (or with an unknown value) Jev would fail at every step: refuse and write nothing."""
+    monkeypatch.delenv("TEST_JEV_UI_KEY", raising=False)
+    writes = _browser_writes(monkeypatch, _JEV_CONFIG)
+    response = await ConfigAdapter().handle(_set(**decision))
+    assert response.ok is False and response.payload["code"] == "BAD_REQUEST"
+    assert writes == []
+
+
+@_requires_jev
+@pytest.mark.asyncio
+async def test_config_adapter_switches_to_jev_when_its_key_is_set(monkeypatch) -> None:
+    monkeypatch.setenv("TEST_JEV_UI_KEY", "synthetic-not-used")
+    writes = _browser_writes(monkeypatch, _JEV_CONFIG)
+    response = await ConfigAdapter().handle(_set(decision_mode="hybrid", decision_provider="openrouter"))
+    assert response.ok is True
+    assert writes == [_BROWSER, ("decision", {"mode": "hybrid"})]
+    assert response.metadata["browser_runtime_restart"] is True
+
+
+@_requires_jev
+@pytest.mark.asyncio
+async def test_config_adapter_provider_switch_writes_that_providers_endpoint(monkeypatch) -> None:
+    """TypeSafe must not keep OpenRouter's model and endpoint, and needs its own key."""
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    writes = _browser_writes(monkeypatch, {"browser": {"decision": {"mode": "hybrid", "provider": "openrouter"}}})
+    refused = await ConfigAdapter().handle(_set(decision_mode="hybrid", decision_provider="typesafe"))
+    assert refused.ok is False and "TYPESAFE_API_KEY" in refused.payload["error"] and writes == []
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-not-used")
+    response = await ConfigAdapter().handle(_set(decision_mode="hybrid", decision_provider="typesafe"))
+    assert response.ok is True
+    assert writes[-1] == (
+        "decision",
+        {
+            "provider": "typesafe",
+            "model": "jev-1.13.0",
+            "api_base": "https://api.typesafe.ai/v1",
+            "api_key_env": "TYPESAFE_API_KEY",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_config_adapter_switches_back_to_llm_without_a_key(monkeypatch) -> None:
+    """Turning Jev off must always work, even after its key was removed."""
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    writes = _browser_writes(monkeypatch, {"browser": {"decision": {"mode": "hybrid"}}})
+    response = await ConfigAdapter().handle(_set(decision_mode="llm"))
+    assert response.ok is True
+    assert writes[-1] == ("decision", {"mode": "llm"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["LLM", " llm ", "typo"])
+async def test_config_adapter_repairs_unrecognized_saved_decision_mode(monkeypatch, mode) -> None:
+    writes = _browser_writes(monkeypatch, {"browser": {"decision": {"mode": mode}}})
+    response = await ConfigAdapter().handle(_set(decision_mode="llm"))
+    assert response.ok is True
+    assert response.payload["decision_mode"] == "llm"
+    assert writes == [_BROWSER, ("decision", {"mode": "llm"})]
+
+
+@pytest.mark.asyncio
+async def test_config_adapter_unrelated_save_works_while_the_jev_key_is_missing(monkeypatch) -> None:
+    """The page resends its whole state; changing the Chrome path must not trip the Jev check."""
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    writes = _browser_writes(monkeypatch, {"browser": {"decision": {"mode": "hybrid"}}})
+    response = await ConfigAdapter().handle(_set(decision_mode="hybrid", decision_provider="typesafe"))
+    assert response.ok is True and writes == [_BROWSER]
+
+
+@pytest.mark.asyncio
+async def test_config_adapter_leaves_the_decision_alone_for_older_clients(monkeypatch) -> None:
+    writes = _browser_writes(monkeypatch, {"browser": {"decision": {"mode": "hybrid"}}})
+    response = await ConfigAdapter().handle(_set())
+    assert response.ok is True and response.payload["decision_mode"] == "hybrid"
+    assert writes == [_BROWSER]
+
+
+def test_saving_decision_fields_keeps_the_rest_of_the_jev_settings(tmp_path, monkeypatch) -> None:
+    from jiuwenswarm.common import config as config_module
+
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "browser:\n  headless: false\n  decision:\n    mode: llm # keep me\n"
+        "    provider: openrouter\n    min_confidence: 0.55\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_YAML_PATH", path)
+    config_module.update_browser_decision_in_config({"mode": "hybrid", "display_name": "My Jev"})
+    saved = path.read_text(encoding="utf-8")
+    assert "mode: hybrid" in saved and "provider: openrouter" in saved
+    assert "min_confidence: 0.55" in saved and "headless: false" in saved
+    assert "display_name: My Jev" in saved
+
+
+
+def test_jev_provider_defaults_match_openjiuwen() -> None:
+    """jiuwenswarm writes these on a provider switch; they must equal what openjiuwen would pick."""
+    decision = pytest.importorskip("openjiuwen.harness.tools.browser_move.decision")
+    from jiuwenswarm.common.browser_config import JEV_PROVIDER_DEFAULTS
+
+    for provider, defaults in JEV_PROVIDER_DEFAULTS.items():
+        if provider == "custom":
+            continue
+        resolved = decision.BrowserDecisionConfig(provider=provider)
+        assert {k: getattr(resolved, k) for k in defaults} == defaults
+
+
+@_requires_jev
+@pytest.mark.asyncio
+async def test_jev_credential_save_read_and_provider_switch(monkeypatch, tmp_path):
+    from jiuwenswarm.common import config as config_module
+    from jiuwenswarm.common.config_panel import config_set_handlers as handlers
+
+    current = {"browser": {"decision": {"mode": "hybrid", "provider": "openrouter"}}}
+    monkeypatch.setenv("TYPESAFE_API_KEY", "")
+    monkeypatch.setattr(config_module, "get_config", lambda: current)
+    monkeypatch.setattr(handlers, "get_config", lambda: current)
+    monkeypatch.setattr(handlers, "get_config_raw", lambda: current)
+    monkeypatch.setattr(handlers, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(handlers, "_get_crypto_provider", lambda: None)
+    monkeypatch.setattr(config_module, "update_browser_in_config", lambda updates: current["browser"].update(updates))
+    monkeypatch.setattr(
+        config_module, "update_browser_decision_in_config", lambda updates: current["browser"]["decision"].update(updates)
+    )
+    adapter = ConfigAdapter()
+    credentials = {"jev_typesafe_api_key": "synthetic-provider-key"}
+    saved = await adapter.handle(_request(ReqMethod.CONFIG_SAVE_ALL, {"config": credentials}))
+    assert saved.ok
+    assert current["browser"]["decision"]["provider"] == "openrouter"
+    assert "synthetic-provider-key" not in repr(saved.payload)
+    read = await adapter.handle(_request(ReqMethod.CONFIG_GET))
+    assert read.payload["jev_typesafe_api_key"] == "synthetic-provider-key"
+    switched = await adapter.handle(_set(decision_mode="hybrid", decision_provider="typesafe"))
+    assert switched.ok and switched.payload["decision_provider"] == "typesafe"
+    assert switched.payload["jev_key_configured"] is True
+    assert "synthetic-provider-key" not in repr(switched.payload)
+    assert current["browser"]["decision"]["api_key_env"] == "TYPESAFE_API_KEY"
+
+
+@_requires_jev
+@pytest.mark.asyncio
+async def test_custom_jev_model_and_endpoint_round_trip_through_front(monkeypatch, tmp_path):
+    from jiuwenswarm.common import config as config_module
+    from jiuwenswarm.common.config_panel import config_set_handlers as handlers
+    from jiuwenswarm.server.control import config_service
+
+    current = {"browser": {"decision": {"mode": "hybrid", "provider": "typesafe"}}}
+    monkeypatch.setenv("JEV_CUSTOM_API_KEY", "")
+    monkeypatch.setattr(config_module, "get_config", lambda: current)
+    monkeypatch.setattr(handlers, "get_config", lambda: current)
+    monkeypatch.setattr(handlers, "get_config_raw", lambda: current)
+    monkeypatch.setattr(handlers, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(handlers, "_get_crypto_provider", lambda: None)
+    monkeypatch.setattr(config_service, "_read_raw_config", lambda: current)
+    monkeypatch.setattr(config_service, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(config_module, "update_browser_in_config", lambda u: current["browser"].update(u))
+    monkeypatch.setattr(
+        config_module, "update_browser_decision_in_config", lambda u: current["browser"]["decision"].update(u)
+    )
+    adapter = ConfigAdapter()
+    saved = await adapter.handle(_request(ReqMethod.CONFIG_SAVE_ALL, {
+        "config": {"jev_custom_api_key": "synthetic-custom-key"},
+    }))
+    assert saved.ok
+    changed = await adapter.handle(_set(
+        decision_provider="custom", decision_model="jev-preview",
+        decision_api_base="https://jev.example.test/v1",
+        decision_display_name="Custom Jev",
+    ))
+    assert changed.ok
+    # Simulate a Front process whose environment predates Runtime's credential write.
+    monkeypatch.setenv("JEV_CUSTOM_API_KEY", "")
+    reopened = await config_service.handle_config_request(_request(ReqMethod.PATH_GET))
+    assert reopened.payload == changed.payload
+    assert reopened.payload["decision_provider"] == "custom"
+    assert reopened.payload["decision_model"] == "jev-preview"
+    assert reopened.payload["decision_api_base"] == "https://jev.example.test/v1"
+    assert reopened.payload["decision_display_name"] == "Custom Jev"
+    assert current["browser"]["decision"]["display_name"] == "Custom Jev"
+    assert reopened.payload["jev_key_configured"] is True
+    assert "synthetic-custom-key" not in repr(reopened.payload)
+    keys = await config_service.handle_config_request(_request(ReqMethod.CONFIG_GET))
+    assert keys.payload["jev_custom_api_key"] == "synthetic-custom-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_base", ["", "http://example.test", "https://user:pass@example.test", []])
+async def test_invalid_custom_jev_endpoint_does_not_write(monkeypatch, api_base):
+    writes = _browser_writes(monkeypatch, _JEV_CONFIG)
+    response = await ConfigAdapter().handle(_set(
+        decision_provider="custom", decision_api_base=api_base, decision_model="jev-preview",
+    ))
+    assert response.ok is False
+    assert writes == []
 
 
 class TestBuildErrorResponse:
@@ -1300,3 +1975,37 @@ class TestParseIntParam:
         assert parse_int_param({"limit": "abc"}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({"limit": True}, "limit", 20, minimum=1, maximum=200) == 20
         assert parse_int_param({}, "limit", 20, minimum=1, maximum=200) == 20
+
+
+@pytest.mark.asyncio
+async def test_owner_scopes_set_triggers_async_reload_callback(tmp_path, monkeypatch) -> None:
+    """A5 review 回归：SET 分支的 reload 回调链路（inspect 缺失曾致 NameError）。
+
+    ConfigAdapter 生产装配恒带 on_config_saved（_reload_after_config_save 为
+    async）——该路径此前无任何测试覆盖，NameError 逃逸到线上才被发现。
+    """
+    reload_calls: list[tuple[list[str], dict]] = []
+
+    async def on_config_saved(updated_keys=None, *, env_updates=None, config_payload=None, reload_options=None):
+        reload_calls.append((list(updated_keys or []), dict(reload_options or {})))
+        return True
+
+    # handler 内惰性导入，patch 源模块（config_adapter 不是属性宿主）
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.update_permissions_owner_scopes_in_config",
+        lambda scopes, guidance: None,
+    )
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+
+    adapter = ConfigAdapter(on_config_saved=on_config_saved)
+
+    response = await adapter.handle(
+        _request(
+            ReqMethod.PERMISSIONS_OWNER_SCOPES_SET,
+            {"owner_scopes": {"tool_edit": "allow"}, "deny_guidance_message": "x"},
+        )
+    )
+
+    assert response.ok is True
+    assert response.payload["applied_without_restart"] is True
+    assert reload_calls == [(["permissions"], {"reload_scopes": ["permissions"]})]

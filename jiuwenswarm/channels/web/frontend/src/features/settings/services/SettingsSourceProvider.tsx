@@ -1,19 +1,40 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loading } from '../../../components/ui';
 import type { SettingValue, SettingsSource } from '../registry/types';
+import { useMultimodalSettings } from './useMultimodalSettings';
+import { MULTIMODAL_CAPABILITIES, multimodalModelOptions, type MultimodalCapability } from './multimodalSettings';
 import { useSettingsServices } from './SettingsServicesProvider';
 import { serializeConfigSettingValue } from './settingsSourceContract';
 import { useSettingsConfig } from './useSettingsConfig';
+import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../desktopBrowserDisplay';
+import { usePersonalContextStore } from '../../../stores/personalContextStore';
+import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
+import { PersonalContextVisionSettings, personalContextVisionModelOptions } from './personalContextVisionSettings';
+import { useSessionStore } from '../../../stores/sessionStore';
+
+export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
+  loading?: boolean;
+  optionsFor?: (key: string) => readonly SettingsSourceOption[];
+  feedbackFor?: (key: string) => { message: string; error?: boolean } | undefined;
+  requiresConfiguration?: (key: string) => boolean;
   values: Readonly<Record<string, unknown>>;
   savingKeys: ReadonlySet<string>;
-  save: (updates: Record<string, SettingValue>, operation: string) => Promise<unknown>;
+  save: (
+    updates: Record<string, SettingValue>,
+    operation: string,
+    options?: { optimistic?: boolean },
+  ) => Promise<unknown>;
   patchLocal: (updates: Record<string, unknown>) => void;
 };
 
 const SettingsSourceContext = createContext<SettingsSourceController | null>(null);
+
+export function SettingsControllerProvider({ value, children }: { value: SettingsSourceController; children: ReactNode }) {
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+}
 
 export function useSettingsSource(): SettingsSourceController {
   const value = useContext(SettingsSourceContext);
@@ -37,25 +58,31 @@ function ConfigSourceProvider({ children }: { children: ReactNode }) {
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const save = useCallback(
-    async (updates: Record<string, SettingValue>, operation: string) => {
+    async (updates: Record<string, SettingValue>, operation: string, options?: { optimistic?: boolean }) => {
       const serialized = Object.fromEntries(
         Object.entries(updates).map(([key, value]) => [key, serializeConfigSettingValue(value)]),
       );
       const keys = Object.keys(serialized);
       const previous = Object.fromEntries(keys.map((key) => [key, config[key]]));
       setSavingKeys((current) => addSavingKeys(current, keys));
-      setConfig((current) => ({ ...current, ...serialized }));
+      const optimistic = options?.optimistic !== false;
+      const visible = { ...serialized };
+      delete visible.moa_jev_api_key;
+      delete visible.moa_jev_api_key_clear;
+      if (optimistic) setConfig((current) => ({ ...current, ...visible }));
       try {
         return await saveConfig(serialized, operation);
       } catch (saveError) {
-        setConfig((current) => {
-          const next = { ...current };
-          keys.forEach((key) => {
-            if (previous[key] === undefined) delete next[key];
-            else next[key] = previous[key];
+        if (optimistic) {
+          setConfig((current) => {
+            const next = { ...current };
+            Object.keys(visible).forEach((key) => {
+              if (previous[key] === undefined) delete next[key];
+              else next[key] = previous[key];
+            });
+            return next;
           });
-          return next;
-        });
+        }
         throw saveError;
       } finally {
         setSavingKeys((current) => removeSavingKeys(current, keys));
@@ -87,15 +114,38 @@ function ConfigSourceProvider({ children }: { children: ReactNode }) {
   return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
 }
 
+type BrowserDecisionMode = 'llm' | 'shadow' | 'hybrid';
+type BrowserDecisionProvider = 'openrouter' | 'typesafe' | 'custom';
+
 type BrowserSettingsState = {
   chrome_path: string;
   headless: boolean;
+  decision_mode: BrowserDecisionMode;
+  decision_provider: BrowserDecisionProvider;
+  decision_model: string;
+  decision_display_name: string;
+  decision_api_base: string;
+  // Read-only: path.get reports whether the provider's key is set, never the key.
+  jev_key_configured: boolean;
 };
+
+const BROWSER_DECISION_MODES: readonly unknown[] = ['llm', 'shadow', 'hybrid'];
+const BROWSER_DECISION_PROVIDERS: readonly unknown[] = ['openrouter', 'typesafe', 'custom'];
 
 function normalizeBrowserState(value: Record<string, unknown> | undefined): BrowserSettingsState {
   return {
     chrome_path: typeof value?.chrome_path === 'string' ? value.chrome_path : '',
     headless: value?.headless === undefined ? true : value.headless === true,
+    decision_mode: BROWSER_DECISION_MODES.includes(value?.decision_mode)
+      ? (value?.decision_mode as BrowserDecisionMode)
+      : 'llm',
+    decision_provider: BROWSER_DECISION_PROVIDERS.includes(value?.decision_provider)
+      ? (value?.decision_provider as BrowserDecisionProvider)
+      : 'typesafe',
+    jev_key_configured: value?.jev_key_configured === true,
+    decision_model: typeof value?.decision_model === 'string' ? value.decision_model : '',
+    decision_display_name: typeof value?.decision_display_name === 'string' ? value.decision_display_name : '',
+    decision_api_base: typeof value?.decision_api_base === 'string' ? value.decision_api_base : '',
   };
 }
 
@@ -114,11 +164,15 @@ function BrowserSourceProvider({ children }: { children: ReactNode }) {
       return undefined;
     }
     const id = ++requestId.current;
+    const displayRevision = browserDisplayRevision();
     setLoading(true);
     setError('');
     void request<Record<string, unknown>>('path.get')
       .then((payload) => {
-        if (id === requestId.current) setValues(normalizeBrowserState(payload));
+        if (id === requestId.current) {
+          setValues(normalizeBrowserState(payload));
+          void applyBrowserDisplaySettings(payload, displayRevision);
+        }
       })
       .catch((loadError) => {
         if (id === requestId.current)
@@ -142,9 +196,16 @@ function BrowserSourceProvider({ children }: { children: ReactNode }) {
       setSavingKeys((current) => addSavingKeys(current, keys));
       try {
         const result = await saveQueue.enqueue(operation, () =>
-          request<Record<string, unknown>>('path.set', next, { timeoutMs: 600_000 }),
+          request<Record<string, unknown>>('path.set', {
+            ...next,
+            // Only the Jev dialog edits these fields; unrelated saves must not reset them.
+            decision_model: updates.decision_model,
+            decision_display_name: updates.decision_display_name,
+            decision_api_base: updates.decision_api_base,
+          }, { timeoutMs: 600_000 }),
         );
         setValues((current) => normalizeBrowserState({ ...current, ...result }));
+        await applyBrowserDisplaySettings(result);
         return result;
       } catch (saveError) {
         setValues((current) =>
@@ -224,9 +285,94 @@ function LocaleSourceProvider({ children }: { children: ReactNode }) {
   return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
 }
 
+function MultimodalSourceProvider({ children }: { children: ReactNode }) {
+  const { snapshot, store } = useMultimodalSettings();
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const values = useMemo(() => Object.fromEntries(MULTIMODAL_CAPABILITIES.flatMap((tool) => [
+    [`${tool}_enabled`, snapshot?.tools[tool].enabled ?? false],
+    [`${tool}_model_id`, snapshot?.tools[tool].model_id ?? ''],
+  ])), [snapshot]);
+  const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    // A row writes one tool. Binding and enabled are submitted together when
+    // present; the server owns automatic selection, confirmation and projection.
+    const tool = MULTIMODAL_CAPABILITIES.find((id) => `${id}_enabled` in updates || `${id}_model_id` in updates);
+    if (!tool) throw new Error('Unknown multimodal setting');
+    const params: Record<string, unknown> = { tool_id: tool };
+    if (`${tool}_enabled` in updates) params.enabled = updates[`${tool}_enabled`];
+    if (`${tool}_model_id` in updates) params.model_id = updates[`${tool}_model_id`];
+    const keys = [`${tool}_enabled`, `${tool}_model_id`];
+    setSavingKeys((current) => addSavingKeys(current, keys));
+    try {
+      return await store.write('tools.update', params);
+    } finally {
+      setSavingKeys((current) => removeSavingKeys(current, keys));
+    }
+  }, [store]);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values,
+    savingKeys: snapshot ? savingKeys : new Set(Object.keys(values)),
+    save,
+    patchLocal: () => undefined,
+    requiresConfiguration: (key) => !snapshot?.tools[key.replace(/_enabled$/, '') as MultimodalCapability]?.model_id,
+    optionsFor: (key) => {
+      const tool = key.replace(/_model_id$/, '') as MultimodalCapability;
+      return multimodalModelOptions(snapshot?.models ?? [], tool);
+    },
+  }), [save, savingKeys, snapshot, values]);
+  return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
+}
+
+function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const { request, isConnected } = useSettingsServices();
+  const models = useSessionStore((state) => state.chatAvailableModels);
+  const store = useMemo(() => new PersonalContextVisionSettings(request), [request]);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  useEffect(() => { if (isConnected) void store.load(); }, [isConnected, store]);
+  const config = usePersonalContextStore((state) => state.config);
+  const pending = usePersonalContextStore((state) => state.pendingWrites);
+  const setMaxContextSize = usePersonalContextStore((state) => state.setMaxContextSize);
+  const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    if (!Object.hasOwn(updates, 'max_context_size_mb')) return store.save(updates);
+    const size = parseContextCapacity(updates.max_context_size_mb);
+    if (Object.keys(updates).length !== 1 || size === null) {
+      throw new Error(t('settingsPanel.fields.max_context_size_mb.invalid'));
+    }
+    await setMaxContextSize(size);
+  }, [setMaxContextSize, store, t]);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values: { ...state.values, ...state.pending, max_context_size_mb: config.max_context_size_mb ?? 50 },
+    savingKeys: new Set([
+      ...Object.keys(pending).filter((key) => pending[key]),
+      ...(state.loading ? ['vision_model_ref'] : Object.keys(state.pending)),
+    ]),
+    save,
+    patchLocal: () => undefined,
+    optionsFor: (key) => {
+      if (key !== 'vision_model_ref') return [];
+      const options = [{ value: '', label: t('personalContext.vision.none') }, ...personalContextVisionModelOptions(models)];
+      const selected = state.values.vision_model_ref;
+      if (typeof selected === 'string' && selected && !options.some((option) => option.value === selected)) {
+        options.push({ value: selected, label: t('personalContext.vision.unavailable') });
+      }
+      return options;
+    },
+    feedbackFor: (key) => state.feedback?.key === key ? {
+      message: (state.feedback.state === 'error'
+        ? state.feedback.code === 'REQUEST_TIMEOUT' ? t('network.requestTimeout') : state.feedback.message || t('personalContext.vision.failed')
+        : t(`personalContext.vision.${state.feedback.state}`))
+        + (state.feedback.unconfirmed ? ` ${t('personalContext.vision.unconfirmed')}` : ''),
+      error: state.feedback.state === 'error',
+    } : undefined,
+  }), [config.max_context_size_mb, models, pending, save, state, t]);
+  return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
+}
+
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
   if (source === 'config') return <ConfigSourceProvider>{children}</ConfigSourceProvider>;
   if (source === 'browser') return <BrowserSourceProvider>{children}</BrowserSourceProvider>;
   if (source === 'locale') return <LocaleSourceProvider>{children}</LocaleSourceProvider>;
+  if (source === 'multimodal') return <MultimodalSourceProvider>{children}</MultimodalSourceProvider>;
+  if (source === 'personalContext') return <PersonalContextSourceProvider>{children}</PersonalContextSourceProvider>;
   return children;
 }

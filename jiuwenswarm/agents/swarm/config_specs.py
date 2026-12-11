@@ -15,6 +15,10 @@ so openjiuwen builds the member from the merged spec. Two profiles are supported
 * ``team`` — the chat team profile (common rails + base tools).
 * ``code.team`` / ``team.plan.code`` — the code profile (``swarm.code_*`` rails, code
     sub-agents, code system prompt), all still purely declarative.
+
+``build_reviewer_deep_agent_spec`` narrows the assembled teammate spec into the
+base spec of the one-shot reviewers that scheduled dispatch spawns per review
+round (``TeamAgentSpec.reviewer_agent``).
 """
 
 from __future__ import annotations
@@ -28,9 +32,11 @@ from typing import (
 from openjiuwen.agent_teams.schema.deep_agent_spec import (
     BuiltinToolSpec,
     DeepAgentSpec,
+    ProgressiveToolSpec,
     RailSpec,
     SubAgentSpec,
 )
+from openjiuwen.agent_teams.agent.scheduling.reviewer_spec import build_reviewer_agent_spec
 from openjiuwen.agent_teams.rails.builtin_elements import SKILL_USE as CORE_SKILL_USE
 from openjiuwen.agent_teams.rails.elements import TEAM_SKILL_USE
 from openjiuwen.core.kv_cache import KVCacheAffinityConfig
@@ -38,20 +44,30 @@ from openjiuwen.core.foundation.tool import McpServerConfig
 from openjiuwen.core.single_agent import AgentCard
 from openjiuwen.harness.prompts import resolve_language
 from openjiuwen.harness.rails import SkillUseRail
+from agent_gateway.common.mode_matrix import (
+    NEW_TEAM_CODE_NORMAL,
+    NEW_TEAM_CODE_PLAN,
+    NEW_TEAM_DESIGN,
+    TEAM_PLAN_CODE_MODE,
+    is_team_plan_mode,
+)
 
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
+from jiuwenswarm.agents.harness.common.cua_defaults import (
+    DEFAULT_CUA_AGENT_MAX_ITERATIONS,
+    resolve_cua_factory_options,
+)
 from jiuwenswarm.common.config import (
-    get_default_model_provider,
     get_evolution_auto_save_enabled,
+    get_progressive_tool_enabled,
     get_skill_evolution_enabled,
     get_symphony_evolution_enabled,
 )
+from jiuwenswarm.common.cua_config import is_cua_agent_enabled, is_cua_backend_available
 from jiuwenswarm.common.kv_cache_affinity_config import (
-    KVCacheAffinityConfig,
-    build_kv_cache_affinity_config,
-    get_default_model_client_config,
+    build_application_kv_cache_affinity_config,
 )
 from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     get_context_engine_enabled,
@@ -59,12 +75,11 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
 )
 from jiuwenswarm.agents.swarm import registry
 from jiuwenswarm.agents.swarm.providers import tools as _tools
-from jiuwenswarm.common.mode_matrix import (
-    NEW_TEAM_CODE_NORMAL,
-    NEW_TEAM_CODE_PLAN,
-    TEAM_PLAN_CODE_MODE,
-    is_team_plan_mode,
-)
+
+TEAM_APPROVAL_RAIL_TYPES = frozenset({
+    registry.STREAM_EVENT, registry.STRUCTURED_ASK_USER, registry.TEAM_PERMISSION_POLICY,
+    registry.CODE_CONFIRM_INTERRUPT, registry.PERMISSION_INTERRUPT, registry.TEAM_PERMISSION,
+})
 
 # Modes that route to the code adapter and get the code member profile.
 _CODE_MODES: frozenset[str] = frozenset(
@@ -78,16 +93,13 @@ _CODE_MODES: frozenset[str] = frozenset(
 
 
 def _kv_cache_affinity_config(config: dict[str, Any]) -> KVCacheAffinityConfig:
-    return build_kv_cache_affinity_config(
-        config,
-        provider=get_default_model_provider(config),
-        model_client_config=get_default_model_client_config(config),
-    )
+    return build_application_kv_cache_affinity_config(config)
 
 
 # Rails common to both roles, in mount order. Each entry is a ``swarm.*``
 # provider name re-exported from the registry (no hard-coded strings).
 _COMMON_RAIL_NAMES: tuple[str, ...] = (
+    registry.USER_HOOKS,
     registry.RUNTIME_PROMPT,
     registry.TEAM_SKILL_STORAGE_POLICY,
     # Reloads the member's Skill view after a write into the single library.
@@ -96,6 +108,7 @@ _COMMON_RAIL_NAMES: tuple[str, ...] = (
     registry.RESPONSE_PROMPT,
     registry.SYS_OPERATION,
     registry.STREAM_EVENT,
+    registry.WORKSPACE_QUOTA,
     registry.TASK_PLANNING,
     registry.SECURITY,
     registry.MODEL_ANOMALY_DETECTION,
@@ -126,7 +139,6 @@ _COMMON_TOOL_NAMES: tuple[str, ...] = (
     # registrar.
     registry.SKILL_RETRIEVAL,
     registry.SYMPHONY_TOOLKIT,
-    registry.USER_TODOS,
     registry.VIDEO,
     registry.IMAGE_GEN,
     registry.VIDEO_GEN,
@@ -150,6 +162,7 @@ _CODE_RAIL_NAMES: tuple[str, ...] = (
     registry.HEARTBEAT,
     registry.CODE_LSP,
     registry.CODE_PROJECT_MEMORY,
+    registry.CODE_AGENT_MD,
     registry.PERMISSION_INTERRUPT,
     registry.SYS_OPERATION,
     registry.CODE_CODING_MEMORY,
@@ -183,7 +196,6 @@ _CODE_TOOL_NAMES: tuple[str, ...] = (
     # rail; declaring SKILL_TOOLKIT here too would double-register them.
     registry.SKILL_RETRIEVAL,
     registry.SYMPHONY_TOOLKIT,
-    registry.USER_TODOS,
     registry.VIDEO,
     registry.IMAGE_GEN,
     registry.VIDEO_GEN,
@@ -194,12 +206,149 @@ _CODE_TOOL_NAMES: tuple[str, ...] = (
     registry.SEND_FILE,
 )
 
+# Rails a scheduled-dispatch reviewer keeps from the teammate's set, per profile.
+# A reviewer only inspects a deliverable and votes: it keeps prompt framing,
+# read-only file and shell access (SYS_OPERATION is switched to read-only by
+# ``build_reviewer_agent_spec``), event streaming, safety and context handling.
+# Planning, scheduling, Skill management / evolution, permission and plugin
+# rails are left out.
+_REVIEWER_TEAM_RAIL_NAMES: tuple[str, ...] = (
+    registry.RUNTIME_PROMPT,
+    registry.RESPONSE_PROMPT,
+    registry.SYS_OPERATION,
+    registry.STREAM_EVENT,
+    registry.SECURITY,
+    registry.MODEL_ANOMALY_DETECTION,
+    registry.MULTIMODAL_IMAGE,
+    registry.CONTEXT_PROCESSOR,
+    # The reviewer makes model calls of its own; without this rail an OpenCode
+    # Go reviewer sends no session header while every other member sends one.
+    registry.OPENCODE_SESSION,
+)
+_REVIEWER_CODE_RAIL_NAMES: tuple[str, ...] = (
+    registry.CODE_RUNTIME_PROMPT,
+    registry.RESPONSE_PROMPT,
+    registry.SYS_OPERATION,
+    registry.STREAM_EVENT,
+    registry.SECURITY,
+    registry.MODEL_ANOMALY_DETECTION,
+    registry.MULTIMODAL_IMAGE,
+    registry.CONTEXT_PROCESSOR,
+    registry.CODE_LSP,
+    registry.CODE_AGENT_MD,
+    registry.OPENCODE_SESSION,
+)
+# The Skill rail stays so a reviewer can use installed Skills (e.g. to read a
+# PDF deliverable); installing / removing Skills is a separate rail left out.
+_REVIEWER_SKILL_RAIL_TYPES: frozenset[str] = frozenset({CORE_SKILL_USE, TEAM_SKILL_USE})
+# Tools a reviewer keeps: web lookup for fact / originality checks and
+# perception tools for media deliverables.
+_REVIEWER_TOOL_NAMES: tuple[str, ...] = (
+    registry.WEB_SEARCH,
+    registry.WEB_FETCH,
+    registry.WEB_PAID_SEARCH,
+    registry.VISION,
+    registry.AUDIO,
+    registry.VIDEO,
+)
+
 # code_agent sub-agents are always-on (explore / plan) or config-gated.
 
 
 def _is_code_mode(mode: str) -> bool:
     """Return whether *mode* routes to the code member profile."""
     return mode in _CODE_MODES
+
+
+# Design profile (team.design) capability set. The design leader is a
+# conversation surface over the design canvas and the workers are per-node
+# executors: skill/symphony/task-planning rails and the generic web/media
+# tools are out (the designer graph tools arrive via the agent_group leader
+# template, not the profile). Everything else — runtime/response prompts,
+# streaming, security, anomaly detection, heartbeat, context — stays because
+# the team runtime's session mechanics depend on them.
+_DESIGN_RAIL_NAMES: tuple[str, ...] = (
+    registry.RUNTIME_PROMPT,
+    registry.RESPONSE_PROMPT,
+    registry.STREAM_EVENT,
+    registry.SECURITY,
+    registry.MODEL_ANOMALY_DETECTION,
+    registry.MULTIMODAL_IMAGE,
+    registry.TEAM_WORKSPACE_REPORT_PATH,
+    registry.CONTEXT_PROCESSOR,
+)
+
+_DESIGN_TOOL_NAMES: tuple[str, ...] = (
+    registry.VISION,
+    registry.AUDIO,
+)
+
+_DESIGN_LEADER_TOOL_NAMES: tuple[str, ...] = (
+    registry.WEB_SEARCH,
+    registry.WEB_FETCH,
+    registry.WEB_PAID_SEARCH,
+)
+
+
+def _is_design_mode(mode: str) -> bool:
+    """Return whether *mode* routes to the design member profile."""
+    return mode == NEW_TEAM_DESIGN
+
+
+def _build_design_capability_specs(
+    config: dict[str, Any],
+    mode: str,
+    role: str,
+    *,
+    enable_permissions: bool = False,
+) -> tuple[list[RailSpec], list[BuiltinToolSpec]]:
+    """Build the design profile (team.design) specs for a member."""
+    rail_names = _DESIGN_RAIL_NAMES
+    if role != "leader":
+        rail_names = (*rail_names, registry.SYS_OPERATION)
+    rails_specs: list[RailSpec] = [
+        RailSpec(type=name, params=_rail_params(name, config))
+        for name in rail_names
+    ]
+    if role == "leader":
+        rails_specs.append(RailSpec(type=registry.STRUCTURED_ASK_USER))
+        # Leader authoring rail: the designer_graph_autorun tool — a fresh
+        # creative request runs the service-side Director chain that composes
+        # the execution graph (analyze → brief → review → storyboard →
+        # review → graph → validate).
+        rails_specs.append(RailSpec(type=registry.DESIGNER_AUTHORING))
+        # Leader execution rail: the swarmflow tool (canvas
+        # compilation/trigger from the conversation, single-node rerun,
+        # cascade rerun) + its prompt section. Graph editing
+        # (designer_graph_tools) and execution stay two tools on two rails.
+        rails_specs.append(RailSpec(type=registry.DESIGNER_EXECUTION))
+        # Surface sanitizer: subtract the capability surfaces agent-core
+        # mounts unconditionally (workspace_meta, org_* control tools,
+        # group chat) — single-repo removal instead of patching agent-core.
+        # Low rail priority => initializes after the mounting rails and
+        # sees the fully assembled surface.
+        rails_specs.append(RailSpec(type=registry.DESIGNER_SURFACE_SANITIZER))
+    if enable_permissions and role in {"leader", "teammate"}:
+        rails_specs.append(
+            RailSpec(
+                type=registry.PERMISSION_INTERRUPT,
+                params=_rail_params(registry.PERMISSION_INTERRUPT, config),
+            ),
+        )
+
+    tool_names = _DESIGN_TOOL_NAMES
+    if role == "leader":
+        # The canvas tools (graph_get / graph_patch / node_run / read_upstream /
+        # model calls — the picked designer toolset) mount via the registered
+        # provider, which resolves the session's graph binding. No send_file:
+        # node outputs reach the frontend through the canvas node contract
+        # (DESIGNER_RUN_UPDATED / graph output_refs), not chat file delivery.
+        tool_names = (*tool_names, *_DESIGN_LEADER_TOOL_NAMES, registry.DESIGNER_GRAPH_TOOLS)
+    tool_specs: list[BuiltinToolSpec] = [
+        BuiltinToolSpec(type=name, params=_tool_params(name, config))
+        for name in tool_names
+    ]
+    return rails_specs, tool_specs
 
 
 def _resolve_member_skills(config: dict[str, Any], role: str) -> list[str]:
@@ -276,15 +425,8 @@ def _skill_mode(config: dict[str, Any]) -> str:
 
 def _retrieval_enabled(config: dict[str, Any] | None = None) -> bool:
     """Return whether agentic skill retrieval is enabled for this config."""
-    env_value = os.getenv("SYMPHONY_SKILL_RETRIEVAL_ENABLED")
-    if env_value is not None and env_value.strip():
-        return env_value.strip().lower() in {"1", "true", "yes", "on", "enabled"}
-
-    symphony = _config_section(config or {}, "symphony")
-    retrieval = symphony.get("skill_retrieval")
-    if isinstance(retrieval, dict):
-        return bool(retrieval.get("enabled", False))
-    return False
+    from jiuwenswarm.common.symphony_config import load_symphony_config
+    return load_symphony_config(config or {}).retrieval.enabled
 
 
 def _team_skill_use_rail_spec(config: dict[str, Any], role: str) -> RailSpec:
@@ -498,16 +640,16 @@ def _team_common_rail_names(role: str) -> tuple[str, ...]:
     return _COMMON_RAIL_NAMES
 
 
-def _code_base_rail_names(role: str) -> tuple[str, ...]:
-    """Code-profile rails minus permission interrupt; leaders omit code todo planning.
+def _code_base_rail_names(role: str, *, enable_permissions: bool = False) -> tuple[str, ...]:
+    """Code-profile rails; leaders omit code todo planning.
 
-    ``PERMISSION_INTERRUPT`` is excluded for all team members: it relies on a
-    frontend user response that headless teammates cannot provide, and even the
-    leader's interrupt path is unreliable in a team context.
+    ``PERMISSION_INTERRUPT`` is included only while the global permission switch
+    is on. The user card is forwarded for teammates, so the rail is no longer
+    limited to a headless member that cannot answer itself.
     """
-    names = tuple(
-        name for name in _CODE_RAIL_NAMES if name != registry.PERMISSION_INTERRUPT
-    )
+    names = _CODE_RAIL_NAMES
+    if not enable_permissions:
+        names = tuple(name for name in names if name != registry.PERMISSION_INTERRUPT)
     if role == "leader":
         return tuple(name for name in names if name != registry.CODE_TASK_PLANNING)
     return names
@@ -558,6 +700,7 @@ def _build_team_capability_specs(
     ]
     if role == "leader":
         rails_specs.append(RailSpec(type=registry.STRUCTURED_ASK_USER))
+        rails_specs.append(RailSpec(type=registry.SESSION_MESSAGING_ROUTE))
         if is_team_plan_mode(mode):
             rails_specs.extend(
                 [
@@ -569,19 +712,11 @@ def _build_team_capability_specs(
     rails_specs.append(_team_skill_use_rail_spec(config, role))
     rails_specs.append(RailSpec(type=registry.MEMBER_SKILL_TOOLKIT))
 
-    if enable_permissions and role == "teammate":
+    if enable_permissions and role in {"leader", "teammate"}:
         rails_specs.append(
             RailSpec(
-                type=registry.TEAM_PERMISSION,
-                params=_rail_params(registry.TEAM_PERMISSION, config),
-            ),
-        )
-
-    if enable_permissions and role == "leader":
-        rails_specs.append(
-            RailSpec(
-                type=registry.TEAM_PERMISSION_POLICY,
-                params=_rail_params(registry.TEAM_PERMISSION_POLICY, config),
+                type=registry.PERMISSION_INTERRUPT,
+                params=_rail_params(registry.PERMISSION_INTERRUPT, config),
             ),
         )
 
@@ -591,6 +726,9 @@ def _build_team_capability_specs(
         BuiltinToolSpec(type=name, params=_tool_params(name, config))
         for name in _COMMON_TOOL_NAMES
     ]
+    if role == "leader":
+        tool_specs.append(BuiltinToolSpec(type=registry.A4P_INTENT_AUTHORIZATION))
+        tool_specs.append(BuiltinToolSpec(type=registry.SESSION_MESSAGING_TOOLS))
     return rails_specs, tool_specs
 
 
@@ -603,40 +741,24 @@ def _build_code_capability_specs(
 ) -> tuple[list[RailSpec], list[BuiltinToolSpec]]:
     """Build the code profile (code.team / team.plan.code) specs for a member.
 
-    PermissionInterruptRail (``swarm.permission_interrupt``) cannot resolve ASK
-    interrupts on headless team members: the user-facing confirmation path
-    requires a frontend connection that team members lack.  When
-    ``enable_permissions`` is true the team permission rails replace it —
-    ``TeamPermissionRail`` for teammates (leader-mediated ASK resolution) and
-    ``TeamPermissionPolicyRail`` for the leader (prompt section injection).
-    When ``enable_permissions`` is false the permission interrupt rail is
-    removed entirely: it would deadlock a teammate on any ASK-level tool call.
+    When ``enable_permissions`` is true the leader and teammate mount
+    ``swarm.permission_interrupt``. The same call is not also checked by
+    ``TeamPermissionRail`` or ``TeamPermissionPolicyRail``. When the switch is
+    false the rail stays off, so an ASK-level tool call is not left waiting
+    for a card the cluster will not show.
     """
     is_team_plan_leader = is_team_plan_mode(mode) and role == "leader"
 
     rails_specs: list[RailSpec] = [
         RailSpec(type=name, params=_rail_params(name, config))
-        for name in _code_base_rail_names(role)
+        for name in _code_base_rail_names(role, enable_permissions=enable_permissions)
     ]
 
     if is_team_plan_leader:
         rails_specs.append(RailSpec(type=registry.TEAM_PLAN_APPROVAL))
 
-    if enable_permissions and role == "teammate":
-        rails_specs.append(
-            RailSpec(
-                type=registry.TEAM_PERMISSION,
-                params=_rail_params(registry.TEAM_PERMISSION, config),
-            ),
-        )
-
-    if enable_permissions and role == "leader":
-        rails_specs.append(
-            RailSpec(
-                type=registry.TEAM_PERMISSION_POLICY,
-                params=_rail_params(registry.TEAM_PERMISSION_POLICY, config),
-            ),
-        )
+    if role == "leader":
+        rails_specs.append(RailSpec(type=registry.SESSION_MESSAGING_ROUTE))
 
     # The plan-only approval gate belongs to the Leader. A code Team Plan
     # teammate must otherwise be assembled exactly like a code.team teammate.
@@ -659,6 +781,9 @@ def _build_code_capability_specs(
         BuiltinToolSpec(type=name, params=_tool_params(name, config))
         for name in _CODE_TOOL_NAMES
     ]
+    if role == "leader":
+        tool_specs.append(BuiltinToolSpec(type=registry.A4P_INTENT_AUTHORIZATION))
+        tool_specs.append(BuiltinToolSpec(type=registry.SESSION_MESSAGING_TOOLS))
     return rails_specs, tool_specs
 
 
@@ -668,6 +793,7 @@ def build_member_capability_specs(
     role: str,
     *,
     enable_permissions: bool = False,
+    team_smart: bool = False,
 ) -> tuple[list[RailSpec], list[BuiltinToolSpec]]:
     """Build the rail and tool specs for a team member.
 
@@ -685,13 +811,44 @@ def build_member_capability_specs(
     Returns:
         A ``(rails_specs, tool_specs)`` tuple of openjiuwen specs.
     """
+    if role == "leader" and (config.get("experimental") or {}).get("team_organization_ui_enabled", False):
+        availability = RailSpec(type=registry.ORGANIZATION_AVAILABILITY)
+    else:
+        availability = None
     if _is_code_mode(mode):
-        return _build_code_capability_specs(
+        rails, tools = _build_code_capability_specs(
             config, mode, role, enable_permissions=enable_permissions
         )
-    return _build_team_capability_specs(
-        config, mode, role, enable_permissions=enable_permissions
-    )
+    elif _is_design_mode(mode):
+        rails, tools = _build_design_capability_specs(
+            config, mode, role, enable_permissions=enable_permissions
+        )
+    else:
+        rails, tools = _build_team_capability_specs(
+            config, mode, role, enable_permissions=enable_permissions
+        )
+    from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
+    if uses_jiuwen_team_memory(config, mode):
+        rails = [rail for rail in rails if rail.type != registry.CODE_CODING_MEMORY]
+        rails.append(RailSpec(type=registry.TEAM_MEMORY))
+    # OpenCode Go models need a member-scoped session header; the rail is a
+    # no-op for every other vendor, so mounting it needs no config gate.
+    rails.append(RailSpec(type=registry.OPENCODE_SESSION))
+    if availability is not None:
+        rails.append(availability)
+    if (config.get("experimental") or {}).get("team_organization_ui_enabled", False):
+        rails.append(RailSpec(type=registry.ORGANIZATION_MODEL))
+        if role == "leader":
+            tools.append(BuiltinToolSpec(type=registry.ORGANIZATION_MODEL_TOOLS))
+            rails.append(RailSpec(type=registry.ORGANIZATION_OWNER_INBOX))
+            tools.append(BuiltinToolSpec(type=registry.ORGANIZATION_OWNER_INBOX_TOOLS))
+    if team_smart:
+        rails = [rail for rail in rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+        rails.append(RailSpec(
+            type=registry.TEAM_PERMISSION,
+            params={**_rail_params(registry.TEAM_PERMISSION, config), "team_smart": True},
+        ))
+    return rails, tools
 
 
 def _is_subagent_enabled(sub_cfg: Any) -> bool:
@@ -712,7 +869,15 @@ def _subagent_language(mode: str, role: str, config: dict[str, Any]) -> str:
     openjiuwen sub-agent providers stay free of swarm mode/role policy.
     """
     if is_team_plan_mode(mode) and role == "leader":
-        return resolve_language((config or {}).get("preferred_language", "zh"))
+        from jiuwenswarm.common.i18n import to_runtime_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
+        mapped = to_runtime_language(resolve_preferred_language())
+        if mapped is None:
+            mapped = to_runtime_language((config or {}).get("preferred_language"))
+        return resolve_language(mapped)
     return "en"
 
 
@@ -734,10 +899,12 @@ def _code_subagent_spec(
     sub_cfg = subagents_cfg.get(name) if isinstance(subagents_cfg, dict) else None
     if name == "browser_agent":
         max_iterations = DEFAULT_BROWSER_AGENT_MAX_ITERATIONS
+    elif name == "cua_agent":
+        max_iterations = DEFAULT_CUA_AGENT_MAX_ITERATIONS
     elif name == "statusline-setup":
         max_iterations = registry.DEFAULT_STATUSLINE_SETUP_MAX_ITERATIONS
     else:
-        max_iterations = react_cfg.get("max_iterations", 100)
+        max_iterations = react_cfg.get("max_iterations", 1000)
     if isinstance(sub_cfg, dict) and sub_cfg.get("max_iterations") is not None:
         max_iterations = sub_cfg["max_iterations"]
     if max_iterations is not None:
@@ -745,14 +912,19 @@ def _code_subagent_spec(
     card_kwargs: dict[str, Any] = {"name": name}
     if name == "statusline-setup":
         card_kwargs["id"] = "jiuwenswarm.statusline-setup"
+    factory_kwargs: dict[str, Any] = {
+        "max_iterations": max_iterations,
+        "language": language,
+    }
+    if name == "cua_agent":
+        # Provider param names (see CuaAgentInput) drop the agent-core prefix.
+        for key, value in resolve_cua_factory_options(sub_cfg).items():
+            factory_kwargs[key.removeprefix("cua_")] = value
     return SubAgentSpec(
         agent_card=AgentCard(**card_kwargs),
         system_prompt="",
         factory_name=factory_name,
-        factory_kwargs={
-            "max_iterations": max_iterations,
-            "language": language,
-        },
+        factory_kwargs=factory_kwargs,
     )
 
 
@@ -788,7 +960,8 @@ def build_member_subagent_specs(
     Code modes additionally include explore / plan. Every sub-agent is gated by
     ``react.subagents.<name>.enabled``; status-line setup, explore and plan
     default to on (only an explicit ``false`` drops them), while code / browser
-    require an explicit ``true``.
+    require an explicit ``true``. The cua (desktop) sub-agent is mode-agnostic
+    and likewise requires an explicit ``true``.
 
     Args:
         config: The resolved ``config.yaml`` mapping.
@@ -819,10 +992,19 @@ def build_member_subagent_specs(
             )
         )
 
+    # cua_agent drives the host desktop, which is not a code-profile concern,
+    # so every mode uses the same release default and explicit user preference.
+    if is_cua_agent_enabled(
+        subagents_cfg.get("cua_agent") if isinstance(subagents_cfg, dict) else None
+    ) and is_cua_backend_available():
+        specs.append(
+            _code_subagent_spec("cua_agent", registry.SWARM_CUA_AGENT, react, language)
+        )
+
     if not _is_code_mode(mode):
         return specs
 
-# Explore / plan are the code profile's core sub-agents and stay mounted
+    # Explore / plan are the code profile's core sub-agents and stay mounted
     # unless a config entry turns them off explicitly, so an absent entry keeps
     # the long-standing behaviour.
     for name, factory_name in (
@@ -846,6 +1028,14 @@ def build_member_subagent_specs(
     return specs
 
 
+def with_team_smart_permission(config: dict[str, Any], spec: DeepAgentSpec) -> DeepAgentSpec:
+    """Replace only approval declarations after the final Team roster is known."""
+    rails = [rail for rail in spec.rails or () if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+    rails.append(RailSpec(type=registry.TEAM_PERMISSION,
+                          params={**_rail_params(registry.TEAM_PERMISSION, config), "team_smart": True}))
+    return spec.model_copy(update={"rails": rails})
+
+
 def build_member_deep_agent_spec(
     config: dict[str, Any],
     mode: str,
@@ -854,12 +1044,17 @@ def build_member_deep_agent_spec(
     *,
     enable_permissions: bool = False,
     mcp_configs: list[McpServerConfig] | None = None,
+    disable_code_todo_reminder: bool = False,
+    team_smart: bool = False,
 ) -> DeepAgentSpec:
     """Fold the member capability specs onto *base_spec*.
 
-    Appends the rails/tools (and, for code modes, sub-agents + the code system
-    prompt) after the base spec's existing entries and returns a new
-    ``DeepAgentSpec`` (the input is left unmodified).
+    Adds default rail/tool declarations for types absent from the base spec
+    (and, for code modes, sub-agents and the code system prompt). Returns a new
+    ``DeepAgentSpec`` (the input is left unmodified). Leaders never carry
+    sub-agents: their spec's subagent list is pinned empty so agent-core
+    mounts no SubagentRail and the leader has no ``task_tool`` surface —
+    delegation goes through the team-native runner tools instead.
 
     Args:
         config: The resolved ``config.yaml`` mapping.
@@ -868,6 +1063,7 @@ def build_member_deep_agent_spec(
         base_spec: The base member ``DeepAgentSpec`` to extend.
         enable_permissions: Effective team permission toggle from TeamAgentSpec.
         mcp_configs: MCP server configs inherited from ``config.yaml``.
+        disable_code_todo_reminder: Suppress periodic Todo reminders for scheduled Code agents.
 
     Returns:
         A new ``DeepAgentSpec`` with the capability specs applied.
@@ -877,12 +1073,30 @@ def build_member_deep_agent_spec(
         mode,
         role,
         enable_permissions=enable_permissions,
+        team_smart=team_smart,
     )
 
+    # Keep the blueprint's parameters when enriching it again for a private team.
     merged_rails = list(base_spec.rails or [])
-    merged_rails.extend(rails_specs)
+    if team_smart:
+        merged_rails = [rail for rail in merged_rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+    rail_types = {rail.type for rail in merged_rails}
+    for rail in rails_specs:
+        if rail.type not in rail_types:
+            merged_rails.append(rail)
+            rail_types.add(rail.type)
+    if disable_code_todo_reminder and _is_code_mode(mode):
+        merged_rails = [
+            rail.model_copy(update={"params": {**(rail.params or {}), "enable_task_reminders": False}})
+            if rail.type == registry.CODE_TASK_PLANNING else rail
+            for rail in merged_rails
+        ]
     merged_tools = list(base_spec.tools or [])
-    merged_tools.extend(tool_specs)
+    tool_types = {tool.type for tool in merged_tools if isinstance(tool, BuiltinToolSpec)}
+    for tool in tool_specs:
+        if tool.type not in tool_types:
+            merged_tools.append(tool)
+            tool_types.add(tool.type)
     merged_mcps = _merge_mcp_configs(base_spec.mcps, mcp_configs)
 
     retrieval_enabled = _retrieval_enabled(config)
@@ -895,16 +1109,48 @@ def build_member_deep_agent_spec(
         "tools": merged_tools,
         "mcps": merged_mcps,
         "kv_cache_affinity_config": _kv_cache_affinity_config(config),
+        # a2ui 不挂 DeepAgentSpec：Leader/Teammate 共用同一份已 resolve 的
+        # config（含 enterprise apply 后的 config.a2ui），运行时由
+        # get_current_a2ui_config → A2UI 请求级读源，与 kv_cache 写进 spec 不同。
     }
+    if get_progressive_tool_enabled(config):
+        # Same top-level ``progressive_tool_enabled`` switch the single-agent
+        # adapters read: the member mounts the harness ProgressiveToolRail
+        # (``tool_search`` + deferred tools) exactly like a single agent does.
+        # Team coordination tools stay DIRECT — ``TeamToolRail`` declares
+        # their exposure — so only the long tail is discovered on demand.
+        # Written only when enabled so a disabled switch keeps the base spec
+        # byte-identical (a YAML base spec may carry its own value).
+        update["progressive_tool"] = ProgressiveToolSpec(enabled=True)
+    # New agent-core routes only the supported core startup providers through
+    # tool.register. Keep the update capability-gated so a rolling upgrade can
+    # construct against an older Core; that combination intentionally retains
+    # the legacy direct-registration path, including all swarm.* providers.
+    if registry.supports_tool_registration_event():
+        update["tool_registration_mode"] = registry.TOOL_REGISTRATION_MODE
+        update["event_tool_types"] = list(registry.EVENT_TOOL_TYPES)
+    if registry.supports_subagent_registration_event():
+        update["subagent_registration_mode"] = registry.SUBAGENT_REGISTRATION_MODE
+        update["event_subagent_types"] = list(registry.EVENT_SUBAGENT_TYPES)
     if role == "leader":
         # Leaders use the team task board (create_task / view_task / update_task).
         # Force off agent-core's enable_task_planning auto-inject path so a YAML
         # base spec cannot re-mount harness todo rails via resolve_deep_agent_parts.
         update["enable_task_planning"] = False
+        # Leaders dispatch through the team-native runner tools (build_team /
+        # spawn_teammate) and carry no sub-agents: agent-core mounts SubagentRail
+        # — and with it the task_tool surface — only for a non-empty subagent
+        # list, so pinning the list empty keeps task_tool off the leader even
+        # when a YAML base spec configures one.
+        update["subagents"] = []
     if not _is_code_mode(mode):
         update["enable_skill_discovery"] = not retrieval_enabled
 
-    subagent_specs = build_member_subagent_specs(config, mode, role)
+    # Teammates build their member sub-agent set here; the leader branch above
+    # already pinned subagents empty, so the leader skips the build entirely.
+    subagent_specs: list[SubAgentSpec] = []
+    if role != "leader":
+        subagent_specs = build_member_subagent_specs(config, mode, role)
 
     # In team mode, base_spec includes a browser_agent with hardcoded
     # server_id="playwright_official_stdio". All members share that single
@@ -914,7 +1160,7 @@ def build_member_deep_agent_spec(
     # In code mode build_member_subagent_specs already returns SWARM_BROWSER_AGENT,
     # so this branch only runs for non-code modes.
     team_browser_spec: SubAgentSpec | None = None
-    if not _is_code_mode(mode):
+    if role != "leader" and not _is_code_mode(mode):
         react_cfg = (config or {}).get("react", {})
         react_cfg = react_cfg if isinstance(react_cfg, dict) else {}
         subagents_cfg = (
@@ -942,16 +1188,22 @@ def build_member_deep_agent_spec(
         # Remove any browser_agent from base_spec to prevent the shared
         # playwright_official_stdio entry from co-existing with our isolated one.
         if team_browser_spec or any(
-            getattr(s, "subagent_type", None) == "browser_agent" for s in subagent_specs
+            spec.agent_card.name == "browser_agent" for spec in subagent_specs
         ):
             merged_subagents = [
-                s
-                for s in merged_subagents
-                if getattr(s, "subagent_type", None) != "browser_agent"
+                spec
+                for spec in merged_subagents
+                if spec.agent_card.name != "browser_agent" and getattr(spec, "subagent_type", None) != "browser_agent"
             ]
         if team_browser_spec:
             merged_subagents.append(team_browser_spec)
-        merged_subagents.extend(subagent_specs)
+        # Core binds subagents by card name (or ID when unnamed), regardless of their factory settings.
+        subagent_keys = {spec.agent_card.name or spec.agent_card.id for spec in merged_subagents}
+        for spec in subagent_specs:
+            key = spec.agent_card.name or spec.agent_card.id
+            if key not in subagent_keys:
+                merged_subagents.append(spec)
+                subagent_keys.add(key)
         update["subagents"] = merged_subagents
 
     if _is_code_mode(mode):
@@ -962,6 +1214,29 @@ def build_member_deep_agent_spec(
         update["system_prompt"] = build_code_system_prompt()
 
     return base_spec.model_copy(update=update)
+
+
+def build_reviewer_deep_agent_spec(mode: str, teammate_spec: DeepAgentSpec) -> DeepAgentSpec:
+    """Narrow the assembled teammate spec into the scheduled-dispatch reviewer spec.
+
+    Starts from the fully assembled teammate spec so rail params, the project
+    cwd and MCP servers carry over, then keeps only the reviewer allow-lists on
+    top of the framework trimming (read-only file tools, no todo planning, no
+    sub-agents).
+
+    Args:
+        mode: The canonical team request mode; selects the chat or code profile.
+        teammate_spec: The teammate spec after capability assembly.
+
+    Returns:
+        A new ``DeepAgentSpec`` for ``TeamAgentSpec.reviewer_agent``.
+    """
+    rail_names = _REVIEWER_CODE_RAIL_NAMES if _is_code_mode(mode) else _REVIEWER_TEAM_RAIL_NAMES
+    return build_reviewer_agent_spec(
+        teammate_spec,
+        rail_types={*rail_names, *_REVIEWER_SKILL_RAIL_TYPES},
+        tool_types=_REVIEWER_TOOL_NAMES,
+    )
 
 
 def _merge_mcp_configs(

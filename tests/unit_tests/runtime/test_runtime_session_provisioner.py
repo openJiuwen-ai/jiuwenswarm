@@ -164,6 +164,141 @@ async def test_agent_delete_orders_release_before_dispose_and_runner(env):
 
 
 @pytest.mark.asyncio
+async def test_delete_retry_prepares_replacement_lifecycle(env):
+    (env.root / "replaced").mkdir()
+    provisioner = env.runtime._session_provisioner
+    old = provisioner._delete_lifecycle
+    old.begin_session_delete = AsyncMock()
+    old.commit_session_delete = AsyncMock()
+    await provisioner.prepare_session_delete("replaced")
+    # Reattaching the same instance must preserve its preparation.
+    provisioner.set_delete_lifecycle(old)
+    await provisioner.prepare_session_delete("replaced")
+    old.begin_session_delete.assert_awaited_once()
+
+    replacement = Lifecycle([])
+    replacement.begin_session_delete = AsyncMock()
+    replacement.commit_session_delete = AsyncMock()
+    provisioner.set_delete_lifecycle(replacement)
+    await provisioner.prepare_session_delete("replaced")
+    result = await env.runtime.delete_session(channel_id="web", session_id="replaced")
+    assert result.ok
+    replacement.begin_session_delete.assert_awaited_once_with("replaced")
+    replacement.commit_session_delete.assert_awaited_once_with("replaced")
+    old.commit_session_delete.assert_not_awaited()
+    assert not provisioner._prepared_session_deletes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_team_delete_finalizes_participant_that_prepared_it(env, monkeypatch, fail):
+    sid = "replace-team-member"
+    (env.root / sid).mkdir()
+    env.metadata.update(mode="team.work.normal", team_name="replace-team")
+    provisioner = env.runtime._session_provisioner
+    original = provisioner._delete_lifecycle
+    original.begin_session_delete = AsyncMock()
+    original.abort_session_delete = AsyncMock()
+    original.commit_session_delete = AsyncMock()
+    replacement = Lifecycle([])
+    replacement.abort_session_delete = AsyncMock()
+    replacement.commit_session_delete = AsyncMock()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: SimpleNamespace(
+            get=lambda name: SimpleNamespace(session_ids=(sid,)),
+            delete=lambda name: None,
+            unbind_session=lambda **kwargs: None,
+        ),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+        lambda: SimpleNamespace(exists=lambda name: True, delete_team_directory=lambda name: None),
+    )
+
+    async def replace_during_quiesce(*args, **kwargs):
+        provisioner.set_delete_lifecycle(replacement)
+        if fail:
+            raise RuntimeError("quiesce failed")
+
+    provisioner._team_execution_controller.quiesce_for_delete = replace_during_quiesce
+    result = await env.runtime.delete_team(team_name="replace-team", channel_id="web")
+    assert result.ok is not fail
+    original.begin_session_delete.assert_awaited_once_with(sid)
+    if fail:
+        original.abort_session_delete.assert_awaited_once_with(sid, channel_id="web")
+    else:
+        original.commit_session_delete.assert_awaited_once_with(sid)
+    replacement.abort_session_delete.assert_not_awaited()
+    replacement.commit_session_delete.assert_not_awaited()
+    assert not provisioner._prepared_session_deletes
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_live_run_notifies_once_before_release(env, tmp_path, monkeypatch):
+    import json
+    import jiuwenswarm.extensions_v2.assembly as assembly
+    from jiuwenswarm.server.runtime.session.end_notifications import ExtensionSessionEndParticipant
+
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "extensions")
+    output = tmp_path / "end-receipts.jsonl"
+    monkeypatch.setenv("RUNTIME_END_OUTPUT", str(output))
+    monkeypatch.setenv("RUNTIME_END_SESSIONS", str(env.root))
+    source = tmp_path / "reader"
+    source.mkdir()
+    (source / "manifest.json").write_text(json.dumps({
+        "package_type": "extension",
+        "schemaVersion": 1,
+        "package": {"id": "runtime.end-reader", "version": "1.0.0", "domain": "agentserver"},
+        "extensions": [{"id": "reader", "runtime": "backend", "module": "extension.py"}],
+    }), encoding="utf-8")
+    (source / "extension.py").write_text('''from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+class Extension:
+    def register(self, registrar):
+        registrar.register_event_handler("session.end", self.on_end, {}, "user")
+    async def on_end(self, event, ops, next_handler):
+        receipt = await next_handler(event)
+        row = {"receipt": asdict(receipt), "session_id": ops.session_context.session_id,
+               "exists_after_core": (Path(os.environ["RUNTIME_END_SESSIONS"]) / event.event_input.sessionId).is_dir()}
+        with Path(os.environ["RUNTIME_END_OUTPUT"]).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\\n")
+        return receipt
+def create_extension():
+    return Extension()
+''', encoding="utf-8")
+    host = await assembly.install_extensions()
+    assert host is not None
+    participant = ExtensionSessionEndParticipant()
+    registry = RuntimeParticipantRegistry(host_run_end=(participant,))
+    registry.replace_session_participants(activity=(), delete=(env.participant,))
+    runtime = AgentRuntime(
+        agent_manager=Manager(env.events), initializer=AsyncMock(), plan_controller=Plan(env.events),
+        session_delete_lifecycle=Lifecycle(env.events), participant_registry=registry,
+    )
+    path = env.root / "terminal"
+    path.mkdir()
+    try:
+        assert (await host.manager.install([source]))[0].status == "SUCCESS"
+        await runtime.cleanup_session(channel_id="web", session_id="terminal")
+        assert not output.exists()  # An offline history has no active Runtime run.
+        await runtime._register_session(channel_id="web", session_id="terminal")
+        results = await asyncio.gather(*(runtime.delete_session(channel_id="web", session_id="terminal") for _ in range(2)))
+        assert all(result.ok and result.deleted for result in results)
+        rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1 and rows[0]["exists_after_core"] is True
+        assert rows[0]["receipt"] == {"sessionId": "terminal"}
+        assert rows[0]["session_id"] == "terminal"
+        assert not path.exists() and participant._attempted == {"terminal": 1}
+        assert env.events.count("runner.release") == 1
+    finally:
+        await assembly.shutdown_extensions()
+
+
+@pytest.mark.asyncio
 async def test_partial_before_is_entered_and_release_is_independent(env):
     (env.root / "s2").mkdir()
     env.participant.before_error = True

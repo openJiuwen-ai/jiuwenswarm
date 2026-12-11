@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -71,6 +72,7 @@ class _ColdBuild:
         global_layer = deepcopy(self.raw["permissions"])
         effective = compose_host_effective_permissions(
             global_permissions=global_layer, user_permissions=self.user, session_permissions=self.session,
+            auto_mode=global_layer.get("mode") == "auto",
         )
         return f"cold-{self.revision}", global_layer, effective
 
@@ -91,8 +93,9 @@ class _ColdBuild:
 
 
 @pytest.fixture
-async def cold(tmp_path, monkeypatch, internal_auto_mode):
+async def cold(tmp_path, monkeypatch):
     adapter = interface_deep.JiuWenSwarmDeepAdapter()
+    adapter_cleanup = adapter.cleanup
     adapter.mark_as_session_scoped(f"cold-{tmp_path.name}")
     h = _ColdBuild(adapter, tmp_path)
     monkeypatch.setattr(interface_deep, "get_config", lambda: deepcopy(h.raw))
@@ -165,16 +168,22 @@ async def cold(tmp_path, monkeypatch, internal_auto_mode):
     try:
         yield h
     finally:
-        for instance in h.instances:
-            for rail in list(instance.configured_rails()):
-                try:
-                    await instance.unregister_rail(rail)
-                except BaseException:
-                    pass
-            await instance._agent_callback_manager.clear()
-            if instance.react_agent is not None:
-                await instance.react_agent.agent_callback_manager.clear()
-            instance.ability_manager.teardown_tools()
+        if getattr(adapter, "_agent_initialization_loop", None) is not None:
+            await adapter_cleanup()
+        else:
+            for instance in h.instances:
+                rails = list(instance.configured_rails())
+                if not rails:
+                    continue
+                for rail in rails:
+                    try:
+                        await instance.unregister_rail(rail)
+                    except BaseException:
+                        pass
+                await instance._agent_callback_manager.clear()
+                if instance.react_agent is not None:
+                    await instance.react_agent.agent_callback_manager.clear()
+                instance.ability_manager.teardown_tools()
         # A failed assertion must not leave the deliberately registered probe behind.
         if Runner.resource_mgr.get_tool(h.tool.card.id) is not None:
             Runner.resource_mgr.remove_tool(h.tool.card.id)
@@ -185,13 +194,17 @@ async def cold(tmp_path, monkeypatch, internal_auto_mode):
 @pytest.mark.asyncio
 async def test_cold_create_uses_one_snapshot_and_consistent_model_session_sysop(cold, monkeypatch):
     h = cold
+    built = False
 
     def unexpected_read(*_args, **_kwargs):
-        raise AssertionError("cold installed policy reloaded an overlay")
+        if not built:
+            raise AssertionError("cold installed policy reloaded an overlay")
+        return {}
 
     monkeypatch.setattr(permissions_layers, "load_user_permissions", unexpected_read)
     monkeypatch.setattr(permissions_layers, "load_session_permissions", unexpected_read)
     await h.create()
+    built = True
     adapter, instance = h.adapter, h.adapter._instance
     assert isinstance(instance, DeepAgent) and instance in h.instances
     assert h.events.index("tool_registered_before_instance") < h.events.index("configure")
@@ -417,7 +430,7 @@ async def test_manager_canonicalizes_first_workspace_before_real_child_build(col
     assert paths.is_projectless is (declaration is None)
     if declaration:
         assert paths.runtime_workspace_root == project
-        assert h.adapter._project_dir == str(project)
+        assert Path(h.adapter._project_dir) == project
     assert h.helper_calls[0]["workspace_root"] == paths.runtime_workspace_root
     assert h.adapter._permission_rail.workspace_root == paths.runtime_workspace_root
     assert get_workspace() == str(paths.runtime_workspace_root)

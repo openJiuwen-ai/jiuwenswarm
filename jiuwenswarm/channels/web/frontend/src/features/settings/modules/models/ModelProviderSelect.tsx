@@ -5,12 +5,17 @@ import { useTranslation } from 'react-i18next';
 import type { ModelPlan, VendorPreset, VendorPresetMap } from '../../../../types';
 import { getProviderLogoUrl, getVendorLogoUrl } from '../../../../assets/providers';
 import { settingsCustomModelIcon } from '../../../../assets/settings';
+import { Loading } from '../../../../components/ui';
 import {
   CUSTOM_VENDOR_SELECTION,
   OPENAI_ACCOUNT_SELECTION,
   vendorSelectionKey,
   type ModelProtocol,
 } from './modelAdapters';
+import { getVendorLabel } from './modelVendorLabels';
+
+export type { ModelTranslate } from './modelTranslation';
+export { getPresetLabel, getVendorLabel } from './modelVendorLabels';
 
 type ProviderOption =
   | { kind: 'preset'; value: string; plan: ModelPlan; preset: VendorPreset }
@@ -29,34 +34,11 @@ function getPresetApiAddress(preset: VendorPreset, protocol: ModelProtocol): str
   return protocol === 'anthropic' ? (preset.anthropic_base ?? '') : preset.api_base;
 }
 
-const GROUPS: Array<ModelPlan | 'other'> = ['token_plan', 'coding_plan', 'custom_api', 'other'];
-const VENDOR_TRANSLATION_KEYS: Record<string, string> = {
-  alibaba: 'alibaba',
-  baidu: 'baidu',
-  deepseek: 'deepseek',
-  kimi: 'kimi',
-  maas: 'maas',
-  minimax: 'minimax',
-  mimo: 'mimo',
-  openrouter: 'openrouter',
-  volcengine: 'volcengine',
-  zhipu: 'zhipu',
-};
-
-export function getVendorLabel(vendorKey: string, t: ReturnType<typeof useTranslation>['t']): string {
-  const translationKey = VENDOR_TRANSLATION_KEYS[vendorKey];
-  return translationKey
-    ? t(`settingsPanel.models.vendors.${translationKey}`)
-    : t('settingsPanel.models.vendors.unrecognized', { vendor: vendorKey });
-}
+const DEFAULT_GROUPS: Array<ModelPlan | 'other'> = ['token_plan', 'coding_plan', 'custom_api', 'other'];
 
 function useVendorLabel() {
   const { t } = useTranslation();
   return useCallback((vendorKey: string) => getVendorLabel(vendorKey, t), [t]);
-}
-
-export function getPresetLabel(preset: VendorPreset, t: ReturnType<typeof useTranslation>['t']): string {
-  return getVendorLabel(preset.vendor_key, t);
 }
 
 export function ModelProviderSelect({
@@ -65,6 +47,8 @@ export function ModelProviderSelect({
   protocol,
   catalog,
   includeOpenAIAccount = true,
+  groups = DEFAULT_GROUPS,
+  loading = false,
   disabled,
   invalid,
   onChange,
@@ -75,6 +59,10 @@ export function ModelProviderSelect({
   protocol: ModelProtocol;
   catalog: VendorPresetMap;
   includeOpenAIAccount?: boolean;
+  /** 哪些厂商分组要出现在下拉里，以及顺序——默认全部分组;传入子集可以在某些
+   *  场景（比如视频/图像生成配置）只保留"API"和"其他"，隐藏套餐类分组。 */
+  groups?: Array<ModelPlan | 'other'>;
+  loading?: boolean;
   disabled: boolean;
   invalid: boolean;
   onChange: (value: string) => void;
@@ -94,7 +82,7 @@ export function ModelProviderSelect({
   const [position, setPosition] = useState<ProviderMenuPosition | null>(null);
 
   const allOptions = useMemo<ProviderOption[]>(() => {
-    const presets = GROUPS.flatMap((group) =>
+    const presets = groups.flatMap((group) =>
       group === 'other'
         ? []
         : catalog[group]
@@ -113,7 +101,7 @@ export function ModelProviderSelect({
         : []),
       { kind: 'custom', value: CUSTOM_VENDOR_SELECTION, plan: 'other' },
     ];
-  }, [catalog, includeOpenAIAccount, protocol]);
+  }, [catalog, groups, includeOpenAIAccount, protocol]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const options = useMemo(
@@ -139,14 +127,14 @@ export function ModelProviderSelect({
       : selected.kind === 'account'
         ? t('settingsPanel.models.openaiAccount')
         : vendorLabel(selected.preset.vendor_key)
-    : t('settingsPanel.models.vendorPlaceholder');
+    : t(loading ? 'common.loading' : 'settingsPanel.models.vendorPlaceholder');
   const selectedLogo =
     selected?.kind === 'custom'
       ? settingsCustomModelIcon
       : selected?.kind === 'account'
         ? getProviderLogoUrl('openai')
         : selected?.kind === 'preset'
-          ? getVendorLogoUrl(selected.preset.vendor_key)
+          ? getVendorLogoUrl(selected.preset.vendor_key) ?? settingsCustomModelIcon
           : undefined;
   const selectedApiAddress = selected?.kind === 'preset' ? getPresetApiAddress(selected.preset, protocol) : '';
 
@@ -251,6 +239,7 @@ export function ModelProviderSelect({
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
         aria-invalid={invalid || undefined}
+        aria-busy={loading || undefined}
         title={selectedApiAddress || undefined}
         disabled={disabled}
         data-testid="settings-model-provider-select-trigger"
@@ -266,7 +255,7 @@ export function ModelProviderSelect({
           {selectedLogo ? <img src={selectedLogo} alt="" aria-hidden /> : null}
           <span>{selectedLabel}</span>
         </span>
-        <ChevronDown aria-hidden />
+        {loading ? <Loading size="sm" aria-label="" /> : <ChevronDown aria-hidden />}
       </button>
       {open && portalHost && position
         ? createPortal(
@@ -295,7 +284,7 @@ export function ModelProviderSelect({
               {options.length === 0 ? (
                 <p className="settings-model-provider-select__empty" data-testid="settings-model-provider-select-empty">{t('settingsPanel.models.noVendorResults')}</p>
               ) : (
-                GROUPS.map((group) => {
+                groups.map((group) => {
                   const groupOptions = options.filter((option) => option.plan === group);
                   if (groupOptions.length === 0) return null;
                   return (
@@ -311,7 +300,7 @@ export function ModelProviderSelect({
                             ? settingsCustomModelIcon
                             : option.kind === 'account'
                               ? getProviderLogoUrl('openai')
-                              : getVendorLogoUrl(option.preset.vendor_key);
+                              : getVendorLogoUrl(option.preset.vendor_key) ?? settingsCustomModelIcon;
                         const label =
                           option.kind === 'custom'
                             ? t('settingsPanel.models.customVendor')

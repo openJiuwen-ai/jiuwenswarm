@@ -43,10 +43,13 @@ from jiuwenswarm.common.config import (
     is_subagent_runtime_enabled,
 )
 from jiuwenswarm.common.tool_ownership import register_tool
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
+from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
 
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
 CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
 CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
+CODE_SKILL_RETRIEVAL_TOOLKIT = "skill_retrieval"
 
 
 @dataclass
@@ -83,6 +86,19 @@ def _build_code_rail_bundle(
 ) -> list[Any]:
     """Resolve all configured code rails through the adapter's canonical builders."""
     ctx = _require_code_context(context)
+    from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
+
+    if (
+        is_auto_permission_enabled(ctx.config_base.get("permissions", {}))
+        and ctx.adapter._auto_permission_capability_enabled()  # pylint: disable=protected-access
+    ):
+        from openjiuwen.harness.schema.build_context import parent_sys_operation
+
+        model = ctx.extras.get("_parent_model")
+        operation = parent_sys_operation(ctx)
+        if model is None or operation is not ctx.adapter._sys_operation:  # pylint: disable=protected-access
+            raise RuntimeError("code_permission_spec_handles_mismatch")
+        ctx.adapter._adopt_code_spec_model(model)  # pylint: disable=protected-access
     config_snapshot = deepcopy(ctx.config_base)
     modes = config_snapshot.setdefault("modes", {})
     if not isinstance(modes, dict):
@@ -113,12 +129,18 @@ def _build_code_tool_bundle(
     ctx = _require_code_context(context)
     adapter = ctx.adapter
     configured = list(params.get("configured_tools") or [])
+    include_multimodal = bool(params.get("include_multimodal", False))
+    include_skill_retrieval = bool(params.get("include_skill_retrieval", False))
     agent_id = str(ctx.tool_owner_id or adapter._tool_owner_id())  # pylint: disable=protected-access
     tools: list[Any] = []
     with adapter._code_spec_config_scope(  # pylint: disable=protected-access
         ctx.config_base
     ):
         for tool_name in configured:
+            if include_multimodal and tool_name in MULTIMODAL_TOOL_NAMES:
+                continue
+            if include_skill_retrieval and tool_name == CODE_SKILL_RETRIEVAL_TOOLKIT:
+                continue
             result = adapter._get_tool_build_func(  # pylint: disable=protected-access
                 tool_name,
                 agent_id,
@@ -129,6 +151,8 @@ def _build_code_tool_bundle(
                 tools.extend(item for item in result if item is not None)
             else:
                 tools.append(result)
+        if include_skill_retrieval:
+            tools.extend(adapter._build_skill_retrieval_toolkit(agent_id) or [])  # pylint: disable=protected-access
     ctx.artifacts.tools = tools
     # DeepAgentSpec currently has no tool_owner_id field. Register configured
     # tool instances with the existing session-qualified owner and let the
@@ -136,6 +160,20 @@ def _build_code_tool_bundle(
     # after materialization updates the AbilityManager owner.
     for tool in tools:
         register_tool(tool, agent_id)
+    if include_multimodal:
+        with adapter._code_spec_config_scope(ctx.config_base):  # pylint: disable=protected-access
+            tools.extend(adapter._register_multimodal_tools(  # pylint: disable=protected-access
+                agent_id,
+                fail_on_error=adapter._instance is not None,  # pylint: disable=protected-access
+            ))
+
+    # tool_search: progressive disclosure of explicitly-deferred tools.
+    # Gate-driven (not list-driven) and delegated to the adapter — mirror of
+    # the deep adapter's ``_get_tool_cards`` tail; extends ``tools`` in place
+    # so the card rides the standard spec like every configured tool above.
+    adapter._materialize_tool_retrieval_spec_tools(  # pylint: disable=protected-access
+        agent_id, tools, ctx.config_base
+    )
     return [tool.card for tool in tools if getattr(tool, "card", None) is not None]
 
 
@@ -263,6 +301,25 @@ def convert_code_config_to_deep_agent_spec(
         language=language,
         project_dir=project_dir,
     )
+    subagent_event_kwargs: dict[str, Any] = {}
+    try:
+        from openjiuwen.core.runner import Runner
+        from jiuwenswarm.agents.swarm.registry import (
+            EVENT_SUBAGENT_TYPES,
+            SUBAGENT_REGISTRATION_MODE,
+            supports_subagent_registration_event,
+        )
+
+        extension_bus = Runner.get_extension_bus()
+        if supports_subagent_registration_event() and extension_bus is not None:
+            context.extension_bus = extension_bus
+            subagent_event_kwargs = {
+                "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
+                "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
+            }
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        # An older local agent-core keeps the existing static subagent path.
+        subagent_event_kwargs = {}
     spec = DeepAgentSpec(
         model=_model_spec(model),
         card=card,
@@ -276,7 +333,11 @@ def convert_code_config_to_deep_agent_spec(
         tools=[
             BuiltinToolSpec(
                 type=CODE_TOOL_BUNDLE,
-                params={"configured_tools": configured_tools},
+                params={
+                    "configured_tools": configured_tools,
+                    "include_multimodal": True,
+                    "include_skill_retrieval": True,
+                },
             )
         ],
         subagents=[
@@ -306,15 +367,18 @@ def convert_code_config_to_deep_agent_spec(
         kv_cache_affinity_config=kv_cache_affinity_config,
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
+        **deep_agent_timeout_kwargs(react_snapshot),
         progressive_tool=ProgressiveToolSpec(
             enabled=get_progressive_tool_enabled(config_snapshot)
         ),
+        **subagent_event_kwargs,
     )
     return spec, context
 
 
 __all__ = [
     "CODE_RAIL_BUNDLE",
+    "CODE_SKILL_RETRIEVAL_TOOLKIT",
     "CODE_SUBAGENT_BUNDLE",
     "CODE_TOOL_BUNDLE",
     "CodeBuildArtifacts",
