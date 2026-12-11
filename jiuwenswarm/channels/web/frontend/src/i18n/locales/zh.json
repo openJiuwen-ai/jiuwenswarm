@@ -9007,6 +9007,17 @@
     }
   },
   "assetPublish": {
+    "auth": {
+      "portalAccount": "企业门户账号",
+      "checking": "正在检查发布登录方式…",
+      "signInRequired": "当前门户的 Keycloak 会话已失效或不可用，无法发布。",
+      "identityMismatch": "无法验证 Keycloak 会话与当前门户账号的绑定关系，无法发布。",
+      "forbidden": "当前账号没有发布此资产的权限。",
+      "hubMisconfigured": "目标 SkillHub 地址配置无效，请联系管理员检查发布配置。",
+      "audienceMismatch": "当前门户会话的令牌不适用于目标 SkillHub，请联系管理员检查 Keycloak 客户端配置。",
+      "modeUnsupported": "当前环境不支持此发布方式或资产类型。",
+      "unavailable": "发布登录暂不可用，请重试或联系管理员。"
+    },
     "errors": {
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",
