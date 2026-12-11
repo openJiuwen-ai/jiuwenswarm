@@ -94,6 +94,58 @@ def test_management_payload_normalization_keeps_string_false() -> None:
     assert payload["enabled"] is False
 
 
+def test_handler_normalization_keeps_explicit_null_disabled() -> None:
+    """Updating an unrelated field must not flip an explicit null to enabled."""
+    from jiuwenswarm.server.handlers import mcp as mcp_handlers
+
+    payload = mcp_handlers._normalize_mcp_payload(
+        {"url": "http://x/new"},
+        current={
+            "name": "null-mcp",
+            "transport": "sse",
+            "url": "http://x/old",
+            "enabled": None,
+        },
+    )
+    assert payload["enabled"] is False
+
+
+def test_management_normalization_keeps_explicit_null_disabled() -> None:
+    from jiuwenswarm.server.management.mcp import McpManagement
+
+    payload = McpManagement._normalize_mcp_payload(
+        {"url": "http://x/new"},
+        current={
+            "name": "null-mcp",
+            "transport": "sse",
+            "url": "http://x/old",
+            "enabled": None,
+        },
+    )
+    assert payload["enabled"] is False
+
+
+def test_yaml_upsert_parses_string_enabled(tmp_path: Path) -> None:
+    """A direct YAML update must persist a real bool, not the raw string."""
+    with patch("jiuwenswarm.common.config.CONFIG_YAML_PATH", tmp_path / "config.yaml"):
+        cfg.dump_yaml_round_trip(tmp_path / "config.yaml", {"mcp": {"servers": [
+            {"name": "stock", "transport": "sse", "url": "http://old/sse", "enabled": True},
+        ]}})
+        entry, created = cfg.upsert_mcp_server_in_config({
+            "name": "stock",
+            "transport": "sse",
+            "url": "http://new/sse",
+            "enabled": "false",
+        })
+        assert created is False
+        assert entry["enabled"] is False
+        stored = next(
+            item for item in cfg.get_config_yaml_mcp_servers()
+            if item.get("name") == "stock"
+        )
+        assert stored["enabled"] is False
+
+
 def test_add_existing_in_config_yaml_updates_in_place(tmp_path: Path) -> None:
     """A name already in config.yaml (legacy stock) is updated in place — it
     does NOT migrate to state.json. The source stays where the user put it."""

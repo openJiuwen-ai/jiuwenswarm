@@ -3890,6 +3890,14 @@ def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any],
     name = str(server.get("name", "")).strip()
     if not name:
         raise ValueError("MCP server name is required")
+    # Direct RPC/TUI updates replace the YAML entry verbatim, so parse the
+    # flag here too; otherwise a string "false" is persisted and the startup
+    # filter (which used to apply bool()) would treat it as enabled.
+    if "enabled" in server:
+        server = {
+            **server,
+            "enabled": coerce_config_bool(server.get("enabled"), False),
+        }
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "mcp" not in data or not isinstance(data["mcp"], dict):
         data["mcp"] = {}

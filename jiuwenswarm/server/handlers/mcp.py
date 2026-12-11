@@ -163,7 +163,9 @@ def _normalize_mcp_payload(
 
     payload: dict[str, Any] = {
         "name": name,
-        "enabled": coerce_config_bool(merged.get("enabled", True), True),
+        # Missing key keeps the historical default (enabled); an explicit
+        # null stays disabled, matching the old bool() semantics.
+        "enabled": coerce_config_bool(merged.get("enabled", True), False),
         "transport": transport,
     }
     if transport == "stdio":

@@ -361,6 +361,71 @@ def test_mem0_string_false_rerank_disables_it(monkeypatch):
     assert _FakeMem0Provider.last_init_kwargs["rerank"] is False
 
 
+def test_mem0_missing_rerank_defaults_true(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k"},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is True
+
+
+def test_mem0_explicit_null_rerank_stays_disabled(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k", "rerank": None},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is False
+
+
+def _fake_jiuwen_provider(monkeypatch):
+    from types import ModuleType
+
+    class _FakeJiuwenProvider:
+        last_init_kwargs = None
+
+        def __init__(self, **kwargs):
+            _FakeJiuwenProvider.last_init_kwargs = kwargs
+
+        def is_available(self):
+            return True
+
+    mod = ModuleType("openjiuwen.core.memory.external.jiuwen_memory_provider")
+    mod.JiuwenMemoryProvider = _FakeJiuwenProvider
+    monkeypatch.setitem(
+        sys.modules,
+        "openjiuwen.core.memory.external.jiuwen_memory_provider",
+        mod,
+    )
+    return _FakeJiuwenProvider
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, False), ("false", False), (True, True)])
+def test_jiuwen_infer_turns_parses_legacy_values(monkeypatch, value, expected):
+    provider_cls = _fake_jiuwen_provider(monkeypatch)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "jiuwenmemory",
+        "jiuwen": {"infer_turns": value},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert provider_cls.last_init_kwargs["infer_turns"] is expected
+
+
+def test_jiuwen_missing_infer_turns_defaults_true(monkeypatch):
+    provider_cls = _fake_jiuwen_provider(monkeypatch)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "jiuwenmemory",
+        "jiuwen": {},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert provider_cls.last_init_kwargs["infer_turns"] is True
+
+
 def test_mem0_env_fallback_when_yaml_empty(monkeypatch):
     monkeypatch.setenv("MEM0_API_KEY", "env-key")
     monkeypatch.setenv("MEM0_USER_ID", "env-user")
