@@ -1,0 +1,26 @@
+{
+  "R-070_stuck_stoppable": {
+    "verdict": "FIXED",
+    "detail": "长轮运行中可停止（cancel ok=True，idle rev4）；运行期观察 True/False"
+  },
+  "R-005_team_keepalive": {
+    "verdict": "OBSERVE",
+    "detail": "team 轮收敛 idle rev4；收敛后 60s 追加 processing_status 帧 0 条（无追加帧，R-005 症状未现）"
+  },
+  "R-139_team_kill_recover": {
+    "verdict": "FIXED",
+    "detail": "team 运行中强杀后收敛 idle rev4 state=interrupted（重启恢复对账生效）"
+  },
+  "R-148_team_plan_kill": {
+    "verdict": "FIXED",
+    "detail": "plan+强杀收敛 idle rev3（附错误 'runtime worker closed'）"
+  },
+  "R-185_load_kill_restart": {
+    "verdict": "REPRO",
+    "detail": "重启=False 收敛=3/3（R-185 症状面）"
+  },
+  "R-203_queue_backlog_ipc": {
+    "verdict": "ERROR",
+    "detail": "RuntimeError: session.create failed: \"AgentServer runtime failed\""
+  }
+}
