@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import contextlib
 import inspect
 import sys
 from copy import deepcopy
