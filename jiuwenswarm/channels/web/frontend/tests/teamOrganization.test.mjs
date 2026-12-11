@@ -1848,7 +1848,7 @@ test('disabled UI has no organization event subscriptions; disabling unsubscribe
     assert.deepEqual(subscriptions.map((entry) => entry.name).sort(), [
       'session.deleted', 'session.archived', 'chat.delta', 'chat.reasoning',
       'chat.final', 'chat.error', 'chat.processing_status', 'chat.interrupt_result',
-      'org.turn_completed', 'chat.tool_call', 'chat.tool_result', 'team.task', 'team.member', 'team.message', 'team.model_changed',
+      'org.turn_completed', 'chat.tool_call', 'chat.tool_result', 'chat.tool_update', 'team.task', 'team.member', 'team.message', 'team.model_changed',
     ].sort());
     assert.ok(subscriptions.some((entry) => entry.name === 'chat.processing_status'));
     assert.ok(subscriptions.some((entry) => entry.name === 'org.turn_completed'));

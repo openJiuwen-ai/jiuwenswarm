@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { conversationKey, useChatStore, useTeamSelectorStore } from '../../stores';
 import { webClient } from '../../services/webClient';
-import { normalizeToolCallPayload, normalizeToolResultPayload } from '../tool-events/toolEventNormalizer';
+import { normalizeToolCallPayload, normalizeToolResultPayload, normalizeToolUpdatePayload } from '../tool-events/toolEventNormalizer';
 import { expertTeamId, ownerTeamId } from './conversation';
 import { useTeamOrganizationUiEnabled } from './featureConfig';
 import { generateUuidV4 } from '../../utils/uuid';
@@ -109,6 +109,7 @@ export function useOrganizationEvents(): void {
       'chat.interrupt_result',
       'org.turn_completed',
       'chat.tool_call',
+      'chat.tool_update',
       'chat.tool_result',
       'team.task',
       'team.member',
@@ -242,6 +243,8 @@ export function useOrganizationEvents(): void {
           const call = normalizeToolCallPayload(payload);
           chat.addToolCall(key, call);
           memberTools.toolCall(key, payload, call);
+        } else if (event === 'chat.tool_update') {
+          memberTools.toolUpdate(key, payload, normalizeToolUpdatePayload(payload));
         } else if (event === 'chat.tool_result') {
           const result = normalizeToolResultPayload(payload);
           chat.addToolResult(key, result);

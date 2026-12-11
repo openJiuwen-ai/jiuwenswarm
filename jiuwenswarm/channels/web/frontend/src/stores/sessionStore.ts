@@ -1,3 +1,4 @@
+import { executionToolKey, mergeMemberToolEvent } from '../features/teamMemberToolEvents';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -5,6 +6,7 @@
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
@@ -658,6 +660,11 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
+  tool_arguments?: unknown;
   files?: Array<{
     name: string;
     size?: number;
@@ -2243,15 +2250,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           },
         };
       }
+      const toolKey = executionToolKey(eventPatch);
       const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
+        (item) => item.id === event.id || (toolKey !== null && executionToolKey(item) === toolKey)
       );
       if (existingIndex >= 0) {
         const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
+        const existing = updatedEvents[existingIndex];
+        updatedEvents[existingIndex] = toolKey ? {
+          ...mergeMemberToolEvent(existing, eventPatch),
+          id: existing.id,
+          timestamp: eventPatch.tool_update_only ? existing.timestamp
+            : existing.tool_update_only ? eventPatch.timestamp
+              : Math.min(existing.timestamp || eventPatch.timestamp, eventPatch.timestamp),
+        } : { ...existing, ...eventPatch };
         return {
           runtimes: {
             ...state.runtimes,
