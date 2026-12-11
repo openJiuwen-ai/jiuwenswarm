@@ -12,6 +12,8 @@ const globals = new Map();
 let dom;
 let createRoot;
 let ScheduleEditor;
+let cronExprToSchedule;
+let isOnceScheduleExpired;
 let I18nextProvider;
 let i18n;
 
@@ -28,7 +30,10 @@ before(async () => {
   }
   ({ createRoot } = await import('react-dom/client'));
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('../src/components/CronPanel/ScheduleEditor.tsx', import.meta.url))],
+    stdin: {
+      contents: "export { default } from './ScheduleEditor'; export { cronExprToSchedule, isOnceScheduleExpired } from './scheduleConvert';",
+      resolveDir: fileURLToPath(new URL('../src/components/CronPanel/', import.meta.url)),
+    },
     bundle: true,
     write: false,
     platform: 'node',
@@ -39,7 +44,7 @@ before(async () => {
   const require = createRequire(import.meta.url);
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', outputFiles[0].text)(require, compiled, compiled.exports);
-  ScheduleEditor = compiled.exports.default;
+  ({ default: ScheduleEditor, cronExprToSchedule, isOnceScheduleExpired } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   i18n = i18next.createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: {} } }, showSupportNotice: false });
@@ -92,6 +97,61 @@ async function inputValue(testId, value) {
 }
 
 const expressionInput = 'cron-schedule-cron-expr-input';
+
+for (const [kind, mode, expression] of [
+  ['daily', 'period', '15 30 9 * * ? *'],
+  ['weekly', 'period', '59 30 9 ? * 1,3 *'],
+  ['monthly', 'period', '1 30 9 L * ? *'],
+  ['monthly weekday', 'period', '12 30 9 ? * 3#2 *'],
+  ['yearly', 'period', '13 30 9 1 3 ? *'],
+  ['hourly interval', 'interval', '14 0 */2 * * * *'],
+  ['minute interval', 'interval', '16 */5 * * * 1,3 *'],
+  ['once', 'once', '2 30 9 16 7 ? 2030'],
+]) {
+  test(`preserves the ${kind} trigger second when reopening the structured view`, async (t) => {
+    const formValue = await mountEditor(t, expression);
+    await switchMode('cron-expr');
+    assert.equal(byTestId(expressionInput).value, expression);
+    await switchMode(mode);
+    assert.equal(formValue(), expression);
+  });
+}
+
+test('editing the minute keeps the existing trigger second in the saved expression', async (t) => {
+  const formValue = await mountEditor(t, '15 30 9 * * ? *');
+  await act(() => byTestId('cron-time-picker-trigger').click());
+  const minute = document.querySelector('[data-testid="cron-time-picker-minute"][data-variant="31"]');
+  assert.ok(minute);
+  await act(() => minute.click());
+  assert.equal(formValue(), '15 31 9 * * ? *');
+  await switchMode('cron-expr');
+  assert.equal(byTestId(expressionInput).value, formValue());
+});
+
+test('a once job can be saved until its actual trigger second in the job timezone', (t) => {
+  const schedule = cronExprToSchedule('15 30 9 11 12 ? 2030');
+  assert.equal(schedule.kind, 'once');
+  const now = t.mock.method(Date, 'now', () => Date.parse('2030-12-11T01:30:14Z'));
+  assert.equal(isOnceScheduleExpired(schedule, 'Asia/Shanghai'), false);
+  assert.equal(isOnceScheduleExpired(cronExprToSchedule('0 30 9 11 12 ? 2030'), 'Asia/Shanghai'), true);
+  now.mock.mockImplementation(() => Date.parse('2030-12-11T01:30:15Z'));
+  assert.equal(isOnceScheduleExpired(schedule, 'Asia/Shanghai'), true);
+});
+
+test('switching interval units keeps its trigger second and other modes keep their own draft', async (t) => {
+  const formValue = await mountEditor(t, '17 0 */2 * * * *');
+  const minutes = document.querySelector('[data-testid="cron-schedule-interval-unit-tab"][data-variant="minutes"]');
+  assert.ok(minutes);
+  await act(() => minutes.click());
+  await inputValue('cron-schedule-interval-input', '5');
+  assert.equal(formValue(), '17 */5 * * * * *');
+  await switchMode('cron-expr');
+  await inputValue(expressionInput, '0 30 9 * * ? *');
+  await switchMode('period');
+  assert.equal(formValue(), '0 30 9 * * ? *');
+  await switchMode('interval');
+  assert.equal(formValue(), '17 */5 * * * * *');
+});
 
 test('restores the typed Cron expression in the input and the form value', async (t) => {
   const formValue = await mountEditor(t);

@@ -174,6 +174,10 @@ export default function ScheduleEditor({
   // 多切几次 tab 后 topMode 和 schedule.kind 就会彻底对不上，导致 tab 内容整个不渲染
   // （见 2026-07-16 bugfix）。所以 switchTopMode 必须显式把"即将切入的 mode"传进来。
   function updateSchedule(next: CronSchedule, cacheMode: TopMode = topMode) {
+    // 同一表单切换周期类型或间隔单位时会重建状态；跨标签时则使用目标草稿自己的秒数。
+    if (cacheMode === topMode && next.second === undefined && schedule.second !== undefined) {
+      next = { ...next, second: schedule.second };
+    }
     setSchedule(next);
     if (cacheMode !== 'cronExpr') savedByModeRef.current[cacheMode] = next;
     onChange(scheduleToCronExpr(next));
