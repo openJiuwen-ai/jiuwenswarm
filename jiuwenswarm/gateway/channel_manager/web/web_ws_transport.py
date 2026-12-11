@@ -90,6 +90,7 @@ _WEB_FULL_PAYLOAD_EVENT_TYPES = frozenset(
         "task.start",
         "task.update",
         "task.complete",
+        "turn.complete",
         "chat.tool_call",
         "chat.tool_update",
         "chat.tool_result",
