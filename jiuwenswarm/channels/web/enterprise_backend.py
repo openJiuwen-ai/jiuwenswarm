@@ -210,7 +210,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async with asyncio.timeout(5), db.connect() as connection:
                 for view in catalog.tables():
-                    await connection.execute(select(view).limit(0))
+                    # Probe view reachability without expanding its column list;
+                    # an older Manager view may not have newer optional columns.
+                    await connection.execute(select(1).select_from(view).limit(0))
             response = await app.state.identity.get(f"{cfg.identity}/v1/auth/public_key")
             response.raise_for_status()
         except (SQLAlchemyError, httpx.HTTPError, TimeoutError):

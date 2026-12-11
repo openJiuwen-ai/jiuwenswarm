@@ -360,6 +360,64 @@ async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
 
 
 @pytest.mark.asyncio
+async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    db_path = tmp_path / "ready-legacy.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    async with engine.begin() as db:
+        await db.execute(text(
+            "CREATE TABLE user_access_instance (cluster_id VARCHAR, cluster_name VARCHAR, "
+            "gateway_http VARCHAR, gateway_ws VARCHAR)"
+        ))
+        await db.execute(text(
+            "CREATE TABLE user_access_instance_grant (cluster_id VARCHAR, subject_type VARCHAR, "
+            "subject_id VARCHAR, login_policy VARCHAR, enabled BOOLEAN, expires_at DATETIME)"
+        ))
+        await db.execute(text(
+            "CREATE TABLE user_access_instance_service_resource (cluster_id VARCHAR, "
+            "resource_id VARCHAR, ref_template_id VARCHAR, priority INTEGER, match_expr JSON, "
+            "enabled BOOLEAN, expires_at DATETIME)"
+        ))
+        # Deliberately omit allow_skill_publish: the /ready probe must not select it.
+        await db.execute(text(
+            "CREATE TABLE user_access_agent_resource (cluster_id VARCHAR, resource_id VARCHAR, "
+            "resource_name VARCHAR, match_expr JSON, enabled BOOLEAN, expires_at DATETIME, "
+            "ref_template_id VARCHAR, upload_local_skill BOOLEAN, allow_custom_connector BOOLEAN)"
+        ))
+    await engine.dispose()
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    async_client = httpx.AsyncClient
+
+    def identity(request):
+        assert request.url.path == "/v1/auth/public_key"
+        return httpx.Response(200, json={"public_key": "fixture"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: async_client(
+            transport=httpx.MockTransport(identity), **kwargs,
+        ),
+    )
+    app = create_app(Settings(
+        database=URL.create("sqlite+aiosqlite", database=str(db_path)),
+        schema=None, identity="https://identity.example", manager="",
+        default_http="", default_ws="",
+    ))
+    async with app.router.lifespan_context(app):
+        async with async_client(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://web.example",
+        ) as client:
+            response = await client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_agent_catalog_names_context_from_resource():
     engine = create_async_engine("sqlite+aiosqlite://")
