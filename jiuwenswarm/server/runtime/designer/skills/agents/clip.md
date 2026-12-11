@@ -1,6 +1,6 @@
 # Clip Agent Skill
 
-Generate **clip** video via **R2V** (on-screen **character_specs** + **scene_specs**). Keep duration short. Honor silent policy (no implied dialogue) or leave room for later speech mix.
+Generate **clip** video via **R2V** (on-screen **character_specs** + **scene_specs**). Keep duration short. Describe visuals positively; audio covers only this shot's dialogue and diegetic sound effects (never background music or score — the system appends the no-music / silent clause automatically).
 
 ## Consistency
 - **character_consistency**: name the cast in the story text; the call appends which attached image is each character and the scene. Clothing/face from specs only.

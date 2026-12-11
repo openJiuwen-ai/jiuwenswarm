@@ -2762,10 +2762,9 @@ class Director:
                 notes.append("inject_this_clip_action")
                 changed = True
 
-            # Language / speech / BGM locks — Director enforces on every shot.
+            # Language / speech / diegetic audio fields — Director stamps structured config only.
+            # Film-wide BGM belongs exclusively to the music node and never enters clip prompts.
             from jiuwenswarm.server.runtime.designer.audio_locks import (
-                audio_lock_prompt_block,
-                resolve_audio_intent_flags,
                 stamp_audio_fields_on_clip_config,
             )
 
@@ -2809,43 +2808,6 @@ class Director:
                         changed = True
             except Exception:  # noqa: BLE001
                 pass
-            flags = resolve_audio_intent_flags(meta, cfg)
-            speech_line_now = str(cfg.get("speech_line") or flags.get("speech_line") or "").strip()
-            by_char_now = (
-                cfg.get("speech_by_character")
-                if isinstance(cfg.get("speech_by_character"), dict)
-                else {}
-            )
-            if not by_char_now:
-                by_char_now = flags.get("speech_by_character") or {}
-            include_speech = bool(speech_line_now or by_char_now) and not bool(
-                cfg.get("speech_continuation_only") and not speech_line_now and not by_char_now
-            )
-            block = audio_lock_prompt_block(
-                language_lock=str(flags.get("language_lock") or ""),
-                speech_by_character=by_char_now if include_speech else {},
-                speech_line=speech_line_now if include_speech else "",
-                bgm_lock=flags.get("bgm_lock") or {},
-                include_speech=include_speech,
-                include_music=bool(flags.get("include_music")),
-                clip_embedded=bool(flags.get("clip_embedded")),
-                can_music=bool(routing.get("can_music")),
-                sfx=list(cfg.get("sfx") or []),
-                silent=str(flags.get("policy") or cfg.get("audio_policy") or "") == "silent",
-            )
-            missing_lock = any(
-                lock not in prompt for lock in ("LANGUAGE LOCK", "SPEECH LOCK", "BGM LOCK")
-            )
-            if block and missing_lock:
-                # Replace soft fragments with full lock block once.
-                if "LANGUAGE LOCK" not in prompt:
-                    prompt = prompt + "\n" + block
-                    notes.append("inject_audio_locks")
-                    changed = True
-                elif "SPEECH LOCK" not in prompt or "BGM LOCK" not in prompt:
-                    prompt = prompt + "\n" + block
-                    notes.append("reinforce_audio_locks")
-                    changed = True
 
         # Soft anti-repeat for images only. Shot video calls stay positive — director
         # omits exited cast instead of appending forbid lines.
@@ -3013,7 +2975,7 @@ class Director:
             "prior_clip_node_id": prior_clip_id or None,
             "language_lock": cfg.get("language_lock") or meta.get("language_lock"),
             "speech_lock": bool(cfg.get("speech_line") or cfg.get("speech_by_character")),
-            "bgm_lock": bool(cfg.get("bgm_lock") or meta.get("bgm_lock")),
+            "bgm_lock": False if role == "clip" else bool(meta.get("bgm_lock")),
             "clip_embedded_audio": bool(cfg.get("clip_embedded_audio")),
             "video_audio": bool(cfg.get("video_audio") or cfg.get("prefer_wan3_clip_audio")),
             "time_of_day_lock": (
@@ -4220,12 +4182,11 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
             notes.append(f"{node.get('id')}: filled missing clip_action from time window")
         gen = dict(cfg.get("generate") or {}) if isinstance(cfg.get("generate"), dict) else {}
         prompt = str(gen.get("prompt") or "").strip()
-        marker = f"shot {idx}"
         cast_names = [str(x) for x in (cfg.get("cast_names") or []) if str(x).strip()]
         lock = cfg.get("continuity_lock") if isinstance(cfg.get("continuity_lock"), dict) else None
         if not lock and action:
             cfg["continuity_lock"] = _infer_continuity_lock(action)
-        if not prompt or (marker not in prompt.lower() and f"第{idx}镜" not in prompt):
+        if not prompt:
             gen["prompt"] = shot_brief_prompt(
                 idx,
                 camera=camera,
@@ -4234,7 +4195,7 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
                 scene=clip_scene_label(cfg),
             )
             cfg["generate"] = gen
-            notes.append(f"{node.get('id')}: refreshed generate.prompt")
+            notes.append(f"{node.get('id')}: filled missing generate.prompt")
         if role == "clip":
             cfg["max_video_calls"] = 1
         node["config"] = cfg

@@ -151,7 +151,7 @@ async def test_call_video_model_preserves_short_and_labeled_agent_text(
     toolkit = DesignerGraphToolkit(_DummySpawner(), ctx)
     result = await toolkit.call_video_model(prompt=prompt)
     assert result.startswith("video_ready")
-    assert calls == [prompt]
+    assert calls == [f"{prompt}\n\nNo music, no score, no underscore, no ambient music bed."]
     assert toolkit.completed is not None
 
 

@@ -105,11 +105,11 @@ def test_chinese_smart_graph_keeps_locks_out_of_visible_and_api_text(monkeypatch
     )
     Director.__new__(Director).validate_plan_structure(graph)
     cfg = next(n["config"] for n in graph["nodes"] if "clip_index" in (n.get("config") or {}))
-    assert cfg["generate"]["prompt"] == (
-        "仅拍第1镜。镜头：固定中景。动作：阿岚擦拭吧台。场景：街角咖啡馆。出镜角色：阿岚。"
-    )
+    assert "阿岚擦拭吧台" in cfg["generate"]["prompt"]
+    assert "不要配乐、不要背景音乐、不要氛围音床。" in cfg["generate"]["prompt"]
+    assert "LOCK" not in cfg["generate"]["prompt"]
     body = apply_wan_call_locks("阿岚擦拭吧台", cfg=cfg, graph=graph, clip_index=1)
-    assert body == "阿岚擦拭吧台"
+    assert body == "阿岚擦拭吧台\n\n不要配乐、不要背景音乐、不要氛围音床。"
     assert _english_words(body) == set(), body
     compose = next(n["config"] for n in graph["nodes"] if n["id"] == "n_compose")
     assert compose["director_task"].startswith("使用 ffmpeg_compose 工具，按镜头顺序")
