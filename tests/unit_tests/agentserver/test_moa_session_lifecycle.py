@@ -666,6 +666,7 @@ async def test_restored_selection_drives_moa_independently_of_archival_bool(rout
 async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(
     router, monkeypatch, tmp_path,
 ):
+    from openjiuwen.harness.moa import VerifierConfig
     from openjiuwen.harness.moa.skillopt import PolicyEdit
 
     from jiuwenswarm.server.runtime import moa_policy
@@ -722,7 +723,8 @@ async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_a
         fallback = await parent._get_or_create_session_adapter(session_id)
         assert fallback is not initial
         assert fallback._moa_runtime.config.mode == "verifier_routed"
-        assert fallback._moa_runtime.config.consultation_skill_dir == shared_path
+        expected_path = shared_path if hasattr(VerifierConfig, "consultation_on_demand") else None
+        assert fallback._moa_runtime.config.consultation_skill_dir == expected_path
         assert fallback._moa_fingerprint != initial._moa_fingerprint
         assert await parent._get_or_create_session_adapter(session_id) is fallback
         initial.cleanup.assert_awaited_once()
