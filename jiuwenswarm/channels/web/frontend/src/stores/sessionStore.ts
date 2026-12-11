@@ -1126,8 +1126,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
     // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
     // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    // 仅 team 模式镜像：swarmflow 是团队能力（开关入口 isTeamMode 门卫、
+    // 执行在后端 team 侧），agent 模式镜像为开只会让「动态工作流」标签
+    // 凭空出现在单 agent 会话上并压制计划模式。
     if (
       sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.mode === 'team'
       && runtime.swarmflowAllowed !== false
       && state.swarmflowDefaultEnabled
     ) {
@@ -1313,6 +1317,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 切离 team 模式时自动关闭 swarmflow
       const closingSwarmflow =
         runtime.mode === 'team' && normalizedMode !== 'team' && runtime.enableSwarmflow;
+      // 进入 team 模式时按企业 default_enabled 镜像为开（未表态且门禁放行）：
+      // 镜像只在 team 模式生效（swarmflow 是团队能力，agent 模式不点亮），
+      // 与 ensureRuntime / fetchConfig 兜底同一契约——不置 touched，chat.send
+      // 省略字段走后端 default_enabled 档。仅限欢迎页草稿：非欢迎页 runtime
+      // 初值恒为 'agent'（createEmptyRuntime），恢复时序 setMode('team') 会
+      // 形成虚假的 agent→team 转换，凭空点亮已有会话的开关；其启用态由
+      // App.tsx 恢复链路的快照分支（带 team 守卫）权威恢复，显式关闭态
+      // 不会被这里的镜像翻转。企业版已有历史会话本就锁模式，此限定不损失
+      // 合法场景。
+      const mirroringSwarmflow =
+        sessionId === TRANSIENT_NEW_CONVERSATION_ID
+        && runtime.mode !== 'team' && normalizedMode === 'team'
+        && runtime.swarmflowTouched !== true
+        && runtime.swarmflowAllowed !== false
+        && state.swarmflowDefaultEnabled;
       return {
         runtimes: {
           ...state.runtimes,
@@ -1332,6 +1351,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...(closingSwarmflow
               ? { enableSwarmflow: false, swarmflowBudget: null }
               : {}),
+            ...(mirroringSwarmflow ? { enableSwarmflow: true } : {}),
           },
         },
       };
