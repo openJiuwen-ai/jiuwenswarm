@@ -77,7 +77,7 @@ _REJECTED_RETRY_TOOL_RESULT = (
 _APPROVAL_PREVIEW_MAX_CHARS = 2000
 
 
-def _format_tool_args_preview(tool_name: str, tool_args: Any) -> str:
+def format_tool_args_preview(tool_name: str, tool_args: Any) -> str:
     """Render the concrete approval target without allowing an unbounded card."""
     args = tool_args if isinstance(tool_args, dict) else {}
     preview = ""
@@ -119,7 +119,7 @@ def build_tool_permission_approval_sender(session_provider=None) -> ApprovalSend
             f"> 发起方：子 Agent `{request.agent_scope_id}`"
             f"（当前 Skill：`{skill_name}`）",
             "\n\n**关键参数或命令：**\n\n",
-            _format_tool_args_preview(tool_name, tool_args),
+            format_tool_args_preview(tool_name, tool_args),
         ]
         if reason:
             question_parts.append(f"\n\n**权限原因：** {reason}")

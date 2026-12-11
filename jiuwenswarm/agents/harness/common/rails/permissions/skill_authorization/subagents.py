@@ -74,13 +74,15 @@ def install_subagent_authorization(parent, get_gate):
     parent.create_subagent = create
 
 
-def resolve_subagent_approval(*, session_id, request_id, params):
+def resolve_subagent_approval(*, session_id, request_id, params, channel_id=""):
     """Resolve one pending request only within the authenticated parent session."""
     params = params if isinstance(params, dict) else {}
     registry = get_subagent_approval_registry()
     for pending in registry.pending_requests():
         if pending.approval_id != request_id or pending.session_id != session_id:
             continue
+        if pending.payload.get("channel_id") == "web" and channel_id != "web":
+            return False
         source = f"subagent_{pending.kind.value}"
         if params.get("source", source) != source:
             return False

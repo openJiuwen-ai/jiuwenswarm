@@ -17,6 +17,7 @@ from typing import Any
 from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.execution_subject import current_execution_subject
 from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
@@ -38,6 +39,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions i
     PathGuardExemptions, SkillRootsProvider,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
+from jiuwenswarm.agents.harness.common.rails.permissions.subagent_approval import SubagentToolApprovals
 from jiuwenswarm.common.utils import logger
 
 ExactPermissionPersistCallback = Callable[..., bool]
@@ -94,6 +96,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        self.subagent_approvals = SubagentToolApprovals()
         self._exact_persist_callback = exact_persist_callback
         self._project_native_path_guard()
         scene_hook = self._host.permission_scene_hook
@@ -502,19 +505,45 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
         updated.pop(key, None)
         session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: updated})
 
+    async def before_invoke(self, ctx: AgentCallbackContext) -> None:
+        self.subagent_approvals.bind_turn(ctx)
+
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        await self.subagent_approvals.release_turn(ctx)
+
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if plan_hard_rejected(ctx) or root_nonpermission_resume_from_context(ctx) is not None:
             return
         self._sync_engine_workspace_root()
         try:
-            await super().before_tool_call(ctx)
+            return await super().before_tool_call(ctx)
         except AbortError as exc:
             cause = getattr(exc, "cause", None)
             request = getattr(cause, "request", None)
-            if request is not None:
-                self.bind_approval_request(request, ctx.inputs.tool_call)
+            if request is None:
+                raise
+            tool_call = ctx.inputs.tool_call
+            self.bind_approval_request(request, tool_call)
+            subject = current_execution_subject()
+            if subject is None or subject.kind != "subagent" or not self.subagent_approvals.is_web_channel:
                 mark_permission_interrupt_request(ctx, request)
-            raise
+                raise
+
+        answer = await self.subagent_approvals.ask(
+            subject, tool_call, self.parse_tool_args(tool_call), request.metadata or {},
+            single_use=getattr(self, "run_permission_levels", None) is not None,
+        )
+        if answer.approved:
+            # Re-read the policy after waiting for the parent.
+            token = _PERMISSION_SNAPSHOT.set(None)
+            try:
+                decision = await self.resolve_interrupt(ctx, tool_call, answer)
+            finally:
+                _PERMISSION_SNAPSHOT.reset(token)
+        else:
+            decision = self.reject(tool_result=answer.feedback)
+        ctx.extra["_interrupt_decision"] = decision
+        self._apply_decision(ctx, tool_call, ctx.inputs.tool_name, decision)
 
 
 __all__ = ["JiuwenSwarmPermissionInterruptRail"]
