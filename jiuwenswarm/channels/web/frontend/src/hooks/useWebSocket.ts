@@ -3470,6 +3470,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!sessionId) return;
     if (payload.recovery_pending !== true && typeof payload.revision === 'number' &&
         typeof payload.is_processing === 'boolean') {
+      // 重连快照来自当前栈，是 revision 的代际边界：栈重启后 revision 从头
+      // 计数，旧页面遗留的高基线会把新栈的全部帧判为过期（按钮灰死）。以
+      // 快照 revision 重置基线后再应用。
+      committedStateRevisionRef.current.set(sessionId, payload.revision - 1);
       applyCommittedProcessingState(sessionId, payload.revision, payload.is_processing);
       console.info('[WebSocket] runtime.snapshot applied', JSON.stringify({
         session_id: sessionId, revision: payload.revision,
