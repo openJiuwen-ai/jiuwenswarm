@@ -129,9 +129,11 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         "brief_question": question,
         "wait_reason": wait_reason,
         "brief_revision": brief_revision,
-        "brief": None if wait_reason in {"brief_questions", "outline", "content"} else brief,
+        "brief": None if wait_reason in {"brief_questions", "outline", "content"} else _public_brief(brief, flow_task),
         "requirement": (
-            str((flow_task or {}).get("requirement") or "").strip() or None
+            task.optimization_instruction
+            if (flow_task or {}).get("reference_assets")
+            else str((flow_task or {}).get("requirement") or "").strip() or None
         ) if wait_reason == "brief_questions" else None,
         "brief_questions": [
             {
@@ -149,11 +151,42 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict) and item.get("id") and item.get("title")
         ],
         "brief_answers": _brief_answers(flow_task),
+        "reference_ppts": _reference_ppts(flow_task),
+        "reference_edit_suggestion": (flow_task or {}).get("reference_edit_suggestion"),
+        "reference_edit_request": (brief or {}).get("edit_request"),
+        "original_asset_id": (flow_task or {}).get("original_asset_id"),
+        "edit_failure": workbench.get("edit_failure"),
         "outline": _stage_document(flow_ws, "outline.json", "slides"),
         "content_pages": _stage_document(flow_ws, "content.json", "pages"),
         "flow_status": str((flow_task or {}).get("status") or "").strip() or None,
         "stage_thought": _stage_thought(flow_ws, str((flow_task or {}).get("status") or ""), wait_reason),
     }
+
+
+def _public_brief(brief: dict | None, flow_task: dict | None) -> dict | None:
+    paths = {asset["path"]: asset["name"] for asset in (flow_task or {}).get("reference_assets", [])}
+    if not brief or not paths:
+        return brief
+    result = dict(brief)
+    for key in ("reference_materials", "templates"):
+        if isinstance(result.get(key), list):
+            result[key] = [paths.get(item, item) for item in result[key]]
+    return result
+
+
+def _reference_ppts(flow_task: dict | None) -> list[dict[str, Any]]:
+    state = flow_task or {}
+    suggestions = state.get("reference_suggestions", {})
+    choices = state.get("reference_choices", {})
+    return [
+        {
+            "asset_id": asset["asset_id"],
+            "filename": asset["name"],
+            "suggested_role": suggestions.get(asset["asset_id"]),
+            "confirmed_role": choices.get(asset["asset_id"]),
+        }
+        for asset in state.get("reference_assets", [])
+    ]
 
 
 def _brief_answers(flow_task: dict | None) -> dict[str, Any]:
@@ -262,10 +295,15 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
             raise RsiBadRequest("question_answers 必须是对象")
         from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import answer_questions
         try:
-            updated = answer_questions(flow_ws, revision, params["question_answers"])
+            reference_options = (
+                {"reference_choices": params["reference_choices"]} if "reference_choices" in params else {}
+            )
+            if "reference_edit_request" in params:
+                reference_options["reference_edit_request"] = params["reference_edit_request"]
+            updated = answer_questions(flow_ws, revision, params["question_answers"], **reference_options)
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
-        _mark_pending(task, updated, "梳理大纲中")
+        _mark_pending(task, updated, "登记原稿中" if updated.get("original_asset_id") else "梳理大纲中")
         return context.task_service.resume(params, worker=context.worker)
     if wait_reason == "brief_questions":
         raise RsiBadRequest("请先确认全部问题")
@@ -846,7 +884,7 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
             {
                 "version": entry["version"],
                 "artifact_id": entry["artifact_id"],
-                "label": entry["label"],
+                "label": "原稿 V0" if flow.get("original_asset_id") and entry["version"] == "V0" else entry["label"],
                 "score": score,
                 "evaluation_summary": summary,
             }

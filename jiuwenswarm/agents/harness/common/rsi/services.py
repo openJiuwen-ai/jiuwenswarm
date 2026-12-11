@@ -178,6 +178,11 @@ class RsiTaskService:
             raise RsiBadRequest("web_proxy 仅支持论文优化")
 
         # 场景字段校验（web §6.1 规则②③）
+        reference_ids = params.get("reference_asset_ids")
+        if reference_ids is not None and (
+            artifact_type is not ArtifactType.PRESENTATION or not isinstance(reference_ids, list) or not reference_ids
+        ):
+            raise RsiBadRequest("reference_asset_ids 仅支持非空的演示文稿附件列表")
         input_file: str | None = None
         artifact_path: str | None = None
         if scenario is Scenario.HARNESS:
@@ -199,8 +204,8 @@ class RsiTaskService:
                 if not artifact_path and not optimization_instruction:
                     raise RsiBadRequest("PAPER 至少需要 artifact_path 或 optimization_instruction")
             if artifact_type is ArtifactType.PRESENTATION:
-                if not artifact_path and not optimization_instruction:
-                    raise RsiBadRequest("PRESENTATION 至少需要 artifact_path 或 optimization_instruction")
+                if not artifact_path and not optimization_instruction and not reference_ids:
+                    raise RsiBadRequest("请描述演示文稿需求或添加参考 PPT")
 
         template_path = str(params.get("template_path") or "").strip() or None
         ppt_backend = str(params.get("ppt_backend") or "html").strip()
@@ -208,6 +213,8 @@ class RsiTaskService:
             raise RsiBadRequest("ppt_backend 必须是 html 或 relay_native")
         if ppt_backend != "html" and artifact_type is not ArtifactType.PRESENTATION:
             raise RsiBadRequest("ppt_backend 仅支持演示文稿优化")
+        if reference_ids:
+            ppt_backend = "relay_native"
         materials_path = str(params.get("materials_path") or "").strip() or None
         if scenario is Scenario.HARNESS and (template_path or materials_path):
             raise RsiBadRequest("harness 优化不接受 template_path / materials_path")
@@ -378,7 +385,22 @@ class RsiTaskService:
         )
         # run_dir 建好（引擎产出落点）
         Path(run_dir).mkdir(parents=True, exist_ok=True)
-        self.store.create(task)
+        if reference_ids:
+            from jiuwenswarm.server.rsi.ppt_references import copy_references
+
+            try:
+                config["reference_assets"] = copy_references(
+                    params.get("_rsi_reference_scope"), reference_ids, Path(run_dir)
+                )
+            except ValueError as exc:
+                _remove_uncommitted_task_dir(self.store.tasks_root, task_id)
+                raise RsiBadRequest(str(exc)) from exc
+        try:
+            self.store.create(task)
+        except Exception:
+            if reference_ids:
+                _remove_uncommitted_task_dir(self.store.tasks_root, task_id)
+            raise
         # 进度树根注册（拉取 I4/tree + 推送 P2/P3 同源；基线缺省 None）
         return {"task_id": task_id, "status": TaskStatus.CREATED.value}
 

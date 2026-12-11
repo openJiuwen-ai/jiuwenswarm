@@ -179,8 +179,13 @@ class RelayPptBackend:
         )
 
     async def generate(self, request):
+        confirmed_roles = getattr(request.brief, "reference_choices", {})
+        template = None
+        if any(role in {"style", "content_and_style"} for role in confirmed_roles.values()):
+            # The brief adds the confirmed PPT before any legacy templates.
+            template = request.brief.templates[0]
         return await self._execute(request.workspace, request.model, request.request_id,
-                                   "生成整本 PPT。", None, None)
+                                   "生成整本 PPT。", None, None, template_pptx=template)
 
     async def _prepare_copy(self, source, target, request_id):
         cli = self.connection.skill_dir / "packages" / "cli" / "dist" / "cli.js"
@@ -211,9 +216,11 @@ class RelayPptBackend:
         )
         return RevisionResult(plan, candidate)
 
-    async def _execute(self, root, model, request_id, instruction, baseline, revision):
+    async def _execute(self, root, model, request_id, instruction, baseline, revision, *, template_pptx=None):
         from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.format_repair import invoke_until_valid, file_text
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.references import edit_target_slides
         from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import write_json
+        from openjiuwen.rsi.artifact_rsi.ppt_opt.schema.brief import load_saved_brief
         from openjiuwen.rsi.artifact_rsi.ppt_opt.schema.report import OptimizerEditPlan
 
         root = Path(root).resolve()
@@ -235,14 +242,29 @@ class RelayPptBackend:
         plan_path = attempt / "edit_plan.json"
         before = deck_pages(baseline) if baseline else None
         before_order = _deck_order(baseline) if baseline else None
+        edit_request = ""
+        allowed_pages = set()
+        if revision:
+            brief = load_saved_brief((root / "brief.json").read_text(encoding="utf-8"))
+            edit_request = brief.edit_request
+            allowed_pages = edit_target_slides(edit_request)
+            if not allowed_pages <= set(range(1, len(before) + 1)):
+                raise ValueError("指定修改的页码超出原稿范围")
         copy_id = "copy-" + uuid4().hex
         if baseline:
             await self._prepare_copy(baseline, output, copy_id)
+        if template_pptx:
+            instruction += (
+                "按 template_pptx 复用版式并生成新稿。用 Skill 的 resolve-template-route.mjs "
+                "把它作为 --source 并执行 fill-direct。页数及每页主题以确认的大纲为准，"
+                "正文使用确认的内容卡片，不继承样例正文。"
+            )
         query = instruction + "\n" + json.dumps({
             "brief": str(root / "brief.json"), "outline": str(root / "outline.json"),
             "content": str(root / "content.json"), "output_pptx": str(output),
             "output_dir": str(attempt), "copy_request_id": copy_id if baseline else None,
             "task_state": str(root / "task.json"),
+            **({"template_pptx": template_pptx} if template_pptx else {}),
         }, ensure_ascii=False)
         if revision:
             query += (f"\nIssue List: {revision.review_dir / 'issue_list.json'}"
@@ -251,6 +273,15 @@ class RelayPptBackend:
                       + json.dumps(OptimizerEditPlan.model_json_schema(), ensure_ascii=False)
                       + f"\nbase_artifact_id 必须为 {revision.report.artifact_id}。"
                       "只修改计划涉及页面；不改页序。没有可执行修改时 edits=[]，不要编辑。")
+            if edit_request:
+                query += (
+                    "\n以 Brief 的 edit_request 为本轮修改目标。原稿的页数、页序和非目标页面原样保留。"
+                    "可读取 Brief 的 reference_materials 作为内容依据，templates 只用于参考目标页的配色和版式。"
+                    "使用已绑定的工作副本文档执行编辑，并保持该文档绑定。"
+                    "\n问卷确认的修改要求：" + edit_request
+                )
+                if allowed_pages:
+                    query += f"\n只允许修改以下页码：{sorted(allowed_pages)}。计划中的每条修改必须指向其中一页。"
         query += "\n完成后保持当前文档绑定，执行 save_pptx；交付使用保存回执的 workingPath。"
         async with self._session(root) as session:
             started = time.monotonic()
@@ -263,6 +294,8 @@ class RelayPptBackend:
                 plan = OptimizerEditPlan.model_validate_json(file_text(plan_path)) if revision else None
                 if plan and plan.base_artifact_id != revision.report.artifact_id:
                     raise ValueError("Edit Plan 基线版本不匹配")
+                if plan and allowed_pages and any(edit.target.slide not in allowed_pages for edit in plan.edits):
+                    raise ValueError("修改计划超出用户确认的页面范围")
                 if plan is not None and not plan.edits:
                     return None, plan
                 caps = await session.json("get_native_capabilities", {})
@@ -288,6 +321,8 @@ class RelayPptBackend:
                     allowed = {edit.target.slide for edit in plan.edits}
                     if None not in allowed and not set(modified) <= allowed:
                         raise ValueError("候选修改了 Edit Plan 范围之外的页面")
+                    if edit_request and not modified:
+                        raise ValueError("工作副本中没有检测到有效的页面修改")
                     write_json(revision.review_dir / "edit_plan.json", plan.model_dump())
                 candidate = CandidateArtifact(path, request_id, "Relay 原生文稿已保存", modified, {
                     "instance_id": self.connection.instance_id, "skill_sha256": _digest(self.connection.skill_dir / "SKILL.md"),

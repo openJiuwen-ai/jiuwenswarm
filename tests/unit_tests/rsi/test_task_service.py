@@ -3,6 +3,8 @@
 import json
 import tempfile
 from pathlib import Path
+from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 
@@ -39,6 +41,34 @@ def _harness_create_params(**overrides):
 
 
 class TestTaskCreate:
+    def test_presentation_copies_reference_without_requiring_instruction(self, ctx, tmp_path, monkeypatch):
+        from jiuwenswarm.server.rsi import ppt_references
+
+        monkeypatch.setattr(ppt_references, "gettempdir", lambda: str(tmp_path))
+        scope, asset_id = "a" * 64, str(uuid4())
+        staged = tmp_path / "jiuwen-ppt-rsi-references" / scope / asset_id
+        staged.mkdir(parents=True)
+        (staged / "name.txt").write_text("大模型入门.pptx", encoding="utf-8")
+        with ZipFile(staged / "deck.pptx", "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr("ppt/presentation.xml", "<presentation/>")
+        params = {
+            "scenario": "ARTIFACT", "artifact_type": "PRESENTATION", "name": "参考稿",
+            "model_refs": {"optimizer": "opt"}, "reference_asset_ids": [asset_id],
+            "_rsi_reference_scope": scope,
+        }
+        with pytest.raises(RsiBadRequest, match="参考 PPT 不可用"):
+            ctx.task_service.create({**params, "_rsi_reference_scope": "b" * 64})
+        assert list(ctx.store.tasks_root.iterdir()) == []
+        created = ctx.task_service.create(params)
+        task = ctx.store.get(created["task_id"])
+        assert task.config["ppt_backend"] == "relay_native"
+        asset, = task.config["reference_assets"]
+        copied = Path(asset["path"])
+        assert copied.parent == Path(task.run_dir) / "references"
+        assert asset["name"] == "大模型入门.pptx"
+        assert copied.read_bytes() == (staged / "deck.pptx").read_bytes()
+
     def test_presentation_persists_native_backend_without_connecting(self, ctx, monkeypatch):
         monkeypatch.delenv("JIUWENSWARM_RELAY_PPT_CONNECTION", raising=False)
         result = ctx.task_service.create({

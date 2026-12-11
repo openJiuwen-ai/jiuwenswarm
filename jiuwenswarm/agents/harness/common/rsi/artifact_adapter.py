@@ -387,6 +387,11 @@ class ArtifactEngineAdapter:
         if web_proxy and self.artifact_type == "PAPER":
             kwargs["web_proxy"] = web_proxy
         if self.artifact_type == "PRESENTATION":
+            reference_assets = task.config.get("reference_assets")
+            if reference_assets:
+                if "reference_assets" not in request_fields:
+                    raise RsiBadRequest("当前 agent-core 不支持参考 PPT，请更新 ppt-rsi 分支")
+                kwargs["reference_assets"] = reference_assets
             backend = str(task.config.get("ppt_backend") or "html")
             if "ppt_backend" in request_fields:
                 kwargs["ppt_backend"] = backend

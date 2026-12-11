@@ -92,6 +92,8 @@ class PresentationArtifactProvider:
         (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
 
         instruction = str(request.optimization_instruction or "").strip()
+        if not instruction and getattr(request, "reference_assets", None):
+            instruction = "用户提供了参考 PPT。请确认文件用途，并询问尚未明确的演示文稿主题。"
         baseline = str(request.artifact_path or "").strip() or None
 
         await _emit(on_event, EventStatus(status="running"))
@@ -118,6 +120,7 @@ class PresentationArtifactProvider:
         terminal_status = "completed"
         error_code: str | None = None
         error_message: str | None = None
+        edit_failure: str | None = None
 
         if instruction and request.model is not None:
             try:
@@ -227,6 +230,14 @@ class PresentationArtifactProvider:
                         terminal_status = "failed"
                         error_code = "PPT_FLOW_FAILED"
                         error_message = flow.stop_reason or "演示文稿生成失败"
+                    flow_task = getattr(flow, "task", {})
+                    if flow_task.get("original_asset_id") and (
+                        not flow_task.get("current_iteration") or terminal_status == "failed"
+                    ):
+                        terminal_status = "failed"
+                        error_code = "PPT_EDIT_FAILED"
+                        edit_failure = flow.stop_reason or "本轮未生成改后稿"
+                        error_message = edit_failure
                 else:
                     terminal_status = "failed"
                     error_code = "PPT_FLOW_FAILED"
@@ -267,6 +278,7 @@ class PresentationArtifactProvider:
                 error_code=error_code,
                 error_message=error_message,
                 instruction=instruction,
+                edit_failure=edit_failure,
             )
 
         return await _finalize(
@@ -281,6 +293,7 @@ class PresentationArtifactProvider:
             error_code=error_code,
             error_message=error_message,
             instruction=instruction,
+            edit_failure=edit_failure,
         )
 
     async def pause(self, task_id: str, on_event: OnEvent | None = None) -> EngineResult:
@@ -605,6 +618,9 @@ async def _run_rounds_with_progress(
         materials = str(getattr(request, "materials_path", None) or "").strip()
         templates = str(getattr(request, "template_path", None) or "").strip()
         recovery = {"recover_interrupted": True} if "recover_interrupted" in inspect.signature(run_rounds).parameters else {}
+        reference_assets = getattr(request, "reference_assets", None)
+        if reference_assets:
+            recovery["reference_assets"] = reference_assets
         backend_name = getattr(request, "ppt_backend", "html")
         if backend_name != "html":
             from jiuwenswarm.server.rsi.relay_ppt_backend import make_ppt_backend
@@ -716,6 +732,7 @@ async def _finalize(
     error_code: str | None,
     error_message: str | None,
     instruction: str,
+    edit_failure: str | None = None,
 ) -> EngineResult:
     from jiuwenswarm.server.rsi.ppt_workbench import (
         _count_open_issues,
@@ -814,6 +831,7 @@ async def _finalize(
         "deck_path": str(deck_path) if deck_path else None,
         "instruction": instruction or None,
         "question": error_message if status == "paused" else None,
+        "edit_failure": edit_failure,
     }
     _write_json(run_dir / "ppt_workbench.json", workbench)
     _write_json(
