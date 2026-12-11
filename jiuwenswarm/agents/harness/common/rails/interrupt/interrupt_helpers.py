@@ -930,6 +930,7 @@ def build_permission_rail(
                 validate_only=validate_only,
                 raise_on_invalid=True,
                 expected_global_permissions=installed_global_permissions[0],
+                session_profile="automatic",
             )
             if persisted and not validate_only and permissions_changed_notifier is not None:
                 try:

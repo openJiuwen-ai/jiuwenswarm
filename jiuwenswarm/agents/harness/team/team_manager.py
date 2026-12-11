@@ -626,7 +626,9 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import project_permission_profile
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (

@@ -8278,6 +8278,7 @@ class AgentWebSocketServer:
         from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
             TeamMonitorHandler,
         )
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import read_bound_team_permission_profile
 
         params = request.params if isinstance(request.params, dict) else {}
         session_id = str(params.get("session_id") or request.session_id or "").strip()
@@ -8415,6 +8416,10 @@ class AgentWebSocketServer:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+        profile = await read_bound_team_permission_profile(session_id, channel_id, requested_team_name)
+        if profile is not None:
+            payload["team_permission_profile"] = profile
+
         members = payload.get("members") if isinstance(payload, dict) else []
         tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
         logger.info(
@@ -14546,6 +14551,7 @@ class AgentWebSocketServer:
                         params.get("previous_session_id") or ""
                     ).strip(),
                     create_token=str(params.get("create_token") or "").strip(),
+                    permissions_profile=params.get("permissions_profile"),
                     persist_session=raw_persist_session,
                     persist_session_supplied=persist_session_supplied,
                     mode=params.get("mode", "agent"),
@@ -14600,6 +14606,8 @@ class AgentWebSocketServer:
                 "prewarm_hit": result.prewarm_hit,
                 "prewarm_status": result.prewarm_status,
             }
+            if result.permission_selection is not None:
+                payload["permission_selection"] = result.permission_selection
             if result.session_equipment is not None:
                 payload["session_equipment"] = result.session_equipment
             if result.execution_profile != "default":

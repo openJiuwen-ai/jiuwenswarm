@@ -61,6 +61,8 @@ class _MetadataWriteOptions:
     owns_moa_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
+    permission_selection_write: bool = False
+    expected_permission_route: tuple[Any, Any] | None = None
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
@@ -1022,6 +1024,11 @@ def _write_metadata_unfenced(
                     ) from exc
                 logger.warning("failed to read metadata.json: %s", exc)
 
+        if options.expected_permission_route is not None and (
+            current is None or (current.get("mode"), current.get("mode_revision")) != options.expected_permission_route
+        ):
+            raise RuntimeError("permission_selection_route_changed")
+
         if options.expected_fields is not None and current is None:
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
@@ -1054,6 +1061,13 @@ def _write_metadata_unfenced(
                 "has no session_id, restored %d field(s) from disk: %s",
                 session_id, len(recovered), sorted(recovered),
             )
+
+        if not options.permission_selection_write:
+            to_write = to_write.copy()
+            if current and "permission_selection" in current:
+                to_write["permission_selection"] = current["permission_selection"]
+            else:
+                to_write.pop("permission_selection", None)
 
         # The display snapshot is frozen at first binding. Queued metadata
         # captured before uninstall must not remove the persisted identity.
@@ -1200,6 +1214,27 @@ def _write_metadata_unfenced(
             tmp.unlink(missing_ok=True)
             raise
     return to_write
+
+
+def commit_session_permission_selection(
+    session_id: str, profile: str, previous: dict[str, Any] | None, metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist an admitted permission change without overwriting other fields."""
+    field = "permission_selection"
+    selection = {"profile": profile, "revision": previous["revision"] + 1 if previous else 1}
+    current = _write_metadata_sync(
+        session_id, {field: selection, "project_id": metadata.get("project_id")},
+        _MetadataWriteOptions(
+            merge_fields=frozenset({field}),
+            expected_fields={field: (previous is not None, previous)},
+            permission_selection_write=True,
+            expected_permission_route=(metadata.get("mode"), metadata.get("mode_revision")),
+        ),
+    )
+    remove_session_metadata_cache(session_id)
+    if current.get(field) != selection:
+        raise RuntimeError("permission_selection_conflict")
+    return selection
 
 
 def update_session_model_selection(
@@ -1527,6 +1562,7 @@ def init_session_metadata(
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
+    permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
@@ -1625,14 +1661,22 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
+    if permission_selection is not None:
+        metadata["permission_selection"] = permission_selection
     if model_mode is None:
-        _write_metadata_sync(session_id, metadata)
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(permission_selection_write=permission_selection is not None),
+        )
     else:
         # Publish the full metadata on first write. If another writer has already
         # initialized it, merge only the explicitly supplied model policy.
         _write_metadata_sync(
             session_id, metadata,
-            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+            _MetadataWriteOptions(
+                merge_fields=frozenset({"model_mode", "model_selection"}),
+                permission_selection_write=permission_selection is not None,
+            ),
         )
 
 

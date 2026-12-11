@@ -23,6 +23,7 @@ import weakref
 from collections import Counter
 from collections.abc import Awaitable, Mapping
 from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager, nullcontext
+from functools import partial
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -479,6 +480,10 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
 from jiuwenswarm.agents.harness.common.tools.video_tools import video_understanding
 from jiuwenswarm.agents.harness.common.tools.file_delivery_policy import is_send_file_enabled
 from jiuwenswarm.agents.harness.common.tools.heartbeat_policy import is_heartbeat_supported
+from jiuwenswarm.common.permission_mode import (
+    PERMISSION_PROFILES,
+    project_permission_profile,
+)
 from jiuwenswarm.common.scheduled_task_policy import is_scheduled_task_supported
 from jiuwenswarm.agents.harness.common.tools.image_tools import generate_image
 from jiuwenswarm.agents.harness.common.tools.video_gen_tools import (
@@ -4871,8 +4876,18 @@ class JiuWenSwarmDeepAdapter:
             )
 
         cached = self._get_cached_session_adapter(request.session_id)
+        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+        from jiuwenswarm.enterprise import is_enterprise
+
+        saved = None if is_enterprise() or not self._auto_permission_profile_supported() else get_session_metadata(
+            request.session_id, enable_writeback=False,
+        ).get("permission_selection")
+        config = get_config()
+        if isinstance(saved, dict):
+            config = {**config, "permissions": project_permission_profile(config.get("permissions", {}), saved["profile"])}
         smart_lifecycle = self._coordinates_smart_permission_lifecycle(
-            get_config(), request.session_id,
+            config, request.session_id,
         ) or (
             # Consult the installed mode of this same-class cached session.
             cached is not None and cached._enable_auto_permission  # pylint: disable=protected-access
@@ -13992,14 +14007,14 @@ class JiuWenSwarmDeepAdapter:
         pending_stamp = self._pending_session_reload_config_stamp
         current_stamp = self._current_config_file_stamp()
         if pending_stamp is None or current_stamp is None or pending_stamp >= current_stamp:
-            return config_base
+            return self._session_permission_config(config_base)
         live = get_config()
         permissions = live.get("permissions", {}) if isinstance(live, dict) else {}
         if not isinstance(permissions, dict):
             permissions = {}
         updated = copy.deepcopy(config_base)
         updated["permissions"] = copy.deepcopy(permissions)
-        return updated
+        return self._session_permission_config(updated)
 
     @staticmethod
     def _permissions_explicitly_disabled(config_base: dict[str, Any] | None) -> bool:
@@ -14132,6 +14147,7 @@ class JiuWenSwarmDeepAdapter:
         )
 
     async def notify_permissions_changed(self, config: dict[str, Any], *, include_legacy: bool) -> None:
+        config = self._session_permission_config(config)
         if include_legacy:
             if self._is_session_scoped_adapter:
                 await self.reload_agent_config(config, {})
@@ -14209,7 +14225,35 @@ class JiuWenSwarmDeepAdapter:
             self._user_interaction_rail_attribute(): group.ask_user_rail,
         }
 
-    def _capture_permission_version(self) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    def _allows_session_permission_selection(self) -> bool:
+        from jiuwenswarm.enterprise import is_enterprise
+
+        return (
+            self._auto_permission_capability_enabled()
+            and getattr(self, "_external_harness_binding", None) is None and not is_enterprise()
+        )
+
+    def _session_permission_selection(self) -> dict[str, Any] | None:
+        if not self._allows_session_permission_selection():
+            return None
+        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+        metadata = get_session_metadata(self._parent_session_id, cache_bust=True, enable_writeback=False)
+        selection = metadata.get("permission_selection")
+        return selection if isinstance(selection, dict) else None
+
+    def _session_permission_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        selection = self._session_permission_selection()
+        if selection is None:
+            return config
+        return {
+            **config,
+            "permissions": project_permission_profile(config.get("permissions", {}), selection["profile"]),
+        }
+
+    def _capture_permission_version(
+        self, profile: str | None = None,
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """Capture graph authority; User/Session overlays refresh per tool call."""
         from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
             capture_permission_layers,
@@ -14220,6 +14264,10 @@ class JiuWenSwarmDeepAdapter:
 
         sid = self._session_adapter_key(self._parent_session_id)
         global_layer, user, session, _ = capture_permission_layers(sid)
+        if profile is None:
+            selection = self._session_permission_selection()
+            profile = selection["profile"] if selection else None
+        global_layer = project_permission_profile(global_layer, profile)
         layers = [resolve_env_vars(layer) for layer in (global_layer, user, session)]
         effective = compose_host_effective_permissions(
             global_permissions=layers[0], user_permissions=layers[1],
@@ -14324,14 +14372,18 @@ class JiuWenSwarmDeepAdapter:
 
     async def _replace_permission_group(
         self, config_base: dict[str, Any], *, snapshot: tuple[str, dict, dict] | None = None,
+        profile: str | None = None,
     ) -> None:
         """Replace under session admission; callers must have settled old work."""
+        capture_version = self._capture_permission_version
+        if profile is not None:
+            capture_version = partial(capture_version, profile)
         touched = False
         try:
             if not self._enable_auto_permission and self._uses_smart_permission_lifecycle(config_base):
                 self._prepare_permission_workspace_binding()
             for _ in range(3):
-                epoch, global_layer, effective = snapshot or self._capture_permission_version()
+                epoch, global_layer, effective = snapshot or capture_version()
                 smart = is_auto_permission_enabled(global_layer)
                 workspace_root = (
                     self._require_permission_workspace_binding().runtime_workspace_root
@@ -14361,7 +14413,7 @@ class JiuWenSwarmDeepAdapter:
                     self._instance, smart=smart, queue=self._root_permission_queue,
                     sys_operation=self._sys_operation,
                 )
-                latest = self._capture_permission_version()
+                latest = capture_version()
                 if latest[0] != epoch:
                     snapshot = latest
                     continue
@@ -14386,35 +14438,124 @@ class JiuWenSwarmDeepAdapter:
                 await self._isolate_permission_instance()
             raise
 
+    def _installed_permission_profile(self) -> str:
+        if self._enable_auto_permission:
+            return "automatic"
+        return "default" if self._permission_rail is not None else "full_access"
+
+    async def _commit_permission_selection(self, request, selected, change):
+        """Apply a Web selection inside the existing execution admission lock."""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            commit_session_permission_selection,
+            get_session_metadata,
+            mode_switch_session_visible_to,
+        )
+
+        sid = self._parent_session_id
+        metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
+        if not mode_switch_session_visible_to(
+            metadata, channel_id=request.channel_id, user_id=request.user_id,
+        ):
+            if change is None:
+                return None
+            raise RuntimeError("permission_selection_owner_mismatch")
+        if metadata.get("permission_selection") != selected:
+            raise RuntimeError("permission_selection_conflict")
+        if change is None:
+            profile = selected["profile"] if selected else getattr(self, "_admitted_permission_profile", "default")
+        else:
+            profile = change.get("profile") if isinstance(change, dict) else None
+            revision = change.get("revision") if isinstance(change, dict) else None
+            if not isinstance(profile, str) or profile not in PERMISSION_PROFILES:
+                raise ValueError("invalid permission selection")
+            if profile == "automatic" and not self._auto_permission_capability_enabled():
+                raise ValueError("permission_selection_unsupported")
+            expected_revision = selected["revision"] if selected else None
+            if revision != expected_revision or isinstance(revision, bool):
+                raise RuntimeError("permission_selection_conflict")
+        if self._permission_work_pending(sid):
+            raise RuntimeError("permission_session_busy:retry_after_settlement")
+        current_config = get_config()
+        target_config = {
+            **current_config,
+            "permissions": project_permission_profile(current_config.get("permissions", {}), profile),
+        }
+        with self._permission_state.updating():
+            if self._installed_permission_profile() != profile:
+                await self._replace_permission_group(target_config, profile=profile)
+            try:
+                # An explicit selection acknowledges the draft even when the profile stays the same.
+                if change is None and selected and selected["profile"] == profile:
+                    return selected
+                return commit_session_permission_selection(sid, profile, selected, metadata)
+            except BaseException:
+                await self._isolate_permission_instance()
+                raise
+
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):
         """Guard cached child references at the last supported Host execution entry."""
         if self._evolution_auto_save_deferred and not isinstance(inputs.get("query"), InteractiveInput):
             self._set_active_evolution_auto_save(get_evolution_auto_save_enabled(self._config_base_cache))
+        params = request.params if isinstance(request.params, dict) else {}
+        change = params.get("permission_selection")
         if not self._is_session_scoped_adapter:
             yield
             return
         if self._external_harness_binding is not None:
+            if change is not None:
+                raise ValueError("permission_selection_unsupported")
             yield
             return
         if self._permission_state.permission_isolated:
             raise RuntimeError("permission_session_isolated")
-        current_config = get_config()
+        selected = self._session_permission_selection()
+        current_config = self._session_permission_config(get_config())
+        resume = isinstance(inputs.get("query"), InteractiveInput)
+        host_input = (
+            not resume and params.get("input_mode") in (None, "auto")
+            and self._is_host_permission_update_input(request)
+            and self._session_adapter_key(request.session_id) == self._session_adapter_key(self._parent_session_id)
+        )
+        fresh = request.channel_id == "web" and host_input and self._allows_session_permission_selection()
+        reconcile = selected is not None and self._installed_permission_profile() != selected["profile"]
+        if change is not None and not fresh:
+            raise ValueError("permission_update_requires_external_input")
+        migrate = fresh and selected is None and not self._permission_work_pending(self._parent_session_id)
         if (
-            not self._permission_state.permission_update_in_progress
+            change is None and not migrate and not reconcile
+            and not self._permission_state.permission_update_in_progress
             and not self._uses_smart_permission_lifecycle(current_config)
         ):
+            if host_input:
+                self._admitted_permission_profile = self._installed_permission_profile()
             yield
             return
         sid = self._session_adapter_key(self._parent_session_id)
         lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
-        resume = isinstance(inputs.get("query"), InteractiveInput)
+
+        committed = None
 
         async def admit() -> None:
+            nonlocal committed
             async with lock:
                 if self._permission_state.permission_isolated:
                     raise RuntimeError("permission_session_isolated")
-                smart_lifecycle = self._uses_smart_permission_lifecycle(get_config())
+                current_selection = self._session_permission_selection()
+                if change is not None:
+                    committed = await self._commit_permission_selection(request, selected, change)
+                    current_selection = committed
+                elif fresh and current_selection is None and not self._permission_work_pending(sid):
+                    committed = await self._commit_permission_selection(request, None, None)
+                    current_selection = committed
+                if current_selection is not None and self._installed_permission_profile() != current_selection["profile"]:
+                    if resume or self._permission_work_pending(sid):
+                        raise RuntimeError("permission_session_busy:retry_after_settlement")
+                    scoped_config = self._session_permission_config(get_config())
+                    with self._permission_state.updating():
+                        await self._replace_permission_group(scoped_config, profile=current_selection["profile"])
+                scoped_config = self._session_permission_config(get_config())
+                smart_lifecycle = self._uses_smart_permission_lifecycle(scoped_config)
                 if smart_lifecycle:
                     if self._session_adapter_key(request.session_id) != sid:
                         raise RootPermissionQueueError("auto_permission_session_owner_mismatch")
@@ -14429,7 +14570,7 @@ class JiuWenSwarmDeepAdapter:
                     validate_manual_resume(loop_session, query)
                 if smart_lifecycle and not resume:
                     preparing_smart = (
-                        is_auto_permission_enabled(get_config().get("permissions", {}))
+                        is_auto_permission_enabled(scoped_config.get("permissions", {}))
                         and not self._enable_auto_permission
                         and self._permission_state.permission_epoch is None
                     )
@@ -14449,7 +14590,9 @@ class JiuWenSwarmDeepAdapter:
                         if not self._is_host_permission_update_input(request):
                             raise RuntimeError("permission_update_requires_external_input")
                         with self._permission_state.updating():
-                            await self._replace_permission_group(current_config, snapshot=snapshot)
+                            await self._replace_permission_group(scoped_config, snapshot=snapshot)
+                if host_input:
+                    self._admitted_permission_profile = self._installed_permission_profile()
                 self._mark_session_active(sid)
 
         builder = self._permissions_external_input_context_builder
@@ -14461,7 +14604,7 @@ class JiuWenSwarmDeepAdapter:
         reservation = (self._resolve_interrupt_session_id(sid), asyncio.current_task())
         self._permission_admission_reservations[reservation] += 1
         try:
-            yield
+            yield committed
         finally:
             self._permission_admission_reservations[reservation] -= 1
             if not self._permission_admission_reservations[reservation]:
@@ -15410,6 +15553,7 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] load enterprise config failed: %s",
                 exc,
             )
+        config_base = self._session_permission_config(config_base)
         if self._instance_overrides.get("run_permissions_enabled"):
             config_base = copy.deepcopy(config_base)
             config_base["permissions"] = {
@@ -15813,6 +15957,7 @@ class JiuWenSwarmDeepAdapter:
         else:
             config_base = resolve_env_vars(config_base)
 
+        config_base = self._session_permission_config(config_base)
         self._config_base_cache = config_base.copy()
         self._refresh_multimodal_configs(config_base)
         self._config_cache = config_base.get("react", {}).copy()
@@ -22439,7 +22584,15 @@ class JiuWenSwarmDeepAdapter:
     async def _process_stream_with_plugin_reservation(
         self, request: AgentRequest, inputs: dict[str, Any]
     ) -> AsyncIterator[AgentResponseChunk]:
-        async with self._permission_request_admission(request, inputs):
+        async with self._permission_request_admission(request, inputs) as selection:
+            if selection is not None:
+                yield AgentResponseChunk(
+                    request_id=request.request_id, channel_id=request.channel_id, is_complete=False,
+                    payload={
+                        "event_type": "session.updated", "session_id": request.session_id,
+                        "permission_selection": selection,
+                    },
+                )
             self.validate_auto_permission_workspace_request(request)
             from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 
