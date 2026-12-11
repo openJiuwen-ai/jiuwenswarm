@@ -165,6 +165,15 @@ datas = webview_datas + [
     (os.path.join(project_root, "jiuwenswarm", "channels", "web", "frontend", "dist"), "jiuwenswarm/channels/web/frontend/dist"),
 ]
 datas += computer_use_datas
+# Bilibili's native CPU engine is prepared at build time; Tiny stays on demand.
+try:
+    _bilibili_builder = runpy.run_path(os.path.join(project_root, "scripts", "prepare_bilibili_transcription.py"))
+    _bilibili_wheel = _bilibili_builder["prepare"](Path(project_root))
+    datas.append((str(_bilibili_wheel), "jiuwenswarm/resources/bilibili-transcription"))
+except (OSError, ValueError) as _bilibili_error:
+    import logging
+
+    logging.getLogger(__name__).warning("Bilibili native runtime was not bundled: %s", _bilibili_error)
 if sys.platform in ("darwin", "win32"):
     datas += collect_data_files("computer_use", includes=["*.pyi", "py.typed"])
 if sys.platform == "darwin":

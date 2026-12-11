@@ -1,6 +1,7 @@
 export type SettingsModuleTarget =
   | 'general'
   | 'models'
+  | 'voice'
   | 'agent'
   | 'personalContext'
   | 'archivedTasks'

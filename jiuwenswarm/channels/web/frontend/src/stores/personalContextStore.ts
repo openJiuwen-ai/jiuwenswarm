@@ -95,12 +95,14 @@ interface PersonalContextState {
    *  reauthorize=true 时强制重新发起授权（飞书已授权后再次授权需传）。 */
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) => Promise<AuthorizationResult>;
   /** 派生：provider 是否已授权（飞书/github/gitcode 走 authByProvider 真实态，其余无需授权）。 */
   isProviderAuthorized: (provider: FetchProvider) => boolean;
 }
+
+let bilibiliAuthGeneration = 0;
 
 function preserveSavedCapacity(
   config: PersonalContextConfig,
@@ -520,8 +522,11 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   loadAuthStatus: async (provider) => {
+    if (provider === 'bilibili' && get().pendingWrites['auth:bilibili']) return;
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     try {
       const result = await pcApi.getAuthStatus(provider);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
     } catch {
       // 静默；授权状态读取失败不阻塞主流程
@@ -529,20 +534,24 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   authorizeProvider: async (provider, credentials, reauthorize) => {
+    const generation = provider === 'bilibili' ? ++bilibiliAuthGeneration : 0;
     set({ pendingWrites: { ...get().pendingWrites, [`auth:${provider}`]: true } });
     try {
       const result = await pcApi.authorizeProvider(provider, credentials, reauthorize);
+      if (provider === 'bilibili' && generation !== bilibiliAuthGeneration) return result;
       set({ authByProvider: { ...get().authByProvider, [provider]: result } });
       return result;
     } finally {
-      const next = { ...get().pendingWrites };
-      delete next[`auth:${provider}`];
-      set({ pendingWrites: next });
+      if (provider !== 'bilibili' || generation === bilibiliAuthGeneration) {
+        const next = { ...get().pendingWrites };
+        delete next[`auth:${provider}`];
+        set({ pendingWrites: next });
+      }
     }
   },
 
   isProviderAuthorized: (provider) => {
-    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode') {
+    if (provider === 'feishu' || provider === 'github' || provider === 'gitcode' || provider === 'bilibili') {
       return get().authByProvider[provider]?.state === 'authorized';
     }
     return true;
