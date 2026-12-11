@@ -137,6 +137,9 @@ echo ""
 
 # ── 1. Install Python dependencies ───────────────────────────────────────────
 if [ "$FRONTEND_ONLY" = false ]; then
+    echo "[1/6] Refreshing JiuwenMemory from release/0.2.3..."
+    uv lock --upgrade-package jiuwenmemory \
+      --default-index https://repo.huaweicloud.com/repository/pypi/simple
     echo "[1/6] Installing locked Python dependencies (uv sync --locked --extra dev)..."
     uv sync --locked --extra dev
 else
