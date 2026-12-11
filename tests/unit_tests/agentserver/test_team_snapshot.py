@@ -357,3 +357,23 @@ async def test_pending_probe_cannot_hide_a_scoped_live_board(broken_getter, via_
     assert response.payload["members_source"] == "live-scoped"
     assert response.payload["runtime_available"] is True
     assert response.payload["tasks"][0]["task_id"] == "write"
+
+
+@pytest.mark.anyio
+async def test_cold_snapshot_includes_bound_permission_without_roster() -> None:
+    with mock.patch(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers.read_bound_team_permission_profile",
+        new=mock.AsyncMock(return_value="automatic"),
+    ) as read_profile:
+        response, *_ = await _invoke(
+            monitor=None,
+            db_snapshot=None,
+            active_team_name=None,
+            requested_team_name="team-sess-1",
+            via_ws=True,
+        )
+
+    assert response.ok
+    assert response.payload["team_permission_profile"] == "automatic"
+    assert not response.payload["members"]
+    read_profile.assert_awaited_once_with("sess-1", "web", "team-sess-1")
