@@ -256,7 +256,7 @@ class SandboxManager:
             logger.info(
                 "Ignoring persisted default policy at %s; startup policy is %s",
                 self.update_store.path,
-                self.policy_reader.policy_path,
+                getattr(self.policy_reader, "policy_path", self.policy_reader),
             )
         self._replace_default_policy(base_policy)
 
