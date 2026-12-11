@@ -60,12 +60,12 @@ description: 在 JiuwenSwarm 项目中落实已确认方案，编写实现与测
 ## 设计交接与归档
 
 设计生命周期和字段复用 [lifecycle.md](../jw-design/references/lifecycle.md)，不重复定义。
-开始实际开发时将已批准设计移到 `designs/active/`，同步 `stage`、`status`、日期；
+开始实际开发时将已批准设计移到 `feature-designs/active/`，同步 `stage`、`status`、日期；
 设计作者、评审人、状态与日期继续以设计 frontmatter 为唯一来源；计划及 features 引用该处。
 随实现将版本、实现定位、实际决策、偏差、验证证据和遗留归档到 features，
 不在设计中填写 `implementation` 或实际执行章节。设计中的验证计划只定义预期与通过条件。
 目标方案需要变更时返回 jw-design，经确认后按日期更新设计，不把意外实现自动写成已确认方案。
-根据真实测试和交付结论更新状态；仅在交付得到确认后移入 `designs/archive/`。
+根据真实测试和交付结论更新状态；仅在交付得到确认后移入 `feature-designs/archive/`。
 迁移保留设计标识和附件，更新索引；索引命令见 `jw-design`。
 feature 的写法还可参考 [feature-design-template.md](../jw-design/references/feature-design-template.md)
 中明确标注供开发阶段使用的证据、偏差与归档指导；设计正文唯一模板不作为实施归档模板重复复制。

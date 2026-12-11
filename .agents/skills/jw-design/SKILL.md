@@ -12,7 +12,7 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
 
 仅维护已有文档的正文、命名、元信息、引用或索引，不因此补建业务 D/F/P 或进入业务方案设计。只读任务只检查和报告；检查失败先定位，不自动切换为写入或扩大授权。涉及产品行为时按其实际范围单独判断流程和验证。
 
-设计资产根目录为 `.agents/agent-docs/designs/`，所有路径均相对 JiuwenSwarm 仓库根目录。
+设计资产根目录为 `.agents/agent-docs/feature-designs/`，所有路径均相对 JiuwenSwarm 仓库根目录。
 先阅读相关模块的代码、测试、spec 和已有设计，区分当前行为、目标方案与待确认假设。
 
 ## 工作流程
@@ -44,10 +44,10 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
 
 ## 命名与生命周期
 
-- 新设计目录及 `id`：`D-YYYYMMDD-HHMM-<slug>`，例如 `D-20261021-1530-message-routing`。
+- 新设计的稳定 `id` 使用 `D-YYYYMMDD-HHMM-<slug>`，例如 `D-20261021-1530-message-routing`。
   时间使用 Asia/Singapore，精确到分钟；slug 为小写英文短横线主题，属于完整标识的一部分。
   完整名称存在时，先辨认是同一设计的续写还是不同设计；不同设计使用更具体的 slug，不覆盖、不分配递增号。
-- 每目录含 `design.md` 和可选 `assets/`，初始位置是 `designs/proposals/`。
+- 每目录含 `design.md` 和可选 `assets/`，初始位置是 `feature-designs/proposals/`。
 - 新文档的 `modules` 填已登记的逻辑模块 ID，外仓使用 `<repository>/<module-id>`；
   实际代码范围填 `files`。旧目录声明随对应类型批次迁移，分类索引继续兼容原有模块与生命周期展示；
   总索引显式保留待映射及历史声明，`domain` 不代替逻辑模块。
@@ -66,11 +66,11 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
 从 JiuwenSwarm 根目录激活 `.venv` 并设置 `PYTHONPATH` 后执行：
 
 ```bash
-python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-docs/designs
+python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-docs/feature-designs
 ```
 
 工具依赖 PyYAML，复用 JiuwenSwarm 环境，不创建独立虚拟环境。迁入的 `validate_frontmatter.py` 为可选文档工具，
-不作为流程门禁；仓库禁止静态检查时不执行。旧格式资料仍保留原路径，见 designs 的 README。
+不作为流程门禁；仓库禁止静态检查时不执行。旧格式资料仍保留原路径，见 feature-designs 的 README。
 遵循仓库的提交与权限规则，设计确认不授权提交或创建 PR。
 
 ## 文档元数据与索引
@@ -92,3 +92,7 @@ overview 与 architecture 固定维护于 architecture/<模块父链>/，不进�
 architecture/INDEX.md 仅导航实际存在的概览与架构文档。
 现有 D/F/S/P/B 的未迁移目录与历史元信息继续兼容，迁移随对应类型批次交付。
 模块文档写入使用 sync_documents.py --scope architecture，只读核对使用 --check。
+
+## 设计文档迁移与历史入口
+
+设计正文采用 `feature-designs/<stage>/D_[YYYYMMDD[_HHMM]_]<topic>/design.md`。新建使用分钟精度，历史设计按可核实的原始时间命名。旧 designs/ 保留原文与锚点；按新索引和稳定 ID 查阅现行设计。生命周期变更须以实际批准、开工、交付或替代记录为依据。

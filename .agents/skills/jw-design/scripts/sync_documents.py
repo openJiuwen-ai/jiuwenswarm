@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -63,6 +64,8 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if parts[0] == "feature-designs":
+        section = "designs" if path.name == "design.md" else "reference"
     if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
         section = "reference"
     return Document(path, text, data, body, section)
@@ -397,6 +400,11 @@ def planned_outputs(
             if identifier in designs:
                 raise ValueError(f"Duplicate design id: {identifier}")
             designs[identifier] = doc
+    for doc in list(designs.values()):
+        for alias in lib_frontmatter.legacy_identifiers(doc.metadata):
+            if alias in designs and designs[alias] is not doc:
+                raise ValueError(f"Ambiguous design alias: {alias}")
+            designs[alias] = doc
     def needs_index(section: str, path: Path, has_sources: bool) -> bool:
         # Preserve empty navigation targets on first creation, even for a scoped sync.
         return index_sections is None or section in index_sections or (not has_sources and not path.exists())
@@ -414,7 +422,7 @@ def planned_outputs(
             writes[root_index] = module_indexes.render_document_mapping(root_index, root_docs, designs, identity)
         else:
             writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
-    design_root = root / "designs"
+    design_root = lib_frontmatter.design_directory(root)
     has_designs = any(doc.section == "designs" for doc in docs)
     if design_root.is_dir() and needs_index("designs", design_root / "INDEX.md", has_designs):
         records = lib_frontmatter.iter_docs(design_root)
@@ -1097,7 +1105,7 @@ def write_preflight_findings(
 def design_index_findings(design_root: Path, content: str) -> list[str]:
     """Validate a standalone D index before writing, using the existing layout."""
     design_root = lib_frontmatter.resolve_path(design_root)
-    root = design_root.parent if design_root.name == "designs" else design_root
+    root = design_root.parent if design_root.name in ("designs", "feature-designs") else design_root
     docs = [read_document(path, root) for path in source_document_paths(root)]
     issues = write_preflight_findings(root, docs, {design_root / "INDEX.md": content})
     return merge_diagnostics(("candidate", issues))
@@ -1105,8 +1113,34 @@ def design_index_findings(design_root: Path, content: str) -> list[str]:
 
 def source_document_paths(root: Path) -> list[Path]:
     """Discover existing asset layouts; archived originals remain opaque evidence."""
+    migrated_sources = set()
+    repository = root.parent.parent
+    mapping = root / "implementation-records/assets/document-assets-20261105/migration-map.json"
+    if (root / "feature-designs").is_dir() and mapping.is_file():
+        for old, new in json.loads(lib_frontmatter.read_text(mapping)).items():
+            if old.startswith(".agents/agent-docs/designs/") and new.startswith(".agents/agent-docs/feature-designs/"):
+                if (repository / new).is_file():
+                    migrated_sources.add(repository / old)
+    entries = root / "feature-designs/attachment-entrypoints.json"
+    transitional = set()
+    if entries.is_file():
+        repo = root.parent.parent
+        navigation = json.loads(lib_frontmatter.read_text(entries))
+        for name, original in navigation.items():
+            entry, source = (repo / name).resolve(), (repo / original).resolve()
+            if not entry.is_relative_to(root.resolve()) or not source.is_relative_to(repo.resolve()):
+                raise ValueError(f"{entries}: invalid migration path")
+            if not entry.is_file() or entry == source or original in navigation:
+                raise ValueError(f"{entries}: missing or invalid migration endpoint {name}")
+            metadata = read_document(entry, root).metadata
+            if metadata.get("type") != "reference" or metadata.get("migration_source") != original or "id" in metadata:
+                raise ValueError(f"{entry}: expected a direct reference to {original}")
+            transitional.add(entry)
     return [path for path in sorted(root.rglob("*"))
             if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and path not in transitional
+            and path not in migrated_sources
+            and not (path.relative_to(root).parts[0] == "feature-designs" and "assets" in path.relative_to(root).parts)
             and lib_frontmatter.is_file(path) and not path.is_symlink()
             and lib_frontmatter.resolve_path(path).is_relative_to(root)]
 

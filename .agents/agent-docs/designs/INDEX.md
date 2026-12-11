@@ -488,3 +488,5 @@ generated: true
 <a id="module-server-runtime-session"></a>
 
 ## server/runtime/session
+
+[现行设计索引（按稳定 ID 查阅）](../feature-designs/INDEX.md)

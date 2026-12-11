@@ -1,0 +1,104 @@
+{
+  "agent-core": {
+    "D-20261106-1641-persistent-agent-execution-and-context": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_persistent-agent-execution-context/design.md"
+    },
+    "D-20261106-1713-persistent-agent-construction-and-isolation": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_persistent-agent-construction-and-isolation/design.md"
+    },
+    "D-20261106-1713-persistent-agent-execution-and-confirmation": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_persistent-agent-execution-and-confirmation/design.md"
+    },
+    "D-20261106-1713-persistent-agent-execution-log-and-continuation": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20261015_persistent-agent-execution-log-and-resume/design.md"
+    },
+    "D-20261106-1713-persistent-agent-group-history-and-sharing": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_persistent-agent-group-search-and-share/design.md"
+    },
+    "D-20261106-1713-persistent-agent-group-participation": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20261009_persistent-agent-group-participation/design.md"
+    },
+    "D-20261106-1713-persistent-agent-output-and-file-handoff": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20261014_persistent-agent-result-handoff/design.md"
+    },
+    "D-20261106-1713-persistent-agent-workspace-and-tool-effects": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_persistent-agent-workspace-and-tool-effects/design.md"
+    },
+    "D-20261107-1635-agent-team-scheduled-dispatch": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260820_team-task-graph-scheduling/design.md",
+      "legacy_id": "SDD-0015"
+    },
+    "D-20261107-1635-swarmflow-dual-layer-budget": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260814_swarmflow-dual-layer-budget/design.md",
+      "legacy_id": "SDD-0012"
+    },
+    "D-20261107-1635-swarmflow-interruption-recovery-and-durable-state": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260608_swarmflow-durable-run-recovery/design.md",
+      "legacy_id": "SDD-0003"
+    },
+    "D-20261107-1635-swarmflow-nested-workflow-and-hardening": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260616_swarmflow-nested-workflow-guards/design.md",
+      "legacy_id": "SDD-0004"
+    },
+    "D-20261107-1635-swarmflow-runtime-control-intents": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260815_swarmflow-runtime-control-intents/design.md",
+      "legacy_id": "SDD-0013"
+    },
+    "D-20261107-1635-swarmflow-session-fork": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260817_swarmflow-session-fork/design.md",
+      "legacy_id": "SDD-0014"
+    },
+    "D-20261107-1635-swarmflow-stateful-sessions-and-human": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260608_swarmflow-sessions-and-human-input/design.md",
+      "legacy_id": "SDD-0002"
+    },
+    "D-20261107-1635-swarmflow-team-runtime-binding": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260905_swarmflow-team-lifecycle/design.md",
+      "legacy_id": "SDD-0018"
+    },
+    "D-20261107-1635-swarmflow-verify-primitive": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260826_swarmflow-verify-primitive/design.md",
+      "legacy_id": "SDD-0017"
+    },
+    "D-20261107-1635-teammate-swarmflow-orchestration": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20261027_teammate-swarmflow/design.md",
+      "legacy_id": "SDD-0031"
+    },
+    "D-20261107-1635-trajectory-export-langfuse-otel": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260915_trajectory-langfuse-and-otlp-export/design.md",
+      "legacy_id": "SDD-0023"
+    },
+    "D-20261107-1635-trajectory-observability-framework": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260915_otel-trajectory-collection/design.md",
+      "legacy_id": "SDD-0022"
+    },
+    "D-20261107-1635-trajectory-projection-evolution-rl": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_20260915_trajectory-projection/design.md",
+      "legacy_id": "SDD-0024"
+    },
+    "D-20261109-2345-member-startup": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_member-startup/design.md"
+    },
+    "D-20261111-1704-plan-and-approval": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_plan-and-approval/design.md"
+    },
+    "D-20261111-1704-ttse-plugin-lifecycle": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_ttse-plugin-lifecycle/design.md"
+    },
+    "D-20261113-0907-member-paths-and-deliverables": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_member-paths-and-deliverables/design.md"
+    },
+    "D-20261113-0933-experience-bank": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_ttse-experience-bank/design.md"
+    },
+    "D-20261113-0933-orchestration-and-worker": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_orchestration-and-worker/design.md"
+    },
+    "D-20261113-0933-tool-discovery-and-results": {
+      "path": ".agents/agent-docs/feature-designs/archive/D_tool-discovery-and-results/design.md"
+    },
+    "D-20261121-0832-group-member-notification": {
+      "path": ".agents/agent-docs/feature-designs/proposals/D_20261121_0832_group-member-notification/design.md"
+    }
+  }
+}

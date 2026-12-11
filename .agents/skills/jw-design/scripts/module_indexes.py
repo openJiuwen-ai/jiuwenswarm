@@ -33,14 +33,39 @@ def render_document_mapping(path, docs, designs, identity):
         history = list(sync.list_value(doc.metadata.get("legacy_module_refs"), doc.path, "legacy_module_refs"))
         declared = sync.list_value(doc.metadata.get("modules"), doc.path, "modules")
         reviewed = documents.get(doc.path.relative_to(path.parent).as_posix())
+        source_decisions = {}
+        if doc.path.is_relative_to(path.parent / "feature-designs"):
+            source_decisions = doc.metadata.get("legacy_module_decisions", {})
+            if not isinstance(source_decisions, dict):
+                raise ValueError(f"{doc.path}: legacy_module_decisions must be a mapping")
+            for reference, decision in source_decisions.items():
+                if not isinstance(reference, str) or not isinstance(decision, dict):
+                    raise ValueError(f"{doc.path}: invalid legacy module decision")
+                disposition = decision.get("disposition")
+                targets = decision.get("targets")
+                if (disposition not in ("mapped", "not-applicable", "external")
+                        or not isinstance(targets, list)
+                        or bool(targets) != (disposition == "mapped")
+                        or not isinstance(decision.get("reason"), str)
+                        or not decision["reason"].strip()):
+                    raise ValueError(f"{doc.path}: invalid legacy module decision for {reference}")
+                for target in targets:
+                    target_label(target, decision.get("source_contracts", {}).get(target))
+                if disposition == "external":
+                    owner, scope = decision.get("external_repository"), decision.get("external_scope")
+                    if (not isinstance(owner, str) or not module_registry.SLUG_RE.fullmatch(owner)
+                            or owner == registry.repository or not isinstance(scope, str) or not scope.strip()):
+                        raise ValueError(f"{doc.path}: external legacy decision requires repository and scope")
 
         def apply_review(reference):
-            if not reviewed or reference not in reviewed["references"]:
-                return False
-            if module_registry.document_fingerprint(doc.text) != reviewed["source_sha256"]:
-                logical.append("待映射（文档已变更，需复核；原声明：" + code(reference) + "）")
-                return True
-            decision = reviewed["references"][reference]
+            decision = source_decisions.get(reference)
+            if decision is None:
+                if not reviewed or reference not in reviewed["references"]:
+                    return False
+                if module_registry.document_fingerprint(doc.text) != reviewed["source_sha256"]:
+                    logical.append("待映射（文档已变更，需复核；原声明：" + code(reference) + "）")
+                    return True
+                decision = reviewed["references"][reference]
             if decision["disposition"] == "not-applicable":
                 logical.append("不适用（辅助/治理范围）")
             elif decision["disposition"] == "external":
@@ -51,8 +76,14 @@ def render_document_mapping(path, docs, designs, identity):
                 logical.extend(code(target) + "（文档级关联）" for target in targets)
             return True
 
+        if doc.path == path.parent / "feature-designs/migration-references.md" and not declared:
+            logical.append("不适用（迁移导航）")
         if not declared:
             apply_review("<未声明>")
+        if (reviewed or source_decisions) and doc.path.is_relative_to(path.parent / "feature-designs"):
+            for reference in history:
+                if reference not in declared:
+                    apply_review(reference)
         for value in declared:
             key = value.strip().rstrip("/")
             repository, separator, identifier = key.partition("/")

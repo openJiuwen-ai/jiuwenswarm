@@ -1,5 +1,6 @@
 ---
-id: D-YYYYMMDD-HHMM-<slug> # Asia/Singapore minute timestamp plus topic; preserve legacy IDs
+id: D-YYYYMMDD-HHMM-<slug> # Asia/Singapore original minute plus topic; retain historical precision; preserve existing stable IDs
+type: D
 title: <一句话特性标题> # Keep identical to the document H1.
 slug: <kebab-slug>
 status: draft # draft / in-review / changes-requested / approved / rejected
@@ -11,7 +12,8 @@ reviewers: [] # Actual participants; fill when a review takes place.
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
 domain: core # memory / scheduler / messaging / protocol / harness / security / observability / core / tooling
-modules: [] # Repository-relative module directories, e.g. [jiuwenswarm/agents, jiuwenswarm/server/runtime].
+# Module ownership belongs in modules metadata; the display name does not encode it.
+modules: [] # Registered logical module IDs from this repo's MODULES.yaml; use <repository>/<module-id> across repos.
 tags: []
 scope: <涉及模块及设计边界>
 plan: <关联开发计划条目；无则删除此字段>
@@ -21,7 +23,6 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 # approved-date: YYYY-MM-DD # Actual design approval date.
 # archived-date: YYYY-MM-DD # Design asset archival date, independent of implementation evidence.
 ---
-
 # 〈特性名称〉设计方案
 
 ## 1. 设计定位与阅读说明
@@ -54,6 +55,8 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 〈解释理解本方案必需的术语、参与方和前置知识；不重复已有定义，可引用权威来源。〉
 
 ## 3. 设计约束、假设与待决问题
+
+- 架构依据：〈相关模块 overview.md、architecture.md 的链接及本次遵循或拟调整的约束；跨模块方案只存一份，通过 modules 关联〉。
 
 - 已确认约束与依赖：〈本次必须遵循的架构、契约、最小依赖及交接要求；说明来源与适用范围，不复制完整定义〉。
 - 关键假设：〈尚未核实但方案成立所依赖的条件、核实方式；不成立时影响哪些设计〉。
@@ -210,13 +213,13 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 
 ## 6. 影响面与实施设计
 
-### 6.1 修改点与实施顺序
+### 6.1 实施单元与必要依赖
 
-| 实施项 | 模块 / 文件或符号 | 修改内容与责任 | 必要前置 / 独立验证产物 |
+| 实施单元 | 模块 / 文件或符号 | 行为边界与责任 | 必要前置 / 独立验证边界 |
 | --- | --- | --- | --- |
 | I-01 | 〈实际路径或符号〉 | 〈实现、接线、消费适配、测试或文档修改〉 | 〈最小前置与关联验证场景〉 |
 
-〈按检索结果列齐实际受影响的生产者、消费者、存储、导出、配置和使用入口，说明必要顺序。设计作者和状态引用本设计 frontmatter；任务分工与排期引用开发计划，不在此重复登记。核对旧调用、数据和会话的影响；有影响时展开“兼容与迁移”，无影响时在此简述核对范围与结论。〉
+〈按行为、责任和独立验证边界划分，一个 D 可对应多个 F，每个新 F 仅归属本 D；由 jw-dev 随开发维护，不按提交数拆分。按检索结果列齐实际受影响的生产者、消费者、存储、导出、配置和使用入口，说明必要顺序。设计作者和状态引用本设计 frontmatter；任务分工与排期引用开发计划，不在此重复登记。核对旧调用、数据和会话的影响；有影响时展开“兼容与迁移”，无影响时在此简述核对范围与结论。〉
 
 ### 6.2 文档同步
 
@@ -238,19 +241,19 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 
 ## 8. 验证设计与通过条件
 
-### 8.1 验证设计与通过条件
+### 8.1 整体验收与验证条件
 
-〈沿用已有验收场景 ID，在此定义确认后的技术准备、操作、断言及边界；开发计划引用这些通过条件，不重复定义。关键行为和不变量关联到必要场景，不新增重复验收清单。〉
+〈先定义覆盖整体目标的验收条件，说明多个实施单元如何共同满足承诺；单元验证通过不能代替整体验收。沿用已有验收场景 ID，在此定义确认后的技术准备、操作、断言及边界；开发计划引用这些通过条件，不重复定义。关键行为和不变量关联到必要场景，不新增重复验收清单。〉
 
 | 验证 ID | 场景 / 前置状态与输入 | 操作或验证入口 | 预期结果 / 通过条件 | 验证层级与环境 |
 | --- | --- | --- | --- | --- |
-| 〈F-ID〉-V-01 | 〈正常场景〉 | 〈测试、命令、接口或页面步骤〉 | 〈可观察结果与权威事实〉 | 〈单测 / 模拟适配 / 真实联调等〉 |
-| 〈F-ID〉-V-02 | 〈适用异常或边界〉 | 〈失败、重复、并发或取消操作〉 | 〈错误、副作用与不变量〉 | 〈真实或可替代组件〉 |
-| 〈F-ID〉-V-03 | 〈适用兼容或回归〉 | 〈旧调用、旧数据或既有流程〉 | 〈约定行为与不受影响的边界〉 | 〈版本、数据与环境〉 |
+| 〈D-ID〉-V-01 | 〈正常场景〉 | 〈测试、命令、接口或页面步骤〉 | 〈可观察结果与权威事实〉 | 〈单测 / 模拟适配 / 真实联调等〉 |
+| 〈D-ID〉-V-02 | 〈适用异常或边界〉 | 〈失败、重复、并发或取消操作〉 | 〈错误、副作用与不变量〉 | 〈真实或可替代组件〉 |
+| 〈D-ID〉-V-03 | 〈适用兼容或回归〉 | 〈旧调用、旧数据或既有流程〉 | 〈约定行为与不受影响的边界〉 | 〈版本、数据与环境〉 |
 
 〈并发、超时或恢复等场景须说明怎样构造和观察：控制时间或执行顺序、替换外部依赖、注入故障、观察提交事实，以及清理并重复执行的条件。无需为使用模板引入新测试框架。〉
 
-〈本章仅规定预期结果、验证准备与通过条件。实际执行、结果、证据和交付判断记录在关联 features，不回填设计正文。〉
+〈本章仅规定预期结果、验证准备与通过条件。实际执行、结果、证据和交付判断记录在关联 F 实施记录，不回填设计正文。〉
 
 ## 9. 设计风险与已知限制
 
@@ -264,7 +267,7 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 
 ### 9.2 已知设计限制
 
-〈记录设计时已经明确的范围限制、有意取舍和适用前提，以及对目标与验收条件的影响；无则写“无”。开发后发现的缺陷、未实现项、验证缺口与后续工作归档至 features。〉
+〈记录设计时已经明确的范围限制、有意取舍和适用前提，以及对目标与验收条件的影响；无则写“无”。开发后发现的缺陷、未实现项、验证缺口与后续工作归档至 F 实施记录。〉
 
 ## 10. 按日期记录的评审与设计修订
 
@@ -272,10 +275,10 @@ related: [] # Stable design IDs, including legacy SDD IDs.
 | --- | --- | --- | --- | --- |
 | YYYY-MM-DD | 〈真实参与者；尚未评审则不填造〉 | 〈本次讨论的方案或前提〉 | 〈实际结论或待确认问题〉 | 〈变更原因、受影响章节及确认来源〉 |
 
-〈每次实质评审或方案修订追加日期记录，同一天可按主题追加多行；同步 updated，不分配评审版本或轮次。开发中提出方案变化时返回设计阶段，经确认后修订目标方案；实现偏差的经过及实际结果留在 features。〉
+〈每次实质评审或方案修订追加日期记录，同一天可按主题追加多行；同步 updated，不分配评审版本或轮次。开发中提出方案变化时返回设计阶段，经确认后修订目标方案；实现偏差的经过及实际结果留在 F 实施记录。〉
 
 ## 11. 参考与交接
 
 - 关联设计、架构和 spec：〈稳定标识与可访问链接，不重复当前契约定义〉。
-- 开发交接：〈已确认范围、关键决策、待决事项及其影响、验收场景〉。
-- 关联实施归档：〈features 记录的链接；尚无归档时写“尚无”，不预填实施结论〉。
+- 开发交接：〈范围、真实确认依据、受影响契约、实施单元及依赖、整体验收条件、未决问题及影响；仅要求设计时在此停止〉。
+- 关联实施归档：〈F 实施记录的链接；尚无归档时写“尚无”，不预填实施结论〉。

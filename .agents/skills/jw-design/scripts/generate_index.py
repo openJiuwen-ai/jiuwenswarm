@@ -177,6 +177,13 @@ def build_index(records: list[lib.DocRecord]) -> str:
             out.extend(_row(r) for r in rows)
             out.append("")
 
+    displayed = {record.rel_path for rows in grouped.values() for record in rows}
+    unclassified = [rec for rec in valid if rec.rel_path not in displayed]
+    if unclassified:
+        out.extend(["## 生命周期状态待核实", "", header, sep])
+        out.extend(_row(rec) for rec in unclassified)
+        out.append("")
+
     if skipped:
         out.append("## ⚠ 无法解析（已跳过，请运行 validate 修复）")
         out.append("")
@@ -189,12 +196,15 @@ def build_index(records: list[lib.DocRecord]) -> str:
 
 def render_design_index(records: list[lib.DocRecord], path: Path, identity: IdentitySource | None) -> str:
     """Render the complete designs/INDEX.md including its fixed frontmatter."""
-    return f"{index_header('设计文档索引', path, identity)}\n{build_index(records)}"
+    content = f"{index_header('设计文档索引', path, identity)}\n{build_index(records)}"
+    if path.parent.name == "designs" and (path.parent.parent / "feature-designs").is_dir():
+        content += "\n[现行设计索引（按稳定 ID 查阅）](../feature-designs/INDEX.md)\n"
+    return content
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="由 frontmatter 生成 INDEX.md")
-    parser.add_argument("--root", type=Path, default=None, help="设计资产根目录（默认 .agents/agent-docs/designs）")
+    parser.add_argument("--root", type=Path, default=None, help="设计资产根目录（默认 .agents/agent-docs/feature-designs）")
     parser.add_argument("--check", action="store_true", help="仅检查是否过期，不写文件")
     args = parser.parse_args(argv)
 

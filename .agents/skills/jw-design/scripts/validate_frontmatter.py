@@ -264,6 +264,9 @@ def _check_repo(records: list[lib.DocRecord], findings: list[Finding], root: Pat
 
 
 def run(root: Path | None, stage: str | None, document: Path | None = None):
+    if (root or lib.repo_root()).name == "feature-designs":
+        import validate_feature_designs
+        return validate_feature_designs.run(root, stage, document)
     # 始终基于全仓扫描计算 id 集合与跨仓校验，避免 --stage 过滤导致误判
     all_records = lib.iter_docs(root, None)
     all_ids = {
@@ -305,7 +308,7 @@ def _print_report(records, findings: list[Finding]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="校验 design.md frontmatter 与命名/位置不变量")
-    parser.add_argument("--root", type=Path, default=None, help="设计资产根目录（默认 .agents/agent-docs/designs）")
+    parser.add_argument("--root", type=Path, default=None, help="设计资产根目录（默认 .agents/agent-docs/feature-designs）")
     parser.add_argument("--stage", choices=lib.STAGES, default=None, help="仅校验某阶段")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--document", type=Path, help="严格校验指定新建设计文档的作者和邮箱")

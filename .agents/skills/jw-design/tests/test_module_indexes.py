@@ -645,3 +645,34 @@ def test_staged_contract_does_not_hide_unreviewed_or_broken_sources(sync_module,
     with pytest.raises((ValueError, yaml.YAMLError)):
         sync_module.synchronize(tmp_path, sync_module.GitIdentity("Creator", "creator@example.invalid"))
     assert not list(tmp_path.rglob("INDEX.md"))
+
+
+@pytest.mark.parametrize("decision, expected", [
+    ({"disposition": "mapped", "targets": ["session"], "reason": "The original describes sessions."}, "（文档级关联）"),
+    ({"disposition": "not-applicable", "targets": [], "reason": "A resource directory."}, "不适用（辅助/治理范围）"),
+    ({"disposition": "external", "targets": [], "reason": "Owned by the gateway.",
+      "external_repository": "gateway", "external_scope": "Delivery"}, "外仓引用"),
+])
+def test_migrated_design_reads_decisions_from_source(sync_module, tmp_path, decision, expected):
+    registry(tmp_path)
+    path = document(tmp_path, "feature-designs/proposals/D_20261211_1200_sessions/design.md", {
+        "id": "D-20261211-1200-sessions", "type": "D", "modules": ["session"],
+        "legacy_module_refs": ["old/session"],
+        "legacy_module_decisions": {"old/session": decision},
+    })
+    _, writes = sync_module.planned_outputs(tmp_path, None, metadata_paths=set())
+    assert expected in writes[tmp_path / "INDEX.md"]
+    assert not (tmp_path / "architecture/LEGACY_MODULE_MAP.yaml").exists()
+    assert "待映射（" not in writes[tmp_path / "INDEX.md"]
+
+
+def test_migrated_design_rejects_unknown_decision_target(sync_module, tmp_path):
+    registry(tmp_path)
+    document(tmp_path, "feature-designs/proposals/D_20261211_1200_sessions/design.md", {
+        "type": "D", "modules": ["session"], "legacy_module_refs": ["old/session"],
+        "legacy_module_decisions": {"old/session": {
+            "disposition": "mapped", "targets": ["unknown"], "reason": "Unconfirmed",
+        }},
+    })
+    with pytest.raises(ValueError):
+        sync_module.planned_outputs(tmp_path, None, metadata_paths=set())

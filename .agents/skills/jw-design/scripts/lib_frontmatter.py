@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
 import re
+import json
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -217,7 +219,12 @@ class DocRecord:
 
 def repo_root() -> Path:
     """Return the integrated design asset root independently of the working directory."""
-    return Path(__file__).resolve().parents[3] / "agent-docs" / "designs"
+    return design_directory(Path(__file__).resolve().parents[3] / "agent-docs")
+
+
+def design_directory(document_root: Path) -> Path:
+    canonical = document_root / "feature-designs"
+    return canonical if canonical.is_dir() else document_root / "designs"
 
 
 def split_frontmatter(text: str) -> tuple[str | None, str]:
@@ -265,7 +272,7 @@ def iter_docs(root: Path | None = None, stage: str | None = None) -> list[DocRec
             doc_path = folder_path / doc_file
             if not doc_path.is_file():
                 # 没有对应文档文件的文件夹由校验器单独报告，这里跳过非候选目录
-                if not folder_path.name.startswith(("SDD-", "D-")):
+                if not folder_path.name.startswith(("SDD-", "D-", "D_")):
                     continue
             folder = folder_path.name
             fm_match = FOLDER_RE.match(folder)
@@ -288,6 +295,14 @@ def iter_docs(root: Path | None = None, stage: str | None = None) -> list[DocRec
                 text = doc_path.read_text(encoding="utf-8")
                 fm, body, err = parse_frontmatter(text)
                 rec.fm, rec.body, rec.parse_error = fm, body, err
+                if root.name == "feature-designs" and not err:
+                    try:
+                        matches = design_path_matches(doc_path, fm, root)
+                    except ValueError:
+                        matches = False
+                    if matches:
+                        rec.folder_id = fm.get("id")
+                        rec.folder_slug = fm.get("slug")
             records.append(rec)
     records.sort(key=lambda r: (STAGES.index(r.stage_dir), r.folder))
     return records
@@ -336,3 +351,311 @@ def coerce_str(value: Any) -> str:
     if isinstance(value, _dt.date):
         return value.isoformat()
     return str(value)
+
+
+RETIRED_REPOSITORIES = {"jiuwenclaw": "jiuwenswarm"}
+
+
+def legacy_identifiers(metadata: dict[str, Any]) -> list[str]:
+    """Expose preserved document and directory identities without treating them as current IDs."""
+    identifiers = []
+    for key in ("legacy_id", "legacy_directory_id"):
+        value = metadata.get(key)
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a string or null")
+        if value not in identifiers:
+            identifiers.append(value)
+    return identifiers
+
+
+def reference_parts(identifier: str) -> tuple[str | None, str]:
+    """Parse a local or repository-qualified current/legacy design identifier."""
+    if not isinstance(identifier, str):
+        raise ValueError("design reference must be a string")
+    parts = identifier.split("/")
+    valid = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+    if len(parts) not in (1, 2) or any(not valid.fullmatch(part) for part in parts):
+        raise ValueError(f"invalid design reference {identifier!r}")
+    if len(parts) == 2 and parts[0].casefold() in RETIRED_REPOSITORIES:
+        current = RETIRED_REPOSITORIES[parts[0].casefold()]
+        raise ValueError(
+            f"retired repository qualifier {parts[0]!r}; use {current + '/' + parts[1]!r} "
+            "in active design references and preserve the original in legacy fields"
+        )
+    return (None, parts[0]) if len(parts) == 1 else (parts[0], parts[1])
+
+
+def design_reference_catalog(
+    identifier: str, local_designs: set[str] | dict[str, dict], design_root: Path | None = None,
+    external_designs: dict[Path, dict[str, dict]] | None = None,
+) -> tuple[str, set[str] | dict[str, dict] | None]:
+    """Find the target and its repository catalog, or None for unavailable history."""
+    repository, target = reference_parts(identifier)
+    if repository is None:
+        return target, local_designs
+    if design_root is None:
+        return target, None
+    design_root = resolve_path(design_root)
+    conventional = design_root.parts[-3:] == (".agents", "agent-docs", "feature-designs")
+    repo = design_root.parents[2] if conventional else design_root.parent
+    if repository == repo.name:
+        return target, local_designs
+    external_root = repo.parent / repository / ".agents/agent-docs/feature-designs"
+    manifest = design_root / "peer-designs.json"
+    expected = json.loads(read_text(manifest)).get(repository, {}) if manifest.is_file() else {}
+    entry = expected.get(target)
+    if entry:
+        expected_path = Path(entry["path"])
+        if (expected_path.is_absolute() or ".." in expected_path.parts
+                or expected_path.parts[:3] != (".agents", "agent-docs", "feature-designs")
+                or len(expected_path.parts) != 6 or expected_path.parts[3] not in STAGES
+                or expected_path.name != "design.md"):
+            raise ValueError(f"{manifest}: invalid peer design path for {identifier}")
+    if not external_root.is_dir():
+        old_root = external_root.with_name("designs")
+        if not old_root.is_dir():
+            return target, None
+        old_target = expected.get(target, {}).get("legacy_id") or target
+        old_catalog = cached_validation("legacy-design-ids", old_root, lambda: {
+            record.fm["id"]: record.fm for record in iter_docs(old_root)
+            if not record.parse_error and isinstance(record.fm.get("id"), str)
+        })
+        if old_target in old_catalog:
+            return old_target, old_catalog
+        if target in expected:
+            return target, None
+        return target, old_catalog
+    cache = external_designs if external_designs is not None else {}
+    if external_root not in cache:
+        catalog = {}
+        for record in iter_docs(external_root):
+            if record.parse_error:
+                raise ValueError(f"{record.path}: {record.parse_error}")
+            record_id = record.fm.get("id")
+            if record.fm.get("type", "D") != "D" or not isinstance(record_id, str):
+                continue
+            if record_id in catalog:
+                raise ValueError(f"{external_root}: duplicate external design identity")
+            catalog[record_id] = record.fm
+        cache[external_root] = catalog
+    if entry:
+        target_file = repo.parent / repository / entry["path"]
+        if not is_file(target_file):
+            return target, {}
+        metadata, _, error = parse_frontmatter(read_text(target_file))
+        if error or metadata.get("id") != target:
+            raise ValueError(f"{manifest}: {identifier} does not match {target_file}")
+    return target, cache[external_root]
+
+
+def design_reference_exists(
+    identifier: str, local_ids: set[str] | dict[str, dict], design_root: Path | None = None,
+    external_designs: dict[Path, dict[str, dict]] | None = None,
+) -> bool | None:
+    """Resolve available local checkouts; None means an external checkout is unavailable."""
+    target, catalog = design_reference_catalog(identifier, local_ids, design_root, external_designs)
+    return None if catalog is None else target in catalog
+
+
+def replacement_references(metadata: dict[str, Any], field_name: str) -> list[str]:
+    """Read scalar history and multi-design replacements without rewriting either form."""
+    value = metadata.get(field_name)
+    if value is None or value == "":
+        return []
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list) or any(
+        not isinstance(item, str) or not item for item in values
+    ):
+        raise ValueError(f"{field_name} must be a full design identity, a list of identities or null")
+    for identifier in values:
+        try:
+            reference_parts(identifier)
+        except ValueError as exc:
+            raise ValueError(f"{field_name}: {exc}") from exc
+    if len(values) != len(set(values)):
+        raise ValueError(f"{field_name} contains duplicate design identities")
+    return values
+
+
+def replacement_link_findings(
+    designs: dict[str, dict], design_root: Path | None,
+    external_designs: dict[Path, dict[str, dict]] | None = None,
+) -> list[tuple[str, str]]:
+    """Check local reciprocal replacement edges; field and target checks stay with callers."""
+    issues = []
+    for identifier, metadata in designs.items():
+        for field_name, reverse in (("supersedes", "superseded-by"), ("superseded-by", "supersedes")):
+            try:
+                references = replacement_references(metadata, field_name)
+            except ValueError:
+                continue  # The field validator reports malformed or duplicate references.
+            for reference in references:
+                try:
+                    target, catalog = design_reference_catalog(reference, designs, design_root, external_designs)
+                except ValueError:
+                    continue  # The target validator reports unreadable or ambiguous catalogs.
+                if catalog is not designs or target not in designs:
+                    continue  # External or missing targets follow the existing reference checks.
+                if target == identifier:
+                    issues.append((identifier, f"{field_name} must not replace the same design {identifier!r}"))
+                    continue
+                try:
+                    backlinks = replacement_references(designs[target], reverse)
+                    resolved = [
+                        design_reference_catalog(backlink, designs, design_root, external_designs)
+                        for backlink in backlinks
+                    ]
+                except ValueError:
+                    continue  # The target's own field validator reports this malformed value.
+                if not any(key == identifier and owner is designs for key, owner in resolved):
+                    issues.append((
+                        identifier,
+                        f"{field_name} target {target!r} must declare {reverse} backlink to {identifier!r}",
+                    ))
+    return issues
+
+
+def identifier_minute(identifier: str, kind: str) -> str | None:
+    """Read minute IDs and preserved historical day IDs without changing either."""
+    pattern = (
+        r"D-(\d{8})-(?:(\d{4})-)?[a-z0-9]+(?:-[a-z0-9]+)*"
+        if kind == "D" else rf"{kind}_(\d{{8}})_(?:(\d{{4}})_)?[a-z0-9]+(?:-[a-z0-9]+)*"
+    )
+    match = re.fullmatch(pattern, identifier)
+    if not match:
+        return None
+    value = match[1] + (match[2] or "")
+    _dt.datetime.strptime(value, "%Y%m%d%H%M" if match[2] else "%Y%m%d")
+    return value
+
+
+def identifier_topic(identifier: str, kind: str) -> str:
+    """Read the topic from either stable ID generation."""
+    if identifier_minute(identifier, kind) is None:
+        raise ValueError("expected a dated stable identity")
+    separator = "-" if kind == "D" else "_"
+    parts = identifier.split(separator, 3)
+    return parts[3] if len(parts) == 4 and parts[2].isdigit() and len(parts[2]) == 4 else separator.join(parts[2:])
+
+
+def declared_path_topic(metadata: dict[str, Any]) -> str | None:
+    if "path_topic" not in metadata:
+        return None
+    topic = metadata["path_topic"]
+    if not isinstance(topic, str) or not SLUG_RE.fullmatch(topic):
+        raise ValueError("path_topic must be a nonempty kebab-case theme")
+    return topic
+
+
+def original_source_minutes(*sources: Any) -> set[str]:
+    """Read valid wall-clock minutes from explicitly identified original sources."""
+    minutes: set[str] = set()
+    for source in sources:
+        text = str(source)
+        for match in re.finditer(r"[DFSPB][_-]([0-9]{8})[_-]([0-9]{4})[_-]", text):
+            try:
+                moment = _dt.datetime.strptime(match[1] + match[2], "%Y%m%d%H%M")
+            except ValueError:
+                continue
+            minutes.add(moment.strftime("%Y%m%d%H%M"))
+        for match in re.finditer(
+            r"(?<![0-9])([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+            r"(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)(?![0-9:+-])", text,
+        ):
+            try:
+                moment = _dt.datetime.fromisoformat(match[1].replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            minutes.add(moment.strftime("%Y%m%d%H%M"))
+    return minutes
+
+
+def historical_date_suffix(metadata: dict[str, Any]) -> str:
+    """Render only the original date/time precision supported by explicit source evidence."""
+    note = metadata.get("path_date_note")
+    if not isinstance(note, str) or not note.strip():
+        raise ValueError("path_date requires a source explanation in path_date_note")
+    value = metadata["path_date"]
+    if value is None:
+        if "path_time" in metadata:
+            raise ValueError("path_time requires a known original path_date")
+        return ""
+    day = str(value)
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+        raise ValueError("path_date must be an original YYYY-MM-DD date or null")
+    suffix = "_" + _dt.date.fromisoformat(day).strftime("%Y%m%d")
+    if "path_time" in metadata:
+        clock = metadata["path_time"]
+        if not isinstance(clock, str) or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", clock):
+            raise ValueError("path_time must be the evidenced original HH:MM")
+        if not isinstance(metadata.get("path_time_note"), str) or not metadata["path_time_note"].strip():
+            raise ValueError("path_time requires a source explanation in path_time_note")
+        _dt.datetime.strptime(clock, "%H:%M")
+        sources = [metadata.get(key, "") for key in ("legacy_id", "legacy_path", "path_date_note", "source_date_note")]
+        if metadata.get("id_time_basis") != "normalization":
+            sources.append(metadata.get("id", ""))
+        expected = day.replace("-", "") + clock.replace(":", "")
+        matches = original_source_minutes(*sources)
+        if {value for value in matches if value.startswith(day.replace("-", ""))} != {expected}:
+            raise ValueError("path_time requires an original source clock, not a registration time")
+        suffix += "_" + clock.replace(":", "")
+    return suffix
+
+
+def path_time_suffix(minute: str, metadata: dict[str, Any]) -> str:
+    if "path_date" in metadata:
+        return historical_date_suffix(metadata)
+    if metadata.get("id_time_basis") == "normalization":
+        return ""
+    return f"_{minute[:8]}_{minute[8:]}" if len(minute) == 12 else f"_{minute}"
+
+
+def historical_design_path_name(metadata: dict[str, Any]) -> str | None:
+    """Display a preserved, undated legacy ID using an explicitly declared topic."""
+    identifier, slug = metadata.get("id"), metadata.get("slug")
+    if not isinstance(identifier, str) or identifier.startswith(("D-", "SDD-")) or slug is None:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", identifier):
+        raise ValueError("invalid historical design identity")
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise ValueError("historical design slug must be kebab-case")
+    if not metadata.get("modules"):
+        return None  # Flat historical designs can still supply a topic to F.
+    suffix = historical_date_suffix(metadata) if "path_date" in metadata else ""
+    return "D" + suffix + "_" + (declared_path_topic(metadata) or slug)
+
+
+
+def validate_display_name_topic(name: str, kind: str) -> None:
+    match = re.fullmatch(r"D_(?:[0-9]{8}_(?:[0-9]{4}_)?)?(.+)", name)
+    if match and match[1] in {"design", "feature-design", "design-document"}:
+        raise ValueError("design path requires a concrete topic")
+
+
+def display_path_name(identifier, kind, modules, metadata):
+    minute = identifier_minute(identifier, "D")
+    if minute is None:
+        return historical_design_path_name(metadata)
+    topic = declared_path_topic(metadata) or identifier_topic(identifier, "D")
+    return "D" + path_time_suffix(minute, metadata) + "_" + topic
+
+
+def design_path_matches(path, metadata, root):
+    ident = metadata.get("id")
+    return (isinstance(ident, str) and path.name == "design.md"
+            and path.parent.parent.parent == root and path.parent.parent.name in STAGES
+            and path.parent.name == display_path_name(ident, "D", metadata.get("modules"), metadata))
+
+
+def historical_design_migration(path, metadata, root):
+    source = metadata.get("legacy_path")
+    if not isinstance(source, str) or not design_path_matches(path, metadata, root):
+        return False
+    conventional = root.parts[-3:] == (".agents", "agent-docs", "feature-designs")
+    repository = root.parents[2] if conventional else root.parent
+    destination = path.relative_to(repository).as_posix()
+    maps = [json.loads(read_text(p)) for p in root.parent.rglob("migration-map.json")]
+    targets = {table[source] for table in maps if source in table}
+    return targets == {destination}
