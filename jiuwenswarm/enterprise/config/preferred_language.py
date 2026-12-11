@@ -349,9 +349,9 @@ def bind_preferred_language_memo(
     ``session_language``：会话级语言（团队建队用）。缺省表示"尚未确定"，
     不能拿偏好语言顶替 —— 否则纯偏好绑定会被误当成首轮语言固化下来。
 
-    ``preference_language``：配置偏好。只在规范成 ``zh`` / ``en`` 时写入
-    ``_PREFERENCE_CV``，供流式路径在预取退出后仍能回落；与本函数其它
-    token 同一生命周期，``reset`` 恢复外层值。
+    preference_language: Optional configured preference. Written to
+    ``_PREFERENCE_CV`` only when normalized to ``zh``/``en``; shares the
+    same token lifecycle, and reset restores the outer value.
     """
     uid = str(user_id or "").strip()
     lang = _normalize(language) or "en"
