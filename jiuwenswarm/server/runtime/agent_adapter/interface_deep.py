@@ -15735,12 +15735,13 @@ class JiuWenSwarmDeepAdapter:
             or self._project_dir
             or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
-        # prepare_session passes bind_request=False and runs before the chat
-        # request binds preferred-language memo. A runtime_state write here
-        # persists the yaml fallback (zh → cn) and a later chat write can be
-        # dropped while that task is in flight. Chat republishes language
-        # before the model call; only this diagnostic write waits for
-        # bind_request=True.
+        # Call-order invariant: prepare_session uses bind_request=False before
+        # the user-plane chat binds preferred-language memo. Writing runtime.yaml
+        # here would persist the yaml fallback (zh → cn) and can drop a later
+        # chat write while that task is in flight. Rails/prompt may still receive
+        # language here; chat republishes before the model call. Only this
+        # diagnostic write waits for bind_request=True. No pending coalesce:
+        # in-flight writes still drop newer schedules (separate change if needed).
         if bind_request:
             self._schedule_runtime_state_write(
                 mode=runtime_config.mode,

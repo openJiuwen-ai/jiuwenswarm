@@ -76,6 +76,8 @@ files:
 - 不要把切分放进 `detect_query_language`。直接调用方的输入仍是整段。
 - 已有会话锁时不要重检，也不要为此重建团队。
 - 不要把 `auto` 再写成跟随整段 content。材料不足 40 字且位于指令之前时，只调整量，不恢复整段跟随。
+- 作答续跑只恢复已存会话锁；无锁不因偏好 / 检测 / 显式新造锁。普通用户轮仍按 `resolved.session` 落锁（含偏好 / 检测 / 显式），与续跑分轨。
+- `prepare_session`（`bind_request=False`）不写诊断 `runtime.yaml`；仍可发布 rail / prompt 语言。聊天路径 `bind_request=True` 再写。不实现写盘 pending 合并。
 
 ## 遗留与后续
 

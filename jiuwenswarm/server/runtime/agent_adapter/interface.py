@@ -3964,12 +3964,15 @@ class JiuWenSwarm:
         )
 
         # 续聊不经过 process_message。绑定当次请求的名单，深研适配器里的 allows 才能放行已授权专家。
-        # 同时恢复首轮已经写入 metadata 的会话锁。偏好回落不是会话锁，不能把 yaml zh 写成 cn。
+        # 作答轮只恢复 metadata/ContextVar 中已有会话锁；无锁则 session_language=None。
+        # 不把偏好、检测值或显式 zh/en 写成新锁（与普通 chat.send 按 resolved.session 落锁分轨）。
         # 不把 ContextVar token 留过 yield。关流可能发生在另一个 Task，跨上下文 reset 会抛 ValueError。
+        # preference_language= 仅流式/续跑需要：外层 bind 在 yield 前已 reset。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
             resolved = _resolved_turn(request, preferred_lang)
-        session_language = None if resolved.source == "preference" else resolved.session
+        # Same lock read as _resolved_turn; bind session CV from the stored lock only.
+        session_language = get_session_language(getattr(request, "session_id", None))
 
         stream = self._stream_control_input(request)
         try:
@@ -4009,7 +4012,9 @@ class JiuWenSwarm:
         )
 
         # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
-        # Re-bind the prefetched preference language on each chunk via preference_language.
+        # preference_language= 仅流式需要：外层 bind 在 yield 前已 reset。
+        # 同步 process_message / execute_message 不传该参数（外层 bind 包住整次调用、不 yield）。
+        # session_language=resolved.session：无锁时可落偏好/检测/显式（既有首轮语义；与续跑只恢复锁分轨）。
         async with bind_preferred_language(request) as preferred_lang:
             preferred_user_id = current_preferred_language_user_id()
             resolved = _resolved_turn(request, preferred_lang)

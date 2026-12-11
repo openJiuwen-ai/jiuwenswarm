@@ -350,14 +350,18 @@ def bind_preferred_language_memo(
     session_language: str | None = None,
     preference_language: str | None = None,
 ) -> Iterator[None]:
-    """测试/同步路径：直接注入已解析语言。
+    """Inject an already-resolved language for tests and request-entry binds.
 
-    ``session_language``：会话级语言（团队建队用）。缺省表示"尚未确定"，
-    不能拿偏好语言顶替 —— 否则纯偏好绑定会被误当成首轮语言固化下来。
+    ``session_language``: session lock for team bootstrap. Omit (``None``) when
+    unlocked; never substitute the configured preference, or a preference-only
+    bind is mistaken for a first-turn lock.
 
-    preference_language: Optional configured preference. Written to
-    ``_PREFERENCE_CV`` only when normalized to ``zh``/``en``; shares the
-    same token lifecycle, and reset restores the outer value.
+    ``preference_language``: optional configured preference written to
+    ``_PREFERENCE_CV`` when normalized to ``zh``/``en``. Required on streaming
+    / resume entry points that reset the outer ``bind_preferred_language``
+    preference ContextVar before ``yield``. Synchronous ``process_message`` /
+    ``execute_message`` keep that outer bind for the whole call and must not
+    pass this parameter.
     """
     uid = str(user_id or "").strip()
     lang = _normalize(language) or "en"
