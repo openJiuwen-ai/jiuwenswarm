@@ -45,6 +45,8 @@ import requests
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 
+from jiuwenswarm.common.video_limits import check_motion_durations, video_limits
+
 logger = logging.getLogger(__name__)
 
 _USER_AGENT = (
@@ -270,24 +272,10 @@ def _matches_minimax_h3(served_model_id: str) -> bool:
     return "minimax-h3" in normalized
 
 
-# (min, max, default) seconds per the MiniMax-H3 / H3-Max model cards.
-_MINIMAX_H3_DURATION_RANGE = (4, 15, 5)
-_MINIMAX_H3_MAX_DURATION_RANGE = (5, 15, 6)
-
-
 def _snap_minimax_h3_duration(model_id: str | None, duration: int | float | None) -> int:
-    lo, hi, default = (
-        _MINIMAX_H3_MAX_DURATION_RANGE
-        if _matches_minimax_h3_max(model_id or "")
-        else _MINIMAX_H3_DURATION_RANGE
-    )
-    try:
-        raw = int(round(float(duration))) if duration is not None else 0
-    except (TypeError, ValueError):
-        raw = 0
-    if raw <= 0:
-        return default
-    return max(lo, min(hi, raw))
+    profile = video_limits(model_id or "MiniMax-H3", "vllm-omni")
+    default = 6 if _matches_minimax_h3_max(model_id or "") else 5
+    return profile.nearest_duration(duration if duration and duration > 0 else default)
 
 
 def _snap_to_canvas_multiple(value: int, multiple: int = 32) -> int:
@@ -486,21 +474,6 @@ def _load_video_references(
     )
 
 
-def _cap_total_references(
-    images: list[Reference],
-    videos: list[Reference],
-    audios: list[Reference],
-) -> tuple[list[Reference], list[Reference], list[Reference]]:
-    """Trim to the Ref2VA total, dropping audios first, then videos."""
-    budget = _MAX_TOTAL_REFERENCES
-    images = images[:budget]
-    budget -= len(images)
-    videos = videos[:budget]
-    budget -= len(videos)
-    audios = audios[:budget]
-    return images, videos, audios
-
-
 def _video_reference_parts(
     images: list[Reference],
     videos: list[Reference],
@@ -582,6 +555,8 @@ def submit_vllm_omni_video_sync(
     spec-built ``extra_params`` JSON; ``extra_fields`` are top-level request
     fields (sampling / model params) that override the spec-built ones.
     """
+    if reference_audios and not (first_frame or reference_images or reference_videos):
+        raise ValueError("vLLM-Omni references need at least one image or video; audio-only is not supported.")
     overrides = _checked_extra_fields(extra_fields)
     base = (api_base or "").strip().rstrip("/")
     if not base:
@@ -598,6 +573,27 @@ def submit_vllm_omni_video_sync(
             "[vLLM-Omni] served model %s is not registered; no extra_params built",
             served_model_id,
         )
+
+    limits = video_limits(model_to_send or "", "vllm-omni")
+    if limits.prompt_length(prompt) > limits.prompt_chars:
+        raise ValueError(f"Video prompt exceeds {limits.prompt_chars} {limits.prompt_unit} for {model_to_send}.")
+    counted_images = len(reference_images or [])
+    total_images = counted_images + bool(first_frame)
+    n_videos = len(reference_videos or [])
+    n_audios = len(reference_audios or [])
+    if (total_images > _MAX_REFERENCE_IMAGES or n_videos > _MAX_REFERENCE_VIDEOS
+            or n_audios > _MAX_REFERENCE_AUDIOS or total_images + n_videos + n_audios > _MAX_TOTAL_REFERENCES):
+        raise ValueError("vLLM-Omni accepts 9 images, 3 videos, 3 audio clips and 12 total references.")
+    if limits.registered:
+        if counted_images > limits.images or n_videos > limits.videos:
+            raise ValueError(f"{model_to_send} accepts {limits.images} reference images and {limits.videos} videos.")
+        if duration not in limits.durations:
+            raise ValueError(f"{model_to_send} cannot render {duration}s. Supported seconds: {limits.durations}.")
+        check_motion_durations(model_to_send or "", limits, reference_videos or [], duration)
+    elif not limits.durations[0] <= duration <= limits.durations[-1]:
+        raise ValueError(f"Unregistered video model: the local clip budget is {limits.durations[0]}–{limits.durations[-1]}s.")
+    if {"duration", "seconds", "num_frames"} & (overrides.keys() | (extra_params or {}).keys()):
+        raise ValueError("Use the duration argument to set clip length.")
 
     images = _load_video_references(first_frame, reference_images)
     videos = _load_media_references(
@@ -621,7 +617,8 @@ def submit_vllm_omni_video_sync(
         raise ValueError(
             "vLLM-Omni references need at least one image or video; audio-only is not supported."
         )
-    images, videos, audios = _cap_total_references(images, videos, audios)
+    if len(images) != total_images or len(videos) != n_videos or len(audios) != n_audios:
+        raise ValueError("The served video adapter cannot retain every bound reference.")
     reference_count = len(images) + len(videos) + len(audios)
     inputs = VllmOmniVideoInputs(
         size=size,
@@ -651,9 +648,6 @@ def submit_vllm_omni_video_sync(
     reference_fields, files = _video_reference_parts(images, videos, audios)
     fields.update(reference_fields)
     if payload_observer:
-        expected = len(reference_images or []) + bool(first_frame) + len(reference_videos or []) + len(reference_audios or [])
-        if reference_count != expected:
-            raise ValueError("The served video adapter cannot retain every bound reference.")
         payload_observer({"model": model_to_send, "form": fields,
                           "uploads": [(role, mime, hashlib.sha256(data).hexdigest())
                                       for role, (_, data, mime) in files]})

@@ -289,6 +289,8 @@ _NO_MUSIC_MARKERS = (
 _AMBIENCE_ONLY = re.compile(
     r"(?:^|[.!?。;；]\s*)(?:(?:room (?:tone|sound|ambience|ambiance)|ambient sound|ambience|ambiance) only"
     r"|only (?:room (?:tone|sound|ambience|ambiance)|ambient sound)|仅保留环境音|只有环境音"
+    r"|(?:natural )?mechanical sound(?:s| effects)? only|only (?:natural )?mechanical sounds?"
+    r"|仅(?:有|保留)机械音效"
     r"|silent (?:except for|apart from) (?:room (?:sound|tone)|ambience))(?=[.!?。;；]|$)", re.I
 )
 

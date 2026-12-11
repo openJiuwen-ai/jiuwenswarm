@@ -802,7 +802,7 @@ class DesignerGraphToolkit:
             from .pipeline.shot_revision import begin_attempt, finish_attempt
 
             begin_attempt(graph, node, cfg)
-            slots, overrides = clip_reference_request(self.ctx, node)
+            slots, overrides = await asyncio.to_thread(clip_reference_request, self.ctx, node)
         except ClipReferenceError as exc:
             self.fail_media(exc)
             raise
@@ -860,11 +860,11 @@ class DesignerGraphToolkit:
             resolve_video_audio_request,
         )
         from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import (
-            apply_wan_call_locks,
+            prepare_reviewed_video_call,
         )
 
         meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        text = apply_wan_call_locks(
+        text = await prepare_reviewed_video_call(
             text,
             cfg=cfg,
             graph=graph,
@@ -916,13 +916,20 @@ class DesignerGraphToolkit:
                 reference_file=reference_file,
                 duration=dur,
                 audio=True if want_audio else False,
-                model=None,
+                model=overrides.get("model"),
                 force_reference_mode=overrides["force_reference_mode"],
                 aspect_ratio=video.aspect_ratio,
                 resolution=video.resolution,
                 node_label=f"designer_video_{self.ctx.run_id}_{self.ctx.node_id}",
             )
         except Exception as exc:  # noqa: BLE001
+            from .pipeline.reference_binding import rejected_reference
+
+            detail = rejected_reference(exc, slots, overrides["first_frame"])
+            if detail:
+                failure = ClipReferenceError(f"{exc} {detail}")
+                self.fail_media(failure)
+                raise failure from exc
             self.fail_media(exc)
             logger.warning("call_video_model failed: %s", exc, exc_info=True)
             raise

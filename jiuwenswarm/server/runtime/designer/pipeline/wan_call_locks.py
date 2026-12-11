@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -44,8 +45,8 @@ def apply_image_call_locks(
     """Resolve image call text without hard-coded practice rewrites.
 
     User toolbar text (``user_edit_prompt`` / packet) wins; otherwise the
-    LLM-authored ``prompt`` argument is sent as-is. Structured locks stay on
-    cfg for the leaf agent — they are not appended or rewritten here.
+    generated sheet prompts carry the subject's sourced identity, material and
+    film-wide costume. Shot-only costumes belong to the clip.
     """
     cfg_map = cfg if isinstance(cfg, dict) else {}
     from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
@@ -60,6 +61,16 @@ def apply_image_call_locks(
         ids = set(cfg_map.get("character_ids") or [])
         names = {str(ch.get("name") or "").casefold() for ch in analysis.get("characters") or []
                  if isinstance(ch, dict) and ch.get("id") in ids}
+        from .source_requirements import sheet_materials
+
+        if names:
+            from .clip_story_state import on_screen_ids
+
+            first_appearance = min((int(row.get("clip_index") or index)
+                                    for index, row in enumerate(analysis.get("clips") or [], 1)
+                                    if isinstance(row, dict) and ids.intersection(on_screen_ids(row))), default=None)
+            for material in sheet_materials(record, names, first_appearance):
+                text += f"\nThe depicted subject's physical material is {material}. Show it on the subject itself."
         for fact in record.get("facts") or []:
             if (fact.get("property") in {"identity", "wardrobe"} and not fact.get("first_shot")
                     and not fact.get("last_shot") and fact.get("subject", "").casefold() in names
@@ -114,6 +125,56 @@ def _stamp_sent_prompt(
     cfg["generate"] = generate
     cfg["last_wan_prompt"] = text
     cfg["last_approved_prompt"] = text
+
+
+async def prepare_reviewed_video_call(
+    prompt: str, *, cfg: dict[str, Any], graph: dict[str, Any], clip_index: int,
+    slots: list[ReferenceSlot],
+) -> str:
+    """Remove contradictory director prose before binding the literal shot requirements."""
+    from .source_requirements import shot_facts
+    from .video_prompt_practice import active_video_family, resolve_user_origin_prompt
+    from ..orchestration import _model_json_object
+
+    user_edit = resolve_user_origin_prompt(cfg)
+    prompt = apply_wan_call_locks(prompt, cfg=cfg, graph=graph, clip_index=clip_index)
+    # Review the complete draft, including any restored timed beats and dialogue.
+    record = ((graph.get("metadata") or {}).get("script_analysis") or {}).get("source_requirements") or {}
+    from .video_prompt_practice import _partial_names, on_screen_names
+
+    visible = {n.casefold() for n in on_screen_names(cfg, graph) + _partial_names(cfg, graph)}
+    facts = [f for f in shot_facts(record, clip_index)
+             if (f["property"] in {"action", "visibility", "blocking", "camera", "cast_material"})
+             or (f["property"] == "wardrobe" and f.get("subject", "").casefold() in visible)]
+    if facts and record.get("revision") and not user_edit:
+        # Restrict model output to exact deletions. A reviewer cannot invent
+        # dialogue, costumes or actions, or change a user's explicit toolbar edit.
+        review = await _model_json_object(
+            phase="shot action fidelity",
+            system=("Compare the draft against the shot requirements, including timing, negation, visibility "
+                    "and prop ownership, across languages. Eliminate conflicting hue, material, framing, or camera "
+                    "instructions. Resolve camera size against required visible anatomy: for a doorway close-up "
+                    "that must show a full figure, preserve head-to-toe framing. Keep a required empty opening "
+                    "clear until the entrance beat. For a locked camera preserve background scale and position. "
+                    "Protect the exact specified shade and physical material on the subject. "
+                    "Return JSON with a remove array containing only exact "
+                    "unique passages from the draft that contradict a requirement. Include every contradictory "
+                    "passage. Preserve unrelated clauses, camera, staging, and allowed shot overrides. An empty "
+                    "array means the draft is compatible. Keep the quoted requirements intact."),
+            prompt=json.dumps({"draft": prompt, "requirements": facts}, ensure_ascii=False), max_tokens=2400)
+        removals = review.get("remove") if isinstance(review, dict) else None
+        if not isinstance(removals, list):
+            raise ValueError("Shot action review did not return a usable result.")
+        for passage in removals:
+            if not isinstance(passage, str) or not passage.strip() or prompt.count(passage) != 1:
+                raise ValueError("Shot action review could not locate a unique conflicting passage.")
+            prompt = prompt.replace(passage, "", 1)
+        if any((f["value"] if f["property"] == "wardrobe" else f["clause"]) not in prompt for f in facts):
+            raise ValueError("Shot action review removed a required source instruction.")
+    prompt = append_reference_binding(prompt, slots, cfg=cfg,
+                                      family=active_video_family(cfg.get("discovered_reference_model")))
+    _stamp_sent_prompt(cfg, prompt, user_origin=bool(user_edit), user_edit=user_edit)
+    return prompt
 
 
 def apply_wan_call_locks(
@@ -176,7 +237,7 @@ def apply_wan_call_locks(
                 value = fact["value"]
                 if value not in prepared:
                     prepared += f"\n{subject}: {value}."
-            if fact["property"] in {"action", "visibility", "blocking"} and fact.get("first_shot"):
+            if fact["property"] in {"action", "visibility", "blocking", "camera", "cast_material"}:
                 clause = fact["clause"]
                 if clause not in seen and clause not in prepared:
                     prepared += "\n" + clause
@@ -188,7 +249,7 @@ def apply_wan_call_locks(
             prepared,
             slots,
             cfg=cfg_map,
-            family=active_video_family(),
+            family=active_video_family(cfg_map.get("discovered_reference_model")),
         )
     _stamp_sent_prompt(
         cfg_map,

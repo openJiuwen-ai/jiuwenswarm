@@ -314,6 +314,10 @@ def identity_reference_images_for_node(ctx: Any, node: dict[str, Any] | None) ->
 
 def user_reference_video_path(graph: dict[str, Any] | None) -> Path | None:
     paths = user_reference_paths(graph, kind=KIND_VIDEO)
+    if len(paths) > 1:
+        from .pipeline.reference_binding import ClipReferenceError
+
+        raise ClipReferenceError(f"This clip has {len(paths)} uploaded reference videos. Select one for the clip.")
     return paths[0] if paths else None
 
 

@@ -104,6 +104,7 @@ from agent_gateway.common.volcengine_endpoints import normalize_ark_api_base
 from jiuwenswarm.agents.harness.common.tools import vllm_omni_gen
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 from jiuwenswarm.common.minimax_video_models import minimax_h3_variant
+from jiuwenswarm.common.video_limits import check_motion_durations, video_limits
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 from jiuwenswarm.common.volcengine_endpoints import normalize_ark_api_base
 
@@ -133,7 +134,6 @@ _MINIMAX_H3_IMAGE_AREAS = ("1K", "2K", "4K")
 _MINIMAX_IMAGE_TIMEOUT = 600
 _MINIMAX_VIDEO_RATIOS = {"16:9", "21:9", "4:3", "1:1", "3:4", "9:16"}
 _MINIMAX_MAX_POLL_SECONDS = 120
-_MINIMAX_VIDEO_PROMPT_LIMIT = 7000
 _MINIMAX_HOST = re.compile(r"(^|\.)minimax(i)?\.(io|com)$", re.IGNORECASE)
 
 # MiniMax keys are bound to one region: a global key (platform.minimax.io) is
@@ -162,7 +162,6 @@ _DASHSCOPE_AUTH_CODES = ("InvalidApiKey",)
 _DASHSCOPE_IMAGE_TIMEOUT = 600  # Unified timeout guard behavior
 _DASHSCOPE_MAX_POLL_SECONDS = 300
 _DASHSCOPE_MAX_IMAGE_REFERENCES = 3
-_DASHSCOPE_MAX_WAN2_REFERENCES = 5
 # Output sizes per resolution tier and aspect ratio (Wan's documented sizes), for
 # backends that take explicit dimensions.
 _VIDEO_SIZES = {
@@ -327,9 +326,55 @@ async def generate_image(
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
 
 
+def video_request_problem(target: GenerationTarget, request: VideoRequest) -> str | None:
+    """Validate the final prompt and attachment roles before any upload or POST."""
+    limits = video_limits(target.model, target.backend)
+    length = limits.prompt_length(request.prompt)
+    if length > limits.prompt_chars:
+        return (f"{target.model} prompt uses {length} {limits.prompt_unit}, exceeding "
+                f"{limits.prompt_chars}. Shorten the prompt and preserve the reference bindings.")
+    if request.duration_seconds not in limits.durations:
+        return f"{target.model} cannot render {request.duration_seconds}s. Supported seconds: {limits.durations}."
+    if len(set(request.reference_image_uris)) != len(request.reference_image_uris) or any(
+        not uri for uri in request.reference_image_uris
+    ):
+        return "A bound reference image is empty or duplicated; its image number would change."
+    frame, refs = _video_references(request)
+    if refs and limits.still_output_max and request.duration_seconds > limits.still_output_max:
+        return f"{target.model} allows at most {limits.still_output_max}s with reference images."
+    if target.backend in (DASHSCOPE, MINIMAX, MODELARK) and frame and (refs or request.reference_file_path):
+        return "A first frame and ordinary references cannot be mixed on this route."
+    if len(refs) > limits.images:
+        return f"{target.model} accepts {limits.images} bound reference images on {target.backend}; got {len(refs)}."
+    motion = _has_motion_reference(request)
+    if len(refs) + int(motion) < limits.min_visual_refs:
+        return f"{target.model} needs at least {limits.min_visual_refs} ordinary image or video reference."
+    if motion and (target.backend != DASHSCOPE or not limits.videos):
+        return f"The {target.backend} adapter cannot submit the connected video in its required role."
+    if request.reference_file_path and not motion and not (target.backend == DASHSCOPE and _is_wan3(target.model)):
+        return f"The {target.backend} adapter cannot submit the connected file in its required role."
+    if limits.combined_refs and len(refs) + int(motion) > limits.combined_refs:
+        return f"{target.model} accepts {limits.combined_refs} total image and video references."
+    if motion and limits.motion_output_max and request.duration_seconds > limits.motion_output_max:
+        return f"{target.model} allows at most {limits.motion_output_max}s of output with video input."
+    return None
+
+
 async def submit_video(target: GenerationTarget, request: VideoRequest, save_dir: str | None) -> str:
     if request.extra and target.backend != VLLM_OMNI:
         return "[ERROR]: extra video request options are only supported by vLLM-Omni."
+    if target.backend != VLLM_OMNI:
+        problem = video_request_problem(target, request)
+        if not problem and _has_motion_reference(request):
+            try:
+                await asyncio.to_thread(check_motion_durations, target.model, video_limits(target.model, target.backend),
+                                        [request.reference_file_path], request.duration_seconds)
+            except ValueError as exc:
+                problem = str(exc)
+        if problem:
+            return f"[ERROR]: {problem}"
+    elif request.reference_file_path:
+        return "[ERROR]: Use the vLLM-Omni reference_videos input for a motion reference."
     if target.backend == MINIMAX:  # H3 has no audio switch
         return await _minimax_submit_video(target, request, save_dir)
     if target.backend == MODELARK:
@@ -713,7 +758,7 @@ async def _minimax_submit_video(target: GenerationTarget, request: VideoRequest,
     prompt, aspect_ratio, resolution = request.prompt, request.aspect_ratio, request.resolution
     duration_seconds = request.duration_seconds
     frame, refs = _video_references(request)
-    content = _video_content(prompt[:_MINIMAX_VIDEO_PROMPT_LIMIT], frame, refs)
+    content = _video_content(prompt, frame, refs)
     body = {
         "model": model,
         "content": content,
@@ -972,10 +1017,12 @@ async def _modelark_submit_video(target: GenerationTarget, request: VideoRequest
     frame, refs = _video_references(request)
     content = _video_content(prompt, frame, refs)
     res = (resolution or "").strip().lower()
+    supported_tiers = video_limits(model, MODELARK).resolutions
+    allowed = {tier.lower() for tier in supported_tiers} if supported_tiers else _MODELARK_VIDEO_RESOLUTIONS
     body = {
         "model": model,
         "content": content,
-        "resolution": res if res in _MODELARK_VIDEO_RESOLUTIONS else "720p",
+        "resolution": res if res in allowed else "720p",
         # With a first frame the output must follow that frame's aspect ratio.
         "ratio": (
             "adaptive" if frame else (aspect_ratio if aspect_ratio in _MODELARK_VIDEO_RATIOS else "16:9")
@@ -1260,18 +1307,17 @@ def _dashscope_video_body(model: str, request: VideoRequest, file_url: str | Non
     }
     if _is_wan3(model):
         parameters["audio"] = bool(request.generate_audio)
+        parameters["resolution"] = resolution
+        if not frame or refs or file_url:
+            ratios = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+            parameters["ratio"] = aspect_ratio_for_size(request.size, ratios, request.aspect_ratio)
         if refs or file_url:
             media = [{"type": "reference_image", "url": url} for url in refs]
             if file_url:
                 media.append({"type": "reference_video" if _has_motion_reference(request) else "file", "url": file_url})
             inputs["media"] = media
-            ratios = ("16:9", "4:3", "1:1", "3:4", "9:16")
-            parameters.update(size=size, ratio=aspect_ratio_for_size(size, ratios, "16:9"))
         elif frame:
             inputs["img_url"] = frame
-            parameters["resolution"] = resolution
-        else:
-            parameters["size"] = size
     elif model.lower().startswith("wan2.7-r2v") and (refs or file_url):
         media = [{"type": "reference_image", "url": url} for url in refs]
         if file_url:
@@ -1279,7 +1325,7 @@ def _dashscope_video_body(model: str, request: VideoRequest, file_url: str | Non
         inputs["media"] = media
         parameters.update(resolution=resolution, ratio=request.aspect_ratio)
     elif refs or (file_url and _has_motion_reference(request)):
-        inputs["reference_urls"] = [*refs, *([file_url] if file_url else [])][:_DASHSCOPE_MAX_WAN2_REFERENCES]
+        inputs["reference_urls"] = [*refs, *([file_url] if file_url else [])]
         parameters["size"] = size
         if _wan2_supports_shot_type(model):
             parameters["shot_type"] = "single" if request.storyboard_shot else "multi"
@@ -1354,12 +1400,7 @@ async def _dashscope_submit_video(target: GenerationTarget, request: VideoReques
     headers = {"Authorization": f"Bearer {target.api_key}", "X-DashScope-Async": "enable"}
     file_url = None
     if request.reference_file_path:
-        wan2_motion = target.model.lower().startswith(("wan2.6-r2v", "wan2.7-r2v")) and _has_motion_reference(request)
-        if wan2_motion and len(request.reference_image_uris) >= _DASHSCOPE_MAX_WAN2_REFERENCES:
-            return f"[ERROR]: {target.model} accepts five total image and video references."
-        if not _is_wan3(target.model) and not wan2_motion:
-            logger.info("[generate_video] %s takes no file reference; ignoring it", target.model)
-        elif re.match(r"^(https?|oss)://", request.reference_file_path):
+        if re.match(r"^(https?|oss)://", request.reference_file_path):
             file_url = request.reference_file_path
         else:
             try:

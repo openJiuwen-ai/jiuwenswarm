@@ -63,7 +63,9 @@ def _explicit_clip_count_from_prompt(prompt: str) -> int:
     """Honor explicit N-shot / N分镜 language only (language-agnostic count, not plot rules)."""
     text = prompt or ""
     written = re.search(
-        r"\b(single|one|two|three|four|five|six|seven|eight|nine|ten)[ -]+(?:shot|clip)s?\b",
+        r"\b(single|one|two|three|four|five|six|seven|eight|nine|ten)[ -]+"
+        r"(?:(?:continuous|unbroken|uninterrupted|(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"[- ]seconds?|\d+:\d+)[ -]+)*(?:shot|clip)s?\b",
         text, re.I,
     )
     if written:

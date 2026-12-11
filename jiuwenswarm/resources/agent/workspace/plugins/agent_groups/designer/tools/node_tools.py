@@ -237,6 +237,10 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
             "description": env["graph"].get("description"),
         },
         "approved_text": approved or None,
+        "available_saved_takes": [
+            {"attempt_id": key, "changed_inputs": value.get("changed_inputs") or []}
+            for key, value in (cfg.get("superseded_media") or {}).items() if isinstance(value, dict)
+        ],
         "upstream_outputs": _upstream_outputs(ctx, node),
         "storyboard_row": _storyboard_row(ctx, node),
         "locks": _locks(
@@ -593,6 +597,7 @@ async def generate_node_output(
     setting: str = "",
     duration_seconds: float | None = None,
     replay_selected_version: bool = False,
+    reuse_history_attempt: str = "",
 ) -> dict[str, Any]:
     """Run the node's handler with the member's prompt; text gets one retry."""
     kind = MEMBER_OUTPUT_KIND.get(member, "text")
@@ -618,6 +623,10 @@ async def generate_node_output(
     if lead and lead not in focused:
         focused = f"{lead}\n{focused}"
     injected: dict[str, Any] = {"prompt": focused}
+    if reuse_history_attempt and member == "clip":
+        if replay_selected_version or reuse_history_attempt not in ((node.get("config") or {}).get("superseded_media") or {}):
+            return failure("Unknown or conflicting historical take selection.")
+        injected["reuse_history_attempt"] = reuse_history_attempt
     if replay_selected_version and member == "clip":
         injected["replay_selected_version"] = True
     authored_duration = (node.get("config") or {}).get("duration_sec")

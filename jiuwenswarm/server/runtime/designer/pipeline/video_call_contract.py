@@ -111,6 +111,11 @@ def prepare_video_prompt(
         for c in analysis.get("characters") or []
         if isinstance(c, dict) and c.get("id")
     }
+    audio = metadata.get("audio_intent") or analysis.get("audio_intent") or {}
+    if (cfg.get("include_speech") is False or
+            (cfg.get("include_speech") is not True and audio.get("policy") in {"diegetic_only", "silent"}
+             and audio.get("include_speech") is False)):
+        return text
     by_character = cfg.get("speech_by_character")
     if by_character is not None and not isinstance(by_character, dict):
         raise ValueError("speech_by_character must be an object")

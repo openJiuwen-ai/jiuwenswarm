@@ -26,7 +26,7 @@ def _sample(path: Path, seconds: float, directory: Path, references: list[Path])
     exe = _find_ffmpeg()
     if not exe:
         raise ValueError("ffmpeg unavailable")
-    times = [round(max(0, seconds * fraction), 2) for fraction in (0.03, 0.25, 0.5, 0.75, 0.94)]
+    times = [round(max(0, seconds * fraction), 2) for fraction in (0.0, 0.25, 0.5, 0.75, 0.97)]
     thumb = (384, 240)
     rows = (len(references) + 4) // 5
     sheet = Image.new("RGB", (5 * thumb[0], (1 + rows) * (thumb[1] + 24)), "white")
@@ -46,6 +46,56 @@ def _sample(path: Path, seconds: float, directory: Path, references: list[Path])
     dest = directory / "observations.jpg"
     sheet.save(dest)
     return dest, times
+
+
+def _background_motion(start: Image.Image, end: Image.Image) -> dict:
+    """Measure a consistent displacement of textured, separated upper-frame landmarks."""
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    a, b = [np.asarray(im.convert("L").resize((384, 216)), dtype=np.float32) for im in (start, end)]
+    points = []
+    for y in (28, 64):
+        for x in (48, 144, 240, 336):
+            template = a[y-8:y+8, x-8:x+8]
+            template = template - template.mean()
+            if template.std() < 8:
+                continue
+            candidates = sliding_window_view(b[y-15:y+15, x-15:x+15], (16, 16))
+            centered = candidates - candidates.mean(axis=(-1, -2), keepdims=True)
+            scores = (centered * template).mean(axis=(-1, -2)) / (centered.std(axis=(-1, -2)) * template.std() + 1e-6)
+            dy, dx = np.unravel_index(scores.argmax(), scores.shape)
+            if scores[dy, dx] >= 0.94:
+                points.append((x, y, int(dx)-7, int(dy)-7))
+    if len(points) < 5 or len({p[0] for p in points}) < 3:
+        return {"status": "unverified"}
+    x, y, dx, dy = np.array(points).T
+    scale, shift = np.polyfit(x - 192, dx, 1)
+    y_shift = np.median(dy - scale * (y - 108))
+    residual = np.hypot(dx - (scale * (x - 192) + shift), dy - (scale * (y - 108) + y_shift))
+    if np.max(residual) > 1.8:
+        return {"status": "unverified"}
+    drift = abs(scale) >= 0.012 or np.hypot(shift, y_shift) >= 2.5
+    return {"status": "possible_drift" if drift else "stable_samples",
+            "scale_change_percent": round(float(scale) * 100, 2), "landmarks": len(points)}
+
+
+def _check_fixed_camera(path: Path, seconds: float) -> dict:
+    from ..handlers.audio_nodes import _find_ffmpeg
+
+    exe = _find_ffmpeg()
+    if not exe:
+        return {"status": "unverified"}
+    frames = []
+    for t in (0, max(0, seconds * 0.97)):
+        raw = run_ffmpeg([exe, "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1",
+                          "-vf", "scale=384:216", "-f", "image2pipe", "-vcodec", "png", "-"],
+                         binary=True, timeout=PROBE_TIMEOUT_S)
+        if raw.returncode or not raw.stdout:
+            return {"status": "unverified"}
+        with Image.open(io.BytesIO(raw.stdout)) as frame:
+            frames.append(frame.copy())
+    return _background_motion(*frames)
 
 
 async def _observe_audio(path: Path) -> dict:
@@ -86,7 +136,24 @@ async def observe_clip(path: Path, cfg: dict, seconds: int, references: list[str
         requirements[key] = fact
     report = {"mode": "observation", "visual_status": "unverified", "audio_status": "unverified",
               "requirements": {key: {"status": "unverified"} for key in requirements}}
+    import re
+
+    camera = " ".join([str(cfg.get("camera") or ""), *(str(f.get("clause") or "") for f in requirements.values())])
+    if path.is_file() and re.search(r"(?:fixed|locked|static|stationary)\s+(?:\w+\s+){0,3}(?:camera|shot)|"
+                                    r"camera.{0,28}remain[s]? still|固定机位|固定镜头", camera, re.I):
+        try:
+            report["camera_check"] = await run_off_loop(_check_fixed_camera, path, seconds)
+        except (OSError, ValueError, RuntimeError):
+            report["camera_check"] = {"status": "unverified"}
     report.update(await _observe_audio(path))
+    transcript = str(report.get("transcript") or "")
+    if transcript:
+        # A transcript provides lexical evidence only; it cannot identify who spoke.
+        report["dialogue_checks"] = [
+            {"subject": fact.get("subject", ""), "expected": fact["value"],
+             "exact_text_present": fact["value"] in transcript, "speaker_status": "unverified"}
+            for fact in requirements.values() if fact.get("property") == "speech" and fact.get("value")
+        ]
     try:
         if not _vision_backend_configured().get("available"):
             return {**report, "reason": "No vision reviewer configured"}
@@ -96,7 +163,13 @@ async def observe_clip(path: Path, cfg: dict, seconds: int, references: list[str
                 "The first row is a chronological sequence of sampled rendered frames; other rows are "
                 "the numbered approved references. Evaluate only visible evidence in sampled frames. "
                 "Check acting person, prop transfer, garment, cast count, setting, angle, and intruding "
-                "body parts. Cite a time and reference for each observation. Identify each unmet or "
+                "body parts. Check both feet and head for full-body frames, timing of entering arms, and "
+                "the actor's material independently of the room. In a fixed-camera shot compare static "
+                "background landmarks for pan, tilt, and scale drift. Check who is present at time zero "
+                "and whether the correct subject moves the prop. "
+                "Check source-sheet color and identity separately from lighting in the shot. A subject may be a "
+                "vehicle or object. Occlusion, small faces or ambiguous hues should be unverified. "
+                "Cite a time and reference for each observation. Identify each unmet or "
                 "unassessable requirement. Do not infer speech or score unseen intervals. "
                 "Return only a JSON object keyed by requirement ID. Each value has status "
                 "(observed, contradicted or unverified), time (one printed timestamp in seconds), "

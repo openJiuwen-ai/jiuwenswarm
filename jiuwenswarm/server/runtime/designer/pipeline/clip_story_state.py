@@ -145,16 +145,34 @@ def _norm_ids(raw: Any) -> list[str]:
     return [str(x).strip() for x in raw if str(x).strip()]
 
 
+def mark_partial_cast(shot: dict[str, Any], partial: set[str]) -> None:
+    """Keep partial entrances out of full-body requirements and complete exclusions."""
+    if not partial:
+        return
+    occupancy = dict(shot.get("occupancy") or {})
+    occupancy["partial"] = list(dict.fromkeys([*_norm_ids(occupancy.get("partial")), *sorted(partial)]))
+    partial = set(occupancy["partial"])
+    for field in ("must_appear", "must_not_appear", "featured"):
+        occupancy[field] = [cid for cid in _norm_ids(occupancy.get(field)) if cid not in partial]
+    offscreen = list(dict.fromkeys([*_norm_ids(shot.get("offscreen")), *sorted(partial)]))
+    shot["offscreen"] = offscreen
+    occupancy["offscreen"] = list(offscreen)
+    if str(occupancy.get("rule") or "").startswith(("SCENE COMPOSE:", "SAME-SCENE COMPOSE:")):
+        occupancy["rule"] = (
+            "Show the must_appear cast. For each partially visible subject, show only the body part "
+            "specified by the storyboard. Keep all other offscreen and absent subjects outside the frame. "
+            + str((occupancy.get("crowd_lock") or {}).get("rule") or "")
+        ).strip()
+    shot["occupancy"] = occupancy
+
+
 def on_screen_ids(cfg: dict[str, Any] | None) -> list[str]:
     cfg = cfg if isinstance(cfg, dict) else {}
     occ = cfg.get("occupancy") if isinstance(cfg.get("occupancy"), dict) else {}
-    return list(
-        dict.fromkeys(
-            _norm_ids(cfg.get("on_screen"))
-            or _norm_ids(cfg.get("character_ids"))
-            or _norm_ids(occ.get("must_appear"))
-        )
-    )
+    declared = cfg.get("on_screen")
+    visible = _norm_ids(declared if declared is not None else cfg.get("character_ids"))
+    excluded = set(offscreen_ids(cfg)) | set(_norm_ids(occ.get("partial")))
+    return [cid for cid in dict.fromkeys(visible + _norm_ids(occ.get("must_appear"))) if cid not in excluded]
 
 
 def offscreen_ids(cfg: dict[str, Any] | None) -> list[str]:

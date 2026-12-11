@@ -11,7 +11,7 @@ from urllib.request import url2pathname
 from .source_requirements import shot_facts
 
 
-def fingerprint(graph: dict, node_id: str) -> str:
+def _dependencies(graph: dict, node_id: str) -> dict:
     nodes = {n.get("id"): n for n in graph.get("nodes") or [] if isinstance(n, dict)}
     node = nodes.get(node_id) or {}
     cfg = node.get("config") or {}
@@ -22,7 +22,8 @@ def fingerprint(graph: dict, node_id: str) -> str:
               "occupancy", "speech_line", "costume_by_id", "wardrobe_lock", "cast_states",
               "duration_sec", "reference_call_mode", "reference_image_plan", "reference_first_frame",
               "speech_by_character", "style_lock", "character_ids", "clothing_parts", "identity_attrs",
-              "approved_face_crop", "reference_file", "reference_audio", "audio_settings")
+              "approved_face_crop", "reference_file", "reference_audio", "audio_settings",
+              "agent_draft_prompt", "attachment_node_order", "required_clip_ids", "video_settings")
     sources = []
     for edge in graph.get("edges") or []:
         if edge.get("target") != node_id:
@@ -48,8 +49,16 @@ def fingerprint(graph: dict, node_id: str) -> str:
     facts = [f for f in shot_facts(analysis.get("source_requirements") or {}, index)
              if not f.get("subject") or f["subject"] in {ch.get("name") for ch in cast}
              or f.get("first_shot") == index] if index else []
-    payload = [selected, sources, cast, facts, meta.get("video_settings")]
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return {"shot settings": selected, "ordered inputs": sources, "cast": cast,
+            "source requirements": facts, "video settings": meta.get("video_settings")}
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def fingerprint(graph: dict, node_id: str) -> str:
+    return _digest(list(_dependencies(graph, node_id).values()))
 
 
 def begin_attempt(graph, node, cfg):
@@ -63,7 +72,9 @@ def begin_attempt(graph, node, cfg):
         target = next((n for n in stored["nodes"] if n.get("id") == nid), None)
         if not target:
             return False
-        attempt = {"id": uuid.uuid4().hex, "dependencies": fingerprint(stored, nid)}
+        parts = _dependencies(stored, nid)
+        attempt = {"id": uuid.uuid4().hex, "dependencies": _digest(list(parts.values())),
+                   "input_digests": {key: _digest(value) for key, value in parts.items()}}
         target.setdefault("config", {})["selected_media_attempt"] = attempt
         cfg["selected_media_attempt"] = attempt
         return True
@@ -96,12 +107,24 @@ def finish_attempt(graph, node, cfg, output):
         if accepted:
             target["output_ref"] = output
             for field in ("submitted_request", "render_observation", "reference_manifest", "reference_binding",
-                          "last_wan_prompt", "last_approved_prompt", "clip_prompt_preview", "regenerate_packet"):
+                          "last_wan_prompt", "last_approved_prompt", "clip_prompt_preview", "regenerate_packet",
+                          "submitted_character_node_order"):
                 if field in cfg:
                     target_cfg[field] = cfg[field]
         else:
             history = target_cfg.setdefault("superseded_media", {})
-            history[attempt["id"]] = {"output_ref": output, "request": cfg.get("submitted_request")}
+            parts = _dependencies(stored, nid)
+            changed = [key for key, value in parts.items() if key in attempt.get("input_digests", {})
+                       and _digest(value) != attempt["input_digests"][key]]
+            if target_cfg.get("selected_media_attempt") != attempt:
+                changed.append("selected generation")
+            history[attempt["id"]] = {
+                "changed_inputs": changed,
+                "output_ref": output, "request": cfg.get("submitted_request"),
+                "reference_manifest": cfg.get("reference_manifest", []),
+                "reference_binding": cfg.get("reference_binding", ""),
+                "render_observation": cfg.get("render_observation", {}),
+            }
         return True
 
     DesignerGraphStore.update_existing(graph["graph_id"], publish)

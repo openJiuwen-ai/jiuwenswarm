@@ -2056,10 +2056,15 @@ class Director:
             source = "llm"
             llm_shots = parsed.get("clips") if isinstance(parsed.get("clips"), list) else []
             cleaned: list[dict[str, Any]] = []
+            approved_by_index = {int(s.get("clip_index") or i): s for i, s in enumerate(shots, 1)}
             for i, raw in enumerate(llm_shots, start=1):
                 if not isinstance(raw, dict):
                     continue
-                shot = dict(raw)
+                # The graph designer may return a sparse row. Preserve explicit empty decisions.
+                approved = approved_by_index.get(int(raw.get("clip_index") or i), {})
+                shot = {**approved, **raw}
+                if isinstance(raw.get("on_screen"), list) and raw["on_screen"] != approved.get("on_screen"):
+                    _set_visible_cast(shot, raw["on_screen"])
                 shot["clip_index"] = int(shot.get("clip_index") or i)
                 if not str(shot.get("timeline") or "").strip():
                     shot["timeline"] = f"{(i - 1) * 5:.1f}-{i * 5:.1f}s"
@@ -2200,7 +2205,8 @@ class Director:
         ):
             if key in meta and meta.get(key) is not None:
                 rmeta[key] = meta.get(key)
-        rmeta["script_analysis"] = analysis
+        # build_smart_video_graph normalized the shots and rebuilt their production bible.
+        rmeta.setdefault("script_analysis", analysis)
         # This replacement is the final workflow. Later storyboard passes stay locked.
         rmeta["freeze_clip_topology"] = True
         rmeta["director_graph_ack"] = {
@@ -3170,9 +3176,11 @@ class Director:
         pruned = prune_non_contributing_nodes(graph)
         notes.extend([f"pruned:{x}" for x in pruned])
 
-        # Ensure compose is a sink: every shot (and audio) edge into compose when present.
+        # Wire planned shots and audio while preserving explicit additional connections.
         ids = {str(n.get("id") or "") for n in (graph.get("nodes") or []) if isinstance(n, dict)}
         if "n_compose" in ids:
+            compose = next(n for n in graph["nodes"] if isinstance(n, dict) and n.get("id") == "n_compose")
+            required = (compose.get("config") or {}).get("required_clip_ids")
             edges = [e for e in (graph.get("edges") or []) if isinstance(e, dict)]
             existing = {
                 (str(e.get("source") or ""), str(e.get("target") or "")) for e in edges
@@ -3185,7 +3193,10 @@ class Director:
                 if cfg_node.get("user_added"):
                     continue
                 role = _role_key(node)
-                if role in {"clip", "speech", "music"} or nid.startswith("n_clip"):
+                is_clip = role == "clip" or nid.startswith("n_clip")
+                if is_clip and isinstance(required, list) and nid not in required:
+                    continue
+                if is_clip or role in {"speech", "music"}:
                     key = (nid, "n_compose")
                     if key not in existing and nid != "n_compose":
                         edges.append(
@@ -3850,6 +3861,11 @@ class Director:
             if idx < 1:
                 continue
             cids = [str(x) for x in (fix.get("character_ids") or []) if str(x)]
+            fixes_cast = isinstance(fix.get("character_ids"), list)
+            from .pipeline.source_requirements import source_cast_contract
+
+            _, partial = source_cast_contract(analysis, idx)
+            cids = [cid for cid in cids if cid not in partial]
             action = str(fix.get("action") or "").strip()
             lock = fix.get("continuity_lock") if isinstance(fix.get("continuity_lock"), dict) else None
             camera = str(fix.get("camera") or "").strip()
@@ -3857,8 +3873,8 @@ class Director:
             for shot in shots:
                 if int(shot.get("clip_index") or 0) != idx:
                     continue
-                if cids:
-                    shot["character_ids"] = cids
+                if fixes_cast:
+                    _set_visible_cast(shot, cids)
                 if action:
                     shot["action"] = action
                     shot["clip_prompt"] = action
@@ -3875,8 +3891,8 @@ class Director:
                     continue
                 if int(cfg.get("clip_index") or 0) != idx:
                     continue
-                if cids:
-                    cfg["character_ids"] = cids
+                if fixes_cast:
+                    _set_visible_cast(cfg, cids)
                     cfg["cast_names"] = [id_to_name.get(cid, cid) for cid in cids]
                 if action:
                     cfg["clip_action"] = action
@@ -3889,8 +3905,14 @@ class Director:
                 node["config"] = cfg
         if shots:
             analysis["clips"] = shots
+            from .pipeline.production_specs import build_production_specs
+
+            analysis["production_specs"] = build_production_specs(
+                analysis, user_prompt=(analysis.get("source_requirements") or {}).get("source") or analysis.get("user_prompt", "")
+            )
             meta = dict(graph.get("metadata") or {})
             meta["script_analysis"] = analysis
+            meta["production_specs"] = analysis["production_specs"]
             graph["metadata"] = meta
             for node in graph.get("nodes") or []:
                 cfg = dict(node.get("config") or {})
@@ -4233,6 +4255,25 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
     return notes
 
 
+def _set_visible_cast(target: dict, ids: list[str]) -> None:
+    visible = list(dict.fromkeys(ids))
+    target["character_ids"] = visible
+    target["on_screen"] = list(visible)
+    for field in ("on_camera_cast_ids", "visible_cast_ids", "compose_cast_ids"):
+        if field in target:
+            target[field] = list(visible)
+    if "featured_cast_ids" in target:
+        target["featured_cast_ids"] = [cid for cid in target["featured_cast_ids"] or [] if cid in visible]
+    target["offscreen"] = [cid for cid in target.get("offscreen") or [] if cid not in visible]
+    if "off_screen_cast_ids" in target:
+        target["off_screen_cast_ids"] = list(target["offscreen"])
+    occupancy = dict(target.get("occupancy") or {})
+    occupancy["must_appear"] = list(visible)
+    for key in ("must_not_appear", "offscreen"):
+        occupancy[key] = [cid for cid in occupancy.get(key) or [] if cid not in visible]
+    target["occupancy"] = occupancy
+
+
 def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
     """Director gate: align each clip's cast to the storyboard's on_screen.
 
@@ -4255,20 +4296,29 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
     # a shot's cast from its prose: a keyword match on character descriptions
     # cannot tell "empty frame, no people" from a shot that really draws someone,
     # and widening here floods reference images (DashScope rejects the request).
-    for shot in analysis.get("clips") or []:
+    from .pipeline.clip_story_state import mark_partial_cast, on_screen_ids
+    from .pipeline.source_requirements import source_cast_contract
+
+    approved_cast = {}
+    for index, shot in enumerate(analysis.get("clips") or [], 1):
         if not isinstance(shot, dict):
             continue
         on_screen = shot.get("on_screen")
         if not isinstance(on_screen, list):
             continue
-        declared = [str(x) for x in on_screen if str(x).strip()]
+        shot_index = int(shot.get("clip_index") or index)
+        _, partial = source_cast_contract(analysis, shot_index)
+        declared = [cid for cid in on_screen_ids(shot) if cid not in partial]
+        partial.update(str(cid) for cid in (shot.get("occupancy") or {}).get("partial") or [])
+        mark_partial_cast(shot, partial)
+        approved_cast[str(shot_index)] = shot
         old = [str(x) for x in (shot.get("character_ids") or []) if str(x)]
         if declared != old:
             notes.append(
                 f"analysis shot {shot.get('clip_index')}: "
                 f"character_ids {old} -> on_screen {declared}"
             )
-            shot["character_ids"] = list(declared)
+        _set_visible_cast(shot, declared)
     meta["script_analysis"] = analysis
 
     # Refresh approved storyboard so the handler writes the corrected focus cast.
@@ -4294,13 +4344,18 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
         role = _role_key(node)
         if role not in {"clip"}:
             continue
-        on_screen = cfg.get("on_screen")
+        approved = approved_cast.get(str(cfg.get("clip_index")))
+        if approved is not None:
+            cfg["occupancy"] = {**(cfg.get("occupancy") or {}), **approved["occupancy"]}
+            cfg["offscreen"] = list(approved["offscreen"])
+            node["config"] = cfg
+        on_screen = approved["on_screen"] if approved is not None else cfg.get("on_screen")
         if not isinstance(on_screen, list):
             continue
         focus = [str(x) for x in on_screen if str(x).strip()]
         old = [str(x) for x in (cfg.get("character_ids") or [])]
-        if focus != old:
-            cfg["character_ids"] = focus
+        if focus != old or cfg.get("on_screen") != focus or (cfg.get("occupancy") or {}).get("must_appear") != focus:
+            _set_visible_cast(cfg, focus)
             cfg["cast_names"] = [id_to_name.get(cid, cid) for cid in focus]
             notes.append(f"{node.get('id')}: cast aligned to on_screen {old} -> {focus}")
             # Prefer SOLO character specs (one character_id) over combined compose aids.
@@ -4499,8 +4554,22 @@ def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> 
             sid = token if token in character_spec_node_ids else spec_by_character_id.get(token)
             if sid:
                 gate_ids.append(sid)
+        from .pipeline.source_requirements import source_cast_contract
+
+        analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
+        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
+        if selected is not None:
+            gate_ids = [spec_by_character_id[c] for c in selected if c in spec_by_character_id]
+        else:
+            gate_ids.extend(spec_by_character_id[c] for c in sorted(partial) if c in spec_by_character_id)
         gate_ids = list(dict.fromkeys(gate_ids))
         gate_set = set(gate_ids)
+        if selected is not None or partial:
+            if selected is not None:
+                inputs = [nid for nid in inputs if nid not in character_spec_node_ids or nid in gate_set]
+                cfg["inputs"] = inputs
+            cfg["character_node_ids"] = gate_ids
+            node["config"] = cfg
         # Prune character gates this clip no longer needs.
         stale = {
             (sid, fid)
@@ -4512,7 +4581,8 @@ def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> 
             graph["edges"] = [
                 e
                 for e in (graph.get("edges") or [])
-                if not _is_stale_char_edge(e, sources=stale_sources, target=fid)
+                if not ((selected is not None and (e.get("source"), e.get("target")) in stale)
+                        or _is_stale_char_edge(e, sources=stale_sources, target=fid))
             ]
             edge_pairs -= stale
             inputs = [x for x in inputs if x not in stale_sources]
@@ -4634,8 +4704,12 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         cfg = dict(node.get("config") or {})
         role = _role_key(node)
         cids = [str(x) for x in (cfg.get("character_ids") or []) if str(x)]
-        spec_nodes = [spec_by_cid[cid] for cid in cids if cid in spec_by_cid]
-        if spec_nodes and list(cfg.get("character_node_ids") or []) != spec_nodes:
+        from .pipeline.source_requirements import source_cast_contract
+
+        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
+        sheet_cast = selected if selected is not None else list(dict.fromkeys([*cids, *sorted(partial)]))
+        spec_nodes = [spec_by_cid[cid] for cid in sheet_cast if cid in spec_by_cid]
+        if (spec_nodes or selected is not None) and list(cfg.get("character_node_ids") or []) != spec_nodes:
             cfg["character_node_ids"] = spec_nodes
             notes.append(f"{node.get('id')}: identity_refs -> character specs {spec_nodes}")
         names = [id_to_name.get(cid, cid) for cid in cids]

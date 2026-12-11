@@ -352,21 +352,21 @@ def _clip_graph() -> dict:
     return graph
 
 
-def _assert_user_origin(cfg: dict, text: str) -> None:
+def _assert_agent_origin(cfg: dict, text: str) -> None:
     assert cfg["prompt"] == text
-    assert cfg["user_edit_prompt"] == text
-    assert cfg["generate"] == {"prompt": text, "prompt_origin": "user"}
-    assert cfg["regenerate_packet"]["prompt"] == text
+    assert cfg["agent_draft_prompt"] == text
+    assert "user_edit_prompt" not in cfg
+    assert cfg["generate"] == {"prompt": text, "prompt_origin": "agent"}
 
 
-def test_clip_prompt_patch_gets_user_origin(workspace):
+def test_clip_prompt_patch_records_agent_origin(workspace):
     configs = _patch(_clip_graph(), "n_clip_1", _RED_CUP)
 
-    _assert_user_origin(configs["n_clip_1"], _RED_CUP)
+    _assert_agent_origin(configs["n_clip_1"], _RED_CUP)
     assert "user_edit_prompt" not in configs["n_brief"]
 
 
-def test_clip_generate_prompt_patch_gets_user_origin(workspace):
+def test_clip_generate_prompt_patch_records_agent_origin(workspace):
     graph = _clip_graph()
     store = DesignerGraphStore()
     store.save_graph(graph)
@@ -377,7 +377,7 @@ def test_clip_generate_prompt_patch_gets_user_origin(workspace):
     }
     saved = _spawner(store).apply_agent_graph_patch("g_story", {"upsert_nodes": [edited]})
 
-    _assert_user_origin(_node(saved, "n_clip_1")["config"], _RED_CUP)
+    _assert_agent_origin(_node(saved, "n_clip_1")["config"], _RED_CUP)
 
 
 def test_patched_clip_prompt_survives_repeated_video_calls(workspace, monkeypatch):
@@ -397,7 +397,7 @@ def test_patched_clip_prompt_survives_repeated_video_calls(workspace, monkeypatc
     for _ in range(2):
         sent = apply_wan_call_locks(cfg["prompt"], cfg=cfg, graph=saved, clip_index=1)
         assert "red cup" in sent and "white cup" not in sent
-        assert cfg["user_edit_prompt"] == _RED_CUP
+        assert cfg["agent_draft_prompt"] == _RED_CUP
 
 
 # ─── brief / storyboard reruns ─────────────────────────────────────────────

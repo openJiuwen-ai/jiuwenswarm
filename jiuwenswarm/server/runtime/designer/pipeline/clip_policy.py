@@ -39,8 +39,8 @@ def compute_setting_ensembles(
         prop_ids = {str(x) for x in (shot.get("prop_ids") or []) if str(x)} | prop_chars
         sources = (
             list(shot.get("ensemble_cast_ids") or [])
-            or list(shot.get("compose_cast_ids") or [])
-            or (
+            + list(shot.get("compose_cast_ids") or [])
+            + (
                 list(shot.get("character_ids") or [])
                 + list(shot.get("on_screen") or [])
                 + list(shot.get("visible_cast_ids") or [])

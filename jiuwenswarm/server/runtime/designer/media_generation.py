@@ -26,7 +26,7 @@ import mimetypes
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlparse
@@ -314,6 +314,10 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
     target = _target("video", request.model)
     if isinstance(target, str):
         return {"error": target}
+    if target.backend == gen_toolkits.VLLM_OMNI and not target.model:
+        served = await asyncio.to_thread(gen_toolkits.vllm_omni_gen.fetch_served_model_id, target.api_base, target.api_key)
+        if served:
+            target = replace(target, model=served)
     refs, error = _reference_uris(list(request.reference_images))
     if error:
         return {"error": error}
@@ -331,16 +335,6 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
                          f"{target.backend}; the clip requires {len(refs)}."}
     if request.first_frame and (refs or request.reference_mode or request.reference_file):
         return {"error": "[ERROR]: The selected adapter would change the opening frame into a soft reference."}
-    if target.backend == "minimax" and len(request.prompt) > 7000:
-        return {"error": "[ERROR]: The final MiniMax prompt exceeds 7000 characters; shorten it to preserve the bindings."}
-    if target.backend == "dashscope" and "wan2.6-r2v" in target.model.lower() and len(request.prompt) > 1500:
-        return {"error": "[ERROR]: The final Wan 2.6 R2V prompt exceeds 1500 characters; shorten it to preserve the bindings."}
-    motion_file = str(request.reference_file or "").split("?", 1)[0].lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
-    wan2_motion = target.backend == "dashscope" and target.model.lower().startswith(("wan2.6-r2v", "wan2.7-r2v")) and motion_file
-    if wan2_motion and len(refs) + 1 > limit:
-        return {"error": f"[ERROR]: {target.model} accepts {limit} total image and video references."}
-    if request.reference_file and not (wan2_motion or target.backend == "dashscope" and "wan3" in target.model.lower()):
-        return {"error": f"[ERROR]: The {target.backend} adapter cannot submit the connected file in its required role."}
     first_frame = image_uri(request.first_frame)
     if request.first_frame and not first_frame:
         return {"error": f"[ERROR]: first frame {request.first_frame!r} is not a readable image file or URL."}
@@ -367,7 +361,7 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
         prompt=request.prompt,
         aspect_ratio=request.aspect_ratio,
         resolution=request.resolution.strip().lower(),
-        duration_seconds=snap_duration(request.duration, capacity_for_model(target.model)),
+        duration_seconds=snap_duration(request.duration, capacity_for_model(target.model, target.backend)),
         generate_audio=bool(request.audio),
         first_frame_data_uri=first_frame,
         reference_image_uris=refs,
@@ -377,6 +371,10 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
         storyboard_shot=True,
         payload_observer=observe_payload if request.capture_request else None,
     )
+    if target.backend != gen_toolkits.VLLM_OMNI:
+        problem = gen_toolkits.video_request_problem(target, video_request)
+        if problem:
+            return {"error": f"[ERROR]: {problem}"}
     logger.info(
         "Designer video generation backend=%s model=%s aspect_ratio=%s resolution=%s first_frame=%s "
         "references=%d reference_mode=%s file=%s",
@@ -400,7 +398,12 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
     path = None if result.startswith("[ERROR]") else _saved_path(result)
     if not path:
         return {"error": result}
-    output = {"video_path": path}
+    from .ffmpeg_runner import run_off_loop
+    from .pipeline.delivery_duration import fit_shot_duration
+
+    original = Path(path)
+    delivered, timing = await run_off_loop(fit_shot_duration, original, video_request.duration_seconds)
+    output = {"video_path": path if delivered == original else str(delivered)}
     if request.capture_request:
         # Hash the serialized reference URI, including MIME, so the digest is
         # derived from the data submitted even if a source file later changes.
@@ -413,6 +416,8 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
             "reference_sha256": [hashlib.sha256(uri.encode()).hexdigest() for uri in refs],
             "first_frame_sha256": hashlib.sha256(first_frame.encode()).hexdigest() if first_frame else None,
         }
+        if timing:
+            output["submitted_request"]["delivery_timing"] = timing
         if transport:
             output["submitted_request"]["transport"] = transport
         if save_dir:

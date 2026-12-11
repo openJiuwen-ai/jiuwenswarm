@@ -6,7 +6,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import re
 import tempfile
 from dataclasses import asdict, replace
@@ -15,49 +14,16 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-from .model_capacity import capacity_for_model
+from jiuwenswarm.common.video_limits import video_limits
 from .reference_binding import ClipReferenceError, ReferencePanel, ReferenceSlot, reindex_slots
 
 
-# OpenRouter's frame_images capability does not establish input_references support.
-# These are ordinary still references, never a shared-character qualification.
-_OPENROUTER_STILLS = {
-    "alibaba/happyhorse-1.0": 9, "alibaba/happyhorse-1.1": 9,
-    "alibaba/wan-2.7": 5, "alibaba/wan-3.0": 10, "alibaba/wan3.0-video": 10,
-    "bytedance/seedance-2.0": 9, "bytedance/seedance-2.0-mini": 9,
-    "bytedance/seedance-2.0-fast": 9, "bytedance/seedance-2.5": 30,
-    "minimax/hailuo-3": 9, "x-ai/grok-imagine-video": 7,
-}
-
-
 def reference_limit(model: str, backend: str | None) -> int:
-    """Known upper bound for *reference mode* (an opening frame is a separate role)."""
-    key = re.sub(r"[^a-z0-9]", "", model.casefold())
-    if not key:
-        return 0
-    if backend == "openrouter":
-        return _OPENROUTER_STILLS.get(model.strip().casefold(), 0)
-    if backend == "vllm-omni":
-        # Deployment transport supports 9. Explicit frame-only variants still win.
-        if "fl2va" in key or "h3max" in key:
-            return 0
-        if "ref2va" in key:
-            return 9
-    if "wan2" in key:
-        return 5 if "wan26r2v" in key or "wan27r2v" in key else 0
-    if "wan3" in key:
-        return 9 if backend == "vllm-omni" else 10
-    if "fl2va" in key:
-        return 0
-    if "minimaxh3" in key or "seedance20" in key or "seedance25" in key:
-        limit = capacity_for_model(model).max_reference_images
-        return min(9, limit) if backend == "vllm-omni" else limit
-    # A catalog fallback used for toolbar defaults is not evidence that an
-    # unknown receiving model supports character references.
-    return 0
+    """Ordinary stills that the selected model and adapter can both retain."""
+    return video_limits(model, backend).images
 
 
-def source_ordered_slots(slots: list[ReferenceSlot], graph: dict, shot: int) -> list[ReferenceSlot]:
+def source_ordered_slots(slots: list[ReferenceSlot], graph: dict, shot: int, cfg: dict | None = None) -> list[ReferenceSlot]:
     """Apply a literal card-order list before any explicit node-level attachment edits."""
     from .reference_binding import covered_names
 
@@ -65,22 +31,37 @@ def source_ordered_slots(slots: list[ReferenceSlot], graph: dict, shot: int) -> 
     cast = [s for s in slots if s.role == "character"]
     if len(cast) < 2:
         return slots
+    by_id = {s.node_id: s for s in cast if s.node_id}
+    if cfg is not None and cfg.get("attachment_node_order") is not None:
+        order = cfg["attachment_node_order"]
+        if (not isinstance(order, list) or not all(isinstance(n, str) for n in order)
+                or len(order) != len(cast) or set(order) != set(by_id)):
+            raise ClipReferenceError("The selected cast order does not match the connected individual sheets.")
+        ordered = iter(by_id[n] for n in order)
+        return [replace(next(ordered) if s.role == "character" else s, index=i)
+                for i, s in enumerate(slots, 1)]
     clauses = re.finditer(
         r"(?:\b(?:attachment|binding|cast)\s+order|(?:cards?|sheets?|references?)\s*,?\s*"
-        r"in\s+(?:this|the)\s+(?:exact\s+)?order)\s*[:：]\s*([^.;!?\n]+)",
+        r"in\s+(?:(?:this|the)\s+)?(?:exact\s+)?order)\b\s*[:：]?\s*([^.;!?\n]+)",
         str(record.get("source") or ""), flags=re.I,
     )
     for match in reversed(list(clauses)):
+        # Blocking is a separate coordinate system, even in the same sentence.
+        order_text = re.split(r"\b(?:on screen|screen left|from left to right|then (?:place|position))\b",
+                              match[1], flags=re.I)[0]
         source = str(record["source"])
-        prefix = re.split(r"[.!?;\n]", source[:match.start()])[-1]
-        scope = re.findall(r"\bshot\s+(\d+)\b", prefix, re.I)
-        if scope and int(scope[-1]) != shot:
+        prefix = source[:match.start()]
+        numbers = "one two three four five six seven eight nine ten".split()
+        scopes = re.findall(r"\bshot\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
+                            prefix, re.I)
+        scope = scopes[-1].lower() if scopes else ""
+        if scope and (int(scope) if scope.isdigit() else numbers.index(scope) + 1) != shot:
             continue
         positions = []
         for slot in cast:
             aliases = covered_names([slot], graph)
             pattern = "|".join(re.escape(name) for name in aliases if name)
-            name = re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", match[1], re.I) if pattern else None
+            name = re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", order_text, re.I) if pattern else None
             if not name:
                 break
             positions.append((name.start(), slot))
@@ -154,24 +135,39 @@ def _approved_identity_crop(slot: ReferenceSlot, graph: dict, directory: Path) -
     return replace(slot, path=directory / _save(directory, buf.getvalue(), ".png"))
 
 
-def allocate(slots: list[ReferenceSlot], limit: int, *, shared: bool, directory: Path) -> list[ReferenceSlot]:
+def allocate(slots: list[ReferenceSlot], limit: int, *, shared: bool, directory: Path,
+             standalone_node_ids: frozenset[str] = frozenset()) -> list[ReferenceSlot]:
     if len(slots) <= limit:
         return slots
-    cast = [s for s in slots if s.role == "character"]
+    cast = [s for s in slots if s.role == "character" and not s.panels and s.node_id not in standalone_node_ids]
     k = limit - (len(slots) - len(cast))
     if k < 1 or not shared:
         raise ClipReferenceError(
             f"{len(slots)} references need {len(cast)} cast slots; {max(0, k)} cast slots available. "
             "Cannot bind all required references: " + ", ".join(s.label for s in slots)
         )
-    overflow = cast[k - 1:]
-    card = _shared_card(overflow, directory)
-    result = []
-    for slot in slots:
-        if slot == overflow[0]:
-            result.append(card)
-        elif slot not in overflow:
-            result.append(slot)
+    # Keep the earliest originals standalone. Each shared slot can fit up
+    # to four legible panels. Fill the last slot before using the one before it.
+    extra = len(cast) - k
+    if extra > 3 * k:
+        raise ClipReferenceError(f"{len(cast)} characters cannot fit legibly in {k} cast slots.")
+    sizes = [1] * k
+    for i in reversed(range(k)):
+        added = min(extra, 3)
+        sizes[i] += added
+        extra -= added
+        if not extra:
+            break
+    replacements = {}
+    packed_indices = set()
+    start = 0
+    for size in sizes:
+        group = cast[start:start + size]
+        replacements[group[0].index] = group[0] if size == 1 else _shared_card(group, directory)
+        packed_indices.update(member.index for member in group[1:])
+        start += size
+    result = [replacements.get(slot.index, slot) for slot in slots
+              if slot.index not in packed_indices]
     return [replace(s, index=i) for i, s in enumerate(result, 1)]
 
 
@@ -187,11 +183,15 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
 
     analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
     facts = shot_facts(analysis.get("source_requirements") or {}, int(cfg.get("clip_index") or 1))
-    scoped = {f.get("subject", "").casefold(): f["value"] for f in facts
-              if f["property"] == "wardrobe" and (f.get("first_shot") or f.get("last_shot"))}
+    scoped: dict[str, list[str]] = {}
+    for fact in facts:
+        if fact["property"] == "wardrobe" and (fact.get("first_shot") or fact.get("last_shot")):
+            scoped.setdefault(fact.get("subject", "").casefold(), []).append(fact["value"])
     for i, slot in enumerate(refs):
         if slot.role == "character":
-            wardrobe = next((v for k, v in scoped.items() if k in covered_names([slot], graph)), "")
+            wardrobe = ", ".join(dict.fromkeys(
+                value for name, values in scoped.items() if name in covered_names([slot], graph) for value in values
+            ))
             if wardrobe:
                 annotated = replace(slot, wardrobe_override=wardrobe)
                 annotated = _approved_identity_crop(annotated, graph, canvas_output_dir(graph))
@@ -200,21 +200,90 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
                     overrides["reference_images"][i] = str(annotated.path)
     if overrides["first_frame"] and refs:
         raise ClipReferenceError("This mode cannot preserve an exact opening frame alongside reference stills.")
-    # Restricted to a specifically opted-in hosted H3 qualification run. A
-    # successful local layout test cannot qualify a model or deployment.
-    trial = os.getenv("DESIGNER_H3_PANEL_TRIAL") == "1"
-    shared = trial and target.backend == "minimax" and target.model.casefold() == "minimax-h3"
-    limit = reference_limit(target.model, target.backend)
-    if target.model and len(refs) > limit:
-        route = f"{target.backend}/{target.model}"
+    model = target.model
+    limits = video_limits(model, target.backend)
+    cfg.pop("discovered_reference_model", None)
+    if refs and target.backend == "vllm-omni" and not limits.registered:
+        # A deployment may be configured with a blank model or a local alias.
+        # The prompt and its numbered references need the served ID before packing.
+        from jiuwenswarm.agents.harness.common.tools.vllm_omni_gen import fetch_served_model_id
+
+        discovered = fetch_served_model_id(target.api_base, target.api_key)
+        if discovered:
+            model = discovered
+            limits = video_limits(model, target.backend)
+            cfg["discovered_reference_model"] = model
+            overrides["model"] = model
+        elif not model:
+            raise ClipReferenceError("Cannot resolve the served vLLM-Omni model for these reference images.")
+    limit = limits.images
+    group_ids = set()
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, dict) or not node.get("id"):
+            continue
+        other_cfg = node.get("config") or {}
+        ids = other_cfg.get("character_ids")
+        if (other_cfg.get("combined_cast") or str(other_cfg.get("cast_form")).strip().lower() == "group"
+                or (isinstance(ids, list) and len(ids) > 1)):
+            group_ids.add(node.get("id"))
+    from .source_requirements import source_cast_contract
+
+    selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
+    if selected is not None:
+        selected_ids = set(selected)
+        by_node = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
+                   for n in graph.get("nodes") or [] if isinstance(n, dict)}
+        for slot in refs:
+            ids = set(by_node.get(slot.node_id, []))
+            if slot.role == "character" and ids & selected_ids and ids - selected_ids:
+                raise ClipReferenceError("A group card contains subjects outside the requested reference set.")
+        refs = [s for s in refs if s.role != "character" or set(by_node.get(s.node_id, [])) & selected_ids]
+        refs = [replace(s, index=i) for i, s in enumerate(refs, 1)]
+        overrides["reference_images"] = [str(s.path) for s in refs]
+    if limits.images and not overrides.get("first_frame"):
+        from .clip_story_state import offscreen_ids, on_screen_ids
+
+        occupancy = cfg.get("occupancy") or {}
+        visible = set(on_screen_ids(cfg)) | set(occupancy.get("must_appear") or []) | set(cfg.get("character_ids") or [])
+        visible -= set(offscreen_ids(cfg)) | {str(cid) for cid in occupancy.get("partial") or []} | partial
+        if selected is not None:
+            visible = set(selected)
+        covered = covered_names(refs, graph)
+        for cast in analysis.get("characters") or []:
+            if not isinstance(cast, dict) or cast.get("id") not in visible:
+                continue
+            name = str(cast.get("name") or cast["id"])
+            if {name.casefold(), str(cast["id"]).casefold()} & covered:
+                continue
+            declared = any(
+                cast["id"] in ((n.get("config") or {}).get("character_ids") or [])
+                and (n.get("id") in (cfg.get("character_node_ids") or [])
+                     or (n.get("config") or {}).get("pipeline") == "character"
+                     or (n.get("config") or {}).get("role") == "character")
+                for n in graph.get("nodes", []) if isinstance(n, dict)
+            )
+            if declared or selected is not None:
+                raise ClipReferenceError(f"Required visible subject {name} has no connected character reference.")
+    if limits.single_subject_images and any(s.role == "character" and s.node_id in group_ids for s in refs):
+        raise ClipReferenceError(f"{target.model} requires an individual image for each character on a group sheet.")
+    if model and len(refs) > limit:
+        route = f"{target.backend}/{model}"
         if not limit:
             raise ClipReferenceError(f"No ordinary still-reference capacity is established for {route}. "
                                      "Required inputs: " + ", ".join(s.label for s in refs))
         try:
-            refs = allocate(refs, limit, shared=shared, directory=canvas_output_dir(graph))
+            if limits.single_subject_images:
+                raise ClipReferenceError(f"This route requires one character per reference image. "
+                                         f"{len(refs)} connected images exceed its {limit} slots.")
+            refs = allocate(refs, limit, shared=limits.supports_character_panels, directory=canvas_output_dir(graph),
+                            standalone_node_ids=frozenset(group_ids))
         except ClipReferenceError as exc:
             raise ClipReferenceError(f"{route}: {exc}") from exc
         overrides["reference_images"] = [str(s.path) for s in refs]
+    cfg["submitted_character_node_order"] = [
+        nid for slot in refs if slot.role == "character"
+        for nid in ([p.node_id for p in slot.panels] if slot.panels else [slot.node_id]) if nid
+    ]
     cfg["reference_manifest"] = [
         {"index": s.index, "role": s.role, "label": s.label, "node_id": s.node_id,
          "wardrobe_override": s.wardrobe_override, "panels": [asdict(p) for p in s.panels]} for s in refs

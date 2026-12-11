@@ -431,9 +431,8 @@ def compose_predecessors_missing_media(
     return [nid for nid in member_ids if not compose_predecessor_media_ready(graph, run, nid)]
 
 
-def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
-    """Collect every shot clip mp4 in storyboard order — all must feed the final film."""
-    states = (ctx.run or {}).get("node_states") or {}
+def composition_clips(ctx: NodeExecutionContext) -> list[dict]:
+    """Resolve the composition's ordered shots; old graphs retain implicit inclusion."""
     clips = sorted(
         [node for node in (ctx.graph.get("nodes") or []) if node_pipeline(node) == NODE_ROLE_CLIP],
         key=node_clip_index,
@@ -444,11 +443,29 @@ def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
         for e in (ctx.graph.get("edges") or [])
         if str(e.get("target") or "") == str(ctx.node_id or "")
     }
+    compose = next((n for n in ctx.graph.get("nodes", []) if n.get("id") == ctx.node_id), {})
+    cfg = compose.get("config") or {}
+    if "required_clip_ids" in cfg:
+        indexed = {n["id"]: n for n in clips}
+        requested = cfg["required_clip_ids"]
+        if not isinstance(requested, list) or not requested or any(
+            not isinstance(nid, str) or nid not in indexed or nid not in pred_ids for nid in requested
+        ) or len(requested) != len(set(requested)):
+            raise RuntimeError("Composition requires an ordered list of connected shot clips.")
+        return [indexed[nid] for nid in requested] + [
+            n for n in clips if n["id"] in pred_ids and n["id"] not in requested
+        ]
     if pred_ids:
         edged = [n for n in clips if str(n.get("id") or "") in pred_ids]
         extras = [n for n in clips if str(n.get("id") or "") not in pred_ids]
         clips = [*edged, *extras] if edged else clips
+    return clips
 
+
+def collect_clip_video_paths(ctx: NodeExecutionContext) -> list[Path]:
+    """Collect and verify every required shot before publishing a composition."""
+    states = (ctx.run or {}).get("node_states") or {}
+    clips = composition_clips(ctx)
     paths: list[Path] = []
     missing: list[str] = []
 
@@ -976,11 +993,7 @@ class ComposeNodeHandler:
         last_exc: Exception | None = None
         # Wait for every shot clip (scheduler should already gate this; poll in case
         # state lags after the last clip completes, or ffmpeg was spawned early).
-        expected_clips = [
-            n
-            for n in (ctx.graph.get("nodes") or [])
-            if node_pipeline(n) == NODE_ROLE_CLIP
-        ]
+        expected_clips = composition_clips(ctx)
         # Longer wait: video gen can finish after the compose agent already woke up.
         max_attempts = max(40, len(expected_clips) * 12)
         for attempt in range(max_attempts):

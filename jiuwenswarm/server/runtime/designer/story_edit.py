@@ -105,15 +105,9 @@ def _clip_prompts(node: Any) -> tuple[str, str]:
 
 
 def mark_clip_prompt_edits(before: DesignerExecutionGraph, after: DesignerExecutionGraph) -> None:
-    """Give a chat edit of a clip prompt the same authority as a toolbar edit.
-
-    Without user origin the Director rewrites the clip call from the storyboard
-    beat and stamps that text back over ``prompt`` / ``generate.prompt``, so the
-    edit is lost on every run. Mirrors ``writeMediaGeneratePatch`` in the web
-    designer (``mediaNodeConfig.ts``).
-    """
+    """Persist director drafts separately from explicit user toolbar overrides."""
     previous = {
-        str(node.get("id") or ""): _clip_prompts(node)
+        str(node.get("id") or ""): node
         for node in before.get("nodes") or []
         if isinstance(node, dict)
     }
@@ -124,22 +118,28 @@ def mark_clip_prompt_edits(before: DesignerExecutionGraph, after: DesignerExecut
         if old is None:
             continue
         prompt, generate_prompt = _clip_prompts(node)
-        if prompt and prompt != old[0]:
+        old_prompt, old_generate = _clip_prompts(old)
+        if prompt and prompt != old_prompt:
             text = prompt
-        elif generate_prompt and generate_prompt != old[1]:
+        elif generate_prompt and generate_prompt != old_generate:
             text = generate_prompt
         else:
             continue
         cfg = node_config(node)
         generate = dict(cfg["generate"]) if isinstance(cfg.get("generate"), dict) else {}
-        packet = dict(cfg["regenerate_packet"]) if isinstance(cfg.get("regenerate_packet"), dict) else {}
-        node["config"] = {
-            **cfg,
-            "prompt": text,
-            "user_edit_prompt": text[:4000],
-            "generate": {**generate, "prompt": text, "prompt_origin": "user"},
-            "regenerate_packet": {**packet, "prompt": text[:4000]},
-        }
+        # This entry point receives an agent graph patch. The toolbar owns
+        # user_edit_prompt, including on graphs saved before provenance existed.
+        node["config"] = {**cfg, "agent_draft_prompt": text, "prompt": text}
+        from .pipeline.video_prompt_practice import resolve_user_origin_prompt
+
+        user_text = resolve_user_origin_prompt(node_config(old))
+        changed = node["config"]
+        if user_text:
+            changed["user_edit_prompt"] = user_text
+            changed["generate"] = {**generate, "prompt": user_text, "prompt_origin": "user"}
+        else:
+            changed.pop("user_edit_prompt", None)
+            changed["generate"] = {**generate, "prompt": text, "prompt_origin": "agent"}
 
 
 def _clear_pending_edits(graph: DesignerExecutionGraph, roles: set[str]) -> None:

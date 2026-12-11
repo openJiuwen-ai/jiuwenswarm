@@ -52,7 +52,7 @@ def test_binding_follows_real_pixels_through_reorder(tmp_path, capacity, remaini
             assert im.getpixel(((l+r)//2, (t+b)//2))[0] == 30 * source.index
     rerouted = reindex_slots(result, [card.path, result[-1].path])
     prompt = render_reference_binding(rerouted, family="minimax", lang="en")
-    assert f"{remaining[-1]} is the person in panel {len(remaining)} from the left of <Picture 1>" in prompt
+    assert f"{remaining[-1]} is shown in panel {len(remaining)} from the left of <Picture 1>" in prompt
     assert "<Picture 2> is the scene" in prompt
     with pytest.raises(ClipReferenceError):
         allocate(slots, capacity, shared=False, directory=tmp_path)
@@ -73,6 +73,91 @@ def test_exact_scope_and_role_survive_reversed_extraction():
     for i, color in enumerate(["yellow", "blue", "yellow"], 1):
         assert [f["value"] for f in shot_facts(record, i) if f["property"] == "wardrobe"] == [color]
     assert _explicit_clip_count_from_prompt("A photoreal one-shot gallery film") == 1
+
+
+@pytest.mark.parametrize(("backend", "model", "limit", "family"), [
+    ("dashscope", "wan3.0-video", 10, "wan"),
+    ("modelark", "doubao-seedance-2-5-260628", 30, "seedance"),
+])
+@pytest.mark.parametrize("excess", [0, 1, 5])
+def test_native_clip_overflow_preserves_source_order_and_room(monkeypatch, tmp_path, backend, model, limit, family, excess):
+    from jiuwenswarm.server.runtime.designer import media_generation
+    from jiuwenswarm.server.runtime.designer.handlers import common
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_allocation import prepare_clip_references
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import image_word
+
+    monkeypatch.delenv("VIDEO_GEN_MAX_REFERENCE_IMAGES", raising=False)
+    target = media_generation.SlotSettings("", "", model, backend)
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: target)
+    monkeypatch.setattr(common, "canvas_output_dir", lambda _: tmp_path)
+    slots = []
+    for i in range(limit + excess):
+        role = "scene" if i == 1 else "character"
+        path = tmp_path / f"{i}.png"
+        Image.new("RGB", (480, 512), (i, 20, 40)).save(path)
+        slots.append(ReferenceSlot(i + 1, role, f"subject-{i}", path, f"node-{i}"))
+    overrides = {"first_frame": None, "reference_images": [str(s.path) for s in slots]}
+    cfg = {}
+    result = prepare_clip_references(cfg, {}, slots, overrides)
+    assert len(result) == limit
+    assert result[1] == slots[1]
+    assert overrides["reference_images"] == [str(s.path) for s in result]
+    identities = []
+    for slot in result:
+        if slot.panels:
+            with Image.open(slot.path) as pixels:
+                for number, panel in enumerate(slot.panels, 1):
+                    left, top, right, bottom = panel.box
+                    i = int(panel.node_id.split("-")[1])
+                    assert pixels.getpixel(((left + right)//2, (top + bottom)//2)) == (i, 20, 40)
+                    assert f"{panel.label} is shown in panel {number} from the left of {image_word(slot.index, family)}" in render_reference_binding([slot], family=family, lang="en")
+                    identities.append(panel.node_id)
+        else:
+            identities.append(slot.node_id)
+    assert identities == [s.node_id for s in slots]
+    assert [len(s.panels) for s in result if s.panels] == {0: [], 1: [2], 5: [3, 4]}[excess]
+    assert len(cfg["reference_manifest"]) == limit
+
+
+def test_operator_still_ceiling_can_only_lower_native_limits(monkeypatch):
+    monkeypatch.setenv("VIDEO_GEN_MAX_REFERENCE_IMAGES", "3")
+    assert reference_limit("doubao-seedance-2-5-260628", "modelark") == 3
+    monkeypatch.setenv("VIDEO_GEN_MAX_REFERENCE_IMAGES", "100")
+    assert reference_limit("wan3.0-video", "dashscope") == 10
+    assert reference_limit("wan2.6-i2v", "dashscope") == 0
+
+
+@pytest.mark.parametrize(("backend", "model"), [
+    ("dashscope", "wan2.6-r2v"), ("dashscope", "wan2.7-r2v"),
+    ("openrouter", "alibaba/wan-2.7"),
+])
+def test_single_subject_routes_require_individual_cards(monkeypatch, tmp_path, backend, model):
+    from jiuwenswarm.server.runtime.designer import media_generation
+    from jiuwenswarm.server.runtime.designer.handlers import common
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_allocation import prepare_clip_references
+
+    monkeypatch.setenv("VIDEO_GEN_MAX_REFERENCE_IMAGES", "1")
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: media_generation.SlotSettings("", "", model, backend))
+    monkeypatch.setattr(common, "canvas_output_dir", lambda _: tmp_path)
+    slots = [ReferenceSlot(i, "character", name, tmp_path / name) for i, name in enumerate(("Ada", "Maya"), 1)]
+    overrides = {"first_frame": None, "reference_images": [str(s.path) for s in slots]}
+    with pytest.raises(ClipReferenceError, match="one character per reference"):
+        prepare_clip_references({}, {}, slots, overrides)
+    assert overrides["reference_images"] == [str(s.path) for s in slots]
+
+
+@pytest.mark.parametrize("resolution", ["480P", "720P", "1080P"])
+def test_native_overflow_routes_keep_selected_resolution(resolution):
+    from jiuwenswarm.agents.harness.common.tools.gen_toolkits import VideoRequest, _dashscope_video_body
+    from jiuwenswarm.server.runtime.designer.media_settings import video_settings
+    from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import capacity_for_model
+
+    graph = {"metadata": {"video_settings": {"resolution": resolution}}}
+    for backend, model in [("dashscope", "wan3.0-video"), ("modelark", "doubao-seedance-2-5-260628")]:
+        assert video_settings(graph, capacity_for_model(model, backend)).resolution == resolution
+    req = VideoRequest(prompt="Shot", aspect_ratio="16:9", resolution=resolution, duration_seconds=4,
+                       reference_image_uris=("https://example.invalid/card.png",))
+    assert _dashscope_video_body("wan3.0-video", req, None)["parameters"]["resolution"] == resolution
 
 
 def test_wan_motion_consumes_one_of_five_references():
@@ -161,6 +246,16 @@ def test_one_slot_all_cast_and_zero_slots_with_required_room(tmp_path):
     assert room.path == slots[-1].path
     with pytest.raises(ClipReferenceError, match="0 cast slots"):
         allocate(slots, 1, shared=True, directory=tmp_path)
+
+
+def test_overflow_fails_before_dispatch_when_the_last_panels_would_be_illegible(tmp_path):
+    cast = [ReferenceSlot(i, "character", str(i), tmp_path / f"{i}.png") for i in range(1, 10)]
+    with pytest.raises(ClipReferenceError, match="cannot fit legibly"):
+        allocate(cast, 2, shared=True, directory=tmp_path)
+    for s in cast[:2]:
+        Image.new("RGB", (100, 110)).save(s.path)
+    with pytest.raises(ClipReferenceError, match="too small to share"):
+        allocate(cast[:2], 1, shared=True, directory=tmp_path)
 
 
 @pytest.mark.asyncio

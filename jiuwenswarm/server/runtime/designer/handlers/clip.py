@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 from pathlib import Path
@@ -274,11 +275,9 @@ def edge_video_inputs(
 
 
 def first_connected_video_file(videos: list[tuple[str, Path]]) -> str | None:
-    """Path of the first video that arrived on a data edge.
-
-    The video call accepts a single reference file. Later connected videos stay
-    in the prompt text instead of being attached as extra files.
-    """
+    """Resolve a single connected motion input before constructing the request."""
+    if len(videos) > 1:
+        raise ClipReferenceError(f"This clip has {len(videos)} connected videos. Designer can submit one per clip.")
     if not videos:
         return None
     _label, path = videos[0]
@@ -402,7 +401,7 @@ def collect_clip_reference_slots(
             ReferenceSlot(index, role, label, path, nid)
             for index, (role, label, path, nid) in enumerate(entries, 1)
         ]
-        return source_ordered_slots(ordered, ctx.graph if ctx else {}, clip_index)
+        return source_ordered_slots(ordered, ctx.graph if ctx else {}, clip_index, cfg)
 
     def add_user_uploads() -> None:
         """User stills ride along as extra refs. They do not choose another graph."""
@@ -674,8 +673,14 @@ async def generate_clip_video(
 
     from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import clamp_clip_duration
 
-    clamped_duration = clamp_clip_duration(duration)
     resolved_model = (str(model).strip() or None) if model else None
+    if resolved_model:
+        from jiuwenswarm.server.runtime.designer.pipeline.model_capacity import capacity_for_model, snap_duration
+
+        target_capacity = capacity_for_model(resolved_model, media_generation.slot_settings("video").backend)
+        clamped_duration = snap_duration(duration, target_capacity)
+    else:
+        clamped_duration = clamp_clip_duration(duration)
 
     result = await media_generation.generate_video(
         media_generation.DesignerVideoRequest(
@@ -712,6 +717,28 @@ class ClipNodeHandler:
         cfg = dict(cfg)
         from ..pipeline.shot_revision import begin_attempt, finish_attempt
 
+        history_id = cfg.get("reuse_history_attempt")
+        if history_id:
+            from .common import path_from_uri
+
+            saved = (cfg.get("superseded_media") or {}).get(history_id) or {}
+            output = saved.get("output_ref") or {}
+            original = path_from_uri(str(output.get("uri") or ""))
+            if (original is None or original.suffix.lower() != ".mp4"
+                    or not original.resolve().is_relative_to(canvas_output_dir(graph).resolve()) or not original.is_file()):
+                raise ClipReferenceError("The selected historical clip file is missing or outside this project.")
+            begin_attempt(graph, node, cfg)
+            cfg["submitted_request"] = saved.get("request") or {}
+            cfg["last_wan_prompt"] = cfg["submitted_request"].get("prompt", "")
+            cfg["last_approved_prompt"] = cfg["last_wan_prompt"]
+            cfg["clip_prompt_preview"] = cfg["last_wan_prompt"]
+            cfg["reference_binding"] = saved.get("reference_binding", "")
+            cfg["reference_manifest"] = saved.get("reference_manifest", [])
+            cfg["render_observation"] = saved.get("render_observation") or {"visual_status": "unverified"}
+            cfg.pop("reuse_history_attempt")
+            node["config"] = cfg
+            finish_attempt(graph, node, cfg, output)
+            return NodeResult(output_ref=output, message=f"Selected existing take for clip {clip_index}")
         begin_attempt(graph, node, cfg)
         if cfg.get("replay_selected_version"):
             from ..media_generation import replay_video
@@ -736,19 +763,19 @@ class ClipNodeHandler:
         cfg = scrub_restated_speech(cfg, graph)
         node["config"] = cfg
 
-        slots, overrides = clip_reference_request(ctx, node)
+        slots, overrides = await asyncio.to_thread(clip_reference_request, ctx, node)
         duration = video_duration_seconds(ctx, node)
         note_video_duration(ctx, node, duration)
-        prompt = build_clip_prompt(ctx.graph, node, ctx, slots=slots)
+        prompt = cfg.get("agent_draft_prompt") or build_clip_prompt(ctx.graph, node, ctx, slots=slots)
         payload = connected_payload_clause(
             edge_text_inputs(ctx, node, exclude_roles=frozenset({NODE_ROLE_STORYBOARD})),
             edge_video_inputs(ctx, node),
         )
         if payload and payload not in prompt:
             prompt = f"{prompt.rstrip()}\n\n{payload}".strip()
-        from ..pipeline.wan_call_locks import apply_wan_call_locks
+        from ..pipeline.wan_call_locks import prepare_reviewed_video_call
 
-        prompt = apply_wan_call_locks(
+        prompt = await prepare_reviewed_video_call(
             prompt,
             cfg=cfg,
             graph=graph,
@@ -785,7 +812,7 @@ class ClipNodeHandler:
         )
 
         wired_video = first_connected_video_file(edge_video_inputs(ctx, node))
-        user_video = user_reference_video_path(ctx.graph)
+        user_video = None if wired_video else user_reference_video_path(ctx.graph)
         reference_file = (
             wired_video
             if wired_video
@@ -810,7 +837,7 @@ class ClipNodeHandler:
                 aspect_ratio=video.aspect_ratio,
                 resolution=video.resolution,
                 audio=True if want_audio else False,
-                model=None,
+                model=overrides.get("model"),
                 force_reference_mode=overrides["force_reference_mode"],
                 node_label=f"designer_clip_{ctx.run_id}_{ctx.node_id}",
             )
@@ -865,8 +892,11 @@ class ClipNodeHandler:
             except Exception:  # noqa: BLE001
                 logger.debug("post-clip speech handoff stamp failed", exc_info=True)
         except Exception as exc:
+            from ..pipeline.reference_binding import rejected_reference
+
+            detail = rejected_reference(exc, slots, overrides["first_frame"])
             raise RuntimeError(
-                f"Video gen failed for shot {clip_index}; image→mp4 fallback is disabled: {exc}"
+                f"Video gen failed for shot {clip_index}; image→mp4 fallback is disabled: {exc} {detail}".rstrip()
             ) from exc
         output_ref: AssetRef = {
             "kind": NODE_TYPE_VIDEO,

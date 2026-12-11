@@ -18,6 +18,12 @@ EXTRACTION_RULE = (
     "and replaces_slot only if the original says the new piece replaces another piece; "
     "for handoffs add giver and recipient. Preserve negation and qualifiers. Use film-wide "
     "scope for defaults, one-shot scope for temporary changes, open-ended only when requested. "
+    "Use reference_set for a shot-specific selection of character cards, with members (exact cast names). "
+    "Record a literal cast_material fact (subject cast, or the character name) for physical materials. "
+    "An extra or optional reference is not a complete set. Use partial_visibility for a named subject "
+    "whose specified body part alone enters frame. Keep cast material separate from room material. "
+    "Use wardrobe_relation for a statement that only explains which earlier garment a change overrides. "
+    "Capture the actual new garment as wardrobe, with its exact hue and shot scope. "
     "Do not infer requirements or use the generated brief as a source."
 )
 REVIEW_RULE = (
@@ -34,8 +40,17 @@ def source_record(source: str, proposed: Any) -> dict:
         if not isinstance(row, dict):
             continue
         clause, value = row.get("clause"), row.get("value")
-        if not (isinstance(clause, str) and clause and clause in source and
-                isinstance(value, str) and value and value in clause):
+        if not (isinstance(clause, str) and clause and clause in source and isinstance(value, str) and value):
+            continue
+        literal = re.search(re.escape(value), clause, re.I)
+        if literal:
+            value = literal.group()
+        elif row.get("property") == "visibility" and (
+            set(re.findall(r"\w+", value.casefold())) <= set(re.findall(r"\w+", clause.casefold()))
+        ):
+            # Use the complete original instruction, including negations and word order.
+            value = clause
+        else:
             continue
         first, last = row.get("first_shot"), row.get("last_shot")
         if any(n is not None and (type(n) is not int or n < 1) for n in (first, last)):
@@ -44,6 +59,16 @@ def source_record(source: str, proposed: Any) -> dict:
             continue
         fact = {k: row[k] for k in ("property", "subject", "value", "clause", "giver", "recipient", "garment_slot", "replaces_slot")
                 if isinstance(row.get(k), str)}
+        fact["value"] = value
+        if fact.get("property") == "reference_set":
+            members = row.get("members")
+            if not isinstance(members, list) or not all(
+                isinstance(name, str) and name.strip() and name.casefold() in clause.casefold() for name in members
+            ):
+                continue
+            if not members and not re.search(r"\bno (?:character|cast) (?:cards?|sheets?)\b|不使用角色", clause, re.I):
+                continue
+            fact["members"] = list(dict.fromkeys(members))
         if not fact.get("property"):
             continue
         if fact.get("giver") and fact.get("recipient"):
@@ -79,11 +104,100 @@ def shot_facts(record: dict, shot: int) -> list[dict]:
             bool(lo or hi), lo or 0
         ):
             continue
+        if (prev and prop == "wardrobe" and prev.get("first_shot") == lo
+                and prev.get("last_shot") == hi and prev.get("message_index") == fact.get("message_index")
+                and prev.get("clause") != fact.get("clause")
+                and re.search(r"\b(?:override[sd]?|replace[sd]?|instead of)\b|替代|覆盖", fact["value"], re.I)):
+            # The replacement relationship supplements the concrete garment already cited.
+            # Keep a concrete new garment when the later clause actually names one.
+            if re.match(r"(?:one[- ]shot\s+)?(?:sleeve|outfit|wardrobe|it|this)\s+(?:overrides?|replaces?)\b",
+                        fact["value"], re.I):
+                continue
         selected[key] = fact
     for fact in list(selected.values()):
         if fact.get("property") == "wardrobe" and fact.get("replaces_slot") != fact.get("garment_slot"):
             selected.pop(("wardrobe", fact.get("subject"), fact.get("replaces_slot")), None)
     return list(selected.values())
+
+
+def source_cast_contract(analysis: dict, shot: int) -> tuple[list[str] | None, set[str]]:
+    """Resolve a shot's requested character sheets separately from its partially visible cast."""
+    record = analysis.get("source_requirements") or {}
+    people = {str(c.get("name") or "").casefold(): c["id"] for c in analysis.get("characters") or []
+              if isinstance(c, dict) and c.get("name") and c.get("id")}
+    facts = shot_facts(record, shot)
+    selected = None
+    partial = set()
+    for fact in facts:
+        cid = people.get(str(fact.get("subject") or "").casefold())
+        if cid and fact.get("property") == "partial_visibility":
+            partial.add(cid)
+        if fact.get("property") == "reference_set" and isinstance(fact.get("members"), list):
+            names = [name.casefold() for name in fact["members"]]
+            if all(name in people for name in names):
+                selected = [people[name] for name in names]
+
+    # Existing projects predate reference_set. Read self-contained shot-local lists only.
+    numbers = "one two three four five six seven eight nine ten".split()
+    number = rf"(?:{shot}|{numbers[shot-1]})" if 1 <= shot <= len(numbers) else str(shot)
+    for clause in re.split(r"[.!?;。！？；\n]", str(record.get("source") or "")):
+        order_words = "first second third fourth fifth sixth seventh eighth ninth tenth".split()
+        ordinal = order_words[shot-1] if 1 <= shot <= len(order_words) else str(shot)
+        command = r"\b(?:use|attach|connect)\s+(?:only\s+)?"
+        match = re.search(command + rf"([^;.!?]+?)\s+(?:in|for|to)\s+shot\s+{number}\b", clause, re.I)
+        if not match:
+            match = re.search(rf"(?:for|in) (?:the )?(?:{ordinal} shot|shot {number})\s*[,：:]?\s*"
+                              + command + r"(.+)", clause, re.I)
+        if selected is not None or not match:
+            continue
+        items = match[1]
+        if (not re.search(r"\b(?:cards?|sheets?|plates?)\b", items, re.I)
+                or re.search(r"\b(?:also|additional|including|except|alongside|every|all)\b", items, re.I)):
+            continue
+        chosen = []
+        for name, cid in people.items():
+            mention = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", items, re.I)
+            if mention:
+                chosen.append((mention.start(), cid))
+        if chosen:
+            selected = [cid for _, cid in sorted(chosen)]
+
+    # Legacy records express partial visibility as two facts: outside, and a visible body part.
+    outside, visible_part = set(), set()
+    for f in facts:
+        cid = people.get(str(f.get("subject") or "").casefold())
+        if not cid:
+            continue
+        if f["property"] in {"visibility", "blocking"} and re.search(
+            r"\b(?:offscreen|off.screen|outside (?:the )?(?:frame|doorway))\b|画外|门外", f["value"], re.I
+        ):
+            outside.add(cid)
+        if re.search(r"\b(?:forearm|sleeve|hand|arm)\b.{0,35}\bvisible\b|可见.{0,12}(?:手|前臂)|前臂.{0,12}入画",
+                     f.get("clause", ""), re.I):
+            visible_part.add(cid)
+    return selected, partial | (outside & visible_part)
+
+
+def sheet_materials(record: dict, names: set[str], first_appearance: int | None = None) -> list[str]:
+    """Use film defaults or the actor's first appearance for its baseline sheet."""
+    materials = []
+    for f in record.get("facts") or []:
+        first, last = f.get("first_shot"), f.get("last_shot")
+        if (first or last) and (first_appearance is None or (first and first_appearance < first)
+                                or (last and first_appearance > last)):
+            continue
+        if f.get("property") == "cast_material" and f.get("subject", "").casefold() in names | {"cast"}:
+            materials.append(f["value"])
+        elif f.get("property") == "blocking":
+            # Older ensemble briefs put the cast's material inside a headcount instruction.
+            match = re.search(
+                r"\b(?:exactly\s+)?\d+\s+(?:(?:distinct|adult|individual)\s+)*"
+                r"(wooden|clay|porcelain|metal|paper|plush)\s+(?:clockmakers|people|characters|figures|puppets|toys|robots)\b",
+                f["value"], re.I,
+            )
+            if match:
+                materials.append(match[1])
+    return list(dict.fromkeys(materials))
 
 
 def shot_wardrobe(name: str, cfg: dict, graph: dict | None) -> str:
@@ -119,6 +233,7 @@ async def reconcile_source_analysis(source: str, analysis: dict) -> None:
     messages = [*analysis.pop("_prior_source_messages", []), source]
     payload = {"messages": messages, "proposed": proposal.get("facts") or [], "cast": cast}
     record = source_record("\n".join(messages), [])
+    accepted: list[dict] = []
     for attempt in range(2):
         review = await _model_json_object(phase="source fidelity", system=system,
                                           prompt=json.dumps(payload, ensure_ascii=False), max_tokens=12000)
@@ -132,6 +247,12 @@ async def reconcile_source_analysis(source: str, analysis: dict) -> None:
                     invalid.append(fact)
                 else:
                     fact["message_index"] = indices[-1]
+            # A retry may return just its corrections. Retain other previously verified clauses.
+            fields = ("message_index", "clause", "property", "subject", "garment_slot", "first_shot", "last_shot")
+            reviewed = [f for f in record["facts"] if "message_index" in f]
+            revised = {tuple(f.get(k) for k in fields) for f in reviewed}
+            accepted = [f for f in accepted if tuple(f.get(k) for k in fields) not in revised]
+            accepted.extend(reviewed)
             if not invalid:
                 break
             payload["invalid_rows_to_correct"] = invalid
@@ -142,6 +263,7 @@ async def reconcile_source_analysis(source: str, analysis: dict) -> None:
             # never prevent building an otherwise well-specified film.
             record["unresolved"] = payload.get("invalid_rows_to_correct") or ["unreadable source review"]
             record["facts"] = [f for f in record["facts"] if "message_index" in f]
+    record["facts"] = accepted
     review = review or {}
     record["messages"] = messages
     non_actors = {str(cid) for cid in (review.get("non_actor_ids") or [])}
@@ -163,3 +285,6 @@ async def reconcile_source_analysis(source: str, analysis: dict) -> None:
         for key in ("identity_attrs", "clothing_parts"):
             if isinstance(patch.get(key), dict):
                 char[key] = {**(char.get(key) or {}), **patch[key]}
+    # Freeze the reviewed solo-sheet wardrobe before any storyboard can add a one-shot costume.
+    record["sheet_wardrobes"] = {ch["id"]: dict(ch["clothing_parts"]) for ch in cast
+                                 if ch.get("id") and isinstance(ch.get("clothing_parts"), dict) and ch["clothing_parts"]}

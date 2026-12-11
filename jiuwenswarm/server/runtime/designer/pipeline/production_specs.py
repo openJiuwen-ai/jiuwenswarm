@@ -97,6 +97,14 @@ def build_production_specs(
         name = str(ch.get("name") or cid)
         desc = str(ch.get("description") or ch.get("costume_lock") or "")
         attrs = ch.get("identity_attrs") if isinstance(ch.get("identity_attrs"), dict) else {}
+        from .clothing_lock import normalize_clothing_parts
+
+        attrs = dict(attrs)
+        parts = normalize_clothing_parts(ch.get("clothing_parts"))
+        if parts:
+            attrs["wardrobe"] = ", ".join(str(value) for value in parts.values() if value)
+        elif ch.get("costume_lock"):
+            attrs["wardrobe"] = ch["costume_lock"]
         micro = ", ".join(
             f"{k}={v}"
             for k, v in attrs.items()

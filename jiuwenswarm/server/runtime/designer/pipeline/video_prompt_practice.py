@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from typing import Any
 
 from jiuwenswarm.common.schema.designer_graph import (
@@ -74,8 +75,8 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_name": "{who}",
         "cast_wearing": "wearing {wardrobe}",
         "turnaround_refs": (
-            "{images}: each is one person shown from the front, side, and back, with a head close-up; "
-            "draw that person once in the shot."
+            "{images}: each identifies one subject across the views on its sheet; "
+            "depict that subject once in the shot."
         ),
         "group_variation": (
             "Within the group, each person differs in gesture, timing, and attention; "
@@ -114,7 +115,7 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_from": "{who}（{image_word}）",
         "cast_name": "{who}",
         "cast_wearing": "身穿{wardrobe}",
-        "turnaround_refs": "{images} 各是一个人的正面、侧面、背面三视图加头部特写，镜头里每人只出现一次。",
+        "turnaround_refs": "{images} 各格内的不同视图均对应同一主体，镜头里每个主体只出现一次。",
         "group_variation": "组内每个人的手势、节奏与注意力各不相同，没有两个人是同一姿势。",
         "cast_seat": "{seat}，{in_scene}",
         "cast_in_scene": "{in_scene}",
@@ -1151,7 +1152,7 @@ def compose_practice_prompt(
     The place itself is named by the reference binding appended at call time.
     """
     cfg = cfg if isinstance(cfg, dict) else {}
-    family = active_video_family(model)
+    family = active_video_family(model or (cfg.get("discovered_reference_model") if slots is not None else None))
     gone = {x.casefold() for x in exited_ids(cfg)}
     gone_names = {n.casefold() for n in exited_names(cfg, graph)}
     tokens = [
@@ -1164,13 +1165,22 @@ def compose_practice_prompt(
     zh = lang == "zh"
     partial = [who for who in _partial_names(cfg, graph) if who.casefold() not in gone_names]
     visible = {who.casefold() for who in names + partial}
-    # One predicate for the whole call: a slot covers every name its character
-    # answers to, so a combined sheet also covers the second person it draws.
-    sheet_names_by_slot = {
-        slot.index: covered_names([slot], graph)
-        for slot in slots or []
-        if slot.role == "character"
-    }
+    # Address the same identity in the action, turnaround instructions and
+    # final binding. Two turnarounds can occupy a single numbered image.
+    cast_references = {}
+    for slot in slots or []:
+        if slot.role != "character":
+            continue
+        word = _image_word(slot.index, family)
+        if not slot.panels:
+            for alias in covered_names([slot], graph):
+                cast_references.setdefault(alias, word)
+            continue
+        for number, panel in enumerate(slot.panels, 1):
+            member = replace(slot, label=panel.label, node_id=panel.node_id, panels=())
+            panel_word = f"{word}从左到右第{number}格" if zh else f"panel {number} from the left of {word}"
+            for alias in covered_names([member], graph):
+                cast_references.setdefault(alias, panel_word)
     if slots is None:
         scene_word = _image_word(len(tokens) + 1, family)
         extras: list[tuple[str, str]] = []
@@ -1191,13 +1201,7 @@ def compose_practice_prompt(
     def cast_word(position: int, who: str) -> str:
         if slots is None:
             return _image_word(position, family)
-        folded = who.casefold()
-        for slot in slots:
-            if slot.role == "character" and folded in sheet_names_by_slot.get(
-                slot.index, frozenset()
-            ):
-                return _image_word(slot.index, family)
-        return ""
+        return cast_references.get(who.casefold(), "")
 
     sentences: list[str] = []
     bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}

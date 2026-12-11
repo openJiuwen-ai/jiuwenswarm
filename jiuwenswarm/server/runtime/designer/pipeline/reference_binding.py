@@ -11,6 +11,7 @@ narrative only; they never author image numbers.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -129,6 +130,20 @@ class ClipReferenceError(RuntimeError):
     """
 
 
+def rejected_reference(error: Exception, slots: list[ReferenceSlot], first_frame: str | None) -> str:
+    """Resolve ModelArk's rejected content part to a sheet without guessing which panel was flagged."""
+    if first_frame or "InputImageSensitiveContentDetected" not in str(error):
+        return ""
+    match = re.search(r"\bcontent\[(\d{1,3})\]", str(error))
+    if not match:
+        return ""
+    index = int(match[1])
+    slot = next((s for s in slots if s.index == index), None)
+    if not slot:
+        return ""
+    return f"Reference image {index}: {slot.label}."
+
+
 def image_word(index: int, family: str) -> str:
     """Positional reference token as the backend family expects it."""
     if family == "minimax":
@@ -197,13 +212,13 @@ def render_reference_binding(
         if slot.panels:
             for number, panel in enumerate(slot.panels, 1):
                 if lang == "zh":
-                    lines.append(f"{panel.label}的身份参考是{word}从左到右第{number}格的人。")
+                    lines.append(f"{panel.label}的参考位于{word}从左到右第{number}格。")
                 else:
-                    lines.append(f"{panel.label} is the person in panel {number} from the left of {word}.")
+                    lines.append(f"{panel.label} is shown in panel {number} from the left of {word}.")
                 if panel.wardrobe_override:
                     lines.append(_outfit_clause(panel.label, panel.wardrobe_override, lang))
-            lines.append("分格只表示身份，镜头走位以分镜为准。" if lang == "zh" else
-                         "Panels identify people only. Use the shot blocking in the filmed scene.")
+            lines.append("每格中的不同视图均为同一个角色。分格只表示身份，镜头走位以分镜为准。" if lang == "zh" else
+                         "All views within a panel depict the same individual. Use the storyboard for screen positions.")
             continue
         if slot.role == "scene" and not label:
             lines.append(phrase(_PHRASES, lang, "scene_unlabeled", word=word))

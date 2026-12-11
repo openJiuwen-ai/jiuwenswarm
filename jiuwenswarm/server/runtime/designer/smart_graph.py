@@ -295,6 +295,12 @@ def prune_non_contributing_nodes(graph: DesignerExecutionGraph) -> list[str]:
             preds[t].add(s)
     contributing: set[str] = set()
     stack = list(sinks)
+    # Director may still need to restore a planned shot's missing compose edge.
+    for node in nodes:
+        if node.get("id") in sinks:
+            required = (node.get("config") or {}).get("required_clip_ids")
+            if isinstance(required, list):
+                stack.extend(nid for nid in required if isinstance(nid, str) and nid in ids)
     while stack:
         cur = stack.pop()
         if cur in contributing:
@@ -769,6 +775,13 @@ def build_smart_video_graph(
 
     analysis = ensure_audio_locks_on_analysis(dict(analysis or {}), prompt_text)
     analysis["user_prompt"] = prompt_text
+    defaults = (analysis.get("source_requirements") or {}).get("sheet_wardrobes") or {}
+    for person in analysis.get("characters") or []:
+        if isinstance(person, dict) and person.get("id") in defaults:
+            from .pipeline.clothing_lock import enrich_character_clothing
+
+            person["clothing_parts"] = dict(defaults[person["id"]])
+            enrich_character_clothing(person)
     from jiuwenswarm.server.runtime.designer.pipeline.wan_r2v_best_practices import (
         ensure_style_lock,
     )
@@ -854,16 +867,6 @@ def build_smart_video_graph(
     cast_sheets, shot_cast_nodes, cast_layout = _plan_cast_sheets(
         characters, shots, prompt=prompt_text, content_language=content_language
     )
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.production_specs import (
-            build_production_specs,
-        )
-
-        bible = build_production_specs(analysis, user_prompt=prompt_text)
-        analysis["production_specs"] = bible
-    except Exception:  # noqa: BLE001
-        pass
-
     graph_id = new_graph_id()
     now = utc_now_ms()
     graph_title = (
@@ -1300,11 +1303,23 @@ def build_smart_video_graph(
             by_name=_by_name_cast,
         )
         offscreen_cids = [c for c in offscreen_cids if c not in visible_cids]
-        focus_cids = list(dict.fromkeys(visible_cids))
+        from .pipeline.source_requirements import source_cast_contract
+
+        from .pipeline.clip_story_state import mark_partial_cast
+
+        selected_cards, partial_cast = source_cast_contract(analysis, idx)
+        partial_cast.update(resolve_cast_token_list(occ0.get("partial") or [], valid_ids=_valid_cast, by_name=_by_name_cast))
+        focus_cids = [cid for cid in dict.fromkeys(visible_cids) if cid not in partial_cast]
+        if partial_cast:
+            shot["offscreen"] = offscreen_cids
+            mark_partial_cast(shot, partial_cast)
+            occ0 = shot["occupancy"]
+            occ0["must_appear"] = list(focus_cids)
+            offscreen_cids = shot["offscreen"]
         featured_cids = [
             str(x)
             for x in (shot.get("featured_cast_ids") or focus_cids[:1] or [])
-            if str(x)
+            if str(x) in focus_cids
         ]
         featured_cids = resolve_cast_token_list(
             featured_cids or focus_cids[:1],
@@ -1318,7 +1333,12 @@ def build_smart_video_graph(
         )
         shot["character_ids"] = list(dict.fromkeys(focus_cids))
         shot["on_screen"] = list(shot["character_ids"])
+        for field in ("on_camera_cast_ids", "visible_cast_ids", "compose_cast_ids"):
+            if field in shot:
+                shot[field] = list(focus_cids)
+        shot["featured_cast_ids"] = featured_cids
         shot["offscreen"] = [c for c in offscreen_cids if c not in shot["character_ids"]]
+        shot["off_screen_cast_ids"] = list(shot["offscreen"])
         id_to_node: dict[str, str] = {}
         for s in cast_sheets:
             if s.get("combined_cast"):
@@ -1326,7 +1346,8 @@ def build_smart_video_graph(
             ids = [str(x) for x in (s.get("character_ids") or []) if str(x)]
             if len(ids) == 1 and s.get("node_id"):
                 id_to_node[ids[0]] = str(s["node_id"])
-        rebuilt = [id_to_node[c] for c in focus_cids if c in id_to_node]
+        reference_ids = selected_cards if selected_cards is not None else [*focus_cids, *sorted(partial_cast)]
+        rebuilt = [id_to_node[c] for c in reference_ids if c in id_to_node]
         focus_char_nodes = list(dict.fromkeys(rebuilt)) if rebuilt else []
         focus_names = [
             str(c.get("name"))
@@ -1796,6 +1817,7 @@ def build_smart_video_graph(
             "config": {
                 "role": NODE_ROLE_COMPOSE,
                 "inputs": compose_inputs,
+                "required_clip_ids": list(shot_ids),
                 "agent_name": label_compose(story_name),
                 "kind": "agent",
                 "skill_id": "compose",
@@ -1810,6 +1832,9 @@ def build_smart_video_graph(
     for src in compose_inputs:
         edges.append(_edge(f"e_{src}_compose", src, "n_compose"))
 
+    from .pipeline.production_specs import build_production_specs
+
+    analysis["production_specs"] = build_production_specs(analysis, user_prompt=prompt_text)
     graph: DesignerExecutionGraph = {
         "schema_version": SCHEMA_VERSION,
         "graph_id": graph_id,
@@ -1824,6 +1849,7 @@ def build_smart_video_graph(
             "scenario": "video",
             "skill_guided": True,
             "script_analysis": analysis,
+            "production_specs": analysis["production_specs"],
             "audio_intent": audio,
             "audio_routing": {
                 "clip_embedded": bool(clip_embedded),
