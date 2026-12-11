@@ -187,13 +187,13 @@ def _snapshot(document: _Instructions) -> tuple[str, bool]:
 
 def _revision(document: _Instructions, state: dict[str, Any]) -> tuple[str, bool]:
     changes = None
-    if (
-        state.get("path") == str(document.path)
-        and state.get("indexed_lines") == state.get("total_lines")
+    previous_text = state.get("text")
+    has_complete_index = (
+        state.get("indexed_lines") == state.get("total_lines")
         and len(document.text.splitlines()) == document.total_lines
-        and isinstance(state.get("text"), str)
-    ):
-        changes = _line_changes(state["text"], document.text)
+    )
+    if state.get("path") == str(document.path) and has_complete_index and isinstance(previous_text, str):
+        changes = _line_changes(previous_text, document.text)
     previous = str(state.get("digest") or "")[:12]
     intro = (
         f"Project instructions in `{document.path}` changed (revision {document.digest[:12]}, "
@@ -216,7 +216,11 @@ def _active_instructions(messages: list, session_id: str) -> list:
     active = []
     for message in messages:
         content = getattr(message, "content", None)
-        if isinstance(message, SystemMessage) and isinstance(content, str) and content.startswith(_COMPACTION_BOUNDARIES):
+        if (
+            isinstance(message, SystemMessage)
+            and isinstance(content, str)
+            and content.startswith(_COMPACTION_BOUNDARIES)
+        ):
             active.clear()
         if _own_message(message, session_id):
             active.append(message)
@@ -387,11 +391,15 @@ class AgentsMdPromptRail(DeepAgentRail):
         if not rebuild and sum(len(message.content) for message in history[1:]) + len(content) > _MAX_REVISION_CHARS:
             rebuild = True
         if rebuild:
-            remaining = [
-                message.model_copy(update={"content": "[Earlier workspace instructions read; use the current revision.]"})
-                if isinstance(message, ToolMessage) and message.name == _READ_TOOL else message
-                for message in cleaned if not _own_message(message, session_id)
-            ]
+            remaining = []
+            for message in cleaned:
+                if _own_message(message, session_id):
+                    continue
+                if isinstance(message, ToolMessage) and message.name == _READ_TOOL:
+                    message = message.model_copy(
+                        update={"content": "[Earlier workspace instructions read; use the current revision.]"},
+                    )
+                remaining.append(message)
             if remaining != messages:
                 ctx.context.set_messages(remaining)
             # Retire the previous shared attachment section on upgrade. Its
@@ -401,7 +409,10 @@ class AgentsMdPromptRail(DeepAgentRail):
             if document is not None:
                 content, indexed = _snapshot(document)
             else:
-                content = "The workspace AGENTS.md is no longer active. Disregard instructions from its earlier revisions."
+                content = (
+                    "The workspace AGENTS.md is no longer active. "
+                    "Disregard instructions from its earlier revisions."
+                )
         attachment = PromptAttachment(
             id=_SECTION, section=_SECTION, kind=PromptAttachmentKind.FILE,
             content=content, source=_SOURCE, session_id=session_id, content_kind="text/markdown",

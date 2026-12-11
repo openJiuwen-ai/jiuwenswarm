@@ -253,13 +253,15 @@ def _memory_visible_messages(messages: Any) -> Any:
     """Omit typed workspace attachments and section reads from the extraction view."""
     if not isinstance(messages, list):
         return messages
-    return [
-        message for message in messages
-        if not isinstance(message, dict) or (
-            not (message.get("metadata") or {}).get(INSTRUCTION_SOURCE)
-            and not (message.get("role") == "tool" and message.get("name") == INSTRUCTION_READ_TOOL)
-        )
-    ]
+    visible = []
+    for message in messages:
+        if isinstance(message, dict):
+            if (message.get("metadata") or {}).get(INSTRUCTION_SOURCE):
+                continue
+            if message.get("role") == "tool" and message.get("name") == INSTRUCTION_READ_TOOL:
+                continue
+        visible.append(message)
+    return visible
 
 
 def _extractor_evidence(events: list[dict[str, Any]]) -> dict[str, Any]:

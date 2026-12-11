@@ -39,12 +39,8 @@ def resolve_native_acp_request(request: AgentRequest) -> AgentRequest:
     if not isinstance(session_id, str) or not _NATIVE_SESSION_ID.fullmatch(session_id):
         return request
     stored = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
-    if (
-        stored.get("channel_id") != "acp"
-        or stored.get("client_app") != "jiuwenswarm-acp"
-        or stored.get("user_id") != (request.user_id or "")
-        or stored.get("work_mode") != "code"
-    ):
+    is_native_acp = stored.get("channel_id") == "acp" and stored.get("client_app") == "jiuwenswarm-acp"
+    if not is_native_acp or stored.get("user_id") != (request.user_id or "") or stored.get("work_mode") != "code":
         return request
     cwd = stored.get("project_dir")
     params = {

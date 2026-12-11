@@ -15,11 +15,12 @@ _IDENTIFIER = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+){1,}(?![\w-
 
 def instruction_terms(previous: list[str], text: str) -> list[str]:
     """Remember distinctive literals and complete rule lines for old memory projections."""
-    literals = (
-        str(match.group()).casefold()
-        for match in _IDENTIFIER.finditer(text)
-        if len(match.group()) >= 8 and (any(char.isupper() for char in match.group()) or any(char.isdigit() for char in match.group()))
-    )
+    literals = []
+    for match in _IDENTIFIER.finditer(text):
+        literal = match.group()
+        has_distinctive_character = any(char.isupper() or char.isdigit() for char in literal)
+        if len(literal) >= 8 and has_distinctive_character:
+            literals.append(literal.casefold())
     lines = (line.strip(" \t-*").casefold() for line in text.splitlines())
     phrases = (line for line in lines if 20 <= len(line) <= 180 and len(line.split()) >= 4)
     return list(dict.fromkeys(chain(literals, previous, phrases)))[:_MAX_EVIDENCE_TERMS]

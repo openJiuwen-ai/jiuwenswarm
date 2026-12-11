@@ -76,8 +76,17 @@ class _TestableJiuWenSwarmDeepAdapter(JiuWenSwarmDeepAdapter):
 
 
 class _FakeSession:
+    def __init__(self) -> None:
+        self._state: dict[str, object] = {}
+
     def get_session_id(self) -> str:
         return "sess1"
+
+    def get_state(self, key: str) -> object | None:
+        return self._state.get(key)
+
+    def update_state(self, data: dict[str, object]) -> None:
+        self._state.update(data)
 
 
 class _FakeAgent:
@@ -1327,7 +1336,7 @@ async def test_runtime_setting_attachment_carries_current_external_user_timestam
     agent.prompt_attachment_manager.group_after_user_message = grouped
     runtime_rail = RuntimePromptRail(language=language, channel="web")
     runtime_rail.init(agent)
-    context = SimpleNamespace(get_messages=lambda: [UserMessage(content=query)])
+    context = SimpleNamespace(get_messages=lambda with_history=False: [UserMessage(content=query)])
     ctx = AgentCallbackContext(
         agent=agent,
         inputs=None,
