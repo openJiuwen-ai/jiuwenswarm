@@ -230,6 +230,46 @@ def test_budget_evicted_read_file_image_is_not_referenced_again(tmp_path) -> Non
     assert _plain(messages[0]) == before
 
 
+def test_stripped_read_file_image_with_metadata_is_not_referenced_again(tmp_path) -> None:
+    """真实 read_file 输出把元信息与说明行放在同一文本块：配对不能被元信息打断。"""
+
+    image_path = tmp_path / "3.jpg"
+    manifest = [
+        {
+            "type": "image",
+            "path": str(image_path),
+            "filename": "3.jpg",
+            "mime_type": "image/jpeg",
+            "size_bytes": 222,
+        }
+    ]
+    messages = [
+        _user("任务"),
+        {
+            "role": "tool",
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        f"Image file read: {image_path}\n"
+                        "format: png\n"
+                        "size_bytes: 222\n"
+                        "dimensions: 10x10\n"
+                        "Image bytes are attached as multimodal input and omitted "
+                        "from this tool result."
+                    ),
+                },
+                {"type": "text", "text": "[image omitted: unsafe]"},
+            ],
+        },
+    ]
+    before = _plain(messages[0])
+
+    assert ensure_manifest_images_referenced(messages, manifest) == 0
+    assert _plain(messages[0]) == before
+    assert "[image #1]" not in _plain(messages[0])
+
+
 # ---------------------------------------------------------------------------
 # CR-9634-2：提及判定边界（裸子串会误命中更长的文件名 / 不同路径）
 # ---------------------------------------------------------------------------

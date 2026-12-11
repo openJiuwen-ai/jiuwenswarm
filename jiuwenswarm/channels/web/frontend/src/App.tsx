@@ -60,7 +60,7 @@ import {
   useNotificationSync,
 } from './hooks';
 import { webRequest } from './services/webClient';
-import { OPEN_SESSION_EVENT, type OpenSessionDetail } from './features/longHorizon/sessionNav';
+import { OPEN_SESSION_EVENT, requestOpenSession, type OpenSessionDetail } from './features/longHorizon/sessionNav';
 import { getWebTransport } from './utils/env';
 import {
   bindCronLiveWatchLifecycle,
@@ -3255,6 +3255,31 @@ function AppContent() {
                 onCreateViaChat={(initialInputValue) => requestSessionNavigation('new', { initialInputValue })}
                 onSelectSession={(session, selectOptions) => {
                   if (typeof session === 'string') {
+                    // 运行历史跳已终态会话（historyView）：复用通知铃铛的跳转
+                    // 通道——展开对应任务组、正常历史恢复；走立即执行的
+                    // keep-live 路径会让页面永远停在「执行中」（终态会话没有
+                    // 事件流来清 processing 标记）。
+                    if (selectOptions?.historyView) {
+                      const cronState = useCronStore.getState();
+                      const jobId = String(selectOptions.job_id || '').trim();
+                      if (jobId) {
+                        const groupKey = `cron-${jobId}`;
+                        if (!cronState.isCronGroupExpanded(groupKey)) {
+                          cronState.toggleCronGroup(groupKey);
+                        }
+                        const projectId = cronState.jobs.find((job) => job.id === jobId)?.project_id;
+                        if (projectId) {
+                          void cronState.loadProjectCronSessions(projectId);
+                        }
+                      }
+                      requestOpenSession({
+                        sessionId: session,
+                        title: String(selectOptions.job_name || '').trim() || undefined,
+                        plainTitle: true,
+                        cronJobId: jobId || undefined,
+                      });
+                      return;
+                    }
                     // 立即执行返回的 session_id 可能还未在后端创建（agent 刚开始执行），
                     // 构造最小 Session 占位对象，让 upsertSessionMetadata 直接加入会话列表，
                     // 避免 loadSessionMetadata 立即失败导致"对话不存在或已删除"。

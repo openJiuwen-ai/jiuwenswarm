@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -89,6 +90,18 @@ class AgentServerServices:
         if target is None:
             raise AttributeError(f"{name!r} 不在 AgentServerServices 的清单里，不可写入。")
         setattr(object.__getattribute__(self, "_server"), target, value)
+
+
+@dataclass(frozen=True, slots=True)
+class StreamTaskEntry:
+    """``session_stream_tasks`` 的登记项：停止信号 + 该次执行的请求身份。
+
+    取消请求携带 ``params.request_id``（或 ``params.request_ids``）时按该身份
+    精确匹配；空串表示来源未提供身份，不匹配任何非空目标。
+    """
+
+    stop_event: asyncio.Event
+    request_id: str = ""
 
 
 @dataclass(frozen=True)

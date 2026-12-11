@@ -51,7 +51,15 @@ interface CronPanelProps {
    */
   onSelectSession: (
     session: Session | string,
-    options?: { seedUserMessage?: string; reusePendingApproval?: boolean },
+    options?: {
+      seedUserMessage?: string;
+      reusePendingApproval?: boolean;
+      /** 运行历史跳转已终态的会话：走通知跳转通道做历史恢复，不进 keep-live。 */
+      historyView?: boolean;
+      /** historyView 时用于展开侧栏任务组的任务标识与名称。 */
+      job_id?: string;
+      job_name?: string;
+    },
   ) => void;
 }
 

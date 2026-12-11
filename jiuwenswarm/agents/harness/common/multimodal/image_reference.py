@@ -418,7 +418,21 @@ _IMAGE_STATE_LINE_RE = re.compile(
 _IMAGE_ATTACHED_LINE_RE = re.compile(r"^\[image #(\d+) attached\]$")
 # read_file 注入的像素块前面有一行路径说明（agent-core 生成），预算卸载时保留它，
 # 模型据此知道"这张图可以用 read_file 重新出图"。
-_READ_FILE_IMAGE_TEXT_RE = re.compile(r"^Image loaded from read_file:\s*(.+)$")
+# read_file 的路径说明行有两种历史形态：旧文案
+# ``Image loaded from read_file: <path>`` 与工具实际输出 ``Image file read: <path>``。
+# 两种都要识别，否则预算卸载 / unsafe 黑名单按说明行配对路径时会漏图。
+# 末尾停止条件同时兼容真实换行（按行匹配时 ``$`` 即行尾）与字面量 ``\n`` 转义
+# （JSON 化渲染）；只在已知元信息前缀前截断，避免误伤路径里恰好含 ``\n`` 的目录。
+_READ_FILE_IMAGE_TEXT_RE = re.compile(
+    r"^(?:Image loaded from read_file|Image file read):\s*(\S.*?)"
+    r"(?=\\n(?:format|size_bytes|transmitted_size_bytes|dimensions|Image bytes|\[image omitted)|$)"
+)
+# read_file 输出的元信息行。真实 read_file 把路径说明行与这些元信息放在同一文本块，
+# 「说明行 + omitted 占位」的相邻配对扫描必须跳过它们，否则第一行元信息就会打断配对，
+# 已摘除 / 已预算卸载的 read_file 图会被清单分发重新补引用行、再次物化（N5）。
+_READ_FILE_IMAGE_META_LINE_RE = re.compile(
+    r"^(?:format|size_bytes|transmitted_size_bytes|dimensions):|^Image bytes\b"
+)
 # 同一路径说明行之后，像素块被预算卸载 / unsafe 摘除后留下的占位文本。两者相邻配对
 # 后视为该 read_file 图"已处理"，防止成员确定性分发按说明行里的路径重新补引用行、
 # 把已卸载的图再次物化（[[S_22]] N5 / N11）。

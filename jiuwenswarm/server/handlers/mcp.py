@@ -95,7 +95,7 @@ def _mask_sensitive_fields(payload: Any) -> Any:
         for key, value in payload.items():
             key_text = str(key).lower()
             value_text = value.lower() if isinstance(value, str) else ""
-            key_sensitive = any(
+            key_sensitive = key_text == "auth" or any(
                 token in key_text for token in ("api_key", "token", "authorization", "secret")
             )
             value_sensitive = any(token in value_text for token in ("bearer ", "api-key ", "secret-"))

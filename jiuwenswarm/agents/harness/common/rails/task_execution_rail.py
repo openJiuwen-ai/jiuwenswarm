@@ -38,6 +38,9 @@ from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
     collect_synced_paths,
     resync_artifact_read_state,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    record_turn_artifacts,
+)
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -2194,6 +2197,10 @@ class TaskExecutionRail(DeepAgentRail):
             )
         task_id = _ACTIVE_TASK_ID.get()
         snapshot = detection.baseline_snapshot
+
+        # 登记本回合检出的全部产物（含下方去重将跳过的）：回合收尾的交付候选集
+        # 取「登记 − 推送回执」，与产物 hook 的触发去重无关（S3 契约 J9）。
+        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
 
         # 去重：跳过已 hook 过且内容未变化的文件
         paths = filter_unhooked(detection.paths, self._hooked_artifacts)

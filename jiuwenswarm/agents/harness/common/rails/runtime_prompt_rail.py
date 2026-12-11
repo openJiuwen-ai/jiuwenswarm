@@ -97,7 +97,6 @@ class RuntimePromptRail(DeepAgentRail):
         # 远端沙箱工作区（模型 B / E2B）：非空即"远端工作区模式"。此时 cwd 与环境身份
         # （platform/shell）随沙箱切换，但内部数据目录（skills/memory/todo）仍保持本地。
         self._remote_workspace: str | None = None
-        self._task_paths_by_session: dict[str, tuple[str | None, str | None, str | None]] = {}
         # 第 4 位是 remote 标记（远端工作区模式重绑 init_cwd 时透传）。
         self._execution_paths_by_session: dict[str, tuple[str, str, str, bool]] = {}
         self._bound_execution_paths: ContextVar[
@@ -132,7 +131,6 @@ class RuntimePromptRail(DeepAgentRail):
             self.system_prompt_builder.remove_section("tui_current_project_policy")
             self.system_prompt_builder.remove_section("trusted_dirs_policy")
             self.system_prompt_builder.remove_section("request_system_prompt")
-            self.system_prompt_builder.remove_section("directory_boundaries")
         self._agent = None
         self.system_prompt_builder = None
         self.attachment_manager = None
@@ -155,9 +153,6 @@ class RuntimePromptRail(DeepAgentRail):
         cwd: str | None = None,
         project_dir: str | None = None,
         workspace_dir: str | None = None,
-        task_workspace_root: str | None = None,
-        task_work_dir: str | None = None,
-        task_outputs_dir: str | None = None,
     ) -> None:
         """Per-request stable project identity, dynamic cwd and own workspace.
 
@@ -178,12 +173,6 @@ class RuntimePromptRail(DeepAgentRail):
             workspace_dir.strip()
             if isinstance(workspace_dir, str) and workspace_dir.strip()
             else None
-        )
-        session_id = self._session_id or ""
-        self._task_paths_by_session[session_id] = (
-            str(task_workspace_root or "").strip() or None,
-            str(task_work_dir or "").strip() or None,
-            str(task_outputs_dir or "").strip() or None,
         )
 
     def set_remote_workspace(self, remote_workspace: str | None) -> None:
@@ -461,41 +450,8 @@ class RuntimePromptRail(DeepAgentRail):
             "tui_current_project_policy",
             "trusted_dirs_policy",
             "request_system_prompt",
-            "directory_boundaries",
         ):
             self.system_prompt_builder.remove_section(name)
-
-        session = getattr(ctx, "session", None)
-        session_id = str(session.get_session_id() or "") if session is not None else ""
-        task_paths = self._task_paths_by_session.get(session_id)
-        if not task_paths and not self._session_id:
-            task_paths = self._task_paths_by_session.get("")
-        task_workspace_root, task_work_dir, task_outputs_dir = task_paths or (None, None, None)
-        if task_workspace_root and task_work_dir and task_outputs_dir:
-            if not self._force_english and self._language == "cn":
-                directory_content = (
-                    "# 目录与文件操作边界\n\n## 当前任务目录\n\n"
-                    f"- 当前任务根目录：`{task_workspace_root}`\n"
-                    f"- 临时工作目录：`{task_work_dir}`\n"
-                    f"- 最终产物目录：`{task_outputs_dir}`\n\n"
-                    "- 相对路径以临时工作目录为基准。\n"
-                    "- 中间文件放入临时工作目录，最终报告、导出文件和其他交付物放入最终产物目录。"
-                )
-            else:
-                directory_content = (
-                    "# Directory and File-Operation Boundaries\n\n## Current Task Directories\n\n"
-                    f"- Current task root: `{task_workspace_root}`\n"
-                    f"- Temporary working directory: `{task_work_dir}`\n"
-                    f"- Final deliverables directory: `{task_outputs_dir}`\n\n"
-                    "- Resolve relative paths against the temporary working directory.\n"
-                    "- Put intermediate files in the temporary working directory "
-                    "and final deliverables in the final deliverables directory."
-                )
-            self.system_prompt_builder.add_section(PromptSection(
-                name="directory_boundaries",
-                content={"cn": directory_content, "en": directory_content},
-                priority=89,
-            ))
 
         # ── time ──
         # Inject real date values (day-level precision only, not HH:MM) to avoid

@@ -142,18 +142,6 @@ _SYNC_STEPS = (
 )
 
 
-def _make_runtime_paths(tmp_path):
-    """resolve_runtime_workspace_paths 的最小返回值（只含方法体用到的字段）。"""
-    return SimpleNamespace(
-        runtime_workspace_root=tmp_path / "ws",
-        cwd=tmp_path / "ws" / "cwd",
-        project_root=tmp_path / "ws",
-        is_projectless=False,
-        work_dir=None,
-        outputs_dir=None,
-    )
-
-
 def _make_runtime_config(session_id="sess_rail_refresh"):
     """_RuntimeConfig 的鸭子类型替身（duck typing，避免真实构造依赖）。"""
     return SimpleNamespace(
@@ -229,11 +217,9 @@ def test_update_runtime_config_refreshes_skill_rail_sessions_root(monkeypatch, t
     → 拦截死循环。修复必须在实例守卫后、每请求把 get_agent_sessions_dir()
     刷进技能 rail——本测试全调用真实方法体，锚点丢失即红。
     """
-    runtime_paths = _make_runtime_paths(tmp_path)
     monkeypatch.setattr(
-        _ic_mod, "resolve_runtime_workspace_paths", lambda **_: runtime_paths
+        _ic_mod, "get_default_project_session_workspace_dir", lambda _: tmp_path / "ws"
     )
-    monkeypatch.setattr(_ic_mod, "get_sandbox_runtime", lambda: {"enabled": False})
     adapter = JiuwenSwarmCodeAdapter()
     _prepare_full_call(adapter)
 

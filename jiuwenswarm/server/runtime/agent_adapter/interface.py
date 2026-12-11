@@ -63,9 +63,12 @@ from jiuwenswarm.extensions.registry import ExtensionRegistry
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.ask_user import normalize_ask_user_response
 from jiuwenswarm.common.chat_final import (
+    annotate_chat_final,
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
+    reasoning_only_empty_reply_fallback_text,
 )
+from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
@@ -122,6 +125,27 @@ def _is_scheduler_trigger(metadata: Any) -> bool:
         return False
     marker = metadata.get(_SCHEDULER_METADATA_KEY)
     return isinstance(marker, dict) and marker.get("source") == "scheduler"
+
+
+def _is_cron_request(request: AgentRequest) -> bool:
+    params = request.params if isinstance(request.params, dict) else {}
+    if params.get("cron"):
+        return True
+    return _is_scheduler_trigger(request.metadata)
+
+
+def _should_degrade_empty_response_error(
+    payload: Any,
+    *,
+    event_type: str,
+    frame_is_foreign: bool,
+    is_cron: bool,
+) -> bool:
+    if event_type != "chat.error":
+        return False
+    if frame_is_foreign or is_cron or not isinstance(payload, dict):
+        return False
+    return str(payload.get("code") or "").strip().lower() == MODEL_EMPTY_RESPONSE_CODE
 
 
 def _permission_response_key(request: AgentRequest) -> str | None:
@@ -3803,6 +3827,9 @@ class JiuWenSwarm:
         durable_pending_final_chunks: list[str] = []
         durable_pending_reasoning_chunks: list[str] = []
         durable_final_content = ""
+        filled_reasoning_only_final = False
+        degraded_empty_response_emitted = False
+        is_cron_request = _is_cron_request(request)
 
         def _consume_durable_reasoning_content() -> str:
             nonlocal durable_pending_reasoning_chunks
@@ -3842,6 +3869,89 @@ class JiuWenSwarm:
                 mode=request.params.get("mode", "unknown"),
             )
             durable_final_content = pending_text
+
+        def _degrade_empty_response_error(
+            payload: dict[str, Any],
+            *,
+            is_complete: bool,
+        ) -> list[AgentResponseChunk]:
+            nonlocal filled_reasoning_only_final, degraded_empty_response_emitted
+            nonlocal facade_emitted_terminal_chunk
+            nonlocal durable_pending_final_chunks, durable_final_content, final_answer_content
+            already_filled = filled_reasoning_only_final
+            logger.warning(
+                "[empty-response-degraded] request_id=%s session_id=%s "
+                "finish_reason=%s already_filled=%s",
+                rid,
+                session_id,
+                payload.get("finish_reason"),
+                already_filled,
+            )
+            _persist_pending_final_text()
+            if already_filled:
+                if is_complete:
+                    facade_emitted_terminal_chunk = True
+                    return [
+                        AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={"is_complete": True},
+                            is_complete=True,
+                        )
+                    ]
+                return []
+
+            notice_text = reasoning_only_empty_reply_fallback_text(
+                str(get_config().get("preferred_language", "zh"))
+            )
+            filled_reasoning_only_final = True
+            final_payload = annotate_chat_final(
+                {"event_type": "chat.final", "content": notice_text}
+            )
+            extra_fields = {
+                k: v
+                for k, v in final_payload.items()
+                if k not in ("event_type", "content", "task_id")
+            }
+            extra_fields = _attach_reasoning_content(extra_fields) or {}
+            for pk in ("source", "proactive_type", "proactive_target"):
+                if pk not in extra_fields and pk in request.params:
+                    extra_fields[pk] = request.params[pk]
+            self._append_history_record(
+                request=request,
+                session_id=session_id,
+                request_id=rid,
+                channel_id=cid,
+                role="assistant",
+                event_type="chat.final",
+                content=notice_text,
+                timestamp=time.time(),
+                extra=extra_fields if extra_fields else None,
+                mode=request.params.get("mode", "unknown"),
+                task_id=payload.get("task_id"),
+            )
+            durable_final_content = notice_text
+            durable_pending_final_chunks = []
+            final_answer_content = notice_text
+            degraded_empty_response_emitted = True
+            if is_complete:
+                facade_emitted_terminal_chunk = True
+            return [
+                AgentResponseChunk(
+                    request_id=rid,
+                    channel_id=cid,
+                    payload={"event_type": "chat.delta", "content": notice_text},
+                    is_complete=False,
+                ),
+                AgentResponseChunk(
+                    request_id=rid,
+                    channel_id=cid,
+                    payload=annotate_chat_final(
+                        {"event_type": "chat.final", "content": ""}
+                    ),
+                    is_complete=is_complete,
+                ),
+            ]
 
         async def run_stream_task():
             from jiuwenswarm.server.runtime.workspace.policy_reload import (
@@ -4116,7 +4226,21 @@ class JiuWenSwarm:
                                     # delta visibility; otherwise reasoning-only
                                     # follow-ups skip the empty-final rescue.
                                     final_answer_chunks = []
+                                    filled_reasoning_only_final = False
+                                    degraded_empty_response_emitted = False
                             elif et in ("chat.error", "execution.error"):
+                                if _should_degrade_empty_response_error(
+                                    data.payload,
+                                    event_type=et,
+                                    frame_is_foreign=frame_is_foreign,
+                                    is_cron=is_cron_request,
+                                ):
+                                    for degraded_chunk in _degrade_empty_response_error(
+                                        data.payload,
+                                        is_complete=bool(data.is_complete),
+                                    ):
+                                        yield degraded_chunk
+                                    continue
                                 # ⑦ 配套守卫：error 终态后不再有 chat.final 出站，
                                 # durable 缓冲里的流式正文不会再被 final 合并落库。
                                 # 先把已流出正文持久化为 assistant 历史（刷新恢复 /
@@ -4199,6 +4323,7 @@ class JiuWenSwarm:
                                         if filled != payload_content:
                                             data.payload["content"] = filled
                                             payload_content = filled
+                                            filled_reasoning_only_final = True
                                             logger.info(
                                                 "[JiuWenSwarm] filled reasoning-only empty "
                                                 "chat.final: request_id=%s "
@@ -4355,7 +4480,21 @@ class JiuWenSwarm:
                             if not _is_foreign_stream_source(data):
                                 _persist_pending_final_text()
                                 final_answer_chunks = []
+                                filled_reasoning_only_final = False
+                                degraded_empty_response_emitted = False
                         elif et in ("chat.error", "execution.error"):
+                            if _should_degrade_empty_response_error(
+                                data,
+                                event_type=et,
+                                frame_is_foreign=frame_is_foreign,
+                                is_cron=is_cron_request,
+                            ):
+                                for degraded_chunk in _degrade_empty_response_error(
+                                    data,
+                                    is_complete=False,
+                                ):
+                                    yield degraded_chunk
+                                continue
                             # 同 chunk 路：error 终态时先把 durable 正文落库
                             # （child 流镜像帧除外，不写父历史）。
                             if not frame_is_foreign:
@@ -4414,6 +4553,7 @@ class JiuWenSwarm:
                             if filled != payload_content:
                                 data["content"] = filled
                                 payload_content = filled
+                                filled_reasoning_only_final = True
                                 logger.info(
                                     "[JiuWenSwarm] filled reasoning-only empty "
                                     "chat.final: request_id=%s "
@@ -4530,9 +4670,11 @@ class JiuWenSwarm:
                 rid or "",
             )
             finalized_assistant_message = assistant_message
-        if finalized_assistant_message and (
-                finalized_assistant_message != assistant_message or suppress_a2ui_stream
-        ):
+        needs_suppressed_resend = suppress_a2ui_stream and not degraded_empty_response_emitted
+        should_emit_finalized = (
+            finalized_assistant_message != assistant_message or needs_suppressed_resend
+        )
+        if finalized_assistant_message and should_emit_finalized:
             self._append_history_record(
                 request=request,
                 session_id=session_id,
