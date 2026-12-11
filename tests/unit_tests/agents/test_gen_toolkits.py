@@ -434,6 +434,7 @@ async def test_modelark_auth_failure_stays_on_configured_region(monkeypatch, tmp
         ("https://ark.cn-beijing.volces.com/api/v3/", "https://ark.cn-beijing.volces.com/api/v3"),
         ("https://ark.cn-beijing.volces.com/api/coding/v3", "https://ark.cn-beijing.volces.com/api/coding/v3"),
         ("https://proxy.example/api/v3/", "https://proxy.example/api/v3"),
+        ("https://proxy.example:8443/ark/", "https://proxy.example:8443/ark"),
         ("https://proxy.example", "https://proxy.example"),
     ],
 )
@@ -448,15 +449,27 @@ def test_modelark_generation_base_appends_v3_only_for_bare_official_hosts(raw, e
         "http://ark.cn-beijing.volces.com/api/v3",
         "http://proxy.example/api/v3",
         "ark.cn-beijing.volces.com",
+        "https://",
+        "https://proxy.example:abc/api/v3",
+        "https://user:pass@proxy.example/api/v3",
+        "https://proxy.example/ark?tenant=a",
+        "https://proxy.example/ark#group",
     ],
 )
-async def test_modelark_generation_rejects_non_https_before_sending_key(monkeypatch, tmp_path, base):
+async def test_modelark_generation_rejects_invalid_base_before_sending_key(monkeypatch, tmp_path, base):
     seen = _patch_client(monkeypatch, lambda r: pytest.fail("unexpected request"))
     image = await _image("modelark", "k", base, "m", "p", "1:1", str(tmp_path))
     submit = await _submit("modelark", "k", base, "m", "p", "16:9", "720p", 5, False, None, str(tmp_path))
     check = await _check("modelark", "k", base, "cgt-1", str(tmp_path))
-    assert all(result.startswith("[ERROR]: ModelArk API base URL must use https://") for result in (image, submit, check))
+    assert all(result.startswith("[ERROR]: ModelArk API base URL ") for result in (image, submit, check))
     assert not seen
+
+
+def test_modelark_auth_failure_message_surfaces_hostname_only():
+    msg = gt._modelark_auth_failure_message("https://proxy.example/ark?token=secret-123", "401")
+    assert "(proxy.example)" in msg
+    assert "secret-123" not in msg
+    assert "/ark" not in msg
 
 
 @pytest.mark.asyncio

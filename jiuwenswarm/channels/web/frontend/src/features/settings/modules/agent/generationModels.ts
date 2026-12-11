@@ -176,6 +176,23 @@ export function generationApiBase(vendorKey: string | undefined, presetBase: str
   return vendorKey === 'alibaba' ? DASHSCOPE_API_BASE : presetBase;
 }
 
+/** ModelArk 生成接口需要合法的 HTTPS 基础地址，不含内嵌凭据、查询参数和锚点（不限域名与路径）。 */
+export function isValidModelarkApiBase(apiBase: string): boolean {
+  const trimmed = apiBase.trim();
+  if (!trimmed || /[?#]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** vLLM-Omni 自部署服务可以不鉴权，模型名留空时用服务实际加载的模型。 */
 export function credentialsOptional(protocol: string): boolean {
   return protocol.trim() === VLLM_OMNI_PROTOCOL;

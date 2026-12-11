@@ -829,6 +829,24 @@ async def _minimax_check_video(target: GenerationTarget, task_id: str, save_dir:
 # ModelArk
 # --------------------------------------------------------------------------- #
 
+def _parse_modelark_url(api_base: str) -> tuple[str, Any, str]:
+    """Validate a ModelArk HTTPS base URL (no credentials, query, or fragment)."""
+    base = api_base.strip().rstrip("/")
+    if "?" in base or "#" in base:
+        raise ValueError("ModelArk API base URL must not contain query parameters or fragments")
+    try:
+        parsed = urlsplit(base)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("ModelArk API base URL must be a valid https:// address") from exc
+    host = parsed.hostname or ""
+    if parsed.scheme.lower() != "https" or not host:
+        raise ValueError("ModelArk API base URL must use a valid https:// host")
+    if parsed.username or parsed.password:
+        raise ValueError("ModelArk API base URL must not contain embedded credentials")
+    return base, parsed, host
+
+
 def modelark_generation_base(api_base: str) -> str:
     """Resolve the ModelArk generation base URL (HTTPS required).
 
@@ -837,16 +855,8 @@ def modelark_generation_base(api_base: str) -> str:
     Official hosts with an explicit path and custom/proxy endpoints are
     passed through as configured (trailing slashes stripped).
     """
-    base = api_base.strip().rstrip("/")
-    try:
-        parsed = urlsplit(base)
-    except ValueError as exc:
-        raise ValueError("ModelArk API base URL must be a valid https:// address") from exc
-    host = parsed.hostname or ""
-    if parsed.scheme.lower() != "https" or not host:
-        raise ValueError("ModelArk API base URL must use https://")
-    is_bare_endpoint = not any((parsed.path, parsed.query, parsed.fragment))
-    if _MODELARK_HOST.fullmatch(host) and is_bare_endpoint:
+    base, parsed, host = _parse_modelark_url(api_base)
+    if _MODELARK_HOST.fullmatch(host) and not parsed.path:
         return f"{base}/api/v3"
     return base
 
@@ -883,7 +893,7 @@ def _modelark_is_auth_failure(http_status: int, payload: Any) -> bool:
 
 
 def _modelark_auth_failure_message(base: str, detail: str) -> str:
-    host = re.sub(r"^https?://|/api/v\d+$", "", base)
+    host = _host_of(base) or "configured host"
     return (
         f"[ERROR]: ModelArk request failed on the configured region ({host}): {detail}. Check that the API key "
         "is valid, that key and model belong to this region, and that the model name is correct and "
