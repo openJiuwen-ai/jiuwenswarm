@@ -78,6 +78,7 @@ class SessionAssembler:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> Any:
         """Return the session-owned adapter, creating and initializing it once."""
         owner = self._owner
@@ -229,7 +230,9 @@ class SessionAssembler:
 
                 metadata = get_session_metadata(sid)
                 from agent_gateway.common.model_selection import ModelSelection
-                from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
+                from jiuwenswarm.server.runtime.moa_runtime import (
+                    effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
+                )
 
                 # Explicit stable selections win; legacy ordinary names are also an
                 # explicit switch away from a persisted group. The old boolean is
@@ -336,7 +339,7 @@ class SessionAssembler:
                     moa_fingerprint = getattr(existing, "_moa_fingerprint", None)
                     if effective_moa and moa_can_access is not None:
                         # Read the same-class child's installed snapshot, not global settings.
-                        resolve_moa_settings(
+                        resolve_authorized_moa_group(
                             existing._instance_overrides["moa_config_snapshot"],  # pylint: disable=protected-access
                             selection,
                             can_access=moa_can_access,
@@ -629,7 +632,7 @@ class SessionAssembler:
                     restoring_permission = adapter._restored_permission_fresh_input(  # pylint: disable=protected-access
                         execution_request,
                     )
-                if metadata.get("moa_enabled") is not effective_moa:
+                if not speculative_prewarm and metadata.get("moa_enabled") is not effective_moa:
                     update_session_metadata(
                         session_id=sid, moa_enabled=effective_moa,
                         touch_last_message_at=False, sync_write=True,

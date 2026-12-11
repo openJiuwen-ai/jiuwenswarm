@@ -14,8 +14,9 @@ import inspect
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import aclosing, contextmanager
+from contextvars import Context
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -25,6 +26,7 @@ from agent_gateway.common.mode_matrix import (
     is_code_profile_mode,
     is_single_agent_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
@@ -38,6 +40,7 @@ from jiuwenswarm.runtime.interaction import (
     interaction_ids,
     team_control_outcome,
     team_control_result,
+    team_permission_delivery,
 )
 from jiuwenswarm.runtime.session import (
     RuntimeSessionCoordinator,
@@ -228,6 +231,36 @@ async def _acquire_process_runtime_dependencies() -> None:
         _PROCESS_RUNTIME_DEPENDENCY_USERS += 1
 
 
+_RUNNER_STOP_TIMEOUT_SECONDS = 5.0
+_RUNNER_STOP_REAP_TIMEOUT_SECONDS = 2.0
+
+
+async def _stop_runner_for_exit(stop: Any) -> Any:
+    """Stop the shared Runner without waiting out a stuck MCP process.
+
+    User-initiated connector disconnect does not use this deadline. After the
+    first wait, registered stdio processes are reaped so ``wait()`` can return
+    and release its thread slot.
+    """
+    task = asyncio.create_task(stop())
+    done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_TIMEOUT_SECONDS)
+    if task not in done:
+        # The default executor may already be full of wait() calls. Reap on
+        # this thread so those calls can return.
+        _reap_owned_subprocesses_for_exit()
+        done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_REAP_TIMEOUT_SECONDS)
+    if task not in done:
+        task.cancel()
+        return False
+    return task.result()
+
+
+def _reap_owned_subprocesses_for_exit() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
+
+
 async def _release_process_runtime_dependencies() -> None:
     """Release shared dependencies after the final Runtime owner closes."""
     global _PROCESS_RUNTIME_DEPENDENCY_USERS
@@ -243,7 +276,7 @@ async def _release_process_runtime_dependencies() -> None:
         from openjiuwen.core.runner import Runner
 
         try:
-            runner_stopped = await Runner.stop()
+            runner_stopped = await _stop_runner_for_exit(Runner.stop)
             if runner_stopped is False:
                 cleanup_errors.append(RuntimeError("Runner failed to stop"))
         except BaseException as exc:
@@ -474,6 +507,8 @@ class AgentRuntime:
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
         self._team_recovery_consumers: set[asyncio.Task] = set()
+        self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
+        self._team_card_notifications: set[asyncio.Task] = set()
         if team_execution_controller is not None:
             set_reporter = getattr(
                 team_execution_controller,
@@ -828,14 +863,16 @@ class AgentRuntime:
         self._require_started()
         from collections.abc import Mapping
 
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import get_config, get_default_models
+        from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
         from jiuwenswarm.runtime.model_catalog import build_model_catalog
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
             build_model_from_entry,
         )
 
         try:
-            configured_entries = tuple(get_default_models())
+            config = get_config()
+            configured_entries = tuple(get_default_models(config))
         except Exception:  # noqa: BLE001 - stable secret-free SDK boundary
             from jiuwenswarm.runtime.model_catalog import ModelCatalogError
 
@@ -858,7 +895,7 @@ class AgentRuntime:
                 continue
             try:
                 build_model_from_entry(
-                    dict(client_config),
+                    apply_global_model_stream_timeouts(client_config, config),
                     dict(model_config or {}),
                 )
             except Exception:  # noqa: BLE001 - match Adapter skip semantics
@@ -1182,6 +1219,42 @@ class AgentRuntime:
         """Read recovery eligibility without claiming or resuming control input."""
         return self._session_coordinator.recoverable_control(session_id, request_id, execution_id)
 
+    async def retire_member_permission_card(
+        self, session_id: str, generation: int, control_id: str,
+    ) -> bool:
+        """Settle local retirement independently of the notification transport."""
+        key = session_id, generation, control_id
+        snapshot = None if self._closing else self.get_session_snapshot(session_id)
+        if (snapshot is None or snapshot.generation != generation
+                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}):
+            self._retiring_team_cards.pop(key, None)
+            return True
+        receipt = self._retiring_team_cards.get(key)
+        if receipt is None:
+            for owner in reversed(snapshot.executions):
+                if owner.team is None or control_id not in owner.waiting_control_ids:
+                    continue
+                receipt = self._session_coordinator.retire_team_permission_control(
+                    session_id, generation, owner.execution_id, control_id,
+                )
+                if receipt:
+                    self._retiring_team_cards[key] = receipt
+                    break
+            else:
+                return not self._session_coordinator.has_control_target(session_id, control_id)
+        # Keep the receipt across failure or cancellation of admission cleanup.
+        await self._clear_pending_interaction(session_id, control_id)
+        if self._retiring_team_cards.pop(key, None) is receipt and not self._closing:
+            _, delivery = receipt
+            if delivery is not None:
+                # A notification cannot acknowledge the request that triggered retirement.
+                task = asyncio.create_task(self._team_lifecycle().publish_member_permission_retired(
+                    session_id, generation=generation, delivery=delivery, control_id=control_id,
+                ), context=Context())
+                self._team_card_notifications.add(task)
+                task.add_done_callback(self._team_card_notifications.discard)
+        return True
+
     async def prepare_session_fork(
         self,
         provision_input: SessionForkInput,
@@ -1363,6 +1436,7 @@ class AgentRuntime:
         channel_id: str,
         *,
         sync_metadata: bool = True,
+        recheck_team_plan: Callable[[], None] | None = None,
         agent_execution: RuntimeAgentExecution | None = None,
     ) -> tuple[str, str | None, object]:
         """Resolve session semantics and return this Runtime's selected agent."""
@@ -1370,6 +1444,8 @@ class AgentRuntime:
         from jiuwenswarm.runtime.request import prepare_chat_turn
 
         prepare_kwargs: dict[str, Any] = {"sync_metadata": sync_metadata}
+        if recheck_team_plan is not None:
+            prepare_kwargs["recheck_team_plan"] = recheck_team_plan
         if agent_execution is not None:
             prepare_kwargs.update(
                 agent_definition=agent_execution.definition.to_dict(),
@@ -1591,6 +1667,21 @@ class AgentRuntime:
                 pause_fence_ids = frozenset(
                     item.request_id for item in pause_business_executions
                 )
+                # Pin the round admitted at snapshot time into the fence. A
+                # mailbox-driven round has no live execution: its chat.send
+                # finishes as a deferred follow-up, so only the terminal
+                # registry TTL (900s) keeps its id matchable in a later
+                # snapshot — a memory-management knob, not a round contract.
+                # The snapshot-time round is exactly what the user paused;
+                # a round admitted after this snapshot stays outside the set
+                # and the fence keeps refusing it.
+                from jiuwenswarm.agents.harness.team import get_team_manager
+
+                snapshot_round_id = get_team_manager(
+                    request.channel_id,
+                ).active_round_request_id(snapshot.session_id)
+                if snapshot_round_id:
+                    pause_fence_ids = pause_fence_ids | {snapshot_round_id}
                 pause_drain_execution_ids = tuple(
                     item.execution_id for item in pause_business_executions
                 )
@@ -1629,6 +1720,22 @@ class AgentRuntime:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
                     reason=ExecutionCancelCause.USER_CANCEL.value,
+                )
+        if not is_team_request and intent in {"cancel", "stop"} and request.session_id:
+            try:
+                from jiuwenswarm.agents.harness.ptc.manager import (
+                    cleanup_ptc_session_if_active,
+                )
+
+                await cleanup_ptc_session_if_active(
+                    request.session_id,
+                    reason="user_stop",
+                )
+            except Exception:  # noqa: BLE001 - best-effort PTC teardown must not block cancel
+                logger.debug(
+                    "[Runtime] PTC session cleanup during cancel failed: session_id=%s",
+                    request.session_id,
+                    exc_info=True,
                 )
         try:
             if intent == "pause" and team_paused:
@@ -1725,6 +1832,10 @@ class AgentRuntime:
                         response.payload["success"] = merged_pause.success
                         response.payload["has_active_task"] = merged_pause.resumable
                         response.payload["message"] = merged_message
+                    if merged_pause.outcome == "round_fence_refused":
+                        # The Gateway gates pause stream cleanup on the unary status.
+                        # Keep the structured refusal in the E2A error details.
+                        return replace(response, ok=False)
             cancellation_drained = True
             executions_cancelled = False
             # 单 Agent 的 pause 只挂起 ReAct 循环：StreamEventRail 在下一个
@@ -2108,20 +2219,27 @@ class AgentRuntime:
                                 background=False,
                             ),
                         )
-                    return await self._session_coordinator.run_unary(
-                        request.session_id or "default",
-                        request.request_id,
-                        work_kind,
-                        lambda: self._invoke_started(
-                            request,
-                            trigger_hook=trigger_hook,
-                            on_control_event=on_control_event,
-                            agent_execution=_agent_execution,
-                        ),
-                        interaction_ids=asked_interaction_ids,
-                        team=team_details,
-                        control_outcome=team_control_result,
-                    )
+                    try:
+                        return await self._session_coordinator.run_unary(
+                            request.session_id or "default",
+                            request.request_id,
+                            work_kind,
+                            lambda: self._invoke_started(
+                                request,
+                                trigger_hook=trigger_hook,
+                                on_control_event=on_control_event,
+                                agent_execution=_agent_execution,
+                            ),
+                            interaction_ids=asked_interaction_ids,
+                            team=team_details,
+                            control_outcome=team_control_result,
+                            permission_delivery=team_permission_delivery(request) if team_details is not None else None,
+                        )
+                    finally:
+                        if work_kind is SessionWorkKind.TEAM_CONTROL:
+                            await self._release_unawaited_interactions(
+                                request.session_id or "default", self._answered_interaction_ids(request),
+                            )
                 return await self._invoke_started(
                     request,
                     trigger_hook=trigger_hook,
@@ -2145,6 +2263,10 @@ class AgentRuntime:
         agent_execution: RuntimeAgentExecution | None,
     ) -> list[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
+
+        refusal, recheck_team_plan = await self._prepare_team_plan_chat(request, self.session_work_kind(request))
+        if refusal is not None:
+            return [refusal]
 
         manager = await self._get_request_manager(request)
         if trigger_hook:
@@ -2195,7 +2317,8 @@ class AgentRuntime:
                 )
                 admission_started = True
             if interaction_answer:
-                await self._clear_answered_interactions(request)
+                if self.session_work_kind(request) is not SessionWorkKind.TEAM_CONTROL:
+                    await self._clear_answered_interactions(request)
             else:
                 await self._drop_superseded_interactions(request)
             if stateless:
@@ -2206,6 +2329,8 @@ class AgentRuntime:
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
+                if recheck_team_plan is not None:
+                    prepare_kwargs["recheck_team_plan"] = recheck_team_plan
                 mode, sub_mode, agent = await self._prepare_chat_turn(
                     request,
                     channel_id,
@@ -2591,6 +2716,7 @@ class AgentRuntime:
         )
 
         request, metadata = await self._normalize_chat_after_claim(request)
+
         refusal = self._swarm_npc_chat_refusal(request, metadata)
         if refusal is not None:
             yield refusal
@@ -2620,6 +2746,7 @@ class AgentRuntime:
                 raise RuntimeStateError("session is not owned by this Runtime")
             if snapshot and snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
+        await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
         if (
             work_kind is SessionWorkKind.CONTROL_INPUT
@@ -2758,20 +2885,27 @@ class AgentRuntime:
                         ),
                     )
 
-                    def team_operation(
+                    async def team_operation(
                         context: TeamExecutionContext,
                     ) -> AsyncIterator[RuntimeEvent]:
+                        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _discarded_team_permission_id
+
                         metadata = dict(request.metadata or {})
                         metadata[TEAM_EXECUTION_CONTEXT_METADATA_KEY] = context
                         contextual_request = replace(request, metadata=metadata)
-                        return self._stream_started(
-                            contextual_request,
-                            trigger_hook=trigger_hook,
-                            on_control_event=on_control_event,
-                            background=background,
-                            on_agent_ready=on_agent_ready,
-                            agent_execution=_agent_execution,
-                        )
+                        async with aclosing(self._stream_started(
+                            contextual_request, trigger_hook=trigger_hook,
+                            on_control_event=on_control_event, background=background,
+                            on_agent_ready=on_agent_ready, agent_execution=_agent_execution,
+                        )) as events:
+                            async for event in events:
+                                discarded_id = _discarded_team_permission_id(event)
+                                if discarded_id is not None:
+                                    await self._release_unawaited_interactions(
+                                        context.session.session_id, (discarded_id,),
+                                    )
+                                    continue
+                                yield event
 
                     stream = self._session_coordinator.run_team_stream(
                         request.session_id or "default",
@@ -2782,6 +2916,7 @@ class AgentRuntime:
                         interaction_ids=interaction_ids,
                         control_outcome=team_control_outcome,
                         channel_id=request.channel_id or "default",
+                        permission_delivery=team_permission_delivery(request),
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -2860,6 +2995,10 @@ class AgentRuntime:
                         cause=ExecutionCancelCause.CONSUMER_CLOSED,
                     )
                 await stream.aclose()
+                if work_kind is SessionWorkKind.TEAM_CONTROL:
+                    await self._release_unawaited_interactions(
+                        request.session_id or "default", self._answered_interaction_ids(request),
+                    )
                 from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 finish_request(request)
@@ -2877,6 +3016,13 @@ class AgentRuntime:
         agent_execution: RuntimeAgentExecution | None,
     ) -> AsyncIterator[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
+
+        refusal, recheck_team_plan = await self._prepare_team_plan_chat(
+            request, self.session_work_kind(request, background=background),
+        )
+        if refusal is not None:
+            yield refusal
+            return
 
         manager = await self._get_request_manager(request)
         if trigger_hook:
@@ -2940,7 +3086,8 @@ class AgentRuntime:
                 )
                 admission_started = True
             if interaction_answer:
-                await self._clear_answered_interactions(request)
+                if self.session_work_kind(request) is not SessionWorkKind.TEAM_CONTROL:
+                    await self._clear_answered_interactions(request)
             else:
                 await self._drop_superseded_interactions(request)
             if stateless:
@@ -2951,6 +3098,8 @@ class AgentRuntime:
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
+                if recheck_team_plan is not None:
+                    prepare_kwargs["recheck_team_plan"] = recheck_team_plan
                 mode, sub_mode, agent = await self._prepare_chat_turn(
                     request,
                     channel_id,
@@ -3610,6 +3759,37 @@ class AgentRuntime:
         if not requests:
             self._pending_chat_requests.pop(session_id, None)
 
+    def _team_plan_generation(self, session_id: str) -> int | None:
+        snapshot = self._session_coordinator.snapshot_session(session_id)
+        return snapshot.generation if snapshot is not None else None
+
+    async def prepare_team_plan_switch(
+        self, *, session_id: str, target_mode: str, channel_id: str, user_id: str,
+    ) -> Callable[[], None] | None:
+        from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+            mode_switch_session_visible_to,
+            normalize_switchable_session_mode,
+            session_mode_switch_blocker,
+        )
+
+        if (not is_team_plan_mode(target_mode)
+                or normalize_switchable_session_mode(target_mode) != target_mode or is_enterprise()):
+            return None  # switch_session_mode owns the existing input checks.
+        metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
+        if not metadata or not mode_switch_session_visible_to(metadata, channel_id=channel_id, user_id=user_id):
+            return None
+        if normalize_switchable_session_mode(metadata.get("mode")) == target_mode:
+            return None
+        if session_mode_switch_blocker(metadata) is not None or self._session_mode_switch_busy_reason(session_id):
+            return None
+        try:
+            return await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
+        except TeamPlanAdmissionError as exc:
+            raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
+
     def switch_session_mode(
         self,
         *,
@@ -3618,9 +3798,11 @@ class AgentRuntime:
         expected_mode: str | None,
         channel_id: str,
         user_id: str,
+        recheck_team_plan: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Synchronously commit a Session route while retaining project ownership."""
         from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError
         from jiuwenswarm.server.runtime.session.session_history import (
             append_session_mode_changed,
         )
@@ -3662,9 +3844,9 @@ class AgentRuntime:
         try:
             previous_mode, written, changed = compare_and_set_session_mode(
                 session_id, target_mode, expected_mode,
-                channel_id=channel_id, user_id=user_id,
+                channel_id=channel_id, user_id=user_id, recheck_team_plan=recheck_team_plan,
             )
-        except SessionModeConflictError as exc:
+        except (SessionModeConflictError, TeamPlanAdmissionError) as exc:
             raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
         except SessionModeBusyError as exc:
             raise SessionModeSwitchError(str(exc), code="SESSION_BUSY") from exc
@@ -4155,6 +4337,10 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            notifications = tuple(self._team_card_notifications)
+            for task in notifications:
+                task.cancel()
+            self._retiring_team_cards.clear()
             cleanup_errors: list[BaseException] = []
             for snapshot in self._session_coordinator.snapshot_sessions():
                 quiesce_admission = getattr(
@@ -4200,7 +4386,7 @@ class AgentRuntime:
                 raise
             except BaseException as exc:
                 cleanup_errors.append(exc)
-            consumers = tuple(getattr(self, "_team_recovery_consumers", ()))
+            consumers = (*getattr(self, "_team_recovery_consumers", ()), *notifications)
             if consumers:
                 await asyncio.gather(*consumers, return_exceptions=True)
             try:
@@ -4528,6 +4714,32 @@ class AgentRuntime:
             and not any(params.get(field) for field in ("query", "content", "files", "media_items"))
         )
 
+    async def _prepare_team_plan_chat(self, request: AgentRequest, work_kind: SessionWorkKind | None):
+        if (
+            work_kind not in {SessionWorkKind.TEAM_REQUEST, SessionWorkKind.TEAM_BACKGROUND}
+            or self._is_attach_only_request(request)
+        ):
+            return None, None
+        from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.events import RuntimeEvent
+        from jiuwenswarm.runtime.request import resolve_request_runtime_mode
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
+
+        if is_enterprise() or not is_team_plan_mode(resolve_request_runtime_mode(request).canonical_mode):
+            return None, None
+        session_id = request.session_id
+        try:
+            return None, await prepare_team_plan_admission(
+                session_id, lambda: self._team_plan_generation(session_id),
+            )
+        except TeamPlanAdmissionError as exc:
+            return RuntimeEvent.error(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                session_id=session_id,
+                error=SessionModeSwitchError(str(exc), code="MODE_CONFLICT"),
+            ), None
+
     @classmethod
     def _swarm_npc_chat_refusal(cls, request: AgentRequest, metadata: dict[str, Any]) -> RuntimeEvent | None:
         """Keep the Swarm composer from changing app-owned conversation history."""
@@ -4599,8 +4811,19 @@ class AgentRuntime:
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
+            if request.channel_id == "tui":
+                if request.req_method in cls._chat_turn_methods():
+                    requested_environment = "code" if is_code_profile_mode(requested_mode.canonical_mode) else "work"
+                    if requested_environment != work_mode:
+                        raise SessionModeSwitchError(
+                            "Use a new session to change the TUI work/code environment",
+                            code="TUI_ENVIRONMENT_MISMATCH",
+                        )
+                    # TUI commits the selected role on the next turn, without Web mode.set.
+                    return request, metadata
+                # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
-            if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
+            elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
                 if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
                     resolved_mode
                 ):
@@ -4614,7 +4837,7 @@ class AgentRuntime:
             )
         normalized_params = dict(params)
         normalized_params["mode"] = resolved_mode
-        if not normalized_params.get("work_mode") and metadata.get("work_mode"):
+        if metadata.get("work_mode") and (request.channel_id == "tui" or not normalized_params.get("work_mode")):
             normalized_params["work_mode"] = metadata["work_mode"]
         return replace(request, params=normalized_params), metadata
 
@@ -4665,6 +4888,73 @@ class AgentRuntime:
                 if mode_switch_channel_owns(metadata, request.channel_id):
                     await self._ensure_session_registered(request)
         return self._normalize_request_with_metadata(request)
+
+    async def _restore_chat_send_equipment(self, request: AgentRequest) -> None:
+        """Backfill or seed a chat.send request's equipment.
+
+        The web ``chat.send`` dispatch reaches ``_stream_under_tenant`` without
+        the adapter-layer restore in ``interface.py`` / ``stream_execution.py``,
+        so a fresh Session's omitted ``mcp`` field was never seeded on this
+        route and its snapshot was never written. Call this only after the
+        read-only and validation guards: a refused NPC turn or an invalid turn
+        must not touch the Session's equipment snapshot.
+
+        Only a seeded default set is persisted, so the equipment panel reflects
+        the mounted state and the snapshot takes over from the next turn. A
+        selection the caller sent explicitly is left to the mount path, which
+        saves it once it mounts, and a backfill from an existing snapshot is
+        already persisted. Team and auto-harness Sessions follow the restore's
+        own contract and are skipped entirely.
+
+        Disk access runs in worker threads. A failed persist only logs a
+        warning: the snapshot is an optimisation and must not fail the turn.
+
+        Args:
+            request: The admitted chat.send request; ``params`` is updated in place.
+        """
+        if (
+            request.req_method != ReqMethod.CHAT_SEND
+            or not isinstance(request.params, dict)
+            or not request.session_id
+        ):
+            return
+        params = request.params
+        mode = str(params.get("mode") or "").strip().lower()
+        if mode == "auto_harness" or is_team_mode(mode):
+            return
+        from jiuwenswarm.server.runtime.agent_adapter.interface import (
+            restore_chat_send_equipment_params,
+        )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_equipment,
+            save_session_equipment,
+        )
+
+        session_id = request.session_id
+        # The restore seeds the global defaults only for a Session without a
+        # snapshot whose request omitted ``mcp``; in every other case a
+        # non-empty ``mcp`` afterwards is a backfill or an explicit selection.
+        seeds_defaults = "mcp" not in params and not await asyncio.to_thread(
+            get_session_equipment, session_id
+        )
+        await restore_chat_send_equipment_params(session_id, params)
+        mcp = params.get("mcp")
+        if not seeds_defaults or not (isinstance(mcp, list) and mcp):
+            return
+        try:
+            await asyncio.to_thread(
+                save_session_equipment,
+                session_id,
+                agent_template_name=params.get("agent_template_name"),
+                plugin_names=params.get("plugin_names"),
+                mcp=mcp,
+            )
+        except Exception:  # noqa: BLE001 - a missing snapshot must not fail the turn
+            logger.warning(
+                "Could not persist the seeded default equipment for session %s",
+                session_id,
+                exc_info=True,
+            )
 
     @classmethod
     def uses_session_runtime(
@@ -4722,6 +5012,14 @@ class AgentRuntime:
                 )
                 else None
             )
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+            is_subagent_approval_answer,
+        )
+
+        # Delegated answers carry a parent session and question ID, not a new
+        # mode selection. They must reach that live execution even without mode.
+        if is_subagent_approval_answer(params):
+            return SessionWorkKind.CONTROL_INPUT
         if not cls._is_single_agent_session_mode(
             params.get("mode"),
             work_mode=params.get("work_mode"),

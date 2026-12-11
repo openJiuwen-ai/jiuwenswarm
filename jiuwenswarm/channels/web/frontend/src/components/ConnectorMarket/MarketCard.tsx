@@ -36,6 +36,8 @@ interface MarketCardProps {
   hideConnectedAction?: boolean;
   /** Cancel entry while the backend is still connecting; omitted for local busy kinds. */
   onCancelConnect?: () => void;
+  /** Batch-select mode: renders a checkbox and highlights the card when selected. */
+  selection?: { selected: boolean; disabled?: boolean; onToggle: () => void };
 }
 
 export function MarketCard({
@@ -59,11 +61,26 @@ export function MarketCard({
   titleEnd,
   headerAction,
   hideConnectedAction = false,
+  selection,
 }: MarketCardProps) {
   const { t } = useTranslation();
   const { tooltip: errorTooltip, handlers: errorTooltipHandlers } = useAdaptiveTooltip({ placement: 'top' });
 
   const avatarProp = { name: title, iconUrl, testId: 'connector-market-card-avatar' };
+
+  const selectionNode = selection ? (
+    <input
+      type="checkbox"
+      checked={selection.selected}
+      disabled={selection.disabled}
+      aria-label={t('connectorMarket.batch.selectItem', { name: title })}
+      data-testid="connector-market-card-select"
+      data-variant={title}
+      className="h-4 w-4 shrink-0 cursor-pointer accent-[color:var(--color-chat-accent)]"
+      onClick={(event) => event.stopPropagation()}
+      onChange={() => selection.onToggle()}
+    />
+  ) : null;
 
   const titleEndNode = (
     <>
@@ -183,9 +200,11 @@ export function MarketCard({
       testId="connector-market-card"
       variant={title}
       onClick={canOpenDetail ? onOpenDetail : undefined}
+      selected={selection?.selected}
       avatar={avatarProp}
       title={title}
       label={tags}
+      leading={selectionNode}
       titleEnd={titleEndNode}
       description={description}
       actionSlot={headerActionNode ? <>{actionSlot}{headerActionNode}</> : actionSlot}

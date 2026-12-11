@@ -29,6 +29,9 @@ FRAME_RENDER: Final[str] = "webui.render"
 FRAME_CLEAR: Final[str] = "webui.render.clear"
 FRAME_RENDER_ERROR: Final[str] = "webui.render.error"
 
+# Wire value mirrored by the browser's WEBUI_CLEAR_REASON_SHUTDOWN contract constant.
+CLEAR_REASON_SHUTDOWN: Final[str] = "shutdown"
+
 # Upstream events: all enter the event chain through the single method webui.dispatch.
 UPSTREAM_EVENTS: Final[frozenset[str]] = frozenset(
     {

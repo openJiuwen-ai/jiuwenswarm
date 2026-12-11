@@ -33,6 +33,9 @@ SOURCE_CONFIG_ENTITY_TABLE = "source_config_template"
 # A2UI 与高级配置一样是仓内字符串槽位：e2a.template_slots 尚未登记。
 A2UI_SLOT = "a2ui"
 A2UI_ENTITY_TABLE = "a2ui_template"
+# 话题/提示推荐开关：recommendation_template；e2a.template_slots 尚未登记。
+RECOMMENDATION_SLOT = "recommendation"
+RECOMMENDATION_ENTITY_TABLE = "recommendation_template"
 DEFAULT_AGENT_LOAD_SLOTS = frozenset({
     *DEFAULT_AGENT_LOAD_SLOTS,
     REACT_SLOT,
@@ -40,6 +43,7 @@ DEFAULT_AGENT_LOAD_SLOTS = frozenset({
     ADVANCED_CONFIG_SLOT,
     SOURCE_CONFIG_SLOT,
     A2UI_SLOT,
+    RECOMMENDATION_SLOT,
 })
 
 
@@ -86,6 +90,8 @@ class EffectiveEnterpriseConfig:
     advanced_config: list[dict[str, Any]] | None = None
     # A2UI 模板（a2ui_template）；经 template_ref.a2ui 引用。无启用模板则 apply fail closed。
     a2ui: list[dict[str, Any]] | None = None
+    # 推荐开关模板（recommendation_template）；经 template_ref.recommendation 引用。
+    recommendation: list[dict[str, Any]] | None = None
     # expert_package_template.swarmflow（JSON 列）里的 Swarmflow 企业策略。
     swarmflow: dict[str, Any] | None = None
     # swarmflow 策略加载失败标记：与「策略缺省」区分开。置位时解析侧按
@@ -117,6 +123,7 @@ class EffectiveEnterpriseConfig:
             "a2a_access_policy": self.a2a_access_policy,
             "advanced_config": self.advanced_config,
             "a2ui": self.a2ui,
+            "recommendation": self.recommendation,
             "swarmflow": self.swarmflow,
             "swarmflow_load_failed": self.swarmflow_load_failed,
             "service_id": self.service_id,
@@ -137,6 +144,8 @@ __all__ = (
     "ADVANCED_CONFIG_ENTITY_TABLE",
     "A2UI_SLOT",
     "A2UI_ENTITY_TABLE",
+    "RECOMMENDATION_SLOT",
+    "RECOMMENDATION_ENTITY_TABLE",
     "SOURCE_CONFIG_SLOT",
     "SOURCE_CONFIG_ENTITY_TABLE",
     "RoutingContext",

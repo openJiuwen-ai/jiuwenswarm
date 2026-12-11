@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.enterprise.config import config_provider
+from jiuwenswarm.server.runtime.agent_adapter import interface_deep as interface_deep_mod
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 
@@ -357,3 +358,147 @@ async def test_local_config_keeps_per_message_selection(monkeypatch: pytest.Monk
     child._load_enterprise_config.assert_not_awaited()
     child.register_mcp_by_name.assert_awaited_once_with("picked-mcp")
     child.unregister_mcp_by_name.assert_awaited_once_with("picked-mcp")
+
+
+def _real_register_child(servers, should_fail=None):
+    """把真实的 register_mcp_by_name 绑到假适配器链上。
+
+    失败注入在最底层（register_mcp_server 返回 False），用例走的是真实条目
+    查找与来源判定，而不是把注册入口整个打成桩。
+    """
+    child = _child(servers)
+    child._registered_mcp_servers = {}
+    child._build_mcp_server_config = MethodType(
+        lambda self, entry: SimpleNamespace(server_name=str(entry.get("name") or "")),
+        child,
+    )
+    child._iter_mcp_target_adapters = MethodType(lambda self: [self], child)
+
+    async def register_mcp_server(cfg, tag=None, dynamic_token_url=None):
+        if should_fail is not None and should_fail(cfg.server_name):
+            return False
+        child._registered_mcp_servers[cfg.server_name] = cfg
+        return True
+
+    child.register_mcp_server = register_mcp_server
+    child.register_mcp_by_name = MethodType(
+        JiuWenSwarmDeepAdapter.register_mcp_by_name, child
+    )
+    return child
+
+
+def _adapter_with(child):
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_template_register_failure_is_skipped(enterprise, monkeypatch: pytest.MonkeyPatch):
+    """企业模板 MCP 连不上：跳过坏工具，保留健康工具，对账不抛错。"""
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    child = _real_register_child(
+        [
+            {"name": "qa-mcp-shared", "enabled": True},
+            {"name": "healthy-mcp", "enabled": True},
+        ],
+        should_fail=lambda name: name == "qa-mcp-shared",
+    )
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={}, request_id="req-1")
+
+    result = await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
+
+    assert result is None
+    assert child._session_selected_mcp == {"healthy-mcp"}
+    assert set(child._registered_mcp_servers) == {"healthy-mcp"}
+    child.discard_transient_skill_retrieval_session_profile.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_skipped_template_is_logged(enterprise, monkeypatch: pytest.MonkeyPatch, caplog):
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    child = _real_register_child(
+        [{"name": "qa-mcp-shared", "enabled": True}],
+        should_fail=lambda name: True,
+    )
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={}, request_id="req-log")
+
+    with caplog.at_level("WARNING"):
+        await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
+
+    assert "Enterprise MCP unavailable; continuing chat" in caplog.text
+    assert "qa-mcp-shared" in caplog.text
+    assert "req-log" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytest.MonkeyPatch):
+    """同名本地连接器优先：即使模板里也有该项，失败仍按原规则硬报错。"""
+    monkeypatch.setattr(
+        interface_deep_mod,
+        "get_mcp_server_config",
+        lambda name: {"name": name} if name == "same-name" else None,
+    )
+    child = _real_register_child(
+        [{"name": "same-name", "enabled": True}],
+        should_fail=lambda name: name == "same-name",
+    )
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={"mcp": ["same-name"]}, request_id="req-2")
+
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: same-name"):
+        await adapter.reconcile_session_mcp(
+            "session-a", ["same-name"], execution_request=request,
+        )
+
+    assert child._session_selected_mcp == set()
+
+
+@pytest.mark.asyncio
+async def test_skipped_template_retries_and_recovers_next_round(
+    enterprise, monkeypatch: pytest.MonkeyPatch,
+):
+    """失败项不进已选集合：下轮仍选中时会重试，成功后恢复正常。"""
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    state = {"fail": True}
+    child = _real_register_child(
+        [{"name": "qa-mcp-shared", "enabled": True}],
+        should_fail=lambda name: state["fail"],
+    )
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={}, request_id="req-3")
+
+    first = await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
+    assert first is None
+    assert child._session_selected_mcp == set()
+    assert child._registered_mcp_servers == {}
+
+    state["fail"] = False
+    second = await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
+    assert second is None
+    assert child._session_selected_mcp == {"qa-mcp-shared"}
+    assert set(child._registered_mcp_servers) == {"qa-mcp-shared"}
+
+
+@pytest.mark.asyncio
+async def test_non_enterprise_failure_raises_instead_of_unbound(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """非企业请求不进企业分支，失败分流仍要读到 enterprise_names，不能 UnboundLocalError。"""
+    monkeypatch.setattr(config_provider, "resolve_config_source", lambda: None)
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    child = _real_register_child(
+        [{"name": "local-bad"}],
+        should_fail=lambda name: True,
+    )
+    # 条目来自合并缓存（非本地 config 文件），使注册真正进入连接并失败
+    child._config_base_cache = {"mcp": {"servers": [{"name": "local-bad"}]}}
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={"mcp": ["local-bad"]}, request_id="req-4")
+
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: local-bad"):
+        await adapter.reconcile_session_mcp(
+            "session-a", ["local-bad"], execution_request=request,
+        )

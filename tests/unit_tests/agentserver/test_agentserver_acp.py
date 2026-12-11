@@ -158,15 +158,16 @@ class FakeTeamManager:
 
 
 class FakeContextProcessorRail:
-    def __init__(self, *, processors=None, preset=None, session_memory=None):
+    def __init__(self, *, processors=None, preset=None, session_memory=None, continuation=""):
         self.processors = processors
         self.preset = preset
         self.session_memory = session_memory
+        self.continuation = continuation
 
 
 class FakeContextAssembleRail:
-    def __init__(self):
-        pass
+    def __init__(self, *, include_tools=True):
+        self.include_tools = include_tools
 
 
 class FakeJiuwenBoxRunner:
@@ -347,6 +348,40 @@ def test_interface_deep_parse_stream_chunk_preserves_tool_update():
     }
 
 
+def test_parse_stream_chunk_preserves_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={
+            "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+            "session_id": "sess-1",
+        },
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    expected = {
+        "event_type": "todo.updated",
+        "todos": [{"id": "t1", "content": "task", "status": "pending"}],
+        "session_id": "sess-1",
+    }
+    assert shared == expected
+    assert deep == expected
+
+
+def test_parse_stream_chunk_omits_blank_todo_updated_session_id():
+    chunk = types.SimpleNamespace(
+        type="todo.updated",
+        payload={"todos": [], "session_id": "  "},
+    )
+
+    shared = parse_stream_chunk(chunk)
+    deep = interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk(chunk)
+
+    assert shared == {"event_type": "todo.updated", "todos": []}
+    assert deep == {"event_type": "todo.updated", "todos": []}
+
+
 def test_parse_stream_chunk_converts_session_budget_exhaustion_to_chat_error():
     parsed = parse_stream_chunk(
         types.SimpleNamespace(
@@ -516,17 +551,13 @@ def test_interface_deep_parse_stream_chunk_preserves_tool_result_status():
     }
 
 
-@pytest.mark.parametrize("parse_chunk", [
-    interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk,
-    team_helpers_module.parse_stream_chunk,
-], ids=["single", "team"])
-def test_tool_result_parsers_preserve_only_trusted_reviewer_fields(parse_chunk):
+def test_interface_deep_preserves_only_trusted_tool_result_reviewer_fields():
+    parse_chunk = getattr(
+        interface_deep_module.JiuWenSwarmDeepAdapter, "_parse_stream_chunk"
+    )
     trusted_reviewer = {
-        "decision_source": "deterministic_policy",
-        "reviewer_status": "deterministic_allow",
-        "tool_category": "team_coordination",
-        "action_summary": "View team task",
-        "risk_level": "low",
+        "decision_source": "auto_reviewer",
+        "reviewer_status": "approved",
     }
     trusted_key = {
         "version": 1,
@@ -546,7 +577,7 @@ def test_tool_result_parsers_preserve_only_trusted_reviewer_fields(parse_chunk):
             payload={
                 "tool_result": {
                     "tool_call_id": "call-1",
-                    "tool_name": "view_task",
+                    "tool_name": "bash",
                     "result": "done",
                     "reviewer_metadata": trusted_reviewer,
                     "tool_invocation_key": trusted_key,
@@ -1587,10 +1618,18 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
         fake_encode_agent_response_for_wire,
     )
     original_project_dir = str(tmp_path / "original-project")
+    from jiuwenswarm.server.runtime.session import project_store
     from jiuwenswarm.server.runtime.session.session_metadata import (
         init_session_metadata,
     )
 
+    original_project = project_store.Project(
+        project_id="proj_original", name="original", project_dir=original_project_dir, work_mode="code",
+    )
+    monkeypatch.setattr(
+        project_store, "get_project_by_id",
+        lambda project_id, cache_bust=False: original_project if project_id == original_project.project_id else None,
+    )
     init_session_metadata(
         session_id="tui_binding_stable",
         channel_id="tui",
@@ -1602,14 +1641,6 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.project_store.find_or_create_code_project_for_tui_params",
         lambda _params: pytest.fail("existing explicit ID must not create or rebind a project"),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.resolve_session_project_binding",
-        lambda project_id, project_dir: (project_id, project_dir, None, None),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.get_project_by_id",
-        lambda project_id, cache_bust=True: types.SimpleNamespace(work_mode="code"),
     )
 
     async def register(request_id: str, project_dir: str):
@@ -1746,21 +1777,11 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
 
     from jiuwenswarm.server.runtime.session import project_store
 
-    code_project = types.SimpleNamespace(
+    code_project = project_store.Project(
         project_id="proj_code",
+        name="code",
         project_dir=str(tmp_path / "code_proj"),
         work_mode="code",
-        hidden=False,
-    )
-    monkeypatch.setattr(
-        project_store,
-        "resolve_session_project_binding",
-        lambda project_id, project_dir: (
-            "proj_code",
-            code_project.project_dir,
-            None,
-            None,
-        ),
     )
     monkeypatch.setattr(
         project_store,

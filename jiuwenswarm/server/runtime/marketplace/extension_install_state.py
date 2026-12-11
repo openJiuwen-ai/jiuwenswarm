@@ -47,6 +47,8 @@ class ExtensionInstallRecord:
     error: str = ""
     #: Content fingerprint used to reject the same id+version with different bytes.
     digest: str = ""
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionInstallRecord | None":
@@ -67,6 +69,7 @@ class ExtensionInstallRecord:
         active = value.get("active")
         enabled = value.get("enabled")
         status = value.get("status")
+        raw_update_time = value.get("update_time")
         return cls(
             package_id=package_id.strip(),
             version=version.strip(),
@@ -80,6 +83,7 @@ class ExtensionInstallRecord:
             status=status if status in _PACKAGE_STATUSES else "active",
             error=text("error"),
             digest=text("digest"),
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -187,6 +191,8 @@ class ExtensionBundleRecord:
     error: str = ""
     #: True for the one installed version whose members are loaded.
     active: bool = False
+    #: Hub content update time (Unix ms); 0 when unknown or locally installed.
+    update_time: int = 0
 
     @classmethod
     def from_dict(cls, value: dict) -> "ExtensionBundleRecord | None":
@@ -213,6 +219,7 @@ class ExtensionBundleRecord:
         installed_at = value.get("installed_at")
         error = value.get("error")
         active = value.get("active")
+        raw_update_time = value.get("update_time")
         raw_member_records = value.get("member_records")
         parsed_member_records: list[BundleMemberRecord] = []
         if isinstance(raw_member_records, list):
@@ -234,6 +241,7 @@ class ExtensionBundleRecord:
             error=error.strip() if isinstance(error, str) else "",
             # A record written before multi-version bundles existed is active.
             active=active if isinstance(active, bool) else True,
+            update_time=raw_update_time if isinstance(raw_update_time, int) and raw_update_time > 0 else 0,
         )
 
 
@@ -489,6 +497,7 @@ class ExtensionInstallState:
                 status="active",
                 error="",
                 digest=updated.digest or (previous.digest if previous else ""),
+                update_time=updated.update_time or (previous.update_time if previous else 0),
             )
             return None, True
 
@@ -515,6 +524,7 @@ class ExtensionInstallState:
                     status=status if status in _PACKAGE_STATUSES else record.status,
                     error=error,
                     digest=record.digest,
+                    update_time=record.update_time,
                 )
                 changed = True
             return None, changed
@@ -879,6 +889,7 @@ class ExtensionInstallState:
                 installed_at=record.installed_at or (previous.installed_at if previous else "") or _timestamp(),
                 error=record.error,
                 active=record.active or (previous.active if previous else False),
+                update_time=record.update_time or (previous.update_time if previous else 0),
             )
             return None, True
 
@@ -962,6 +973,7 @@ def _with_defaults(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         status=record.status if record.status in _PACKAGE_STATUSES else "active",
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
 
 
@@ -979,6 +991,7 @@ def _retired(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         status=record.status,
         error=record.error,
         digest=record.digest,
+        update_time=record.update_time,
     )
 
 
@@ -996,6 +1009,7 @@ def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -
         status=record.status if record.status in _PACKAGE_STATUSES else previous.status,
         error=record.error,
         digest=record.digest or previous.digest,
+        update_time=record.update_time or previous.update_time,
     )
 
 

@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from './MessageDeliveryInfo';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { webRequest } from '../../services/webClient';
@@ -525,6 +526,7 @@ function GroupChatMessage({ event, taskTitles }: { event: ParsedTeamEvent; taskT
               @{t('team.allMembers')}
             </span>
           )}
+          <MessageDeliveryInfo event={event} />
           <MarkdownMessageBody
             content={event.content}
             className="team-message-markdown team-message-markdown--inline"

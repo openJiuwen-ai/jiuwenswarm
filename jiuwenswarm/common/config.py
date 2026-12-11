@@ -2789,6 +2789,53 @@ def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     return entries
 
 
+def configured_selection_names(entries: list[dict[str, Any]]) -> set[str]:
+    """Return every name that picks a configured entry: its model name and its alias."""
+    names: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        names.add(str((entry.get("model_client_config") or {}).get("model_name") or "").strip())
+        names.add(str(entry.get("alias") or "").strip())
+    return names - {""}
+
+
+def selects_login_model(
+    model_name: str | None, *, has_login_auth: bool, config: dict[str, Any] | None = None
+) -> bool:
+    """Whether a requested name picks a login model instead of a configured one.
+
+    The Gateway attaches login credentials by name, so a configured model that shares
+    its name with a login model carries them too; the bare name still means that model.
+    """
+    from jiuwenswarm.common.auth.login_credentials import bare_model_name
+    from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
+
+    if is_qualified_login_model_name(model_name):
+        return True
+    bare_name = bare_model_name(model_name)
+    if not has_login_auth or not bare_name:
+        return False
+    # ``name#index`` picks a configured entry, and a configured name may itself contain ``#``.
+    requested_names = {str(model_name).strip(), bare_name}
+    return requested_names.isdisjoint(configured_selection_names(get_default_models(config)))
+
+
+def _qualified_login_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy a login entry under its ``#login`` selection name, keeping the display name."""
+    from jiuwenswarm.common.login_model_name import qualify_login_model_name
+
+    model_name = str(entry["model_client_config"]["model_name"]).strip()
+    return {
+        **entry,
+        "model_client_config": {
+            **entry["model_client_config"],
+            "model_name": qualify_login_model_name(model_name),
+        },
+        "alias": entry.get("alias") or model_name,
+    }
+
+
 def get_available_models(
     config: dict[str, Any] | None = None, session_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -2821,17 +2868,15 @@ def get_available_models(
     if not login_entries:
         return configured
 
-    # 同名以用户自配的为准。按**原样**比较，不做大小写归一：``GLM-5.2``（自配）和
-    # ``glm-5.2``（登录送的）是两个模型，归一化会把其中一个藏掉。
-    configured_names = {
-        str((entry.get("model_client_config") or {}).get("model_name") or "").strip()
-        for entry in configured
-        if isinstance(entry, dict)
-    }
+    # 与自配的模型名或别名同名时两个都要列出来：裸名归用户自配的，登录送的换成带 ``#login`` 的选择名，否则按
+    # 名字选模的各层分不清，点了免费的却走自配的 Key。按**原样**比较，不做大小写归一：
+    # ``GLM-5.2``（自配）和 ``glm-5.2``（登录送的）本来就分得开。
+    configured_names = configured_selection_names(configured)
     extra = [
-        entry
+        _qualified_login_entry(entry)
+        if str(entry["model_client_config"]["model_name"]).strip() in configured_names
+        else entry
         for entry in login_entries
-        if str(entry["model_client_config"]["model_name"]).strip() not in configured_names
     ]
     # 登录模型只能追加在配置的模型**之后**：models.list 的 origin_index 就是这里的下标，
     # 保存设置时拿它回查 models.defaults；排到前面会让配置模型的下标错开、保存时写串。

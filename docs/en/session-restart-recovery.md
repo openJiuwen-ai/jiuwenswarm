@@ -14,4 +14,8 @@ Context snapshot serialization and fsync, including the recovery hint, stage as 
 
 Cancellation during unarchive registration also marks an already persisted operation failed and wakes recovery. Execution ownership remains held until accepted file operations finish. Failure marking only affects the matching operation_id.
 
+Small snapshots can reuse the existing native checkpoint reference when the complete payload, including the history and voice recovery boundaries, matches the verified published file. Checkpoint writes enter the Worker quota in arrival order. Snapshot cleanup runs after releasing that quota and retains Session-local ordering.
+
+After the personal-edition Worker is ready, it prepares one default Web Work session while idle for a subsequent ordinary session creation. Session metadata is written when the slot is claimed. Disposing an unclaimed slot removes its temporary workspace. Set `JIUWENSWARM_AGENT_PREWARM=0` to disable prewarming or `1` to use the existing shared-resource prewarming mode.
+
 A ready Worker does not prove session recovery. Acceptance also checks old history in new inference, durable new turns, preserved team members and tasks, and process cleanup. Continued session use does not authorize automatic replay of external tool side effects interrupted by a crash.

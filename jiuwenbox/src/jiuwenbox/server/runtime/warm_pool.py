@@ -25,9 +25,10 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from jiuwenbox.models.policy import ProcessPolicy, SecurityPolicy
+from jiuwenbox.models.policy import NetworkPolicy, ProcessPolicy, SecurityPolicy
 from jiuwenbox.supervisor.bwrap import BwrapConfig
 from jiuwenbox.supervisor.landlock import encode_landlock_payload, extend_landlock_payload
+from jiuwenbox.supervisor.network import uplink_subnets_compatible
 
 if TYPE_CHECKING:
     from jiuwenbox.server.runtime.process import ProcessRuntime
@@ -120,11 +121,42 @@ def warm_pool_mismatches(template: SecurityPolicy, request: SecurityPolicy) -> l
             f"landlock.compatibility request={request_landlock!r} "
             f"template={template_landlock!r}{note}"
         )
+    template_network, request_network = _networks_for_compare(template, request)
     for name in _COMPARED_POLICIES:
-        reasons.extend(
-            _policy_diffs(name, getattr(template, name), getattr(request, name)),
-        )
+        if name == "network":
+            template_value, request_value = template_network, request_network
+        else:
+            template_value = getattr(template, name)
+            request_value = getattr(request, name)
+        reasons.extend(_policy_diffs(name, template_value, request_value))
     return reasons
+
+
+def _networks_for_compare(
+    template: SecurityPolicy,
+    request: SecurityPolicy,
+) -> tuple[NetworkPolicy, NetworkPolicy]:
+    """Hide ``uplink.subnet`` when the parked pool can serve the request.
+
+    ``nat`` and ``interface`` stay visible to the field comparison. A subnet
+    that cannot serve the request keeps its original text, so the mismatch
+    log still names both values.
+    """
+    template_network = template.network
+    request_network = request.network
+    if not uplink_subnets_compatible(
+        template_network.uplink.subnet,
+        request_network.uplink.subnet,
+    ):
+        return template_network, request_network
+    return (
+        template_network.model_copy(update={
+            "uplink": template_network.uplink.model_copy(update={"subnet": ""}),
+        }),
+        request_network.model_copy(update={
+            "uplink": request_network.uplink.model_copy(update={"subnet": ""}),
+        }),
+    )
 
 
 def warm_pool_compatible(template: SecurityPolicy, request: SecurityPolicy) -> bool:

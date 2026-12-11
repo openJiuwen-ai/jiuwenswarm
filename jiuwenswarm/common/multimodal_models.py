@@ -96,7 +96,9 @@ def validate_model(model: Any) -> dict[str, Any]:
             invalid(f"connection.{field}")
             continue
         value = value.strip()
-        optional = optional_credentials and field in ("api_key", "model_name")
+        optional = (optional_credentials and field in ("api_key", "model_name")) or (
+            purpose == "realtime" and connection.get("provider") == "vllm_omni_ws" and field == "api_key"
+        )
         if _length(value) > maximum or (not optional and not value):
             invalid(f"connection.{field}")
         elif field == "api_base" and not re.match(
@@ -115,7 +117,7 @@ def validate_model(model: Any) -> dict[str, Any]:
             valid_endpoint = False
         if not valid_endpoint:
             invalid("connection.api_base")
-        if connection.get("provider") not in {"qwen_omni", "doubao"}:
+        if connection.get("provider") not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
             invalid("connection.provider")
         if connection.get("protocol") != "realtime":
             invalid("connection.protocol")

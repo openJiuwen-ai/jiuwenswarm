@@ -37,6 +37,15 @@ import {
 } from './contextUsage/contextUsageModel';
 import { isEnterprise } from '../edition';
 import { isTeamAgentMode } from './planMode/wireMode';
+import {
+  applyPtcActivityToState,
+  applyPtcToolResultToState,
+  createEmptyPtcSessionState,
+  extractPtcActivityPayload,
+  markNonTerminalRunsInterrupted,
+  registerPtcToolCallInState,
+  usePtcStore,
+} from './ptc/ptcStore';
 
 export { HistoryRecordReassembler };
 
@@ -503,6 +512,7 @@ type HistoryTimelineEntry =
   | { kind: 'subagent_update'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_message'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_activity'; at: string; payload: Record<string, unknown> }
+  | { kind: 'ptc_activity'; at: string; payload: Record<string, unknown> }
   | { kind: 'pending_question'; at: string; payload: AskUserQuestionPayload; forkedFromSessionId?: string }
   | { kind: 'ask_user_closed'; at: string; questionIds?: string[] }
   | { kind: 'answered_question'; at: string; payload: { request_id: string; answers: UserAnswer[] } };
@@ -1274,7 +1284,11 @@ function parseSessionHistoryTimelineEntry(
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`;
     const errorMsg = describeChatError(
-      { code: record.code ?? payload.code, upstream: record.upstream ?? payload.upstream },
+      {
+        code: record.code ?? payload.code,
+        upstream: record.upstream ?? payload.upstream,
+        detail_key: record.detail_key ?? payload.detail_key,
+      },
       errContent,
       (key) => i18n.t(key),
     );
@@ -1388,6 +1402,15 @@ function parseSessionHistoryTimelineEntry(
           : {}),
       },
     };
+  }
+
+  if (eventType === 'chat.ptc_activity') {
+    const ptcPayload = isRecord(payload.ptc_activity)
+      ? payload
+      : isRecord(record.ptc_activity)
+        ? { ...payload, ptc_activity: record.ptc_activity }
+        : payload;
+    return { kind: 'ptc_activity', at, payload: ptcPayload };
   }
 
   if (eventType === 'chat.tool_call') {
@@ -2059,6 +2082,9 @@ function materializeHistoryTimeline(
       // 压缩边界不进 toolReplay，由 beginHistoryRestore 在循环结束后统一汇总回放
       continue;
     }
+    if (e.kind === 'ptc_activity') {
+      continue;
+    }
     toolReplay.push({ kind: e.kind, at: e.at, payload: e.payload });
   }
 
@@ -2681,6 +2707,50 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       }
       if (toolReplay.length > 0) {
         options.onToolReplay?.(toolReplay);
+      }
+      // Restore PTC cards from history (read-only playback works regardless of flag/permission state).
+      let ptcState = createEmptyPtcSessionState();
+      let hasPtcRecords = false;
+      for (const entry of entries) {
+        if (entry.kind === 'tool_call') {
+          const tc = isRecord(entry.payload.tool_call) ? entry.payload.tool_call : entry.payload;
+          const tcId = typeof tc.id === 'string' ? tc.id : typeof tc.tool_call_id === 'string' ? tc.tool_call_id : '';
+          const tcName = typeof tc.name === 'string' ? tc.name : typeof tc.tool_name === 'string' ? tc.tool_name : '';
+          if (tcId && (tcName === 'run_code' || tcName === 'wait_code')) {
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (isRecord(tc.arguments)) {
+              parsedArgs = tc.arguments;
+            } else if (typeof tc.arguments === 'string') {
+              try {
+                const parsed = JSON.parse(tc.arguments);
+                if (isRecord(parsed)) parsedArgs = parsed;
+              } catch {
+                // ignore malformed json
+              }
+            }
+            ptcState = registerPtcToolCallInState(ptcState, tcId, tcName, parsedArgs);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'ptc_activity') {
+          const parsed = extractPtcActivityPayload(entry.payload);
+          if (parsed) {
+            ptcState = applyPtcActivityToState(ptcState, parsed);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'tool_result') {
+          const tr = isRecord(entry.payload.tool_result) ? entry.payload.tool_result : entry.payload;
+          const tcId = typeof tr.tool_call_id === 'string' ? tr.tool_call_id : typeof tr.id === 'string' ? tr.id : '';
+          const resultText = typeof tr.result === 'string' ? tr.result : typeof tr.content === 'string' ? tr.content : '';
+          if (tcId && resultText) {
+            ptcState = applyPtcToolResultToState(ptcState, tcId, resultText);
+          }
+        }
+      }
+      if (hasPtcRecords) {
+        usePtcStore.getState().replaceSessionState(
+          options.sessionId,
+          markNonTerminalRunsInterrupted(ptcState),
+        );
       }
       if (harnessReplay.length > 0) {
         options.onHarnessReplay?.(harnessReplay);

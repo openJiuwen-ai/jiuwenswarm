@@ -142,17 +142,37 @@ class A2UIResponseFinalizer:
             response = repair_call(prompt)
             if inspect.isawaitable(response):
                 response = await response
-            repaired_content = _coerce_model_message_content(response)
+            candidate = _coerce_model_message_content(response)
+            if not candidate.strip():
+                last_error = "A2UI repair returned empty content."
+                logger.info(
+                    "A2UI finalizer repair attempt complete: request_id=%s attempt=%d valid=False empty=True",
+                    request_id,
+                    _attempt,
+                )
+                break
+            repaired_content = candidate
             validation = spec.validate_response(repaired_content)
+            has_valid_a2ui = (
+                validation.valid
+                and (
+                    A2UI_OPEN_TAG in repaired_content
+                    or spec.may_contain_a2ui_content(repaired_content)
+                )
+            )
             logger.info(
                 "A2UI finalizer repair attempt complete: request_id=%s attempt=%d valid=%s",
                 request_id,
                 _attempt,
-                validation.valid,
+                has_valid_a2ui,
             )
-            if validation.valid:
+            if has_valid_a2ui:
                 return A2UIFinalizationResult(content=repaired_content, status="repaired")
-            last_error = validation.error
+            last_error = (
+                validation.error
+                if not validation.valid
+                else "A2UI repair returned content without a valid <a2ui-json> block or raw A2UI JSON message list."
+            )
 
         return A2UIFinalizationResult(
             content=_a2ui_failure_text(repaired_content, last_error),

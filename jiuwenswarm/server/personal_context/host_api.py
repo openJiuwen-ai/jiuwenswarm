@@ -17,14 +17,24 @@ import stat
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 
 import httpx
 import yaml
 
+from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
 
 from jiuwenswarm.common.config import get_config, get_default_models
+from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
+from jiuwenswarm.common.multimodal_models import MultimodalError
+from jiuwenswarm.server.personal_context.model_config import compile_model_entry
+from jiuwenswarm.server.personal_context.vision_config import (
+    native_image_support,
+    resolve_vision_reference,
+    validate_vision_model,
+)
+from jiuwenswarm.server.runtime.model_transport import build_runtime_model
 from jiuwenswarm.server.personal_context.error_messages import (
     localize_error,
     localize_payload,
@@ -37,7 +47,6 @@ _LOGGER = logging.getLogger(__name__)
 _CONFIG_FILENAME = "personal_context.yaml"
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 _STOP_TIMEOUT_SECONDS = 60.0
-_PERSONAL_CONTEXT_MODEL_MAX_RETRIES = 2
 _PAT_VALIDATION_TIMEOUT_SECONDS = 15.0
 _MAX_PAT_RESPONSE_BYTES = 1024 * 1024
 _REPOSITORY_PAT_FIELDS = {"github": "token", "gitcode": "pat"}
@@ -88,35 +97,15 @@ def _is_usable_model_entry(entry: object) -> bool:
     return bool(str(client.get("model_name") or "").strip())
 
 
-def _model_entry_id(entry: object) -> str | None:
-    """生成跨请求稳定的模型标识。
-
-    model_name 通常已是唯一业务标识；加上 provider 可避免不同网关配置同一个
-    model_name 时相互覆盖。该 ID 只用于定位当前 models.list 条目，不落 Core。
-    """
-
-    if not isinstance(entry, dict):
-        return None
-    client = entry.get("model_client_config")
-    if not isinstance(client, dict):
-        return None
-    model_name = str(client.get("model_name") or "").strip()
-    if not model_name:
-        return None
+def _legacy_model_id(entry: dict) -> str:
+    client = entry["model_client_config"]
+    name = str(client["model_name"]).strip()
     provider = str(client.get("client_provider") or "").strip().casefold()
-    return f"{provider}:{model_name}" if provider else model_name
+    return f"{provider}:{name}" if provider else name
 
 
-def _find_model_index_by_id(model_id: object) -> int | None:
-    """按稳定 ID 查找当前下标；ID 不存在或格式非法时返回 None。"""
-
-    if not isinstance(model_id, str) or not model_id:
-        return None
-    models = get_default_models()
-    for index, entry in enumerate(models):
-        if _model_entry_id(entry) == model_id:
-            return index
-    return None
+def _model_entry_id(entry: dict) -> str:
+    return str(entry.get("model_id") or "").strip() or _legacy_model_id(entry)
 
 
 def _first_usable_model() -> tuple[int | None, str | None]:
@@ -138,45 +127,26 @@ def _first_usable_model_index() -> int | None:
     return _first_usable_model()[0]
 
 
-def _model_index_is_usable(model_index: object) -> bool:
-    if type(model_index) is not int or model_index < 0:
-        return False
-    models = get_default_models()
-    if model_index >= len(models):
-        return False
-    return _is_usable_model_entry(models[model_index])
-
-
-def _reconcile_model_selection(stored: dict[str, object]) -> None:
-    """让「稳定模型 ID + 当前下标 + 采集策略」自洽。
-
-    - model_id 可用：以它为准刷新 model_index，避免 models.list 顺序变化改变选择；
-    - 旧 YAML 只有 model_index：沿用当前有效下标并补写 model_id；
-    - model_id 失效或下标未设置/已失效：回落到第一个可用模型；一个可用模型都没有则置空，
-      并把依赖模型的 balanced/agent 降级为 rules——Core 要求二者必须同时
-      提供 model_client 与 model_request，否则整份配置直接校验失败。
-    """
-
-    if "model_id" in stored and stored.get("model_id") is not None:
-        matched_index = _find_model_index_by_id(stored.get("model_id"))
-        if matched_index is not None:
-            stored["model_index"] = matched_index
-            return
-    elif _model_index_is_usable(stored.get("model_index")):
-        model_index = cast(int, stored["model_index"])
-        stored["model_id"] = _model_entry_id(get_default_models()[model_index])
-        return
-
-    fallback_index, fallback_id = _first_usable_model()
-    fallback = fallback_index
-    if fallback is not None:
-        stored["model_index"] = fallback
-        stored["model_id"] = fallback_id
-        return
-    stored["model_index"] = None
-    stored["model_id"] = None
-    if stored.get("strategy_profile") in {"balanced", "agent"}:
-        stored["strategy_profile"] = "rules"
+def _reconcile_model_selection(stored: dict[str, object], models: list[dict]) -> dict | None:
+    """Resolve one snapshot, preserving explicit choices and upgrading old name-based references."""
+    candidates = [(index, entry) for index, entry in enumerate(models) if _is_usable_model_entry(entry)]
+    if not candidates:
+        stored["model_index"] = stored["model_id"] = None
+        if stored.get("strategy_profile") in {"balanced", "agent"}:
+            stored["strategy_profile"] = "rules"
+        return None
+    saved_id = stored.get("model_id")
+    if saved_id is not None:
+        matches = [(i, entry) for i, entry in candidates if str(entry.get("model_id") or "").strip() == saved_id]
+        if not matches:
+            matches = [(i, entry) for i, entry in candidates if _legacy_model_id(entry) == saved_id]
+        candidates = matches or candidates[:1]
+    saved_index = stored.get("model_index")
+    index, entry = next(
+        (item for item in candidates if type(saved_index) is int and item[0] == saved_index), candidates[0],
+    )
+    stored["model_index"], stored["model_id"] = index, _model_entry_id(entry)
+    return entry
 
 
 def _default_strategy_and_model() -> tuple[str, int | None, str | None]:
@@ -216,8 +186,8 @@ def _unconfigured_projection() -> dict[str, object]:
     return {
         "configured": False,
         "host_platform": sys.platform,
-        "master_enabled": False,
-        "collection_enabled": False,
+        "master_enabled": True,
+        "collection_enabled": True,
         "agent_use_enabled": False,
         "strategy_profile": strategy_profile,
         "max_context_size_mb": 50,
@@ -471,39 +441,15 @@ def _has_active_fetch(status: object, *, service_id: str | None = None) -> bool:
     return False
 
 
-def _resolve_model_reference(
-    model_index: object,
-) -> tuple[dict[str, object], dict[str, object]]:
-    if type(model_index) is not int or model_index < 0:
-        _raise_host_error(
-            "model_index must be a non-negative integer", reason="parameter_invalid"
-        )
-    models = get_default_models()
-    if model_index >= len(models):
-        _raise_host_error(
-            "selected JiuwenSwarm model no longer exists", reason="model_invalid"
-        )
-    entry = models[model_index]
-    if not isinstance(entry, dict):
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client_raw = entry.get("model_client_config")
-    request_raw = entry.get("model_config_obj")
-    if not isinstance(client_raw, dict) or not isinstance(request_raw, dict):
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client = deepcopy(client_raw)
-    request = deepcopy(request_raw)
-    model_name = str(client.pop("model_name", "")).strip()
-    if not model_name:
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client["max_retries"] = _PERSONAL_CONTEXT_MODEL_MAX_RETRIES
-    request["model"] = model_name
-    return client, request
+def _model_configs_for_entry(
+    entry: dict, swarm_config: dict[str, Any],
+) -> tuple[ModelClientConfig, ModelRequestConfig]:
+    try:
+        client, config = compile_model_entry(entry, swarm_config)
+    except Exception:
+        # Provider validation errors may contain credentials from the model entry.
+        _raise_host_error("selected JiuwenSwarm model is invalid", reason="model_invalid")
+    return client, config
 
 
 def _normalize_provider_credentials(value: object) -> dict[str, dict[str, str]]:
@@ -556,6 +502,12 @@ def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
             projected.get("collection_enabled") or projected.get("agent_use_enabled")
         )
     projected.pop("provider_credentials", None)
+    projected.pop("vision_model_config", None)
+    projected.pop("vision_model_client", None)
+    projected.pop("vision_model_request", None)
+    projected.pop("native_image_support", None)
+    projected.setdefault("vision_mode", "auto")
+    projected.setdefault("vision_model_ref", None)
     services = projected.get("fetch_services", [])
     if not isinstance(services, list) or any(
         not isinstance(service, dict) for service in services
@@ -565,20 +517,42 @@ def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
     return projected
 
 
-def _build_core_config(stored: dict[str, object]) -> PersonalContext.Config:
+def _build_core_config(
+    stored: dict[str, object], model_entry: dict | None, swarm_config: dict[str, Any],
+    models: list, *, selected_vision: dict[str, object] | None = None,
+) -> PersonalContext.Config:
     raw = deepcopy(stored)
     raw.pop("provider_credentials", None)
     # 总开关是 Host 侧 UI 状态，Core 配置不感知（extra=forbid）
     raw.pop("master_enabled", None)
-    model_index = raw.pop("model_index", None)
+    raw.pop("model_index", None)
     raw.pop("model_id", None)
     raw.pop("model_client", None)
     raw.pop("model_request", None)
-    if model_index is not None:
-        client, request = _resolve_model_reference(model_index)
-        raw["model_client"] = client
-        raw["model_request"] = request
+    reference = raw.pop("vision_model_ref", None)
+    raw.pop("vision_model_config", None)
+    raw.pop("vision_model_client", None)
+    raw.pop("vision_model_request", None)
+    raw["native_image_support"] = False
+    if raw.get("vision_mode", "auto") != "off" and raw.get("strategy_profile") != "rules":
+        try:
+            selected = deepcopy(selected_vision if selected_vision is not None else resolve_vision_reference(
+                reference, swarm_config=swarm_config, models=models,
+            ))
+            if selected is not None:
+                raw["vision_model_client"] = selected.pop("model_client", None)
+                raw["vision_model_request"] = selected.pop("model_request", None)
+            raw["vision_model_config"] = selected
+        except MultimodalError:
+            # A deleted catalogue entry must not break existing text collection.
+            raw["vision_model_config"] = None
     try:
+        if model_entry is not None:
+            client, request = _model_configs_for_entry(model_entry, swarm_config)
+            raw["model_client"], raw["model_request"] = client, request
+            raw["native_image_support"] = native_image_support(
+                client.model_dump(), request.model_dump(by_alias=True), swarm_config,
+            )
         return PersonalContext.Config.from_dict(raw)
     except PersonalContext.Error:
         raise
@@ -590,10 +564,11 @@ def _semantic_config_dump(config: PersonalContext.Config) -> dict[str, object]:
     """可比较的配置快照：剔除每次构造都会变的 Core 自动生成字段。"""
 
     dumped = config.model_dump(mode="json", by_alias=True)
-    client = dumped.get("model_client")
-    if isinstance(client, dict):
-        # Core 的 ModelClientConfig.client_id 是 uuid4 默认值，每次 from_dict 都不同。
-        client.pop("client_id", None)
+    for name in ("model_client", "vision_model_client"):
+        client = dumped.get(name)
+        if isinstance(client, dict):
+            # Core generates client IDs when rebuilding the same settings.
+            client.pop("client_id", None)
     return dumped
 
 
@@ -611,23 +586,54 @@ def _configs_equivalent(
     return _semantic_config_dump(left) == _semantic_config_dump(right)
 
 
+def _preserve_vision_snapshot(
+    candidate: PersonalContext.Config, current: PersonalContext.Config,
+) -> PersonalContext.Config:
+    """Keep optional vision changes out of unrelated live updates."""
+    return candidate.model_copy(update={
+        "vision_mode": current.vision_mode,
+        "native_image_support": current.native_image_support,
+        "vision_model_config": deepcopy(current.vision_model_config),
+        "vision_model_client": deepcopy(current.vision_model_client),
+        "vision_model_request": deepcopy(current.vision_model_request),
+    })
+
+
 def _prepare_stored_config(
-    config: dict[str, object],
+    config: dict[str, object], *, selected_model_index: int | None = None,
+    selected_vision: dict[str, object] | None = None, swarm_config: dict | None = None,
 ) -> tuple[dict[str, object], PersonalContext.Config]:
     if not isinstance(config, dict):
         _raise_host_error("PersonalContext configuration must be an object")
     stored = deepcopy(config)
     stored.pop("model_client", None)
     stored.pop("model_request", None)
+    stored.pop("vision_model_config", None)
+    stored.pop("vision_model_client", None)
+    stored.pop("vision_model_request", None)
+    stored.pop("native_image_support", None)
     provider_credentials = _normalize_provider_credentials(
         stored.pop("provider_credentials", {})
     )
     # 模型不可用时先归一化，再交给 Core 校验；否则会整份配置判为非法。
-    _reconcile_model_selection(stored)
-    candidate = _build_core_config(stored)
+    if swarm_config is None:
+        swarm_config = get_config()
+    models = get_default_models(swarm_config)
+    if selected_model_index is not None:
+        if selected_model_index >= len(models) or not _is_usable_model_entry(models[selected_model_index]):
+            _raise_host_error("selected JiuwenSwarm model no longer exists", reason="model_invalid")
+        stored["model_index"] = selected_model_index
+        stored["model_id"] = _model_entry_id(models[selected_model_index])
+    entry = _reconcile_model_selection(stored, models)
+    candidate = _build_core_config(stored, entry, swarm_config, models, selected_vision=selected_vision)
     normalized = candidate.model_dump(mode="json", by_alias=True)
     normalized.pop("model_client", None)
     normalized.pop("model_request", None)
+    normalized.pop("vision_model_config", None)
+    normalized.pop("vision_model_client", None)
+    normalized.pop("vision_model_request", None)
+    normalized.pop("native_image_support", None)
+    normalized["vision_model_ref"] = stored.get("vision_model_ref") or None
     # 旧配置无 master_enabled 时按子开关补齐默认，落盘始终携带总开关字段
     normalized["master_enabled"] = bool(
         stored.get("master_enabled", stored.get("collection_enabled", False) or stored.get("agent_use_enabled", False))
@@ -766,11 +772,15 @@ class PersonalContextHostAPI:
     def __init__(self, *, home: str | Path) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
-        self._personal_context = PersonalContext(home=self._home)
+        self._personal_context = PersonalContext(
+            home=self._home, model_factory=build_runtime_model,
+            model_retry_factory=build_model_anomaly_detection_rail,
+        )
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
         self._fetch_run_stop_tasks: dict[str, asyncio.Task[None]] = {}
+        self._vision_selection_revision = 0
         self._refresh_error_language()
 
     @property
@@ -807,10 +817,15 @@ class PersonalContextHostAPI:
     async def configure(self, config: dict[str, object]) -> None:
         """Validate, save, and apply one complete configuration."""
 
+        if not isinstance(config, dict):
+            _raise_host_error("PersonalContext configuration must be an object")
+        if config.get("vision_model_ref") != (self._stored_config or {}).get("vision_model_ref"):
+            _raise_host_error("select a vision model through runtime.patch_config", reason="parameter_invalid")
         stored, candidate = _prepare_stored_config(config)
         payload = _serialize_config(stored)
 
         async with self._operation_lock:
+            self._vision_selection_revision += 1
             await self._apply_configuration_locked(candidate, stored, payload)
 
     async def _apply_configuration_locked(
@@ -1020,10 +1035,17 @@ class PersonalContextHostAPI:
     ) -> None:
         """Atomically couple one hot Core update with its complete YAML snapshot."""
 
-        if self._stored_config is None:
+        if self._stored_config is None or self._config is None:
             _raise_host_error(
                 "PersonalContext is not configured", reason="not_configured"
             )
+        # A switch or service setter does not rebind the running model. Record what Core actually uses.
+        candidate = candidate.model_copy(update={
+            "model_client": self._config.model_client,
+            "model_request": self._config.model_request,
+            "strategy_profile": self._config.strategy_profile,
+        })
+        candidate = _preserve_vision_snapshot(candidate, self._config)
         previous_payload = _serialize_config(self._stored_config)
         temporary: Path | None = _stage_yaml(self._config_path, payload)
         published = False
@@ -1105,7 +1127,15 @@ class PersonalContextHostAPI:
         stored = self._stored_config
         if stored is None:
             return _unconfigured_projection()
-        return _project_stored_config(stored)
+        projected = _project_stored_config(stored)
+        config = self._config
+        projected["vision_resolution"] = (
+            "disabled" if config is None or config.vision_mode == "off" or config.strategy_profile == "rules"
+            else "native" if config.native_image_support
+            else "auxiliary" if config.vision_model_client is not None or config.vision_model_config is not None
+            else "text_only"
+        )
+        return projected
 
     async def patch_runtime_config(
         self,
@@ -1120,25 +1150,81 @@ class PersonalContextHostAPI:
             "agent_use_enabled",
             "strategy_profile",
             "max_context_size_mb",
+            "vision_mode",
+            "vision_model_ref",
         }
         if unknown:
             _raise_host_error(
                 "runtime patch contains unsupported fields", reason="parameter_invalid"
             )
-        async with self._operation_lock:
+        vision_change = "vision_model_ref" in patch or "vision_mode" in patch
+        revision = None
+        selected = None
+        if vision_change:
+            self._vision_selection_revision += 1
+            revision = self._vision_selection_revision
+            if "vision_model_ref" in patch:
+                try:
+                    snapshot = get_config()
+                    selected = resolve_vision_reference(
+                        patch["vision_model_ref"], swarm_config=snapshot, models=get_default_models(snapshot),
+                    )
+                    if selected is not None:
+                        # Do not occupy the Host lock while making a network request.
+                        await validate_vision_model(selected)
+                except MultimodalError as exc:
+                    _raise_host_error("vision model validation failed", reason=str(exc))
+        async with self._runtime_patch_lock(bounded=vision_change):
+            if revision is not None and revision != self._vision_selection_revision:
+                _raise_host_error("a newer vision selection exists", reason="vision_selection_superseded")
+            snapshot = get_config()
+            if selected is not None:
+                try:
+                    current = resolve_vision_reference(
+                        patch["vision_model_ref"], swarm_config=snapshot, models=get_default_models(snapshot),
+                    )
+                except MultimodalError as exc:
+                    _raise_host_error("vision model is no longer available", reason=str(exc))
+                if current != selected:
+                    _raise_host_error("vision model changed during validation", reason="vision_model_changed")
             if self._stored_config is None:
                 _raise_host_error(
                     "PersonalContext is not configured", reason="not_configured"
                 )
+            if vision_change and _has_active_fetch(await self._personal_context.snapshot()):
+                _raise_host_error(
+                    "A fetch task is running", reason="service_running",
+                    status_name="CONTEXT_PROACTIVE_STATE_INVALID",
+                )
             stored = deepcopy(self._stored_config)
             stored.update(deepcopy(patch))
-            stored, candidate = _prepare_stored_config(stored)
+            stored, candidate = _prepare_stored_config(stored, selected_vision=selected, swarm_config=snapshot)
+            if set(patch) == {"max_context_size_mb"} and self._config is not None:
+                candidate = _preserve_vision_snapshot(candidate, self._config)
             await self._apply_configuration_locked(
                 candidate,
                 stored,
                 _serialize_config(stored),
             )
-            return _project_stored_config(stored)
+            return await self.get_runtime_config()
+
+    @contextlib.asynccontextmanager
+    async def _runtime_patch_lock(self, *, bounded: bool):
+        """Bound only the new optional vision wait, not an accepted disk commit."""
+        if bounded:
+            try:
+                await asyncio.wait_for(self._operation_lock.acquire(), timeout=0.5)
+            except TimeoutError:
+                _raise_host_error(
+                    "PersonalContext configuration is busy", reason="state_invalid",
+                    status_name="CONTEXT_PROACTIVE_STATE_INVALID",
+                )
+        else:
+            await self._operation_lock.acquire()
+        try:
+            yield
+        finally:
+            self._operation_lock.release()
 
     async def select_model(self, model_index: int) -> dict[str, object]:
         """Select one current JiuwenSwarm model by its models.list index."""
@@ -1154,15 +1240,7 @@ class PersonalContextHostAPI:
                 )
             # 校验放在锁内，避免 models.list 在校验和写入之间发生变化。
             # 显式选择必须拦截；_reconcile_model_selection 会把不可用下标静默回退。
-            if not _model_index_is_usable(model_index):
-                _raise_host_error(
-                    "selected JiuwenSwarm model no longer exists",
-                    reason="model_invalid",
-                )
-            stored = deepcopy(self._stored_config)
-            stored["model_index"] = model_index
-            stored["model_id"] = _model_entry_id(get_default_models()[model_index])
-            stored, candidate = _prepare_stored_config(stored)
+            stored, candidate = _prepare_stored_config(self._stored_config, selected_model_index=model_index)
             await self._apply_configuration_locked(
                 candidate,
                 stored,
@@ -1178,8 +1256,6 @@ class PersonalContextHostAPI:
         async with self._operation_lock:
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
                 stored = _initial_stored_config(collection_enabled=True)
             else:
                 stored = deepcopy(self._stored_config)
@@ -1249,10 +1325,10 @@ class PersonalContextHostAPI:
             return _project_stored_config(stored)
 
     async def set_master_enabled(self, enabled: bool) -> dict[str, object]:
-        """Persist and apply the master switch, cascading to both sub-switches.
+        """Cascade the master switch, keeping Agent use off on first setup.
 
-        总开关是 Host 侧独立持久化状态：开启=两个子开关都开，关闭=两个子开关都关；
-        之后子开关可独立切换，不再反向影响总开关。
+        Later master changes toggle both sub-switches; either sub-switch can
+        then be changed independently without updating the master switch.
         """
 
         if not isinstance(enabled, bool):
@@ -1262,20 +1338,16 @@ class PersonalContextHostAPI:
                 self._refresh_error_language()
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
-                stored = _initial_stored_config(collection_enabled=True)
+                stored = _initial_stored_config(collection_enabled=enabled)
             else:
                 stored = deepcopy(self._stored_config)
             stored["master_enabled"] = enabled
             stored["collection_enabled"] = enabled
-            stored["agent_use_enabled"] = enabled
+            stored["agent_use_enabled"] = enabled and not first_start
             stored, candidate = _prepare_stored_config(stored)
             payload = _serialize_config(stored)
             if first_start:
                 await self._apply_configuration_locked(candidate, stored, payload)
-                if enabled:
-                    await self._personal_context.start_agent_use()
             else:
 
                 async def apply_master() -> None:
@@ -2008,6 +2080,10 @@ class PersonalContextHostAPI:
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
+                    stored, config = _prepare_stored_config(
+                        _initial_stored_config(collection_enabled=True)
+                    )
+                    await self._apply_configuration_locked(config, stored, _serialize_config(stored))
                     return
                 stored, config = await asyncio.to_thread(_prepare_stored_config, raw)
                 try:
@@ -2065,6 +2141,7 @@ class PersonalContextHostAPI:
                 "timeout_seconds must be greater than zero",
                 status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
             )
+        self._vision_selection_revision += 1
         async with self._operation_lock:
             try:
                 await self._personal_context.deactivate_runtime(
@@ -2090,7 +2167,10 @@ class PersonalContextHostAPI:
         )
         if previous is None:
             previous_instance = self._personal_context
-            self._personal_context = PersonalContext(home=self._home)
+            self._personal_context = PersonalContext(
+                home=self._home, model_factory=build_runtime_model,
+                model_retry_factory=build_model_anomaly_detection_rail,
+            )
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()

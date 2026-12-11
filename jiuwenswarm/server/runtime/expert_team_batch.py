@@ -64,7 +64,7 @@ async def _prepare_owner(
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config, _resolve_session_team_dispatch_mode,
         _resolve_session_team_bootstrap_mode, _resolve_session_team_enable_hitt,
-        _resolve_session_team_leader_harness,
+        _resolve_session_team_leader_harness, _swarmflow_allowed_default,
     )
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.common.team_leader_harness import leader_harness_from_cli_agent
@@ -177,11 +177,20 @@ async def _prepare_owner(
             if leader_harness is not None:
                 persist_session_team_leader_harness(session_id, leader_harness_from_cli_agent(spec.leader.cli_agent))
             # 落盘用户意图（门禁/封顶之前），企业策略放开后旧会话可自动跟随。
+            # swarmflow_default_enabled 镜像键 = 生效开且非用户表态（user_enable
+            # 为假时的生效开必来自 default_enabled），前端恢复据此点亮开关但
+            # 不置 touched，管理面调整每轮跟随不固化。
             persist_session_swarmflow_config(session_id, {
                 "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
                 "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
                 "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
-                "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
+                "swarmflow_allowed": bool(
+                    swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+                ),
+                "swarmflow_default_enabled": bool(
+                    swarmflow_config.get("enable_swarmflow", False)
+                    and not swarmflow_config.get("swarmflow_user_enable", False)
+                ),
             })
 
         await _write_off_loop(_persist_session_modes)

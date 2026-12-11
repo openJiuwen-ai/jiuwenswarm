@@ -1,6 +1,7 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
 import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
+import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
 
@@ -90,7 +91,23 @@ export function restoreSessionEquipment(
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
-    sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    // 快照里的专家可能已被删除：目录已加载时按专家是否仍存在分派——存在则按快照
+    // 恢复选择，已删除则写入待解绑意图（见下方 else 分支）。目录未加载
+    // （catalog 为 null，如刚刷新页面）时维持原行为，等输入区目录刷新兜底。
+    const knownCatalog = useAgentCatalogStore.getState().catalog;
+    const expertKnown = !knownCatalog
+      || knownCatalog.some((item) => item.id === agentName || item.runtimePackageName === agentName);
+    if (expertKnown) {
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
+    } else {
+      // 目录已加载但快照引用的专家已被删除：不能停留在 keep——发送契约会省略
+      // agent_template_name，服务端遇到缺失字段会从会话快照回填已删除的专家，
+      // 首条消息直接报错。仅在服务端保留绑定的历史会话（本地从未有过选择记录）
+      // 删除时的级联清理覆盖不到，只能在这里补上待解绑意图：落盘为哨兵活过刷新，
+      // 首条 chat.send 显式携带空串解除挂载，发送成功后由 clearAgentSelectionIntent
+      // 消费回 keep。
+      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'clear' });
+    }
   }
 }
 

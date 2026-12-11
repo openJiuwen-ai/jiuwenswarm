@@ -82,7 +82,9 @@ class RsiModelConfigResolver:
         defaults_loader = self._defaults_loader or _default_models
         zen_loader = self._zen_loader or _default_zen_models
         config = config_loader()
-        defaults = defaults_loader(config)
+        from jiuwenswarm.common.model_config_validation import apply_global_stream_timeouts_to_entries
+
+        defaults = apply_global_stream_timeouts_to_entries(defaults_loader(config), config)
         result: list[tuple[dict[str, Any], int | None]] = []
         seen_names: set[str] = set()
         for index, entry in enumerate(defaults):
@@ -98,7 +100,7 @@ class RsiModelConfigResolver:
             # Zen is an optional cache.  A network/cache failure must not make
             # configured models disappear from an RSI task.
             zen_entries = []
-        for entry in zen_entries or []:
+        for entry in apply_global_stream_timeouts_to_entries(zen_entries or [], config):
             if not isinstance(entry, dict):
                 continue
             model_name = _model_name(entry)

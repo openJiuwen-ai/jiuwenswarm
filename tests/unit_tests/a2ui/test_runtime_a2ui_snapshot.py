@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from jiuwenswarm.agents.harness.common.prompt.prompt_builder import LocalSectionName
 from jiuwenswarm.agents.harness.common.rails.response_prompt_rail import ResponsePromptRail
 from jiuwenswarm.agents.swarm.config_specs import build_member_deep_agent_spec
@@ -30,6 +31,9 @@ class _FakePromptBuilder:
 
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
+
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
 
 
 def test_get_current_a2ui_config_prefers_request_snapshot(monkeypatch) -> None:
@@ -99,7 +103,7 @@ async def test_response_prompt_rail_opens_when_snapshot_enabled(monkeypatch) -> 
     rail.system_prompt_builder = _FakePromptBuilder()
 
     with a2ui_config_source({"a2ui": {"enabled": True, "protocol_version": "0.8"}}):
-        await rail.before_model_call(SimpleNamespace(inputs={"channel": "web"}))
+        await rail.before_model_call(AgentCallbackContext(agent=None, inputs={"channel": "web"}))
 
     assert LocalSectionName.A2UI in rail.system_prompt_builder.sections
 
@@ -116,9 +120,7 @@ async def test_response_prompt_rail_stays_closed_when_snapshot_disabled(
     rail.system_prompt_builder = _FakePromptBuilder()
 
     with a2ui_config_source({"a2ui": {"enabled": False, "protocol_version": "0.8"}}):
-        await rail.before_model_call(
-            SimpleNamespace(inputs={"channel": "web"})
-        )
+        await rail.before_model_call(AgentCallbackContext(agent=None, inputs={"channel": "web"}))
 
     assert LocalSectionName.A2UI not in rail.system_prompt_builder.sections
 

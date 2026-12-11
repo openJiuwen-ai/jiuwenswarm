@@ -24,6 +24,7 @@ import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
+import { createRequestIdGenerator } from './requestId';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -55,7 +56,7 @@ export const PAUSABLE_STREAM_EVENTS = new Set([
   'chat.tool_call', 'chat.tool_result', 'chat.tool_update',
   'chat.reasoning',
   'todo.updated', 'context.compressed', 'context.usage',
-  'chat.subtask_update', 'chat.subagent_activity', 'chat.usage_summary',
+  'chat.subtask_update', 'chat.subagent_activity', 'chat.ptc_activity', 'chat.usage_summary',
 ]);
 
 export interface PauseBufferHook {
@@ -170,7 +171,7 @@ class WebClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private readonly sessionEventGate = createSessionEventGate((event) => {
     this.dispatchEventNow(event);
   });
@@ -1053,9 +1054,7 @@ class WebClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    const stamp = Date.now().toString(36);
-    return `req_${stamp}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(

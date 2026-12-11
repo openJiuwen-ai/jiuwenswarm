@@ -70,6 +70,10 @@ export type SettingItemDefinition =
       optionsFromSource?: boolean;
       placeholderKey?: I18nKey;
       controlSuffix?: ComponentType;
+      /** Revalidate even when the user selects the current value. */
+      allowReselect?: boolean;
+      /** A newer choice may replace an in-flight asynchronous validation. */
+      interactiveWhileSaving?: boolean;
       configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {

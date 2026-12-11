@@ -7,7 +7,6 @@ import { derivePrimaryAction, type DesignerRunPrimaryAction } from './designerLa
 import { findDesignRunProblem } from './designModelsReadiness';
 import { isActiveDesignerRun, designerRunFailureMessage } from './designerRunView';
 import {
-  DESIGNER_LEADER_NODE_ID,
   DESIGNER_NODE_STATUS_COMPLETED,
   DESIGNER_NODE_STATUS_FAILED,
   DESIGNER_NODE_STATUS_PENDING,
@@ -15,7 +14,6 @@ import {
   type AssetRef,
   type DesignerExecutionGraph,
   type DesignerExecutionRun,
-  type DesignerNodeActivity,
   type DesignerNodeState,
 } from './executionGraphTypes';
 
@@ -36,10 +34,7 @@ type DesignerRunStore = {
   boundGraphId: string | null;
   runError: string | null;
   runWarning: string | null;
-  leaderActivity: DesignerNodeActivity | null;
-  leaderActivityTail: string[];
   applyRun: (run: DesignerExecutionRun | null) => void;
-  applyLeaderActivity: (activity: DesignerNodeActivity | null) => void;
   resetForGraph: (graph: DesignerExecutionGraph | null) => void;
   getPrimaryAction: (graph: DesignerExecutionGraph | null) => DesignerRunPrimaryAction;
   advance: (graph: DesignerExecutionGraph) => Promise<void>;
@@ -121,8 +116,6 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
   boundGraphId: null,
   runError: null,
   runWarning: null,
-  leaderActivity: null,
-  leaderActivityTail: [],
 
   applyRun: (run) => {
     const graph = useDesignerStore.getState().domainGraph;
@@ -130,19 +123,12 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
       return;
     }
     const prior = get().run;
-    const leader = run?.node_states?.[DESIGNER_LEADER_NODE_ID];
     const failureMessage = designerRunFailureMessage(run);
     set({
       ...applySnapshot(run, graph),
       // Async LLM/API failures arrive via designer.run.updated after start
       // succeeds — lift them into runError so DesignerPage can toast.
       runError: failureMessage,
-      ...(leader?.activity
-        ? {
-            leaderActivity: leader.activity,
-            leaderActivityTail: leader.activity_tail || [],
-          }
-        : {}),
     });
     clearPoll();
     if (run && isActiveDesignerRun(run.status)) {
@@ -177,22 +163,6 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
     }
   },
 
-  applyLeaderActivity: (activity) => {
-    if (!activity) {
-      set({ leaderActivity: null, leaderActivityTail: [] });
-      return;
-    }
-    const line = [activity.tool, activity.text].filter(Boolean).join(' · ') || activity.text;
-    set((state) => {
-      const tail = [...state.leaderActivityTail];
-      if (line && tail[tail.length - 1] !== line) tail.push(line);
-      return {
-        leaderActivity: activity,
-        leaderActivityTail: tail.slice(-8),
-      };
-    });
-  },
-
   resetForGraph: (graph) => {
     clearPoll();
     if (!graph || graph.nodes.length === 0 || isDesignerPreviewGraph(graph)) {
@@ -201,8 +171,6 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
         boundGraphId: graph?.graph_id ?? null,
         runError: null,
         runWarning: null,
-        leaderActivity: null,
-        leaderActivityTail: [],
       });
       return;
     }
@@ -215,8 +183,6 @@ export const useDesignerRunStore = create<DesignerRunStore>((set, get) => ({
       boundGraphId: graph.graph_id,
       runError: null,
       runWarning: null,
-      leaderActivity: null,
-      leaderActivityTail: [],
     });
     void designerGraphClient
       .getRun({ graphId: graph.graph_id })
@@ -469,17 +435,6 @@ export function bindDesignerRuntime(): () => void {
     const run = (payload as { run?: DesignerExecutionRun }).run;
     if (matches(run)) useDesignerRunStore.getState().applyRun(run as DesignerExecutionRun);
   });
-  const offLeader = webClient.on('designer.leader.activity', ({ payload }) => {
-    const activity = (payload as { activity?: DesignerNodeActivity }).activity ?? (payload as DesignerNodeActivity);
-    if (activity && typeof activity === 'object') {
-      useDesignerRunStore.getState().applyLeaderActivity({
-        kind: String(activity.kind || 'stage'),
-        text: String(activity.text || ''),
-        tool: activity.tool ? String(activity.tool) : undefined,
-        at: typeof activity.at === 'number' ? activity.at : Date.now(),
-      });
-    }
-  });
   const offGraph = webClient.on('designer.graph.updated', ({ payload }) => {
     const graph = (payload as { graph?: DesignerExecutionGraph }).graph;
     const current = useDesignerStore.getState().domainGraph;
@@ -489,7 +444,6 @@ export function bindDesignerRuntime(): () => void {
   unbindRuntime = () => {
     offRun();
     offNode();
-    offLeader();
     offGraph();
     clearPoll();
     if (typeof document !== 'undefined') {
@@ -507,19 +461,4 @@ export function bindDesignerRuntime(): () => void {
     .getState()
     .reconcile(useDesignerStore.getState().domainGraph);
   return unbindRuntime;
-}
-
-export function selectLeaderPeek(state: {
-  nodeStates: Record<string, DesignerNodeState>;
-  leaderActivity: DesignerNodeActivity | null;
-  leaderActivityTail: string[];
-}): Pick<DesignerNodeState, 'activity' | 'activity_tail'> | null {
-  const fromRun = state.nodeStates[DESIGNER_LEADER_NODE_ID];
-  if (fromRun?.activity || (fromRun?.activity_tail && fromRun.activity_tail.length > 0)) {
-    return { activity: fromRun.activity, activity_tail: fromRun.activity_tail };
-  }
-  if (state.leaderActivity || state.leaderActivityTail.length > 0) {
-    return { activity: state.leaderActivity || undefined, activity_tail: state.leaderActivityTail };
-  }
-  return null;
 }

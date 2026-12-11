@@ -333,6 +333,19 @@ test('saving capacity back to its original value still protects it from an older
 for (const operation of ['setEnabled', 'setMasterEnabled', 'setAgentUseEnabled']) {
   test(`${operation} keeps a capacity save completed while status is pending`, async (context) => {
     const config = prepareStore(context);
+    if (operation === 'setMasterEnabled') {
+      assert.equal(initialState.config.master_enabled, true);
+      assert.equal(initialState.config.collection_enabled, true);
+      assert.equal(initialState.config.agent_use_enabled, false);
+      usePersonalContextStore.setState({ config: { ...initialState.config } });
+      const first = deferred();
+      pcApi.setMasterEnabled = () => first.promise;
+      const pending = usePersonalContextStore.getState().setMasterEnabled(true);
+      assert.equal(usePersonalContextStore.getState().config.agent_use_enabled, false);
+      first.resolve({ ...config, agent_use_enabled: false });
+      await pending;
+      assert.equal(usePersonalContextStore.getState().config.agent_use_enabled, false);
+    }
     const status = deferred();
     const statusRequested = deferred();
     pcApi.startRuntime = async () => ({ ...config, collection_enabled: true });
@@ -341,6 +354,7 @@ for (const operation of ['setEnabled', 'setMasterEnabled', 'setAgentUseEnabled']
     pcApi.patchConfig = async (patch) => ({ ...config, ...patch });
     pcApi.getStatus = () => { statusRequested.resolve(); return status.promise; };
     const pending = usePersonalContextStore.getState()[operation](true);
+    if (operation === 'setMasterEnabled') assert.equal(usePersonalContextStore.getState().config.agent_use_enabled, true);
     await statusRequested.promise;
     await usePersonalContextStore.getState().setMaxContextSize(25);
     status.resolve({ state: 'CONFIGURED' });

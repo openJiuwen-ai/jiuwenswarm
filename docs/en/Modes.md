@@ -106,6 +106,8 @@ set; the cross-layer contract test is
 
 ## Switching Modes
 
+The commands below retain their channel-specific behavior. In TUI, `/mode` changes the role or plan state within the current work/code environment. Use `/new --work` or `/new --code [directory]` for a different environment; the original session remains available through `/resume`.
+
 Use the following commands during a channel conversation:
 
 ```

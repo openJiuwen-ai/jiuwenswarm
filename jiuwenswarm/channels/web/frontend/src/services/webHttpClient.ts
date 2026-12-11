@@ -14,6 +14,7 @@ import { isEnterprise } from '../edition';
 import i18n from '../i18n';
 import { buildRuntimeIdentityHeaders } from './runtimeScope';
 import { createSessionEventGate } from './sessionEventGate';
+import { createRequestIdGenerator } from './requestId';
 import { PauseBufferHook, PAUSABLE_STREAM_EVENTS } from './webClient';
 import { withExpertUiLanguage } from './expertUiLanguage';
 import { withSwarmChatSurface } from './swarmChatSurface';
@@ -128,6 +129,13 @@ interface RouteRow {
 }
 
 const ROUTES: Record<string, RouteRow> = {
+  'marketplace.auth_mode': { verb: 'GET', path: '/marketplace/auth-mode', kind: 'unary' },
+  'assets.publish.describe': { verb: 'POST', path: '/marketplace/asset-publish/describe', kind: 'unary' },
+  'assets.publish.prepare': { verb: 'POST', path: '/marketplace/asset-publish/prepare', kind: 'unary' },
+  'assets.publish.commit': { verb: 'POST', path: '/marketplace/asset-publish/commit', kind: 'unary' },
+  'assets.publish.status': { verb: 'POST', path: '/marketplace/asset-publish/status', kind: 'unary' },
+  'assets.publish.records': { verb: 'POST', path: '/marketplace/asset-publish/records', kind: 'unary' },
+  'assets.publish.local_status': { verb: 'POST', path: '/marketplace/asset-publish/local-status', kind: 'unary' },
   'media.persist': { verb: 'POST', path: '/sessions/{session_id}/media', kind: 'unary' },
   'media.discard': { verb: 'DELETE', path: '/sessions/{session_id}/media', kind: 'unary' },
   // session.assets.remove 暂不提供 HTTP。 gateway中 DELETE 一条因协议枚举缺失不可达
@@ -169,6 +177,29 @@ const ROUTES: Record<string, RouteRow> = {
     path: '/sessions/{session_id}/actions/selection',
     kind: 'unary',
   },
+  // 企业 HTTP：缺此行会在客户端直接 METHOD_NOT_FOUND，切回会话时读不到推荐词。
+  'prompt_suggestion.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/prompt-suggestions',
+    kind: 'unary',
+  },
+  'prompt_suggestion.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/prompt-suggestions/events',
+    kind: 'unary',
+  },
+  // 企业 HTTP：缺这些行时欢迎页话题卡片 / 设置页模型配置会在发请求前 METHOD_NOT_FOUND。
+  'topic_starters.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/topic-starters',
+    kind: 'unary',
+  },
+  'topic_starters.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/topic-starters/events',
+    kind: 'unary',
+  },
+  // status / select_model 不走企业 HTTP：个人版设置页走 WebSocket；企业模型用模板 id。
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },
@@ -176,6 +207,11 @@ const ROUTES: Record<string, RouteRow> = {
   // SwarmFlow 人工轮回复：企业 HTTP 传输层的北向路由，缺行会在客户端直接抛
   // METHOD_NOT_FOUND（兜底文案"请求失败"），请求根本到不了网关。
   'chat.swarmflow_reply': { verb: 'POST', path: '/chat/{session_id}/actions/swarmflow-reply', kind: 'unary' },
+  // SwarmFlow 运行控制（详情面板任务进度的暂停/恢复/停止）：同上，缺行在客户端
+  // 直接 METHOD_NOT_FOUND，请求到不了网关；网关侧 rest_map 已有对应三条路由。
+  'swarmflow.pause': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/pause', kind: 'unary' },
+  'swarmflow.resume': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/resume', kind: 'unary' },
+  'swarmflow.stop': { verb: 'POST', path: '/sessions/{session_id}/swarmflow/actions/stop', kind: 'unary' },
   'config.get': { verb: 'GET', path: '/config', kind: 'unary' },
   'models.list': { verb: 'GET', path: '/models', kind: 'unary' },
   'a2a.outbound.list': { verb: 'GET', path: '/a2a/outbound/agents', kind: 'unary' },
@@ -246,6 +282,7 @@ const ROUTES: Record<string, RouteRow> = {
   'mcp.disconnect': { verb: 'POST', path: '/mcp/actions/disconnect', kind: 'unary' },
   'mcp.register_custom': { verb: 'POST', path: '/mcp/actions/register-custom', kind: 'unary' },
   'mcp.delete_custom': { verb: 'POST', path: '/mcp/actions/delete-custom', kind: 'unary' },
+  'mcp.import_local': { verb: 'POST', path: '/mcp/actions/import-local', kind: 'unary' },
   'mcp.save_credentials': { verb: 'POST', path: '/mcp/actions/save-credentials', kind: 'unary' },
   'skills.marketplace.list': { verb: 'GET', path: '/skills/marketplace', kind: 'unary' },
   'skills.marketplace.add': { verb: 'POST', path: '/skills/marketplace', kind: 'unary' },
@@ -709,7 +746,7 @@ export class WebHttpClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private streamEventFilter: ((event: WsEvent) => boolean) | null = null;
   private pauseBufferHook: PauseBufferHook | null = null;
   private readonly sessionEventGate = createSessionEventGate((event) => {
@@ -912,8 +949,9 @@ export class WebHttpClient {
       if (method === 'chat.interrupt' && chatSessionId) {
         this.pendingInterrupts.set(chatSessionId, requestId);
       }
+      const assetPublishing = method.startsWith('assets.publish.') || method === 'marketplace.auth_mode';
       const headers: Record<string, string> = {
-        ...this.identityHeaders(requestId, params ?? {}),
+        ...this.identityHeaders(requestId, params ?? {}, !assetPublishing),
         Accept: assembled.kind === 'unary' ? 'application/json' : 'text/event-stream',
       };
       if (assembled.jsonBody) {
@@ -983,6 +1021,9 @@ export class WebHttpClient {
       }
 
       window.clearTimeout(timeoutId);
+      if (method === 'marketplace.auth_mode' && response.status === 404) {
+        throw this.createWebError(i18n.t('network.requestFailed'), 'METHOD_NOT_FOUND', requestId);
+      }
       const payload = await this.readUnaryPayload(response, requestId);
       this.inflight.delete(requestId);
       // chat.send 在拿到响应前已登记 sseInflight。非 SSE 响应走 unary 时
@@ -1225,6 +1266,27 @@ export class WebHttpClient {
               void this.interruptChat(sessionId);
             }, 0);
           }
+          // 回复流已接通后又异常断开时补一条错误气泡。刷新/关页不提示；
+          // 尚未 runtime.accepted 时由 sendMessage 的失败分支提示，避免两条。
+          // 已有 chat.error 时不再补。必须先于 processing_status(false)，
+          // 这样收尾不会清掉本轮失败标记。
+          if (
+            !sawChatError &&
+            !shouldSkipEnterpriseAutoInterrupt() &&
+            !this.runtimeAckPending.has(requestId)
+          ) {
+            this.dispatchEvent({
+              type: 'event',
+              event: 'chat.error',
+              request_id: requestId,
+              payload: {
+                session_id: sessionId,
+                request_id: requestId,
+                error: i18n.t('network.connectionClosed'),
+                code: 'HTTP_ABNORMAL_EOF',
+              },
+            });
+          }
           this.dispatchEvent({
             type: 'event',
             event: 'chat.processing_status',
@@ -1357,9 +1419,10 @@ export class WebHttpClient {
 
   private identityHeaders(
     requestId: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    includeFederationToken = true,
   ): Record<string, string> {
-    return buildRuntimeIdentityHeaders(requestId, params);
+    return buildRuntimeIdentityHeaders(requestId, params, undefined, includeFederationToken);
   }
 
   private authenticatedFetch(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
@@ -1409,7 +1472,6 @@ export class WebHttpClient {
       getGatewayHttpBase(),
       `/sessions/${encodeURIComponent(sessionId)}/live`,
     );
-    let connectedOnce = false;
     while (!controller.signal.aborted && generation === this.sessionLiveGeneration) {
       const requestId = this.generateRequestId();
       let latestProcessing: boolean | null = null;
@@ -1427,13 +1489,9 @@ export class WebHttpClient {
           throw new Error('session live failed');
         }
         setTeamSessionLive(sessionId, true);
-        if (connectedOnce) {
-          // Live SSE reconnects independently of the control connection. Read
-          // the current execution so a missed start cannot leave it behind the
-          // previous round's settlement barrier. Never resubmit chat input.
-          void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
-        }
-        connectedOnce = true;
+        // 订上或重连时用服务端 is_processing 校正本地标志。切走会漏掉
+        // processing_status，工具仍在跑时应保持 true，回答结束后才变 false。
+        void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1469,20 +1527,41 @@ export class WebHttpClient {
     }
   }
 
+  private applyProcessingFromMetadata(sessionId: string, metadata: Record<string, unknown>): void {
+    const runtime = isRecord(metadata) ? metadata.runtime : undefined;
+    const processing = isRecord(runtime) && typeof runtime.is_processing === 'boolean'
+      ? runtime.is_processing
+      : (typeof metadata.is_processing === 'boolean' ? metadata.is_processing : null);
+    if (typeof processing !== 'boolean') return;
+    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        is_processing: processing,
+        runtime_recovery_revision: turnRevision,
+      },
+    });
+  }
+
   private async recoverSessionLive(
     sessionId: string,
     controller: AbortController,
     generation: number,
   ): Promise<void> {
+    let latest: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
       const metadata = await this.request<Record<string, unknown>>(
         'session.get_metadata', { session_id: sessionId }, { signal: controller.signal },
       );
-      const runtime = isRecord(metadata) ? metadata.runtime : undefined;
-      if (!isRecord(runtime) || runtime.recovery_pending !== true) return;
+      latest = isRecord(metadata) ? metadata : null;
+      const runtime = latest ? latest.runtime : undefined;
+      if (!isRecord(runtime) || runtime.recovery_pending !== true) break;
       if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
     }
+    if (latest) this.applyProcessingFromMetadata(sessionId, latest);
   }
 
   /** 把定时任务监听流上的帧送进现有 chat.* 处理。 */
@@ -1653,8 +1732,7 @@ export class WebHttpClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    return `req_${Date.now().toString(36)}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(

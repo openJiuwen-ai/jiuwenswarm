@@ -6,6 +6,7 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from agent_gateway.channel_manager.web.media.normalizer import (
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
     empty_task_file_query,  # noqa: F401 -- pytest fixture
     RecordingChannel,
+    receipted_agent_client, until,
     agent_client as make_agent_client,
 )
 
@@ -54,8 +56,12 @@ def _isolate_video_mode_environment(monkeypatch) -> None:
         "DOUBAO_REALTIME_URL",
         "DOUBAO_REALTIME_MODEL",
         "DOUBAO_REALTIME_VOICE",
+        "VLLM_OMNI_REALTIME_URL",
+        "VLLM_OMNI_MODEL_NAME",
+        "VLLM_OMNI_API_KEY",
         "VIDEO_DUPLEX_REPLY_LANGUAGE",
     ):
+        monkeypatch.setenv(name, "")
         monkeypatch.delenv(name, raising=False)
 
 
@@ -103,7 +109,8 @@ def test_unconfigured_duplex_settings_do_not_prefill_models_or_endpoints(monkeyp
     payload = settings.settings_payload(enabled=True)
     values = payload["values"]
     assert payload["defaults"] == settings.FIELD_DEFAULTS
-    assert all(payload["defaults"].values())
+    assert all(value for key, value in payload["defaults"].items() if not key.startswith("vllm_omni_ws_"))
+    assert all(value == "" for key, value in payload["defaults"].items() if key.startswith("vllm_omni_ws_"))
     assert values["video_live_provider"] == "qwen_omni"
     assert not any(key.startswith("voice_") for key in values)
     assert values["reply_language"] == "match"
@@ -169,33 +176,8 @@ def test_plugin_settings_clear_secrets_removes_persisted_secret(
     assert settings.settings_payload(enabled=True)["configured_secret_lengths"] == {}
 
 
-class FakeChannel:
-    request = RecordingChannel.request
-
-    def __init__(self) -> None:
-        self.handlers = {}
-        self.local_only = set()
-        self.responses = []
-        self.events = []
-        self.registration_options = {}
-        self.manager = None
-        self.dispatched = []
-
-    def register_method(self, method, handler, **kwargs) -> None:
-        self.handlers[method] = handler
-        self.registration_options[method] = kwargs
-        if kwargs.get("local_only"):
-            self.local_only.add(method)
-
-    async def send_response(self, ws, req_id, **response) -> None:
-        self.responses.append((req_id, response))
-
-    async def send_event(self, ws, event, payload) -> None:
-        self.events.append((event, payload))
-
-
-def _video_channel(agent_client=None) -> FakeChannel:
-    channel = FakeChannel()
+def _video_channel(agent_client=None) -> RecordingChannel:
+    channel = RecordingChannel()
     channel.manager = video_live.register_video_live_handler(
         channel,
         agent_client=agent_client,
@@ -204,15 +186,9 @@ def _video_channel(agent_client=None) -> FakeChannel:
     return channel
 
 
-async def _wait_for_event(channel: FakeChannel, event_name: str) -> dict:
-    async def find_event() -> dict:
-        while True:
-            for event, payload in channel.events:
-                if event == event_name:
-                    return payload
-            await asyncio.sleep(0.01)
-
-    return await asyncio.wait_for(find_event(), timeout=1)
+async def _wait_for_event(channel: RecordingChannel, event_name: str) -> dict:
+    await until(lambda: any(event == event_name for event, _ in channel.events), timeout=1, interval=0.01)
+    return next(payload for event, payload in channel.events if event == event_name)
 
 
 @pytest.mark.asyncio
@@ -894,23 +870,10 @@ def test_jsonl_appends_are_atomic_across_threads(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_execute_core_agent_uses_unary_content_without_custom_wrapper(monkeypatch) -> None:
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "zh-CN")
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            return SimpleNamespace(
-                ok=True,
-                payload={"content": "香港今天有骤雨，外出建议带伞。"},
-            )
+    client, requests = receipted_agent_client("香港今天有骤雨，外出建议带伞。")
 
     result = await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="香港今天天气如何？",
         query="香港今日天气",
         visual_context="室内画面",
@@ -990,34 +953,19 @@ def test_present_core_agent_result_rejects_unsafe_brief(unsafe_brief: str) -> No
 
 @pytest.mark.asyncio
 async def test_execute_core_agent_extracts_generated_brief_protocol() -> None:
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            prompt = envelope.params["query"]
-            assert "[[JIUWEN_BRIEF_BEGIN]]" in prompt
-            content = (
-                "已完成完整任务。\n"
-                "[[JIUWEN_BRIEF_BEGIN]]\n"
-                "任务已完成，结果已经显示。\n"
-                "[[JIUWEN_BRIEF_END]]"
-            )
-            return SimpleNamespace(ok=True, payload={"content": content})
+    client, requests = receipted_agent_client(
+        "已完成完整任务。\n[[JIUWEN_BRIEF_BEGIN]]\n任务已完成，结果已经显示。\n[[JIUWEN_BRIEF_END]]"
+    )
 
     result = await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="执行任务",
         query="执行任务",
         visual_context="",
         search_session_id="brief-session",
     )
 
+    assert "[[JIUWEN_BRIEF_BEGIN]]" in requests[0].params["query"]
     assert result["answer"] == "已完成完整任务。"
     assert result["display_result"] == result["answer"]
     assert result["raw_answer_chars"] > len(result["answer"])
@@ -1304,17 +1252,7 @@ def test_explicit_english_tool_language_ignores_chinese_preferred(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None:
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            return SimpleNamespace(ok=True, payload={"content": "Hong Kong is about 30 C and cloudy."})
+    client, requests = receipted_agent_client("Hong Kong is about 30 C and cloudy.")
 
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "en")
     monkeypatch.setattr(
@@ -1322,7 +1260,7 @@ async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None
         lambda: {"preferred_language": "zh"},
     )
     await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="What's the weather in Hong Kong today?",
         query="Hong Kong weather today",
         visual_context="indoor",
@@ -1565,7 +1503,6 @@ TOOL_CALL = {**THINKING, "seq": 2, "kind": "tool_call", "summary": "screenshot()
 @pytest.mark.parametrize("source", ["ask_user_interrupt", "permission_interrupt", "confirm_interrupt"])
 async def test_recovered_task_card_follows_original_runtime(tmp_path, monkeypatch, source):
     from unittest.mock import AsyncMock
-    from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
     from jiuwenswarm.extensions.video_duplex.backend import task_adapter
     from jiuwenswarm.extensions.video_duplex.backend.tasks import service as module
     from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
@@ -1698,7 +1635,7 @@ def test_pending_result_remains_pending_in_native_receipt():
     assert progress["tool_payload"]["status"] == "pending"
 
 
-@pytest.mark.parametrize("provider", ["qwen_omni", "doubao"])
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao", "vllm_omni_ws"])
 def test_catalogue_selection_uses_latest_connection_without_copying_secrets(monkeypatch, tmp_path, provider):
     from jiuwenswarm.common.multimodal_store import MultimodalStore
     model = {"purpose": "realtime", "connection": {
@@ -1713,7 +1650,7 @@ def test_catalogue_selection_uses_latest_connection_without_copying_secrets(monk
     assert settings.realtime_provider() == provider
     model["connection"]["model_name"] = "model-v2"
     payload = settings.settings_payload(enabled=True)
-    prefix = "doubao" if provider == "doubao" else "qwen_omni"
+    prefix = {"doubao": "doubao", "qwen_omni": "qwen_omni", "vllm_omni_ws": "vllm_omni"}[provider]
     assert payload["values"][prefix + "_model"] == "model-v2"
     assert payload["values"][prefix + "_api_key"] == ""
 
@@ -1773,3 +1710,78 @@ async def test_video_config_returns_structured_error_when_selected_model_is_dele
     monkeypatch.setattr(settings, "realtime_provider", deleted)
     await channel.handlers["video.realtime.config"](object(), "deleted-config", {}, "web-session")
     assert channel.responses[-1][1]["code"] == "VIDEO_CONFIG_ERROR"
+
+
+@pytest.mark.parametrize("error_code", ["MM_MODEL_NOT_FOUND", "MM_CONFIG_READ_FAILED"])
+async def test_plugin_settings_reject_catalogue_errors_without_changing_selection(monkeypatch, tmp_path, error_code):
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+
+    def fail_read(_store, _model_id):
+        raise MultimodalError(error_code)
+
+    monkeypatch.setattr(MultimodalStore, "read", fail_read)
+    monkeypatch.setenv("VIDEO_REALTIME_MODEL_ID", "mm_existing")
+    env_file = tmp_path / ".env"
+    original = 'VIDEO_REALTIME_MODEL_ID="mm_existing"\n'
+    env_file.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
+    channel = RecordingChannel()
+    plugin = VideoDuplexApplicationPlugin(video_live)
+    plugin.bind_web_channel(channel, SimpleNamespace(
+        require_agent_client=make_agent_client,
+        normalize_media_attachments=None,
+    ))
+    try:
+        await channel.handlers["video.duplex.settings.update"](
+            object(), "invalid-model", {"values": {"realtime_model_id": "mm_missing"}}, "web",
+        )
+        response = channel.responses[-1][1]
+        assert response["ok"] is False
+        assert response["code"] == "BAD_REQUEST"
+        assert response["payload"]["code"] == error_code
+        assert response["payload"]["detail_key"] == f"settingsPanel.multimodal.errors.{error_code}"
+        assert env_file.read_text(encoding="utf-8") == original
+        assert os.environ["VIDEO_REALTIME_MODEL_ID"] == "mm_existing"
+    finally:
+        await plugin.shutdown()
+
+
+async def test_vllm_config_returns_single_use_media_ticket_without_upstream_credentials(monkeypatch):
+    monkeypatch.setenv("VIDEO_LIVE_MODE", "realtime")
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "vllm_omni_ws")
+    monkeypatch.setenv("VLLM_OMNI_REALTIME_URL", "ws://private-service/v1/duplex")
+    monkeypatch.setenv("VLLM_OMNI_MODEL_NAME", "served-model")
+    monkeypatch.setenv("VLLM_OMNI_API_KEY", "test-key")
+    channel = _video_channel()
+    await channel.handlers["video.realtime.config"](object(), "config", {"search_session_id": "voice"}, "web")
+    payload = channel.responses[-1][1]["payload"]
+    assert payload["url"].startswith("/ws/video/vllm-omni?ticket=")
+    assert payload["model"] == "served-model" and payload["provider"] == "vllm_omni_ws"
+    assert payload["tools"] == []
+    assert "private-service" not in json.dumps(payload) and "test-key" not in json.dumps(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao", "vllm_omni_ws"])
+async def test_browser_tool_rpc_uses_only_the_selected_transport(monkeypatch, provider):
+    from unittest.mock import AsyncMock
+
+    channel = _video_channel(SimpleNamespace(send_request=AsyncMock()))
+    channel.manager.start = AsyncMock(return_value={"id": "job", "status": "queued"})
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", provider)
+    monkeypatch.setattr(video_live, "_video_live_mode", lambda: "realtime")
+    monkeypatch.setattr(video_live, "_append_video_event_log", lambda event: None)
+    await channel.handlers["video.qwen.tool"](object(), "r", {
+        "name": "jiuwen_delegate", "call_id": "source-call", "arguments": {"task": "measure temperature"},
+        "question": "measure temperature", "search_session_id": "recording", "turn_id": "turn",
+    }, "web-session")
+    receipt = channel.responses[-1][1]
+    if provider == "vllm_omni_ws":
+        assert not receipt["ok"]
+        channel.manager.start.assert_not_awaited()
+    else:
+        assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
+        assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
+        assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"

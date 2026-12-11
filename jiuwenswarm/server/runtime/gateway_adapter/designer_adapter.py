@@ -365,7 +365,11 @@ def sync_design_display_name(project: Any) -> Any:
                 renamed = project_store.rename_project(project_id, renamed_name)
                 if renamed is not None:
                     return renamed
-            except (project_store.ProjectNameConflict, ValueError):
+            except (
+                project_store.ProjectDirConflict,
+                project_store.ProjectNameConflict,
+                ValueError,
+            ):
                 logger.debug(
                     "Design project %s kept its name; %r is taken",
                     project_id,

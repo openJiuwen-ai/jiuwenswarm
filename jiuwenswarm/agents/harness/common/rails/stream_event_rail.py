@@ -79,7 +79,7 @@ from jiuwenswarm.common.tool_display import (
 )
 from jiuwenswarm.common.context_window import resolve_context_window_tokens
 from jiuwenswarm.common.utils import logger
-from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
+from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend, todo_storage_lock
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
 _CALL_GOAL_TOOL_NAMES = frozenset({"bash", "task_tool", "subagent_spawn", "subagent_send_input"})
@@ -1713,7 +1713,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 OutputSchema(
                     type="todo.updated",
                     index=0,
-                    payload={"todos": todos},
+                    payload={"todos": todos, "session_id": session_id},
                 )
             )
         except Exception:
@@ -1725,6 +1725,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         Avoids Runner.resource_mgr: subagents register their own tools there and
         overwrite the main agent's entry, causing load_todos to read from the wrong
         workspace path.  deep_config.workspace is fixed at main-agent init time.
+
+        Pass the same host ``todo_storage_lock`` as TaskPlanningRail so sandbox
+        backends without conditional writes can still construct the reader.
         """
         if self._main_todo_tool is not None:
             return self._main_todo_tool
@@ -1744,6 +1747,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 language=language,
                 agent_id=da.card.id,
                 operation=getattr(deep_config, "sys_operation", None),
+                storage_lock=todo_storage_lock,
             )
             return self._main_todo_tool
         except Exception as exc:

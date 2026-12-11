@@ -12,10 +12,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
+from jiuwenswarm.common.moa_config import DEFAULT_REFERENCE_MAX_TOKENS
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
@@ -243,7 +244,9 @@ async def test_moa_output_consumer_owns_and_closes_progress(monkeypatch, close_e
     reader_stopped = asyncio.Event()
     close_output = AsyncMock()
 
-    async def respond(messages, tools):
+    async def respond(messages, *, tools, max_tokens, tracer_record_data):
+        assert max_tokens == DEFAULT_REFERENCE_MAX_TOKENS
+        assert callable(tracer_record_data)
         await release.wait()
         return "answer"
 
@@ -280,7 +283,9 @@ async def test_moa_output_consumer_owns_and_closes_progress(monkeypatch, close_e
         events = _payload_events([chunk async for chunk in stream])
         assert any(event.get("event_type") == "chat.final" and event.get("content") == "answer" for event in events)
         assert not any(event.get("event_type") == "chat.error" for event in events)
-    original.invoke.assert_awaited_once_with(messages=[], tools=None)
+    original.invoke.assert_awaited_once_with(
+        messages=[], tools=None, max_tokens=DEFAULT_REFERENCE_MAX_TOKENS, tracer_record_data=ANY,
+    )
     close_output.assert_awaited_once()
     assert reader_stopped.is_set()
     assert mailbox.closed and progress.mailbox is None

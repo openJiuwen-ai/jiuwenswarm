@@ -233,7 +233,9 @@ sudo env \
 `run_docker.sh` skips the management-API TCP port mapping under UDS mode and
 bind-mounts the host socket directory into the container; **the proxy port
 `${JIUWENBOX_PROXY_PORT:-8322}` is still mapped as TCP** because the
-Inference Privacy Proxy is an independent TCP listener.
+Inference Privacy Proxy is an independent TCP listener. Both TCP ports bind to
+`127.0.0.1` by default. Set `JIUWENBOX_HOST_BIND_IP=0.0.0.0` only for an
+intentional remote deployment, and enable `JIUWENBOX_API_TOKEN` in that case.
 
 Reach the server:
 
@@ -251,8 +253,9 @@ UDS-related env vars:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
+| `JIUWENBOX_HOST_BIND_IP` | `127.0.0.1` | Host address used by `run_docker.sh` for both published TCP ports. Set `0.0.0.0` explicitly for remote access and configure `JIUWENBOX_API_TOKEN`; do not expose an unauthenticated management API on an untrusted network. |
 | `JIUWENBOX_LISTEN` | `http://<HTTP_IP_ADDRESS>:<PORT>` | Management API listen URI; accepts `http://host:port` or `unix:///abs/socket/path`. |
-| `JIUWENBOX_UDS_MODE` | `0666` | UDS socket file permissions (octal string). The Docker default is permissive so a non-root host user can connect; for multi-tenant / hardened deployments set `0660` and pass `docker run --user $(id -u):$(id -g)`. |
+| `JIUWENBOX_UDS_MODE` | `0600` | UDS socket file permissions (octal string). Default is owner-only. To let another uid connect, set a wider mode (for example `0660`) and align the server uid/gid with `docker run --user $(id -u):$(id -g)`. |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | Container-side mount point; must match the directory in `JIUWENBOX_LISTEN`'s socket path. |
 
@@ -823,7 +826,7 @@ sandbox:
 
 Under this mode agent-server **does not** try to spawn jiuwenbox, and `sandbox.policy_file` has **no effect** (the policy is whatever you passed to `jiuwenbox-server` via `JIUWENBOX_DEFAULT_POLICY_PATH`). See [`Start The Server`](#start-the-server) and [`Unix Domain Socket Deployment`](#unix-domain-socket-deployment) above for how to start jiuwenbox-server in TCP or UDS mode.
 
-For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `HEARTBEAT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
+For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
 
 
 ## Remote MCP

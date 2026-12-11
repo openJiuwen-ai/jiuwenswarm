@@ -31,22 +31,38 @@ export function RealtimeModelDialog({ initialConnection, extension, titleKey, sa
         setError('');
       },
     },
-    ...(['api_base', 'api_key', 'model_name', 'voice'] as const).map((field): FormItem<MultimodalConnection> => ({
-      name: field, label: t(`settingsPanel.realtimeModel.${field}`), component: 'input',
-      type: field === 'api_key' ? 'password' : 'text', required: field !== 'voice',
-      onChange: (value) => { onDraftChange({ ...form.getValues(), [field]: value }); setError(''); },
-    })),
+    ...(['api_base', 'api_key', 'model_name', 'voice'] as const)
+      .filter((field) => connection.provider !== 'vllm_omni_ws' || field !== 'voice')
+      .map((field): FormItem<MultimodalConnection> => ({
+        name: field, label: t(`settingsPanel.realtimeModel.${field}`), component: 'input',
+        type: field === 'api_key' ? 'password' : 'text',
+        required: field !== 'voice' && !(field === 'api_key' && connection.provider === 'vllm_omni_ws'),
+        onChange: (value) => { onDraftChange({ ...form.getValues(), [field]: value }); setError(''); },
+      })),
   ];
-  const save = () => persist(() => saveConnection(form.getValues()));
+  const save = () => {
+    setError('');
+    const nextConnection = form.getValues();
+    // Validate metadata before saving disables the fields and clears their errors.
+    if (nextConnection.model_name.trim()) extension.onModelNameCommit(nextConnection.model_name);
+    const metadataValid = extension.validate();
+    const connectionValid = form.validate().valid;
+    if (!metadataValid || !connectionValid) return;
+    return persist(() => saveConnection(nextConnection));
+  };
   return <>
   <FormDialog open title={t(titleKey)} onCancel={requestClose} dialogClassName="settings-model-dialog"
     testIdPrefix="settings-realtime-model-dialog"
     confirmLabel={t('common.save')} cancelLabel={t('common.cancel')}
     onConfirm={() => void save()} submitting={saving} confirmLoading={saving}
-    confirmDisabled={!connection.api_base.trim() || !connection.model_name.trim() || !connection.api_key.trim()}
     status={error ? <div role="alert">{error}</div> : undefined}>
     {extension.render(saving)}
     <Form form={form} items={fields} disabled={saving} showOptional={false}
+      rules={{
+        api_base: [{ validator: (value) => String(value ?? '').trim() ? undefined : t('config.modelList.apiBaseRequired') }],
+        api_key: [{ validator: (value) => connection.provider === 'vllm_omni_ws' || String(value ?? '').trim() ? undefined : t('config.modelList.apiKeyRequired') }],
+        model_name: [{ validator: (value) => String(value ?? '').trim() ? undefined : t('config.modelList.modelNameRequired') }],
+      }}
       optionalText={t('common.optional')} testIdPrefix="settings-realtime-connection" />
     {extension.renderDisplayName(saving)}
   </FormDialog>

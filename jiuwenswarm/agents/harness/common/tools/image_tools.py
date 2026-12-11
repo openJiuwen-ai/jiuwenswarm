@@ -15,6 +15,7 @@ from openjiuwen.core.runner import Runner
 import requests
 
 from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.agents.harness.common.tools import gen_toolkits
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
     apply_image_gen_model_config_from_yaml,
     apply_vision_model_config_from_yaml,
@@ -383,8 +384,13 @@ async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", q
     if provider in ("DashScope", "dashscope"):
         provider = "OpenAI"
         endpoint_profile = endpoint_profile or "dashscope"
+    elif provider.lower() == "openai" and not endpoint_profile:
+        if gen_toolkits.backend_from_protocol("", api_base) == gen_toolkits.DASHSCOPE:
+            endpoint_profile = "dashscope"
 
     try:
+        if endpoint_profile == "dashscope":
+            api_base = gen_toolkits.dashscope_generation_base(api_base)
         _mcc_kwargs: dict[str, Any] = dict(
             client_id="image_gen_client",
             client_provider=provider,

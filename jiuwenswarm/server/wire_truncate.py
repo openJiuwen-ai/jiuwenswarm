@@ -80,6 +80,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.tool_result",
         "chat.subtask_update",
         "chat.subagent_activity",
+        "chat.ptc_activity",
         "chat.usage_summary",
         "chat.file",
         "chat.ask_user_question",

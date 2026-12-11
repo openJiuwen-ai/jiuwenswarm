@@ -1760,6 +1760,25 @@ async def test_pause_session_runtime_refuses_round_outside_fence(
 
 
 @pytest.mark.asyncio
+async def test_active_round_request_id_tracks_admitted_round() -> None:
+    """The pause-fence snapshot accessor reads the admitted round id only.
+
+    Callers pin this id into a pause fence at snapshot time; it must be None
+    before admission and after release, and never read at the fence decision
+    point itself.
+    """
+    manager = _TeamManagerHarness()
+
+    assert manager.active_round_request_id("sess-1") is None
+
+    manager.begin_round("sess-1", "req-mailbox-round", terminal_armed=True)
+    assert manager.active_round_request_id("sess-1") == "req-mailbox-round"
+
+    await manager.release_round("sess-1", "req-mailbox-round")
+    assert manager.active_round_request_id("sess-1") is None
+
+
+@pytest.mark.asyncio
 async def test_pause_session_runtime_pauses_controller_before_runner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

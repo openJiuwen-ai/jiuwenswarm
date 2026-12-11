@@ -878,7 +878,7 @@ print(resp.json())
 
 接口：`GET /api/v1/policies`
 
-用途：返回服务端当前默认 `SecurityPolicy`（JSON）。新沙箱在请求未带 `policy`、或 `policy_mode=append` 时，以此为基准合并。内容来自启动时加载的 YAML（存在 `update_policy.yaml` 时用它），以及之后 `PUT /api/v1/policies` 且 `update_default_policy=true` 的结果。
+用途：返回服务端当前默认 `SecurityPolicy`（JSON）。新沙箱在请求未带 `policy`、或 `policy_mode=append` 时，以此为基准合并。内容来自启动参数指定的 YAML（`JIUWENBOX_POLICY_PATH`，未设置时用内置默认），以及之后 `PUT /api/v1/policies` 且 `update_default_policy=true` 的结果。进程启动不读取 `update_policy.yaml`。
 
 Python 请求示例：
 

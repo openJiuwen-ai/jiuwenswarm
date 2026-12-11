@@ -24,7 +24,7 @@ from jiuwenswarm.common.git_safe_directory import (
     is_dubious_ownership_error,
     safe_directory_hint,
 )
-from jiuwenswarm.server.runtime.session.project_store import Project, save_project
+from jiuwenswarm.server.runtime.session.project_store import Project, update_project_git
 
 logger = logging.getLogger(__name__)
 
@@ -760,7 +760,7 @@ def _persist_git_snapshot(project: Project, status: GitRepoStatus) -> None:
         }
     project.git = git_snapshot
     try:
-        save_project(project)
+        update_project_git(project)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "[ProjectGit] failed to persist git snapshot for project=%s: %s",
@@ -789,7 +789,7 @@ def _persist_probe_result(project: Project, result: GitProbeResult) -> None:
     }
     project.git = git_snapshot
     try:
-        save_project(project)
+        update_project_git(project)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "[ProjectGit] failed to persist probe result for project=%s: %s",

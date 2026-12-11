@@ -1229,6 +1229,21 @@ def _long_path(path: Path | str) -> Path:
     return Path(os.path.join("".join(("\\\\?\\", drive, "\\")), tail.lstrip("\\")))
 
 
+def _parse_team_skills_force_flag(value: Any) -> bool:
+    """Parse the TeamSkills init force flag without truthiness coercion."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1"}:
+            return True
+        if normalized in {"false", "0", ""}:
+            return False
+    raise ValueError("force must be a boolean")
+
+
 def _exists_long(p: Path) -> bool:
     r"""存在性探测，Windows 上用长路径形式规避超长路径的 exists() 假阴性。
 
@@ -4423,7 +4438,14 @@ class SkillManager:
         ).strip().lower()
         if skill_type not in {"teamskills", "skill"}:
             return {"success": False, "detail": "type 仅支持: teamskills 或 skill"}
-        force = bool(params.get("force", False))
+        try:
+            force = _parse_team_skills_force_flag(params.get("force", False))
+        except ValueError as exc:
+            return {
+                "success": False,
+                "error_code": "invalid_params",
+                "detail": str(exc),
+            }
         # 安全：path 仅允许为 skills 目录内的相对路径，禁止绝对路径与目录穿越。
         # skill_name 已由 _safe_path_name 校验，此处对父目录 path 收敛边界，
         # 避免 path 传入绝对路径（含 ~ 展开后的家目录）而在任意目录创建子目录
@@ -4464,7 +4486,12 @@ class SkillManager:
                 if any(target_dir.iterdir()):
                     if not force:
                         return {"success": False, "detail": f"目标目录非空: {target_dir}"}
-                    _safe_rmtree(target_dir)
+                    if not _safe_rmtree(target_dir) or _exists_long(target_dir):
+                        logger.warning(
+                            "Team Skills Hub init failed to clear target directory: %s",
+                            target_dir,
+                        )
+                        return self._skill_remove_failed_result(skill_name)
             _mkdir_long(target_dir)
             skill_file = target_dir / "SKILL.md"
             if _exists_long(skill_file) and not force:
@@ -8170,35 +8197,20 @@ class SkillManager:
     def _scan_local_skills(self, *, language: str | None = None) -> list[dict]:
         """扫描 agent/skills/ 下的本地 skill（跳过 _marketplace）.
 
-        Also scans connected MCPs' bundled skills (under
-        <workspace>/mcp/skills/<name>/). An MCP's skills surface only while
-        it is connected — toggling it on/off controls whether its skills load.
+        Connector-bundled skills under <workspace>/mcp/skills/<name>/ are NOT
+        included: they belong to the connector and reach agent runs only via
+        the session's selected MCPs, never through skill management.
         """
         results: list[dict] = []
 
         if language is None:
             language = _knowledge_skill_language()
 
-        # 1) user skills under <workspace>/skills/
         if _exists_long(self._skills_dir):
             for child in self._skills_dir.iterdir():
                 if not _is_dir_long(child) or child.name.startswith("_"):
                     continue
                 meta = self._scan_one_skill_dir(child, language=language)
-                if meta is not None:
-                    results.append(meta)
-
-        # 2) connected MCP skill dirs (only connected MCPs). skill_installer
-        # normalizes all MCP skills to the nested shape mcp/skills/<name>/<skill>/,
-        # so each child dir here is one skill (no flat-layout special case).
-        for entry in self._mcp_skills_dirs():
-            cdir = Path(str(entry.get("dir", "")))
-            if not _is_dir_long(cdir):
-                continue
-            for child in cdir.iterdir():
-                if not _is_dir_long(child) or child.name.startswith("_"):
-                    continue
-                meta = self._scan_one_skill_dir(child, source_default="mcp", language=language)
                 if meta is not None:
                     results.append(meta)
 
@@ -10927,13 +10939,14 @@ class SkillManager:
         return self._state.get("installed_plugins", [])
 
     # MCP-bundled skills live under <workspace>/mcp/skills/<name>/<skill>/,
-    # physically isolated from user skills. The scan list is derived from
+    # physically isolated from user skills. The list is derived from
     # state.json's connected records (see state_store.connected_mcp_skill_dirs)
-    # — an MCP's skills surface only while it is connected.
+    # — an MCP's skills surface only while it is connected. This feeds the
+    # per-session agent skill scan (adapter._skill_scan_dirs), not skills.list.
 
     @staticmethod
     def _mcp_skills_dirs() -> list[dict[str, str]]:
-        """MCP skills dirs to scan: derived from state.json's connected records.
+        """MCP skills dirs for per-session agent runs, from connected records.
 
         Returns ``[{"name", "dir"}]`` for each connected MCP whose
         ``mcp/skills/<name>/`` dir exists on disk.

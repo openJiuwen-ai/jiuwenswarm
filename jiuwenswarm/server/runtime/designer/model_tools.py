@@ -294,7 +294,11 @@ def _env_api_base() -> str:
 
 def _model_entries() -> list[dict[str, Any]]:
     """Settings chat-model entries with decrypted credentials (``get_default_models``)."""
-    return [entry for entry in get_default_models(get_config() or {}) if isinstance(entry, dict)]
+    from jiuwenswarm.common.model_config_validation import apply_global_stream_timeouts_to_entries
+
+    config = get_config() or {}
+    entries = [entry for entry in get_default_models(config) if isinstance(entry, dict)]
+    return apply_global_stream_timeouts_to_entries(entries, config)
 
 
 def _entry_configs(chosen: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -590,49 +594,26 @@ async def call_model_tool(
                 request["temperature"] = temperature
             if reasoning is not None:
                 request["reasoning"] = reasoning
-            from jiuwenswarm.server.runtime.designer.trajectory import (
-                current_trajectory_span,
-            )
 
-            with current_trajectory_span(
-                action="agent_call",
-                phase="inference",
-                detail={
-                    "agent_type": "chat_model",
-                    "attempt": attempt,
-                    "prompt": prompt,
-                    "system_prompt": system,
-                    "input": {"model": model_name, **request},
-                },
-            ) as span_payload:
-                try:
-                    msg = await model.invoke(**request)
-                except Exception as exc:
-                    if reasoning is None or _http_status(exc) != 400:
-                        raise
-                    # Unknown self-hosted gateways need an explicit
-                    # endpoint_profile for core to pick their dialect.
-                    logger.warning(
-                        "call_model_tool: endpoint rejected reasoning=%s for model=%s (%s); "
-                        "retrying without it. Set endpoint_profile on self-hosted gateways.",
-                        reasoning,
-                        model_name,
-                        exc,
-                    )
-                    reasoning = None
-                    request.pop("reasoning", None)
-                    span_payload["reasoning_dropped"] = True
-                    msg = await model.invoke(**request)
-                text = _message_text(msg)
-                finish = "" if msg.finish_reason in (None, "", "null") else str(msg.finish_reason)
-                span_payload["output"] = text
-                span_payload["finish_reason"] = finish or None
-                span_payload["response_model"] = msg.response_model
-                if msg.usage_metadata is not None:
-                    span_payload["usage"] = {
-                        "input_tokens": msg.usage_metadata.input_tokens,
-                        "output_tokens": msg.usage_metadata.output_tokens,
-                    }
+            try:
+                msg = await model.invoke(**request)
+            except Exception as exc:
+                if reasoning is None or _http_status(exc) != 400:
+                    raise
+                # Unknown self-hosted gateways need an explicit
+                # endpoint_profile for core to pick their dialect.
+                logger.warning(
+                    "call_model_tool: endpoint rejected reasoning=%s for model=%s (%s); "
+                    "retrying without it. Set endpoint_profile on self-hosted gateways.",
+                    reasoning,
+                    model_name,
+                    exc,
+                )
+                reasoning = None
+                request.pop("reasoning", None)
+                msg = await model.invoke(**request)
+            text = _message_text(msg)
+            finish = "" if msg.finish_reason in (None, "", "null") else str(msg.finish_reason)
             if not text:
                 return {
                     "ok": False,

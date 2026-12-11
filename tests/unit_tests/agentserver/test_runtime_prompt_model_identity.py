@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from openjiuwen.agent_teams.models.allocator import _selectable_route_tags
+from openjiuwen.core.context_engine import ContextEngine
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.config import IntelliRouterConfig, IntelliRouterDeploymentConfig
 from openjiuwen.core.single_agent import AgentCard
@@ -56,8 +57,10 @@ async def test_resumed_images_keep_current_media_prompt_consistent(runtime_state
     from jiuwenswarm.agents.harness.common.prompt import user_prompt_builder as prompts
 
     rail, manager = _rail(language)
-    window = SimpleNamespace(_window_mutators=[])
-    prompts.ensure_multimodal_image_window_mutator(window, [{"type": "image", "path": "/pending.png"}])
+    window = SimpleNamespace()
+    prompts.ensure_multimodal_image_window_mutator(
+        window, [{"type": "image", "path": "/pending.png"}], context_engine=ContextEngine(),
+    )
     resumed = prompts.prepare_image_tool_inputs(
         {}, {"query": InteractiveInput()}, enable_read_image_multimodal=True, vision_tool_available=False,
     )

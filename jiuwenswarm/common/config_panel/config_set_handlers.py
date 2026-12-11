@@ -37,6 +37,7 @@ from typing import Any
 from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
+from jiuwenswarm.common.login_model_name import strip_login_model_suffix
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
@@ -2116,6 +2117,10 @@ async def config_get_handler(
             "true" if experimental_cfg.get("task_asr_enabled", False) else "false"
         )
         payload.update(flatten_swarmflow_for_config_panel(raw))
+        # swarmflow_allowed / swarmflow_default_enabled 权威门禁信号由 server 层
+        # （gateway_adapter/config_adapter）在响应上叠加：R1 零本仓引用不变量
+        # 禁止 common 层 import enterprise，解析依赖 enterprise.team 的能力只能
+        # 放在持有 ConfigAdapter 的 server 层（见 overlay_swarmflow_gate）。
         payload.update(flatten_team_dispatch_for_config_panel(raw))
         payload.update(flatten_external_cli_agents_for_config_panel(raw))
         payload[EXTERNAL_CLI_CUSTOM_AGENTS_KEY] = custom_agents_config_value()
@@ -2130,6 +2135,15 @@ async def config_get_handler(
         resolved = get_config()
         models_cfg = resolved.get("models") or {}
         payload["enable_free_models"] = "true" if models_cfg.get("enable_free_models", False) else "false"
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload["ptc_enabled"] = "true" if is_ptc_enabled(resolved) else "false"
+        payload["ptc_requires_full_access"] = (
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false"
+        )
         from jiuwenswarm.common.design_generation_selection import saved_generation_config
 
         payload.update(saved_generation_config())
@@ -2139,6 +2153,8 @@ async def config_get_handler(
         payload.setdefault("context_engine_enabled", "false")
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
+        payload.setdefault("ptc_enabled", "false")
+        payload.setdefault("ptc_requires_full_access", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("cua_agent_enabled", "true" if is_cua_agent_enabled(None) else "false")
@@ -2261,7 +2277,8 @@ def parse_login_model_settings(raw: Any) -> dict[str, int | None]:
         raise ConfigPanelBadRequest("login_model_settings must be object")
     parsed: dict[str, int | None] = {}
     for name, item in raw.items():
-        model_name = str(name or "").strip()
+        # Settings are stored under the upstream name, whichever name the list published.
+        model_name = strip_login_model_suffix(name)
         if not model_name or not isinstance(item, dict) or "context_window" not in item:
             raise ConfigPanelBadRequest(f"login_model_settings[{name!r}].context_window is required")
         value = item["context_window"]

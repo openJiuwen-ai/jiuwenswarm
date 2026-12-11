@@ -1,7 +1,9 @@
+import type { ApplicationFailure } from './applicationFailure';
+import { ApplicationFailureNotice } from './ApplicationFailureNotice';
 import { useState, type ReactNode } from 'react';
 import { ArrowUpToLine, GripVertical, MoreHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { controlApplicationTask, useApplicationTaskStore, type ApplicationTaskAction } from './taskProgressStore';
+import { ApplicationTaskControlError, controlApplicationTask, useApplicationTaskStore, type ApplicationTaskAction } from './taskProgressStore';
 
 const DRAG_TYPE = 'application/x-jiuwen-task';
 
@@ -14,6 +16,7 @@ export function ApplicationTaskControls({ taskId, children }: { taskId: string; 
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [error, setError] = useState('');
+  const [failure, setFailure] = useState<ApplicationFailure | null>(null);
   if (!task?.searchSessionId) return <>{children}</>;
   const pending = tasks
     .filter(
@@ -24,15 +27,18 @@ export function ApplicationTaskControls({ taskId, children }: { taskId: string; 
   const index = pending.findIndex((item) => item.id === task.id);
   const movable = index >= 0 && !busy;
   const stoppable = task.status === 'queued' || task.status === 'running';
+  const shownFailure = failure?.id && task.controlFailure?.id === failure.id ? task.controlFailure : failure;
   const label = (key: string) => t(`chat.applicationTasks.controls.${key}`);
   const run = async (action: ApplicationTaskAction, beforeId?: string, target = task) => {
     setBusy(true);
     setError('');
+    setFailure(null);
     setMenu(false);
     try {
       await controlApplicationTask(target, action, beforeId);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : label('failed'));
+      if (caught instanceof ApplicationTaskControlError) setFailure(caught.failure);
+      else setError(caught instanceof Error ? caught.message : label('failed'));
     } finally {
       setBusy(false);
     }
@@ -140,14 +146,14 @@ export function ApplicationTaskControls({ taskId, children }: { taskId: string; 
           </button>
         </div>
       )}
-      {error && (
+      {(failure || error) && (
         <div
           role="alert"
           className="absolute right-0 top-full z-50 max-w-xs rounded border border-border bg-panel p-2 text-xs text-warn"
           onClick={(event) => event.stopPropagation()}
         >
-          {error}
-          <button type="button" className={buttonClass} onClick={() => setError('')}>
+          {shownFailure ? <ApplicationFailureNotice failure={shownFailure} /> : error}
+          <button type="button" className={buttonClass} onClick={() => { setError(''); setFailure(null); }}>
             {label('close')}
           </button>
         </div>

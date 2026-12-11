@@ -4,12 +4,18 @@
 Callers pass an explicit ``language`` that maps to ``zh`` / ``en``. Missing or
 illegal values resolve to ``en``. This module does not look up preferred
 language from enterprise memo / yaml.
+
+``resolved_runtime_language()`` returns harness ``cn`` / ``en`` for model-visible
+copy when a provider has been registered (enterprise registers the session-lock
+then preference chain). With no provider it falls back to ``en``.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -22,6 +28,7 @@ _EN_ALIASES = frozenset({"en", "en_us", "en-us"})
 _CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, dict[str, str]] | None = None
+_runtime_language_provider: Callable[[], str] | None = None
 
 
 def try_normalize_preferred_language(raw: object) -> str | None:
@@ -42,6 +49,26 @@ def try_normalize_preferred_language(raw: object) -> str | None:
 def normalize_preferred_language(raw: object) -> str:
     """Always return ``zh`` or ``en``; empty / illegal / errors → ``en``."""
     return try_normalize_preferred_language(raw) or "en"
+
+
+def register_runtime_language_provider(provider: Callable[[], str]) -> None:
+    """Let enterprise (or tests) supply harness ``cn`` / ``en`` for this turn."""
+
+    global _runtime_language_provider
+    _runtime_language_provider = provider
+
+
+def resolved_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
+
+    Uses the registered provider when present. Unrecognized or missing values
+    become ``en``, matching :func:`t`. This helper does not import enterprise.
+    """
+    provider = _runtime_language_provider
+    if provider is None:
+        return "en"
+    mapped = to_runtime_language(provider())
+    return mapped or "en"
 
 
 def to_runtime_language(raw: object) -> str | None:
@@ -148,6 +175,28 @@ def reset_catalog_cache_for_tests() -> None:
     global _CATALOGS
     with _LOCK:
         _CATALOGS = None
+
+
+_TURN_PROTOCOL_BLOCK_RES = (
+    re.compile(r"(?:^|\n)【上传文档】(?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\n)【上传文档[:：][^\n]*(?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\s)【上传文档】\s+@[\s\S]*$"),
+    re.compile(r"(?:^|\n)\[Uploaded documents\](?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$"),
+    re.compile(r"\n*\[(?:引用素材|Referenced assets)\][\s\S]*$"),
+)
+
+
+def strip_turn_protocol_blocks(text: str) -> str:
+    """Drop appended upload / asset-reference blocks before language detection.
+
+    The headers are protocol, not the user query. Leaving them in the probe
+    lets an English header lock a turn that had no detectable letters.
+    """
+    cleaned = text
+    for pattern in _TURN_PROTOCOL_BLOCK_RES:
+        cleaned = pattern.sub("", cleaned)
+    return cleaned.strip()
 
 
 def detect_query_language(text: object) -> str | None:

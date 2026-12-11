@@ -28,6 +28,21 @@ def _harness_root_level() -> str | None:
     return explicit_harness_log_level()
 
 
+def _get_openjiuwen_home() -> str:
+    """Resolve the writable home used by OpenJiuwen's file logger.
+
+    Packaged instances set ``JIUWENSWARM_DATA_DIR`` for their isolated
+    runtime data.  Use it when the legacy home override is absent so the
+    worker does not fall back to a potentially unwritable system profile.
+    """
+    return (
+        os.environ.get("JIUWENSWARM_HOME")
+        or os.environ.get("JIUWENSWARM_DATA_DIR")
+        or os.environ.get("HOME")
+        or os.path.expanduser("~")
+    )
+
+
 def _log_preparation_stage(stage: str, began: float) -> None:
     logger.info("[Worker] preparation stage=%s duration_ms=%.3f", stage,
                 (time.monotonic() - began) * 1000)
@@ -64,7 +79,7 @@ def _configure_openjiuwen_logging() -> None:
     try:
         from openjiuwen.core.common.logging.log_config import configure_log_config
 
-        _oj_home = os.environ.get("JIUWENSWARM_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+        _oj_home = _get_openjiuwen_home()
         _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
         configure_log_config({
             "backend": "default",

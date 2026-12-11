@@ -40,7 +40,7 @@ export function getProjectMenuItems(
       key: 'pin',
       label: translate(isPinned ? PIN_LABEL_PAIRS.project[1] : PIN_LABEL_PAIRS.project[0]),
     },
-    { key: 'rename', label: translate('multiSession.project.rename') },
+    { key: 'rename', label: translate('multiSession.project.editProject') },
     // 项目移除是软删除（可从 toast 撤销），文案与真正的删除操作区分，不共用 multiSession.delete。
     { key: 'delete', label: translate('multiSession.project.removeProject'), danger: true },
     ...batchItems,

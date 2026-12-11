@@ -81,9 +81,11 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
   const loadPluginDetail = usePluginPackageStore((s) => s.loadDetail);
   const installPlugin = usePluginPackageStore((s) => s.install);
-  // 当前正在走连接续跑（安装或重连）的插件 id——用 ref 不用 state，原因同 PluginDetailPage.tsx
-  // 头注释：handleConnectPlugin/handleReconnectPlugin 里"记下 id"和"起串行连接"是同一个事件
-  // 处理函数内的同步调用，若用 state，串行连接内部的收尾闭包会读到这次渲染里还没生效的旧值。
+  // 当前正在走连接续跑（安装或重连）的插件 id——用 ref 不用 state：串行连接的收尾闭包在
+  // 事件处理之后触发，state 要等下一次渲染才生效，闭包会读到旧值（原因同 PluginDetailPage.tsx
+  // 头注释）。写入时机在 start 被单飞守卫接受之后（2026-12-09 修指针残留）：handleConnectPlugin
+  // 里指针先于 installPlugin 写入是因为下方 effect 靠它识别 pending 名单归属，install 流程
+  // 的 start 由带 !active 守卫的 effect 驱动，不存在用户点击拒绝路径。
   const connectingPluginIdRef = useRef<string | null>(null);
 
   const myConnectors = useConnectorStore((s) => s.myConnectors);
@@ -274,14 +276,19 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   // 已安装但依赖 connector 未就绪时点连接icon走 §1.6.4：先懒加载详情拿 pendingConnectors
   // （面板的 list 汇总数据没有这个字段），再串行连，全程不调 install。
   async function handleReconnectPlugin(id: string) {
-    connectingPluginIdRef.current = id;
     const ok = await loadPluginDetail(id);
-    if (!ok) {
-      connectingPluginIdRef.current = null;
-      return;
-    }
+    if (!ok) return;
     const detail = usePluginPackageStore.getState().detailCache[id];
-    pluginReconnectFlow.start(detail?.pendingConnectors ?? []);
+    // 空名单在 start 前拦截（对齐 AgentManagementPanel.handleReconnect 的口径）：start([])
+    // 会同步收尾——onAllConnected 在 start 返回之前触发，下方指针写入落在链终结之后，收尾
+    // 闭包读不到本次请求，残留指针还会被后续链的收尾闭包错位消费（检视 CR-001）。
+    const pending = detail?.pendingConnectors ?? [];
+    if (pending.length === 0) return;
+    // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击不得
+    // 残留 connectingPluginIdRef，否则在途链的收尾闭包会把它当成这次请求消费（刷新错插件、
+    // 清错 pending、busy 指示漂移）。写指针与链收尾之间隔着真实 await，闭包不会读到未写入值。
+    if (!pluginReconnectFlow.start(pending)) return;
+    connectingPluginIdRef.current = id;
   }
 
   async function handleConnectMcp(name: string) {

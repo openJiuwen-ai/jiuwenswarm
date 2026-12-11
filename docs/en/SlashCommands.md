@@ -712,7 +712,7 @@ Parsed **locally by the TUI**, this command sends a dedicated RPC `command.simpl
 
 - **Scope**: reuse / quality / efficiency **only**. Security vulnerabilities (injection, XSS, hard-coded secrets, auth flaws, etc.) are **out of scope** — do not fix or report them here. Use `/security-review` for a read-only security report.
 - **Alias**: None.
-- **Applicable modes**: **`code.*` only**. Non-code mode shows an error prompting `Run /mode code first`.
+- **Applicable modes**: **Coding environments only**. In a non-coding TUI session, use `/new --code [directory]` to create a coding session before `/simplify`. The original session remains available through `/resume`.
 - **Parsing location**: TUI local (not a Gateway controlled channel); unavailable in IM.
 
 #### Usage

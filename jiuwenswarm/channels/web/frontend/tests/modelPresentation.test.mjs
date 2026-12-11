@@ -74,6 +74,13 @@ test('metadata keeps custom vendor, OpenAI account, and known vendor branches', 
   );
 });
 
+test('metadata shows the real name of a free model listed under its #login name', () => {
+  assert.equal(
+    formatModelMetadata({ model_name: 'glm-5.3#login', alias: 'glm-5.3', model_provider: 'OpenAI', is_free: true }, plainT),
+    '自定义 · OpenAI · glm-5.3',
+  );
+});
+
 test('plain translators and branded useTranslation-like callables are both accepted', () => {
   assert.equal(getVendorLabel('zhipu', brandedT), '智谱');
   assert.equal(

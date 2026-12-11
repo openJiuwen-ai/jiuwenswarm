@@ -26,8 +26,27 @@ async function setup(t, request) {
     observe() {}
     disconnect() {}
   }
+  class IntersectionObserverStub {
+    static instances = [];
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = [];
+      this.disconnected = false;
+      IntersectionObserverStub.instances.push(this);
+    }
+    observe(el) { this.observed.push(el); }
+    disconnect() { this.disconnected = true; }
+    emit(isIntersecting) { this.callback([{ isIntersecting }], this); }
+  }
+  // 组件 rAF 循环改为手动计数：不真跑帧循环（canvas ctx 已 mock null），只用
+  // 调用次数验证 B-L6 的可见性门控（暂停/恢复/卸载断开）。
+  const rafQueue = [];
+  const cancelCalls = [];
+  t.mock.method(window, 'requestAnimationFrame', (callback) => { rafQueue.push(callback); return rafQueue.length; });
+  t.mock.method(window, 'cancelAnimationFrame', (handle) => { cancelCalls.push(handle); });
   for (const [name, value] of Object.entries({
     window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver,
+    IntersectionObserver: IntersectionObserverStub,
   })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
@@ -66,6 +85,9 @@ async function setup(t, request) {
   return {
     container,
     messages,
+    rafQueue,
+    cancelCalls,
+    IntersectionObserverStub,
     getPanel: () => graphRef.current,
     render: (enabled) => act(async () => {
       root.render(createElement(I18nextProvider, { i18n }, createElement(View, { enabled })));
@@ -223,4 +245,48 @@ test('a graph with no relationships lists every skill and shows an empty canvas'
   } finally {
     await app.dispose();
   }
+});
+
+test('the render loop pauses when the canvas is hidden and resumes when it becomes visible', async (t) => {
+  const app = await setup(t, async () => ({
+    success: true,
+    orchestration_min_edge_confidence: 0.5,
+    skills: [{ id: 'upstream' }, { id: 'downstream' }],
+    graph: { edges: [{ source: 'upstream', target: 'downstream', type: 'can_feed', confidence: 0.8 }] },
+  }));
+  const { IntersectionObserverStub, rafQueue, cancelCalls } = app;
+  try {
+    await app.render(true);
+    assert.equal(IntersectionObserverStub.instances.length, 1, 'one visibility observer is wired');
+    const observer = IntersectionObserverStub.instances[0];
+    assert.deepEqual(observer.observed, [app.container.querySelector('canvas')], 'observer watches the canvas');
+    assert.ok(rafQueue.length >= 1, 'render loop starts while visible');
+
+    observer.emit(false);
+    assert.equal(cancelCalls.length, 1, 'leaving the panel stops the rAF loop');
+    const afterStop = rafQueue.length;
+
+    observer.emit(false);
+    assert.equal(rafQueue.length, afterStop, 'staying hidden does not restart the loop');
+
+    observer.emit(true);
+    assert.ok(rafQueue.length > afterStop, 'becoming visible restarts the loop');
+  } finally {
+    await app.dispose();
+  }
+});
+
+test('the visibility observer is disconnected when the panel unmounts', async (t) => {
+  const app = await setup(t, async () => ({
+    success: true,
+    orchestration_min_edge_confidence: 0.5,
+    skills: [{ id: 'solo' }],
+    graph: { edges: [] },
+  }));
+  await app.render(true);
+  const observer = app.IntersectionObserverStub.instances[0];
+  assert.ok(observer, 'observer wired while mounted');
+  assert.equal(observer.disconnected, false);
+  await app.dispose();
+  assert.equal(observer.disconnected, true, 'unmount disconnects the observer');
 });

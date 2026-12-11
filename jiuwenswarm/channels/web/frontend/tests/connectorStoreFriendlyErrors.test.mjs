@@ -28,7 +28,14 @@ before(async () => {
     saveCredentials: async () => ({}),
     connect: async () => ({}),
   };
-  globalThis.window = { setTimeout, clearTimeout };
+  // The store bundle transitively loads services/runtimeScope + webClient.
+  globalThis.window = {
+    setTimeout,
+    clearTimeout,
+    location: { search: '' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
   await build({
     entryPoints: [
       { in: fileURLToPath(new URL('src/stores/connectorStore.ts', root)), out: 'connectorStore' },

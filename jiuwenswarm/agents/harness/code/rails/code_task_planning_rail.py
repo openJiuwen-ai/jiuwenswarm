@@ -22,6 +22,8 @@ from openjiuwen.harness.prompts.prompt_attachment_manager import (
 from openjiuwen.harness.rails.task_planning_rail import TaskPlanningRail
 from openjiuwen.harness.schema.task import TodoItem, TodoStatus
 
+from jiuwenswarm.common.todo_snapshot import todo_storage_lock
+
 _TASK_REMINDER_SECTION = "task_reminder"
 _TASK_REMINDER_KIND = PromptAttachmentKind.TODO_REMINDER
 _TASK_REMINDER_SOURCE = "jiuwenswarm.code_task_planning.task_reminder"
@@ -67,6 +69,7 @@ class CodeTaskPlanningRail(TaskPlanningRail):
     ) -> None:
         """Initialize Code Todo tools and optionally enable periodic reminders."""
         super().__init__(*args, **kwargs)
+        self.todo_storage_lock = todo_storage_lock
         self.enable_task_reminders = enable_task_reminders
         self.task_reminder_turns_since_management = task_reminder_turns_since_management
         self.task_reminder_turns_between_reminders = task_reminder_turns_between_reminders

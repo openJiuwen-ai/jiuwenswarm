@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from concurrent.futures import Future
 from contextlib import closing
@@ -685,6 +686,13 @@ def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any
     return package, overrides
 
 
+def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the same connection and identity options used by the bundled plugin."""
+    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
+
+    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+
+
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 
@@ -718,11 +726,132 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     return agent, url
 
 
+def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
+    """Describe the Local configuration without starting the service."""
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        local_memory_install_id,
+        supports_local_memory,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        merge_memory_plugin_config,
+        plugin_uses_local_memory,
+    )
+
+    package, overrides = _bundled_memory_plugin_settings(host)
+    settings = merge_memory_plugin_config(host, package, overrides)
+    if not plugin_uses_local_memory(settings):
+        return None
+    return {
+        "mode": "local",
+        "configured": bool(local_memory_install_id(settings)),
+        "supported": supports_local_memory(),
+    }
+
+
+def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
+    """Check the same connection settings that the bundled plugin resolves."""
+    return _bundled_local_access(host) is not None
+
+
+def bundled_memory_available(host: dict[str, Any]) -> bool:
+    """Check whether to mount memory without starting the Local service."""
+    local = _bundled_local_access(host)
+    if local is not None:
+        return local["configured"] and local["supported"]
+    return managed_memory_http.status()["running"]
+
+
+def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
+    """Explain why the bundled memory plugin will not mount on this turn."""
+    local = _bundled_local_access(host)
+    if local is None:
+        return "the built-in memory HTTP service is not running"
+    if not local["configured"]:
+        return (
+            "memory.builtin.jiuwen.install_id is not configured; "
+            "run jiuwen-memory connect jiuwenswarm"
+        )
+    return "the installed jiuwenmemory package does not support Swarm Local memory"
+
+
 def start_bundled_memory_http() -> None:
-    """Start the personal edition listener with host-side model configuration."""
+    """Start the personal edition listener for legacy connections."""
     if not is_enterprise():
-        managed_memory_http.start(*bundled_memory_http_config())
+        host, options = bundled_memory_http_config()
+        if not bundled_memory_uses_local(host):
+            managed_memory_http.start(host, options)
+
+
+async def warm_bundled_memory_http() -> None:
+    """Run one read-only query so the first user turn avoids cold index cost.
+
+    The first ``/v1/search`` after the listener starts pays the backend's
+    index/model warm-up (~500ms live). The warm pool already prepares the
+    default Web session at startup; issue the same read before a user asks so
+    that cost stays off the request path. Any failure is non-fatal: the real
+    request still performs its own prefetch.
+    """
+    if is_enterprise():
+        return
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        build_jiuwen_memory_provider,
+        memory_provider_identity,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        memory_plugin_default_enabled,
+        mutable_config,
+        resolve_memory_plugin_options,
+    )
+
+    if not memory_plugin_default_enabled():
+        return
+    host = get_config()
+    provider = None
+    try:
+        options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+        # Mirror the plugin Rail: select the builtin jiuwen memory and point it at the live listener.
+        config = mutable_config(host)
+        builtin = config.setdefault("memory", {}).setdefault("builtin", {})
+        builtin["provider"] = "jiuwen"
+        builtin["jiuwen"] = mutable_config(options)
+        provider = build_jiuwen_memory_provider(config)
+    except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+        logger.debug("Managed memory warm-up skipped: %s", type(exc).__name__)
+        return
+    identity = memory_provider_identity(config)
+    started = time.perf_counter()
+    try:
+        await provider.initialize(
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            session_id=identity["session_id"],
+        )
+        await provider.prefetch(
+            "*",
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            agent_id=identity["agent_id"],
+            session_id=identity["session_id"],
+            project="default",
+        )
+        logger.info(
+            "Managed memory warm-up finished: duration_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
+    except Exception as exc:  # noqa: BLE001 - a warm-up must never block startup
+        logger.debug("Managed memory warm-up failed: %s", type(exc).__name__)
+    finally:
+        try:
+            await provider.shutdown()
+        except Exception:  # noqa: BLE001 - cleanup must stay best effort
+            logger.debug("Managed memory warm-up shutdown failed", exc_info=True)
 
 
 def public_memory_plugin_settings() -> dict[str, Any]:
+    try:
+        local = _bundled_local_access(get_config())
+        if local is not None:
+            return local
+    except ValueError:
+        logger.debug("Cannot resolve memory plugin settings for the status card")
     return {"mode": "http", "managed_http": managed_memory_http.status()}

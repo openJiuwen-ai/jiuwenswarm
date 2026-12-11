@@ -195,3 +195,66 @@ def test_adapter_lists_the_skill_rail_folders():
     adapter = SimpleNamespace(_permission_rail=rail, _skill_read_roots=lambda: [])
     JiuWenSwarmDeepAdapter._bind_skill_read_roots(adapter)
     assert bound == [adapter._skill_read_roots]
+
+
+async def test_team_skill_roots_follow_current_member_visibility(guard):
+    from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _TeamPermissionBindingRail
+
+    member_only = guard.skill.parent / "hidden"
+    member_only.mkdir()
+    hidden_file = member_only / "reference.txt"
+    hidden_file.write_text("hidden\n", encoding="utf-8")
+    for skill in (guard.skill, member_only):
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {skill.name}\ndescription: Test Skill\n---\nDetails\n", encoding="utf-8",
+        )
+
+    disabled = {"hidden"}
+    skill_rail = TeamSkillUseRail(
+        skills_dir=str(guard.skill.parent),
+        visibility_provider=lambda: (set(), disabled.copy()),
+        include_tools=False,
+    )
+    agent = SimpleNamespace(find_rails_by_type=lambda types: [skill_rail] if isinstance(skill_rail, types) else [])
+    binding = _TeamPermissionBindingRail(SimpleNamespace(agent=agent))
+    guard.rail.set_skill_read_roots(binding._visible_skill_read_roots)
+
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+    assert await _level(guard, "read_file", {"file_path": str(hidden_file)}) == PermissionLevel.ASK
+    disabled.add(guard.skill.name)
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ASK
+
+
+@pytest.mark.parametrize("evidence", ["defaults", "rule", "count", "path", "action", "duplicate"])
+def test_exemptions_require_agreement_with_the_original_call(tmp_path, evidence):
+    from unittest.mock import Mock
+    from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import PathGuardExemptions
+
+    root = str(tmp_path / "skills")
+    path = root + "/guide.md"
+    args = {"command": f"cat {path}"}
+    rule, paths, asks = "file_guard:defaults", [path], [(path, "read")]
+    if evidence == "rule":
+        rule = "file_guard:glob"
+    elif evidence == "count":
+        paths = [path, path]
+    elif evidence == "path":
+        paths = [path + ".other"]
+    elif evidence == "action":
+        asks = [(path, "exec")]
+    elif evidence == "duplicate":
+        rule += "|file_guard:defaults"
+        paths = [path, path]
+        asks = [(path, "read"), (path, "write")]
+    result = SimpleNamespace(permission=PermissionLevel.ASK, matched_rule=rule, external_paths=paths)
+    sdk = Mock()
+    sdk.evaluate.return_value = result
+    sdk.collect_ask_accesses.return_value = asks
+    guard = PathGuardExemptions(sdk, lambda: [root])
+
+    assert guard.evaluate("bash", args) is (None if evidence == "defaults" else result)
+    assert guard.collect_ask_accesses("bash", args) == ([] if evidence == "defaults" else asks)
+    assert all(call.args == ("bash", args) for call in sdk.evaluate.call_args_list)

@@ -489,6 +489,9 @@ class ManagementFacade:
     async def _start_asset_services(self):
         return await self.management.provider("assets")._start_asset_services()
 
+    async def _publish_asset(self, request: AgentRequest, transport: Any) -> AgentResponse:
+        return await self.management.provider("assets").publish(request, transport)
+
     async def _handle_asset_publish(self, ws, request, send_lock):
         return await self.management.provider("assets")._handle_asset_publish(
             ws, request, send_lock
@@ -519,6 +522,13 @@ class ManagementFacade:
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
         return await self.management.provider("mcp")._handle_mcp_uninstall(
+            ws, request, send_lock
+        )
+
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        return await self.management.provider("mcp")._handle_mcp_import_local(
             ws, request, send_lock
         )
 

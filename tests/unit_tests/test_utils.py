@@ -1508,6 +1508,17 @@ class TestCleanupStaleOpenjiuwenDescs:
         assert stages.count("cleanup") == (0 if workspace_ready else 1)
         assert stages[-2:] == ["logging", "patches"]
 
+    @staticmethod
+    def test_openjiuwen_home_falls_back_to_data_dir(monkeypatch):
+        """Packaged workers keep OpenJiuwen logs inside the isolated data root."""
+        from jiuwenswarm.server.worker import runtime_backend
+
+        monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "D:/ptc-instance/data")
+
+        assert runtime_backend._get_openjiuwen_home() == "D:/ptc-instance/data"
+
 
 def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypatch):
     """M0-c 回归守护：顶层 gateway 包的日志必须仍能到达 jiuuwenswarm 的 handler。

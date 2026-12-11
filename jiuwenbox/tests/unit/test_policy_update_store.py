@@ -327,7 +327,7 @@ def test_update_store_legacy_updates_list_raises(tmp_path):
         store.load()
 
 
-def test_sandbox_manager_loads_merged_update_policy_on_init(tmp_path):
+def test_sandbox_manager_startup_uses_policy_file_not_snapshot(tmp_path):
     from jiuwenbox.server.policy_reader import PolicyReader
     from jiuwenbox.server.sandbox_manager import SandboxManager
 
@@ -372,9 +372,9 @@ def test_sandbox_manager_loads_merged_update_policy_on_init(tmp_path):
         update_policy_path=update_path,
         state_dir=tmp_path / "sandboxes",
     )
-    assert _doc_ip(203, 0, 113, 50, prefix=32) in mgr.policy.network.egress.blocked_ips
-    assert mgr.policy.filesystem_policy.read_write == ["/tmp", "/workspace"]
-    assert mgr.policy.timeout.idle_timeout == 42.0
+    assert mgr.policy.network.egress.blocked_ips == []
+    assert mgr.policy.filesystem_policy.read_write == ["/tmp"]
+    assert mgr.policy.timeout.idle_timeout == 1800.0
     assert mgr.policy.cgroup.memory_max == 268435456
-    assert mgr.policy.cgroup.pids_max == 32
+    assert mgr.policy.cgroup.pids_max is None
     assert mgr.policy.process.run_as_user == "sandbox"

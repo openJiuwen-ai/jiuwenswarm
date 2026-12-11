@@ -39,7 +39,9 @@ try:
         else:
             _cfg_env = Path.home() / ".jiuwenswarm" / "infra" / "config" / ".env"
     if _cfg_env.exists():
-        load_dotenv(_cfg_env)
+        # utf-8-sig strips a UTF-8 BOM if present (equivalent to utf-8 otherwise),
+        # so the first key is not silently dropped -- see issue #7896.
+        load_dotenv(_cfg_env, encoding="utf-8-sig")
 except ImportError:
     pass  # dotenv 未安装时跳过
 

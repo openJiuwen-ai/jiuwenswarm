@@ -80,7 +80,7 @@ class MultimodalStore:
                     # Corrupt YAML, bad credentials and invalid catalogues stay
                     # MM_CONFIG_READ_FAILED.
                     raise MultimodalError("MM_NOT_CONFIGURED")
-                persisted = dict(dotenv_values(path.with_name(".env")))
+                persisted = dict(dotenv_values(path.with_name(".env"), encoding="utf-8-sig"))
                 env = {**os.environ, **{key: value for key, value in persisted.items() if value is not None}}
                 resolved = resolve_legacy(raw, env)
                 legacy_models = {"models": {tool: model_block(resolved, tool) for tool in CAPABILITIES[:3]}}
@@ -146,20 +146,23 @@ class MultimodalStore:
             return {}
         from uuid import uuid4
 
-        env = {**os.environ, **{key: value for key, value in dotenv_values(path.with_name(".env")).items()
-                               if value is not None}}
-        env = _credentials({key: value for key, value in env.items()
-                            if key.startswith(("VIDEO_REALTIME_", "QWEN_OMNI_", "DOUBAO_REALTIME_"))}, encrypt=False)
+        stored = dotenv_values(path.with_name(".env"), encoding="utf-8-sig")
+        env = {**os.environ, **{key: value for key, value in stored.items() if value is not None}}
+        prefixes = ("VIDEO_REALTIME_", "QWEN_OMNI_", "DOUBAO_REALTIME_", "VLLM_OMNI_")
+        env = _credentials({key: value for key, value in env.items() if key.startswith(prefixes)}, encrypt=False)
         updates = {}
         selected = env.get("VIDEO_REALTIME_PROVIDER", "qwen_omni")
         for provider, prefix, model_key, url_key in (
             ("qwen_omni", "QWEN_OMNI", "QWEN_OMNI_MODEL_NAME", "QWEN_OMNI_REALTIME_URL"),
             ("doubao", "DOUBAO_REALTIME", "DOUBAO_REALTIME_MODEL", "DOUBAO_REALTIME_URL"),
+            ("vllm_omni_ws", "VLLM_OMNI", "VLLM_OMNI_MODEL_NAME", "VLLM_OMNI_REALTIME_URL"),
         ):
             key = env.get(prefix + "_API_KEY", "")
-            if not key:
+            if provider == "vllm_omni_ws" and (not env.get(model_key) or not env.get(url_key)):
                 continue
-            field = "doubao" if provider == "doubao" else "qwen_omni"
+            if provider != "vllm_omni_ws" and not key:
+                continue
+            field = provider
             model_id = f"mm_{uuid4()}"
             connection = {
                 "provider": provider, "protocol": "realtime", "api_key": key,

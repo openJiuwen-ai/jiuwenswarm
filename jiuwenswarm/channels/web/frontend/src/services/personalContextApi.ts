@@ -45,6 +45,14 @@ export type FetchItemError = {
 
 /** 单服务采集进度（后端 get_fetch_run_status / status.fetch_run_progress[id]）。 */
 export type FetchRunProgress = {
+  vision_processing?: {
+    images_total: number;
+    images_succeeded: number;
+    images_failed: number;
+    images_skipped: number;
+    text_succeeded_image_failed_items?: number;
+    usage: { input_tokens: number; output_tokens: number; unknown_calls: number };
+  };
   service_id: string;
   run_state: FetchRunState;
   progress_percent: number;
@@ -195,6 +203,9 @@ export type FetchServicePatch = Partial<
 >;
 
 export type PersonalContextConfig = {
+  vision_mode?: 'auto' | 'off';
+  vision_model_ref?: string | null;
+  vision_resolution?: 'disabled' | 'native' | 'auxiliary' | 'text_only';
   configured: boolean;
   /** Read-only host OS metadata. Older servers may omit it. */
   host_platform?: string;
@@ -345,7 +356,7 @@ export const pcApi = {
   getConfig: () =>
     webRequest<PersonalContextConfig>('personal_context.runtime.get_config'),
 
-  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number }) =>
+  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number; vision_mode?: 'auto' | 'off'; vision_model_ref?: string | null }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.patch_config',
       { patch },

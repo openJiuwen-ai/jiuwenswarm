@@ -1,3 +1,4 @@
+import type { ApplicationFailure } from '../applicationPlugins/applicationFailure';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -9,6 +10,7 @@ import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+import { findModelBySelectionName } from '../features/free-models/loginModelName';
 import {
   buildConversationModelPayload,
 } from '../multi-session/state/conversationModelSelection';
@@ -42,7 +44,7 @@ import {
   type TeamConnectionPresentation,
 } from '../features/teamConnectionPresentation';
 import { isAgentGroupSelected } from '../features/agentManagement/port';
-import { isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
+import { isPtcAgentMode, isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
 import {
   applyWorkflowUpdate as applyWorkflowUpdateImpl,
   reassembleAgentFieldParts,
@@ -67,6 +69,30 @@ const LEGACY_MODEL_STORAGE_KEY = 'jiuwenclaw_last_legacy_model';
 const AGENT_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_selection';
 const AGENT_GROUP_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_group_selection';
 const TRANSIENT_NEW_CONVERSATION_ID = 'new';
+// 持久层里顶替专家 id 的哨兵值：待解绑（clear）意图必须落盘，否则页面刷新后会读回
+// keep，下一条消息省略 agent_template_name 时后端会从旧快照回填已删除的专家。
+// 专家 id 来自目录（uuid / runtimePackageName），不会与该哨兵撞值。
+const AGENT_SELECTION_CLEAR_SENTINEL = '__agent_selection_cleared__';
+
+/**
+ * Enterprise config.get boolean contract parsers (shared with the regression
+ * tests — do not re-implement the parsing inline).
+ *
+ * The enterprise config panel serializes booleans as "true"/"false" strings
+ * (the `_bool_text` shape), so a strict `!== false` comparison silently
+ * treats the string "false" as allowed.
+ */
+
+/** Enterprise gate: missing key (community) allows; string "false" denies. */
+export function parseSwarmflowGate(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() !== 'false';
+}
+
+/** Landing-page default: only an explicitly delivered "true" mirrors as on. */
+export function parseSwarmflowDefaultEnabled(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
 
 function loadLastModelSelection(): ModelSelection | null {
   if (typeof localStorage === 'undefined') return null;
@@ -206,11 +232,11 @@ function restoreNewConversationSelection(
   // changes it. Historical sessions heal via ChatModelSelector / session restore.
   if (runtime.selectedModelSelection?.type === 'model_group') return runtime;
   const legacyName = loadLastLegacyModelName();
-  const legacyModel = models.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(models, legacyName);
   if (legacyName && (legacyModel || models.length === 0)) {
     return {
       ...runtime,
-      selectedModelName: legacyName,
+      selectedModelName: legacyModel?.model_name ?? legacyName,
       selectedModelSelection: legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null,
     };
   }
@@ -257,9 +283,9 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
     const selectedId = (parsed as Record<string, unknown>)[sessionId];
-    return typeof selectedId === 'string' && selectedId.trim()
-      ? { kind: 'select', id: selectedId }
-      : { kind: 'keep' };
+    if (typeof selectedId !== 'string' || !selectedId.trim()) return { kind: 'keep' };
+    if (selectedId.trim() === AGENT_SELECTION_CLEAR_SENTINEL) return { kind: 'clear' };
+    return { kind: 'select', id: selectedId };
   } catch {
     return { kind: 'keep' };
   }
@@ -286,6 +312,11 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
       : {};
     if (intent.kind === 'select' && intent.id.trim()) {
       selections[sessionId] = intent.id;
+    } else if (intent.kind === 'clear') {
+      // clear 不能落成"删除记录"：刷新后 loadAgentSelectionIntent 会读回 keep，
+      // 待解绑意图丢失，后端继续挂着已删除的专家。写成哨兵让意图活过刷新，
+      // 发送成功消费回 keep 时再由 clearAgentSelectionIntent 清掉。
+      selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
     } else {
       delete selections[sessionId];
     }
@@ -305,6 +336,38 @@ function sameAgentSelectionIntent(
 ): boolean {
   if (left.kind !== right.kind) return false;
   return left.kind !== 'select' || right.kind === 'select' && left.id === right.id;
+}
+
+// 专家被删除后清理持久层里所有指向它的会话选择；未挂载的会话运行时会在
+// loadAgentSelectionIntent 时从这份存储复活选择，所以必须在这里一并清掉。
+// 「使用/快捷输入」入口写入的选择 id 是 runtimePackageName，持久层里两种标识都可能出现。
+function clearStoredAgentSelectionsForAgent(identities: string[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    if (!stored) return;
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const selections = { ...(parsed as Record<string, unknown>) };
+    let changed = false;
+    for (const [sessionId, value] of Object.entries(selections)) {
+      if (typeof value === 'string' && identities.includes(value.trim())) {
+        // 改写成待解绑哨兵而不是删除记录：该会话挂的就是被删专家，删除记录会让
+        // 重启后的会话读回 keep，发送时后端从旧快照回填已删除专家而报错；写哨兵
+        // 则复活成 clear，下一次发送显式携带空串解绑。
+        selections[sessionId] = AGENT_SELECTION_CLEAR_SENTINEL;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (Object.keys(selections).length === 0) {
+      localStorage.removeItem(AGENT_SELECTION_STORAGE_KEY);
+    } else {
+      localStorage.setItem(AGENT_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+    }
+  } catch {
+    // Browser storage can be unavailable in private/restricted contexts.
+  }
 }
 
 function clearStoredAgentGroupSelection(sessionId: string): void {
@@ -398,6 +461,7 @@ const DEFAULT_MODE: AgentMode = 'agent';
 export function normalizeAgentMode(mode: unknown): AgentMode {
   if (typeof mode !== 'string') return DEFAULT_MODE;
   if (isTeamAgentMode(mode)) return 'team';
+  if (isPtcAgentMode(mode)) return 'ptc';
   // 后端 session.mode 可能是新命名 `agent.{work|code}.plan`，先剥掉 plan 后缀
   // 再归一化（旧 `team.plan.*` / `team.code.*` 已被上面的 isTeamAgentMode 拦截）。
   const normalized = stripPlanSuffix(mode.trim().toLowerCase());
@@ -439,6 +503,7 @@ export function resolveEffectiveModel(
       (m) => m.alias === displayed || m.model_name === displayed,
     ) ??
     chatAvailableModels.find((m) => (m.alias || m.model_name) === displayed) ??
+    findModelBySelectionName(chatAvailableModels, displayed) ??
     chatAvailableModels[0]
   );
 }
@@ -534,6 +599,8 @@ function isRunningTeamBoardStatus(status: TeamTaskStatus): boolean {
 }
 
 export interface TeamTask {
+  /** Technical diagnostics supplied by application tasks, separate from their summary. */
+  failure?: ApplicationFailure;
   task_id: string;
   title?: string;
   content?: string;
@@ -711,8 +778,17 @@ export interface SessionRuntime {
   swarmflowBudget: number | null;
   /** 企业 swarmflow token 上限（快照；用户预算只能在此范围内收紧，留空=不设上限） */
   swarmflowBudgetCap: number | null;
-  /** 企业是否允许使用 swarmflow（门禁快照；false 时禁用启用入口） */
+  /** 企业是否允许使用 swarmflow（门禁快照；false 时隐藏启用入口） */
   swarmflowAllowed: boolean;
+  /**
+   * 用户是否对 swarmflow 开关表态过（会话级）。
+   * undefined = 未表态：chat.send 省略 enable_swarmflow，后端按 会话持久化 >
+   * 企业 default_enabled > config.yaml 兜底（企业 default_enabled 由此生效）；
+   * true = 表态过：chat.send 携带 enable_swarmflow=Boolean(enableSwarmflow)，
+   * 用户显式开/关都优先后端档位。
+   * 不变量：enableSwarmflow === true ⇒ swarmflowTouched === true。
+   */
+  swarmflowTouched?: boolean;
   /**
    * 本会话 team 成员是否使用独立 Git 身份（会话级，code 模式随 chat.send 下发）。
    * undefined = 用户未拨过：不随请求发送，后端沿用已提交的会话设置。
@@ -761,7 +837,7 @@ function createEmptyRuntime(
   availableModelGroups: ModelGroup[] = [],
 ): SessionRuntime {
   const legacyName = sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadLastLegacyModelName() : null;
-  const legacyModel = availableModels.find((model) => model.model_name === legacyName);
+  const legacyModel = findModelBySelectionName(availableModels, legacyName);
   const restoreLegacyName = Boolean(legacyName && (legacyModel || availableModels.length === 0));
   const restoredSelection = sessionId === TRANSIENT_NEW_CONVERSATION_ID
     ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection())
@@ -773,7 +849,9 @@ function createEmptyRuntime(
     // Only the new-conversation draft inherits the last selected mode.
     // Existing Sessions restore their own mode from backend metadata.
     mode: sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadModeFromStorage() : DEFAULT_MODE,
-    selectedModelName: restoreLegacyName ? legacyName : restoredModel?.model_name ?? null,
+    selectedModelName: restoreLegacyName
+      ? legacyModel?.model_name ?? legacyName
+      : restoredModel?.model_name ?? null,
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
@@ -830,6 +908,21 @@ interface SessionState {
   availableModelGroups: ModelGroup[];
   /** 后端配置的默认模型 ID，供集群模式和新建会话取用，不受任何会话手动切换模型影响 */
   defaultModelName: string | null;
+
+  /**
+   * 企业 swarmflow 门禁的全局信号（config.get 的 swarmflow_allowed）。
+   * null = 信号未获取（个人版 payload 不产键 / fetchConfig 未完成）——此时
+   * 欢迎页 runtime 保持默认放行；false = 企业 fail-closed，欢迎页 runtime
+   * 创建即隐藏开关（欢迎页 runtime 会被反复 remove/ensure，不能只写一次）。
+   */
+  swarmflowGate: boolean | null;
+  /**
+   * 企业 default_enabled 的全局镜像（config.get 的 swarmflow_default_enabled）。
+   * true = 管理面显式「新会话默认开」：欢迎页 runtime 创建即镜像 enableSwarmflow=true
+   * （不置 touched——用户未表态，chat.send 省略字段，后端 default_enabled 档照常
+   * 生效，UI 只是镜像）。false/null = 未下发或未获取，开关维持默认关。
+   */
+  swarmflowDefaultEnabled: boolean;
 
   // B 类 session 级字段
   runtimes: Record<string, SessionRuntime>;
@@ -896,6 +989,8 @@ interface SessionState {
   /** 输入栏智能体选择：选择、清空或恢复为不修改 */
   setAgentSelectionIntent: (sessionId: string, intent: AgentSelectionIntent) => void;
   clearAgentSelectionIntent: (sessionId: string, expectedIntent?: AgentSelectionIntent) => void;
+  /** 专家（Agent 定义）被删除时，按定义 id 与 runtimePackageName 双标识级联清理所有会话里的引用 */
+  clearAgentSelectionForAgent: (identities: string[]) => void;
   setAgentGroupSelectionIntent: (sessionId: string, intent: AgentGroupSelectionIntent) => void;
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
@@ -957,9 +1052,17 @@ interface SessionState {
   /** 增量合并一条 workflow 更新到 workflowRuns */
   applyWorkflowUpdate: (sessionId: string, workflow: WorkflowRun) => void;
   /** 设置/关闭用户配置 enableSwarmflow 与预算 swarmflowBudget（配置态，非视图态） */
-  setSwarmflowActive: (sessionId: string, active: boolean, budget?: number | null) => void;
+  setSwarmflowActive: (
+    sessionId: string,
+    active: boolean,
+    budget?: number | null,
+    touched?: boolean,
+  ) => void;
+  setSwarmflowTouched: (sessionId: string, touched: boolean) => void;
   /** 设置本会话的企业 swarmflow 门禁快照（false 时禁用启用入口） */
   setSwarmflowAllowed: (sessionId: string, allowed: boolean) => void;
+  setSwarmflowGate: (allowed: boolean) => void;
+  setSwarmflowDefaultEnabled: (enabled: boolean) => void;
   /** 设置本会话的企业 swarmflow 预算上限快照（null=不设上限） */
   setSwarmflowBudgetCap: (sessionId: string, cap: number | null) => void;
   setIndependentGitIdentity: (sessionId: string, enabled: boolean) => void;
@@ -999,6 +1102,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   chatAvailableModels: [],
   availableModelGroups: [],
   defaultModelName: null,
+  // 企业 swarmflow 门禁的全局信号（config.get 下发）：null = 未获取（个人版
+  // payload 不产键 / 启动早期）。欢迎页 runtime 重建时按它收敛 swarmflowAllowed。
+  swarmflowGate: null,
+  // 企业 default_enabled 的全局镜像：true 时欢迎页 runtime 创建即开（见上）。
+  swarmflowDefaultEnabled: false,
+
   runtimes: {},
 
   ensureRuntime: (sessionId) => {
@@ -1006,6 +1115,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const existing = state.runtimes[sessionId];
     if (existing) return existing;
     const runtime = createEmptyRuntime(sessionId, state.chatAvailableModels, state.availableModelGroups);
+    // 欢迎页 runtime 的门禁对齐全局信号：欢迎页 runtime 会被反复
+    // remove/ensure（建会话后 removeRuntime('new')、回欢迎页再建），默认
+    // swarmflowAllowed=true 会让企业 fail-closed 的欢迎页开关重新出现——
+    // fetchConfig 只在启动时写一次，必须在这里按最新全局信号收敛。
+    // null = 信号未获取（个人版 / fetchConfig 未完成），保持默认放行。
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && state.swarmflowGate === false) {
+      runtime.swarmflowAllowed = false;
+    }
+    // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
+    // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
+    // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    if (
+      sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.swarmflowAllowed !== false
+      && state.swarmflowDefaultEnabled
+    ) {
+      runtime.enableSwarmflow = true;
+    }
     set((state) => ({
       runtimes: { ...state.runtimes, [sessionId]: runtime },
     }));
@@ -1808,6 +1935,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // Keep the visible selection after a successful send; only a clear intent is
       // consumed after the server has applied the detach request.
       if (runtime.agentSelectionIntent.kind === 'select') return state;
+      // 解绑已随消息（agent_template_name: ''）生效：消费回 keep 的同时清掉持久层
+      // 里的待解绑哨兵，否则下次刷新会把 clear 读回来，之后每条消息都带空串解绑。
+      saveAgentSelectionIntent(sessionId, { kind: 'keep' });
       return {
         runtimes: {
           ...state.runtimes,
@@ -1815,6 +1945,78 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         },
       };
     });
+  },
+
+  clearAgentSelectionForAgent: (identities) => {
+    const normalized = [...new Set(identities.map((id) => id.trim()).filter(Boolean))];
+    if (normalized.length === 0) return;
+    set((state) => {
+      const next: typeof state.runtimes = {};
+      let changed = false;
+      for (const [sessionId, runtime] of Object.entries(state.runtimes)) {
+        const intent = runtime.agentSelectionIntent;
+        const equipment = runtime.metadata?.session_equipment;
+        const equipmentAgent = typeof equipment === 'object' && equipment !== null
+          ? (equipment as { agent_template_name?: unknown }).agent_template_name
+          : undefined;
+        const equipmentMatches = typeof equipmentAgent === 'string'
+          && normalized.includes(equipmentAgent.trim());
+        const intentMatches = intent.kind === 'select'
+          && normalized.includes(intent.id.trim());
+        if (!intentMatches && !equipmentMatches) {
+          next[sessionId] = runtime;
+          continue;
+        }
+        // 待发送的选择优先于旧快照：用户已明确改选别的专家（select B）但还没发送时，
+        // 不能因为快照里还挂着被删的 A 就把当前选择覆盖成 clear——那会把刚选的
+        // B 一并清掉。只把 metadata 里的旧引用同步成 B，保持与待发送载荷一致；
+        // 下一条消息会显式携带 B，后端快照随之替换，A 不会再被回填。
+        if (!intentMatches && intent.kind === 'select') {
+          let pendingMetadata = runtime.metadata;
+          if (typeof equipment === 'object' && equipment !== null) {
+            pendingMetadata = {
+              ...runtime.metadata,
+              session_equipment: {
+                ...(equipment as Record<string, unknown>),
+                agent_template_name: intent.id.trim(),
+              },
+            };
+          }
+          next[sessionId] = { ...runtime, metadata: pendingMetadata };
+          changed = true;
+          continue;
+        }
+        // 与输入栏芯片的手动移除按钮同语义：置为 clear，下一次 chat.send 显式下发
+        // agent_template_name: '' 解除后端对该专家的挂载（发送成功后由
+        // clearAgentSelectionIntent 消费回 keep）。置 keep 不够：后端会继续挂着
+        // 已删除的专家。intent 为 keep 但 equipment 里仍引用该专家的会话
+        // （如恢复时被目录守卫跳过回填的会话）也要一并进入待解除状态。
+        saveAgentSelectionIntent(sessionId, { kind: 'clear' });
+        // runtime.metadata 会随每次 chat.send 回传（useWebSocket requestMetadata，
+        // 排在 agentSelectionPayload 之后），必须同步抹掉里面的 agent_template_name，
+        // 否则已删除的专家会被每条消息重新上传给后端。
+        let nextMetadata = runtime.metadata;
+        if (typeof equipment === 'object' && equipment !== null) {
+          nextMetadata = {
+            ...runtime.metadata,
+            session_equipment: {
+              ...(equipment as Record<string, unknown>),
+              agent_template_name: '',
+            },
+          };
+        }
+        next[sessionId] = {
+          ...runtime,
+          agentSelectionIntent: { kind: 'clear' },
+          metadata: nextMetadata,
+        };
+        changed = true;
+      }
+      return changed ? { runtimes: next } : state;
+    });
+    // 未挂载会话的持久化选择也要清掉：loadAgentSelectionIntent 复活一条指向已删除
+    // 专家的 select 会让下一次发送携带不存在的 id。
+    clearStoredAgentSelectionsForAgent(normalized);
   },
 
   setAgentGroupSelectionIntent: (sessionId, intent) => {
@@ -2431,7 +2633,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     get().applyWorkflowUpdate(sessionId, { ...existing, phases: updatedPhases });
   },
 
-  setSwarmflowActive: (sessionId, active, budget) => {
+  setSwarmflowActive: (sessionId, active, budget, touched) => {
     set((state) => {
       const rt = state.runtimes[sessionId];
       if (!rt) return state;
@@ -2455,10 +2657,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...rt,
             enableSwarmflow: active,
             swarmflowBudget: nextBudget,
+            // touched === undefined → 内部复位（恢复清除/互斥关/切模式），表态
+            // 记录不变；显式传值 = 用户直接拨动，覆盖表态标记。
+            ...(touched !== undefined ? { swarmflowTouched: touched } : {}),
           },
         },
       };
     });
+  },
+
+  setSwarmflowTouched: (sessionId, touched) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowTouched: touched },
+        },
+      };
+    });
+  },
+
+  setSwarmflowGate: (allowed) => {
+    set(() => ({ swarmflowGate: allowed }));
+  },
+
+  setSwarmflowDefaultEnabled: (enabled) => {
+    set(() => ({ swarmflowDefaultEnabled: enabled }));
   },
 
   setSwarmflowAllowed: (sessionId, allowed) => {

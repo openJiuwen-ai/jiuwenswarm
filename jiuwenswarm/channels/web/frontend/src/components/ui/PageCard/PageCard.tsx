@@ -29,6 +29,8 @@ export interface PageCardProps {
   avatar: PageCardAvatar;
   title: string;
   titleEnd?: ReactNode;
+  /** Optional control rendered before the avatar, e.g. a batch-selection checkbox. */
+  leading?: ReactNode;
   label?: EntityHeaderTag[];
   action?: PageCardActionProps;
   actionSlot?: ReactNode;
@@ -50,6 +52,7 @@ export function PageCard({
   avatar,
   title,
   titleEnd,
+  leading,
   label,
   action,
   actionSlot,
@@ -138,6 +141,7 @@ export function PageCard({
         avatar={avatar}
         title={title}
         titleEnd={titleEnd}
+        leading={leading}
         tags={hasLabel ? label : undefined}
         actions={actionsHover ? <div className="page-card-actions-hover">{actionNode}</div> : actionNode}
       />

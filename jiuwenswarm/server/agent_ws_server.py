@@ -49,6 +49,8 @@ from jiuwenswarm.server.worker.execution_services import ProductionHostServices,
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 _DIAGNOSIS_REQ_METHODS = frozenset(
     method for method in ReqMethod if method.value.startswith("diagnosis.")
 )
@@ -243,6 +245,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             self._connection_handler,
             self._host,
             self._port,
+            logger=_wire_logger,
             process_request=self._process_request,
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_timeout,

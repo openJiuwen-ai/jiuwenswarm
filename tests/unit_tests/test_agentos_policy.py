@@ -50,12 +50,21 @@ class AgentOSPolicyTest(unittest.IsolatedAsyncioTestCase):
         from jiuwenbox.server.policy_engine import PolicyEngine
 
         with patch.dict(os.environ, {"JIUWENBOX_RUNTIME_PROFILE": "agentos" if agentos else ""}):
-            return self.Manager(runtime=Mock(), policy_engine=PolicyEngine(self.base / "policies"),
-                                policy_reader=SimpleNamespace(load_policy=lambda: SecurityPolicy()),
-                                state_dir=self.base / "state",
-                                update_policy_path=self.base / "update.yaml" if agentos else None)
+            manager = self.Manager(runtime=Mock(), policy_engine=PolicyEngine(self.base / "policies"),
+                                   policy_reader=SimpleNamespace(load_policy=lambda: SecurityPolicy()),
+                                   state_dir=self.base / "state",
+                                   update_policy_path=self.base / "update.yaml" if agentos else None)
+        # create_sandbox persists state/policy on a detached task; drain it
+        # before the TemporaryDirectory cleanup removes the same paths.
+        self.addAsyncCleanup(self._drain_persist_tasks, manager)
+        return manager
 
-    async def test_default_policy_snapshot_survives_restart_and_partial_updates(self):
+    @staticmethod
+    async def _drain_persist_tasks(manager):
+        while manager._persist_tasks:
+            await asyncio.gather(*manager._persist_tasks, return_exceptions=True)
+
+    async def test_default_policy_updates_apply_until_restart(self):
         manager = self.manager(agentos=True)
         result = await manager.update_all_policies(
             {"conch": {"template_name": "agentos-template", "ram_mb": 1024}},
@@ -63,9 +72,11 @@ class AgentOSPolicyTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["default_updated"])
         await manager.update_all_policies({"conch": {"ram_mb": 2048}},
                                          update_default_policy=True, update_existing_sandboxes=False)
+        self.assertEqual(manager.policy.conch.template_name, "agentos-template")
+        self.assertEqual(manager.policy.conch.ram_mb, 2048)
         restored = self.manager(agentos=True)
-        self.assertEqual(restored.policy.conch.template_name, "agentos-template")
-        self.assertEqual(restored.policy.conch.ram_mb, 2048)
+        self.assertEqual(restored.policy.conch.template_name, "")
+        self.assertIsNone(restored.policy.conch.ram_mb)
         self.assertEqual(restored.policy.network, SecurityPolicy().network)
         self.assertFalse((self.base / "update.yaml.tmp").exists())
 
@@ -92,9 +103,15 @@ class AgentOSPolicyTest(unittest.IsolatedAsyncioTestCase):
             )) for fragment in ({"conch": {"template_name": "agentos-template"}}, {"conch": {"ram_mb": 4096}})]
             await asyncio.sleep(0)
         await asyncio.gather(*tasks)
+        self.assertEqual(manager.policy.conch.template_name, "agentos-template")
+        self.assertEqual(manager.policy.conch.ram_mb, 4096)
+        from jiuwenbox.server.policy_update_store import PolicyUpdateStore
+        stored = PolicyUpdateStore(path=self.base / "update.yaml").load()
+        self.assertEqual(stored.conch.template_name, "agentos-template")
+        self.assertEqual(stored.conch.ram_mb, 4096)
         restored = self.manager(agentos=True)
-        self.assertEqual(restored.policy.conch.template_name, "agentos-template")
-        self.assertEqual(restored.policy.conch.ram_mb, 4096)
+        self.assertEqual(restored.policy.conch.template_name, "")
+        self.assertIsNone(restored.policy.conch.ram_mb)
 
     async def test_conch_create_exec_delete_dispatches_and_preserves_ref_wire_field(self):
         from jiuwenbox.server.sandbox_manager import SandboxExecRequest

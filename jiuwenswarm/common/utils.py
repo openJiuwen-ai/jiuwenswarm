@@ -1894,7 +1894,7 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
     # Gateway reads its own dotenv file even when using the instance's YAML.
     from dotenv import dotenv_values
 
-    extension_dirs = dotenv_values(get_env_file()).get("EXTENSION_DIRS")
+    extension_dirs = dotenv_values(get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
     if extension_dirs is not None:
         env["EXTENSION_DIRS"] = extension_dirs
 

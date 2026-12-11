@@ -22,6 +22,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     NODE_TYPE_VIDEO,
     AssetRef,
     DesignerGraphNode,
+    compose_audio_source_ids,
     node_pipeline,
     node_clip_index,
     video_concat_source_ids,
@@ -404,8 +405,10 @@ def compose_predecessor_media_ready(
     }
     node = by_id.get(nid) or {}
     role = str(node_pipeline(node) or "").strip().lower()
-    if role in {"speech", "music", "tts", "audio", "audio_bed"} or nid.startswith(
-        ("n_speech", "n_music", "n_tts", "n_audio")
+    if (
+        node.get("type") == NODE_TYPE_AUDIO
+        or role in {"speech", "music", "tts", "audio", "audio_bed"}
+        or nid.startswith(("n_speech", "n_music", "n_tts", "n_audio"))
     ):
         refs: list[object] = []
         primary = state.get("output_ref")
@@ -496,24 +499,15 @@ def _connected_extra_video_paths(ctx: NodeExecutionContext, taken: list[Path]) -
 
 def _collect_role_audio_paths(ctx: NodeExecutionContext, roles: set[str]) -> list[Path]:
     """Collect real audio files directly connected to this compose node."""
-    connected = {
-        str(edge.get("source") or "")
-        for edge in (ctx.graph.get("edges") or [])
-        if str(edge.get("target") or "") == str(ctx.node_id or "")
+    by_id = {
+        str(node.get("id") or ""): node
+        for node in ctx.graph.get("nodes") or []
     }
-    for node in ctx.graph.get("nodes") or []:
-        if not isinstance(node, dict) or str(node.get("id") or "") != str(ctx.node_id or ""):
-            continue
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        connected.update(str(item) for item in (cfg.get("inputs") or []) if str(item).strip())
-        break
     found: list[Path] = []
-    for node in ctx.graph.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        nid = str(node.get("id") or "")
+    for nid in compose_audio_source_ids(ctx.graph, str(ctx.node_id or "")):
+        node = by_id[nid]
         role = node_pipeline(node) or str(node.get("type") or "")
-        if nid not in connected or role not in roles:
+        if role not in roles:
             continue
         for path in handler_io.node_output_audio_paths(ctx, nid):
             if path.stat().st_size > 64:
@@ -523,21 +517,11 @@ def _collect_role_audio_paths(ctx: NodeExecutionContext, roles: set[str]) -> lis
 
 
 def _film_has_supplied_music(ctx: NodeExecutionContext) -> bool:
-    """True when compose scores the film with real music: a wired music node or the user's audio upload."""
-    if any(
+    """Only a wired music/audio node may trigger clip-audio preparation."""
+    return any(
         not is_silent_music_placeholder(path)
         for path in _collect_role_audio_paths(ctx, {"music", NODE_TYPE_AUDIO})
-    ):
-        return True
-    # Any wired track (speech, or the music placeholder) stops the upload fallback in mix_compose_soundtrack.
-    if _collect_role_audio_paths(ctx, {"speech", "music", NODE_TYPE_AUDIO}):
-        return False
-    from jiuwenswarm.server.runtime.designer.user_references import (
-        user_reference_audio_path,
     )
-
-    user_audio = user_reference_audio_path(ctx.graph)
-    return user_audio is not None and user_audio.is_file()
 
 
 def _clip_audio_requests(ctx: NodeExecutionContext) -> dict[Path, bool]:
@@ -741,9 +725,9 @@ def mix_compose_soundtrack(
     """Mux soundtrack without destroying in-clip audio.
 
     Policy:
-    - Prefer upstream speech/music nodes (overlay / replace).
-    - If the concatenated video already has audio and no separate tracks → keep it.
-    - Synthetic bed only when the film is still silent.
+    - Canvas runs mix only directly wired speech/music/audio nodes.
+    - Without audio inputs, preserve the video, including intentional silence.
+    - The legacy standalone wrapper may synthesize a bed for a silent film.
     """
     _ = brief
     video = Path(video)
@@ -763,13 +747,7 @@ def mix_compose_soundtrack(
             {"speech", "music", NODE_TYPE_AUDIO},
         )
         if not upstream:
-            from jiuwenswarm.server.runtime.designer.user_references import (
-                user_reference_audio_path,
-            )
-
-            user_audio = user_reference_audio_path(ctx.graph)
-            if user_audio is not None and user_audio.is_file():
-                upstream = [user_audio]
+            return video
 
     has_embedded = _probe_has_audio(ffmpeg, video)
     if not upstream and has_embedded:
@@ -782,7 +760,7 @@ def mix_compose_soundtrack(
         score = _mix_audio_tracks(
             ffmpeg, upstream, dest.parent / f"{dest.stem}_mix", duration
         )
-    if score is None and not has_embedded:
+    if score is None and not has_embedded and ctx is None:
         score = _render_cinematic_bgm(
             ffmpeg, dest.parent / f"{dest.stem}_score", duration
         )
