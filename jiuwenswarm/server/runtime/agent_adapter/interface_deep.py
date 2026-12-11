@@ -267,6 +267,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
     _stable_reload_fingerprint,
     _system_prompt_reload_fingerprint,
     parse_int,
+    refresh_model_credential_snapshot,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
     _apply_hitl_suppress_clear,
@@ -2710,6 +2711,20 @@ class JiuWenSwarmDeepAdapter:
             self._chat_browser_runtime_pin = None
             logger.exception(
                 "[JiuWenSwarmDeepAdapter] pin browser runtime generation failed"
+            )
+        # Model objects are cached per adapter and outlive cloud credential
+        # rotation; re-point their MaaS Authorization snapshot at the live
+        # tenant tip before this request runs. No-op for non-MaaS models.
+        try:
+            refresh_model_credential_snapshot(
+                getattr(self, "_model_cache", {}).values(),
+                service_id=service_id,
+                agent_id=agent_id,
+            )
+        except Exception:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] model credential snapshot refresh failed",
+                exc_info=True,
             )
         return ns_token, overlay_token, wk_token
 
