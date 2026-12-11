@@ -15,6 +15,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from jiuwenswarm.runtime.tool_calls import ToolCall, ToolCallCoordinator, ToolExecutionContext, ToolResult
 from .realtime_tools import qwen_omni_tools
+from .realtime_gateway import realtime_upstream_error
 from .tool_adapters.vllm_omni import VllmOmniConfig, VllmOmniToolAdapter
 
 if TYPE_CHECKING:
@@ -60,13 +61,22 @@ async def check_connection() -> None:
         await adapter.configure(tools(), config)
         async for raw in socket:
             event = json.loads(raw)
-            if event.get("type") == "error":
-                raise ValueError("The upstream rejected the duplex configuration")
+            error = realtime_upstream_error(event, config.api_key)
+            if error:
+                raise ValueError(f"The provider rejected the session: {error[1]}")
             if event.get("type") in {"session.created", "session.updated"}:
                 adapter.adopt(event.get("session") or {}, tool_count=len(tools()))
                 await send({"type": "session.close"})
                 return
         raise ValueError("The upstream closed before confirming the duplex session")
+
+
+async def close(manager) -> None:
+    """Release this provider's tickets and await active bridge shutdown."""
+    registry = getattr(manager, "duplex_bridges", None)
+    if registry is not None:
+        del manager.duplex_bridges
+        await registry.close()
 
 
 def tools() -> tuple[dict, ...]:

@@ -12,6 +12,7 @@ import websockets
 from jiuwenswarm.extensions.video_duplex.backend.duplex_session_bridge import (
     DuplexBridgeRegistry,
     check_connection,
+    close,
     serve_session,
 )
 from jiuwenswarm.runtime.tool_calls import ToolExecutionContext
@@ -186,7 +187,13 @@ async def test_typed_question_installs_current_camera_before_starting_response(m
 
 
 async def test_registry_shutdown_cancels_connection_and_waits_for_cleanup(monkeypatch):
-    registry = DuplexBridgeRegistry(SimpleNamespace(scope=AsyncMock(return_value=("alice", "scope"))))
+    from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
+
+    manager = SimpleNamespace(scope=AsyncMock(return_value=("alice", "scope")))
+    manager.close = AsyncMock()
+    plugin = VideoDuplexApplicationPlugin(SimpleNamespace())
+    plugin._task_manager = manager
+    registry = manager.duplex_bridges = DuplexBridgeRegistry(manager)
     url = await registry.issue(object(), "scope")
     started, cleaned = asyncio.Event(), asyncio.Event()
 
@@ -202,8 +209,38 @@ async def test_registry_shutdown_cancels_connection_and_waits_for_cleanup(monkey
     browser.query_params = {"ticket": url.split("ticket=", 1)[1]}
     task = asyncio.create_task(registry.serve(browser))
     await started.wait()
-    await registry.close()
+    await plugin.shutdown()
+    await close(manager)
     assert cleaned.is_set() and task.cancelled()
+    assert not registry.tickets and not registry.active
+    manager.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("event,reason", [
+    ({"type": "error", "error": {"code": "QuotaExceeded", "message": "quota exhausted test-key"}}, "QuotaExceeded"),
+    ({"code": "AccessDenied", "message": "model denied test-key"}, "AccessDenied"),
+    (None, "closed before confirming"),
+])
+async def test_probe_preserves_rejection_or_early_close_and_releases_socket(monkeypatch, event, reason):
+    disconnected = asyncio.Event()
+
+    async def backend(socket):
+        await socket.recv()
+        if event is None:
+            await socket.close()
+        else:
+            await socket.send(json.dumps(event))
+        await socket.wait_closed()
+        disconnected.set()
+
+    async with websockets.serve(backend, "127.0.0.1", 0) as server:
+        monkeypatch.setenv("VLLM_OMNI_REALTIME_URL", f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1/duplex")
+        monkeypatch.setenv("VLLM_OMNI_MODEL_NAME", "served-model")
+        monkeypatch.setenv("VLLM_OMNI_API_KEY", "test-key")
+        with pytest.raises(ValueError, match=reason) as error:
+            await check_connection()
+        assert "test-key" not in str(error.value)
+        await asyncio.wait_for(disconnected.wait(), 3)
 
 
 async def test_tool_result_is_accepted_before_continuation_and_media_keeps_flowing(monkeypatch):

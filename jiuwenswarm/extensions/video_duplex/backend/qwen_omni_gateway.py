@@ -8,7 +8,7 @@ import sys
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .settings import FIELD_DEFAULTS
-from .realtime_gateway import serve_realtime_websocket
+from .realtime_gateway import check_realtime_connection, close_stateless_provider as close, serve_realtime_websocket
 
 QWEN_OMNI_PROXY_PATH = "/ws/video/qwen-omni"
 PROXY_PATH = QWEN_OMNI_PROXY_PATH
@@ -67,6 +67,10 @@ def connection_settings():
         }},
         "ready_event": "session.updated",
     }
+
+
+async def check_connection() -> None:
+    await check_realtime_connection(connection_settings())
 
 
 async def serve_websocket(websocket):
