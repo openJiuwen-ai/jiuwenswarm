@@ -815,6 +815,9 @@ react:
       # max_iterations: 15
     browser_agent:
       enabled: true
+      # Shared wall-clock budget (seconds), including one focused resume. null uses SDK defaults.
+      simple_task_timeout_s: null   # 300
+      complex_task_timeout_s: null  # 600
       # Browser Agent 独立轮次预算；未配置时默认 100。
       # max_iterations: 100
     # cua_agent: 桌面自动化子代理，通过截图和真实鼠标键盘输入操作本机应用窗口；
