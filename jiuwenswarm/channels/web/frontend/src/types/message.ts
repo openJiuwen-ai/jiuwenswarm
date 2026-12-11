@@ -221,7 +221,8 @@ export interface Message {
 
 /** Selected queued message sent by the existing non-interrupting send button. */
 export interface ChatSendOptions {
-  queuedTaskId: string;
+  queuedTaskId?: string;
+  permissionSelection?: { profile: import('./index').Permission; revision: number | null };
 }
 
 export interface MessageForkPoint {

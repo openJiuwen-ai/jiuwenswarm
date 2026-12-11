@@ -46,6 +46,7 @@ import {
   type ChatSendOptions,
   AgentMode,
   Session,
+  type Permission,
   ToolResult,
   ToolCall,
   UsageSummary,
@@ -1456,7 +1457,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     []
   );
 
-  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string) => {
+  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string, profileOnly = false) => {
     if (webClient.getState() !== 'ready') return;
     if (teamMemberSnapshotRequestRef.current.has(sessionId)) return;
     const requestState = {
@@ -1471,6 +1472,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         departed_members?: unknown;
         members_source?: string;
         runtime_available?: boolean | null;
+        team_permission_profile?: Permission;
       }>(
         'team.snapshot',
         { session_id: sessionId },
@@ -1480,6 +1482,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState ||
         requestState.revision !== 0
       ) return;
+      const profile = response?.team_permission_profile;
+      const sessionStore = useSessionStore.getState();
+      if (profile && (!profileOnly || !sessionStore.getRuntime(sessionId)?.teamPermissionProfile)) {
+        sessionStore.setTeamPermissionProfile(sessionId, profile);
+      }
+      if (profileOnly) return;
       if (response?.runtime_available === false) {
         settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
         return;
@@ -1576,9 +1584,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
+    if (activeSessionId === NEW_CONVERSATION_ID) return;
     const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    if (!runtime?.teamConnectionPresentation) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId);
+    const reconnecting = Boolean(runtime?.teamConnectionPresentation);
+    if (!reconnecting && (isEnterprise() || runtime?.teamPermissionProfile)) return;
+    void reconcileTeamMembersFromSnapshot(activeSessionId, !reconnecting);
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
@@ -2283,7 +2293,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // A prompt must not overtake the mode switch the user made before it:
       // keep it queued until the switch settles. Steering a queued item waits too.
       if (promptWaitsForModeSwitch(sessionId, useChatStore.getState().getRuntime(sessionId)?.modeSwitchPending)) {
-        if (options?.queuedTaskId) return false;
+        if (options?.queuedTaskId || options?.permissionSelection) return false;
         if (!content.trim() && !mediaItems.length) return false;
         useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems);
         return true;
@@ -2628,6 +2638,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(provenance.topic_starter ? { topic_starter: provenance.topic_starter } : {}),
           ...(provenance.prompt_suggestion ? { prompt_suggestion: provenance.prompt_suggestion } : {}),
           ...(inputMode ? { input_mode: inputMode } : {}),
+          ...(options?.permissionSelection ? { permission_selection: options.permissionSelection } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
           ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
@@ -3824,6 +3835,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
+        const profile = payload.team_permission_profile;
+        if (profile === 'default' || profile === 'automatic' || profile === 'full_access') {
+          useSessionStore.getState().setTeamPermissionProfile(sessionId, profile);
+        }
         const identity = normalizeTeamLeaderIdentity(payload.team_leader_identity);
         if (!identity) return;
 
@@ -5418,8 +5433,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const previousMode = currentSession?.session_id === sessionId
           ? currentSession.mode
           : sessions.find((session) => session.session_id === sessionId)?.mode;
-        updateSession(sessionId, payload as Partial<Session>);
-        useWorkspaceStore.getState().patchSession(sessionId, payload as Partial<Session>);
+        const local = (currentSession?.session_id === sessionId ? currentSession
+          : sessions.find((item) => item.session_id === sessionId))?.permission_selection;
+        const patch = { ...payload } as Partial<Session>;
+        if (local && patch.permission_selection && patch.permission_selection.revision < local.revision) {
+          delete patch.permission_selection;
+        }
+        updateSession(sessionId, patch);
+        useWorkspaceStore.getState().patchSession(sessionId, patch);
         if (typeof payload.mode === 'string') {
           // The list/runtime folds the three-segment route into Agent/Team; keep
           // the server's canonical mode for the next mode.set CAS expectation.

@@ -1333,7 +1333,8 @@ test('an existing Team keeps its selected profile while all choices are read-onl
   await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
     const storageKey = 'jiuwenswarm.teamPermissionSelection.' + sessionId;
-    localStorage.setItem(storageKey, 'automatic');
+    localStorage.setItem(storageKey, 'full_access');
+    props.boundTeamPermission = 'automatic';
     props.permissionProfile = 'full_access';
     try {
       await render();
