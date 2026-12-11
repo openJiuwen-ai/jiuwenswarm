@@ -330,3 +330,51 @@ def test_build_chat_error_event_recognizes_agent_core_empty_response_msg() -> No
     react_agent_mod = pytest.importorskip("openjiuwen.core.single_agent.agents.react_agent")
     ev = build_chat_error_event({}, react_agent_mod.EMPTY_RESPONSE_MSG)
     assert ev["code"] == "model_empty_response"
+
+
+# ── 鉴权 401 兜底分类 ───────────────────────────────────────────────────────
+
+_AUTH_FAILED_401_MSG = (
+    "[181001] model call failed, reason: openAI API async stream error: "
+    "AuthenticationError: Error code: 401"
+)
+
+
+def test_build_chat_error_event_attaches_auth_failed_401_code() -> None:
+    ev = build_chat_error_event({}, _AUTH_FAILED_401_MSG)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _AUTH_FAILED_401_MSG,
+        "code": "auth_failed_401",
+    }
+
+
+def test_task_failed_chunk_attaches_auth_failed_401_code() -> None:
+    chunk = SimpleNamespace(
+        type="controller_output",
+        payload={"type": "task_failed", "data": [{"text": _AUTH_FAILED_401_MSG}]},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": _AUTH_FAILED_401_MSG,
+        "code": "auth_failed_401",
+    }
+
+
+def test_auth_failed_401_lexical_fallback_does_not_over_reach() -> None:
+    """只认模型调用包装里的 401 / AuthenticationError；工具侧 unauthorized 不误判。"""
+
+    assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
+    assert "code" not in build_chat_error_event({}, "Error code: 403 - forbidden")
+    assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
+    assert "code" not in build_chat_error_event({}, "some other error")
+    # 工具 / MCP / 浏览器返回的 401 会以裸 unauthorized 冒泡到顶层 chat.error，
+    # 不能据此把非模型失败归成鉴权失败。
+    assert "code" not in build_chat_error_event(
+        {}, "MCP tool unauthorized: access denied"
+    )
+    assert "code" not in build_chat_error_event(
+        {}, "Unauthorized access to /tmp/report.csv"
+    )
+

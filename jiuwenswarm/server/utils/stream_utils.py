@@ -132,6 +132,24 @@ _REQUEST_TOO_LARGE_MARKERS = (
     "request too large",
 )
 
+# 模型网关鉴权拒绝（401）：agent-core 包装后的错误文本形如
+# ``[181001] model call failed, reason: ... AuthenticationError: Error code: 401``。
+# 没有结构化 code 时 host 只能按 stream_error/server_error 归类，最终落到前端
+# 「模型服务繁忙」等可重试兜底；401 重试无效，需要带码分流到鉴权文案并停止重试。
+# 只认模型调用包装里的强特征；裸 "unauthorized" 是通用 HTTP 原因短语，工具 / MCP /
+# 浏览器返回的 401 也会命中，不能据此把非模型失败归成鉴权失败。
+_AUTH_FAILED_401_MARKERS = (
+    "authenticationerror",
+    "error code: 401",
+)
+
+
+def _auth_failed_401_error_code(message: Any) -> str | None:
+    msg = str(message or "").lower()
+    if any(marker in msg for marker in _AUTH_FAILED_401_MARKERS):
+        return "auth_failed_401"
+    return None
+
 
 def _image_unsafe_error_code(message: Any) -> str | None:
     msg = str(message or "").lower()
@@ -226,18 +244,21 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     All model-exception ``chat.error`` emission points must use this builder
     (adapter top-level run failure / exception, skill_turbo node error chunks)
     instead of constructing a bare ``{"event_type": "chat.error", "error": ...}``
-    dict — otherwise the lexical fallbacks (image_url unsafe / request too large /
-    MemoryError) are silently lost on those paths. Memory-error text is localized from the deployment-level
+    dict — otherwise the lexical fallbacks (auth 401 / image_url unsafe /
+    request too large / MemoryError / empty response) are silently lost on
+    those paths. Memory-error text is localized from the deployment-level
     language config; downstream consumers should still prefer ``code`` for
     their own user-visible wording.
     """
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
     if not code:
-        # 结构化 code 缺失时按错误正文兜底识别已知分型（image_url unsafe / 请求体超限 /
-        # MemoryError / 模型空响应），避免落入 unknown / OA.05000090 的未分类兜底。
+        # 结构化 code 缺失时按错误正文兜底识别已知分型（鉴权 401 / image_url
+        # unsafe / 请求体超限 / MemoryError / 模型空响应），避免落入
+        # unknown / OA.05000090 的未分类兜底。
         code = (
-            _image_unsafe_error_code(message)
+            _auth_failed_401_error_code(message)
+            or _image_unsafe_error_code(message)
             or _request_too_large_error_code(message)
             or _local_memory_error_code(message)
             or _model_empty_response_error_code(message)

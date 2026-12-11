@@ -438,6 +438,144 @@ def _build_model_from_entry(mcc: dict, mco: dict, modalities: Any = None) -> Mod
     return model
 
 
+def _credential_fingerprint(value: str | None) -> str:
+    """Return a short, non-reversible credential fingerprint for logs."""
+    text = str(value or "").strip()
+    if not text:
+        return "none"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _set_authorization_header(
+    headers: dict[str, Any],
+    key: str,
+    value: str,
+) -> None:
+    """Set Authorization before removing case-variant duplicates.
+
+    Deleting every variant first would leave a narrow window where a concurrent
+    model call sees no Authorization. Setting the target key first keeps the
+    first match valid throughout; stale variants are removed afterwards.
+    """
+    headers[key] = value
+    for existing in [
+        item for item in headers if item != key and str(item).lower() == "authorization"
+    ]:
+        del headers[existing]
+
+
+def refresh_model_credential_snapshot(
+    models: Any,
+    *,
+    service_id: str = "default",
+    agent_id: str = "default",
+) -> int:
+    """Re-read the bound tenant tip Authorization into cached MaaS models.
+
+    ``_build_model_from_entry`` merges ``default_headers`` into
+    ``custom_headers`` once, when the model object is built. Model objects are
+    cached per adapter and outlive cloud credential rotation (scheduled tasks
+    reuse an adapter across days), so that Authorization snapshot can be stale
+    while the live tenant tip already holds the new credential. Re-point the
+    snapshot at the live value on every request that binds a tenant overlay;
+    the OpenAI auth patch re-reads ``custom_headers`` on every model call, so
+    the next call uses the refreshed credential.
+
+    Only models that the build path itself would give tip ``default_headers``
+    to are touched (``should_merge_tip_default_headers``) and only when a
+    config-level Authorization snapshot actually exists. Explicit third-party
+    keys on non-MaaS endpoints are left alone. This is a no-op when no overlay
+    is bound, the tip carries no Authorization, or the snapshot is already
+    current.
+
+    Returns the number of model configs updated.
+    """
+    try:
+        from jiuwenswarm.common.local_env_config import read_default_headers
+        from jiuwenswarm.llm_sse_patch import (
+            _extract_authorization_header,
+            should_merge_tip_default_headers,
+        )
+    except Exception:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] credential refresh imports failed",
+            exc_info=True,
+        )
+        return 0
+
+    try:
+        live_auth = _extract_authorization_header(read_default_headers())
+    except Exception:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] credential refresh skipped: "
+            "read tip default_headers failed (service_id=%s agent_id=%s)",
+            service_id,
+            agent_id,
+            exc_info=True,
+        )
+        return 0
+    if live_auth is None:
+        return 0
+
+    seen: set[int] = set()
+    refreshed = 0
+    for model in models or ():
+        mcc = getattr(model, "model_client_config", None)
+        if mcc is None or id(mcc) in seen:
+            continue
+        seen.add(id(mcc))
+        # Keep the gate identical to the build-time merge gate: a MaaS base
+        # receives the tip Authorization even when api_key is a real value
+        # (API_KEY / OPENAI_API_KEY backfill), so the placeholder check alone
+        # would silently skip those deployments.
+        if not should_merge_tip_default_headers(
+            {
+                "api_key": getattr(mcc, "api_key", ""),
+                "api_base": getattr(mcc, "api_base", ""),
+            }
+        ):
+            continue
+        headers = getattr(mcc, "custom_headers", None)
+        if not isinstance(headers, dict):
+            continue
+        current = _extract_authorization_header(headers)
+        if current is None or current[1] == live_auth[1]:
+            continue
+        snapshot_fp = _credential_fingerprint(current[1])
+        _set_authorization_header(headers, current[0], live_auth[1])
+        # OpenAIModelClient snapshots custom_headers into ``_base_headers`` at
+        # construction and uses that dict for request-level extra_headers,
+        # which take precedence over the per-call default_headers injected by
+        # llm_sse_patch. Refresh that layer too, otherwise the stale
+        # Authorization still wins on the wire.
+        client = getattr(model, "_client", None)
+        base_headers = getattr(client, "_base_headers", None)
+        if isinstance(base_headers, dict):
+            base_current = _extract_authorization_header(base_headers)
+            base_key = base_current[0] if base_current is not None else current[0]
+            _set_authorization_header(base_headers, base_key, live_auth[1])
+        refreshed += 1
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] model credential snapshot refreshed from "
+            "live tip: model=%s service_id=%s agent_id=%s snapshot_fp=%s "
+            "live_fp=%s",
+            str(getattr(getattr(model, "model_config", None), "model_name", "") or ""),
+            service_id,
+            agent_id,
+            snapshot_fp,
+            _credential_fingerprint(live_auth[1]),
+        )
+    if refreshed:
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] refreshed %d cached model credential "
+            "snapshot(s) from live tip (service_id=%s agent_id=%s)",
+            refreshed,
+            service_id,
+            agent_id,
+        )
+    return refreshed
+
+
 def _models_config_fingerprint(config: dict) -> str:
     """计算模型配置段的指纹，用于判断是否需要重建模型缓存。"""
     models = config.get("models", {})
