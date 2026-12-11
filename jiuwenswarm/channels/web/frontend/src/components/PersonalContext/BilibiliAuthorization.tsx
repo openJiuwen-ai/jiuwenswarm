@@ -90,10 +90,13 @@ export function BilibiliAuthorization({ isConnected }: { isConnected: boolean })
     autoScan.current = auth?.state !== 'authorized' && !auth?.connection_exists;
     setError(false);
     try {
-      if (file.size !== 77691713) throw new Error('invalid model');
       const result = await authorizeProvider('bilibili', { action: 'import_begin' });
+      if (!isActive()) return;
       const importId = result.transcription?.import_id;
-      if (!importId) throw new Error('import unavailable');
+      const expectedSize = result.transcription?.total_bytes;
+      if (!importId || !Number.isSafeInteger(expectedSize) || file.size !== expectedSize) {
+        throw new Error('invalid model');
+      }
       for (let offset = 0; offset < file.size && isActive(); offset += 192 * 1024) {
         const bytes = new Uint8Array(await file.slice(offset, offset + 192 * 1024).arrayBuffer());
         let binary = '';

@@ -126,3 +126,43 @@ for (const language of ['zh', 'en']) {
     }
   });
 }
+
+
+test('model import uses the size returned by import_begin', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
+  const previous = { authorize: pcApi.authorizeProvider, status: pcApi.getAuthStatus };
+  const writes = [];
+  let expectedSize = 4;
+  pcApi.getAuthStatus = async () => ({ ...status('not_authorized'), transcription: { state: 'not_installed' } });
+  pcApi.authorizeProvider = async (_provider, credentials) => {
+    writes.push(credentials);
+    return { ...status('not_authorized'), transcription: {
+      state: 'not_installed', import_id: 'upload', total_bytes: expectedSize,
+    } };
+  };
+  store.setState({ authByProvider: {}, pendingWrites: {} });
+  const root = createRoot(document.getElementById('root'));
+  try {
+    await act(async () => root.render(createElement(I18nextProvider, { i18n },
+      createElement(BilibiliAuthorization, { isConnected: true }))));
+    await act(async () => get('personal-context-bilibili-connect').click());
+    const upload = async () => {
+      const input = get('personal-context-bilibili-model-file');
+      Object.defineProperty(input, 'files', { configurable: true, value: [new Blob(['test'])] });
+      await act(async () => input.dispatchEvent(new dom.window.Event('change', { bubbles: true })));
+    };
+    await upload();
+    assert.deepEqual(writes.map((value) => value.action), ['import_begin', 'import_chunk', 'import_finish']);
+    assert.equal(writes[1].data, btoa('test'));
+    writes.length = 0;
+    expectedSize = 5;
+    await upload();
+    assert.deepEqual(writes.map((value) => value.action), ['import_begin', 'cancel_install']);
+    assert.ok(get('personal-context-bilibili-download-error'));
+  } finally {
+    await act(async () => root.unmount());
+    pcApi.authorizeProvider = previous.authorize;
+    pcApi.getAuthStatus = previous.status;
+  }
+});
