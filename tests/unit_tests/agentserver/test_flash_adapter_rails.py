@@ -98,6 +98,7 @@ def test_keep_whitelist_keeps_protected_and_drops_others():
         _info("_external_memory_rail"),         # in KEEP (config-driven)
         _info("_office_ace_user_profile_rail"),  # in KEEP (config-driven)
         _info("_symphony_orchestration_rail"),  # neither
+        _info("_tool_args_guard_rail"),         # in KEEP（B_20：flash/kimi-k3 正是畸形参数现场）
     ]
 
     filtered = adapter._filter_rail_infos_by_keep(rail_infos)
@@ -120,6 +121,7 @@ def test_keep_whitelist_keeps_protected_and_drops_others():
         "_external_memory_rail",
         "_office_ace_user_profile_rail",
         "_ask_user_rail",
+        "_tool_args_guard_rail",  # in KEEP（B_20：flash/kimi-k3 正是畸形参数现场）
     }
 
 

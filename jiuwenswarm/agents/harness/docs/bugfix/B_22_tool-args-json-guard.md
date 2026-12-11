@@ -6,7 +6,7 @@
 | --- | --- |
 | 日期 | 2026-12-12 |
 | 严重程度 | 高（PPT/officeclaw 场景任务失败；通用面——任何嵌套参数工具暴露同一缺口） |
-| 范围 | `agents/harness/common/rails/tool_args_guard_rail.py`（新增）、`rails/progressive_tool_rail.py`（指纹口径）、`rails/skill_turbo/rails/permission_rail.py`（拒绝计数文案）、`server/runtime/agent_adapter/interface_deep.py`（装配） |
+| 范围 | `agents/harness/common/rails/tool_args_guard_rail.py`（新增）、`rails/progressive_tool_rail.py`（指纹口径）、`server/runtime/agent_adapter/interface_deep.py` 与 `interface_flash.py`（装配）、`resources/config.yaml`（模板登记） |
 | 测试基线 | `tests/unit_tests/agents/harness/common/rails/` 284 passed（含新增 9 项），2026-12-12 |
 | 关联 spec | S_10（输入侧守卫）、S_08（失败指纹口径）、skill_turbo 域（拒绝文案） |
 | 现场依据 | BUG20261204430899 复测日志 `officeace-logs-2026-12-11T02-40-05-235Z`（flash/kimi-k3，83 次工具调用） |
@@ -33,7 +33,7 @@
 
 检视补强（PR !12264 检视意见）：flash 白名单对等挂载（`_FLASH_RAIL_KEEP`，事故为 flash 链路）；修复分支双写 `ctx.inputs.tool_args`（agent-core 分发前会用它回写 `tool_call.arguments`，只改一项会被原始串覆盖）；按 `tool_call.id` 去重计数（resume 重放同一调用不重复计数）；非 object 形态的合法 JSON（数组/字符串/数字）直接放行，守卫职责限定在 object 参数的键/值损坏；`execution_guard.tool_args_guard` 登记 `resources/config.yaml` 模板（未登记时 deep-merge 会丢弃用户 override）。
 
-配套：`_failure_loop_key` 指纹剔除易变键（dict 删键、不可解析串掩值）——重试仅换 requestId 时仍计同参失败；turbo 拒绝文案带次数递增提醒（第 2 次起附"再次调用仍会被拒绝"）。
+配套：`_failure_loop_key` 指纹剔除易变键（dict 删键、不可解析串掩值）——重试仅换 requestId 时仍计同参失败。
 
 ## 拒绝的方案
 
@@ -46,8 +46,15 @@
 
 `tests/unit_tests/agents/harness/common/rails/test_tool_args_guard_rail.py`（9 项）：合法放行 / `{a: 1}` 修复改写 / 12-11 现场指纹串首笔放行 + 第二笔（仅换 requestId）拒绝 / 其它形态不误拒 / 非 str 载体不触碰 / 配置关闭 no-op / 形态指纹掩易变键 / 失败指纹剔除 requestId / turbo 拒绝计数文案。回归：`tests/unit_tests/agents/harness/common/rails/` 全量 + skill_turbo ask_user 门共 **284 passed**（vendor venv Python 3.13，`JIUWENSWARM_DATA_DIR` 隔离）。
 
+## 12-12 复测与 flash 白名单补修
+
+2026-12-11 16:01 复测会话（`officeclaw_ce2fa9be…`，本地 dev 环境，vendor 已在 `edc735c8f0`）结果：主请求 **status ok / chat_errors 0 / tool_fail 7 of 87 / task_fail 0**，pptx 已产出；无垃圾键、无 `PPTX_REPEATED_INVALID_OP_FIELDS`、turbo 仅拒 1 次。但服务日志显示 `profile=flash dropped rails` 含 `_tool_args_guard_rail`——**flash 白名单未放行，守卫在默认聊天路径未生效**，本轮干净属于模型行为而非修复拦截。
+
+补修：`_FLASH_RAIL_KEEP` 加入 `_tool_args_guard_rail`（interface_flash.py），白名单契约测试同步断言。重新部署后守卫在 flash 生效。
+
 ## 已知遗留
 
 - task.complete `status:"skipped"` 发射器在 EXTENSION_DIRS 外部扩展包（officeace host bridge），需拿扩展源码或运行时打点定位后修口径。
 - 模型侧根因（kimi-k3 函数调用把 JSON 片段拼进键槽）反馈模型/网关团队，原始 SSE 抓包（`llm_io_trace`）可闭合最后 5% 归因。
 - 权限卡堆叠（一轮 3 张）与死卡"总是允许"被静默丢弃：S_16/S_18 语义变更，需单独评审。
+- turbo 关闭后的重复调用文案次数递增提示（同源事故中的 17 次空转）：属 skill_turbo 域的独立 UX 项，按模块归档约定拆出为后续独立提交，不混入本 bugfix。
