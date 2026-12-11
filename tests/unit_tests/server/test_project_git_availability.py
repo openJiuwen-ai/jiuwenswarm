@@ -26,7 +26,7 @@ def test_unusable_git_is_reported_during_project_creation_probe_and_init(monkeyp
     monkeypatch.setattr(project_git, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(project_git, "_find_git_executable", lambda: "/usr/bin/git")
     monkeypatch.setattr(project_git.subprocess, "run", fail_to_run_git)
-    monkeypatch.setattr(project_git, "save_project", lambda _project: None)
+    monkeypatch.setattr(project_git, "update_project_git", lambda _project: None)
     monkeypatch.setattr(project_git, "resolve_git_project", lambda *_args, **_options: (project, None, None))
 
     service = project_git.ProjectGitService()

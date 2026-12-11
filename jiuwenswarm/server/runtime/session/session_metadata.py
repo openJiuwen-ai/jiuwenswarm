@@ -595,6 +595,14 @@ def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     project_id = str(metadata.get("project_id") or "").strip()
     if not project_id or "project_dir" not in metadata:
         return
+    if metadata.get("channel_id") == "web" and not is_default_project_id(project_id):
+        snapshot = metadata.get("workspace_snapshot")
+        if snapshot:
+            metadata["project_dir"] = snapshot["cwd"]
+            return
+        if metadata.get("project_dir"):
+            # Legacy snapshots are inferred on read, not by unrelated partial writes.
+            return
     project_dir = ""
     if not is_default_project_id(project_id):
         project = get_project_by_id(project_id, cache_bust=True)
@@ -658,6 +666,8 @@ def _apply_metadata_defaults_with_inference(
         sanitized = _sanitize_title(metadata["title"])
         if sanitized != metadata["title"]:
             metadata["title"] = sanitized
+
+    from agent_gateway.common.work_mode import is_default_project_id
 
     # 常量默认字段:不触发写盘
     metadata.setdefault("project_dir", "")
@@ -819,6 +829,14 @@ def _apply_metadata_defaults_with_inference(
                         changed = True
                         changed_fields.add("project_id")
                         break
+
+    project_id = metadata.get("project_id")
+    bound_web_project = metadata.get("channel_id") == "web" and project_id and not is_default_project_id(project_id)
+    if bound_web_project and metadata.get("project_dir") and "workspace_snapshot" not in metadata:
+        primary = metadata["project_dir"]
+        metadata["workspace_snapshot"] = {"cwd": primary, "workspace_roots": [primary]}
+        changed = True
+        changed_fields.add("workspace_snapshot")
 
     # 确定性推断成功时异步写盘(不阻塞读路径)
     if changed and background_writeback:
@@ -1276,6 +1294,16 @@ def _write_metadata_unfenced(
 
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
+        if current:
+            same_project = current.get("project_id") == to_write.get("project_id")
+            if same_project and options.merge_fields is None and current.get("workspace_snapshot"):
+                to_write["workspace_snapshot"] = current["workspace_snapshot"]
+            elif (
+                not same_project
+                and options.merge_fields is not None
+                and "workspace_snapshot" not in options.merge_fields
+            ):
+                to_write.pop("workspace_snapshot", None)
         _repair_session_project_dir(to_write)
 
         # A stale ordinary-chat snapshot must never downgrade a persistent group.
@@ -1353,9 +1381,11 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     rebind。这里以磁盘当前值为准覆盖这几个字段, 其余字段仍用快照值。
     """
     merged = metadata.copy()
-    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata"):
+    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"):
         if field in current:
             merged[field] = current[field]
+    if "workspace_snapshot" not in current:
+        merged.pop("workspace_snapshot", None)
     return merged
 
 
@@ -1677,6 +1707,7 @@ def init_session_metadata(
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
     session_equipment: dict[str, Any] | None = None,
+    workspace_snapshot: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -1750,6 +1781,8 @@ def init_session_metadata(
             }
     if isinstance(channel_metadata, dict) and channel_metadata:
         metadata["channel_metadata"] = channel_metadata
+    if workspace_snapshot is not None:
+        metadata["workspace_snapshot"] = workspace_snapshot
     if session_equipment is not None:
         metadata["session_equipment"] = copy.deepcopy(session_equipment)
     # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
@@ -2735,6 +2768,13 @@ def rebind_session_project(
         return None
     clean_dir = (project_dir or "").strip()
     metadata["project_id"] = (project_id or "").strip()
+    if metadata.get("channel_id") == "web":
+        from jiuwenswarm.server.runtime.session import project_store
+
+        project = project_store.get_project_by_id(metadata["project_id"], cache_bust=True)
+        metadata["workspace_snapshot"] = (
+            project_store.project_workspace_snapshot(project) if project and project.project_dir else None
+        )
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
     current_mode = normalize_switchable_session_mode(metadata.get("mode"))
@@ -2771,7 +2811,9 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata"}),
+        merge_fields=frozenset({
+            "project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot",
+        }),
     )
     return metadata
 

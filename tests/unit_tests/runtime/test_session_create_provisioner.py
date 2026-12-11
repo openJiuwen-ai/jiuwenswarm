@@ -1096,7 +1096,9 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     monkeypatch.setattr(
         project_store,
         "get_project_by_id",
-        lambda _project_id, *, cache_bust: SimpleNamespace(work_mode="code"),
+        lambda _project_id, *, cache_bust: project_store.Project(
+            project_id="project-1", name="code", project_dir=str(tmp_path), work_mode="code",
+        ),
     )
 
     with pytest.raises(SessionProvisionError) as captured:
@@ -1160,3 +1162,88 @@ async def test_create_persists_model_mode_with_selection(monkeypatch, tmp_path, 
 def test_create_rejects_invalid_model_policy(params):
     with pytest.raises(SessionProvisionError, match="model_mode"):
         _input(**params)
+
+
+@pytest.mark.asyncio
+async def test_web_project_roots_survive_promotion_and_cold_restore(monkeypatch, tmp_path):
+    from pathlib import Path
+    from xml.etree import ElementTree
+
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+
+    from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.gateway_adapter.project_adapter import _create_project, _rename_project
+    from jiuwenswarm.server.runtime.session import project_store, session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(project_store, "get_agent_root_dir", lambda: tmp_path)
+    project_store.invalidate_cache()
+    monkeypatch.setattr(interface, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface, "get_memory_mode", lambda _config: "disabled")
+    a, b = (str(tmp_path / name) for name in ("orders&api", "orders-web"))
+    for path in (a, b):
+        folder = Path(path)
+        folder.mkdir()
+        (folder / "AGENTS.md").write_text(folder.name, encoding="utf-8")
+
+    created, error, _ = _create_project({"name": "orders", "project_dir": a, "additional_dirs": [a, b, b]}, "web")
+    assert not error
+    pid = created["project_id"]
+    provisioner = _provisioner(state)
+    ids = iter(("workspace-before", "workspace-after"))
+
+    async def claim(**_kwargs):
+        return SimpleNamespace(session_id=next(ids), prewarm_hit=False, prewarm_status="new")
+
+    monkeypatch.setattr(provisioner._agent_manager, "claim_prewarmed_session", claim)
+
+    async def new_chat():
+        prepared = await provisioner.prepare_session_create(_input(project_id=pid))
+        await provisioner.commit_session_provision(
+            prepared, timing=prepared.commit_timing,
+            context=SessionProvisionCommitContext(foreground_scope_id="project-test"),
+        )
+        return prepared.result.session_id
+
+    before = await new_chat()
+    project = project_store.get_project_by_id(pid)
+    revision = project.edit_revision
+    project_store.update_project_git(project)
+    project_store.set_project_pinned(pid, True)
+    edit = {"project_id": pid, "name": "orders", "expected_revision": revision,
+            "project_dir": b, "additional_dirs": [a]}
+    assert _rename_project(edit)[1] is None
+    assert _rename_project(edit)[2] == "PROJECT_REVISION_CONFLICT"
+    after = await new_chat()
+
+    for sid, primary, other in ((before, a, b), (after, b, a)):
+        session_metadata.remove_session_metadata_cache(sid)
+        metadata = session_metadata.get_session_metadata(sid, cache_bust=True)
+        assert metadata["workspace_snapshot"] == {"cwd": primary, "workspace_roots": [primary, other]}
+        request = AgentRequest(
+            request_id=sid, session_id=sid, channel_id="web",
+            params={"query": "hello", "project_dir": other, "cwd": other, "trusted_dirs": [other]},
+        )
+        inputs, _, turn = interface.JiuWenSwarm().build_inputs(request)
+        assert inputs["project_dir"] == inputs["cwd"] == primary
+        assert inputs["trusted_dirs"] == [other]
+        assert "trusted_dirs" not in turn.render()
+        rail = RuntimePromptRail(channel="web")
+        attachments = PromptAttachmentManager()
+        agent = SimpleNamespace(config=SimpleNamespace(model_name="test"), prompt_attachment_manager=attachments)
+        rail.init(agent)
+        rail.set_runtime_paths(cwd=inputs["cwd"], project_dir=inputs["project_dir"])
+        rail.set_trusted_dirs(inputs["trusted_dirs"])
+        ctx = AgentCallbackContext(agent=agent, session=SimpleNamespace(get_session_id=lambda: sid))
+        await rail.before_model_call(ctx)
+        rendered = attachments.render(await attachments.collect_for_session(sid))
+        start = rendered.index("<environment_context>")
+        end = rendered.index("</environment_context>", start) + len("</environment_context>")
+        env = ElementTree.fromstring(rendered[start:end])
+        assert env.findtext("cwd") == primary
+        assert [root.text for root in env.findall("filesystem/workspace_roots/root")] == [primary, other]
+        assert f"# Project instructions (AGENTS.md)\n\n{Path(primary).name}" in rendered

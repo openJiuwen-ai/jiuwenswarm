@@ -49,6 +49,16 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 ---
 
+### Use multiple folders in one project
+
+Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
+
+![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
+
+Open **Edit project** and hover over an additional folder to select **Use as primary**. Select the × at the end of a row to remove that folder. New projects appear first in the sidebar’s Projects list. Save and start a new chat in the project to use the updated folders. Existing chats keep their original directories, including after a page refresh or session restore.
+
+For example, promoting `orders-web` above `orders-api` starts new chats in `orders-web` with `orders-api` as an additional folder. Ordinary Web chats read `AGENTS.md` from their primary directory. File operations continue to use the session’s permissions.
+
 ## 2. Data Structures
 
 ### ProjectInfo
@@ -262,7 +272,8 @@ Creates a project with an optional working directory. A directory may be shared 
 | Param | Type | Required | Description |
 |-------|------|----------|-------------|
 | `name` | string | yes | Display name; not required to be unique within the same `work_mode` |
-| `project_dir` | string | no | Absolute directory; empty path projects are allowed |
+| `project_dir` | string | no | Absolute primary directory. Omit to create a default directory using the project name. |
+| `additional_dirs` | string[] | no | Ordered additional folders. Each must be an existing absolute server path. |
 | `work_mode` | string | no | `work` / `code`; inferred from channel when omitted |
 
 **Response payload:**
@@ -280,13 +291,15 @@ Creates a project with an optional working directory. A directory may be shared 
 
 ---
 
-### project.rename - Rename project
+### project.rename - Edit project
 
-Renames the display name only. Names need not be unique; a project may be renamed to a name another project already uses, except that a visible project cannot take the name of another visible project in the same directory and work mode.
+Updates the display name and optional folders for future chats. Names need not be unique; a project may be renamed to a name another project already uses, except that a visible project cannot take the name of another visible project in the same directory and work mode.
 
 **Request params:** `project_id` (string, required), `name` (string, required)
 
-**Response payload:** empty object.
+Pass `project_dir` to change the primary folder and `additional_dirs` to replace the additional folders. An empty list clears them. Pass the project's `edit_revision` as `expected_revision` to detect concurrent edits to its name or folders. Pinning and Git refreshes preserve this revision. A stale version returns `PROJECT_REVISION_CONFLICT`.
+
+The response includes `project_id`, `name`, `project_dir` and `work_mode`.
 
 **Error codes:** `BAD_REQUEST`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT` (another visible project in the same directory and work mode already uses that name)
 

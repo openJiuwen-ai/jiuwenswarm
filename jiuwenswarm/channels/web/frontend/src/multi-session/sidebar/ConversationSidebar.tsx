@@ -1,3 +1,4 @@
+import { findSessionProject } from '../../features/workspace/projectTypes';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
@@ -25,19 +26,16 @@ import {
   getViewedSessionId,
   sortSessionsForSidebar,
 } from './sidebarModel';
-import { ProjectCreateMenu } from './ProjectCreateMenu';
 import { projectCreateErrorKey } from './projectCreateErrors';
 import { SidebarMenu } from './SidebarMenu';
 import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
-  isProjectDirectoryPickerSupported,
-  selectProjectDirectory,
 } from '../../features/workspace/projectDirectoryPicker';
+import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
-import AddProjectIcon from '../../assets/work-mode/add-project.svg?react';
 import ArrowRightIcon from '../../assets/work-mode/arrow-right.svg?react';
 import CollapseIcon from '../../assets/work-mode/collapse.svg?react';
 import CloseIcon from '../../assets/work-mode/close.svg?react';
@@ -560,56 +558,21 @@ function ProjectPathTooltip({
   );
 }
 
-function ProjectAddMenu({
-  onCreateBlank,
-  onSelectExisting,
-}: {
-  onCreateBlank: () => void;
-  onSelectExisting: () => void;
-}) {
-  return (
-    <div className="conversation-sidebar__add-menu" role="menu" data-testid="multi-session-project-add-menu">
-      <ProjectCreateMenu
-        onCreate={(mode) => {
-          switch (mode) {
-            case 'blank':
-              onCreateBlank();
-              break;
-            case 'existing':
-              onSelectExisting();
-              break;
-          }
-        }}
-        itemClassName="conversation-list-item__menu-item"
-        blankIcon={<AddProjectIcon aria-hidden />}
-        existingIcon={<FolderIcon aria-hidden />}
-      />
-    </div>
-  );
-}
-
 function ProjectCreateDialog({
-  mode,
   error,
-  initial,
   onCancel,
   onSubmit,
 }: {
-  mode: 'blank' | 'existing';
   error?: string | null;
-  initial?: { name?: string; path?: string } | null;
   onCancel: () => void;
-  onSubmit: (name: string, projectDir: string) => void;
+  onSubmit: (name: string, projectDir: string, additionalDirs: string[]) => void;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
   const [projectDir, setProjectDir] = useState('');
-  const canSubmit = Boolean(name.trim() && (mode === 'blank' || projectDir.trim()));
-
-  useEffect(() => {
-    setName(initial?.name || '');
-    setProjectDir(initial?.path || '');
-  }, [initial]);
+  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
+  const projectName = name.trim();
+  const canSubmit = Boolean(projectName);
 
   return (
     <div
@@ -618,11 +581,13 @@ function ProjectCreateDialog({
       data-testid="multi-session-project-create-dialog-backdrop"
     >
       <form
-        className="conversation-path-dialog"
+        className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onSubmit(name.trim(), mode === 'blank' ? '' : projectDir.trim());
+          if (canSubmit) {
+            onSubmit(projectName, projectDir.trim(), additionalDirs.filter((path) => path.trim()));
+          }
         }}
       >
         <button
@@ -637,11 +602,10 @@ function ProjectCreateDialog({
         <div
           className="conversation-path-dialog__title"
           data-testid="multi-session-project-create-dialog-title"
-          data-variant={mode}
         >
-          {mode === 'existing' ? t('multiSession.project.selectExisting') : t('multiSession.project.createBlank')}
+          {t('multiSession.project.createBlank')}
         </div>
-        <input
+        <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
           value={name}
@@ -649,15 +613,9 @@ function ProjectCreateDialog({
           placeholder={t('multiSession.project.namePlaceholder')}
           autoFocus
         />
-        {mode === 'existing' ? (
-          <input
-            className="conversation-path-dialog__input"
-            data-testid="multi-session-project-create-dialog-path"
-            value={projectDir}
-            onChange={(event) => setProjectDir(event.target.value)}
-            placeholder={t('multiSession.project.pathPlaceholder')}
-          />
-        ) : null}
+        <ProjectDirectoryList primary={projectDir} onPrimaryChange={setProjectDir}
+          primaryTestId="multi-session-project-create-dialog-path"
+          directories={additionalDirs} onChange={setAdditionalDirs} />
         {error ? (
           <div className="conversation-path-dialog__error" data-testid="multi-session-project-create-dialog-error">
             {error}
@@ -668,7 +626,7 @@ function ProjectCreateDialog({
             {t('multiSession.project.cancel')}
           </button>
           <button type="submit" disabled={!canSubmit} data-testid="multi-session-project-create-dialog-confirm">
-            {t('multiSession.project.confirm')}
+            {t('multiSession.project.createBlank')}
           </button>
         </div>
       </form>
@@ -773,12 +731,8 @@ export function ConversationSidebar({
   const [relativeTimeNow, setRelativeTimeNow] = useState(Date.now);
   const [unreadSessions, setUnreadSessions] = useState(loadUnreadSessions);
   const [pathDialogOpen, setPathDialogOpen] = useState(false);
-  const [projectCreateMode, setProjectCreateMode] = useState<'blank' | 'existing'>('existing');
   const [pathDialogError, setPathDialogError] = useState<string | null>(null);
-  const [pathDialogInitial, setPathDialogInitial] = useState<{ name?: string; path?: string } | null>(null);
-  const [projectAddMenuOpen, setProjectAddMenuOpen] = useState(false);
   const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false);
-  const addMenuRef = useRef<HTMLDivElement>(null);
   const workModeMenuRef = useRef<HTMLDivElement>(null);
   const previousProcessing = useRef<Record<string, boolean>>({});
 
@@ -916,22 +870,6 @@ export function ConversationSidebar({
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
-  useEffect(() => {
-    if (!projectAddMenuOpen) return;
-    const close = (event: MouseEvent) => {
-      if (!addMenuRef.current?.contains(event.target as Node)) setProjectAddMenuOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setProjectAddMenuOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [projectAddMenuOpen]);
-
   const projectIdSnapshot = useMemo(() => projects.map((project) => project.project_id).join('\0'), [projects]);
 
   useEffect(() => {
@@ -942,13 +880,6 @@ export function ConversationSidebar({
     }
   }, [expandedProjectIds, loadProjectSessions, projectIdSnapshot]);
 
-  const projectByDir = useMemo(() => {
-    const byDir = new Map<string, ProjectInfo>();
-    for (const project of projects) {
-      if (project.project_dir) byDir.set(project.project_dir, project);
-    }
-    return byDir;
-  }, [projects]);
   const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
 
   const pinnedProjects = useMemo(
@@ -956,7 +887,8 @@ export function ConversationSidebar({
     [projects],
   );
   const regularProjects = useMemo(
-    () => projects.filter((project) => !project.pinned && !isDefaultProject(project)),
+    () => projects.filter((project) => !project.pinned && !isDefaultProject(project))
+      .sort((a, b) => b.created_at - a.created_at),
     [projects],
   );
   const sortedProjectSessions = useMemo(() => {
@@ -1000,15 +932,14 @@ export function ConversationSidebar({
     }
   }, [observedSidebarSessions, runtimes, viewedSessionId]);
 
-  async function handleCreateProject(name: string, projectDir: string) {
+  async function handleCreateProject(name: string, projectDir: string, additionalDirs: string[]) {
     setPathDialogError(null);
-    if (projectDir && (!isLikelyAbsolutePath(projectDir) || projectDir.startsWith('~/'))) {
+    if ([projectDir, ...additionalDirs].some((path) => path && !isLikelyAbsolutePath(path))) {
       setPathDialogError(t('multiSession.project.absolutePathError'));
       return;
     }
     try {
-      await createProject(name, projectDir);
-      setPathDialogInitial(null);
+      await createProject(name, projectDir, additionalDirs.length ? additionalDirs : undefined);
       setPathDialogOpen(false);
     } catch (error) {
       const errorKey = projectCreateErrorKey(error);
@@ -1016,36 +947,9 @@ export function ConversationSidebar({
     }
   }
 
-  async function handleSelectExistingProjectDirectory() {
+  function openCreateDialog() {
     setPathDialogError(null);
-    if (!isProjectDirectoryPickerSupported()) {
-      setProjectCreateMode('existing');
-      setPathDialogInitial(null);
-      setPathDialogOpen(true);
-      return;
-    }
-
-    const result = await selectProjectDirectory();
-    if (!result.ok) {
-      if (result.reason === 'cancelled') return;
-      setProjectCreateMode('existing');
-      setPathDialogInitial(null);
-      setPathDialogOpen(true);
-      setPathDialogError(
-        result.reason === 'unsupported'
-          ? t('multiSession.project.directoryPickerUnsupported')
-          : result.message || t('multiSession.project.directoryPickerFailed'),
-      );
-      return;
-    }
-    try {
-      await createProject(result.name, result.path);
-      setPathDialogInitial(null);
-      setPathDialogOpen(false);
-    } catch (error) {
-      const errorKey = projectCreateErrorKey(error);
-      setPathDialogError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
-    }
+    setPathDialogOpen(true);
   }
 
   function openListedSession(session: Session) {
@@ -1152,8 +1056,7 @@ export function ConversationSidebar({
   }
 
   function getSessionProject(session: Session): ProjectInfo | undefined {
-    if (session.project_dir === '') return defaultProject;
-    return session.project_dir ? projectByDir.get(session.project_dir) : undefined;
+    return findSessionProject(projects, session);
   }
 
   function renderSessionPagination(projectId: string, nested = false) {
@@ -1443,7 +1346,6 @@ export function ConversationSidebar({
             {!enterprise && (
             <div
               className="conversation-sidebar__group conversation-sidebar__project-add"
-              ref={addMenuRef}
               data-testid="multi-session-project-add-group"
             >
               <div className="conversation-sidebar__section-heading" data-testid="multi-session-project-add-heading">
@@ -1454,12 +1356,9 @@ export function ConversationSidebar({
                   <button
                     type="button"
                     className="conversation-sidebar__section-action"
-                    onClick={() => {
-                      setProjectAddMenuOpen((open) => !open);
-                    }}
+                    onClick={openCreateDialog}
                     aria-label={t('multiSession.project.newProject')}
-                    aria-haspopup="menu"
-                    aria-expanded={projectAddMenuOpen}
+                    aria-haspopup="dialog"
                     data-tooltip={t('multiSession.project.newProject')}
                     data-testid="multi-session-new-project-button"
                     {...newProjectTooltipHandlers}
@@ -1468,21 +1367,6 @@ export function ConversationSidebar({
                   </button>
                 </div>
               </div>
-              {projectAddMenuOpen ? (
-                <ProjectAddMenu
-                  onCreateBlank={() => {
-                    setProjectAddMenuOpen(false);
-                    setProjectCreateMode('blank');
-                    setPathDialogError(null);
-                    setPathDialogInitial(null);
-                    setPathDialogOpen(true);
-                  }}
-                  onSelectExisting={() => {
-                    setProjectAddMenuOpen(false);
-                    void handleSelectExistingProjectDirectory();
-                  }}
-                />
-              ) : null}
               <div className="conversation-sidebar__group-list" data-testid="multi-session-project-add-list">
                 {regularProjects.length === 0 ? (
                   <div className="conversation-sidebar__empty" data-testid="multi-session-project-add-empty">
@@ -1538,15 +1422,12 @@ export function ConversationSidebar({
         </div>
         {pathDialogOpen ? (
           <ProjectCreateDialog
-            mode={projectCreateMode}
             error={pathDialogError}
-            initial={pathDialogInitial}
             onCancel={() => {
               setPathDialogError(null);
-              setPathDialogInitial(null);
               setPathDialogOpen(false);
             }}
-            onSubmit={(name, projectDir) => void handleCreateProject(name, projectDir)}
+            onSubmit={(name, projectDir, additionalDirs) => void handleCreateProject(name, projectDir, additionalDirs)}
           />
         ) : null}
         {conversationsTooltip}
