@@ -1,3 +1,4 @@
+# Keep in sync with lite-policy.yaml (full copy except name/runtime/network.mode).
 # Policy schema version. Currently only version 1 is supported.
 version: 1
 

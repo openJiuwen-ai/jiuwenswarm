@@ -113,7 +113,10 @@ sudo ./build_docker.sh
 sudo ./run_docker.sh
 ```
 
-### Lite 容器镜像
+### Lite 容器镜像（仅本地验证）
+
+> 以下命令是单机手工验证配方，**不是工程部署**。OpenShift/OCP 上请在部署包中
+> 设置 `SANDBOX_TYPE=jiuwenbox-lite`，部署包会自动注入策略路径与非特权 sidecar。
 
 使用 `runtime: lite` 时，直接使用 `docker/Dockerfile` 构建的标准镜像即可：该镜像
 已内置 `bubblewrap`，并将 Python 依赖安装到系统环境，容器内无需手工修复依赖路径
@@ -126,9 +129,8 @@ cd jiuwenswarm/jiuwenbox
 docker build -t jiuwenbox:lite .
 ```
 
-本适配层依赖 !11101 提供的 enclio 引擎。在 !11101 合入 `develop` 前，请在
-同时包含该引擎的工作区（例如本地合并了 !11101 的测试分支）构建镜像；否则
-镜像可以启动，但 Lite 命令会在 import 阶段失败。
+Lite 适配层与 enclio 引擎均已在 `develop`，直接使用官方发布镜像即可，
+无需本地测试分支。
 
 准备一份顶层带 `runtime: lite` 的 policy（见 [启用方式](#启用方式)），然后以
 HTTP 方式运行：
@@ -379,6 +381,15 @@ ls /tmp/jiuwenbox-logs
 | `name` | `"default"` | 可读名称，供 policy API 展示。 |
 | `runtime` | `process` | 执行后端：`process`（默认，每个沙箱保留常驻 daemon）或 `lite`（每条命令一次性进程）。见 [Lite 运行时](#lite-运行时)。 |
 | `environment` | `{}` | 注入到沙箱内每个进程的环境变量键值对。 |
+
+#### 内置 Lite 策略
+
+`lite-policy.yaml` 是 OCP Lite 验证通道的内置策略：`enterprise-policy.yaml`
+的完整副本，仅 `name` 为 `server-lite`、顶层 `runtime: lite`、`network.mode: host`
+三处不同。host 模式下沙箱共享 Pod 网络，Lite 引擎不安装 egress/ingress
+防火墙规则（见[网络策略](#网络策略)），隔离依赖容器边界；`cgroup` 保持为空。
+部署包通过 `SANDBOX_TYPE=jiuwenbox-lite` 选中该文件；user namespace、非 root
+UID 权限与 bwrap 仍待现场验证。
 
 #### `filesystem_policy`
 
@@ -635,7 +646,9 @@ API，但调用之间不保留常驻进程。适合每次工具调用彼此独�
 
 在**实际生效的 policy 文件顶层**添加 `runtime: lite`——即通过
 `JIUWENBOX_POLICY_PATH` 传入的文件，或 jiuwenswarm 拉起服务时由
-`sandbox.policy_file` 解析出的文件。该开关没有对应的 CLI 参数或环境变量。
+`sandbox.policy_file` 解析出的文件。该开关没有对应的 CLI 参数或环境变量。部署包方式下，
+`SANDBOX_TYPE=jiuwenbox-lite` 可通过部署包间接选中 lite 策略文件；
+直接运行 jiuwenbox 时仍以生效策略文件顶层的 `runtime: lite` 为准。
 
 ```yaml
 version: 1
