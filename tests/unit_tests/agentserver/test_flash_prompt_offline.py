@@ -89,17 +89,15 @@ def test_safety_relay_merge_present() -> None:
     assert "同卷软删除回退" in text
 
 
-def test_thinking_discipline_three_contradictions_applied() -> None:
-    # 410：三矛盾修正（修复.md ①-⑤）已落地——「写文件轮」限定为「终稿落盘轮」、
-    # 无条件句改条件触发句、病句修正、错别字修正；「严禁誊写产物」硬规则仍在（⑤ 重复保留）。
+def test_thinking_discipline_short_anchor_guidance() -> None:
+    # 410 方案 A：引导式表述 + 短锚点；「终稿落盘轮」小节已删除。
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text = {s.name: s.text for s in cn.sections}["thinking_discipline"]
-    assert "终稿落盘轮" in text
+    assert "终稿落盘轮" not in text
     assert "写文件轮" not in text
-    assert "当你已完成素材收集、方案与模板均已在前文确定、本轮只做终稿落盘时" in text
-    assert "随后立即结束思考、发起工具调用" in text
-    assert "将要写入工具参数的具体内容" in text
+    assert "要写入工具参数的具体内容" in text
     assert "严禁誊写产物" in text
+    assert "当任务收束时，无需大量思考，简单梳理思路即可" in text
 
 
 def test_tool_selection_exploration_vs_execution() -> None:
