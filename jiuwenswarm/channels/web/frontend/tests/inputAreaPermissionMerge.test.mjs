@@ -2356,14 +2356,25 @@ test('string-valued config gate ("false") parses and converges the welcome runti
 test('enterprise default_enabled mirrors the welcome toggle on (untouched)', async () => {
   // 镜像态：enableSwarmflow=true 但不置 touched——chat.send 省略字段，
   // 后端 default_enabled 档照常生效；用户拨关才固化（touched=true）。
+  // 仅 team 模式镜像：swarmflow 是团队能力，agent（单 agent）模式不点亮，
+  // 否则管理面 default_enabled 会把「动态工作流」标签泄漏到单 agent 会话。
+  const previousMode = localStorage.getItem('jiuwenclaw_mode');
   useSessionStore.getState().setSwarmflowGate(true);
   useSessionStore.getState().setSwarmflowDefaultEnabled(true);
+  localStorage.setItem('jiuwenclaw_mode', 'team');
   useSessionStore.getState().removeRuntime('new');
   const rt = useSessionStore.getState().ensureRuntime('new');
   assert.equal(rt.swarmflowAllowed, true);
-  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on');
+  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on in team mode');
   assert.equal(rt.swarmflowTouched, undefined, 'mirror state is not a user expression');
+  // agent（单 agent）模式不镜像：开关/标签只属于 team。
+  localStorage.setItem('jiuwenclaw_mode', 'agent');
+  useSessionStore.getState().removeRuntime('new');
+  const agentRt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(agentRt.swarmflowAllowed, true);
+  assert.equal(agentRt.enableSwarmflow, false, 'agent mode never mirrors the enterprise default');
   // 门禁关时镜像不生效（gate 优先）。
+  localStorage.setItem('jiuwenclaw_mode', 'team');
   useSessionStore.getState().setSwarmflowGate(false);
   useSessionStore.getState().removeRuntime('new');
   const gated = useSessionStore.getState().ensureRuntime('new');
@@ -2376,6 +2387,9 @@ test('enterprise default_enabled mirrors the welcome toggle on (untouched)', asy
   const off = useSessionStore.getState().ensureRuntime('new');
   assert.equal(off.enableSwarmflow, false);
   useSessionStore.getState().setSwarmflowGate(null);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(false);
+  if (previousMode === null) localStorage.removeItem('jiuwenclaw_mode');
+  else localStorage.setItem('jiuwenclaw_mode', previousMode);
 });
 
 test('Team drafts allow selecting Smart Approval with HITT enabled', async () => {
