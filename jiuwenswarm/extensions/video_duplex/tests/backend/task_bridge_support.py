@@ -120,6 +120,24 @@ def agent_client(payload=None, *, ok=True, frames=None):
     return client
 
 
+def receipted_agent_client(content):
+    """Record Core requests while using the real receipt preparation protocol."""
+    from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
+
+    client = agent_client({"content": content})
+    requests = []
+
+    def receive(envelope):
+        prepare_request(SimpleNamespace(
+            session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
+        ))
+        requests.append(envelope)
+        return client.send_request.return_value
+
+    client.send_request.side_effect = receive
+    return client, requests
+
+
 
 _NEW_WEBSOCKET = object()
 

@@ -15,7 +15,7 @@ from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwe
 from jiuwenswarm.extensions.video_duplex.backend.task_adapter import task_identity
 from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import QueueVersionConflict, TaskRevisionConflict
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
-    run_queue, tool_proposal,
+    run_queue, tool_proposal, until,
 )
 
 
@@ -51,12 +51,6 @@ def test_voice_job_has_a_total_bound_even_with_many_large_fields():
     assert result["job_id"] == "a"
     assert result["details_omitted"] is True
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 12000
-
-
-async def until(predicate):
-    async with asyncio.timeout(3):
-        while not predicate():
-            await asyncio.sleep(0.005)
 
 
 @pytest.fixture

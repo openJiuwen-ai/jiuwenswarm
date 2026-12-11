@@ -386,14 +386,16 @@ async def test_cancel_and_close_drain_agent_and_persist_same_terminal_state(
     "behavior,timeout,error",
     [
         ("fail", 10, "model failed"),
-        ("block", 0.02, "timed out"),
-        ("ask_ended", 0.02, "timed out"),
+        ("block", 1, "timed out"),
+        ("ask_ended", 1, "timed out"),
     ],
 )
 async def test_error_and_timeout_are_failed_in_both_runtime_and_store(
     make_chain, behavior, timeout, error
 ):
     chain = await make_chain(behavior=behavior, timeout=timeout)
+    # Exercise agent cleanup, without spending the deadline on equipment disk I/O.
+    chain.runtime._restore_chat_send_equipment = AsyncMock()
     try:
         await chain.heartbeat.scheduler._tick_once()
         result = await _settle(chain)
@@ -401,6 +403,7 @@ async def test_error_and_timeout_are_failed_in_both_runtime_and_store(
         assert result.run_state.last_run_status == execution.state.value == "failed"
         assert error in result.run_state.last_error
         assert error in execution.error
+        assert chain.agent.entered.is_set()
         assert chain.agent.closed.is_set()
         assert not chain.heartbeat.execution.active_session_ids()
     finally:
