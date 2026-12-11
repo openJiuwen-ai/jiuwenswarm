@@ -347,13 +347,14 @@ class MethodRouter:
         # Query-string transports may keep an empty cursor key; it means "first
         # page", matching the execution-plane handler in server/handlers/session.py.
         # A limit-only request without page_idx is also a first-page request.
-        if (
-            isinstance(params.get("cursor"), str) and not str(params.get("cursor")).strip()
-        ) or ("cursor" not in params and "limit" in params and page_idx is None):
-            params = {**params, "cursor": None}
-        cursor_protocol = "cursor" in params or (
-            "limit" in params and page_idx is None
+        cursor = params.get("cursor")
+        empty_cursor = isinstance(cursor, str) and not cursor.strip()
+        limit_only_first_page = (
+            "cursor" not in params and "limit" in params and page_idx is None
         )
+        if empty_cursor or limit_only_first_page:
+            params = {**params, "cursor": None}
+        cursor_protocol = "cursor" in params
         request_cursor = params.get("cursor")
         subagent_id = params.get("subagent_id")
         # Re-bind inside worker threads: control plane never hits Runtime bind.
