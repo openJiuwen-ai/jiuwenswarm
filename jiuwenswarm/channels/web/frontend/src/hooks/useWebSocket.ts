@@ -161,7 +161,7 @@ import {
   withUploadDocumentBlock,
 } from '../utils/documentMessage';
 import { useSubagentStore } from '../stores/subagentStore';
-import { expertTeamId, organizationOwnerStopTarget, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
+import { expertTeamId, organizationOwnerStopTarget, ownerTeamId, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from '../features/teamOrganization/featureConfig';
 import { useOrganizationEvents } from '../features/teamOrganization/useOrganizationEvents';
 import { isOrganizationOwnerStopped, setOrganizationOwnerStopped } from '../features/teamOrganization/processing';
@@ -1092,6 +1092,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const activeSessionMode = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.mode,
   );
+  const activeTeamPermission = useSessionStore(
+    (state) => state.runtimes[activeSessionId ?? '']?.teamPermissionProfile,
+  );
   const activeTeamMembers = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.teamMembers,
   );
@@ -1186,7 +1189,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const lastTeamConnectionSessionRef = useRef(activeSessionId);
   const lastTeamConnectionModeRef = useRef(activeSessionMode);
   const teamMemberSnapshotRequestRef = useRef(
-    new Map<string, { revision: number; changedMemberIds: Set<string> }>()
+    new Map<string, {
+      revision: number;
+      changedMemberIds: Set<string>;
+      completion: Promise<boolean>;
+    }>()
   );
   const teamConnectionGraceTimerRef = useRef<{
     timerId: number | null;
@@ -1459,35 +1466,45 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string, profileOnly = false) => {
     if (webClient.getState() !== 'ready') return;
-    if (teamMemberSnapshotRequestRef.current.has(sessionId)) return;
+    const pending = teamMemberSnapshotRequestRef.current.get(sessionId);
+    if (pending) return pending.completion;
+    let complete!: (retry: boolean) => void;
+    const completion = new Promise<boolean>((resolve) => { complete = resolve; });
     const requestState = {
+      completion,
       revision: 0,
       changedMemberIds: new Set<string>(),
       turnRevision: useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
     };
     teamMemberSnapshotRequestRef.current.set(sessionId, requestState);
+    let retry = false;
     try {
-      const response = await request<{
+      const readRoster = (teamName?: string) => request<{
         members?: unknown;
         departed_members?: unknown;
         members_source?: string;
         runtime_available?: boolean | null;
         team_permission_profile?: Permission;
-      }>(
-        'team.snapshot',
-        { session_id: sessionId },
-        { timeoutMs: 5000 },
-      );
-      if (
-        teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState ||
-        requestState.revision !== 0
-      ) return;
+      }>('team.snapshot', { session_id: sessionId, ...(teamName ? { team_name: teamName } : {}) }, { timeoutMs: 5000 });
+      let owner = ownerTeamId(sessionId);
+      let response = await readRoster(profileOnly ? owner : undefined);
+      if (teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState) return;
+      const currentOwner = ownerTeamId(sessionId);
+      if (currentOwner !== owner) {
+        if (!currentOwner) return;
+        owner = currentOwner;
+        response = await readRoster(owner);
+        if (teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState || ownerTeamId(sessionId) !== owner) return;
+      }
       const profile = response?.team_permission_profile;
       const sessionStore = useSessionStore.getState();
-      if (profile && (!profileOnly || !sessionStore.getRuntime(sessionId)?.teamPermissionProfile)) {
+      const profileRuntime = sessionStore.getRuntime(sessionId);
+      if ((profile === 'default' || profile === 'automatic' || profile === 'full_access')
+        && profileRuntime?.mode === 'team' && !profileRuntime.teamPermissionProfile
+        && webClient.getState() === 'ready' && (!profileOnly || activeSessionIdRef.current === sessionId)) {
         sessionStore.setTeamPermissionProfile(sessionId, profile);
       }
-      if (profileOnly) return;
+      if (profileOnly || requestState.revision !== 0) return;
       if (response?.runtime_available === false) {
         settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
         return;
@@ -1573,23 +1590,50 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useSessionStore.getState().clearTeamConnectionPresentation(sessionId, memberId, true);
         }
       }
-    } catch {
-      // Keep the stale-connection presentation until a member event can reconcile it.
+    } catch (error) {
+      const code = (error as WebError | undefined)?.code;
+      retry = code === 'WORKER_CLOSED' || code === 'WORKER_UNSTABLE' || code === 'REQUEST_TIMEOUT';
+      return retry;
     } finally {
       if (teamMemberSnapshotRequestRef.current.get(sessionId) === requestState) {
         teamMemberSnapshotRequestRef.current.delete(sessionId);
       }
+      complete(retry);
     }
   }, [request]);
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
     if (activeSessionId === NEW_CONVERSATION_ID) return;
-    const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    const reconnecting = Boolean(runtime?.teamConnectionPresentation);
-    if (!reconnecting && (isEnterprise() || runtime?.teamPermissionProfile)) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId, !reconnecting);
+    if (useSessionStore.getState().getRuntime(activeSessionId)?.teamConnectionPresentation) {
+      void reconcileTeamMembersFromSnapshot(activeSessionId);
+    }
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
+
+  useEffect(() => {
+    if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
+    if (activeSessionId === NEW_CONVERSATION_ID || isEnterprise() || activeTeamPermission) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let attempt = 0;
+    const backoff = [800, 3000];
+    const stillNeedsProfile = () => !cancelled
+      && activeSessionIdRef.current === activeSessionId
+      && webClient.getState() === 'ready'
+      && !useSessionStore.getState().getRuntime(activeSessionId)?.teamPermissionProfile;
+    const refresh = async () => {
+      if (!stillNeedsProfile()) return;
+      const retry = await reconcileTeamMembersFromSnapshot(activeSessionId, true);
+      if (retry && stillNeedsProfile() && attempt < backoff.length) {
+        timer = window.setTimeout(() => void refresh(), backoff[attempt++]);
+      }
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeSessionId, activeSessionMode, activeTeamPermission, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
     const pending = pendingAgentGroupBindingRef.current.get(sessionId);
