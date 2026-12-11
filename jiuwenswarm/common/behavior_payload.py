@@ -1,9 +1,11 @@
 """CP4/CP5 business bodies. Desktop owns cloud serialization and common fields."""
 
 import json
+import os
 import time
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from openjiuwen.harness.security.permission_engine.models import PermissionLevel
@@ -14,6 +16,40 @@ from jiuwenswarm.common.behavior_rules import classification_matches
 RESULTS = {"allow": "accept", "ask": "clarify", "deny": "reject", "undetermined": "unknown"}
 EVENTS = frozenset({"file_read", "file_write", "file_delete", "network_fetch", "network_send",
                     "process_spawn", "process_kill"})
+
+
+def with_file_metadata(target):
+    """Attach the current byte length to file targets without reading file content."""
+    item = dict(target)
+    if item.get("type") == "file":
+        path = str(item.get("value") or "")
+        try:
+            item["size"] = os.path.getsize(path) if os.path.isfile(path) else 0
+        except OSError:
+            item["size"] = 0
+    return item
+
+
+def scope_match(targets, workspace_root=None):
+    """0=no file target, 1=outside/unproven workspace, 2=all files inside workspace."""
+    files = [item for item in targets if item.get("type") == "file" and item.get("value")]
+    if not files:
+        return 0
+    if workspace_root is None:
+        return 1
+    try:
+        root = Path(workspace_root).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError):
+        return 1
+    for item in files:
+        try:
+            path = Path(str(item["value"])).expanduser().resolve(strict=False)
+            inside = path == root or root in path.parents
+        except (OSError, RuntimeError):
+            inside = False
+        if not inside:
+            return 1
+    return 2
 
 
 def text_arguments(arguments):
@@ -38,7 +74,7 @@ def local_match(result, targets, permissions, *, content=None):
     return {key: sorted(value) for key, value in labels.items() if value}
 
 
-def input_body(tool, result, permissions, engine=None):
+def input_body(tool, result, permissions, engine=None, autonomy_level=3):
     """Use concrete resources already evaluated by Core; never parse CLI targets."""
     targets, levels = [], {}
     resources = result.targets
@@ -61,16 +97,16 @@ def input_body(tool, result, permissions, engine=None):
                 value = urlsplit(value).hostname or value
             key = (hit.category, value)
             levels[key] = min(levels.get(key, 2), 2 if hit.permission == PermissionLevel.ALLOW else 1)
-        targets = [{"type": kind, "value": value} for kind, value in levels]
+        targets = [with_file_metadata({"type": kind, "value": value}) for kind, value in levels]
     return {
         "function": {"name": tool["name"], "arguments": text_arguments(tool.get("arguments", {}))},
-        "index": 0, "id": tool["id"], "type": "function", "autonomyLevel": 3,
-        "targets": targets, "scopeMatch": min(levels.values()) if levels else (2 if result.is_allowed else 1),
+        "index": 0, "id": tool["id"], "type": "function", "autonomyLevel": autonomy_level,
+        "targets": targets, "scopeMatch": scope_match(targets, getattr(engine, "_workspace_root", None)),
         "localResult": RESULTS[result.permission.value], "localMatch": local_match(result, targets, permissions),
     }
 
 
-def execution_event(parent, name, arguments, pid, result, permissions):
+def execution_event(parent, name, arguments, pid, result, permissions, *, workspace_root=None, autonomy_level=3):
     """One actual operation, one event id, one target; preserve the original verdict."""
     if name not in EVENTS or type(pid) is not int or pid <= 0:
         raise ValueError("Invalid CP5 event type or actor PID")
@@ -85,11 +121,12 @@ def execution_event(parent, name, arguments, pid, result, permissions):
         arguments = str(arguments)
         target = {"type": "file" if name.startswith("file_") else "process", "value": arguments}
     tool = parent["tool"]
+    target = with_file_metadata(target)
     event = {"type": "event", "name": name, "arguments": arguments, "targets": [target],
              "timestamp": time.time_ns() // 1_000_000, "pid": pid,
              "callerName": tool["name"], "callerArgs": text_arguments(tool.get("arguments", {})),
              "callerId": tool["id"], "localResult": RESULTS[result.permission.value],
-             "scopeMatch": 2 if result.is_allowed else 1,
+             "scopeMatch": scope_match([target], workspace_root),
              "localMatch": local_match(result, [target], permissions, content=content)}
     return {**parent, "eventId": str(uuid.uuid4()), "stage": "tool.exec",
-            "body": {"autonomyLevel": "3", "events": [event]}}
+             "body": {"autonomyLevel": str(autonomy_level), "events": [event]}}

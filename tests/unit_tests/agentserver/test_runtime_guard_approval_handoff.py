@@ -108,7 +108,7 @@ async def test_cp4_allow_once_reads_sdk_file_without_second_prompt(approved_call
     assert report["stage"] == "tool.exec" and report["mode"] == "report"
     event = report["body"]["events"][0]
     assert (event["name"], event["callerId"], event["localResult"], event["scopeMatch"]) == (
-        "file_read", "approved-call", "accept", 2)
+        "file_read", "approved-call", "accept", 0), event
 
 
 @pytest.mark.asyncio

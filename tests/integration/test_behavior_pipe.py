@@ -52,7 +52,7 @@ async def test_real_pipe_preserves_large_body_ids_types_and_returns():
                                           123, local, {})).is_denied
         assert len(requests) == 2
         first, second = requests
-        assert first["body"]["autonomyLevel"] == 3 and first["body"]["scopeMatch"] == 1
+        assert first["body"]["autonomyLevel"] == 3 and first["body"]["scopeMatch"] == 0
         assert second["body"]["autonomyLevel"] == "3" and second["eventId"] != first["eventId"]
         event = second["body"]["events"][0]
         assert event["callerId"] == "call" and event["pid"] == 123

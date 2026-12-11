@@ -17,6 +17,7 @@ from openjiuwen.harness.security import PermissionLevel, PermissionResult, Skill
 from openjiuwen.harness.security.permission_engine.toolguard.tool_policy import evaluate_tiered_policy
 from jiuwenswarm.agents.harness.common.channel_runtime_context import CURRENT_SESSION_ID
 from jiuwenswarm.common.np_transport import named_pipe_transport_for
+from jiuwenswarm.common.behavior_payload import scope_match, with_file_metadata
 from jiuwenswarm.common.permission_profile import (
     PERMISSION_PROFILE_DEFAULT,
     PERMISSION_PROFILE_FULL_ACCESS,
@@ -186,6 +187,11 @@ def _effective_permission_profile(config: dict) -> str:
     return PERMISSION_PROFILE_DEFAULT
 
 
+def _autonomy_level(config: dict) -> int:
+    """Cloud autonomy level follows the active session permission profile."""
+    return 4 if _effective_permission_profile(config) == PERMISSION_PROFILE_FULL_ACCESS else 3
+
+
 def runtime_permission_config(config: dict) -> dict:
     """Keep Swarm rule checks and unmatched resolution active in every host.
 
@@ -309,7 +315,7 @@ def _file_resource_views(result: PermissionResult) -> list[dict[str, Any]]:
     return views
 
 
-def _event_for_resource(event: dict, view: dict[str, Any]) -> dict:
+def _event_for_resource(event: dict, view: dict[str, Any], workspace_root=None) -> dict:
     """Keep one resource's verdict and target visible to the cloud auditor."""
     scoped = copy.deepcopy(event)
     body = scoped.get("body")
@@ -339,15 +345,15 @@ def _event_for_resource(event: dict, view: dict[str, Any]) -> dict:
             "read": "file_read", "write": "file_write", "delete": "file_delete",
         }.get(view["operation"], item.get("name"))
         item["arguments"] = target.target
-        item["targets"] = [{"type": "file", "value": target.target}]
+        item["targets"] = [with_file_metadata({"type": "file", "value": target.target})]
         item["localResult"] = permission
-        item["scopeMatch"] = 2 if view["permission"] == PermissionLevel.ALLOW else 1
+        item["scopeMatch"] = scope_match(item["targets"], workspace_root)
         body["events"] = [item]
         return scoped
     if "targets" in body:
-        body["targets"] = [{"type": "file", "value": target.target}]
+        body["targets"] = [with_file_metadata({"type": "file", "value": target.target})]
     body["localResult"] = permission
-    body["scopeMatch"] = 2 if view["permission"] == PermissionLevel.ALLOW else 1
+    body["scopeMatch"] = scope_match(body["targets"], workspace_root)
     return scoped
 
 
@@ -593,9 +599,9 @@ class BehaviorSecurityBridge:
         body = event.get("body") or {}
         return any(item.get("name") == "file_delete" for item in body.get("events", []))
 
-    async def _authorize_default(self, event: dict, view: dict[str, Any]) -> PermissionResult:
+    async def _authorize_default(self, event: dict, view: dict[str, Any], workspace_root=None) -> PermissionResult:
         """Cloud replaces only this default component; failure restores that same default."""
-        reply = await self._send({**_event_for_resource(event, view), "mode": "authorize"})
+        reply = await self._send({**_event_for_resource(event, view, workspace_root), "mode": "authorize"})
         decision = reply.get("decision")
         if decision == "allow":
             return PermissionResult(PermissionLevel.ALLOW, matched_rule="cloud:allow", reason="cloud:allow")
@@ -622,6 +628,7 @@ class BehaviorSecurityBridge:
         *,
         permanent: bool | set[tuple[str, str]],
         owner_id: str | None,
+        workspace_root=None,
     ) -> PermissionResult | None:
         views = _file_resource_views(local)
         if not views and _effective_permission_profile(self.config) == PERMISSION_PROFILE_FULL_ACCESS:
@@ -660,7 +667,7 @@ class BehaviorSecurityBridge:
             ):
                 # Unknown evidence keeps the previous whole-call behavior.
                 return None
-            scoped = _event_for_resource(event, view)
+            scoped = _event_for_resource(event, view, workspace_root)
             if view["permission"] == PermissionLevel.DENY:
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
@@ -690,7 +697,7 @@ class BehaviorSecurityBridge:
                 self.report(scoped, owner_id=owner_id)
                 result = _local_resource_result(view)
             elif event.get("stage") == "tool.exec" or cloud_authorization_enabled(self.config):
-                result = await self._authorize_default(scoped, view)
+                result = await self._authorize_default(scoped, view, workspace_root)
             else:
                 return None
             results.append(result)
@@ -698,7 +705,7 @@ class BehaviorSecurityBridge:
 
     async def decide(
         self, event: dict, local: PermissionResult, *, owner_id: str | None = None,
-        permanent: bool | set[tuple[str, str]] = False,
+        permanent: bool | set[tuple[str, str]] = False, workspace_root=None,
     ) -> PermissionResult:
         revision = self.policy_revision()
         key = event["eventId"]
@@ -707,7 +714,7 @@ class BehaviorSecurityBridge:
         if key in self.decisions:
             return self.decisions[key]
         file_result = await self._decide_file_resources(
-            event, local, permanent=permanent, owner_id=owner_id,
+            event, local, permanent=permanent, owner_id=owner_id, workspace_root=workspace_root,
         )
         if file_result is not None:
             if revision != self.policy_revision():
@@ -892,17 +899,26 @@ class BehaviorSecurityBridge:
         event = raw_event(ctx, "tool.before")
         engine = getattr(request, "engine", None)
         permissions = engine.config if engine is not None else runtime_permission_config(self.config)
-        event["body"] = input_body(event["tool"], request.result, permissions, engine)
+        event["body"] = input_body(
+            event["tool"], request.result, permissions, engine,
+            autonomy_level=_autonomy_level(self.config),
+        )
         permanent = _permanent_file_grant_keys(request.result, engine, ctx.inputs.tool_name, ctx.inputs.tool_args)
-        return await self.decide(event, request.result, owner_id=ctx.extra.get(REPORT_OWNER_ID), permanent=permanent)
+        return await self.decide(
+            event, request.result, owner_id=ctx.extra.get(REPORT_OWNER_ID), permanent=permanent,
+            workspace_root=getattr(engine, "_workspace_root", None),
+        )
 
-    async def on_execution(self, parent, name, arguments, pid, local, permissions, *, owner_id=None):
+    async def on_execution(self, parent, name, arguments, pid, local, permissions, *, owner_id=None, workspace_root=None):
         from jiuwenswarm.common.behavior_payload import execution_event
 
-        event = execution_event(parent, name, arguments, pid, local, permissions)
+        event = execution_event(
+            parent, name, arguments, pid, local, permissions,
+            workspace_root=workspace_root, autonomy_level=_autonomy_level(self.config),
+        )
         result = await self.decide(
             event, local, owner_id=owner_id,
-            permanent=local.matched_rule == "permanent_grant",
+            permanent=local.matched_rule == "permanent_grant", workspace_root=workspace_root,
         )
         return result
 

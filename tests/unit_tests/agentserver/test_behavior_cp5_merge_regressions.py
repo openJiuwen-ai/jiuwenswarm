@@ -102,7 +102,7 @@ async def test_cp5_file_write_keeps_alias_policy_and_identity(tmp_path, monkeypa
         assert len(cards) == (0 if decision == "deny" else 1)
         assert len(events) == 1
         event = events[0]["body"]["events"][0]
-        assert event["targets"] == [{"type": "file", "value": str(target)}]
+        assert event["targets"] == [{"type": "file", "value": str(target), "size": 0}]
         assert event["localResult"] == ("reject" if decision == "deny" else "clarify")
         assert event["scopeMatch"] == 1
     finally:

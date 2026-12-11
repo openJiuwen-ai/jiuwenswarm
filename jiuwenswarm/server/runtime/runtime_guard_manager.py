@@ -85,7 +85,10 @@ class RuntimeGuardManager:
             current = _guard_config_cache.config()
             if current != bridge.config:
                 bridge.update_config(current)
-            return await bridge.on_execution(parent, name, arguments, pid, local, permissions, owner_id=report_owner)
+            return await bridge.on_execution(
+                parent, name, arguments, pid, local, permissions, owner_id=report_owner,
+                workspace_root=getattr(self.engine(), "_workspace_root", None),
+            )
         owner_request_id = invocation.request_id if invocation is not None else (
             request.request_id if request is not None else None
         )

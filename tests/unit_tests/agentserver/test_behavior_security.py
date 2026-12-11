@@ -156,6 +156,23 @@ def bridge(enabled=True, decision='allow'):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('profile,expected', [('default', 3), ('auto_approve', 3), ('full_access', 4)])
+async def test_behavior_autonomy_level_follows_active_permission_profile(profile, expected, monkeypatch):
+    monkeypatch.setattr('jiuwenswarm.common.behavior_security.current_permission_profile', lambda: profile)
+    b, events = bridge()
+    request = SimpleNamespace(
+        ctx=context(), result=PermissionResult(PermissionLevel.UNDETERMINED), engine=None,
+    )
+    await b.on_permission_evaluated(request)
+    await b.on_execution(
+        raw_event(context(), 'tool.before'), 'process_kill', '222', 111,
+        PermissionResult(PermissionLevel.UNDETERMINED), {},
+    )
+    assert [event['body']['autonomyLevel'] for event in events] == [expected, str(expected)]
+    await b.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('level', [PermissionLevel.DENY])
 async def test_explicit_deny_reports_without_cloud_wait(level):
     b, events = bridge()

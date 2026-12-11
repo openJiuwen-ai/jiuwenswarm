@@ -85,7 +85,7 @@ async def test_seven_events_and_kill_cloud_decision(tmp_path, reply, returncode)
         assert len(kills) == 1  # Normal process exit must not become a second authorization.
         kill = kills[0]
         assert kill["pid"] == process.pid and int(kill["arguments"]) != process.pid
-        assert kill["localResult"] == "accept" and kill["scopeMatch"] == 2
+        assert kill["localResult"] == "accept" and kill["scopeMatch"] == 0
     finally:
         await bridge.close()
 

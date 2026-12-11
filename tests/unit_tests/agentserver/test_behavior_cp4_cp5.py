@@ -79,7 +79,7 @@ async def test_http_body_reaches_local_match_and_mock_desktop_before_send(client
         event = reports[0]["body"]["events"][0]
         assert "TEST_PRIVATE" in event["arguments"]["data"]
         assert event["localMatch"] == {"content": ["private_key"]}
-        assert event["localResult"] == "accept" and event["scopeMatch"] == 2
+        assert event["localResult"] == "accept" and event["scopeMatch"] == 0
         assert stream.tell() == 4 and stream.read() == b"TEST_PRIVATE"
     finally:
         stream.close()
@@ -194,14 +194,41 @@ async def test_sdk_wait_is_cancelled_with_owning_tool(tmp_path):
     assert not execution.pending and not execution.context.active
 
 
-@pytest.mark.parametrize("level,scope,result", [(PermissionLevel.ALLOW, 2, "accept"),
-    (PermissionLevel.ASK, 1, "clarify"), (PermissionLevel.DENY, 1, "reject"),
-    (PermissionLevel.UNDETERMINED, 1, "unknown")])
-def test_cli_has_no_targets_but_keeps_local_scope(level, scope, result):
+@pytest.mark.parametrize("level,result", [(PermissionLevel.ALLOW, "accept"),
+    (PermissionLevel.ASK, "clarify"), (PermissionLevel.DENY, "reject"),
+    (PermissionLevel.UNDETERMINED, "unknown")])
+def test_cli_has_no_file_targets_and_scope_is_zero(level, result):
     body = input_body(PARENT["tool"], PermissionResult(level), {})
-    assert body["targets"] == [] and body["scopeMatch"] == scope
+    assert body["targets"] == [] and body["scopeMatch"] == 0
     assert body["localResult"] == result and type(body["autonomyLevel"]) is int
     assert json.loads(body["function"]["arguments"]) == PARENT["tool"]["arguments"]
+
+
+def test_file_scope_and_size_follow_workspace(tmp_path):
+    from openjiuwen.harness.security.permission_engine import PermissionEngine
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    inside = workspace / "edit.log"
+    inside.write_text("甲", encoding="utf-8")  # 1 个字符、3 个 UTF-8 字节
+    outside = tmp_path / "outside.log"
+    outside.write_bytes(b"12345")
+    engine = PermissionEngine({"package_builtin_rules": False, "file_guard": {
+        "enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+        "workspace": {"read": "allow", "write": "allow", "exec": "allow"},
+    }}, workspace_root=workspace)
+
+    for target, expected_scope, expected_size in [(inside, 2, 3), (outside, 1, 5)]:
+        body = input_body({
+            "id": "edit-1", "name": "edit_file",
+            "arguments": {"file_path": str(target), "old_string": "a", "new_string": "b"},
+        }, PermissionResult(PermissionLevel.ASK), {}, engine)
+        assert body["scopeMatch"] == expected_scope
+        assert body["targets"] == [{"type": "file", "value": str(target), "size": expected_size}]
+        event = execution_event(PARENT, "file_write", str(target), 111,
+                                PermissionResult(PermissionLevel.ALLOW), {}, workspace_root=workspace)
+        assert event["body"]["events"][0]["scopeMatch"] == expected_scope
+        assert event["body"]["events"][0]["targets"] == body["targets"]
 
 
 def test_target_min_and_union_do_not_guess_builtin_labels():
