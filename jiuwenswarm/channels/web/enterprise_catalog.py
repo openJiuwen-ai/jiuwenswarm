@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, or_, select,
+    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, inspect, or_, select,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from e2a.match_expressions import matches
@@ -121,6 +122,7 @@ class Catalog:
             Column("ref_template_id", String),
             Column("upload_local_skill", Boolean),
             Column("allow_custom_connector", Boolean),
+            Column("allow_skill_publish", Boolean),
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
@@ -129,6 +131,36 @@ class Catalog:
             Column("match_expr", JSON), Column("enabled", Boolean),
             Column("expires_at", DateTime),
         )
+        self._has_publish_column: bool | None = None
+
+    def _agent_base_columns(self) -> tuple[Any, ...]:
+        """Columns available in both the old and new user-access view."""
+        agents = self.agents.c
+        return (
+            agents.cluster_id, agents.resource_id, agents.resource_name,
+            agents.match_expr, agents.enabled, agents.expires_at,
+            agents.ref_template_id, agents.upload_local_skill,
+            agents.allow_custom_connector,
+        )
+
+    async def _agent_has_publish_column(self, db: AsyncConnection) -> bool:
+        """Detect the newer flag so an old Manager view keeps working."""
+        if self._has_publish_column is not None:
+            return self._has_publish_column
+        try:
+            columns = await db.run_sync(
+                lambda sync_conn: inspect(sync_conn).get_columns(
+                    self.agents.name, schema=self.agents.schema,
+                ),
+            )
+            self._has_publish_column = any(
+                column.get("name") == "allow_skill_publish" for column in columns
+            )
+        except SQLAlchemyError:
+            # An unreadable/older view must degrade to the legacy projection
+            # rather than fail the whole agent-context request.
+            self._has_publish_column = False
+        return self._has_publish_column
 
     async def _admitted(
         self, db: AsyncConnection, user: User, jid: str | None = None,
@@ -169,7 +201,10 @@ class Catalog:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        query = select(agents, instances.cluster_name).join(
+        agent_columns = list(self._agent_base_columns())
+        if await self._agent_has_publish_column(db):
+            agent_columns.append(agents.allow_skill_publish)
+        query = select(*agent_columns, instances.cluster_name).join(
             self.instances, agents.cluster_id == instances.cluster_id,
         ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         scopes = await self._runtime_scopes(db, admitted)
@@ -192,6 +227,9 @@ class Catalog:
                     "agent_template_id": agent_template_id,
                     "agent_name": agent_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
+                    "allow_skill_publish": bool(
+                        getattr(row, "allow_skill_publish", False)
+                    ),
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
@@ -261,7 +299,7 @@ class Catalog:
         if bot:
             if not group:
                 return None
-            agent = (await db.execute(select(self.agents).where(
+            agent = (await db.execute(select(*self._agent_base_columns()).where(
                 self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):
