@@ -3,13 +3,14 @@
  * 「team + 服务端 idle + 本地 busy → 强制灭灯」的回归测试。
  */
 import test from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { loadCallback } from './loadProductionCallback.mjs';
 import { useChatStore } from '../node_modules/.cache/team-sidebar-spin/stores/chatStore.mjs';
 import { useSessionStore } from '../node_modules/.cache/team-sidebar-spin/stores/sessionStore.mjs';
 import { isTeamAgentMode } from '../node_modules/.cache/team-sidebar-spin/features/planMode/wireMode.mjs';
-import { maySnapshotRelightProcessing } from '../node_modules/.cache/team-sidebar-spin/features/interruptSettleGuard.mjs';
 import {
   markCronOptimisticProcessing,
   resetCronOptimisticProcessingForTests,
@@ -40,6 +41,7 @@ function createRefresh({
   const diagnostics = [];
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
     browserClientCapabilities: { getEpoch: () => 0 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
     requestWithClientContextRetry: (clientRequest, method, params) => clientRequest(method, params),
     sessionAuthRequiredRef: { current: new Set() },
     isAuthRequiredError: () => false,
@@ -62,7 +64,6 @@ function createRefresh({
     webClient: {
       isRecoveringExecution: () => recoveringExecution,
     },
-    maySnapshotRelightProcessing,
     shouldKeepLocalCronProcessing,
     isTeamAgentMode,
     upsertSessionMetadata(session) { listProcessing.sessions = session.is_processing; },

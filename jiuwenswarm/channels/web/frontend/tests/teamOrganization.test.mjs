@@ -1,4 +1,6 @@
 import test, { after } from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -2761,6 +2763,8 @@ for (const newerAction of ['child-progress', 'owner-input']) {
     const response = new Promise(resolve => { complete = resolve; });
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore, request: async () => response, sessionIdRef: { current: 'other-session' },
+      browserClientCapabilities: { getEpoch: () => 0 },
+      dedupeSessionMetadataRequest, metadataRequestKey,
       upsertSessionMetadata() {}, useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
       setProcessing: chat.setProcessing, setThinking: chat.setThinking,
       isOrganizationOwnerStopped, setOrganizationOwnerStopped, organizationOwnerStateRevision,

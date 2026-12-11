@@ -61,7 +61,7 @@ export function loadProcessingStatusHandler(bindings, full = false) {
     .slice(0, end)
     .map((node) => node.getText(source))
     .join('\n');
-  assert.match(body, /setProcessing\(sessionId, isProcessingNow/);
+  assert.match(body, /applyCommittedProcessingState\(sessionId, committedRevision, payload\.is_processing/);
   const { outputText } = ts.transpileModule(`const handler = ({payload}) => { ${body} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   });

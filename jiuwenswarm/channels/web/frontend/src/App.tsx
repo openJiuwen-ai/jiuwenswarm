@@ -1,6 +1,7 @@
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from './services/sessionMetadataDedup';
 import { browserClientCapabilities } from './features/webui/client/browserClient';
 import { SETTINGS_CONFIG_CHANGED_EVENT } from './features/settings/services/settingsContract';
 import { restoredGitIdentity } from './components/ChatPanel/executionSettings';
@@ -76,13 +77,7 @@ import {
 import { SessionsPanel } from './components/SessionsPanel';
 import CronPanel from './components/CronPanel';
 import { watchCronExecutionSessions, watchCronRunUpdates } from './features/cron/cronSessionLive';
-import {
-  markCronOptimisticProcessing,
-  shouldKeepLocalCronProcessing,
-  shouldMarkCronOptimisticProcessing,
-} from './features/cron/cronProcessingGuard';
 import type { CronSelectSessionOptions } from './components/CronPanel';
-import { maySnapshotRelightProcessing } from './features/interruptSettleGuard';
 import { mergeCronRunUserSeed } from './features/cron/cronSeedMessage';
 import HeartbeatPanel from './components/HeartbeatPanel';
 import { ToolPanel } from './components/ToolPanel';
@@ -935,7 +930,6 @@ function AppContent({
   // 其余场景下快照只能把运行态拉起来，不能把正在跑的轮次压回空闲——worker 的
   // 运行态快照会滞后于事件流，用滞后快照回落会让发送按钮和任务转圈闪回空闲
   // （#6196 新建会话首条消息、#6154 code 模式首条消息空白、#6155 切回会话不转圈）。
-  const metadataDowngradeAllowedRef = useRef(new Set<string>());
   const sessionViewIdRef = useRef(generateUuidV4());
   const inputIntentSessionRef = useRef<string | null>(null);
   const historyLoadingSessionsRef = useRef(new Set<string>());
@@ -1409,7 +1403,6 @@ function AppContent({
   const prependMessages = useChatStore((s) => s.prependMessages);
   const isProcessing = useChatStore((s) => s.runtimes[sessionId]?.isProcessing ?? false);
   const isPaused = useChatStore((s) => s.runtimes[sessionId]?.isPaused ?? false);
-  const hasPendingQuestion = useChatStore((s) => Boolean(s.runtimes[sessionId]?.pendingQuestions[0]));
   const setProcessing = useChatStore((s) => s.setProcessing);
   const setThinking = useChatStore((s) => s.setThinking);
   const setLoadingHistory = useChatStore((s) => s.setLoadingHistory);
@@ -2363,7 +2356,6 @@ function AppContent({
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
     const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
     const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
-    const snapshotEndRevision = initialRuntime?.processingEndRevision ?? 0;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
     let requestEpoch = browserClientCapabilities.getEpoch();
     try {
@@ -2372,10 +2364,13 @@ function AppContent({
       let response: (Session & { runtime?: { recovery_pending?: boolean } }) | null = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const contextEpoch = requestEpoch = browserClientCapabilities.getEpoch();
-        const current = await requestWithClientContextRetry<Session & { runtime?: { recovery_pending?: boolean } }>(
-          request,
-          'session.get_metadata',
-          { session_id: targetSessionId },
+        const current = await dedupeSessionMetadataRequest(
+          metadataRequestKey(contextEpoch, targetSessionId),
+          () => requestWithClientContextRetry<Session & { runtime?: { recovery_pending?: boolean } }>(
+            request,
+            'session.get_metadata',
+            { session_id: targetSessionId },
+          ),
         );
         if (contextEpoch === browserClientCapabilities.getEpoch()) {
           response = current;
@@ -2386,32 +2381,13 @@ function AppContent({
       console.info('[Web] metadata.received', JSON.stringify({
         session_id: targetSessionId, incoming_processing: response.is_processing,
         status: response.status, recovery_pending: response.runtime?.recovery_pending,
-        snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
+        snapshot_turn_revision: snapshotTurnRevision,
         current_turn_revision: useChatStore.getState().getRuntime(targetSessionId)?.turnRevision,
       }));
       const { queued_session_messages: queuedMessages, can_continue_queued_session_messages: canContinueQueuedMessages, ...session } = response;
       const currentRuntime = useChatStore.getState().getRuntime(targetSessionId);
       const snapshotMatchesCurrentTurn = (currentRuntime?.turnRevision ?? 0) === snapshotTurnRevision;
       const recoveryPending = response.runtime?.recovery_pending === true;
-      // Recovery can return a pending snapshot after the client has cleared its local recovery flag.
-      const recoveringExecution = recoveryPending || (
-        typeof session.is_processing === 'boolean' &&
-        'isRecoveringExecution' in webClient && webClient.isRecoveringExecution(targetSessionId)
-      );
-      // Only a same-turn idle event outside recovery can supersede this busy snapshot.
-      if (
-        session.is_processing === true && currentRuntime && !currentRuntime.isProcessing &&
-        !recoveringExecution && snapshotMatchesCurrentTurn &&
-        currentRuntime.processingEndRevision !== snapshotEndRevision
-      ) {
-        console.info('[Web] metadata.ignored_busy', JSON.stringify({
-          session_id: targetSessionId, reason: 'live_idle_supersedes_snapshot',
-          snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
-          current_end_revision: currentRuntime.processingEndRevision,
-        }));
-        session.is_processing = false;
-        if (session.status === 'processing') session.status = 'idle';
-      }
       if ((session as unknown as Record<string, unknown>).archived === true) {
         if (sessionIdRef.current === targetSessionId) {
           navigate({ kind: 'chat-new' }, { replace: true });
@@ -2445,7 +2421,6 @@ function AppContent({
         setOrganizationOwnerStopped(targetSessionId, true);
       }
       if (isOrganizationOwnerStopped(targetSessionId)) {
-        session.is_processing = false;
         session.status = 'interrupted';
       }
       // Enterprise HTTP refresh: rebuild pause UI from AgentServer pool state.
@@ -2454,129 +2429,18 @@ function AppContent({
       if (stalePause) {
         // Keep the newer turn's state in the session lists as well as the chat.
         session.is_paused = currentRuntime?.isPaused ?? false;
-        session.is_processing = currentRuntime?.isProcessing ?? false;
       } else if (session.is_paused === true) {
         useChatStore.getState().setPaused(targetSessionId, true);
-        useChatStore.getState().setProcessing(targetSessionId, false);
-        useChatStore.getState().setThinking(targetSessionId, false);
         useSessionStore.getState().freezeRunningTeamTasks(targetSessionId);
-        session.is_processing = false;
-      }
-      const runtime = useChatStore.getState().getRuntime(targetSessionId);
-      // Cursor recovery still owns the wire order while recovery_pending=true.
-      // Preserve the one-shot reconnect allowance until a non-pending snapshot;
-      // a response without an activity field must not consume it either.
-      const hasProcessingSnapshot = typeof session.is_processing === 'boolean';
-      const allowDowngrade = hasProcessingSnapshot && response.runtime?.recovery_pending !== true
-        ? metadataDowngradeAllowedRef.current.delete(targetSessionId)
-        : false;
-      let interruptSettled = runtime?.interruptSettledEpoch != null;
-      // A Goal terminal (and pause/cancel) is authoritative for this turn, but
-      // Gateway metadata can remain busy until its stream bookkeeping retires.
-      // Filter that stale snapshot before either session store sees it; otherwise
-      // the sidebar spinner can relight even when the chat runtime stays idle.
-      if (
-        session.is_processing === true
-        && !recoveringExecution
-        && snapshotMatchesCurrentTurn
-        && !maySnapshotRelightProcessing(true, interruptSettled, allowDowngrade)
-      ) {
-        session.is_processing = false;
-        if (session.status === 'processing') session.status = 'idle';
-      } else if (session.is_processing === true && interruptSettled && allowDowngrade) {
-        // The first snapshot after a reconnect is allowed to restore genuine
-        // work. End the old settle window so later recovery echoes stay valid.
-        useChatStore.getState().clearInterruptSettled(targetSessionId);
-        interruptSettled = false;
       }
       upsertSessionMetadata(session, { setCurrent: sessionIdRef.current === targetSessionId });
       useWorkspaceStore.getState().upsertSession(session);
-      // is_processing 由 Gateway 在 session.get_metadata 响应入队前读取当前
-      // session 的运行态并覆盖，不是磁盘 metadata 的历史值。刷新页面时用这条
-      // 明确状态恢复停止按钮；之后同一 WebSocket 上的 processing_status 事件
-      // 继续按发送顺序推进状态机。
-      //
-      // 企业版 cron 执行态走 /sessions/{id}/live，不写进 web channel 的 busy 表，
-      // metadata 常误报 false。乐观宽限期内挡住误报；权威 idle / 宽限过期必须放行。
-      if (!stalePause && typeof session.is_processing === 'boolean' && !recoveryPending) {
-        const localProcessing = runtime?.isProcessing ?? false;
-        const locallyBusy = runtime?.foregroundIsProcessing === true;
-        const trackedLastRun = Object.values(useCronStore.getState().lastRunSessionId).includes(
-          targetSessionId,
-        );
-        // The cursor recovery owns settlement while it can still replay the terminal output.
-        const mayDowngrade = allowDowngrade && !recoveringExecution && snapshotMatchesCurrentTurn;
-        if (
-          (session.is_processing || mayDowngrade || !locallyBusy)
-          && maySnapshotRelightProcessing(session.is_processing, interruptSettled, allowDowngrade)
-          && !shouldKeepLocalCronProcessing(targetSessionId, session.is_processing, localProcessing, {
-            // 统一会话未必 cron_ 前缀，靠 cron_id / lastRun 放行
-            hasCronMetadata: Boolean(session.cron_id) || trackedLastRun,
-            // 组织负责人停止是权威空闲，不能被守卫吞掉
-            authoritativeIdle:
-              session.organization_owner_stopped === true
-              || isOrganizationOwnerStopped(targetSessionId),
-          })
-        ) {
-          setProcessing(targetSessionId, session.is_processing);
-          console.info('[Web] metadata.applied', JSON.stringify({
-            session_id: targetSessionId, incoming_processing: response.is_processing,
-            applied_processing: session.is_processing, before_processing: localProcessing,
-            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
-            recovering: recoveringExecution, allow_downgrade: allowDowngrade,
-          }));
-          if (!session.is_processing) {
-            setThinking(targetSessionId, false);
-          }
-        }
-        // Team 模式：服务端权威 idle，本地前台仍 busy 时强制灭灯。
-        // 终态 chat.processing_status 丢帧或被历史加载吞掉时，侧栏会一直转圈、
-        // 输入框停在「集群模式处理中」；team 又不用 chat.final 兜底灭灯。
-        // 回放中的 execution recovery 仍交给 cursor 回放，避免抢跑。
-        //
-        // 故意不要求 allowDowngrade：主修复是「终态已丢、本地仍 busy」，往往不是
-        // 断线重连后的首个快照；套上 mayDowngrade 会把旁路废掉。
-        // 但仍复用 turnRevision 匹配与 cron 乐观宽限，避免滞后快照压掉新轮次 /
-        // 误灭 cron「任务执行」提示。
-        const sessionMode = useSessionStore.getState().getRuntime(targetSessionId)?.mode;
-        const keepCronOptimistic = shouldKeepLocalCronProcessing(
-          targetSessionId,
-          session.is_processing,
-          localProcessing,
-          {
-            hasCronMetadata: Boolean(session.cron_id) || trackedLastRun,
-            authoritativeIdle:
-              session.organization_owner_stopped === true
-              || isOrganizationOwnerStopped(targetSessionId),
-          },
-        );
-        if (
-          isTeamAgentMode(sessionMode)
-          && session.is_processing === false
-          && locallyBusy
-          && !recoveringExecution
-          && snapshotMatchesCurrentTurn
-          && !keepCronOptimistic
-        ) {
-          console.info('[Web] metadata.forced_idle', JSON.stringify({
-            session_id: targetSessionId, before_processing: localProcessing,
-            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
-          }));
-          setProcessing(targetSessionId, false);
-          setThinking(targetSessionId, false);
-          useWorkspaceStore.getState().patchSession(targetSessionId, {
-            is_processing: false,
-            updated_at: new Date().toISOString(),
-          });
-        }
-      }
       console.info('[Web] metadata.settled', JSON.stringify({
         session_id: targetSessionId, incoming_processing: response.is_processing,
         projected_processing: session.is_processing,
         local_processing: useChatStore.getState().getRuntime(targetSessionId)?.isProcessing,
-        recovery_pending: recoveryPending, recovering: recoveringExecution,
-        snapshot_matches_turn: snapshotMatchesCurrentTurn, allow_downgrade: allowDowngrade,
-        stale_pause: stalePause, interrupt_settled: interruptSettled,
+        recovery_pending: recoveryPending, snapshot_matches_turn: snapshotMatchesCurrentTurn,
+        stale_pause: stalePause,
       }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
         restoreSessionEquipment(targetSessionId, session.session_equipment);
@@ -3320,22 +3184,14 @@ function AppContent({
     };
   }, [clientRequestContext, clientRequestContextReady, initialDataLoaded, isConnected, loadProjects]);
 
-  // 记录连接状态跃迁：断线期间终态事件可能丢失，重连后允许用一次元数据快照
-  // 把残留的运行态纠正回空闲。
-  const prevConnectedRef = useRef(isConnected);
   useEffect(() => {
-    const reconnected = isConnected && prevConnectedRef.current === false;
-    prevConnectedRef.current = isConnected;
     setMissingSessionId(null);
     if (!isConnected || !routeSessionId) return;
-    if (reconnected) {
-      metadataDowngradeAllowedRef.current.add(routeSessionId);
-    }
     if (!clientRequestContextReady) return;
     void loadSessionMetadata(routeSessionId);
   }, [clientRequestContext, clientRequestContextReady, isConnected, loadSessionMetadata, routeSessionId]);
 
-  // A segment final can make the UI idle while the request is still running.
+  // Refresh history after an explicit processing terminal.
   useEffect(() => {
     if (!isConnected || !sessionId) return;
     let refreshTimer: number | undefined;
@@ -3377,28 +3233,6 @@ function AppContent({
     sessionId,
     setHistoryPagerMeta,
   ]);
-
-  // 聊天处理完成后更新本地会话元数据，以便拾取自动生成的标题等更新。
-  const prevProcessingBySessionRef = useRef(new Map<string, boolean>());
-  useEffect(() => {
-    if (!sessionId || sessionId === NEW_CONVERSATION_ID) {
-      return;
-    }
-
-    const prevProcessing = prevProcessingBySessionRef.current.get(sessionId) ?? false;
-    if (prevProcessing && !isProcessing) {
-      if (hasPendingQuestion) {
-        return;
-      }
-      void (async () => {
-        const session = await loadSessionMetadata(sessionId);
-        if (session) {
-          useWorkspaceStore.getState().upsertSession(session);
-        }
-      })();
-    }
-    prevProcessingBySessionRef.current.set(sessionId, isProcessing);
-  }, [sessionId, isProcessing, hasPendingQuestion, loadSessionMetadata]);
 
   // 连接成功后同步 preferred_language（个人版 yaml / 企业版 Gateway 用户习惯表）到前端显示
   useEffect(() => {
@@ -5004,7 +4838,6 @@ function AppContent({
       // Reconcile persisted history even for sessions created on this page.
       if (isEnterprise() && isTeamAgentMode(resolvedMode) && previousSessionId !== targetSessionId) {
         forcedHistoryRefreshRef.current.add(targetSessionId);
-        metadataDowngradeAllowedRef.current.add(targetSessionId);
       }
       const targetHistory = useChatStore.getState().runtimes[targetSessionId]?.historyPagerMeta;
       if (!targetHistory) {
@@ -5054,23 +4887,6 @@ function AppContent({
         clearTodos(targetSessionId);
         resetHarnessStore(targetSessionId);
         historyRestoreFromPanelHintRef.current = !targetSession?.cron_id;
-      }
-      // 企业版 live 不推「正在执行中」占位气泡；普通发消息会乐观标 processing，
-      // 「立即执行」跳进会话时同样立刻标上，对话里才会马上出现「任务执行 Xs」提示。
-      // 必须放在上面 ensureRuntime 默认 setProcessing(false) 之后，否则会被盖掉。
-      // mark 开启宽限期：挡住紧随其后的 metadata 误报，超时后仍放行以免永久卡住。
-      // 个人版非 web 推送渠道不亮灯：结果只去飞书等渠道，网页收不到终态会一直转圈。
-      if (seedUserMessage?.trim()) {
-        // An immediate cron run is a new execution. Do not let a settle barrier
-        // retained from the previous Goal rewrite its busy metadata to idle.
-        useChatStore.getState().clearInterruptSettled(targetSessionId);
-        if (shouldMarkCronOptimisticProcessing({
-          isEnterprise: isEnterprise(),
-          targets: options?.cronDeliveryChannel,
-        })) {
-          markCronOptimisticProcessing(targetSessionId);
-          setProcessing(targetSessionId, true);
-        }
       }
       // 确保 session runtime 存在；否则 useSessionStore.setMode 会因找不到 runtime 而直接跳过，
       // 导致从会话页签恢复后前端 mode 不会切换到目标会话对应的 mode。
