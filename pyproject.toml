@@ -22,7 +22,7 @@ dependencies = [
     "loguru>=0.7.3,<0.8",
     "openjiuwen @ git+https://gitcode.com/openJiuwen/agent-core.git@808b3431f938cce48347f1d6941f74402c353f38",
     "openjiuwen-computeruse @ git+https://gitcode.com/openJiuwen/computer-use.git@c0e29a0fa0e1026934589b68564ac67c38a4c4e3",
-    "JiuwenMemory @ git+https://gitcode.com/openJiuwen/agent-memory.git@2e7309eed50c02875d8f6deedc2d468b09a6b867",
+    "JiuwenMemory @ git+https://gitcode.com/openJiuwen/agent-memory.git@35da46b4ee20a46b5c52cfc870fc19f0982a380e",
     # openjiuwen's FS read-write lock acquires and releases on different tasks;
     # filelock>=4.0.2 binds async locks to their acquiring task, stranding them.
     "filelock>=3.25.0,<4",
