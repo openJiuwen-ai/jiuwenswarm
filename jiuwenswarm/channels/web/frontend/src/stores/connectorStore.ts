@@ -2,7 +2,6 @@ import { scheduleCatalogRefresh, catalogScope, type CatalogItems } from '../feat
 import {
   equipmentListFilter,
   isMcpCatalogFilter,
-  isPresetConnectorSource,
   type McpListFilter,
 } from '../features/equipmentMarketplace';
 import { create } from 'zustand';
@@ -17,26 +16,6 @@ import type {
   McpBusyKind,
 } from '../types/connector';
 import type { WebError } from '../types/websocket';
-import { presetMcpNamesToEnable } from '../utils/presetMcpDefaults';
-import { useSessionStore } from './sessionStore';
-
-/** Turn preset connectors on until this session has already decided that name. */
-export function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
-  // Personal edition has no mcp_template presets — keep session equipment untouched.
-  if (!isEnterprise()) return;
-  const presets = items
-    .filter((item) => isPresetConnectorSource(item.source))
-    .map((item) => item.name);
-  if (!presets.length) return;
-  const sessionStore = useSessionStore.getState();
-  for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
-    if (!runtime) continue;
-    for (const name of presetMcpNamesToEnable(presets, runtime.appliedPresetMcps)) {
-      sessionStore.markPresetMcpApplied(sessionId, name);
-      sessionStore.addEnabledMcp(sessionId, name, { hydrate: false });
-    }
-  }
-}
 
 export const CONNECTOR_ERROR_TOAST_ID = 'connector-market-action-error';
 
@@ -411,7 +390,6 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ) {
           // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
           if (get().isLoading) set({ isLoading: false });
-          if (!catalog) seedDefaultPresetMcps(current);
           return true;
         }
       }
@@ -421,7 +399,6 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ...(catalog && explicitSourceId ? { catalogSourceId: explicitSourceId } : {}),
         isLoading: false,
       }));
-      if (!catalog) seedDefaultPresetMcps(fresh);
       return true;
     } catch (error) {
       if (listRequestSeq[filter] !== mySeq) return true;

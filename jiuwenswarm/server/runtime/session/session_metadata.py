@@ -2443,13 +2443,13 @@ def save_session_equipment(
 ) -> None:
     """Persist the effective chat equipment after a successful mount.
 
-    ``preset_mcp_applied`` records preset connectors whose default-on decision
-    has already been made. Omitting it keeps the previously saved list so a
-    plugin-only write does not forget which presets the user turned off.
+    ``preset_mcp_applied`` records preset connectors the client has already
+    reported. Omitting it keeps the previously saved list so a plugin-only
+    write does not drop that record.
 
     Omitting ``mcp`` likewise keeps the stored connector list. Pass ``[]`` to
     record an explicit "all off" choice. A missing key must not be stored as
-    that choice: enterprise chat uses omission for "default the presets on".
+    that choice.
     """
     if not isinstance(session_id, str) or not session_id.strip():
         return
