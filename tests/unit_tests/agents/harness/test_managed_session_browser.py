@@ -24,7 +24,7 @@ def settings(monkeypatch, tmp_path):
         if key.startswith(("PLAYWRIGHT_", "BROWSER_", "JIUWENSWARM_ELECTRON", "JIUWENSWARM_BROWSER_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("BROWSER_DRIVER", "managed")
-    monkeypatch.setattr(session_browser, "get_domain_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_browser, "get_user_workspace_dir", lambda: tmp_path)
     return RuntimeSettings("test", "", "", "test", build_playwright_mcp_config(), BrowserRunGuardrails())
 
 
@@ -55,7 +55,7 @@ def test_conversation_owns_profile_mcp_and_tracking_files(settings, tmp_path, mo
         qualified = f"mcp_{scoped.mcp_cfg.server_name}_browser_click"
         assert classify_tool(qualified).category == classify_tool("mcp_playwright-official_browser_click").category
         assert classify_tool(f"{qualified}_other").category != "browser"
-    monkeypatch.setattr(session_browser, "get_domain_data_dir", lambda: tmp_path / "other-tenant")
+    monkeypatch.setattr(session_browser, "get_user_workspace_dir", lambda: tmp_path / "other-tenant")
     assert session_browser.apply_session_browser_settings(settings, "../a/b").instance.key != a.instance.key
 
 

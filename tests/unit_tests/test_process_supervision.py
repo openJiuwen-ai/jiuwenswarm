@@ -63,7 +63,7 @@ def test_application_final_exit_owns_worker_unless_launcher_delegates(
     monkeypatch.setattr(app, "supervise", supervise_application)
     expected_dir = tmp_path / "config"
     if gateway_config == "managed":
-        expected_dir = tmp_path / "infra" / "config"
+        expected_dir = tmp_path / "gateway" / "config"
         expected_dir.mkdir(parents=True)
         (expected_dir / "config.yaml").write_text("extensions: {}\n", encoding="utf-8")
     if gateway_config == "explicit":

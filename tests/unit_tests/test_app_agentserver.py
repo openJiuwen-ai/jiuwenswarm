@@ -111,15 +111,15 @@ async def test_supervisor_attaches_before_waiting_for_worker_ipc(monkeypatch):
 def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Default log path must resolve under the workspace infra/logs/core directory."""
+    """Default log path must resolve under the workspace agent/.logs/core directory."""
     captured: dict[str, Any] = {}
 
     def _fake_configure_log_config(config: dict[str, Any]) -> None:
         captured.update(config)
 
     home = tmp_path / "home"
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "infra" / "config")
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: tmp_path / "config")
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "agent" / ".logs")
     monkeypatch.setenv("JIUWENSWARM_HOME", str(home))
     monkeypatch.setattr(
         "openjiuwen.core.common.logging.log_config.configure_log_config",
@@ -128,7 +128,7 @@ def test_configure_openjiuwen_logging_uses_writable_workspace_logs(
 
     app_agentserver._configure_openjiuwen_logging()
 
-    assert captured["log_path"] == f"{tmp_path}/infra/logs/core/"
+    assert captured["log_path"] == f"{tmp_path}/agent/.logs/core/"
     assert captured["log_file"] == "run/jiuwen.log"
     # Control-plane errors must stay visible: the fallback must not silence
     # OpenJiuwen loggers after configuring them.

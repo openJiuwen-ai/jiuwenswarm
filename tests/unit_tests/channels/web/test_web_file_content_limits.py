@@ -67,8 +67,8 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # _is_path_under_allowed_root is a classmethod reading class attrs;
         # bind the test roots the same way test_web_file_api_errors does.
         # Relative paths must NOT start with "agent/": _resolve_project_path
-        # rewrites that prefix to "domain/agent/", which would move the target
-        # outside ``workspace_root`` and trip the allowed-root check.
+        # treats that prefix as the agent workspace root, which would move the
+        # target outside ``workspace_root`` and trip the allowed-root check.
         cls = _FileContentHarness
         cls.workspace_root = tmp_path.resolve()
         cls.agent_teams_root = (tmp_path / ".agent_teams").resolve()

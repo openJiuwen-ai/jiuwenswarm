@@ -125,7 +125,7 @@ def test_migrate_moves_user_config_and_overwrites_deploy_values(tmp_path: Path) 
     legacy_env = workspace / "config" / ".env"
     legacy_env.write_text("API_KEY=old\n", encoding="utf-8")
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
-    gateway_dir = workspace / "infra" / "config"
+    gateway_dir = workspace / "gateway" / "config"
 
     report = migrate(
         workspace=workspace,
@@ -161,10 +161,10 @@ def test_migrate_forces_agentos_router_even_from_stock_legacy(tmp_path: Path) ->
     migrate(
         workspace=workspace,
         rendered_template=rendered,
-        gateway_dir=workspace / "infra" / "config",
+        gateway_dir=workspace / "gateway" / "config",
     )
 
-    target = _read(workspace / "infra" / "config" / "config.yaml")
+    target = _read(workspace / "gateway" / "config" / "config.yaml")
     assert target["gateway"]["agent_client"]["type"] == "agentos_router"
 
 
@@ -172,7 +172,7 @@ def test_migrate_is_idempotent(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     _write(workspace / "config" / "config.yaml", _legacy_config())
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
-    gateway_dir = workspace / "infra" / "config"
+    gateway_dir = workspace / "gateway" / "config"
 
     assert migrate(
         workspace=workspace,
@@ -195,7 +195,7 @@ def test_migrate_overwrites_stock_gateway_config(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     _write(workspace / "config" / "config.yaml", _legacy_config())
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
-    gateway_dir = workspace / "infra" / "config"
+    gateway_dir = workspace / "gateway" / "config"
     _write(gateway_dir / "config.yaml", {"gateway": {"agent_client": {"type": "websocket"}}})
 
     report = migrate(
@@ -212,7 +212,7 @@ def test_migrate_dry_run_writes_nothing(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     _write(workspace / "config" / "config.yaml", _legacy_config())
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
-    gateway_dir = workspace / "infra" / "config"
+    gateway_dir = workspace / "gateway" / "config"
 
     report = migrate(
         workspace=workspace,
@@ -261,12 +261,12 @@ def test_migrate_fails_fast_when_gateway_dir_is_shared_config(
 def test_migrate_skips_when_legacy_missing(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
-    target = workspace / "infra" / "config" / "config.yaml"
+    target = workspace / "gateway" / "config" / "config.yaml"
 
     report = migrate(
         workspace=workspace,
         rendered_template=rendered,
-        gateway_dir=workspace / "infra" / "config",
+        gateway_dir=workspace / "gateway" / "config",
     )
 
     assert report["status"] == "skipped"
@@ -276,13 +276,13 @@ def test_migrate_skips_when_legacy_missing(tmp_path: Path) -> None:
 
 def test_refresh_deploy_owned_updates_only_deploy_fields(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
-    target = _write(workspace / "infra" / "config" / "config.yaml", _legacy_config())
+    target = _write(workspace / "gateway" / "config" / "config.yaml", _legacy_config())
     rendered = _write(tmp_path / "rendered.yaml", _rendered_template())
 
     report = refresh_deploy_owned(
         workspace=workspace,
         rendered_template=rendered,
-        gateway_dir=workspace / "infra" / "config",
+        gateway_dir=workspace / "gateway" / "config",
     )
 
     assert report["status"] == "refreshed"
@@ -292,12 +292,12 @@ def test_refresh_deploy_owned_updates_only_deploy_fields(tmp_path: Path) -> None
     assert updated["gateway"]["cron"]["etcd_endpoints"] == ""
     assert updated["channels"]["feishu"]["apps"][0]["app_id"] == "cli_old"
     assert updated["hooks"]["disable_all_hooks"] is True
-    assert list((workspace / "infra" / "config").glob("config.yaml.bak.*"))
+    assert list((workspace / "gateway" / "config").glob("config.yaml.bak.*"))
 
 
 def test_refresh_deploy_owned_updates_adx_connection(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
-    gateway_dir = workspace / "infra" / "config"
+    gateway_dir = workspace / "gateway" / "config"
     config = _legacy_config()
     config["gateway"]["adx"] = {"ingress_url": "https://old.example", "http_timeout": 7}
     target = _write(gateway_dir / "config.yaml", config)

@@ -30,13 +30,13 @@ def test_gateway_uses_local_instance_config_and_extension_dirs(tmp_path: Path, m
     }
 
 
-@pytest.mark.parametrize("gateway_config", ["explicit", "infra", "agentos"])
+@pytest.mark.parametrize("gateway_config", ["explicit", "gateway", "agentos"])
 def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gateway_config):
-    config = tmp_path / "infra" / "config" / "config.yaml"
+    config = tmp_path / "gateway" / "config" / "config.yaml"
     monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(utils, "is_agentos_runtime", lambda: gateway_config == "agentos")
     env: dict[str, str] = {"EXTENSION_DIRS": "D:/custom/ext"}
-    extension_dirs = "D:/custom/ext" if gateway_config == "infra" else "${EXTENSION_DIRS:-agent_gateway/extensions}"
+    extension_dirs = "D:/custom/ext" if gateway_config == "gateway" else "${EXTENSION_DIRS:-agent_gateway/extensions}"
     config.parent.mkdir(parents=True)
     original_config = f'extensions:\n  extension_dirs: "{extension_dirs}"\n'
     config.write_text(original_config, encoding="utf-8")
@@ -44,7 +44,7 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
         env["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(tmp_path / "gateway")
 
     original = env.copy()
-    if gateway_config == "infra":
+    if gateway_config == "gateway":
         original["JIUWENSWARM_GATEWAY_CONFIG_DIR"] = str(config.parent)
     utils.prepare_local_gateway_config(env)
     assert env == original
@@ -65,8 +65,8 @@ def test_gateway_preserves_deployment_config(tmp_path: Path, monkeypatch, gatewa
         ),
     ],
 )
-def test_gateway_migrates_stock_infra_config(tmp_path: Path, monkeypatch, legacy_dirs, expected_dirs):
-    config = tmp_path / "infra" / "config" / "config.yaml"
+def test_gateway_migrates_stock_gateway_config(tmp_path: Path, monkeypatch, legacy_dirs, expected_dirs):
+    config = tmp_path / "gateway" / "config" / "config.yaml"
     config.parent.mkdir(parents=True)
     original = f'extensions:\n  extension_dirs: "{legacy_dirs}"\n  include_package_extensions: false\n'
     config.write_text(original, encoding="utf-8")
@@ -85,7 +85,7 @@ def test_gateway_migrates_stock_infra_config(tmp_path: Path, monkeypatch, legacy
 
 
 def test_explicit_stock_gateway_config_is_migrated(tmp_path, monkeypatch):
-    config = tmp_path / "infra" / "config" / "config.yaml"
+    config = tmp_path / "gateway" / "config" / "config.yaml"
     config.parent.mkdir(parents=True)
     legacy_dirs = "${EXTENSION_DIRS:-agent_gateway/extensions}"
     original = f'extensions:\n  extension_dirs: "{legacy_dirs}"\n'
@@ -108,7 +108,7 @@ def test_desktop_gateway_prepares_config_before_import(tmp_path, monkeypatch, ex
 
     swarm_dir = tmp_path / "config"
     swarm_dir.mkdir()
-    gateway_file = tmp_path / "infra" / "config" / "config.yaml"
+    gateway_file = tmp_path / "gateway" / "config" / "config.yaml"
     gateway_file.parent.mkdir(parents=True)
     legacy_dirs = "${EXTENSION_DIRS:-agent_gateway/extensions}"
     if existing_gateway_config:
