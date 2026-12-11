@@ -94,9 +94,7 @@ def _prepare(ctx: RequestContext, request: AgentRequest) -> dict:
     project_dir = resolve_readonly_project_dir(
         request,
         routing.sessions_root,
-        resolve_request_project_dir(
-            request, include_legacy_fallbacks=routing.mode not in {"agent", "code"},
-        ),
+        resolve_request_project_dir(request),
         prefer_locked=True,
     )
     project_dir = project_dir.strip() if isinstance(project_dir, str) and project_dir.strip() else None

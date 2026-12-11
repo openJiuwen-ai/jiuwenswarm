@@ -29,6 +29,9 @@ from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     mark_hooked,
     pop_tool_start_time,
 )
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    record_turn_artifacts,
+)
 from jiuwenswarm.common.utils import logger
 
 _COAUTHOR_HEADER = "Co-authored by OfficeAce Coding Agent"
@@ -202,6 +205,9 @@ class CodingArtifactPostProcessRail(DeepAgentRail):
         )
         if detection is None:
             return
+        # 本回合产物登记（S3 终态宣告 §5.4 / J9）：回合收尾的交付兜底按登记表
+        # 计算候选集，登记全部检出路径，不受下方后处理 hook 去重的影响。
+        record_turn_artifacts(ctx, detection.tool_name, detection.paths)
         paths = filter_unhooked(detection.paths, self._hooked_artifacts)
         if not paths:
             return

@@ -3528,7 +3528,8 @@ async def test_find_team_session_ids_uses_metadata_team_name(monkeypatch, tmp_pa
 
     patch_shared_name(monkeypatch, "get_agent_sessions_dir", lambda: FakeSessionsRoot())
 
-    def fake_get_session_metadata(session_id, *, sessions_root=None):
+    def fake_get_session_metadata(session_id, *, enable_writeback, sessions_root=None):
+        assert enable_writeback is False
         assert sessions_root == tmp_path / "tenant-sessions"
         return metadata_map.get(session_id, {})
 

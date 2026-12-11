@@ -223,6 +223,31 @@ AgentWebSocketServer.send_push(msg)
      → 普通订阅者异常 → PushRegistry 当场注销（超时自动移除）
 ```
 
+### P4：chat.interrupt 的执行身份与作用域
+
+取消是「定向操作」，作用域按请求是否携带目标身份决定（见 B_15）：
+
+```
+chat.interrupt → handle_chat_cancel_dispatch
+  params.request_id / params.request_ids → 目标执行身份集合（空 = 旧客户端）
+  session_stream_tasks[sid]：task -> StreamTaskEntry(stop_event, request_id)
+    有目标 + 无命中 + 仍有其它存活登记项 → 回 chat.interrupt_result(success=False,
+      code=TARGET_NOT_RUNNING, has_active_task=True)，不碰当前执行
+    有目标 + 无命中 + 登记表为空 → 回落 _handle_cancel（未登记执行仍可停止）
+    有目标 + 命中 → 只取消命中任务；存活执行全是目标才继续 _handle_cancel，
+      否则回 success=True + code=TARGET_CANCEL_PARTIAL + has_active_task=True
+    无目标 → 会话级语义不变：取消 session 内全部活任务 + _handle_cancel
+  断连取消（cancel_source=client_disconnect）→ 始终按连接语义清理整个 session runtime
+```
+
+`_handle_cancel` 的下游（team `cancel_session_runtime`、`_process_interrupt` →
+adapter abort / `session_manager.cancel_session_task`）都是会话级的，因此「有命中但
+仍有非目标存活执行」时不能调用它，否则会误伤同 session 的其它执行。
+
+回执里的 `code=TARGET_NOT_RUNNING` / `has_active_task=True` 表示会话仍在执行；
+`web_ws_transport`、Web 前端与 TUI 必须据此保持 processing 状态，不能只按
+`intent=cancel` 置空闲。
+
 ## 边界 case 清单
 
 | 场景 | 现行为 | 风险 | 测试覆盖 |
@@ -235,6 +260,7 @@ AgentWebSocketServer.send_push(msg)
 | WS / HTTP sink 不一致 | 同一个 handler 输出在两种传输下不同 | 用户体验差 + 难复现 | handler 双路径一致性 |
 | permissions.* 动态注册 + 重复 | _register_permissions_methods RuntimeError | 进程启动崩溃 | 防双注册 |
 | CancelledError 被 except Exception 吞 | task.cancelled()=False → chat cancel 链断裂 | 用户取消不了任务 | dispatch.CancelledError 重抛 |
+| chat.interrupt 带旧执行身份 | 只取消命中任务；无命中回 TARGET_NOT_RUNNING | 漏读身份 → 旧执行的取消杀掉同 session 新执行 | test_chat_cancel_target_identity |
 | 扩展模式中途失败 | 已发过改造帧 → 发 `on_error` 帧后停流 | 回落原生会把两种协议混给客户端 | test_outbound_stream_hook：failure after engagement |
 | 扩展把一元响应也映射 | 只有流式 chat.* 请求会包装 sink | session.create/history 被扩展丢掉 → 渠道不可用 | resolve 只认 is_stream + chat.* |
 | 扩展 raw 帧 `data` 不可序列化 | `_validate` 提前探测，按"返回非法"降级（未 engaged 回落原生 / 已 engaged 终止） | 若放到 sink 内 `json.dumps` 才抛错，会击穿请求或让 SSE 无声中断 | test_outbound_stream_hook：non-serializable raw before/after engagement |
@@ -249,6 +275,7 @@ AgentWebSocketServer.send_push(msg)
 - **改 PushRegistry 注销语义** → 确认 Gateway WS 的 _GatewayWSPushSink 异常吞噬仍在 → 跑 server 重启推送测试。
 - **改 RequestContext 字段 / AgentServerServices 门面** → SERVICE_MEMBERS 同步 → 所有 handler 的 `ctx.services.xxx` 调用是否越界 → 加新能力不要绕门面直摸 server._xxx。
 - **改 pipeline.dispatch_parsed_request 顺序** → hook 点位置确认 → CancelledError 分支不被意外覆盖 → 跑 chat.send cancel 测试。
+- **改 chat.interrupt / 活动流任务表** → 登记项必须带 request_id → 有身份时定向取消、无身份保持会话级 → 跑 `tests/unit_tests/agentserver/test_chat_cancel_target_identity.py`。
 
 ## 与其它 spec 的关系
 

@@ -616,6 +616,12 @@ def _reset_runtime_cron_context(
         )
 
         _reset("send_file", reset_send_file_request_context)
+    if tokens.turn_finalizer is not None:
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+            reset_turn_request,
+        )
+
+        _reset("turn_finalizer", reset_turn_request)
     _reset("shell", reset_shell_session_id)
     _reset("bound", _CRON_TOOL_BOUND.reset)
     _reset("a2a_policy_id", _RUNTIME_TOOL_A2A_POLICY_ID.reset)

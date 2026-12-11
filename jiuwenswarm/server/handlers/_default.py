@@ -35,7 +35,7 @@ from jiuwenswarm.common.ws_diagnostics import (
     format_ws_diagnostics,
 )
 from jiuwenswarm.perf.interface_hooks import record_chunk_sent
-from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.context import RequestContext, StreamTaskEntry
 from jiuwenswarm.server.handlers._shared import (
     _CODE_MODE_SYNC_METHODS,
     _SESSION_PREVIOUS_MODE_KEY,
@@ -748,10 +748,7 @@ async def _prepare_code_mode_chat_turn(
             bind_request_to_session_owner(request, owned)
 
     agent_mode = "agent" if mode == "auto_harness" else mode
-    requested_project_dir = resolve_request_project_dir(
-        request,
-        include_legacy_fallbacks=agent_mode not in {"agent", "code"},
-    )
+    requested_project_dir = resolve_request_project_dir(request)
     # [改动] 写盘用 canonical mode（request.params["mode"]，已被规范化为
     # "agent.plan"/"team" 等），而非一级 mode（"agent"），使磁盘出现你期望的两类值。
     metadata_adapter_mode = None
@@ -795,7 +792,6 @@ async def _prepare_code_mode_chat_turn(
             mode=agent_mode,
             project_dir=project_dir,
             sub_mode=sub_mode,
-            session_id=session_id,
         )
     else:
         agent = await manager.get_agent(
@@ -803,7 +799,6 @@ async def _prepare_code_mode_chat_turn(
             mode=agent_mode,
             project_dir=project_dir,
             sub_mode=sub_mode,
-            session_id=session_id,
         )
     if agent is None:
         raise ValueError("Failed to get agent")
@@ -1039,7 +1034,10 @@ async def _handle_stream_impl(
     current_task = asyncio.current_task()
     stream_stop_event = asyncio.Event()
     if current_task is not None:
-        ctx.services.session_stream_tasks.setdefault(session_id, {})[current_task] = stream_stop_event
+        ctx.services.session_stream_tasks.setdefault(session_id, {})[current_task] = StreamTaskEntry(
+            stop_event=stream_stop_event,
+            request_id=str(request.request_id or "").strip(),
+        )
 
     if _uses_tenant_pool(request):
         # 本分支的 return/异常都不允许跳过 stream task 注销:注册在分支之前,

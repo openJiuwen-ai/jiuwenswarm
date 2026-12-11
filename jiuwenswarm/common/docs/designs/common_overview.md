@@ -239,6 +239,10 @@ MCP（Model Context Protocol）集成是 common 内体量最大的主题（`mcp_
 
 契约细节见 [S_09_mcp-integration.md](../specs/S_09_mcp-integration.md)。
 
+SSE 华为云 IAM 描述符通过 SDK 正式 `auth` 字段跨配置构建、工具发现与 worker
+重建完整传递。签名和可信域校验由 agent-core 原生 Provider 在每次实际请求前完成；
+common 不维护签名算法或 SSE 子类。旧 SDK 缺该能力时明确拒绝，静态鉴权路径不变。
+
 ---
 
 ## 观测体系：审计与日志

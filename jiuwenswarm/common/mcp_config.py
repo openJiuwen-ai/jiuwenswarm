@@ -116,6 +116,29 @@ def _resolve_remote_mcp_auth(
     return auth_headers or {}, auth_query or {}
 
 
+def _mcp_auth_kwargs(entry: Mapping[str, Any]) -> dict[str, Any]:
+    auth = entry.get("auth")
+    if auth is None:
+        return {}
+    if "auth" not in McpServerConfig.model_fields:
+        raise ValueError("当前 SDK 不支持该 MCP 鉴权方式，请升级 agent-core")
+    # 在 SDK 模型边界完成规则校验，传递层不复制 IAM 算法或校验逻辑。
+    from openjiuwen.core.common.exception.errors import BaseError
+
+    try:
+        validated = McpServerConfig(
+            server_name=str(entry.get("name") or entry.get("server_name") or "mcp"),
+            server_path=str(entry.get("url") or entry.get("server_path") or ""),
+            client_type=_normalize_mcp_client_type(
+                entry.get("type") or entry.get("transport") or entry.get("client_type")
+            ),
+            auth=auth,
+        )
+    except BaseError as exc:
+        raise ValueError(str(exc)) from None
+    return {"auth": validated.auth.model_dump(exclude_none=True)}
+
+
 def build_mcp_server_config(
     entry: dict[str, Any],
     *,
@@ -201,6 +224,7 @@ def build_mcp_server_config(
         if params:
             payload["params"] = params
 
+    payload.update(_mcp_auth_kwargs({**entry, "type": transport}))
     if server_id_scope and "server_id" not in payload:
         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
 
@@ -215,7 +239,11 @@ def build_enabled_mcp_server_configs(
     """Build all enabled MCP server configs, skipping invalid entries."""
     configs: list[McpServerConfig] = []
     for entry in extract_enabled_mcp_server_entries(config_base):
-        cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        try:
+            cfg = build_mcp_server_config(entry, server_id_scope=server_id_scope)
+        except ValueError:
+            logger.warning("skipping invalid MCP server config %r", entry.get("name"))
+            continue
         if cfg is not None:
             configs.append(cfg)
     return configs
@@ -572,6 +600,7 @@ def create_mcp_tool(config_str: str) -> McpServerConfig:
 
     url = _pick_mcp_url(tool_config)
     client_type = _normalize_mcp_client_type(tool_config.get("type"))
+    auth_kwargs = _mcp_auth_kwargs(tool_config)
     params = {}
     # 前端下发的单连接器调用超时（秒）：透传到 params，
     # 供 _run_mcp_worker 按 call_tool 超时使用；非法值忽略，回落到默认 300s。
@@ -593,6 +622,7 @@ def create_mcp_tool(config_str: str) -> McpServerConfig:
             client_type="sse",
             auth_headers=headers,
             auth_query_params=query,
+            **auth_kwargs,
             params=params,
         )
 
@@ -1270,6 +1300,7 @@ def _build_remote_mcp_config(
         params=dict(params.get("params") or {}),
         auth_headers=dict(params.get("auth_headers") or {}),
         auth_query_params=dict(params.get("auth_query_params") or {}),
+        **_mcp_auth_kwargs({**params, "client_type": client_type}),
     )
 
 
@@ -2599,6 +2630,9 @@ async def _list_remote_mcp_connector_tools(
         "auth_query_params": dict(getattr(server_cfg, "auth_query_params", {}) or {}),
         "params": _connector_params,
     }
+    auth = getattr(server_cfg, "auth", None)
+    if auth is not None:
+        connect_params["auth"] = auth.model_dump(exclude_none=True)
     _connector_timeout = _positive_timeout_s(_connector_params.get("timeout_s"))
     if _connector_timeout is not None:
         connect_params["timeout_s"] = _connector_timeout

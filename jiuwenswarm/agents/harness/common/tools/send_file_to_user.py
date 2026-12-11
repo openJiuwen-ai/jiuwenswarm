@@ -17,6 +17,7 @@ import os
 import logging
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, List, Optional, Union
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
@@ -80,6 +81,8 @@ _send_file_request_context: ContextVar[Optional[dict[str, Any]]] = ContextVar(
 # results, so the agent can re-call the same path; IM request-level dedup alone
 # cannot stop cross-turn duplicates.
 _SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, Any]] = {}
+# 请求级路由在会话态里的镜像键（见 set_send_file_request_context）。
+_SEND_FILE_ROUTE_SESSION_KEY = "send_file_request_route"
 
 
 def set_send_file_request_context(
@@ -88,11 +91,16 @@ def set_send_file_request_context(
     session_id: str | None = None,
     channel_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    session: Any = None,
 ) -> Token:
     """Bind send_file routing context for the current async request.
 
     返回 Token 供调用方在请求结束时 ``reset_send_file_request_context`` 恢复。
     仅记录非空字段；调用方应在请求入口设置、finally 中重置。
+
+    ``session`` 是回合实际读取的运行时 session：原生交互模式下回合任务不继承
+    请求任务的上下文，回合收尾钩子里的系统直发读不到这里绑定的 ContextVar，
+    路由同时写进会话态供 :func:`send_files_directly` 回读。
     """
     ctx: dict[str, Any] = {}
     if request_id is not None:
@@ -103,6 +111,12 @@ def set_send_file_request_context(
         ctx["channel_id"] = channel_id
     if metadata is not None:
         ctx["metadata"] = dict(metadata)
+    updater = getattr(session, "update_state", None)
+    if callable(updater):
+        try:
+            updater({_SEND_FILE_ROUTE_SESSION_KEY: dict(ctx)})
+        except Exception as exc:  # noqa: BLE001 - 镜像写失败只失去直发路由
+            logger.warning("[SendFileToolkit] mirror request route to session failed: %s", exc)
     return _send_file_request_context.set(ctx)
 
 
@@ -991,3 +1005,128 @@ class SendFileToolkit:
                 func=self.send_file,
             ),
         ]
+
+
+# ---------------------------------------------------------------------------
+# 系统直发（S3 终态宣告条款 D / 改造点 J9）
+# 「文件已生成」不等于「文件已交付」：回合收尾时由系统补发模型漏发的交付型产物。
+# 复用上方 send_file 的投递通道与按文件版本的会话去重，不另写帧。
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DirectDelivery:
+    """一次系统直发的结果：实际投递的路径与 send_file 的结果文本（诊断用）。"""
+
+    sent: list[str]
+    detail: str
+
+
+def _registry_session_id(session: Any = None) -> str:
+    """会话去重表的键：请求级上下文 → 会话态路由镜像 → "default"。
+
+    原生交互模式下回合任务读不到请求级 ContextVar，必须回读镜像，否则一律
+    落到 "default"（去重表恒空），已推送的文件仍会留在交付候选集里。
+    """
+    context = get_send_file_request_context()
+    if context is not None:
+        session_id = str(context.get("session_id") or "").strip()
+        if session_id:
+            return session_id
+    route = _send_file_route_from_session(session)
+    if route is not None:
+        session_id = str(route.get("session_id") or "").strip()
+        if session_id:
+            return session_id
+    return "default"
+
+
+async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:
+    """交付候选集 = 本回合产物登记 − 推送回执（按路径 + 文件版本比对）。
+
+    同一文件版本已推送的不进候选集；推送后被重新生成（版本变化）的仍是候选——
+    同一文件版本至多推送一次，改版后可以重发。文件已不存在的登记项跳过。
+    ``session`` 与 :func:`send_files_directly` 同源：请求级上下文读不到时用
+    会话态路由镜像解析真实会话 id。
+    """
+    from jiuwenswarm.server.runtime.skill_turbo.execution_contract import (
+        capture_delivery,
+    )
+
+    unique = list(dict.fromkeys(paths))
+    receipt = await capture_delivery(unique, _registry_session_id(session))
+    current = {record["path"]: record for record in receipt.files}
+    sent = _SENT_FILE_PATHS_BY_SESSION.get(receipt.session_id) or {}
+    candidates: list[str] = []
+    for path in unique:
+        record = current.get(str(Path(path).resolve()))
+        if record is None:
+            continue
+        previous = sent.get(_normalize_sent_file_path(path))
+        if previous is not None and any(item == record for item in previous.files):
+            continue
+        candidates.append(path)
+    return candidates
+
+
+def _send_file_route_from_session(session: Any) -> dict[str, Any] | None:
+    """回合内读不到请求级 ContextVar 时，回读适配层写进会话态的路由镜像。"""
+    getter = getattr(session, "get_state", None)
+    if not callable(getter):
+        return None
+    try:
+        route = getter(_SEND_FILE_ROUTE_SESSION_KEY)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[SendFileToolkit] read request route from session failed: %s", exc)
+        return None
+    return route if isinstance(route, dict) and route else None
+
+
+async def send_files_directly(paths: list[str], *, session: Any = None) -> DirectDelivery:
+    """系统直发 chat.file。
+
+    路由取自请求级 ``send_file_request_context``：上下文未绑定时拒绝直发，否则
+    文件会被推到错误的会话——调用方须在请求级发送上下文仍绑定时调用（回合
+    收尾钩子在请求生命周期内执行，适配层在流结束后的 finally 才重置）。
+    回合任务不继承请求任务上下文时，用适配层写进 ``session`` 的路由镜像在
+    本次直发期间临时绑定；同时把 ``session`` 绑成流式通道，企业版 OBS 下载
+    分支（``_send_file_via_obs``）在收尾钩子里才拿得到 ``write_stream``。
+    """
+    parent_token = None
+    if session is not None:
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+            reset_subagent_parent_session,
+            set_subagent_parent_session,
+        )
+
+        parent_token = set_subagent_parent_session(session)
+    try:
+        if get_send_file_request_context() is None:
+            route = _send_file_route_from_session(session)
+            if route is None:
+                return DirectDelivery(sent=[], detail="请求级发送上下文未绑定，跳过系统直发")
+            token = _send_file_request_context.set(dict(route))
+            try:
+                return await _deliver_directly(paths)
+            finally:
+                _send_file_request_context.reset(token)
+        return await _deliver_directly(paths)
+    finally:
+        if parent_token is not None:
+            reset_subagent_parent_session(parent_token)
+
+
+async def _deliver_directly(paths: list[str]) -> DirectDelivery:
+    sid = _registry_session_id()
+    before = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
+    detail = await SendFileToolkit("", "", "").send_file(list(paths))
+    after = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
+    sent: list[str] = []
+    for path in paths:
+        key = _normalize_sent_file_path(path)
+        current = after.get(key)
+        # 去重表在投递成功后、历史记录写入前登记；登记对象更换即本次新投递，
+        # 同版本被去重跳过的路径登记不变。
+        if current is not None and current is not before.get(key):
+            sent.append(path)
+    return DirectDelivery(sent=sent, detail=detail)

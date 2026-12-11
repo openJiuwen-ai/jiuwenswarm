@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+from jiuwenswarm.server.context import StreamTaskEntry
 from jiuwenswarm.server.transports import push_registry
 
 
@@ -58,7 +59,10 @@ def test_disconnect_cancels_only_owned_consumers_and_preserves_shared_session(mo
 
         async def handle(ws, raw, lock):
             task = asyncio.current_task()
-            server._session_stream_tasks.setdefault("shared-session", {})[task] = asyncio.Event()
+            server._session_stream_tasks.setdefault("shared-session", {})[task] = StreamTaskEntry(
+                stop_event=asyncio.Event(),
+                request_id=f"req-{id(ws)}",
+            )
             started[ws].set()
             try:
                 await asyncio.Event().wait()
@@ -104,7 +108,9 @@ def test_global_shutdown_still_cancels_all_work_and_stops_scheduler(monkeypatch)
         server._restore_runtime_push_host = Mock()
         server._stop_personal_context_best_effort = AsyncMock()
         server._jiuwenbox_runner = SimpleNamespace(stop=AsyncMock())
-        server._session_stream_tasks = {"leftover": {object(): asyncio.Event()}}
+        server._session_stream_tasks = {
+            "leftover": {object(): StreamTaskEntry(stop_event=asyncio.Event())}
+        }
         monkeypatch.setattr(ws_module, "_startup_warmup_task", None)
         monkeypatch.setattr(ws_module, "is_enterprise", lambda: True)
         monkeypatch.setattr(kv_cache_product_hooks, "cancel_pending_tasks", AsyncMock())

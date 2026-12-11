@@ -3,6 +3,7 @@
 from __future__ import annotations
 import logging
 from typing import Any
+from jiuwenswarm.server.runtime.agent_adapter.abort_marker_scrub import scrub_abort_markers
 from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import is_refusal_scrub_control
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import is_todo_close_control
 from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_fast_path import (
@@ -13,6 +14,9 @@ from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_h
 )
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     convert_interactions_to_ask_user_question,
+)
+from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
+    TURN_COMPLETE_STREAM_TYPE,
 )
 from jiuwenswarm.server.runtime.agent_adapter.subagent_stream import try_handle_subagent_chunk
 from jiuwenswarm.server.utils.stream_utils import (
@@ -137,6 +141,13 @@ def _drain_final_content_to_deltas(
     if parsed.get("event_type") != "chat.final":
         return []
     content = str(parsed.get("content") or "")
+    # agent-core abort placeholders are context-integrity devices, not replies.
+    # Scrub before the empty/dedup checks so a marker-only final is treated as
+    # (scrubbed) content rather than being forwarded verbatim to the bubble.
+    scrubbed = scrub_abort_markers(content)
+    if scrubbed != content:
+        content = scrubbed
+        parsed["content"] = scrubbed
     stripped = content.strip()
     if not stripped:
         return []
@@ -713,6 +724,17 @@ def _parse_stream_chunk(
                 if isinstance(payload, dict):
                     return {
                         "event_type": "chat.file",
+                        **payload,
+                    }
+                return None
+
+            # TurnFinalizerRail 的回合终态帧（S3 契约 §5.2）：透传 outcome 与
+            # payload。钩子在 answer 帧之前写入，适配层流循环先暂存、待本回合
+            # chat.final（失败回合为错误终态帧）出站后再转发（J12）。
+            if chunk_type == TURN_COMPLETE_STREAM_TYPE:
+                if isinstance(payload, dict):
+                    return {
+                        "event_type": TURN_COMPLETE_STREAM_TYPE,
                         **payload,
                     }
                 return None
