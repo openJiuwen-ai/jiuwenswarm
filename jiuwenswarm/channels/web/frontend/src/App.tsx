@@ -756,7 +756,29 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
-  const composerPermissionProfile = resolveComposerPermissionProfile(serverConfig);
+  const [permissionDrafts, setPermissionDrafts] = useState<
+    Record<string, { profile: import('./types').Permission; revision: number | null }>
+  >({});
+  const savedPermission = useSessionStore((state) =>
+    (state.currentSession?.session_id === sessionId ? state.currentSession
+      : state.sessions.find((session) => session.session_id === sessionId))?.permission_selection
+  );
+  const boundTeamPermission = useSessionStore((state) => state.runtimes[sessionId]?.teamPermissionProfile);
+  const pendingPermission = permissionDrafts[sessionId];
+  const permissionDraft = pendingPermission && (
+    savedPermission?.profile !== pendingPermission.profile
+    || (savedPermission?.revision ?? -1) <= (pendingPermission.revision ?? -1)
+  ) ? pendingPermission : undefined;
+  const composerPermissionProfile = permissionDraft?.profile ?? savedPermission?.profile
+    ?? (sessionId === NEW_CONVERSATION_ID ? resolveComposerPermissionProfile(serverConfig) : 'default');
+  useEffect(() => {
+    if (!pendingPermission || permissionDraft) return;
+    setPermissionDrafts((drafts) => {
+      if (drafts[sessionId] !== pendingPermission) return drafts;
+      const { [sessionId]: _settled, ...remaining } = drafts;
+      return remaining;
+    });
+  }, [pendingPermission, permissionDraft, sessionId]);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [configReady, setConfigReady] = useState(false);
@@ -3141,21 +3163,30 @@ function AppContent({
   );
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
-    try {
-      const payload = await request<{ canonical_config?: Record<string, string> }>('config.set', updates);
-      setServerConfig((prev) => {
-        const canonical = payload?.canonical_config ?? {};
-        if (!prev) return { ...updates, ...canonical };
-        return { ...prev, ...updates, ...canonical };
-      });
-    } catch (error) {
-      console.error('Failed to save permission:', error);
-      setRestartModalOpen(true);
-      setRestartSuccess(false);
-      setRestartSeenDisconnect(false);
-      setAppliedWithoutRestart(false);
-    }
-  }, [request]);
+    const profile = updates.permissions_profile;
+    if (profile !== 'default' && profile !== 'automatic' && profile !== 'full_access') return;
+    setPermissionDrafts((current) => ({
+      ...current, [sessionId]: { profile, revision: savedPermission?.revision ?? null },
+    }));
+  }, [savedPermission, sessionId]);
+
+  useEffect(() => {
+    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID || mode === 'team') return;
+    let disposed = false;
+    void request<{ permission_selection?: import('./types').PermissionSelection }>(
+      'mode.get', { session_id: sessionId },
+    ).then(({ permission_selection }) => {
+      if (disposed || !permission_selection) return;
+      const store = useSessionStore.getState();
+      const saved = (store.currentSession?.session_id === sessionId ? store.currentSession
+        : store.sessions.find((item) => item.session_id === sessionId))?.permission_selection;
+      if (!saved || permission_selection.revision > saved.revision) {
+        store.updateSession(sessionId, { permission_selection });
+        useWorkspaceStore.getState().patchSession(sessionId, { permission_selection });
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [isConnected, isProcessing, mode, request, sessionId]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -4356,6 +4387,7 @@ function AppContent({
           workContext.work_mode,
         ),
         is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
         title: createConversationTitle(initialTitle).slice(0, 100),
         work_mode: workContext.work_mode,
         view_id: sessionViewIdRef.current,
@@ -4373,9 +4405,10 @@ function AppContent({
 
       const created = await createConversationSession(request, createParams);
       const newSid = created.session_id;
+      setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
       const createdSession = registerCreatedConversation(
         newSid,
-        { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
+        { ...runtimeSettings, persistSession: created.persist_session },
         Date.now(),
         initialTitle,
         {
@@ -4383,6 +4416,7 @@ function AppContent({
           project_dir: created.project_dir || workContext.project_dir,
           work_mode: created.work_mode || workContext.work_mode,
           persist_session: created.persist_session,
+          permission_selection: created.permission_selection,
         },
       );
       moveConversationDraft(NEW_CONVERSATION_ID, newSid);
@@ -4475,7 +4509,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [composerPermissionProfile, mode, navigate, request, t]);
+  }, [permissionDraft, mode, navigate, request, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4500,7 +4534,7 @@ function AppContent({
       await sendMessage(content, currentSessionId, mediaItems, options);
       return;
     }
-    const provenance = options && !('queuedTaskId' in options) ? options : undefined;
+    const provenance = options && 'input_origin' in options ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
     if (currentSessionId === NEW_CONVERSATION_ID) {
@@ -4587,6 +4621,7 @@ function AppContent({
             workContext.work_mode,
           ),
           is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
           title: createConversationTitle(messageContent).slice(0, 100),
           work_mode: workContext.work_mode,
           view_id: sessionViewIdRef.current,
@@ -4614,9 +4649,10 @@ function AppContent({
           if (enterpriseFirstMessage) setStartingFirstConversation(false);
         });
         const newSid = created.session_id;
+        setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
         const createdSession = registerCreatedConversation(
           created.session_id,
-          { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
+          { ...runtimeSettings, persistSession: created.persist_session },
           Date.now(),
           messageContent,
           {
@@ -4624,6 +4660,7 @@ function AppContent({
             project_dir: created.project_dir || workContext.project_dir,
             work_mode: created.work_mode || workContext.work_mode,
             persist_session: created.persist_session,
+            permission_selection: created.permission_selection,
           },
         );
         // 迁移 'new' 会话的已选技能到新会话
@@ -4774,8 +4811,22 @@ function AppContent({
       }
       return;
     }
+    let selection = mode === 'agent' ? permissionDraft : undefined;
+    if (selection) {
+      try {
+        const result = await request<{ permission_selection?: import('./types').PermissionSelection }>(
+          'mode.get', { session_id: currentSessionId },
+        );
+        selection = { ...selection, revision: result.permission_selection?.revision ?? null };
+      } catch {
+        restoreUnsentInput(currentSessionId, content);
+        return;
+      }
+    }
     disposeInFlightHistoryHandles(currentSessionId);
-    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sent = await sendMessage(content, currentSessionId, mediaItems, {
+      permissionSelection: selection,
+    }, provenance);
     if (sent === true) {
       const sessionState = useSessionStore.getState();
       const session =
@@ -4787,7 +4838,7 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -6221,6 +6272,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
                         permissionProfile={composerPermissionProfile}
+                        boundTeamPermission={boundTeamPermission}
+                        pendingPermissionChange={mode === 'agent' && !!permissionDraft}
                         ptcEnabled={serverConfig?.ptc_enabled === 'true'}
                         ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}

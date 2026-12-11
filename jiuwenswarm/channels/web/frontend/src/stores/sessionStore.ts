@@ -23,6 +23,7 @@ import {
 import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
+  type Permission,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -723,6 +724,7 @@ export interface AppMarketPreview {
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  teamPermissionProfile?: Permission;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -1000,6 +1002,7 @@ interface SessionState {
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
+  setTeamPermissionProfile: (sessionId: string, profile: Permission) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -2095,6 +2098,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, agentGroupBindingPending: normalized },
+        },
+      };
+    });
+  },
+
+  setTeamPermissionProfile: (sessionId, profile) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamPermissionProfile: profile },
         },
       };
     });

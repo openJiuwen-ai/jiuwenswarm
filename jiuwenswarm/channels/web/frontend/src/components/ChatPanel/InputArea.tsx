@@ -65,7 +65,7 @@ import {
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
-import { effectivePermissionProfile, getTeamPermissionSelection, permissionOptionsForMode } from '../../config/permissionProfiles';
+import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
@@ -413,6 +413,8 @@ interface InputAreaProps {
   /** Keeps the selected Expert Team identity available to the conversation surface. */
   onAgentGroupIdentityChange?: (identity: AgentGroupIdentity | null) => void;
   permissionProfile: Permission;
+  boundTeamPermission?: Permission;
+  pendingPermissionChange?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
@@ -869,6 +871,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onNavigateToAgents,
     onAgentGroupIdentityChange,
     permissionProfile,
+    boundTeamPermission,
+    pendingPermissionChange = false,
     onSavePermission,
     ptcEnabled = DEFAULT_PTC_ENABLED,
     ptcRequiresFullAccess = true,
@@ -1251,6 +1255,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // 未完成目标：active/paused/blocked 都算，只有 completed（或没有目标）才能再设新目标
   const hasUnfinishedGoal = isUnfinishedGoal(currentGoal);
   const isInterruptible = isProcessing || isPaused || isGoalActive;
+  const permissionChangeWaitsForIdle = pendingPermissionChange && (isInterruptible || queuePaused || goalArmed);
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
   const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
@@ -3077,6 +3082,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       pushAttachmentAlert(t('chat.ptc.requiresFullAccessNotice'));
       return;
     }
+    if (permissionChangeWaitsForIdle) return;
+
     // In agent mode attachments queue with the task (taskQueue carries mediaItems).
     // Other non-team modes still go through the text-only onInterrupt channel where
     // attachments would be lost, so keep blocking there.
@@ -3110,7 +3117,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (sid && promptWaitsForModeSwitch(sid, useChatStore.getState().getRuntime(sid)?.modeSwitchPending)) {
       // The user switched mode before this prompt: it waits in the queue and is
       // sent in the committed mode. A goal cannot wait there, so its draft stays.
-      if (goalArmed && trimmedBase) return;
+      if ((goalArmed && trimmedBase) || pendingPermissionChange) return;
       useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
       sentViaTaskQueue = true;
     } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
@@ -3221,6 +3228,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     pushAttachmentAlert,
     releaseUnsentUploads,
     selectedSkills,
+    pendingPermissionChange,
+    permissionChangeWaitsForIdle,
     t,
   ]);
 
@@ -3241,6 +3250,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       teamLiveReady &&
       (hasTextDraft || hasReadyMedia || selectedSkills.length > 0) &&
       !isLoadingHistory &&
+      !permissionChangeWaitsForIdle &&
       !isImageInterruptBlocked &&
       !hasUploadingAttachments &&
       !hasAttachmentErrors &&
@@ -5653,9 +5663,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     )}
                     teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
-                    selectedTeamPermission={activeSessionId
-                      ? getTeamPermissionSelection(activeSessionId)
-                      : null}
+                    selectedTeamPermission={boundTeamPermission ?? null}
                     onSavePermission={onSavePermission}
                   />
                 )}

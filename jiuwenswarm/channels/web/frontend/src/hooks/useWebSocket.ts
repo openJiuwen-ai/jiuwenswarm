@@ -48,6 +48,7 @@ import {
   type ChatSendOptions,
   AgentMode,
   Session,
+  type Permission,
   ToolResult,
   ToolCall,
   UsageSummary,
@@ -1493,7 +1494,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     []
   );
 
-  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string, afterRuntimeReady = false) => {
+  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string, afterRuntimeReady = false, profileOnly = false) => {
     if (webClient.getState() !== 'ready') return;
     const pending = teamMemberSnapshotRequestRef.current.get(sessionId);
     // A request sent before activation can still report the old, stopped runtime.
@@ -1508,7 +1509,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     teamMemberSnapshotRequestRef.current.set(sessionId, requestState);
     try {
       const readRoster = (teamName: string | undefined) =>
-        request<TeamRosterSnapshot & { runtime_available?: boolean | null }>(
+        request<TeamRosterSnapshot & { runtime_available?: boolean | null; team_permission_profile?: Permission }>(
           'team.snapshot',
           { session_id: sessionId, ...(teamName ? { team_name: teamName } : {}) },
           { timeoutMs: 5000 },
@@ -1526,6 +1527,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         response = await readRoster(owner);
         if (!isCurrent() || ownerTeamSnapshotId(sessionId) !== owner) return;
       }
+      const profile = response?.team_permission_profile;
+      const sessionStore = useSessionStore.getState();
+      if (profile && (!profileOnly || !sessionStore.getRuntime(sessionId)?.teamPermissionProfile)) {
+        sessionStore.setTeamPermissionProfile(sessionId, profile);
+      }
+      if (profileOnly) return;
       if (response?.runtime_available === false) {
         settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
         return;
@@ -1570,9 +1577,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
+    if (activeSessionId === NEW_CONVERSATION_ID) return;
     const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    if (!runtime?.teamConnectionPresentation) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId);
+    const reconnecting = Boolean(runtime?.teamConnectionPresentation);
+    if (!reconnecting && (isEnterprise() || runtime?.teamPermissionProfile)) return;
+    void reconcileTeamMembersFromSnapshot(activeSessionId, false, !reconnecting);
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
@@ -2277,7 +2286,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // A prompt must not overtake the mode switch the user made before it:
       // keep it queued until the switch settles. Steering a queued item waits too.
       if (promptWaitsForModeSwitch(sessionId, useChatStore.getState().getRuntime(sessionId)?.modeSwitchPending)) {
-        if (options?.queuedTaskId) return false;
+        if (options?.queuedTaskId || options?.permissionSelection) return false;
         if (!content.trim() && !mediaItems.length) return false;
         useChatStore.getState().addToTaskQueue(sessionId, content, mediaItems);
         return true;
@@ -2644,6 +2653,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(provenance.topic_starter ? { topic_starter: provenance.topic_starter } : {}),
           ...(provenance.prompt_suggestion ? { prompt_suggestion: provenance.prompt_suggestion } : {}),
           ...(inputMode ? { input_mode: inputMode } : {}),
+          ...(options?.permissionSelection ? { permission_selection: options.permissionSelection } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
           ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
@@ -3882,6 +3892,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
+        const profile = payload.team_permission_profile;
+        if (profile === 'default' || profile === 'automatic' || profile === 'full_access') {
+          useSessionStore.getState().setTeamPermissionProfile(sessionId, profile);
+        }
         const runtime = useSessionStore.getState().getRuntime(sessionId);
         if (runtime?.mode !== 'team') return;
         if (
@@ -5521,8 +5535,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const previousMode = currentSession?.session_id === sessionId
           ? currentSession.mode
           : sessions.find((session) => session.session_id === sessionId)?.mode;
-        updateSession(sessionId, payload as Partial<Session>);
-        useWorkspaceStore.getState().patchSession(sessionId, payload as Partial<Session>);
+        const local = (currentSession?.session_id === sessionId ? currentSession
+          : sessions.find((item) => item.session_id === sessionId))?.permission_selection;
+        const patch = { ...payload } as Partial<Session>;
+        if (local && patch.permission_selection && patch.permission_selection.revision < local.revision) {
+          delete patch.permission_selection;
+        }
+        updateSession(sessionId, patch);
+        useWorkspaceStore.getState().patchSession(sessionId, patch);
         if (typeof payload.mode === 'string') {
           const nextMode = normalizeAgentMode(payload.mode);
           useSessionStore.getState().setMode(sessionId, nextMode);

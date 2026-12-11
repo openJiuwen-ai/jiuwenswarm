@@ -234,6 +234,8 @@ interface ChatPanelProps {
   /** 切换心跳面板展开状态 */
   onToggleHeartbeatPanel?: () => void;
   permissionProfile: Permission;
+  boundTeamPermission?: Permission;
+  pendingPermissionChange?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
   ptcEnabled?: boolean;
   ptcRequiresFullAccess?: boolean;
@@ -1236,6 +1238,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   heartbeatPanelOpen = false,
   onToggleHeartbeatPanel,
   permissionProfile,
+  boundTeamPermission,
+  pendingPermissionChange,
   onSavePermission,
   ptcEnabled = false,
   ptcRequiresFullAccess = true,
@@ -2693,6 +2697,8 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onNavigateToAgents={onNavigateToAgents}
                   onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
                   permissionProfile={permissionProfile}
+                  boundTeamPermission={boundTeamPermission}
+                  pendingPermissionChange={pendingPermissionChange}
                   onSavePermission={onSavePermission}
                   ptcEnabled={ptcEnabled}
                   ptcRequiresFullAccess={ptcRequiresFullAccess}
@@ -2819,6 +2825,8 @@ export const ChatPanel = React.memo(function ChatPanel({
             onNavigateToAgents={onNavigateToAgents}
             onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
             permissionProfile={permissionProfile}
+            boundTeamPermission={boundTeamPermission}
+            pendingPermissionChange={pendingPermissionChange}
             onSavePermission={onSavePermission}
             ptcEnabled={ptcEnabled}
             ptcRequiresFullAccess={ptcRequiresFullAccess}
