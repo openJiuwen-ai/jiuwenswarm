@@ -13,7 +13,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     get_jiuwen_builtin_config,
 )
 from jiuwenswarm.common.config import _merge_config_dict, get_config
-from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
+from jiuwenswarm.common.team_memory_binding import supports_team_memory_binding, uses_jiuwen_team_memory
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
@@ -66,7 +66,9 @@ def supported_memory_session(params: dict[str, Any]) -> bool:
 
 def supported_team_memory_session(params: dict[str, Any]) -> bool:
     mode = resolve_request_mode(params, resolve_agent_request_mode)
-    return uses_jiuwen_team_memory(get_config(), mode.canonical_mode)
+    return supports_team_memory_binding(mode.canonical_mode) and uses_jiuwen_team_memory(
+        get_config(), mode.canonical_mode,
+    )
 
 
 def memory_plugin_owns_session(params: dict[str, Any]) -> bool:
@@ -112,12 +114,13 @@ def persist_team_memory_selection(session_id: str, params: dict[str, Any]) -> No
 
 def default_memory_plugins(
     session_id: str | None, params: dict[str, Any], mounted: list[str],
+    *, saved_equipment: dict[str, Any] | None = None,
 ) -> list[str]:
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
 
     if not session_id or not supported_memory_session(params):
         return mounted
-    saved = get_session_equipment(session_id)
+    saved = get_session_equipment(session_id) if saved_equipment is None else saved_equipment
     if "plugin_names" in saved:
         return saved["plugin_names"]
     if memory_plugin_selected_by_default(params):

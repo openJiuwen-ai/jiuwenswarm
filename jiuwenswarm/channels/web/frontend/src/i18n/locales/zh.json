@@ -1001,7 +1001,7 @@
         "sessionGone": "该会话已不存在，无法恢复",
         "requestFailed": "操作失败，请稍后重试",
         "sessionRestoreFailed": "对话恢复失败，请刷新后重试",
-        "projectNameConflict": "已有同名项目占用了该名称，无法一并恢复项目。请先重命名同名项目。"
+        "projectNameConflict": "同目录下已有同名项目，无法一并恢复项目。请先重命名同名项目。"
       },
       "designModeNote": "Design 模式暂不支持归档。"
     },
@@ -2825,6 +2825,8 @@
         "singleAgent": "单Agent模式"
       },
       "permission": {
+        "teamProfileLabel": "档位未记录",
+        "teamStatusOnly": "此团队暂不支持在此切换权限。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
         "automatic": "智能审批",
@@ -5913,7 +5915,7 @@
         "archiveForbidden": "该任务不支持归档",
         "archiveNotFound": "资源不存在或已发生变化，请刷新后重试",
         "archiveFailed": "归档操作失败，请稍后重试",
-        "projectNameConflict": "已有同名项目占用了该名称，无法恢复项目。请先重命名同名项目。",
+        "projectNameConflict": "同目录下已有同名项目，无法恢复。请先重命名同名项目。",
         "cronStopFailed": "该项目的定时任务未能全部停止，项目保持可见未移除。请稍后重试。",
         "removeSessionBusy": "项目下有对话正在运行，无法移除。请先停止相关对话，再重试移除。",
         "archiveSessionFinalizing": "会话正在收尾，请稍后重试归档。",

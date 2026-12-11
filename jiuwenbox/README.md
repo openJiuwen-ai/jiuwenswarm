@@ -252,7 +252,7 @@ UDS-related env vars:
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `JIUWENBOX_LISTEN` | `http://<HTTP_IP_ADDRESS>:<PORT>` | Management API listen URI; accepts `http://host:port` or `unix:///abs/socket/path`. |
-| `JIUWENBOX_UDS_MODE` | `0666` | UDS socket file permissions (octal string). The Docker default is permissive so a non-root host user can connect; for multi-tenant / hardened deployments set `0660` and pass `docker run --user $(id -u):$(id -g)`. |
+| `JIUWENBOX_UDS_MODE` | `0600` | UDS socket file permissions (octal string). Default is owner-only. To let another uid connect, set a wider mode (for example `0660`) and align the server uid/gid with `docker run --user $(id -u):$(id -g)`. |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | Container-side mount point; must match the directory in `JIUWENBOX_LISTEN`'s socket path. |
 

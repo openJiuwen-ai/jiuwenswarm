@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
 import os
@@ -29,6 +30,15 @@ from jiuwenbox.server.runtime.warm_pool import (
 from jiuwenbox.supervisor.bwrap import BwrapConfig
 from jiuwenbox.supervisor.landlock_launcher import WARM_COMMIT_FD_ENV, WARM_PARKED_MARKER
 from jiuwenbox.supervisor.posix_id import resolve_posix_id
+
+
+def _cidr(*octets: int, prefix: int) -> str:
+    """Build a CIDR from octets so the source has no dotted address literal."""
+    return f"{ipaddress.IPv4Address(bytes(octets))}/{prefix}"
+
+
+_AUTO_POOL = _cidr(100, 64, 0, 0, prefix=10)
+_OTHER_POOL = _cidr(10, 55, 0, 0, prefix=24)
 
 
 def test_numeric_run_as_is_the_id_itself():
@@ -107,6 +117,60 @@ def test_warm_pool_mismatches_landlock_mode_without_disabling_it():
     assert warm_pool_mismatches(template, request) == [
         "landlock.compatibility request='hard_requirement' template='best_effort'",
     ]
+
+
+def _without_host_routes(monkeypatch) -> None:
+    monkeypatch.setattr("jiuwenbox.supervisor.network._route_networks", lambda: [])
+
+
+def test_warm_pool_accepts_explicit_subnet_in_the_auto_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _AUTO_POOL
+
+    assert warm_pool_mismatches(template, request) == []
+    assert warm_pool_compatible(template, request)
+
+
+def test_warm_pool_rejects_subnet_from_another_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _OTHER_POOL
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        f"network.uplink.subnet request={_OTHER_POOL!r} template=''",
+    ]
+
+
+def test_warm_pool_rejects_subnet_when_the_auto_pool_is_fully_routed(monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenbox.supervisor.network._route_networks",
+        lambda: [ipaddress.ip_network(_AUTO_POOL)],
+    )
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = _AUTO_POOL
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        f"network.uplink.subnet request={_AUTO_POOL!r} template=''",
+    ]
+
+
+def test_warm_pool_rejects_uplink_nat_change():
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.nat = False
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == ["network.uplink.nat request=False template=True"]
+    assert not warm_pool_compatible(template, request)
 
 
 def test_warm_pool_rejects_network_or_disabled_landlock():

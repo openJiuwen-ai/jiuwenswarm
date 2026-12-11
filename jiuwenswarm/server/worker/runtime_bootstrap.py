@@ -111,8 +111,11 @@ async def _construct_runtime_server(
     # extension. Join registration before migrating, and migrate before any
     # Runtime consumer or Runner starts.
     from jiuwenswarm.common.multimodal_store import initialize_multimodal_models
+    from jiuwenswarm.server.runtime.model_compiler_adapter import prime_evaluation_model_client
 
     await asyncio.to_thread(initialize_multimodal_models)
+    prime_evaluation_model_client()
+    telemetry.stage("evaluation_model_client_warmup")
     logger.info(
         "[Worker] 扩展加载完成，共 %d 个 (elapsed %.2fs)",
         len(extension_manager.list_extensions()), telemetry.elapsed,

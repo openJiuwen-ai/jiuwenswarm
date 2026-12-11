@@ -107,6 +107,7 @@ from jiuwenswarm.common.config import (
     upsert_subagent_in_config,
 )
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.eval_mode import is_eval_mode, is_normal_mode
 from jiuwenswarm.common.request_ext import lift_from_metadata, reset_ext
 from jiuwenswarm.common.hooks_config import load_hooks_config
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
@@ -3502,12 +3503,13 @@ class AgentWebSocketServer:
             await self._handle_welink_inbound(ws, request, send_lock)
             return
         if request.req_method == ReqMethod.CHAT_SEND:
+            evaluation_input = is_eval_mode() and is_normal_mode((request.params or {}).get("mode"))
             server_logger.info(
                 "[AgentServer] chat input received: request_id=%s session_id=%s channel_id=%s query=%s",
                 request.request_id,
                 request.session_id,
                 request.channel_id,
-                preview_text(_request_query_text(request)),
+                "<evaluation>" if evaluation_input else preview_text(_request_query_text(request)),
             )
 
         pending_chat_request: tuple[AgentRuntime, str, str] | None = None
@@ -6382,12 +6384,20 @@ class AgentWebSocketServer:
                 async with self._mode_request_lock(session_id):
                     runtime = self._execution_runtime()
                     await runtime.start()
+                    from agent_gateway.common.mode_matrix import is_team_plan_mode
+
+                    plan_proof = {}
+                    if is_team_plan_mode(mode):
+                        plan_proof["recheck_team_plan"] = await runtime.prepare_team_plan_switch(
+                            session_id=session_id, target_mode=mode, channel_id=request.channel_id, user_id=user_id,
+                        )
                     payload = runtime.switch_session_mode(
                         session_id=session_id,
                         target_mode=mode,
                         expected_mode=expected_mode,
                         channel_id=request.channel_id,
                         user_id=user_id,
+                        **plan_proof,
                     )
             else:
                 async with self._mode_request_lock(session_id):
@@ -7546,8 +7556,18 @@ class AgentWebSocketServer:
         """处理 permissions.* E2A 请求（与 Web ``register_method`` 同名 method）。"""
         from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import (
             dispatch_permissions_config_request,
+            serve_permission_policy,
         )
 
+        policy = await serve_permission_policy(
+            request,
+            lambda config: self._agent_manager.schedule_permissions_reload(config),
+        )
+        if policy is not None:
+            wire = encode_agent_response_for_wire(policy, response_id=request.request_id)
+            async with send_lock:
+                await send_wire_payload(ws, wire)
+            return
         resp = dispatch_permissions_config_request(request)
         read_only_methods = {
             ReqMethod.PERMISSIONS_TOOLS_GET,

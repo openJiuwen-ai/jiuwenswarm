@@ -101,8 +101,6 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
     }]}, "permissions": permissions or {"enabled": False},
         "react": {"max_iterations": 5, "context_engine_config": {"enable_tiktoken_counter": False}}}
     monkeypatch.setattr(minimal, "get_config", lambda: config)
-    monkeypatch.setattr(minimal, "get_sandbox_endpoint", lambda: {})
-    monkeypatch.setattr(minimal, "get_sandbox_runtime", lambda: {"enabled": False})
     monkeypatch.setattr(minimal, "get_agent_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(minimal, "ensure_persistent_checkpointer", AsyncMock())
     from jiuwenswarm.server.runtime.session import model_selection_store
@@ -110,6 +108,56 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
     adapter = minimal.MinimalAdapter()
     await adapter.create_instance({"project_dir": str(tmp_path)})
     return adapter
+
+
+@pytest.mark.asyncio
+async def test_prepared_normal_session_reuses_agent_on_first_model_request(sdk, monkeypatch, tmp_path):
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        first = request()
+        try:
+            await adapter.prepare_session(session_id=first.session_id, channel_id=first.channel_id,
+                                          mode="normal", project_dir=str(tmp_path), speculative_prewarm=True)
+            state = adapter._sessions[first.session_id]
+            assert calls == []
+            await adapter.process_message_impl(first, {"query": "FIRST INPUT", "project_dir": str(tmp_path)})
+            assert adapter._sessions[first.session_id] is state
+            assert len(calls) == 1
+            assert any(message["content"] == "FIRST INPUT" for message in calls[0]["messages"])
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_prepared_normal_session_rebuilds_after_sandbox_enable(sdk, monkeypatch, tmp_path):
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        first = request()
+        runtime = {"enabled": False}
+        sandbox_calls = []
+        monkeypatch.setattr(minimal, "get_sandbox_runtime", lambda **_: runtime)
+        monkeypatch.setattr(minimal, "get_sandbox_endpoint", lambda **_: {"url": url, "type": "local"})
+
+        def sandbox_card(endpoint, sandbox_type, *, project_dir, **_):
+            sandbox_calls.append((endpoint, sandbox_type, project_dir))
+            return minimal.create_local_sysop_card()
+
+        monkeypatch.setattr(minimal, "create_sandbox_sysop_card", sandbox_card)
+        try:
+            await adapter.prepare_session(session_id=first.session_id, channel_id=first.channel_id,
+                                          mode="normal", project_dir=str(tmp_path), speculative_prewarm=True)
+            state = adapter._sessions[first.session_id]
+            assert not state.sandboxed
+            runtime["enabled"] = True
+
+            await adapter.process_message_impl(first, {"query": "FIRST INPUT", "project_dir": str(tmp_path)})
+
+            assert adapter._sessions[first.session_id].agent is not state.agent
+            assert adapter._sessions[first.session_id].sandboxed
+            assert sandbox_calls == [(url, "local", tmp_path.resolve())]
+            assert len(calls) == 1
+        finally:
+            await adapter.cleanup()
 
 
 @pytest.mark.asyncio
@@ -161,7 +209,7 @@ async def test_minimal_history_and_compression_survive_reload(sdk, monkeypatch, 
 
 def request(sid=None, **params):
     return AgentRequest(request_id=str(uuid.uuid4()), session_id=sid or str(uuid.uuid4()),
-                        channel_id="web", params={"mode": "minimal", **params})
+                        channel_id="bench", params={"mode": "normal", **params})
 
 
 def add_second_model(adapter):
@@ -281,8 +329,14 @@ async def test_minimal_bash_edits_and_tests_real_file(sdk, monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("permission_mode", ["disabled", "manual", "auto"])
-async def test_minimal_model_switch_keeps_prompt_tools_and_compression(sdk, monkeypatch, tmp_path, permission_mode):
+@pytest.mark.parametrize(
+    ("permission_mode", "eval_mode"),
+    [("disabled", False), ("manual", False), ("auto", False), ("auto", True)],
+)
+async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
+    sdk, monkeypatch, tmp_path, permission_mode, eval_mode,
+):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
     target = tmp_path / "after-switch.txt"
     skill_path = tmp_path / "skills" / "switch-probe" / "SKILL.md"
     skill_path.parent.mkdir(parents=True)
@@ -305,8 +359,12 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(sdk, monk
         try:
             await adapter.process_message_impl(request(sid), {"query": "before switch"})
             state = adapter._sessions[sid]
-            required = (minimal.MinimalAttachments, minimal.RootPermissionQueueRail, minimal.RootContextRail,
-                        minimal.RootPermissionCompletionRail, minimal.JiuSwarmStreamEventRail)
+            required = (minimal.MinimalAttachments, minimal.JiuSwarmStreamEventRail)
+            permission_rails = (
+                minimal.RootPermissionQueueRail, minimal.RootContextRail, minimal.RootPermissionCompletionRail,
+            )
+            if not eval_mode:
+                required += permission_rails
             persistent = state.agent.find_rails_by_type(required)
             assert len(persistent) == len(required)
             assert {type(rail) for rail in persistent} == set(required)
@@ -320,7 +378,8 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(sdk, monk
             assert calls[-1]["model"] == "minimal-second"
             assert "before switch" in str(calls[-1]["messages"])
             assert [m["content"] for m in calls[-1]["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file", "skill_tool"}
+            expected_tools = {"bash", "read_file"} if eval_mode else {"bash", "read_file", "skill_tool"}
+            assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == expected_tools
             switched = [call for call in calls if call["model"] == "minimal-second"]
             assert len(switched) == 2
             for call in switched:
@@ -333,7 +392,10 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(sdk, monk
                 assert state.agent.is_registered_rail(rail) and not state.agent.is_pending_rail(rail)
             compressor, = state.agent.find_rails_by_type((minimal.ContextProcessorRail,))
             assert compressor is not old_compressor and state.agent.is_registered_rail(compressor)
-            if permission_mode == "disabled":
+            if eval_mode:
+                assert state.permission is None
+                assert not state.agent.find_rails_by_type(permission_rails)
+            if eval_mode or permission_mode == "disabled":
                 assert target.read_text().strip() == "switched"
             else:
                 assert state.permission is not old_permission
@@ -380,7 +442,7 @@ async def test_minimal_tool_schemas_match_sdk(sdk, monkeypatch, tmp_path):
             description = actual["bash"]["description"]
             for unavailable in ("edit_file", "write_file", "grep tool", "glob tool", "read_file/grep/glob"):
                 assert unavailable not in description
-            assert "use bash for file discovery, content search, file edits" in description
+            assert "use bash for file discovery, content search, file edits" in description.lower()
             assert "Use read_file for bounded text and image reads" in description
             assert "Run focused tests first" in description
             assert "avoid long sleeps" in description
@@ -467,7 +529,9 @@ async def test_minimal_skill_tool_reads_reference_after_main_attachment(sdk, mon
 
 
 @pytest.mark.asyncio
-async def test_minimal_read_image_reaches_actual_model_request(sdk, monkeypatch, tmp_path):
+@pytest.mark.parametrize("eval_mode", [False, True])
+async def test_minimal_read_image_reaches_actual_model_request(sdk, monkeypatch, tmp_path, eval_mode):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if eval_mode else "0")
     target = tmp_path / "wide.jpg"
     Image.new("RGB", (2000, 100), "white").save(target, quality=1, optimize=True)
     with local_model(target) as (url, calls):
@@ -484,14 +548,14 @@ async def test_minimal_read_image_reaches_actual_model_request(sdk, monkeypatch,
 
 def test_factory_selects_independent_minimal_adapter():
     from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import create_adapter
-    adapter = create_adapter("harness", mode="minimal")
+    adapter = create_adapter("harness", mode="normal")
     assert type(adapter) is minimal.MinimalAdapter
     assert len(type(adapter).__mro__) == 2
 
 
 @pytest.mark.asyncio
 async def test_minimal_adapter_rejects_unsupported_mode():
-    with pytest.raises(ValueError, match="only supports minimal"):
+    with pytest.raises(ValueError, match="only supports normal"):
         await minimal.MinimalAdapter().create_instance(mode="unsupported")
 
 
@@ -506,7 +570,7 @@ async def test_facade_keeps_minimal_user_text_and_selected_skills(monkeypatch):
     assert inputs[TEAM_USER_TURN_KEY] is turn
     assert turn.resolved_skills == ["probe"]
     assert memory == "off"
-    assert facade._adapter_mode_for_request(req) == "minimal"
+    assert facade._adapter_mode_for_request(req) == "normal"
 
 
 @pytest.mark.asyncio

@@ -521,9 +521,41 @@ def test_model_selection_read_rides_out_metadata_replacement(tmp_path, monkeypat
 
     assert store.get_session_model_selection("design_race") == ModelSelection.model_validate(selection)
 
+    replacement = metadata_path.with_suffix(".tmp")
+    replacement.write_text(json.dumps({"model_selection": {"type": "model", "id": "new"}}), encoding="utf-8")
+    replacement.replace(metadata_path)
     denials["left"] = store._SHARING_RETRY_ATTEMPTS
     with pytest.raises(ModelSelectionError, match="cannot read the session's model selection"):
         store.get_session_model_selection("design_race")
+
+
+def test_model_selection_reuses_only_unchanged_metadata(tmp_path, monkeypatch):
+    import json
+
+    store = import_module("jiuwenswarm.common.model_selection_store")
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: tmp_path)
+    metadata_path = tmp_path / "selection_cache" / "metadata.json"
+    metadata_path.parent.mkdir()
+
+    def publish(model_id):
+        replacement = metadata_path.with_suffix(".tmp")
+        replacement.write_text(json.dumps({"model_selection": {"type": "model", "id": model_id}}), encoding="utf-8")
+        replacement.replace(metadata_path)
+
+    read_text = store._read_text_ride_out_sharing
+    reads = []
+
+    def count_read(path):
+        reads.append(path)
+        return read_text(path)
+
+    monkeypatch.setattr(store, "_read_text_ride_out_sharing", count_read)
+    publish("first")
+    store.get_session_model_selection("selection_cache").id = "caller-mutation"
+    assert store.get_session_model_selection("selection_cache").id == "first"
+    publish("other")
+    assert store.get_session_model_selection("selection_cache").id == "other"
+    assert reads == [metadata_path, metadata_path]
 
 
 def test_gateway_resolver_rejects_all_disabled_routes(catalog_state):

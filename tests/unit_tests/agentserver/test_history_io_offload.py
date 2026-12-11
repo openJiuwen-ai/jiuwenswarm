@@ -80,3 +80,37 @@ async def test_plain_token_parser_does_not_dispatch_a_thread():
         assert threading.get_ident() == loop_thread
         return chunk.payload
     assert await run_stream_parser(parse, SimpleNamespace(type="llm_output", payload="hello")) == "hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_eval_process_history_filter(monkeypatch, enabled):
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.server.runtime.session import history_events, history_io, session_history
+
+    append = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr(history_events, "try_append_platform_history", append)
+    monkeypatch.setattr(history_io, "_SKIP_EVAL_PROCESS_HISTORY", enabled)
+    process = ["context.usage", "chat.llm_call_end", "chat.usage_metadata"]
+    retained = ["chat.llm_call_start", "chat.final", "chat.usage_summary", "chat.request_completed"]
+    for event_type in process + retained:
+        await _run_history_io(session_history.append_history_record, event_type=event_type)
+    assert [call.args[0]["event_type"] for call in append.await_args_list] == (
+        retained if enabled else process + retained
+    )
+
+
+@pytest.mark.asyncio
+async def test_eval_cancelled_usage_skips_history_record_preparation(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import interface
+    from jiuwenswarm.server.runtime.session import history_io
+
+    monkeypatch.setattr(history_io, "_SKIP_EVAL_PROCESS_HISTORY", True)
+
+    class UnreadablePayload:
+        @property
+        def payload(self):
+            pytest.fail("Skipped usage must not prepare a transcript record")
+
+    await interface.persist_cancelled_llm_usage(UnreadablePayload(), request=None, session_id="s1")

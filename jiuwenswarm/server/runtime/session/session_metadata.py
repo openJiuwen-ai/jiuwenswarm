@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 import contextvars
 from concurrent.futures import Future
 from dataclasses import dataclass, field as dataclass_field
@@ -25,8 +26,10 @@ from agent_gateway.common.mode_matrix import (
     deprecate_mode,
     is_new_canonical_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
@@ -291,7 +294,7 @@ MODE_SWITCH_CHANNELS = frozenset({"web"})
 
 def normalize_switchable_session_mode(mode: Any) -> str | None:
     """Resolve supported switchable routes without inventing a missing route."""
-    if not isinstance(mode, str):
+    if not isinstance(mode, str) or is_normal_mode(mode):
         return None
     resolved = deprecate_mode(mode)
     return resolved if resolved in NEW_CANONICAL_MODES and resolved != "team.design" else None
@@ -351,6 +354,7 @@ def compare_and_set_session_mode(
     *,
     channel_id: str,
     user_id: str,
+    recheck_team_plan: Callable[[], None] | None = None,
 ) -> tuple[str | None, dict[str, Any], bool]:
     """Commit a mode change while keeping the Session's project index fixed."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -394,6 +398,10 @@ def compare_and_set_session_mode(
                     raise SessionModeConflictError(
                         f"session mode changed from {expected_mode!r} to {previous_mode!r}"
                     )
+            if is_team_plan_mode(target_mode):
+                if recheck_team_plan is None:
+                    raise SessionModeConflictError("Team Plan admission must be verified. Retry the request.")
+                recheck_team_plan()
             revision = _mode_revision(current.get("mode_revision")) + 1
             options = _MetadataWriteOptions(
                 merge_fields=frozenset({"mode", "mode_revision"}),
@@ -433,6 +441,8 @@ def _request_mode_keeps_committed_route(metadata: dict[str, Any], requested_mode
     stored_mode = metadata.get("mode")
     if not isinstance(stored_mode, str) or not stored_mode.strip():
         return True
+    if is_normal_mode(stored_mode):
+        return is_normal_mode(requested_mode)
     return base_mode_without_plan(requested_mode) == base_mode_without_plan(deprecate_mode(stored_mode))
 
 # 会话级 project 重绑版本号: 每次 rebind_session_project 自增。
@@ -465,8 +475,8 @@ def _bump_rebind_gen(session_id: str) -> None:
 
 # 会话标题自动生成的截取长度
 _TITLE_MAX_LEN = 50
-# 心跳任务会话目录前缀，不参与 session.list 等列表展示
-_EPHEMERAL_PROBE_SESSION_PREFIXES = ("health_check_", "heartbeat_")
+# Skip internal directories (including .prewarm) and transient probe sessions.
+_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_")
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
 # user_id 白名单: 仅允许字母数字及 _-, 拒绝路径遍历字符
 _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -688,8 +698,10 @@ def _apply_metadata_defaults_with_inference(
     # 静默映射到新三段命名 canonical（agent.work.normal 等）。仅迁移非空且非新
     # canonical 的 mode 字段；映射后写盘以避免后续读路径重复迁移。
     existing_mode = metadata.get("mode")
-    if isinstance(existing_mode, str) and existing_mode and not is_new_canonical_mode(existing_mode):
-        new_mode = deprecate_mode(existing_mode)
+    if isinstance(existing_mode, str) and existing_mode and (
+        is_normal_mode(existing_mode) or not is_new_canonical_mode(existing_mode)
+    ) and existing_mode != NORMAL_MODE:
+        new_mode = NORMAL_MODE if is_normal_mode(existing_mode) else deprecate_mode(existing_mode)
         if new_mode != existing_mode:
             logger.log(logging.INFO if enable_writeback else logging.DEBUG,
                 "session_metadata 惰性迁移: session=%s mode '%s' -> '%s'",
@@ -1635,6 +1647,7 @@ def update_session_metadata(
     set_message_count: int | None = None,
     user_content: str | None = None,
     channel_metadata: dict[str, Any] | None = None,
+    delivery_request_id: str | None = None,
     mode: str | None = None,
     team_name: str | None = None,
     team_template_id: str | None = None,
@@ -1878,6 +1891,11 @@ def update_session_metadata(
     if organization_owner_stopped is not None:
         metadata["organization_owner_stopped"] = organization_owner_stopped
 
+    if delivery_request_id is not None:
+        metadata["delivery_context"] = _build_session_delivery_context(
+            session_id, metadata, channel_id, delivery_request_id, channel_metadata,
+        )
+
     explicit_fields = (
         ("organization_owner_stopped", organization_owner_stopped),
         ("accent_color", accent_color), ("pinned", pinned), ("pin_order", pin_order),
@@ -2099,7 +2117,7 @@ def sync_session_request_metadata(
         # 未显式携带（如只读 RPC 默认推断）则保持磁盘原值，不腐蚀已锁定的会话 mode。
         # 同时经 deprecate_mode 归一为新三段命名 canonical，旧串静默映射。
         if mode is not None and explicit_mode_provided:
-            new_mode = deprecate_mode(mode)
+            new_mode = NORMAL_MODE if is_normal_mode(mode) else deprecate_mode(mode)
             old_mode = metadata.get("mode")
             if not _request_mode_keeps_committed_route(metadata, new_mode):
                 # mode_revision guards only queued snapshots; a fresh request
@@ -2232,12 +2250,13 @@ def get_session_metadata(
             缺 ``project_id`` 时可从 ``project_dir`` 反查补全,避免误拒)。
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
-    if lc.state("session", session_id).get("write_blocked") or lc.session_paths(session_id)[1].exists():
+    lifecycle_state = lc.state("session", session_id)
+    if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
         metadata = lc.raw_metadata(session_id)
         if isinstance(metadata, dict) and metadata and not metadata.get("session_id"):
             metadata = {**metadata, "session_id": session_id}
         return metadata
-    metadata = _read_metadata(session_id, cache_bust)
+    metadata = _read_metadata(session_id, cache_bust, lifecycle_state=lifecycle_state, archived=False)
     if isinstance(metadata, dict) and metadata:
         metadata = _apply_metadata_defaults_with_inference(
             session_id,
@@ -2388,7 +2407,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                     if not session_dir.is_dir():
                         continue
                     sid = session_dir.name
-                    if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+                    if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
                         continue
                     state = lc.state("session", sid)
                     if lc.logically_deleted(state) or lc.logically_archived(state):
@@ -2539,25 +2558,14 @@ def remove_session_metadata_cache(session_id: str) -> None:
         _SESSION_REBIND_GEN.pop(_metadata_cache_key(session_id), None)
 
 
-def set_session_delivery_context(
-    *,
+def _build_session_delivery_context(
     session_id: str,
+    metadata: dict[str, Any],
     channel_id: str | None,
     source_request_id: str | None,
     route_metadata: dict[str, Any] | None,
     delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
-    record_activity: bool = True,
 ) -> dict[str, Any]:
-    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
-
-    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
-    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
-    session without metadata gets none.
-    """
-    metadata = _read_metadata(session_id)
-    if not metadata and not record_activity:
-        return {}
-    before = copy.deepcopy(metadata)
     current_context_raw = metadata.get("delivery_context")
     current_context = (
         copy.deepcopy(current_context_raw)
@@ -2585,6 +2593,43 @@ def set_session_delivery_context(
         else previous_route_metadata
     )
 
+    delivery_context: dict[str, Any] = {
+        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
+        or _DELIVERY_KIND_SERVER_PUSH,
+        "session_id": session_id,
+        "channel_id": normalized_channel_id,
+        "source_request_id": normalized_request_id,
+        "updated_at": _current_timestamp(),
+    }
+    if normalized_route_metadata:
+        delivery_context["route_metadata"] = normalized_route_metadata
+
+    return delivery_context
+
+
+def set_session_delivery_context(
+    *,
+    session_id: str,
+    channel_id: str | None,
+    source_request_id: str | None,
+    route_metadata: dict[str, Any] | None,
+    delivery_kind: str = _DELIVERY_KIND_SERVER_PUSH,
+    record_activity: bool = True,
+) -> dict[str, Any]:
+    """刷新 session 级 delivery context，供异步 server_push 恢复路由上下文。
+
+    ``record_activity=False`` only reroutes the pushes (a client that attaches to the
+    session, not a message): ``last_message_at`` and ``channel_id`` stay, and a
+    session without metadata gets none.
+    """
+    metadata = _read_metadata(session_id)
+    if not metadata and not record_activity:
+        return {}
+    before = copy.deepcopy(metadata)
+    delivery_context = _build_session_delivery_context(
+        session_id, metadata, channel_id, source_request_id, route_metadata, delivery_kind,
+    )
+    normalized_channel_id = delivery_context["channel_id"]
     if not metadata:
         metadata = {
             "session_id": session_id,
@@ -2615,17 +2660,6 @@ def set_session_delivery_context(
         ):
             metadata["channel_id"] = normalized_channel_id
         metadata["last_message_at"] = _current_timestamp()
-
-    delivery_context: dict[str, Any] = {
-        "delivery_kind": str(delivery_kind or _DELIVERY_KIND_SERVER_PUSH).strip()
-        or _DELIVERY_KIND_SERVER_PUSH,
-        "session_id": session_id,
-        "channel_id": normalized_channel_id,
-        "source_request_id": normalized_request_id,
-        "updated_at": _current_timestamp(),
-    }
-    if normalized_route_metadata:
-        delivery_context["route_metadata"] = normalized_route_metadata
 
     metadata["delivery_context"] = delivery_context
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
@@ -2801,7 +2835,7 @@ def get_all_sessions_metadata(
             continue
 
         session_id = session_dir.name
-        if session_id.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if session_id.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", session_id)
         # Lifecycle state is authoritative for visibility: archive and delete
@@ -2952,7 +2986,7 @@ def _collect_all_sessions_metadata(
         if not session_dir.is_dir():
             continue
         sid = session_dir.name
-        if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", sid)
         if lc.session_paths(sid, sessions_root=sessions_dir)[1].exists():

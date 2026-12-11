@@ -3,6 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
+from openjiuwen.core.foundation.tool import ToolOutput
+from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
 )
@@ -39,12 +42,21 @@ async def test_empty_todo_list_is_emitted_to_clear_frontend():
     rail.install_todo_tool(_FakeTodoTool())
     session = _FakeSession()
 
-    await rail.emit_todo_updated(session, "sess-1")
+    rail._conversation_ids["default"] = "sess-1"
+    await rail.after_tool_call(SimpleNamespace(
+        session=session,
+        extra={},
+        exception=None,
+        inputs=ToolCallInputs(
+            tool_call=SimpleNamespace(name="todo_write", id="todo-1"),
+            tool_name="todo_write",
+            tool_args={},
+            tool_result=ToolOutput(success=True, data={}),
+        ),
+    ))
 
-    assert len(session.outputs) == 1
-    output = session.outputs[0]
-    assert output.type == "todo.updated"
-    assert output.payload == {"todos": []}
+    assert [output.type for output in session.outputs] == ["tool_result", "todo.updated"]
+    assert session.outputs[-1].payload == {"todos": []}
 
 
 @pytest.mark.asyncio

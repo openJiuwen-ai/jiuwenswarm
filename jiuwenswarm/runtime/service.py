@@ -14,7 +14,7 @@ import inspect
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import aclosing, contextmanager
 from contextvars import Context
 from dataclasses import replace
@@ -26,9 +26,11 @@ from agent_gateway.common.mode_matrix import (
     is_code_profile_mode,
     is_single_agent_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch, client_tool_answers
@@ -1388,7 +1390,7 @@ class AgentRuntime:
             mode,
             work_mode=work_mode,
         )
-        return is_single_agent_mode(deprecate_mode(canonical))
+        return canonical == NORMAL_MODE or is_single_agent_mode(deprecate_mode(canonical))
 
     async def _prepare_chat_turn(
         self,
@@ -1396,13 +1398,17 @@ class AgentRuntime:
         channel_id: str,
         *,
         sync_metadata: bool = True,
+        recheck_team_plan: Callable[[], None] | None = None,
         agent_execution: RuntimeAgentExecution | None = None,
     ) -> tuple[str, str | None, object]:
         """Resolve session semantics and return this Runtime's selected agent."""
         self._require_started()
         from jiuwenswarm.runtime.request import prepare_chat_turn
 
+        started_at = time.perf_counter()
         prepare_kwargs: dict[str, Any] = {"sync_metadata": sync_metadata}
+        if recheck_team_plan is not None:
+            prepare_kwargs["recheck_team_plan"] = recheck_team_plan
         if agent_execution is not None:
             prepare_kwargs.update(
                 agent_definition=agent_execution.definition.to_dict(),
@@ -1413,6 +1419,10 @@ class AgentRuntime:
             request,
             channel_id,
             **prepare_kwargs,
+        )
+        logger.debug(
+            "Runtime chat admission request_id=%s prepare_turn_ms=%.2f",
+            request.request_id, (time.perf_counter() - started_at) * 1000,
         )
         from jiuwenswarm.runtime.team_controller import LazyTeamExecutionController
 
@@ -2173,6 +2183,10 @@ class AgentRuntime:
     ) -> list[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
+        refusal, recheck_team_plan = await self._prepare_team_plan_chat(request, self.session_work_kind(request))
+        if refusal is not None:
+            return [refusal]
+
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
@@ -2234,6 +2248,8 @@ class AgentRuntime:
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
+                if recheck_team_plan is not None:
+                    prepare_kwargs["recheck_team_plan"] = recheck_team_plan
                 mode, sub_mode, agent = await self._prepare_chat_turn(
                     request,
                     channel_id,
@@ -2918,6 +2934,13 @@ class AgentRuntime:
     ) -> AsyncIterator[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
+        refusal, recheck_team_plan = await self._prepare_team_plan_chat(
+            request, self.session_work_kind(request, background=background),
+        )
+        if refusal is not None:
+            yield refusal
+            return
+
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
@@ -2992,6 +3015,8 @@ class AgentRuntime:
                 }
                 if agent_execution is not None:
                     prepare_kwargs["agent_execution"] = agent_execution
+                if recheck_team_plan is not None:
+                    prepare_kwargs["recheck_team_plan"] = recheck_team_plan
                 mode, sub_mode, agent = await self._prepare_chat_turn(
                     request,
                     channel_id,
@@ -3639,6 +3664,37 @@ class AgentRuntime:
         if not requests:
             self._pending_chat_requests.pop(session_id, None)
 
+    def _team_plan_generation(self, session_id: str) -> int | None:
+        snapshot = self._session_coordinator.snapshot_session(session_id)
+        return snapshot.generation if snapshot is not None else None
+
+    async def prepare_team_plan_switch(
+        self, *, session_id: str, target_mode: str, channel_id: str, user_id: str,
+    ) -> Callable[[], None] | None:
+        from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+            mode_switch_session_visible_to,
+            normalize_switchable_session_mode,
+            session_mode_switch_blocker,
+        )
+
+        if (not is_team_plan_mode(target_mode)
+                or normalize_switchable_session_mode(target_mode) != target_mode or is_enterprise()):
+            return None  # switch_session_mode owns the existing input checks.
+        metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
+        if not metadata or not mode_switch_session_visible_to(metadata, channel_id=channel_id, user_id=user_id):
+            return None
+        if normalize_switchable_session_mode(metadata.get("mode")) == target_mode:
+            return None
+        if session_mode_switch_blocker(metadata) is not None or self._session_mode_switch_busy_reason(session_id):
+            return None
+        try:
+            return await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
+        except TeamPlanAdmissionError as exc:
+            raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
+
     def switch_session_mode(
         self,
         *,
@@ -3647,9 +3703,11 @@ class AgentRuntime:
         expected_mode: str | None,
         channel_id: str,
         user_id: str,
+        recheck_team_plan: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Synchronously commit a Session route while retaining project ownership."""
         from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError
         from jiuwenswarm.server.runtime.session.session_history import (
             append_session_mode_changed,
         )
@@ -3691,9 +3749,9 @@ class AgentRuntime:
         try:
             previous_mode, written, changed = compare_and_set_session_mode(
                 session_id, target_mode, expected_mode,
-                channel_id=channel_id, user_id=user_id,
+                channel_id=channel_id, user_id=user_id, recheck_team_plan=recheck_team_plan,
             )
-        except SessionModeConflictError as exc:
+        except (SessionModeConflictError, TeamPlanAdmissionError) as exc:
             raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
         except SessionModeBusyError as exc:
             raise SessionModeSwitchError(str(exc), code="SESSION_BUSY") from exc
@@ -4549,6 +4607,32 @@ class AgentRuntime:
             and not any(params.get(field) for field in ("query", "content", "files", "media_items"))
         )
 
+    async def _prepare_team_plan_chat(self, request: AgentRequest, work_kind: SessionWorkKind | None):
+        if (
+            work_kind not in {SessionWorkKind.TEAM_REQUEST, SessionWorkKind.TEAM_BACKGROUND}
+            or self._is_attach_only_request(request)
+        ):
+            return None, None
+        from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.runtime.events import RuntimeEvent
+        from jiuwenswarm.runtime.request import resolve_request_runtime_mode
+        from jiuwenswarm.runtime.team_plan_admission import TeamPlanAdmissionError, prepare_team_plan_admission
+
+        if is_enterprise() or not is_team_plan_mode(resolve_request_runtime_mode(request).canonical_mode):
+            return None, None
+        session_id = request.session_id
+        try:
+            return None, await prepare_team_plan_admission(
+                session_id, lambda: self._team_plan_generation(session_id),
+            )
+        except TeamPlanAdmissionError as exc:
+            return RuntimeEvent.error(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                session_id=session_id,
+                error=SessionModeSwitchError(str(exc), code="MODE_CONFLICT"),
+            ), None
+
     @classmethod
     def _swarm_npc_chat_refusal(cls, request: AgentRequest, metadata: dict[str, Any]) -> RuntimeEvent | None:
         """Keep the Swarm composer from changing app-owned conversation history."""
@@ -4614,14 +4698,19 @@ class AgentRuntime:
         if isinstance(raw_mode, str) and raw_mode.strip():
             from jiuwenswarm.runtime.request import resolve_request_runtime_mode
 
-            if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
+            if not (
+                is_normal_mode(resolved_mode)
+                or is_single_agent_mode(deprecate_mode(resolved_mode))
+                or is_team_mode(resolved_mode)
+            ):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
             # A committed mode.set fixes the route; chat may only drift plan state.
             if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
-                if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
-                    resolved_mode
-                ):
+                stored_base_mode = NORMAL_MODE if is_normal_mode(resolved_mode) else base_mode_without_plan(
+                    resolved_mode,
+                )
+                if base_mode_without_plan(requested_mode.canonical_mode) == stored_base_mode:
                     return request, metadata
             elif requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata

@@ -13,6 +13,28 @@ from jiuwenswarm.common import config as config_module
 from jiuwenswarm.common.config import _read_with_retry
 
 
+def test_resolved_cache_observes_environment_and_isolates_mcp_headers(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "label: '${JW_CACHE_TEST_LABEL}'\n"
+        "servers:\n"
+        "  - name: example\n"
+        "    transport: streamable_http\n"
+        "    url: https://example.test\n"
+        "    headers: {X-Foo: '${JW_CACHE_TEST_LABEL}'}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("JW_CACHE_TEST_LABEL", "first")
+    first = _read_with_retry(path, resolve_environment=True)
+    assert first["label"] == "first"
+    first["servers"][0]["headers"]["X-Foo"] = "local mutation"
+
+    monkeypatch.setenv("JW_CACHE_TEST_LABEL", "second")
+    second = _read_with_retry(path, resolve_environment=True)
+    assert second["label"] == "second"
+    assert second["servers"][0]["headers"]["X-Foo"] == "${JW_CACHE_TEST_LABEL}"
+
+
 @pytest.fixture(name="yaml_file")
 def _yaml_file(tmp_path: Path) -> Path:
     """Write a small YAML file and clear the cache around the test."""

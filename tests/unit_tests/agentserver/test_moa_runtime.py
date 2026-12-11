@@ -759,6 +759,22 @@ def test_global_default_group_retains_upstream_team_and_cron_priority(moa_config
     assert adapter._requested_model_name(request) == "model_group:mgp_moa"
 
 
+def test_initial_model_lookup_uses_the_existing_routing_config(moa_config, monkeypatch):
+    from jiuwenswarm.common import model_catalog
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    monkeypatch.setattr(model_catalog, "get_config", lambda: pytest.fail("unexpected config read"))
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection", lambda _: None,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._session_instance_mode = "agent.work.normal"
+    adapter._is_cron_execution_session = lambda _: False
+    request = AgentRequest(request_id="initial", session_id="initial", params={"model_name": "Alias b"})
+
+    assert adapter._requested_model_name(request, catalog_config=moa_config) == "model:mdl_b"
+
+
 @pytest.mark.asyncio
 async def test_status_and_single_member_never_construct_jev_transport(moa_config, monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "shared-jev-secret")

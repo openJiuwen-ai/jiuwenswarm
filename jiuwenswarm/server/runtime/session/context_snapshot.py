@@ -186,12 +186,17 @@ def _identity(path: Path) -> tuple[int, int, int, int, int]:
 
 def _anchor(path: Path, offset: int) -> str:
     digest = hashlib.sha256()
-    if not path.exists() and offset == 0:
+    if offset == 0:
         return digest.hexdigest()
     with path.open("rb") as stream:
-        digest.update(stream.read(min(offset, 65536)))
-        stream.seek(max(0, offset - 65536))
-        digest.update(stream.read(min(offset, 65536)))
+        first = stream.read(min(offset, 65536))
+        digest.update(first)
+        if offset <= 65536:
+            # The first and last windows are identical for short histories.
+            digest.update(first)
+        else:
+            stream.seek(offset - 65536)
+            digest.update(stream.read(65536))
     return digest.hexdigest()
 
 
@@ -301,18 +306,22 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
         published_hint = directory / "checkpoint-hint.json"
         staged_hint = False
         while True:
+            if not staged_hint and not published_hint.is_file():
+                # Only the native checkpoint reference is durable state. This
+                # optional hint merely avoids a speculative history read.
+                with hint.open("xb") as stream:
+                    stream.write(b'{"version": 1}')
+                staged_hint = True
             with lc.resource_lock("session", session_id):
-                _validate_snapshot_publication(session_id, value)
                 hint_exists = published_hint.is_file()
-                if hint_exists or staged_hint:
-                    directory.mkdir(parents=True, exist_ok=True)
-                    os.replace(temporary, directory / name)
-                    if not hint_exists:
-                        os.replace(hint, published_hint)
-                    break
-            # The hint is constant. Only stage a missing hint, outside the fence.
-            lc.atomic_json(hint, {"version": 1})
-            staged_hint = True
+                if not hint_exists and not staged_hint:
+                    continue
+                _validate_snapshot_publication(session_id, value)
+                directory.mkdir(parents=True, exist_ok=True)
+                os.replace(temporary, directory / name)
+                if not hint_exists:
+                    os.replace(hint, published_hint)
+                break
         return {"version": 1, "file": name, "sha256": digest.hexdigest(), "bytes": size}
     finally:
         temporary.unlink(missing_ok=True)
@@ -440,7 +449,10 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
         lc.write_guard(session_id)
         path = get_read_history_path(session_id)
         generation = int(lc.state("session", session_id).get("generation", 0))
-        identity = _identity(path) if path.exists() else (0, 0, 0, 0, 0)
+        try:
+            identity = _identity(path)
+        except FileNotFoundError:
+            identity = (0, 0, 0, 0, 0)
         start = cursor.offset if cursor is not None else 0
         if cursor is not None:
             if cursor.path != path or cursor.generation != generation:
@@ -454,7 +466,7 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
                     )
                 start = 0  # Legacy JSON writers atomically replace the array on append.
         offset = start
-        if path.exists():
+        if start < identity[2]:
             for row in iter_history_rows(path, session_id=session_id, start=start, end=identity[2], metadata_only=True):
                 record = row.record
                 voice_consumed = (record.get("channel_id") == "video_duplex" and (
@@ -470,6 +482,30 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
         return HistoryReplayCursor(path, generation, identity, offset)
 
 
+def _advance_and_write_snapshot(
+    session_id: str,
+    states: dict[str, Any],
+    cursor: HistoryReplayCursor | None,
+    covered: set[str],
+    owner: str,
+    voice_cursor: HistoryReplayCursor | None,
+    voice_ids: set[str],
+    known_voice_ids: tuple[str, ...],
+    previous: Any,
+) -> tuple[HistoryReplayCursor, dict[str, Any]]:
+    """Run the ordered history and snapshot I/O in one worker dispatch."""
+    next_cursor = _advance_boundary(session_id, cursor, covered, voice_cursor, voice_ids)
+    if len(covered) > MAX_COVERED_REQUESTS:
+        raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
+    if voice_cursor is None or voice_cursor.offset < next_cursor.offset:
+        voice_cursor = next_cursor
+    voice_ids.update(known_voice_ids)
+    if len(voice_ids) > 8192:
+        raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
+    reference = _write_snapshot(session_id, states, next_cursor, covered, owner, voice_cursor, voice_ids, previous)
+    return next_cursor, reference
+
+
 def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
     if not isinstance(current, dict) or not isinstance(current.get("file"), str):
         return
@@ -478,7 +514,10 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
     keep = {current["file"]}
     if isinstance(previous, dict):
         keep.add(previous.get("file"))
-    candidates = sorted(directory.glob(owner + "-*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    candidates = list(directory.glob(owner + "-*.json"))
+    if len(candidates) <= 4:
+        return
+    candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
     keep.update(path.name for path in candidates[:4])
     for path in candidates:
         if path.name not in keep and _NAME.fullmatch(path.name):
@@ -626,21 +665,14 @@ async def _prepare_context_snapshot_locked(*, context_engine: Any, session: Any,
                     )
             saved_messages.append(message)
         state["messages"] = saved_messages
-    with checkpoint_phase("history"):
-        next_cursor = await run_history_io(_advance_boundary, session_id, cursor, covered, voice_cursor, voice_ids)
-    if len(covered) > MAX_COVERED_REQUESTS:
-        raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
     # The current window is the sole source; audit summaries are never substituted.
-    if voice_cursor is None or voice_cursor.offset < next_cursor.offset:
-        voice_cursor = next_cursor
-    for identity in getattr(context, "duplex_history_ids", ()):
-        if isinstance(identity, str):
-            voice_ids.add(identity)
-        if len(voice_ids) > 8192:
-            raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
-    with checkpoint_phase("snapshot"):
-        reference = await run_history_io(_write_snapshot, session_id, states, next_cursor, covered,
-                                         owner, voice_cursor, voice_ids, session.get_state(SNAPSHOT_KEY))
+    known_voice_ids = tuple(identity for identity in getattr(context, "duplex_history_ids", ())
+                            if isinstance(identity, str))
+    with checkpoint_phase("history_snapshot"):
+        next_cursor, reference = await run_history_io(
+            _advance_and_write_snapshot, session_id, states, cursor, covered, owner, voice_cursor, voice_ids,
+            known_voice_ids, session.get_state(SNAPSHOT_KEY),
+        )
     session.update_state({SNAPSHOT_KEY: None})
     session.update_state({SNAPSHOT_KEY: reference})
     bind_recovery_boundary(context, next_cursor, covered)

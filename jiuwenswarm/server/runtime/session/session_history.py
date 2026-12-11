@@ -32,7 +32,10 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir
 logger = logging.getLogger(__name__)
 FILE_LOCK = threading.Lock()
 WRITE_QUEUE: queue.Queue[
-    tuple[str, dict[str, Any] | QueuedHistoryCommit, str | None, Future[None] | None, int, contextvars.Context | None]
+    tuple[
+        str, dict[str, Any] | QueuedHistoryCommit | _PlatformHistoryCommit,
+        str | None, Future[Any] | None, int, contextvars.Context | None,
+    ]
 ] = queue.Queue(maxsize=20000)
 _QUEUE_ENQUEUE_LOCK = threading.Lock()
 _WORKER_STARTED = False
@@ -332,6 +335,14 @@ class QueuedHistoryCommit:
     append_key: str
     fingerprint: str
     receipt: Future[None]
+
+
+@dataclass(frozen=True)
+class _PlatformHistoryCommit:
+    prepared: PreparedHistoryRecord
+    append_key: str
+    fingerprint: str
+    update_metadata: bool
 
 
 _ACCEPTED_HISTORY: OrderedDict[tuple[Path, int, str], QueuedHistoryCommit] = OrderedDict()
@@ -1677,8 +1688,13 @@ def _ensure_worker_started() -> None:
                         item.set()
                         continue
 
-                    def write() -> None:
+                    def write() -> tuple[dict[str, Any], bool] | None:
                         from jiuwenswarm.server.runtime.session import lifecycle as lc
+                        if isinstance(item, _PlatformHistoryCommit):
+                            return commit_history_record(
+                                item.prepared, append_key=item.append_key, fingerprint=item.fingerprint,
+                                update_metadata=item.update_metadata, from_writer=True,
+                            )
                         with lc.resource_lock("session", sid):
                             lc.write_guard(sid, generation)
                             if isinstance(item, QueuedHistoryCommit):
@@ -1689,12 +1705,13 @@ def _ensure_worker_started() -> None:
                                 )
                             else:
                                 _write_item(sid, item, subagent_id=subagent_id)
-                    context.run(write)
+                        return None
+                    result = context.run(write)
                 except Exception as exc:  # noqa: BLE001
                     _settle_history_receipt(receipt, error=exc)
                     logger.warning("history 异步写入失败: %s", exc)
                 else:
-                    _settle_history_receipt(receipt)
+                    _settle_history_receipt(receipt, result=result)
                 finally:
                     WRITE_QUEUE.task_done()
 
@@ -1715,9 +1732,10 @@ def flush_pending_writes(timeout: float = 10) -> bool:
 
 
 def _settle_history_receipt(
-    receipt: Future[None] | None,
+    receipt: Future[Any] | None,
     *,
     error: BaseException | None = None,
+    result: Any = None,
 ) -> None:
     """Complete a writer receipt without letting caller cancellation kill the worker."""
 
@@ -1725,7 +1743,7 @@ def _settle_history_receipt(
         return
     try:
         if error is None:
-            receipt.set_result(None)
+            receipt.set_result(result)
         else:
             receipt.set_exception(error)
     except InvalidStateError:
@@ -1747,10 +1765,10 @@ async def wait_for_history_receipt(
 
 def _enqueue_history_item(
     session_id: str,
-    item: dict[str, Any] | QueuedHistoryCommit,
+    item: dict[str, Any] | QueuedHistoryCommit | _PlatformHistoryCommit,
     *,
     subagent_id: str | None = None,
-    receipt: Future[None] | None = None,
+    receipt: Future[Any] | None = None,
 ) -> None:
     """Keep all history records on one FIFO path, including under pressure."""
 
@@ -1899,10 +1917,7 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
 
     # 更新会话元数据
     try:
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            set_session_delivery_context,
-            update_session_metadata,
-        )
+        from jiuwenswarm.server.runtime.session.session_metadata import update_session_metadata
 
         update_session_metadata(
             session_id=sid,
@@ -1916,6 +1931,11 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
             ),
             # 传入渠道元数据,首次写入时持久化
             channel_metadata=channel_metadata,
+            # A child transcript or cross-session message must not reroute
+            # the parent conversation's server push.
+            delivery_request_id=(
+                rid if role_norm == "user" and not subagent_id and not is_cross_session_user else None
+            ),
             # ``mode`` only labels this record (``_is_team_relevant`` filters team history by it); it is
             # not the route. A late team or subagent record writing it back would revive a route that
             # mode.set replaced, past the revision guard. Only mode.set and session create set the route.
@@ -1927,17 +1947,6 @@ def _update_history_record_metadata(prepared: PreparedHistoryRecord) -> None:
                 else None
             ),
         )
-        # Child transcript entries are stored under the parent Session only as
-        # an ownership relationship.  Their internal ``subagent`` channel is
-        # not an external return route and must not replace the parent's
-        # delivery context.
-        if role_norm == "user" and not subagent_id and not is_cross_session_user:
-            set_session_delivery_context(
-                session_id=sid,
-                channel_id=cid,
-                source_request_id=rid,
-                route_metadata=channel_metadata,
-            )
     except Exception as exc:
         logger.warning("更新会话元数据失败: %s", exc)
 
@@ -2113,6 +2122,22 @@ def _find_committed_append(path: Path, append_key: str) -> dict[str, Any] | None
             stream.seek(offsets[append_key])
             return json.loads(stream.readline())
     return None
+
+
+def enqueue_platform_history_commit(
+    prepared: PreparedHistoryRecord,
+    *,
+    append_key: str,
+    fingerprint: str,
+    update_metadata: bool,
+) -> Future[tuple[dict[str, Any], bool]]:
+    """Queue a platform append and return its individual durable result."""
+    if prepared.metadata.get("subagent_id"):
+        raise ValueError("committed appends only support main session history")
+    receipt: Future[tuple[dict[str, Any], bool]] = Future()
+    item = _PlatformHistoryCommit(prepared, append_key, fingerprint, update_metadata)
+    _enqueue_history_item(prepared.session_id, item, receipt=receipt)
+    return receipt
 
 
 def commit_history_record(

@@ -1,6 +1,6 @@
 ---
 id: S_01_minimal-mode
-title: minimal 运行契约
+title: normal 服务端评测运行契约
 type: S
 author: MengHan18
 author_email: hanmeng22@huawei.com
@@ -14,18 +14,17 @@ files:
 - jiuwenswarm/agents/harness/minimal/attachments.py
 ---
 
-# minimal 运行契约
+# normal 服务端评测运行契约
 
-修订日期：2026-11-30。
+修订日期为 2026-12-10。
 
 ## 范围与边界
 
-MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级；共用公开 DeepAgentSpec、模型编译、工作目录、权限组件和历史恢复服务。SDK、Gateway 和 BenchRunner 可显式传入 `mode="minimal"` 调用；Web/TUI 不增加模式入口、文案或命令补全。运行时模式目录保留供机器客户端查询。
+服务端评测模式 `normal` 由独立的 MinimalAdapter 承载，共用公开 DeepAgentSpec、模型编译、工作目录、权限组件和历史恢复服务。服务端评测客户端显式传入 `mode="normal"`，运行时模式目录返回此值。Web 渠道拒绝创建和运行此模式，Web/TUI 无模式入口或命令补全。
 
 ## 不变量
 
-1. `minimal` 固定路由至内部 minimal，work_mode 和 Plan 状态不能把它改为 Code/Work。它不提供自定义 Agent 定义、Team、MCP、子 Agent 或额外后台任务管理工具。
-   它与 `agent`、`team` 并列，不属于 `agent.*`，只使用正式值 `minimal`，不提供旧名兼容映射。
+1. `normal` 与 `agent`、`team` 并列，`work_mode` 和 Plan 状态不改变其路由。服务端将旧请求或会话元数据中的 `minimal` 归一为 `normal`。Web 对话、会话创建、会话切换及模式切换均不接受评测模式。此模式不提供自定义 Agent 定义、Team、MCP、子 Agent 或额外后台任务管理工具。
 2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；模型只看到 bash、read_file、skill_tool。三项工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：允许 Shell 搜索及修改文件，保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 Bash 搜索；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
 3. 用户任务保持原文。选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成补充 user 消息，位于本轮任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
    附件由宿主在调用模型前组装，不经过 skill_tool。模型随后调用 skill_tool 读取的内容作为普通 tool 消息进入下一次请求，不自动转成附件；该工具不提供按任务搜索全局技能的能力。
@@ -40,9 +39,15 @@ MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级
 
 ## 接口与状态
 
+`JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 独立控制裁剪。开启时，`normal` 暴露 `bash` 和 `read_file`，保留原有图片读取、显式 Skill 附件、上下文压缩与流式事件。权限审批在创建会话和切换模型时均跳过。开关关闭时额外提供 `skill_tool`，并按配置装配权限审批。
+
+评测态 Normal 在模型调用前和工具轮次之间跳过显式上下文检查点。整轮完成、原生中断的检查点继续保存。执行中强杀 Worker 时，中间模型窗口不保证按原状态续跑。无工作区覆盖和交互回答的首轮流式输入可与历史提交并行准备，历史拒绝仍阻止模型调用。
+
 `MinimalAdapter` 提供 create_instance、process_message_impl、process_message_stream_impl、process_interrupt、handle_user_answer、pending_interactions、reload_agent_config、get_context_usage，以及 has_session_runtime、cancel_session_tasks、cleanup_session_adapter、cleanup。暂不支持的心跳和 SwarmFlow 请求返回 NOT_SUPPORTED。
 
 会话保持 Agent、目录绑定、系统操作、模型身份、权限队列和当前任务。Skill 正文进入既有模型历史；上下文压缩仍可处理它。新建 Agent 使用既有 warmup_session_context，在当前请求边界之前恢复历史，避免重复本轮输入。
+
+个人版 Worker 的完整实例池可为已有目录的登记项目预建全新会话。预热默认使用 `default` 通道，可通过 `JIUWENSWARM_NORMAL_PREWARM_CHANNEL` 指定非 Web 通道。预建使用会话最终 ID 和默认模型，完成 Agent 初始化并绑定项目。首轮执行模型选择和目录校验，并在沙箱端点或运行配置变化后按当前配置重建预热实例。首轮才提供 workspace 的会话按需绑定并组装。
 
 进程退出后不把旧审批卡片当成可继续使用的授权；没有当前队列的旧回答拒绝。已完成的会话历史可恢复，冷启动未回答审批的交互恢复仍需专项联调。
 

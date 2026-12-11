@@ -126,7 +126,7 @@ def _install_product_hooks(
     monkeypatch.setattr(
         RuntimeSessionProvisioner,
         "_is_prewarm_model_eligible",
-        staticmethod(lambda _model: True),
+        staticmethod(lambda _model, _selection, _config: True),
     )
 
 

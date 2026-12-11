@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -113,6 +114,53 @@ async def test_stream_chat_passes_history_boundary_to_mcp_reconcile(monkeypatch)
         history_before_request_id="request-current",
         execution_request=request,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_eval_normal_prepares_input_during_history_commit(monkeypatch, write_fails):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    facade, reconcile = _chat_facade(monkeypatch)
+    request = _request(stream=True)
+    request.req_method = ReqMethod.CHAT_SEND
+    request.channel_id = "default"
+    request.params["mode"] = "normal"
+    history_entered, inputs_ready = asyncio.Event(), asyncio.Event()
+    committed = False
+    original_inputs = facade._build_inputs_async
+    original_stream = facade._adapter.process_message_stream_impl
+
+    async def write(_func, **kwargs):
+        nonlocal committed
+        if kwargs.get("role") == "user":
+            history_entered.set()
+            await asyncio.wait_for(inputs_ready.wait(), 2)
+            if write_fails:
+                raise OSError("history write failed")
+            committed = True
+
+    async def build(request):
+        assert history_entered.is_set()
+        inputs_ready.set()
+        return await original_inputs(request)
+
+    async def stream(request, inputs):
+        assert committed
+        async for chunk in original_stream(request, inputs):
+            yield chunk
+
+    monkeypatch.setattr(interface_module, "_run_history_io", write)
+    monkeypatch.setattr(facade, "_build_inputs_async", build)
+    monkeypatch.setattr(facade._adapter, "process_message_stream_impl", stream)
+    if write_fails:
+        with pytest.raises(OSError, match="history write failed"):
+            async for _ in facade.process_message_stream(request):
+                pass
+    else:
+        async for _ in facade.process_message_stream(request):
+            pass
+        assert committed
+    reconcile.assert_not_awaited()
 
 
 @pytest.mark.asyncio

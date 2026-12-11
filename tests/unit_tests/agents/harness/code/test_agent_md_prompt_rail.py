@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -75,6 +76,17 @@ def _write(directory: Path, name: str, content: str) -> Path:
 # ---------------------------------------------------------------------------
 # find_project_instruction_file
 # ---------------------------------------------------------------------------
+
+
+def test_find_follows_external_create_rename_and_delete(tmp_path: Path) -> None:
+    assert find_project_instruction_file(tmp_path, max_levels=1) is None
+
+    instruction = _write(tmp_path, "AgEnT.md", "project rules")
+    assert find_project_instruction_file(tmp_path, max_levels=1) == instruction
+    renamed = instruction.rename(tmp_path / "ClAuDe.md")
+    assert find_project_instruction_file(tmp_path, max_levels=1) == renamed
+    renamed.unlink()
+    assert find_project_instruction_file(tmp_path, max_levels=1) is None
 
 
 def test_find_prefers_nearest_directory(tmp_path: Path) -> None:
@@ -169,6 +181,25 @@ async def test_rail_upserts_instruction_attachment(tmp_path: Path) -> None:
     assert items[0].section == SECTION_NAME
     assert "# build rules" in (items[0].content or "")
     assert "agent.md" in (items[0].content or "")
+
+
+@pytest.mark.asyncio
+async def test_preloaded_instruction_uses_latest_file_on_first_turn(tmp_path: Path) -> None:
+    _write(tmp_path, "agent.md", "startup rules")
+    path = tmp_path / "agent.md"
+    stamp = path.stat()
+    rail, manager, ctx = _make_rail(tmp_path)
+    rail.preload_project(str(tmp_path))
+    assert not await manager.collect_for_session(ctx.session.get_session_id())
+    _write(tmp_path, "agent.md", "updated rules")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    await rail.before_model_call(ctx)
+
+    items = await manager.collect_for_session(ctx.session.get_session_id())
+    assert len(items) == 1
+    assert "updated rules" in items[0].content
+    assert "startup rules" not in items[0].content
 
 
 @pytest.mark.asyncio

@@ -162,15 +162,25 @@ def _legacy_limit_source_is_current(source: LegacyLimitSource) -> bool:
 
 def _has_recovery_prefix(session_id: str, boundary: str) -> bool:
     """Check if a restore might be needed without materializing history payloads."""
+    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
+
     try:
         # This speculative check runs before recovery admission. A busy lock
         # must defer to the admitted reader, never occupy the shared executor.
         with lc.resource_lock("session", session_id, blocking=False):
-            if not history_exists(session_id):
-                return False
             lc.guard(session_id)
+            pending = pending_history_records(session_id)
+            if pending and (
+                len(pending) != 1 or not boundary or pending[0].get("role") not in {"user", "human"}
+                or str(pending[0].get("request_id") or "").strip() != boundary
+            ):
+                return True
             path = get_read_history_path(session_id)
-            return _path_has_recovery_prefix(path, session_id, boundary, path.stat().st_size)
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                return False
+            return _path_has_recovery_prefix(path, session_id, boundary, size)
     except (OSError, ValueError, lc.LifecycleError):
         return True
 
@@ -203,18 +213,9 @@ def _path_has_recovery_prefix(path: Path, session_id: str, boundary: str, size: 
                 # Verify the closing array and any trailing whitespace. Leave
                 # longer tails to the admitted reader.
                 return size - first.end > _MAX_HISTORY_PREFETCH_BYTES or next(rows, None) is not None
-            if first.end != size:
-                return True
-            # The migration scanner accepts multiline objects. Only bypass for
-            # one complete physical JSONL record, including any leading BOM.
-            with path.open("rb") as source:
-                remaining = first.value_end
-                while remaining:
-                    chunk = source.read(min(65536, remaining))
-                    if not chunk or b"\n" in chunk:
-                        return True
-                    remaining -= len(chunk)
-            return False
+            # The scanner also accepts multiline migration rows. Bypass only
+            # when it verified a complete physical line for the current turn.
+            return first.end != size or not first.value_on_first_line
     except (HistoryReplayError, ValueError, TypeError, RecursionError):
         return True
 
@@ -1753,10 +1754,7 @@ async def warmup_session_context(
     if same_failed_prefix and not has_snapshot:
         logger.info("Reused overlapping legacy group limit: session=%s", session_id)
         raise LegacyGroupLimit(prior_limit)
-    from jiuwenswarm.server.runtime.session.session_history import pending_history_records
-
-    if (not has_snapshot and not pending_history_records(session_id)
-            and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id)):
+    if not has_snapshot and not await run_history_io(_has_recovery_prefix, session_id, boundary_request_id):
         return False
 
     async with admit_context_recovery(session_id):

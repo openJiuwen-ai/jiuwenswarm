@@ -133,7 +133,6 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
     enabled,
     outcome,
 ):
-    from jiuwenswarm.common.config import resolve_sandbox_enabled
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
     policy_path = tmp_path / "policy.yaml"
@@ -215,8 +214,8 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
 
     # Verify the production provider-selection branch without registering tools
     # or opening a connection to the reserved test endpoint.
-    monkeypatch.setattr(interface_deep, "get_sandbox_endpoint", lambda: sandbox)
-    monkeypatch.setattr(interface_deep, "get_sandbox_runtime", lambda: {"enabled": resolve_sandbox_enabled(sandbox)})
+    read_config = MagicMock(return_value={"sandbox": sandbox})
+    monkeypatch.setattr(interface_deep, "get_config", read_config)
     local = MagicMock(return_value=None)
     monkeypatch.setattr(interface_deep, "create_local_sysop_card", local)
     for smart in (False, True):
@@ -226,7 +225,9 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
         monkeypatch.setattr(adapter, "_create_sandbox_sys_operation", remote)
         monkeypatch.setattr(adapter, "_resolve_project_dir_for_sandbox", lambda: None)
         local.reset_mock()
+        read_config.reset_mock()
         adapter._resolve_sys_operation()
+        read_config.assert_called_once_with()
         expected_remote = outcome == "started" or enabled is True
         assert remote.called is expected_remote
         assert local.called is not expected_remote

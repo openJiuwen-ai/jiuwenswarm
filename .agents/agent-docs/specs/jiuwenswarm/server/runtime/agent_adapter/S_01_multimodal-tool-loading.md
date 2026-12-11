@@ -4,8 +4,15 @@ author: null
 author_note: 历史作者待确认；缺少原 owner 和可靠创建署名
 id: S_01_multimodal-tool-loading
 type: S
-modules: []
-files: []
+modules:
+  - jiuwenswarm/agents/harness/common/prompt
+  - jiuwenswarm/agents/harness/common/rails
+  - jiuwenswarm/agents/harness/common/tools
+  - jiuwenswarm/agents/harness/code
+  - jiuwenswarm/server/runtime/agent_adapter
+files:
+  - jiuwenswarm/agents/harness/common/prompt/user_prompt_builder.py
+  - jiuwenswarm/agents/harness/common/rails/runtime_prompt_rail.py
 ---
 
 # Work / Code 多模态工具加载契约
@@ -13,9 +20,9 @@ files: []
 | 项 | 值 |
 | --- | --- |
 | 类型 | spec |
-| 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
-| 最近一次修订日期 | 2026-12-04 |
-| 关联 feature | — |
+| 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/common/prompt`、`jiuwenswarm/agents/harness/common/rails`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
+| 最近一次修订日期 | 2026-12-10 |
+| 关联 feature | [F_20261210_1702_request-time-runtime-attachment](../../../../../features/F_20261210_1702_request-time-runtime-attachment.md) |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
 ## 范围与配置来源
@@ -44,9 +51,9 @@ files: []
 
 ## 模型请求中的用户消息
 
-内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息渲染为 `<user_message>`。来源、消息类型、用户来源标记、时间和回复语言放在根节点属性中，用户原话放在 `<content>`。上传文档、图片和用户明确指定的 Skill 有值时，分别渲染为 `files_updated_by_user`、`images` 和 `skills_to_use` 子块。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
+内置 Work、Code 主 Agent 在最终模型上下文窗口中将普通用户消息的 `type` 和 `origin_kind` 放到问题后的 `runtime.user_origin` 附件 section。首次出现发送当前值，其后仅在 section 新增、内容变化或移除时由 Core 生成增量。模型窗口中存在可核对的来源附件时，纯文本请求直接发送原文。缺少该附件时，在 `<request_context>` 保留这两个字段。模型侧普通查询省略 `source`、默认回复语言 `match` 和时间戳，显式回复语言与其他请求元信息仍按原格式保留。定时任务和跨会话消息继续使用各自的信封。请求时间由 `runtime.setting` 附件携带。上传文件、图片引用和用户指定的 Skill 在请求元信息中分别保留为 `files_updated_by_user`、`images` 和 `skills_to_use`。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
 
-原生图片块和 XML 文本在同一条用户消息中按顺序发送。本轮纯文本消息无法解析为 XML 时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息中的 `images` 和 `image_tool_context`。系统动态附件保留现有分组和消息位置。
+原生图片块和用户文本在同一条用户消息中按顺序发送。本轮输入无法识别为普通用户信封时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息的请求元信息中的 `images` 和 `image_tool_context`。系统动态附件的顺序见[渐进式工具发现规约](../../../agents/harness/common/tools/S_01_tool-discovery-language.md)。
 
 ## 生命周期和失败行为
 
@@ -70,5 +77,5 @@ SDK 按文档根复用 Runtime，首份模型与授权配置持续有效。Rail 
 - 开关热更新和实例参数刷新：`tests/unit_tests/agentserver/test_multimodal_capability_hot_reload.py`。
 - Spec 全量重载与失败回滚：`tests/unit_tests/agentserver/test_code_spec_reload.py`。
 - 配置解析和 ownership：`tests/unit_tests/agents/harness/test_multimodal_config.py`、`tests/unit_tests/agentserver/test_deep_adapter_tool_ownership.py`。
-- 用户消息 XML、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
+- 用户原文与请求元信息、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
 - 内置记忆 SDK 装配、目录和身份边界、配置变更重建：`tests/unit_tests/agentserver/memory/test_jiuwen_rail_builder.py`。

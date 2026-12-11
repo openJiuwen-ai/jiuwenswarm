@@ -17,7 +17,7 @@ Smart Approval never grants lasting access to a tool and cannot override an expl
 | Personal Web, native Work/Code normal Team | New sessions | Autonomous Teams with an in-process native Leader and native teammates. Mixed Teams use their existing permission profiles. |
 | Scheduled, Plan/Design, external or distributed Team; clusters | Not supported | Start a supported session before selecting Smart Approval. |
 
-Smart Approval also requires Human-in-the-Team (HITT), Bridge, and external CLI capabilities to be disabled. Their configuration is preserved: a new Team that does not meet these conditions uses ordinary approval with a notice. Disable incompatible capabilities in the Team configuration before using Smart Approval. Approval is selected before the Team starts, protecting the first tool call.
+At Team startup, the server evaluates the final Team specification, including scheduling, runtime placement, roster, and available capabilities. The draft picker saves your preferred profile. If the final specification is ineligible, the Team starts with ordinary approval and a notice, with its configured capabilities intact. The approval mode set at startup applies to the first tool call.
 
 “Not supported” refers only to Smart Approval; the underlying mode remains available.
 
@@ -33,9 +33,13 @@ The permission menu next to the Web message box offers these profiles:
 | **Smart Approval** | Applies your existing rules and reviews eligible requests in the context of your task. It asks you whenever your judgment is needed. |
 | **Full Access** | Disables the tool-permission boundary, allowing tools to run without approval. This carries significantly more risk and is not Smart Approval. |
 
-Profile changes take effect on the **next conversation turn**.
+### When permission profile changes take effect in the WebUI
 
-To enable Smart Approval for a Team, select it before starting the conversation. If you change the profile of a running Smart Team, the change takes effect on the next user turn after pending work and approvals finish. Team permission cards identify the member and show the tool parameters; they offer **Allow once** and **Reject**. Approval comes from your answer to that exact card. A Leader's message or approval tool call cannot approve a teammate's Smart Approval request. New user messages update the shared task intent and invalidate earlier approvals that no longer match it.
+- **Single agent**. A profile change applies on the next conversation turn.
+- **New personal Work/Code Team in normal mode**. Choose Default, Smart Approval, or Full Access before sending the first message. Full Access requires confirmation. The server determines Smart Approval eligibility from the final Team specification.
+- **Existing Team**. The picker stays visible after the first message. Its label shows the profile this browser recorded when the conversation was created. All three options are disabled, even when the Team is idle. Sessions without a saved choice show **Profile not recorded**. To choose a different profile, start a new Team in normal mode. The picker is also read-only for Plan and scheduled Teams.
+
+Team permission cards identify the member, show the tool parameters, and offer **Allow once** and **Reject**. Smart Approval uses your answer to the specific card. A Leader's message or approval tool call cannot authorize a teammate's Smart Approval request. New user messages update the shared task intent and invalidate earlier approvals that no longer match it.
 
 Members sharing a workspace can use evidence of completed native file writes in that workspace. For supported local foreground Bash calls, Smart Approval can analyze explicit paths with an empty environment overlay or with only the platform-generated Git identity. Other custom overlays retain partial path evidence.
 

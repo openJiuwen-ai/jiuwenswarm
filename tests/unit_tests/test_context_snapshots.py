@@ -2,6 +2,7 @@
 import asyncio
 import copy
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +23,15 @@ from jiuwenswarm.server.runtime.session import history_stream as streaming
 from jiuwenswarm.server.runtime.session import lifecycle as lc
 from jiuwenswarm.server.runtime.session import session_history as history
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
+
+
+@pytest.mark.parametrize("offset", [0, 8, 65536, 65537])
+def test_snapshot_anchor_keeps_the_persisted_hash_format(tmp_path, offset):
+    path = tmp_path / "history.jsonl"
+    data = bytes(range(256)) * 257
+    path.write_bytes(data)
+    expected = data[: min(offset, 65536)] + data[max(0, offset - 65536):offset]
+    assert snapshots._anchor(path, offset) == hashlib.sha256(expected).hexdigest()
 
 
 async def native_session(stored, monkeypatch):
@@ -134,24 +144,26 @@ async def test_snapshot_reuses_file_only_with_same_payload_and_recovery_boundary
 
 
 @pytest.mark.asyncio
-async def test_changed_snapshot_only_flushes_a_missing_hint(stored, monkeypatch):
+async def test_changed_snapshot_only_stages_a_missing_hint(stored, monkeypatch):
     stored.write([user("old")])
     engine = await save(stored, [UserMessage(content="first")])
     writes = []
-    original = snapshots.lc.atomic_json
+    original = snapshots.Path.open
 
-    def record(path, value):
-        if path.name.endswith(".hint.tmp"):
+    def record(path, mode="r", *args, **kwargs):
+        if mode == "xb" and path.name.endswith(".hint.tmp"):
             writes.append(path)
-        return original(path, value)
+        return original(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(snapshots.lc, "atomic_json", record)
+    monkeypatch.setattr(snapshots.Path, "open", record)
     context = engine.get_context(session_id=stored.sid)
     context.set_messages([UserMessage(content="second")])
     await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
     assert not writes
 
     snapshots.invalidate_snapshot_hint(stored.sid)
+    reference = stored.session.disk[snapshots.SNAPSHOT_KEY]
+    assert snapshots.load_checkpoint_snapshot(stored.sid, reference) is not None
     context.set_messages([UserMessage(content="third")])
     await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
     assert len(writes) == 1
@@ -216,6 +228,7 @@ def pause_snapshot(monkeypatch):
     """Pause a real snapshot writer, leaving other history I/O untouched."""
     entered, release = threading.Event(), threading.Event()
     chunks, fsync = snapshots.json_chunks, snapshots.os.fsync
+    open_path = snapshots.Path.open
     writer = None
     fsyncs = 0
 
@@ -236,12 +249,18 @@ def pause_snapshot(monkeypatch):
             nonlocal fsyncs
             if threading.get_ident() == writer:
                 fsyncs += 1
-                if (phase, fsyncs) in (("fsync", 1), ("hint_fsync", 2)):
+                if phase == "fsync" and fsyncs == 1:
                     pause()
             return fsync(fd)
 
+        def paused_open(path, mode="r", *args, **kwargs):
+            if phase == "hint_write" and mode == "xb" and path.name.endswith(".hint.tmp"):
+                pause()
+            return open_path(path, mode, *args, **kwargs)
+
         monkeypatch.setattr(snapshots, "json_chunks", paused_chunks)
         monkeypatch.setattr(snapshots.os, "fsync", paused_fsync)
+        monkeypatch.setattr(snapshots.Path, "open", paused_open)
 
     return SimpleNamespace(install=install, entered=entered, release=release)
 
@@ -291,7 +310,7 @@ async def test_snapshot_stages_on_sessions_volume_without_creating_a_session(sto
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["serialize", "fsync", "hint_fsync"])
+@pytest.mark.parametrize("phase", ["serialize", "fsync", "hint_write"])
 async def test_slow_snapshot_allows_native_append_and_other_session_read(stored, pause_snapshot, phase):
     from openjiuwen.core.events import Event, ExtensionEventBus, SessionContext
     from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events

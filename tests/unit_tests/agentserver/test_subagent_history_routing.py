@@ -46,7 +46,7 @@ def test_subagent_user_history_does_not_replace_parent_delivery_context(
     monkeypatch,
 ) -> None:
     enqueued = []
-    delivery_updates = []
+    metadata_updates = []
     monkeypatch.setattr(
         session_history,
         "_enqueue_history_item",
@@ -54,11 +54,10 @@ def test_subagent_user_history_does_not_replace_parent_delivery_context(
             (session_id, item, subagent_id)
         ),
     )
-    monkeypatch.setattr(session_metadata, "update_session_metadata", lambda **_kwargs: None)
     monkeypatch.setattr(
         session_metadata,
-        "set_session_delivery_context",
-        lambda **kwargs: delivery_updates.append(kwargs),
+        "update_session_metadata",
+        lambda **kwargs: metadata_updates.append(kwargs),
     )
 
     session_history.append_history_record(
@@ -82,13 +81,8 @@ def test_subagent_user_history_does_not_replace_parent_delivery_context(
     )
 
     assert enqueued[0][2] == "subagent-1"
-    assert delivery_updates == [
-        {
-            "session_id": "parent-session",
-            "channel_id": "web",
-            "source_request_id": "parent-1",
-            "route_metadata": None,
-        }
+    assert [(row["channel_id"], row["delivery_request_id"]) for row in metadata_updates] == [
+        ("subagent", None), ("web", "parent-1"),
     ]
 
 
@@ -96,7 +90,6 @@ def test_cross_session_user_history_keeps_human_activity_and_delivery_route(
     monkeypatch,
 ) -> None:
     metadata_updates = []
-    delivery_updates = []
     monkeypatch.setattr(
         session_history,
         "_enqueue_history_item",
@@ -106,11 +99,6 @@ def test_cross_session_user_history_keeps_human_activity_and_delivery_route(
         session_metadata,
         "update_session_metadata",
         lambda **kwargs: metadata_updates.append(kwargs),
-    )
-    monkeypatch.setattr(
-        session_metadata,
-        "set_session_delivery_context",
-        lambda **kwargs: delivery_updates.append(kwargs),
     )
 
     session_history.append_history_record(
@@ -126,4 +114,4 @@ def test_cross_session_user_history_keeps_human_activity_and_delivery_route(
 
     assert metadata_updates[0]["user_content"] is None
     assert metadata_updates[0]["last_user_message_at"] is None
-    assert delivery_updates == []
+    assert metadata_updates[0]["delivery_request_id"] is None
