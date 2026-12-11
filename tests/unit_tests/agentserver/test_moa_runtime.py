@@ -1002,8 +1002,10 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     from openjiuwen.core.foundation.llm.system_one import ScoreAnswer, JevSystemOneClient, SystemOneResponse, SystemOneUsage
     from openjiuwen.core.session import get_current_session, with_session
     from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs, ModelCallInputs
+    from openjiuwen.harness.moa import VerifierConfig
     from openjiuwen.harness.rails.moa_rail import MoARail
 
+    on_demand = not use_jev and hasattr(VerifierConfig, "consultation_on_demand")
     if not use_jev:
         monkeypatch.delenv("TYPESAFE_API_KEY")
     settings = {"persist_reference_proposals": False, "reference_transport": "invoke"}
@@ -1051,12 +1053,18 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
     async def invoke_rail(session):
         await rail.before_invoke(context)
         try:
-            for iteration in range(1, checkpoint + 1):
+            last_iteration = checkpoint * 2 if on_demand else checkpoint
+            for iteration in range(1, last_iteration + 1):
                 context.inputs = ModelCallInputs(messages=messages, react_iteration=iteration)
                 await rail.before_model_call(context)
+                if not use_jev and not on_demand and iteration == 1:
+                    assert sorted(model_calls) == ["model-b", "model-c"]
                 await rail.after_react_iteration(context)
                 if iteration < checkpoint:
                     assert all(event["phase"] != "verification" for event in mailbox.pending)
+                if on_demand and iteration <= checkpoint:
+                    assert all(event["phase"] != "reference" for event in mailbox.pending)
+                    assert all(name == "model-a" for name in model_calls)
         finally:
             await rail.after_invoke(context)
 
@@ -1072,10 +1080,10 @@ async def test_moa_rail_emits_transient_reference_and_verification_status(
             by_operation.setdefault(event["operation_id"], []).append(event["status"])
         starts = [event["phase"] for event in mailbox.pending if event["status"] == "started"]
         assert starts.count("reference") == 2
-        assert starts.count("verification") == (2 if use_jev else 1)
+        assert starts.count("verification") == (2 if use_jev or on_demand else 1)
         assert all(statuses == ["started", "completed"] for statuses in by_operation.values())
         assert model_calls.count("model-b") == model_calls.count("model-c") == 1
-        assert model_calls.count("model-a") == (0 if use_jev else 3)
+        assert model_calls.count("model-a") == (0 if use_jev else 3 * (2 if on_demand else 1))
         if not use_jev:
             jev.assert_not_awaited()
     finally:
@@ -1247,10 +1255,88 @@ async def test_policy_initialization_rejects_symlinked_skill_leaf(moa_config, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read-only", "missing-builtin-skill"])
+async def test_verifier_remains_usable_when_policy_initialization_fails(
+    moa_config, tmp_path, monkeypatch, caplog, failure,
+):
+    from openjiuwen.core.foundation.llm import AssistantMessage, Model
+    from openjiuwen.core.session.agent import Session
+    from openjiuwen.harness import Workspace, create_deep_agent
+    from openjiuwen.harness.moa import VerifierConfig, skill_mount
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    if not hasattr(VerifierConfig, "consultation_on_demand"):
+        pytest.skip("Requires Core with on-demand consultation")
+    supports_skip_initial = hasattr(VerifierConfig, "skip_initial_consultation")
+
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path / "instance")
+    moa_config["experimental"]["multi_model_collaboration"]["reference_transport"] = "invoke"
+    if failure == "read-only":
+        def initialize_read_only(_store):
+            raise PermissionError("Read-only policy store")
+
+        monkeypatch.setattr(moa_policy.ConsultationPolicyStore, "initialize", initialize_read_only)
+    else:
+        missing_skill = tmp_path / "missing" / moa_policy.SKILL_NAME
+        monkeypatch.setattr(moa_policy, "get_builtin_skill_dir", lambda _name: missing_skill)
+        monkeypatch.setattr(skill_mount, "CONSULT_SKILL_ROOT", missing_skill)
+
+    calls = []
+
+    async def invoke(self, *args, **kwargs):
+        model_name = self.model_config.model_name
+        calls.append(model_name)
+        if supports_skip_initial and model_name != "model-a":
+            await asyncio.Event().wait()
+        return AssistantMessage(content="Done")
+
+    monkeypatch.setattr(Model, "invoke", invoke)
+    settings, _, fingerprint = resolve_moa_settings(moa_config, SELECTION)
+    assert settings["verifier"]["consultation_on_demand"]
+
+    runtime = await build_moa_runtime(moa_config, SELECTION)
+    try:
+        assert runtime.config.mode == "verifier_routed"
+        assert runtime.config.consultation_skill_dir is None
+        assert runtime.config.verifier.consultation_on_demand is False
+        assert getattr(runtime.config.verifier, "skip_initial_consultation", False) is supports_skip_initial
+        assert runtime.fingerprint == fingerprint
+        assert "Continuing without the consultation Skill" in caplog.text
+
+        agent = create_deep_agent(
+            model=runtime.aggregator,
+            moa=runtime.config,
+            workspace=Workspace(root_path=tmp_path / "workspace"),
+            auto_create_workspace=False,
+            enable_read_image_multimodal=False,
+            enable_model_anomaly_detection_rail=False,
+            enable_tool_resilience_rail=False,
+        )
+        session = Session(session_id=f"moa-policy-unavailable-{failure}", card=agent.card)
+        result = await asyncio.wait_for(agent.invoke("Answer the task", session=session), timeout=10)
+        assert result["output"] == "Done"
+        if supports_skip_initial:
+            assert calls == ["model-a"]
+        else:
+            assert sorted(calls[:-1]) == ["model-b", "model-c"]
+            assert calls[-1] == "model-a"
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("problem", ["missing_key", "invalid_endpoint", "decrypt_error", "empty_decrypted_key"])
 async def test_group_uses_primary_verifier_until_jev_is_configured(
-    moa_config, monkeypatch, problem,
+    moa_config, monkeypatch, tmp_path, problem,
 ):
+    from openjiuwen.harness.moa import VerifierConfig
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    supports_on_demand = hasattr(VerifierConfig, "consultation_on_demand")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
     moa_config.pop("experimental")
     if problem == "invalid_endpoint":
         moa_config["browser"] = {"decision": {"provider": "typesafe", "api_base": "http://not-https.test"}}
@@ -1272,7 +1358,14 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
     try:
         assert fallback.config.mode == "verifier_routed"
         assert fallback.config.jev is None
-        assert fallback.config.consultation_skill_dir is None
+        store = moa_policy.ConsultationPolicyStore()
+        assert getattr(fallback.config.verifier, "consultation_on_demand", False) is supports_on_demand
+        if supports_on_demand:
+            assert fallback.config.consultation_skill_dir == str(store.directory.resolve())
+            assert store.read()
+        else:
+            assert fallback.config.consultation_skill_dir is None
+            assert not store.root.exists()
         assert fallback.config.verifier.interval == 10
         assert fallback.config.verifier.n_evaluations == 3
         assert fallback.model_group_id == selection["id"]
@@ -1287,27 +1380,34 @@ async def test_group_uses_primary_verifier_until_jev_is_configured(
     runtime = await build_moa_runtime(moa_config, selection)
     try:
         assert runtime.config.mode == "jev_routed"
+        assert runtime.config.consultation_skill_dir == str(store.directory.resolve())
         assert runtime.model_group_id == selection["id"]
         assert runtime.fingerprint != fallback.fingerprint
     finally:
         await runtime.aclose()
 
 
-def test_missing_jev_does_not_bypass_group_authorization_or_membership(moa_config, monkeypatch):
+@pytest.mark.asyncio
+async def test_missing_jev_does_not_bypass_group_authorization_or_membership(moa_config, monkeypatch, tmp_path):
     from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, MODEL_SELECTION_FORBIDDEN, ModelSelectionError
+    from jiuwenswarm.server.runtime import moa_policy
 
     monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
+    store = moa_policy.ConsultationPolicyStore()
     with pytest.raises(ModelSelectionError) as error:
-        resolve_moa_settings(
+        await build_moa_runtime(
             moa_config, SELECTION, can_access=lambda kind, resource: (kind, resource) != ("model", "mdl_b"),
         )
     assert error.value.code == MODEL_SELECTION_FORBIDDEN
+    assert not store.root.exists()
 
     for route in moa_config["models"]["groups"][0]["routes"]:
         route["enabled"] = False
     with pytest.raises(ModelSelectionError, match="no enabled routes") as error:
-        resolve_moa_settings(moa_config, SELECTION)
+        await build_moa_runtime(moa_config, SELECTION)
     assert error.value.code == MODEL_GROUP_INVALID
+    assert not store.root.exists()
 
 
 @pytest.mark.asyncio

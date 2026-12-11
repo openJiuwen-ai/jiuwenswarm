@@ -1649,7 +1649,6 @@
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "Scheduled dispatch",
       "skillPack": "Skill Packs",
-      "multiModelCollaboration": "Multi-model collaboration",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
       "computerControl": "Computer control"
@@ -2070,24 +2069,6 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI path"
       },
-      "moa_execution_score_threshold": {
-        "title": "Execution quality threshold",
-        "description": "Consult reference models when execution quality is below this value. Range: 0–1; default: 0.5.",
-        "placeholder": "0.5"
-      },
-      "moa_proposal_score_threshold": {
-        "title": "Reference proposal quality threshold",
-        "description": "Keep proposals at or above this value and sort by quality. Range: 0–1; default: 0.7.",
-        "placeholder": "0.7"
-      },
-      "moa_persist_reference_proposals": {
-        "title": "Save reference proposals in conversation history",
-        "description": "Enabled by default. Active consultation returns tool results; periodic consultation appends internal messages. Disable for temporary injection; existing history is retained."
-      },
-      "moa_verifier_interval": {
-        "title": "Verification interval (rounds)",
-        "description": "Run a periodic check every 10 complete tool rounds by default. Active consultation does not wait for this interval."
-      },
       "moa_jev_api_base": {
         "title": "API URL",
         "description": "The independent JEV service URL.",
@@ -2120,8 +2101,7 @@
       "clearKeyConfirm": "Clear the JEV key and turn off JEV decision? Subsequent verification will use the model group’s default model.",
       "errors": {
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
-        "scoreInvalid": "Enter a finite number between 0 and 1.",
-        "intervalInvalid": "Enter an integer greater than 0."
+        "scoreInvalid": "Enter a finite number between 0 and 1."
       }
     }
   },
