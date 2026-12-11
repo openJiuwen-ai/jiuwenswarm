@@ -842,6 +842,7 @@ class RuntimeSessionCoordinator:
             team=team,
         )
         queue: asyncio.Queue[_StreamItem] = asyncio.Queue(self._stream_buffer_size)
+        consumer_gone = False
 
         async def produce() -> None:
             self._registry.mark_running(handle)
@@ -913,8 +914,10 @@ class RuntimeSessionCoordinator:
                 self._refresh_session_state(record)
                 # A terminal marker must not be dropped when
                 # the bounded buffer is full, otherwise the consumer can wait
-                # forever after draining the final data item.
-                if terminal_item is not None:
+                # forever after draining the final data item. Once the consumer
+                # has left nobody reads the buffer, so waiting would wedge this
+                # task (and the session lane) forever.
+                if terminal_item is not None and not consumer_gone:
                     await queue.put(terminal_item)
 
         # Streamed mailbox work already owns host admission. Scheduling it in
@@ -938,6 +941,13 @@ class RuntimeSessionCoordinator:
                 yield item.value
             await scheduled
         finally:
+            if not completed_normally:
+                # Release a producer blocked on the full buffer: it may already
+                # be terminal (so cancellation no longer matches it) or be
+                # cancelled while putting its terminal marker.
+                consumer_gone = True
+                while not queue.empty():
+                    queue.get_nowait()
             if not completed_normally and not scheduled.done():
                 await self.cancel_execution(
                     session_id,

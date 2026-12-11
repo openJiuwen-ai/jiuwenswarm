@@ -1539,6 +1539,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_1009_approval-resume-session-input](bugfix/jiuwenswarm/runtime/session/B_20261201_1009_approval-resume-session-input.md) | B | 审批恢复期间队列补充输入被拒绝且没有失败提示 | 刘瑜 | 无独立 D：对既有补充输入和审批恢复契约的局部修复，无独立设计。 |
+| [B_20261204_0007_stream-close-full-buffer-lane](bugfix/jiuwenswarm/runtime/session/B_20261204_0007_stream-close-full-buffer-lane.md) | B | 流式消费方在缓冲区满时断开导致会话聊天通道卡死 | yuanyujie1993 | 无独立 D：对 RuntimeSessionCoordinator 流式生命周期的局部并发修复，不改变接口与正常流式路径，无独立设计。 |
 
 <a id="module-jiuwenswarm-runtime-symphony"></a>
 
