@@ -165,13 +165,13 @@ def _get_agent_sessions_dir() -> Path:
 
 
 def _get_logs_dir() -> Path:
-    """Web 进程的文件日志目录：统一走 paths 契约（``<数据根>/logs/agent``）。
+    """Return the web process file-log directory from the paths contract.
 
-    旧实现返回 ``<数据根>/profile/agent/.logs``。该目录在 profile 布局收敛后由
-    ``migrate_profile_data_root_layout``（``common/paths.py`` 第 4 步）并入
-    ``logs/agent`` 并剪除，于是 ``_setup_logger`` 打开 ``ws-dev.log`` 时会因目录
-    已消失而失败，web 文件日志静默缺失。复用契约函数后，写入目标与布局归位的
-    目标桶一致，二者不再互相踩踏。
+    The legacy ``<data root>/profile/agent/.logs`` directory is merged into
+    ``logs/agent`` and pruned by step 4 of ``migrate_profile_data_root_layout``.
+    Writing there can therefore fail with ENOENT after layout convergence.
+    Delegating to ``get_agent_logs_dir()`` keeps the write target aligned with
+    the migration bucket.
     """
     return get_agent_logs_dir()
 
@@ -3825,8 +3825,9 @@ def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
     try:
         file_handler = _open_ws_dev_handler()
     except FileNotFoundError:
-        # 目录可能在本进程 mkdir 与 open 之间被并发布局归位搬走/剪除
-        # （app 与 web 是两个进程，启动时都会执行归位）：重建后重试一次。
+        # The directory may be moved or pruned by concurrent layout migration
+        # between mkdir and open (app and web are separate processes and both
+        # run migration on startup): rebuild it and retry once.
         file_handler = _open_ws_dev_handler()
     file_handler.setFormatter(formatter)
     file_handler.addFilter(privacy_filter)

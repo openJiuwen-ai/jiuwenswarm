@@ -1,14 +1,14 @@
-"""Web 进程的文件日志目录必须落在 paths 契约的 ``logs/agent`` 桶。
+"""Web file logs must use the paths contract's ``logs/agent`` bucket.
 
-旧实现把 ``ws-dev.log`` 写到 ``<数据根>/profile/agent/.logs``；该目录在 profile
-布局收敛后由 ``migrate_profile_data_root_layout`` 并入 ``logs/agent`` 并剪除，
-于是 ``_setup_logger`` 打开文件时可能拿到 ``FileNotFoundError``，web 文件日志
-静默缺失。回归点：
+The legacy implementation wrote ``ws-dev.log`` under
+``<data root>/profile/agent/.logs``. Layout convergence merges that directory
+into ``logs/agent`` and prunes it, so opening the legacy path can raise
+``FileNotFoundError`` and silently drop web file logs. Regression points:
 
-1. ``_get_logs_dir()`` 必须等于 ``paths.get_agent_logs_dir()``（不再自行拼接）；
-2. ``_setup_logger()`` 把 ``ws-dev.log`` 写进目标桶；
-3. 目录在 mkdir 与 open 之间被剪除时重试一次即可成功；
-4. 重试仍失败时向上抛出，由调用方降级为控制台日志。
+1. ``_get_logs_dir()`` equals ``paths.get_agent_logs_dir()``;
+2. ``_setup_logger()`` writes ``ws-dev.log`` into the target bucket;
+3. pruning between mkdir and open is recovered by one retry;
+4. a second failure propagates so the caller can fall back to console logs.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from jiuwenswarm.common.paths import get_agent_logs_dir, get_user_workspace_dir
 
 
 def _drop_added_handlers(logger: logging.Logger, before: list[logging.Handler]) -> None:
-    """_setup_logger 会给模块 logger 挂文件 handler，测试结束前摘掉。"""
+    """Remove file handlers installed by ``_setup_logger`` after the test."""
     for handler in logger.handlers[:]:
         if handler in before:
             continue
@@ -35,7 +35,7 @@ def test_get_logs_dir_follows_agent_logs_contract() -> None:
 
     assert logs_dir == get_agent_logs_dir()
     assert logs_dir == get_user_workspace_dir() / "logs" / "agent"
-    # 旧布局（profile/agent/.logs）已废弃，不能再被当作 web 日志目录。
+    # The legacy profile/agent/.logs bucket must no longer hold web logs.
     assert logs_dir != app_web._get_agent_root_dir() / ".logs"
 
 
@@ -57,7 +57,7 @@ def test_setup_logger_writes_ws_dev_log_into_bucket(tmp_path) -> None:
 
 
 def test_setup_logger_retries_once_when_directory_is_pruned(tmp_path, monkeypatch) -> None:
-    """并发布局归位把目录搬走/剪除时，重建后重试一次即可成功。"""
+    """Rebuild once when concurrent migration prunes the directory."""
 
     logs_root = tmp_path / "logs" / "agent"
     real_file_handler = logging.FileHandler
@@ -76,14 +76,14 @@ def test_setup_logger_retries_once_when_directory_is_pruned(tmp_path, monkeypatc
 
     try:
         app_web._setup_logger(logs_root, "INFO")
-        assert calls["count"] == 2, "首次 ENOENT 后必须重建目录并重试一次"
+        assert calls["count"] == 2, "ENOENT must trigger one rebuild and retry"
         assert (logs_root / "ws-dev.log").is_file()
     finally:
         _drop_added_handlers(logger, before)
 
 
 def test_setup_logger_propagates_when_retry_also_fails(tmp_path, monkeypatch) -> None:
-    """两次都失败时不吞异常，交给调用方降级并告警。"""
+    """Propagate a repeated failure so the caller can fall back."""
 
     def _always_missing(filename, *args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", str(filename))
