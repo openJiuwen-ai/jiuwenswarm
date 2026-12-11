@@ -790,3 +790,23 @@ def test_stale_active_record_does_not_override_the_surviving_version(tmp_path: P
     assert card["enabled"] is False
     assert detail["installedVersion"] == "1.8.8"
     assert detail["enabled"] is False
+
+
+def test_summary_ignores_a_ledger_row_without_its_copy(tmp_path: Path) -> None:
+    from jiuwenswarm.extensions_v2.management.catalog import MarketEntry, StateIndex, _summary
+
+    install_dir = tmp_path / "store"
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    store.upsert(ExtensionInstallRecord(
+        package_id="webui.demo", version="1.0.0", origin="user",
+        active=True, enabled=True, domain="agentserver", status="active",
+        install_path=str(install_dir / "webui.demo" / "1.0.0"),
+    ))
+    entry = MarketEntry(
+        package_id="webui.demo", version="1.0.0", root=tmp_path,
+        domain="agentserver", document={"display": {}},
+    )
+
+    card = _summary(entry, StateIndex({}, {}, {}), store=store, install_dir=install_dir)
+
+    assert card["installed"] is False

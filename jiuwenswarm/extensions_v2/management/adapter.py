@@ -390,6 +390,11 @@ async def _dispatch(
                 )
             if store.active_instance(parsed.package_id) is None:
                 _disable_other_versions(store, parsed.package_id, record.version if record else "")
+        elif record is not None and record.domain != DOMAIN_GATEWAY:
+            report = _reconcile_failed_uninstall(
+                store, record, report, parsed.package_id, resolve_install_dir(),
+                still_active=_package_is_active(manager, parsed.package_id),
+            )
         return {"reports": [report]}
     if method == ReqMethod.EXTENSIONS_V2_RELOAD.value:
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
@@ -602,6 +607,58 @@ def _success_report(package_id: str, operation: str) -> ActivationReport:
     """A host-side acknowledgement for a package the other host will load."""
 
     return ActivationReport("", package_id, operation, "SUCCESS", None, None)
+
+
+def _package_is_active(manager: ExtensionManager, package_id: str) -> bool:
+    """Return whether the package still has a loaded runtime instance."""
+
+    active_packages = getattr(manager, "active_packages", None)
+    if callable(active_packages):
+        try:
+            return any(
+                getattr(record, "package_id", None) == package_id
+                for record in active_packages()
+            )
+        except Exception:  # noqa: BLE001 - fall back to the runtime record
+            logger.warning("[ExtensionsV2] active package lookup failed", exc_info=True)
+    runtime = getattr(getattr(manager, "registry", None), "runtime", None)
+    get_active = getattr(runtime, "get_active", None)
+    return bool(callable(get_active) and get_active(package_id) is not None)
+
+
+def _reconcile_failed_uninstall(
+    store: ExtensionInstallState,
+    record: ExtensionInstallRecord,
+    report: ActivationReport,
+    package_id: str,
+    install_dir: Path,
+    *,
+    still_active: bool,
+) -> ActivationReport:
+    """Keep the shared ledger in step with a failed uninstall of this host."""
+
+    error = report.error
+    if error is None:
+        return report
+    if (
+        error.code == "EXTENSION_PACKAGE_NOT_INSTALLED"
+        and not still_active
+        and not record_copy_exists(record, install_dir)
+    ):
+        # The copy is gone and nothing runs: the ledger row is the only claim left.
+        store.remove(record.package_id, record.version)
+        return _success_report(package_id, "uninstall")
+    if error.code == "EXTENSION_INSTALL_COPY_FAILED":
+        # The runtime is unloaded but the copy remains; a retry finishes it.
+        store.mark(
+            record.package_id,
+            version=record.version,
+            active=False,
+            enabled=False,
+            status="failed",
+            error=error.message,
+        )
+    return report
 
 
 def _selected_bundle(
@@ -825,9 +882,9 @@ def _version(value: object) -> str:
     version = value.strip()
     if not version:
         return ""
-    invalid_separator = "/" in version or "\\" in version
+    invalid_separator = "/" in version or "\\" in version or version in {".", ".."}
     if len(version) > 64 or any(ch.isspace() for ch in version) or invalid_separator:
-        raise ValueError("version must be 1-64 characters without spaces or slashes")
+        raise ValueError("version must be 1-64 characters without spaces, slashes or dot segments")
     return version
 
 
