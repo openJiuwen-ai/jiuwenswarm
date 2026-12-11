@@ -140,6 +140,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = agent
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         self.attachment_manager = getattr(agent, "prompt_attachment_manager", None)
+        self._agents_md.init(agent)
 
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
         if self.system_prompt_builder is not None:

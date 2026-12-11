@@ -24,7 +24,7 @@ The configuration panel is organized into three tabs:
 
 ### Project instructions
 
-Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. A small edit appends only the changed lines. If the file or the change is too large to attach, JiuwenSwarm points the agent to the file. Existing Code instruction and project-memory files retain their own behavior.
+Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. Small edits append only the changed ranges. Long files and larger changes provide a revision and section index, with a bounded reader for the current revision. When context is compacted or the revision budget is spent, the active instructions are rebuilt from the workspace file. Existing Code instruction and project-memory files retain their own behavior.
 
 ---
 
