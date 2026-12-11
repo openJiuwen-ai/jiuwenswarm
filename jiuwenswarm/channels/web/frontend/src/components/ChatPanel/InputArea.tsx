@@ -5806,7 +5806,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   </div>
                 )}
 
-                {swarmflowActive && (
+                {/* 防御性门卫：swarmflow 是团队能力，开关入口（isTeamMode）之外
+                    不应出现标签——镜像/搬运链路漏守卫时这里兜底隐藏。 */}
+                {isTeamMode && swarmflowActive && (
                   <div className="chat-goal-tag" data-testid="chat-panel-swarmflow-tag">
                     <button
                       type="button"
