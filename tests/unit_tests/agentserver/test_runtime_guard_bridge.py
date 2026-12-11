@@ -1,0 +1,917 @@
+"""Execution-scoped approval lifecycle and policy changes during a live wait."""
+
+import asyncio
+import json
+import os
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+
+from openjiuwen.harness.security.permission_engine.core import PermissionEngine
+from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse, PermissionLevel, PermissionResult
+from jiuwenswarm.common.behavior_security import BehaviorSecurityBridge
+from jiuwenswarm.server.runtime.runtime_guard_bridge import RuntimeApprovalRequests, WindowsGuardExecution
+from jiuwenswarm.server.runtime.runtime_guard_context import RuntimeGuardContext
+from jiuwenswarm.server.runtime.runtime_guard_dispatch import approval_card, resolve_runtime_reply, RuntimeReplyStatus
+from jiuwenswarm.server.runtime.runtime_guard_policy import git_replay_plan, SessionResourceGrants
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["job_close", "process_wait", "already_stopping"])
+async def test_close_finishes_other_resources_after_windows_errors(tmp_path, failure):
+    approvals = Mock(spec=RuntimeApprovalRequests)
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="c", dll=tmp_path / "guard.dll",
+                                      engine=lambda: None, emit=AsyncMock(), approvals=approvals)
+    execution.job = Mock()
+    execution.ready = 42
+    server = Mock()
+    connection = Mock(task=None)
+    execution.servers = [server]
+    execution.connections.add(connection)
+    pending = asyncio.Future()
+    execution.pending["approval"] = pending
+
+    first = Mock(returncode=None, communicate=AsyncMock())
+    other = Mock(returncode=None, communicate=AsyncMock())
+    execution.processes = [first, other]
+    if failure == "job_close":
+        execution.job.close.side_effect = OSError("Job close failed")
+        with pytest.raises(OSError, match="Job close failed"):
+            await execution.close()
+    elif failure == "process_wait":
+        first.communicate.side_effect = TimeoutError("exit not confirmed")
+        with pytest.raises(TimeoutError, match="exit not confirmed"):
+            await execution.close()
+    else:
+        first.kill.side_effect = PermissionError(5, "already terminating")
+        await execution.close()
+
+    approvals.cancel_execution.assert_called_once_with(execution.context.execution_id)
+    assert pending.cancelled() and not execution.pending
+    connection.transport.close.assert_called_once()
+    server.close.assert_called_once()
+    execution.job.close_handle.assert_called_once_with(42)
+    first.kill.assert_called_once()
+    first.communicate.assert_awaited_once()
+    other.kill.assert_called_once()
+    other.communicate.assert_awaited_once()
+    assert execution.ready is None
+    assert execution.closed is (failure == "already_stopping")
+    assert execution.processes == ([first] if failure == "process_wait" else [])
+    if not execution.closed:
+        execution.job.close.side_effect = first.communicate.side_effect = None
+        await execution.close()
+        assert execution.closed and not execution.processes
+        execution.job.close_handle.assert_called_once_with(42)
+        other.communicate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_late_spawn_is_reaped_after_guard_close(tmp_path):
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="c", dll=tmp_path / "guard.dll",
+                                      engine=lambda: None, emit=AsyncMock(), approvals=RuntimeApprovalRequests())
+    execution.job = Mock()
+    spawning, spawned = asyncio.Event(), asyncio.Event()
+    process = Mock(returncode=None, communicate=AsyncMock(), kill=Mock(side_effect=PermissionError(5, "exited")))
+
+    async def factory(*_args, **_kwargs):
+        spawning.set()
+        await spawned.wait()
+        return process
+
+    task = asyncio.create_task(execution.launch(factory, "program.exe"))
+    try:
+        await asyncio.wait_for(spawning.wait(), 2)
+        await execution.close()
+        spawned.set()
+        with pytest.raises(RuntimeError, match="closed during process creation"):
+            await task
+        process.communicate.assert_awaited_once()
+        execution.job.attach.assert_not_called()
+    finally:
+        spawned.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection_only", [False, True])
+async def test_close_wakes_native_ready_wait_before_closing_its_handle(tmp_path, collection_only):
+    entered, wake, finished = threading.Event(), threading.Event(), threading.Event()
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="c", dll=tmp_path / "guard.dll",
+                                      engine=lambda: None, emit=AsyncMock(), approvals=RuntimeApprovalRequests(),
+                                      collection_only=collection_only)
+    execution.ready = 42
+    execution.dll = execution.dll_source
+    execution.bootstrap = b"test"
+    execution.source_shell = "cmd"
+    execution.check_resource = AsyncMock(return_value=True)
+    process = Mock(pid=123, returncode=None, communicate=AsyncMock())
+
+    def wait(handle, _timeout):
+        assert handle == 42
+        entered.set()
+        assert wake.wait(5)
+        finished.set()
+        return 0
+
+    def signal(handle):
+        assert handle == 42 and not finished.is_set()
+        wake.set()
+        return True
+
+    def close_handle(handle):
+        assert handle == 42 and finished.is_set()
+        return True
+
+    functions = {"ResetEvent": lambda _: True, "WaitForSingleObject": wait, "SetEvent": signal}
+    execution.job = Mock(api=Mock(side_effect=lambda name, *_: functions[name]), close_handle=Mock(side_effect=close_handle))
+    task = asyncio.create_task(execution.launch(AsyncMock(return_value=process), "program.exe"))
+    try:
+        if not await asyncio.to_thread(entered.wait, 2):
+            if task.done():
+                await task
+            pytest.fail("guard startup never reached the native wait")
+        await asyncio.wait_for(execution.close(), 2)
+        with pytest.raises(RuntimeError, match="was closed during startup"):
+            await task
+        execution.job.close_handle.assert_called_once_with(42)
+    finally:
+        wake.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["deny", "cancel", "host_revision", "membership"])
+async def test_host_wait_cannot_resume_after_policy_or_execution_changes(tmp_path, change):
+    from openjiuwen.harness.security.permission_engine.models import PermissionLevel, PermissionResult
+
+    config = {"enabled": True, "package_builtin_rules": False, "defer_unmatched": True}
+    engine = PermissionEngine(config, workspace_root=tmp_path)
+    entered, release = asyncio.Event(), asyncio.Event()
+    revision, member = "v1", True
+
+    async def host(_subject, _local):
+        entered.set()
+        await release.wait()
+        return PermissionResult(PermissionLevel.ALLOW)
+
+    obj = WindowsGuardExecution(session_id="s", tool_call_id="c", dll=tmp_path / "guard.dll", directory=tmp_path,
+        engine=lambda: engine, emit=AsyncMock(), program_decision=host, policy_revision=lambda: revision)
+    obj.job = SimpleNamespace(contains=lambda _pid: member, close=lambda: None)
+    subject = {"kind": "program", "exe": str(tmp_path / "program.exe"), "argv": [], "cwd": str(tmp_path)}
+    task = asyncio.create_task(obj.check_resource(123, subject))
+    await entered.wait()
+    if change == "deny":
+        engine.update_config({**config, "tools": {"bash": "deny"}})
+    elif change == "cancel":
+        obj.context.finish()
+    elif change == "host_revision":
+        revision = "v2"
+    else:
+        member = False
+    release.set()
+    assert not await task
+    obj.emit.assert_not_awaited()
+    await obj.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_decision", ["allow", "deny"])
+async def test_program_rechecks_host_after_runtime_confirmation(tmp_path, final_decision):
+    from openjiuwen.harness.security.permission_engine.models import PermissionLevel, PermissionResult
+
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "defer_unmatched": True,
+                              "defaults": {"*": "allow"}}, workspace_root=tmp_path)
+    registry = RuntimeApprovalRequests()
+    decision, calls = "ask", []
+
+    async def host(subject, local):
+        assert local.is_undetermined
+        calls.append(subject)
+        return PermissionResult(PermissionLevel(decision))
+
+    async def emit(event):
+        nonlocal decision
+        decision = final_decision
+        registry.resolve("s", event["request_id"], PermissionConfirmResponse(approved=True))
+
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="c", dll=tmp_path / "guard.dll",
+        directory=tmp_path, engine=lambda: engine, emit=emit, approvals=registry, program_decision=host)
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    subject = {"kind": "program", "exe": str(tmp_path / "which.exe"), "argv": ["bash"], "cwd": str(tmp_path)}
+    assert await execution.check_resource(123, subject) is (final_decision == "allow")
+    assert calls == [subject, subject]
+    await execution.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git for Windows layout")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collecting", [False, True])
+async def test_git_replay_keeps_exact_session_program_approvals(tmp_path, monkeypatch, collecting):
+    from jiuwenswarm.server.runtime import runtime_guard_bridge, runtime_guard_dispatch
+
+    grant = Mock(wraps=runtime_guard_bridge.resource_grant)
+    monkeypatch.setattr(runtime_guard_bridge, "resource_grant", grant)
+    monkeypatch.setattr(runtime_guard_dispatch, "scope_options", lambda _subject: [
+        {"value": "exact", "label": "仅当前对象"}, {"value": "parent", "label": "上一级目录"},
+    ])
+    launcher = tmp_path / "Git/cmd/git.exe"
+    actual = tmp_path / "Git/mingw64/bin/git.exe"
+    other = tmp_path / "OtherGit/cmd/git.exe"
+    for exe in (launcher, actual, other):
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"test executable")
+    paths = [{"path": str(exe), "exec": "ask"} for exe in (launcher, actual, other)]
+    config = {"enabled": True, "package_builtin_rules": False, "tools": {"bash": "allow"},
+              "file_guard": {"enabled": True, "defaults": {"exec": "allow"}, "paths": paths}}
+    engine = PermissionEngine(config, workspace_root=tmp_path)
+    session_grants = SessionResourceGrants()
+    registry = RuntimeApprovalRequests()
+    cards = []
+    args = {"command": "git -C project status", "shell_type": "bash", "workdir": str(tmp_path)}
+    choice = "once"
+
+    async def emit(card):
+        cards.append(card)
+        git_replay = card["resource"].get("git_replay")
+        if git_replay:
+            question = approval_card(card)["questions"][0]
+            assert [item["value"] for item in question["options"]] == ["approve", "session_allow", "reject"]
+            assert [item["value"] for item in question["authorization_scopes"]] == ["exact"]
+        registry.resolve(card["session_id"], card["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=bool(git_replay and choice != "once"),
+            persist_allow=choice == "permanent",
+            authorization_mode="allow_with_scope" if choice in {"session", "expanded"} else None,
+            authorization_scope={"session": "exact", "expanded": "parent"}.get(choice),
+        ))
+
+    async def run(call, subjects, *, inputs=args, grants=session_grants, session="s"):
+        observed = []
+
+        async def observe(name, arguments, pid, local, permissions):
+            observed.append((name, arguments, local))
+            return local
+
+        execution = WindowsGuardExecution(session_id=session, tool_call_id=call, dll=tmp_path / "guard.dll",
+            engine=lambda: engine, emit=emit, approvals=registry, source_tool="bash", source_shell="bash",
+            session_grants=grants, git_plan=git_replay_plan("bash", inputs),
+            operation_decision=observe if collecting else None)
+        execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+        try:
+            decisions = [await execution.check_resource(123, subject) for subject in subjects]
+            if collecting:
+                assert [(name, path) for name, path, _ in observed] == [
+                    ("process_spawn", subject["exe"]) for subject in subjects]
+                if call == "repeat":
+                    assert all(local.is_allowed and local.matched_rule == "git_session_grant"
+                               for _, _, local in observed)
+            return decisions
+        finally:
+            await execution.close()
+
+    subjects = [{"kind": "program", "exe": str(exe), "cwd": str(tmp_path),
+                 "argv": ["-C", "project", "status"]} for exe in (launcher, actual, other)]
+    assert await run("first", [subjects[0], subjects[1], subjects[0]]) == [True, True, True]
+    assert len(cards) == 2 and all(card["resource"]["git_replay"] for card in cards)
+    assert await run("once-repeat", subjects[:2]) == [True, True]
+    assert len(cards) == 4
+    choice = "permanent"
+    assert await run("unsupported-permanent", subjects[:1]) == [False]
+    assert len(cards) == 5
+    choice = "expanded"
+    assert await run("unsupported-scope", subjects[:1]) == [False]
+    assert len(cards) == 6
+    cards.clear()
+    choice = "session"
+    assert await run("remember", subjects[:2]) == [True, True]
+    assert await run("repeat", subjects[:2]) == [True, True]
+    assert len(cards) == 2
+    assert [(call.args[1].authorization_mode, call.args[1].authorization_scope)
+            for call in grant.call_args_list[-2:]] == [("allow", "exact")] * 2
+
+    assert await run("other-install", subjects[2:]) == [True]
+    assert await run("changed-plan", subjects[:1], inputs={**args, "command": "git status -s"}) == [True]
+    assert await run("changed-native-argv", [{**subjects[0], "argv": ["status", "--short"]}]) == [True]
+    assert await run("changed-native-cwd", [{**subjects[0], "cwd": str(actual.parent)}]) == [True]
+    assert await run("other-session", subjects[:1], grants=SessionResourceGrants(), session="other") == [True]
+    actual.write_bytes(b"replaced executable")
+    assert await run("changed-image", subjects[1:2]) == [True]
+    assert len(cards) == 8
+
+    paths.append({"path": str(tmp_path / "unrelated.exe"), "exec": "ask"})
+    engine.update_config(config)
+    assert await run("changed-policy", subjects[:1]) == [True]
+    assert len(cards) == 9
+    paths[0] = {"path": str(launcher), "exec": "deny"}
+    engine.update_config(config)
+    assert await run("denied", subjects[:1]) == [False]
+    assert len(cards) == 9
+
+
+@pytest.mark.asyncio
+async def test_pending_identity_duplicate_and_late_answer():
+    registry = RuntimeApprovalRequests()
+    context = RuntimeGuardContext("s", "call", "v1")
+    seen = []
+
+    async def emit(event):
+        seen.append(event)
+
+    task = asyncio.create_task(registry.request(context, {}, emit, 1))
+    await asyncio.sleep(0)
+    request_id = seen[0]["request_id"]
+    answer = PermissionConfirmResponse(approved=True)
+    assert not registry.resolve("other", request_id, answer)
+    assert registry.resolve("s", request_id, answer)
+    assert not registry.resolve("s", request_id, answer)
+    assert await task is answer
+    assert not registry.resolve("s", request_id, answer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_pending_timeout_and_cancel_cleanup(cancel):
+    registry = RuntimeApprovalRequests()
+    context = RuntimeGuardContext("s", "call", "v1")
+    seen = []
+
+    async def emit(event):
+        seen.append(event)
+        await asyncio.Event().wait()  # The deadline also covers blocked output.
+
+    task = asyncio.create_task(registry.request(context, {}, emit, .02))
+    await asyncio.sleep(0)
+    if cancel:
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
+        await task
+    assert not registry.resolve("s", seen[0]["request_id"], PermissionConfirmResponse(approved=True))
+
+
+@pytest.mark.asyncio
+async def test_disconnect_cancels_displayed_and_queued_cards():
+    registry = RuntimeApprovalRequests()
+    contexts = [RuntimeGuardContext("s", str(index), "v1") for index in range(2)]
+    cards = []
+
+    async def emit(event):
+        cards.append(event)
+
+    tasks = [asyncio.create_task(registry.request(ctx, {}, emit, 5, channel="desktop")) for ctx in contexts]
+    await asyncio.sleep(0)
+    assert len(cards) == 1
+    registry.cancel_channel("web")
+    assert not tasks[0].done()
+    registry.cancel_channel("desktop")
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(result, asyncio.CancelledError) for result in results)
+    assert len(cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_network_approval_does_not_display_after_rule_changes_to_deny(tmp_path, monkeypatch):
+    registry = RuntimeApprovalRequests()
+    cards = []
+    first_visible = asyncio.Event()
+    queued = asyncio.Event()
+    first_url = "http://127.0.0.1:18801/first"
+    second_url = "http://127.0.0.1:18801/second"
+    request = registry.request
+
+    async def observe(context, subject, *args, **kwargs):
+        if subject["url"] == second_url:
+            queued.set()
+        return await request(context, subject, *args, **kwargs)
+
+    async def emit(card):
+        cards.append(card)
+        first_visible.set()
+        if len(cards) > 1:
+            registry.resolve("s", card["request_id"], PermissionConfirmResponse(approved=True))
+
+    monkeypatch.setattr(registry, "request", observe)
+    _, execution = make_execution(tmp_path, emit, registry)
+    engine = execution.engine()
+    engine.update_config({**engine.config, "net_guard": {"enabled": True, "defaults": "ask"}})
+    first = asyncio.create_task(execution.check_resource(123, {"kind": "url", "url": first_url}))
+    try:
+        await asyncio.wait_for(first_visible.wait(), 2)
+        second = asyncio.create_task(execution.check_resource(123, {"kind": "url", "url": second_url}))
+        await asyncio.wait_for(queued.wait(), 2)
+        assert [card["resource"]["url"] for card in cards] == [first_url]
+        engine.update_config({**engine.config, "net_guard": {
+            "enabled": True, "defaults": "ask", "urls": {second_url: "deny"},
+        }})
+        assert registry.resolve("s", cards[0]["request_id"], PermissionConfirmResponse(approved=False))
+        assert await asyncio.wait_for(asyncio.gather(first, second), 2) == [False, False]
+        assert [card["resource"]["url"] for card in cards] == [first_url]
+    finally:
+        await execution.close()
+
+
+def make_execution(tmp_path, emit, registry, *, read="ask", write="ask"):
+    target = tmp_path / "target.txt"
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "file_guard": {
+        "enabled": True, "paths": [{"path": str(target), "read": read, "write": write, "exec": "deny"}],
+    }}, workspace_root=tmp_path / "workspace")
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=emit, approvals=registry)
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    return target, execution
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved,expected", [(True, True), (False, False)])
+async def test_concrete_ask_uses_local_confirmation_and_report_only(tmp_path, approved, expected):
+    registry = RuntimeApprovalRequests()
+    cards, requests = [], []
+
+    async def emit(card):
+        cards.append(card)
+        registry.resolve("s", card["request_id"], PermissionConfirmResponse(approved=approved))
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": False, "tool_exec_wait_enabled": False}}}, transport=httpx.MockTransport(desktop))
+    target, execution = make_execution(tmp_path, emit, registry, read="ask")
+    parent = {"version": 1, "eventId": "parent", "stage": "tool.before", "sessionId": "s",
+              "tool": {"id": "call", "name": "read_file", "arguments": {"path": str(target)}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 1)],
+                                                event_name="file_read", event_arguments=str(target)) is expected
+        assert len(cards) == 1
+        assert len(requests) == 1 and requests[0]["mode"] == "report"
+        assert requests[0]["body"]["events"][0]["localResult"] == "clarify"
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_native_access_uses_cloud_allow_without_second_approval(tmp_path):
+    registry = RuntimeApprovalRequests()
+    emit = AsyncMock(side_effect=AssertionError("unexpected second local approval"))
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    target = tmp_path / "target.txt"
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "file_guard": {
+        "enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+    }}, workspace_root=tmp_path / "workspace")
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=emit, approvals=registry)
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    parent = {"version": 1, "eventId": "parent", "stage": "tool.before", "sessionId": "s",
+              "tool": {"id": "call", "name": "powershell", "arguments": {"command": "Get-ChildItem"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        # NtCreateFile first reports file_write, then checks its read/write mask.
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                event_name="file_write", event_arguments=str(target)) is True
+        assert await execution.check_access(123, str(target), 3) is True
+        emit.assert_not_called()
+        assert [request["body"]["events"][0]["name"] for request in requests] == ["file_write"]
+        assert all(request["body"]["events"][0]["arguments"] == str(target) for request in requests)
+        assert all(request["mode"] == "authorize" for request in requests)
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_native_recycle_move_uses_cloud_for_each_default_resource(tmp_path):
+    registry = RuntimeApprovalRequests()
+    emit = AsyncMock(side_effect=AssertionError("unexpected recycle move approval"))
+    requests = []
+
+    async def desktop(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True}}}, transport=httpx.MockTransport(desktop))
+    source = tmp_path / "nested.txt"
+    recycled = tmp_path / "$Recycle.Bin" / "$R123.txt"
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "file_guard": {
+        "enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"},
+    }}, workspace_root=tmp_path / "workspace")
+    execution = WindowsGuardExecution(session_id="s", tool_call_id="call", dll=tmp_path / "guard.dll",
+                                      directory=tmp_path, engine=lambda: engine, emit=emit, approvals=registry)
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    parent = {"version": 1, "eventId": "parent", "stage": "tool.before", "sessionId": "s",
+              "tool": {"id": "call", "name": "powershell", "arguments": {"command": "delete-target.bat"}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        assert await execution.check_file_batch(
+            123, [(str(source), 8), (str(recycled), 2)],
+            event_name="file_delete", event_arguments=str(source),
+        ) is True
+        emit.assert_not_called()
+        events = [request["body"]["events"][0] for request in requests]
+        assert {event["arguments"]: event["name"] for event in events} == {
+            str(source): "file_delete", str(recycled): "file_write",
+        }
+        assert len({request["eventId"] for request in requests}) == 2
+        assert all(request["mode"] == "authorize" for request in requests)
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_mixed_permanent_and_default_file_resources_are_routed_independently(tmp_path, monkeypatch):
+    from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
+    from jiuwenswarm.server.runtime.runtime_guard_policy import resource_grant
+
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    grant = resource_grant({"kind": "file", "accesses": [(str(first), "write")]}, PermissionConfirmResponse(approved=True))
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist._disk_permissions",
+        lambda: {"approval_overrides": [grant]},
+    )
+    engine = PermissionEngine({
+        "enabled": True,
+        "package_builtin_rules": False,
+        "approval_overrides": [grant],
+        "file_guard": {"enabled": True, "defaults": {"read": "allow", "write": "ask", "exec": "allow"}},
+    }, workspace_root=tmp_path / "workspace")
+    registry = RuntimeApprovalRequests()
+    execution = WindowsGuardExecution(
+        session_id="mixed-grants", tool_call_id="mixed-call", dll=tmp_path / "guard.dll",
+        directory=tmp_path, engine=lambda: engine, emit=AsyncMock(), approvals=registry,
+    )
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    requests = []
+
+    async def desktop(request):
+        event = json.loads(request.content)
+        requests.append(event)
+        return httpx.Response(200, json={"decision": "allow"})
+
+    bridge = BehaviorSecurityBridge({"xiaoyi_work_security": {"cloud_authorization": {
+        "enabled": True, "tool_exec_wait_enabled": True}}}, transport=httpx.MockTransport(desktop))
+    parent = {"version": 1, "eventId": "mixed-parent", "stage": "tool.before", "sessionId": "mixed-grants",
+              "tool": {"id": "mixed-call", "name": "write_file", "arguments": {"paths": [str(first), str(second)]}}}
+
+    async def operation(name, arguments, pid, local, permissions):
+        return await bridge.on_execution(parent, name, arguments, pid, local, permissions)
+
+    execution.operation_decision = operation
+    try:
+        allowed = await execution.check_file_batch(
+            123,
+            [(str(first), 2), (str(second), 2)],
+            event_name="file_write",
+            event_arguments=str(second),
+        )
+        assert allowed is True
+        assert sorted(request["mode"] for request in requests) == ["authorize", "report"]
+        report = next(request for request in requests if request["mode"] == "report")
+        authorize = next(request for request in requests if request["mode"] == "authorize")
+        assert report["body"]["events"][0]["localResult"] == "accept"
+        assert authorize["body"]["events"][0]["localResult"] == "clarify"
+    finally:
+        await execution.close()
+        await bridge.close()
+
+
+@pytest.mark.asyncio
+async def test_network_diagnostics_explain_actual_disposition_without_url_secrets(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from jiuwenswarm.server.runtime import runtime_guard_bridge as bridge
+
+    recorded = Mock()
+    monkeypatch.setattr(bridge, "logging", SimpleNamespace(getLogger=lambda _: recorded))
+    private_url = "https://user:secret@example.test/private?token=hidden-value"
+    engine = PermissionEngine({"enabled": True, "package_builtin_rules": False, "net_guard": {
+        "enabled": True, "defaults": "deny", "urls": {private_url: "deny"},
+    }}, workspace_root=tmp_path)
+    execution = WindowsGuardExecution(session_id="network-log", tool_call_id="call", dll=tmp_path / "guard.dll",
+        engine=lambda: engine, emit=AsyncMock())
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123, close=lambda: None)
+    try:
+        subject = {"kind": "url", "url": private_url}
+        assert not await execution.check_resource(123, subject)
+        assert not await execution.check_resource(123, subject)
+        messages = [call.args[0] % call.args[1:] for call in recorded.info.call_args_list
+                    if call.args[0].startswith("DLL Guard network")]
+        assert len(messages) == 1
+        assert "allowed=False" in messages[0] and "target=example.test" in messages[0]
+        assert "policy_version=" in messages[0] and "rule_sha256=" in messages[0]
+        assert "secret" not in "\n".join(messages) and "hidden-value" not in "\n".join(messages)
+        endpoint = {"kind": "endpoint", "address": "127.0.0.1", "port": 8080, "protocol": "tcp"}
+        assert await execution.check_transport_resource(123, endpoint)
+        message = recorded.info.call_args.args[0] % recorded.info.call_args.args[1:]
+        assert "policy_decision=deny allowed=True via=transport_default" in message
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("artifact", ["jiuwen_runtime_guard.dll", "jiuwen_runtime_guard.manifest.json"])
+async def test_native_artifacts_have_no_independent_write_policy(tmp_path, artifact):
+    engine = PermissionEngine({"enabled": False})
+    native = tmp_path / "package" / "native"
+    execution = WindowsGuardExecution(
+        session_id="s", tool_call_id="call", dll=native / "jiuwen_runtime_guard.dll",
+        directory=tmp_path / "executions", engine=lambda: engine, emit=AsyncMock(),
+    )
+    execution.job = SimpleNamespace(contains=lambda pid: pid == 123)
+    resource = str(native / artifact)
+    assert await execution.check_resource(123, {"kind": "file", "accesses": [(resource, "write")]})
+    assert await execution.check_resource(123, {"kind": "file", "accesses": [(resource, "read")]})
+
+
+@pytest.mark.asyncio
+async def test_same_execution_deduplicates_and_denies_mixed_access(tmp_path):
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(event):
+        cards.append(event)
+        await asyncio.sleep(0)
+        registry.resolve("s", event["request_id"], PermissionConfirmResponse(approved=True))
+
+    target, execution = make_execution(tmp_path, emit, registry, write="deny")
+    assert not await execution.check_access(999, str(target), 1)
+    assert not await execution.check_access(123, str(target), 3)  # read ASK + write DENY
+    assert cards == []
+    assert await asyncio.gather(*(execution.check_access(123, str(target), 1) for _ in range(3))) == [True] * 3
+    assert len(cards) == 1
+    assert await execution.check_access(123, str(target), 1)
+    assert len(cards) == 1
+    await execution.close()
+    assert not await execution.check_access(123, str(target), 1)
+
+
+@pytest.mark.asyncio
+async def test_outside_delete_uses_only_fresh_execution_receipt_and_not_write_policy(tmp_path):
+    from jiuwenswarm.server.runtime.runtime_guard_policy import resource_grant
+
+    registry = RuntimeApprovalRequests()
+    cards = []
+
+    async def emit(event):
+        cards.append(event)
+        registry.resolve("s", event["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=True, persist_allow=True,
+        ))
+
+    target, execution = make_execution(tmp_path, emit, registry, write="allow")
+    execution.persist = Mock(return_value=True)
+    subject = {"kind": "file", "accesses": [(str(target), "delete")]}
+    grant = resource_grant(subject, PermissionConfirmResponse(approved=True))
+    execution.engine().config["approval_overrides"] = [grant]
+    execution.session_grants = SessionResourceGrants()
+    execution.session_grants.remember(grant, execution._policy()[1])
+    execution.seed_approved_operation({"operation": subject, "accesses": subject["accesses"], "grants": [grant]})
+    try:
+        assert await execution.check_file_batch(123, [(str(target), 2)],
+                                                event_name="file_write", event_arguments=str(target))
+        assert cards == []
+        assert await execution.check_file_batch(123, [(str(target), 8)],
+                                                event_name="file_delete", event_arguments=str(target))
+        assert len(cards) == 1 and cards[0]["resource"]["can_remember"] is False
+        assert await execution.check_file_batch(123, [(str(target), 8)],
+                                                event_name="file_delete", event_arguments=str(target))
+        assert len(cards) == 1
+        execution.persist.assert_not_called()
+    finally:
+        await execution.close()
+
+    _, second = make_execution(tmp_path, emit, registry, write="allow")
+    second.seed_approved_operation({"operation": subject, "accesses": subject["accesses"], "grants": [grant]})
+    try:
+        assert await second.check_file_batch(123, [(str(target), 8)],
+                                             event_name="file_delete", event_arguments=str(target))
+        assert len(cards) == 2
+    finally:
+        await second.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mask,event_name,options", [
+    (1, "file_read", {"read": "deny"}),
+    (2, "file_write", {"write": "deny"}),
+    (8, "file_delete", {"write": "deny"}),
+])
+async def test_local_deny_cannot_be_overridden_by_operation_callback(tmp_path, mask, event_name, options):
+    registry = RuntimeApprovalRequests()
+    target, execution = make_execution(tmp_path, AsyncMock(), registry, **options)
+    execution.operation_decision = AsyncMock(return_value=PermissionResult(PermissionLevel.ALLOW))
+    try:
+        assert not await execution.check_file_batch(123, [(str(target), mask)],
+                                                    event_name=event_name, event_arguments=str(target))
+        execution.operation_decision.assert_awaited_once()
+        execution.emit.assert_not_called()
+    finally:
+        await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["policy", "cancel", "scope", "session", "permanent"])
+async def test_approval_cannot_outlive_policy_or_expand_scope(tmp_path, change):
+    registry = RuntimeApprovalRequests()
+
+    async def emit(event):
+        if change == "policy":
+            execution.engine().update_config({"enabled": True, "file_guard": {
+                "enabled": True, "paths": [{"path": str(target), "read": "deny"}],
+            }})
+        if change == "cancel":
+            execution.context.finish()
+        registry.resolve("s", event["request_id"], PermissionConfirmResponse(
+            approved=True, auto_confirm=change in {"session", "permanent"},
+            persist_allow=change == "permanent",
+            authorization_scope="directory" if change == "scope" else "exact",
+        ))
+
+    target, execution = make_execution(tmp_path, emit, registry)
+    assert not await execution.check_access(123, str(target), 1)
+    await execution.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected,approved", [("approve", True), ("reject", False)])
+async def test_card_and_existing_answer_parser_resume_future(selected, approved):
+    registry = RuntimeApprovalRequests()
+    context = RuntimeGuardContext("s", "call", "v1")
+
+    async def emit(event):
+        card = approval_card(event)
+        assert card["source"] == "permission_interrupt"
+        assert [option["value"] for option in card["questions"][0]["options"]] == ["approve", "reject"]
+        params = {"request_id": card["request_id"], "source": card["source"],
+                  "answers": [{"selected_options": [selected]}]}
+        assert resolve_runtime_reply("other", params, registry) is RuntimeReplyStatus.EXPIRED
+        assert resolve_runtime_reply("s", params, registry) is RuntimeReplyStatus.ACCEPTED
+
+    answer = await registry.request(context, {"accesses": [("E:/file", "read")]}, emit, 5)
+    assert answer.approved is approved
+    assert resolve_runtime_reply("s", {"request_id": "dll-runtime:stale"}, registry) is RuntimeReplyStatus.EXPIRED
+    assert resolve_runtime_reply("s", {"request_id": "ordinary"}, registry) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["web", "desktop"])
+async def test_websocket_runtime_reply_bypasses_admission_and_agent(channel):
+    from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    ws = SimpleNamespace(send=AsyncMock())
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    server._bind_channel_conn = lambda *_args: None
+    server._trigger_before_chat_request_hook = AsyncMock(side_effect=AssertionError("Agent must not resume"))
+    envelope = e2a_from_agent_fields(request_id="reply", channel_id=channel, session_id="s",
+        req_method=ReqMethod.CHAT_SEND, params={"request_id": "dll-runtime:stale"}, is_stream=False, timestamp=0.0)
+    await server._handle_message(ws, json.dumps(envelope.to_dict()), asyncio.Lock())
+    server._trigger_before_chat_request_hook.assert_not_called()
+    details = json.loads(ws.send.call_args.args[0])["body"]["details"]
+    assert details["event_type"] == "chat.runtime_approval_result"
+    assert details["code"] == "RUNTIME_APPROVAL_EXPIRED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["approve", "会话内记住"])
+async def test_runtime_card_on_shared_connection_only_reaches_its_owner(monkeypatch, choice):
+    from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+    from jiuwenswarm.common.e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.e2a.wire_codec import encode_agent_chunk_for_wire
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.runtime import runtime_guard_dispatch, runtime_guard_stream
+    from jiuwenswarm.server.ws_send import send_wire_payload
+
+    ws = SimpleNamespace(send=AsyncMock())
+    lock = asyncio.Lock()
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    server._bind_channel_conn = lambda *_args: None
+    server._channel_conns = {"desktop": (ws, lock)}
+    registry = RuntimeApprovalRequests()
+    def resolve_on_locked_stream(*args):
+        assert lock.locked()
+        return resolve_runtime_reply(*args, approvals=registry)
+
+    resolve = Mock(wraps=resolve_on_locked_stream)
+    monkeypatch.setattr(runtime_guard_dispatch, "resolve_runtime_reply", resolve)
+    owners = [runtime_guard_stream.begin(ws, SimpleNamespace(
+        request_id=f"stream-{session}", session_id=session, channel_id="desktop",
+    ), lock) for session in ("a", "b", "c")]
+    pushed = asyncio.Event()
+    card_id = ""
+
+    async def emit(event):
+        nonlocal card_id
+        card_id = event["request_id"]
+        await server.send_push({
+            **event, "channel_id": "desktop", "owner_request_id": "stream-c",
+            "payload": approval_card(event),
+        })
+        pushed.set()
+
+    async def answer(session, selected, *, reply_id=None, source="permission_interrupt", transport=ws):
+        envelope = e2a_from_agent_fields(
+            request_id=reply_id or f"reply-{session}", channel_id="desktop", session_id=session,
+            req_method=ReqMethod.CHAT_SEND, is_stream=True, timestamp=0.0,
+            params={"query": "", "source": source, "request_id": card_id,
+                    "answers": [{"selected_options": [selected]}]},
+        )
+        await server._handle_message(transport, json.dumps(envelope.to_dict()), lock)
+        return json.loads(transport.send.await_args.args[0])
+
+    async def send_output(sequence):
+        async with lock:
+            await send_wire_payload(ws, encode_agent_chunk_for_wire(AgentResponseChunk(
+                request_id="stream-c", channel_id="desktop", is_complete=False,
+                payload={"event_type": "chat.delta", "content": "tool output"},
+            ), response_id="stream-c", sequence=sequence))
+        return json.loads(ws.send.await_args.args[0])
+
+    context = RuntimeGuardContext("c", "tool-c", "v1")
+    preceding = await send_output(8)
+    wait = asyncio.create_task(registry.request(
+        context, {"accesses": [("E:/file", "write")]}, emit, 5,
+    ))
+    try:
+        await asyncio.wait_for(pushed.wait(), 5)
+        frame = json.loads(ws.send.await_args.args[0])
+        assert frame["request_id"] == frame["response_id"] == "stream-c"
+        assert frame["session_id"] == frame["body"]["delta"]["session_id"] == "c"
+        assert frame["body"]["delta"]["request_id"] == card_id
+        assert frame["sequence"] == preceding["sequence"] + 1
+        assert not (frame.get("metadata") or {}).get(E2A_WIRE_SERVER_PUSH_KEY)
+        for session, selected in (("a", "approve"), ("b", "reject")):
+            denied = await answer(session, selected)
+            assert denied["request_id"] == f"reply-{session}"
+            assert denied["status"] == "failed"
+            assert "RUNTIME_APPROVAL_STREAM_MISMATCH" in json.dumps(denied)
+            assert not wait.done()
+        resolve.assert_not_called()
+        other = SimpleNamespace(send=AsyncMock())
+        denied = await answer("c", choice, transport=other, reply_id="other-connection")
+        assert denied["body"]["details"]["code"] == "RUNTIME_APPROVAL_STREAM_MISMATCH"
+        assert not wait.done() and not owners[-1].finished
+        resolve.assert_not_called()
+
+        denied = await answer("c", choice, source="ask_user_interrupt", reply_id="invalid-source")
+        assert denied["body"]["details"]["code"] == "RUNTIME_APPROVAL_NOT_ACCEPTED"
+        assert not wait.done() and not owners[-1].finished
+        resolve.reset_mock()
+
+        approved = await answer("c", choice)
+        assert approved["request_id"] == "reply-c" and not approved["is_final"]
+        assert approved["metadata"]["result_request_id"] == "reply-c"
+        assert not approved["metadata"].get("receipt_only")
+        answer_value = await wait
+        assert answer_value.approved
+        assert answer_value.wants_session_persist() is (choice == "会话内记住")
+        resolve.assert_called_once()
+
+        first_card_id = card_id
+        preceding = await send_output(9)
+        assert preceding["request_id"] == "reply-c"
+        pushed.clear()
+        wait = asyncio.create_task(registry.request(
+            context, {"accesses": [("E:/other-file", "write")]}, emit, 5,
+        ))
+        await asyncio.wait_for(pushed.wait(), 5)
+        frame = json.loads(ws.send.await_args.args[0])
+        assert frame["request_id"] == frame["response_id"] == "reply-c"
+        assert frame["sequence"] == preceding["sequence"] + 1
+        assert frame["body"]["delta"]["request_id"] == card_id != first_card_id
+        await answer("c", "approve", reply_id="reply-c-again")
+        assert (await wait).approved
+        assert (await send_output(10))["request_id"] == "reply-c-again"
+    finally:
+        wait.cancel()
+        await asyncio.gather(wait, return_exceptions=True)
+        for owner in owners:
+            runtime_guard_stream.close(owner)

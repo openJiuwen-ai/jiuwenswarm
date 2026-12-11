@@ -16,7 +16,9 @@ import asyncio
 import json
 import os
 import re
+import sys
 import time
+import types
 
 import pytest
 import yaml
@@ -27,11 +29,13 @@ from jiuwenswarm.common.permission_profile import (
     normalize_permission_profile,
     permission_profile_config_patch,
     resolve_client_workspace,
+    resolve_permission_profile_rules,
     resolve_trusted_dirs,
     with_time_directive,
     with_workspace_directive,
 )
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
+from jiuwenswarm.common.security_runtime_views import compile_runtime_views
 from jiuwenswarm.gateway.channel_manager.im_platforms.xiaoyi.xiaoyi_connect import (
     XiaoyiChannel,
     XiaoyiChannelConfig,
@@ -157,14 +161,24 @@ def cfg_file(tmp_path, monkeypatch):
         "  permission_mode: normal\n"
         "  tools:\n"
         "    bash: allow\n"
+        "    write_file: deny\n"
         "  file_guard:\n"
         "    enabled: true\n"
         "    defaults:\n"
         "      read: allow\n"
         "      write: allow\n"
         "      exec: ask\n"
+        "    paths:\n"
+        "      - path: /private\n"
+        "        read: deny\n"
         "  rules:\n"
-        "    - id: keepme\n",
+        "    - id: keepme\n"
+        "  approval_overrides:\n"
+        "    - id: keep-approval\n"
+        "  soft_delete:\n"
+        "    enabled: true\n"
+        "    archive_dir: /trash\n"
+        "model: untouched\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(cfgmod, "CONFIG_YAML_PATH", path)
@@ -202,10 +216,78 @@ def test_permission_profile_config_patch():
     p = permission_profile_config_patch("default")
     assert p["enabled"] is True and p["permission_mode"] == "strict"
     assert p["tools"]["bash"] == "ask" and p["tools"]["mcp_free_search"] == "ask"
-    assert p["file_guard_rw"] == "ask"
+    assert (p["file_guard_read"], p["file_guard_write"], p["file_guard_exec"]) == ("ask", "ask", "allow")
+
+    p = permission_profile_config_patch("auto_approve")
+    assert p["enabled"] is True and p["permission_mode"] == "normal"
+    assert p["tools"]["bash"] == "allow" and p["tools"]["mcp_free_search"] == "allow"
+    assert (p["file_guard_read"], p["file_guard_write"], p["file_guard_exec"]) == ("allow", "ask", "allow")
+
     p = permission_profile_config_patch("full_access")
-    assert p["enabled"] is False and p["file_guard_rw"] == "allow"
+    assert p["enabled"] is False
+    assert (p["file_guard_read"], p["file_guard_write"], p["file_guard_exec"]) == ("allow", "allow", "allow")
     assert permission_profile_config_patch("garbage") is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        ("default", {"read": "ask", "write": "ask", "exec": "allow"}),
+        ("auto_approve", {"read": "allow", "write": "ask", "exec": "allow"}),
+        ("full_access", {"read": "allow", "write": "allow", "exec": "allow"}),
+    ],
+)
+def test_resolve_permission_profile_rules_uses_independent_file_guard_axes(monkeypatch, profile, expected):
+    monkeypatch.setattr("jiuwenswarm.common.permission_profile.current_permission_profile", lambda: profile)
+    original = {
+        "enabled": True,
+        "file_guard": {
+            "enabled": False,
+            "defaults": {"read": "deny", "write": "deny", "exec": "deny"},
+            "paths": [{"path": "/private", "read": "deny"}],
+        },
+    }
+    resolved = resolve_permission_profile_rules(original)
+    assert resolved["file_guard"]["defaults"] == expected
+    assert resolved["file_guard"]["enabled"] is False
+    assert resolved["file_guard"]["paths"] == [{"path": "/private", "read": "deny"}]
+    assert original["file_guard"]["defaults"] == {"read": "deny", "write": "deny", "exec": "deny"}
+    assert resolved["enabled"] is (profile != "full_access")
+
+
+def test_compile_runtime_views_uses_independent_file_guard_axes(monkeypatch):
+    # 本用例只验证档位覆盖；组合器及其可选产品默认清单与这里的三轴赋值无关。
+    product_defaults = types.ModuleType("jiuwenswarm.common.security_product_defaults")
+    product_defaults.selected_default_manifest = lambda *_args, **_kwargs: None
+    monkeypatch.setitem(sys.modules, product_defaults.__name__, product_defaults)
+
+    def fake_compose(configured, _sources, _revision, **_kwargs):
+        native = dict(configured.get("permissions", {}))
+        native["tools"] = dict(native.get("tools", {}))
+        native["composition"] = {"schema_version": 2}
+        return native
+
+    monkeypatch.setattr("jiuwenswarm.common.security_runtime_views.compose_candidate", fake_compose)
+    monkeypatch.setattr("jiuwenswarm.common.security_runtime_views.ensure_composition_supported", lambda _native: None)
+    views = compile_runtime_views(
+        {"permissions": {"file_guard": {"enabled": True}}},
+        {"user": {}, "cloud": {"policy_version": 1}, "builtin": {}},
+        "revision-1",
+    )["profiles"]
+    assert views["default"]["file_guard"]["defaults"] == {"read": "ask", "write": "ask", "exec": "allow"}
+    assert views["auto_approve"]["file_guard"]["defaults"] == {"read": "allow", "write": "ask", "exec": "allow"}
+    assert views["full_access"]["file_guard"]["defaults"] == {"read": "allow", "write": "allow", "exec": "allow"}
+    assert views["full_access"]["enabled"] is False
+
+
+def test_bundled_config_uses_auto_approve_file_guard_defaults():
+    package_dir = os.path.dirname(os.path.dirname(cfgmod.__file__))
+    resource = os.path.join(package_dir, "resources", "config.yaml")
+    with open(resource, encoding="utf-8") as stream:
+        config = yaml.safe_load(stream)
+    assert config["permissions"]["enabled"] is True
+    assert config["permissions"]["permission_mode"] == "normal"
+    assert config["permissions"]["file_guard"]["defaults"] == {"read": "allow", "write": "ask", "exec": "allow"}
 
 
 def test_resolve_client_workspace(workspace):
@@ -246,25 +328,72 @@ def test_with_time_directive():
 
 def test_update_permission_profile_in_config(cfg_file):
     overlay = cfg_file.with_name("config.user.yaml")
-    assert cfgmod.update_permission_profile_in_config("default") is True
-    assert not overlay.is_file()
-    system = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
-    assert system["permissions"]["enabled"] is True
-    assert system["permissions"]["permission_mode"] == "strict"
-    assert system["permissions"]["tools"]["bash"] == "ask"
-    assert system["permissions"]["tools"]["mcp_free_search"] == "ask"
-    assert system["permissions"]["file_guard"]["defaults"]["read"] == "ask"
-    assert system["permissions"]["rules"] == [{"id": "keepme"}]
-    assert system["permissions"]["file_guard"]["defaults"]["exec"] == "ask"
-    merged = cfgmod.get_config_raw()
-    assert merged["permissions"]["enabled"] is True
-    assert merged["permissions"]["permission_mode"] == "strict"
-    assert merged["permissions"]["rules"] == [{"id": "keepme"}]
-    assert merged["permissions"]["file_guard"]["defaults"]["exec"] == "ask"
-    assert cfgmod.update_permission_profile_in_config("默认权限") is False
-    assert cfgmod.update_permission_profile_in_config("完全访问权限") is True
-    assert yaml.safe_load(cfg_file.read_text(encoding="utf-8"))["permissions"]["enabled"] is False
+    cases = [
+        ("default", "默认权限", True, "strict", "ask", {"read": "ask", "write": "ask", "exec": "allow"}),
+        ("auto_approve", "替我审批", True, "normal", "allow", {"read": "allow", "write": "ask", "exec": "allow"}),
+        ("full_access", "完全访问权限", False, "normal", "allow", {"read": "allow", "write": "allow", "exec": "allow"}),
+    ]
+    for profile, alias, enabled, mode, tool_level, defaults in cases:
+        assert cfgmod.update_permission_profile_in_config(profile) is True
+        assert not overlay.is_file()
+        system = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
+        permissions = system["permissions"]
+        assert permissions["enabled"] is enabled
+        assert permissions["permission_mode"] == mode
+        assert permissions["tools"]["bash"] == tool_level
+        assert permissions["tools"]["mcp_free_search"] == tool_level
+        assert permissions["tools"]["write_file"] == "deny"
+        assert permissions["file_guard"]["enabled"] is True
+        assert permissions["file_guard"]["defaults"] == defaults
+        assert permissions["file_guard"]["paths"] == [{"path": "/private", "read": "deny"}]
+        assert permissions["rules"] == [{"id": "keepme"}]
+        assert permissions["approval_overrides"] == [{"id": "keep-approval"}]
+        assert permissions["soft_delete"] == {"enabled": True, "archive_dir": "/trash"}
+        assert system["model"] == "untouched"
+
+        merged = cfgmod.get_config_raw()
+        assert merged["permissions"]["enabled"] is enabled
+        assert merged["permissions"]["permission_mode"] == mode
+        assert merged["permissions"]["file_guard"]["defaults"] == defaults
+        assert merged["permissions"]["rules"] == [{"id": "keepme"}]
+
+        before = cfg_file.read_bytes()
+        assert cfgmod.update_permission_profile_in_config(alias) is False
+        assert cfg_file.read_bytes() == before
+
+    before = cfg_file.read_bytes()
     assert cfgmod.update_permission_profile_in_config("未识别") is False
+    assert cfg_file.read_bytes() == before
+
+
+def test_update_permission_profile_builds_missing_sections_and_preserves_config(cfg_file):
+    cfg_file.write_text(
+        "model: untouched\n"
+        "permissions:\n"
+        "  rules:\n"
+        "    - id: keepme\n"
+        "  approval_overrides:\n"
+        "    - id: keep-approval\n"
+        "  soft_delete:\n"
+        "    enabled: true\n"
+        "    archive_dir: /trash\n",
+        encoding="utf-8",
+    )
+    assert cfgmod.update_permission_profile_in_config("auto_approve") is True
+    system = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
+    permissions = system["permissions"]
+    assert permissions["enabled"] is True
+    assert permissions["permission_mode"] == "normal"
+    assert permissions["tools"]["bash"] == "allow"
+    assert permissions["file_guard"]["defaults"] == {"read": "allow", "write": "ask", "exec": "allow"}
+    assert permissions["rules"] == [{"id": "keepme"}]
+    assert permissions["approval_overrides"] == [{"id": "keep-approval"}]
+    assert permissions["soft_delete"] == {"enabled": True, "archive_dir": "/trash"}
+    assert system["model"] == "untouched"
+
+    before = cfg_file.read_bytes()
+    assert cfgmod.update_permission_profile_in_config("auto_approve") is False
+    assert cfg_file.read_bytes() == before
 
 
 # ------------------------------------------------------------------ 审批回复识别

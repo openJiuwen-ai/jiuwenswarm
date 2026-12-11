@@ -330,10 +330,9 @@ def _write_metadata_sync(
                     to_write = _merge_pin_fields(current, metadata)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("读取 metadata.json 置顶字段失败: %s", exc)
-        fpath.write_text(
-            json.dumps(to_write, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        from jiuwenswarm.common.config import dump_json_atomic
+
+        dump_json_atomic(fpath, to_write)
     return to_write
 
 
@@ -408,21 +407,21 @@ def _enqueue_write(
     注意: ``_write_metadata_sync`` 本身不更新缓存,缓存更新统一在此函数
     顶部完成,与异步路径行为一致,避免 ``init_session_metadata`` 污染缓存。
     """
-    # 立即更新缓存,确保后续读取能看到最新状态
+    # 同步写先落盘再更新缓存，失败时不得把未提交状态暴露给后续请求。
     if preserve_pin_fields:
         metadata = _merge_pin_fields_from_disk(session_id, metadata)
-    with _CACHE_LOCK:
-        _METADATA_CACHE[session_id] = metadata.copy()
     if sync_write:
         written = _write_metadata_sync(
             session_id,
             metadata,
             preserve_pin_fields=preserve_pin_fields,
         )
-        if preserve_pin_fields:
-            with _CACHE_LOCK:
-                _METADATA_CACHE[session_id] = written.copy()
+        with _CACHE_LOCK:
+            _METADATA_CACHE[session_id] = written.copy()
         return
+    # 异步写保持立即可见，由后台 worker 完成持久化。
+    with _CACHE_LOCK:
+        _METADATA_CACHE[session_id] = metadata.copy()
     _ensure_worker_started()
     try:
         _METADATA_QUEUE.put_nowait((session_id, metadata, preserve_pin_fields))
@@ -598,6 +597,8 @@ def update_session_metadata(
     expert_type: str | None = None,
     was_expert_type: str | None = None,
     last_expert_id: str | None = None,
+    permission_profile: str | None = None,
+    permission_round: dict[str, Any] | None = None,
 ) -> None:
     """更新会话元数据(异步写入,不阻塞调用方)
 
@@ -755,6 +756,13 @@ def update_session_metadata(
         # 非消息操作复用本函数而不腐蚀 last_message_at 语义)
         if touch_last_message_at:
             metadata["last_message_at"] = _current_timestamp()
+
+    if permission_profile is not None:
+        from jiuwenswarm.common.permission_invocation import explicit_permission_profile
+
+        metadata["permission_profile"] = explicit_permission_profile({"permission_profile": permission_profile})
+    if permission_round is not None:
+        metadata["permission_round"] = copy.deepcopy(permission_round)
 
     _enqueue_write(
         session_id,

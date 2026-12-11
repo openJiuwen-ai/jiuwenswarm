@@ -983,11 +983,19 @@ channels:
 #
 # 三种动作: allow / ask / deny
 # 小艺 Work 主进程行为接入。仅桌面声明支持该协议时生效。
-# 明确 allow/deny/ask 仅异步上报；未匹配时，开启则等待云端授权，关闭则沿用 permissions.defaults。
+# CP4/CP5 同步 authorize 只有明确结果才继续；本地 DENY 仅后台上报并阻断。
+# 超时、断网、非法响应、材料不完整或队列满均为 unavailable：工具不执行、实际操作无副作用。
+# CP5 本地 ASK 不会被云端 ACCEPT 直接放行；unavailable 不会转成确认卡。
+# CP6 输出审核 unavailable 时原输出不回流模型，只有明确 CLARIFY 才暂存并请求确认。
+# Skill 安装审核绑定完整材料哈希，unavailable 时不复制到生效目录。
 xiaoyi_work_security:
   cloud_authorization:
     enabled: true
+    # 旧 CP5 等待开关仅作配置兼容保留；七类实际事件始终按上述保守规则处理。
+    tool_exec_wait_enabled: false
     timeout_ms: 4000
+    # 仅在明确 REJECT 后选择是否强制收尾；unavailable 始终屏蔽原输出且不弹确认卡。
+    tool_output_force_finish: false
 
 permissions:
   enabled: true
@@ -1164,7 +1172,7 @@ permissions:
     enabled: true
     defaults:
       read: allow
-      write: allow
+      write: ask
       exec: allow
     workspace:
       read: allow

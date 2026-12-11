@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from typing import Any
 
 from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
@@ -109,7 +110,17 @@ async def _transport_send(ws: Any, data: str) -> None:
 
 
 async def send_wire_payload(ws: Any, wire: dict[str, Any]) -> bool:
-    """Send one bounded wire payload, replacing oversized data with an error."""
+    """Send bounded frames, including an active execution stream's reply bindings."""
+    streams = sys.modules.get("jiuwenswarm.server.runtime.runtime_guard_stream")
+    frames = streams.route(ws, wire) if streams is not None else [wire]
+    for frame in frames:
+        if not await send_wire_frame(ws, frame):
+            return False
+    return True
+
+
+async def send_wire_frame(ws: Any, wire: dict[str, Any]) -> bool:
+    """Send one already-addressed frame, replacing oversized data with an error."""
     trace_outbound(wire)
     serialized = json.dumps(wire, ensure_ascii=False)
     actual_bytes = len(serialized.encode("utf-8"))
