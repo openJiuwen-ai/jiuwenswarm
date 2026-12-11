@@ -346,7 +346,10 @@ class MethodRouter:
         page_idx = params.get("page_idx")
         # Query-string transports may keep an empty cursor key; it means "first
         # page", matching the execution-plane handler in server/handlers/session.py.
-        if isinstance(params.get("cursor"), str) and not str(params.get("cursor")).strip():
+        # A limit-only request without page_idx is also a first-page request.
+        if (
+            isinstance(params.get("cursor"), str) and not str(params.get("cursor")).strip()
+        ) or ("cursor" not in params and "limit" in params and page_idx is None):
             params = {**params, "cursor": None}
         cursor_protocol = "cursor" in params or (
             "limit" in params and page_idx is None
