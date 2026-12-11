@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-03
+最近一次修订日期：2026-12-11
 
 ## 边界与请求
 
@@ -65,6 +65,13 @@ HTTPS 入口由可信的同机前置代理传递协议；远程明文 HTTP 不�
 独立 HTTP/SDK Provider、记忆工具调用和 `sync_turn` 的超时与生命周期不受本代理改变。
 
 ## 身份与实例
+
+个人版 Local 连接的记忆入口由 AgentServer 直接签发本机 Operator 会话，不使用运行 Agent 的普通
+Provider 链接。会话绑定配置中的 `install_id` 与 `agent_id`，不接受前端自报目标；目标安装缺失时
+返回 `unavailable/portal_unavailable`。本机扫描、Agent 接入和记忆管理权限由 Memory 对该 Operator
+会话执行，聊天 Agent 不获得该会话凭据。AgentServer 登记该 Operator 服务的回环端口，浏览器仍通过
+Swarm Web 的同源代理访问；返回前移除 Memory 的 `tab=agents` 初始页签参数，使通用记忆入口默认进入
+概览。企业版、显式 HTTP 和 SDK 连接继续使用原 Provider 选择规则。
 
 个人版默认托管路径共用内置 Memory HTTP 服务；以下 Provider 选择规则适用于显式独立连接及企业版。
 

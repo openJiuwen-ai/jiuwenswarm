@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Same-origin browser transport for the personal managed Memory Portal."""
+"""Same-origin browser transport for the personal Memory Portal."""
 
 from __future__ import annotations
 
@@ -139,7 +139,7 @@ def dispatch_portal_proxy(handler: _SpaStaticHandler, *, same_origin: bool) -> b
         return True
     port = read_portal_port()
     if port is None:
-        _error(handler, 503, "portal_unavailable", "Managed Memory Portal is not running")
+        _error(handler, 503, "portal_unavailable", "Memory Portal is not running")
         return True
     _forward(handler, port, handler.path, API_TIMEOUT if api else PAGE_TIMEOUT)
     return True
