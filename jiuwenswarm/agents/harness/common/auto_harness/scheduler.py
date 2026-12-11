@@ -74,6 +74,7 @@ class Scheduler:
         """Build model cache from jiuwenswarm config.yaml (reuse interface_deep logic)."""
         try:
             from jiuwenswarm.common.config import get_config, get_default_models
+            from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
             # Use the same model building function as interface_deep
             from jiuwenswarm.server.runtime.agent_adapter.interface_deep import build_model_from_entry
 
@@ -81,7 +82,7 @@ class Scheduler:
 
             # Build from models.defaults list
             for entry in get_default_models(config):
-                mcc = entry.get("model_client_config") or {}
+                mcc = apply_global_model_stream_timeouts(entry.get("model_client_config") or {}, config)
                 model_name = mcc.get("model_name")
                 if not model_name:
                     continue
@@ -97,6 +98,7 @@ class Scheduler:
                     or react_config.get("model_client_config")
                     or {}
                 )
+                mcc = apply_global_model_stream_timeouts(mcc, config)
                 model_name = mcc.get("model_name") or react_config.get("model_name") or "gpt-4"
                 if "model_name" not in mcc:
                     mcc["model_name"] = model_name
