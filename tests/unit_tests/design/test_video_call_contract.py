@@ -100,7 +100,62 @@ def test_silent_clip_gets_silent_clause_and_practice_prompt_is_not_duplicated() 
     seeded = compose_practice_prompt(cfg=practice_cfg, graph={}, action="Sam pours tea.")
     assert seeded.lower().count("no ambient music bed") == 1
     sent_seeded = apply_wan_call_locks(seeded, cfg=practice_cfg, graph={})
-    assert sent_seeded.lower().count("no ambient music bed") == 1
+    assert sent_seeded == seeded
+    assert "clip_audio_clause" not in practice_cfg
+    assert apply_wan_call_locks(sent_seeded, cfg=practice_cfg, graph={}) == seeded
+
+
+def test_zh_and_silent_practice_prompt_reruns_never_split_inline_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+        compose_practice_prompt,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "zh",
+    )
+    zh_cfg = {"cast_names": ["小明"], "on_screen": ["小明"], "clip_action": "小明倒茶。"}
+    seeded_zh = compose_practice_prompt(cfg=zh_cfg, graph={}, action="小明倒茶。")
+    first = apply_wan_call_locks(seeded_zh, cfg=zh_cfg, graph={})
+    assert first == seeded_zh
+    assert "clip_audio_clause" not in zh_cfg
+    # Re-running with the stamped prompt must keep the exact original sentence intact.
+    second = apply_wan_call_locks(first, cfg=zh_cfg, graph={})
+    third = apply_wan_call_locks(second, cfg=zh_cfg, graph={})
+    assert second == seeded_zh
+    assert third == seeded_zh
+
+    # Even if a legacy config recorded the clause string, mid-sentence text is never stripped.
+    zh_cfg["clip_audio_clause"] = "不要配乐、不要背景音乐、不要氛围音床。"
+    assert apply_wan_call_locks(seeded_zh, cfg=zh_cfg, graph={}) == seeded_zh
+    assert "clip_audio_clause" not in zh_cfg
+
+    # Agent-authored standalone paragraph still strips cleanly when policy switches to silent.
+    agent_cfg: dict = {}
+    agent_first = apply_wan_call_locks("小明站在雨中。", cfg=agent_cfg, graph={})
+    assert agent_first == "小明站在雨中。\n\n不要配乐、不要背景音乐、不要氛围音床。"
+    agent_cfg["audio_policy"] = "silent"
+    agent_silent = apply_wan_call_locks(agent_first, cfg=agent_cfg, graph={})
+    assert agent_silent == "小明站在雨中。\n\n声音：静音，无对白、无音效、无音乐。"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: "en",
+    )
+    silent_practice_cfg = {
+        "cast_names": ["Sam"],
+        "on_screen": ["Sam"],
+        "clip_action": "Sam pours tea.",
+        "audio_policy": "silent",
+    }
+    seeded_silent = compose_practice_prompt(cfg=silent_practice_cfg, graph={}, action="Sam pours tea.")
+    first_silent = apply_wan_call_locks(seeded_silent, cfg=silent_practice_cfg, graph={})
+    second_silent = apply_wan_call_locks(first_silent, cfg=silent_practice_cfg, graph={})
+    assert first_silent == seeded_silent
+    assert second_silent == seeded_silent
+    assert "clip_audio_clause" not in silent_practice_cfg
 
 
 def test_user_toolbar_edit_is_not_appended_with_audio_clause() -> None:

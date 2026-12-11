@@ -57,12 +57,16 @@ def render_clip_audio_clause(
 
 
 def strip_clip_audio_clause(prompt: str, cfg: dict[str, Any]) -> str:
-    """``prompt`` without the clip audio clause this node's previous call appended."""
+    """``prompt`` without a standalone clip audio paragraph this node previously appended."""
     text = str(prompt or "").strip()
     previous = str(cfg.get(CLIP_AUDIO_CLAUSE_KEY) or "").strip()
-    if previous and previous in text:
-        text = text.replace(previous, "").strip()
-    return text
+    if not previous or not text:
+        return text
+    paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
+    kept = [part for part in paragraphs if part != previous]
+    if len(kept) == len(paragraphs):
+        return text
+    return "\n\n".join(kept)
 
 
 def append_clip_audio_clause(
@@ -75,11 +79,10 @@ def append_clip_audio_clause(
     """Append the deterministic no-music / silent clause idempotently (zero regex)."""
     text = strip_clip_audio_clause(prompt, cfg)
     clause = render_clip_audio_clause(cfg, graph, lang=lang)
+    if not clause or clause.casefold() in text.casefold():
+        cfg.pop(CLIP_AUDIO_CLAUSE_KEY, None)
+        return text
     cfg[CLIP_AUDIO_CLAUSE_KEY] = clause
-    if not clause:
-        return text
-    if clause.casefold() in text.casefold():
-        return text
     return f"{text}\n\n{clause}".strip()
 
 
