@@ -19574,6 +19574,11 @@ class JiuWenSwarmDeepAdapter:
                     payload={"event_type": "runtime.accepted", "request_id": request.request_id},
                     metadata=request.metadata,
                 )
+            logger.warning(
+                "[DeepAdapter] interaction attach rid=%s session_id=%s attach_streams=%s",
+                request.request_id, session_id,
+                interaction_stream is not None,
+            )
             async for chunk in interaction_stream:
                 terminal_failure = self._run_failure(chunk)
                 if terminal_failure is not None:
@@ -20627,6 +20632,10 @@ class JiuWenSwarmDeepAdapter:
         # deltas plus the terminal chat.final — see ``_assemble_run_answer``.
         run_answer_deltas: list[str] = []
         run_answer_final = ""
+        # BUG-1 取证：本 run 的 LLM 调用是否已开始。共享交互流 attach 后、本 run
+        # 自身 llm_call_start 之前到达的 chat.delta 属于旧 run 残留窗口——这是
+        # 串轮（R-088）泄漏点的直接判据。
+        own_llm_started = False
         # Deltas the client actually rendered (``output_suppressed`` chunks are
         # skipped by the frontend). The stream-end synthetic final carries their
         # join so a round whose terminal answer never re-sent its text (dropped
@@ -20657,7 +20666,19 @@ class JiuWenSwarmDeepAdapter:
             nonlocal had_assistant_output, had_tool_output, emitted_terminal_chat_final
             nonlocal run_answer_final, output_sequence
             nonlocal latest_extension_context_usage
+            nonlocal own_llm_started
             event_type = payload.get("event_type")
+            if event_type == "chat.llm_call_start":
+                own_llm_started = True
+                logger.warning(
+                    "[DeepAdapter] run llm_call_start rid=%s session_id=%s deltas_before=%d",
+                    rid, session_id, len(run_answer_deltas),
+                )
+            if event_type == "chat.input_received":
+                logger.warning(
+                    "[DeepAdapter] run input_received rid=%s payload_rid=%r own_llm_started=%s",
+                    rid, payload.get("request_id") or payload.get("rid"), own_llm_started,
+                )
             is_context_usage = event_type == "context.usage" and payload.get("session_id") == session_id
             is_primary_depth = payload.get("depth", 0) == 0 and not payload.get("parent_invocation_id")
             has_no_team_identity = not payload.get("member_name") and not payload.get("team_id")
@@ -20703,6 +20724,11 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(text, str) and text:
                     if event_type == "chat.delta":
                         run_answer_deltas.append(text)
+                        logger.warning(
+                            "[DeepAdapter] run delta append rid=%s own_llm_started=%s "
+                            "deltas=%d text=%r",
+                            rid, own_llm_started, len(run_answer_deltas), text[:40],
+                        )
                         if not payload.get("output_suppressed"):
                             visible_answer_deltas.append(text)
                     else:

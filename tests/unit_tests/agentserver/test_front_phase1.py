@@ -206,14 +206,19 @@ async def test_admission_rejects_when_runtime_fails(
 @pytest.mark.asyncio
 async def test_queue_overflow_reject_does_not_hold_admission_lock(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     send_started = asyncio.Event()
     send_release = asyncio.Event()
 
     async def _send(ws, payload) -> bool:
-        _ = ws, payload
-        send_started.set()
-        await send_release.wait()
+        _ = ws
+        if payload.get("response_kind") == "e2a.error":
+            send_started.set()
+            await send_release.wait()
         return True
 
     monkeypatch.setattr(
@@ -237,7 +242,7 @@ async def test_queue_overflow_reject_does_not_hold_admission_lock(
     readiness = Readiness()
     admission = ExecutionAdmission(readiness, queue_limit=1, wait_seconds=5.0)
     backend = _FakeBackend()
-    req = _request(ReqMethod.CHAT_SEND)
+    req = _request(ReqMethod.CHAT_SEND, session_id="queue-overflow-session")
 
     waiter = asyncio.create_task(admission.dispatch(object(), req, asyncio.Lock()))
     for _ in range(50):
@@ -257,6 +262,67 @@ async def test_queue_overflow_reject_does_not_hold_admission_lock(
 
     send_release.set()
     await asyncio.wait_for(rejecter, 1.0)
+
+
+@pytest.mark.asyncio
+async def test_worker_kill_without_execution_facts_settles_admission_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """无事实强杀窗口：kill 落在受理提交与 runtime 注册之间（实测 ~50ms）时
+    worker-owned 事实不存在，清算只能由 Front dispatch finally 完成——受理
+    必须结算为 interrupted(execution_not_started) 并推版本化 idle 帧。"""
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    sent: list[dict] = []
+
+    async def _send(ws, payload) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", _send)
+
+    class _DeadWorkerBackend:
+        # Supervisor EOF 清算把 dispatch future 以 WORKER_CLOSED 结算后，
+        # dispatch_parsed_request 正常返回（错误帧已由 Supervisor 发出）。
+        async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+            _ = ws, request, send_lock
+            return None
+
+        def attach_gateway_connection(self, ws, send_lock) -> None:
+            return None
+
+        async def on_gateway_disconnect(self, ws, remote) -> None:
+            return None
+
+    readiness = Readiness()
+    admission = ExecutionAdmission(readiness)
+    admission.attach_backend(_DeadWorkerBackend())
+    readiness.mark_agent_ready()
+    sid = "kill-window-session"
+
+    await admission.dispatch(object(), _request(ReqMethod.CHAT_SEND, session_id=sid), asyncio.Lock())
+
+    store = SessionExecutionStateStore()
+    projection = store.get(sid)
+    assert projection is not None
+    assert (projection.state, projection.reason) == ("interrupted", "execution_not_started")
+    assert projection.is_processing is False and projection.has_unfinished is False
+
+    status_frames = [w for w in sent if w.get("body", {}).get("event_type") == "chat.processing_status"]
+    # 受理 busy 帧 + 结算 idle 帧 + finally 里 committed_projection_publish
+    # 对同 revision 的幂等重发（客户端单调门下无害）。
+    assert len(status_frames) == 3
+    assert status_frames[0]["body"]["delta"]["is_processing"] is True
+    final = status_frames[-1]
+    assert final["body"]["delta"]["is_processing"] is False
+    assert final["body"]["delta"]["runtime_state_revision"] == projection.revision
+    assert final["session_id"] == sid
+    # 帧都在回放窗口：即使投递失败，恢复查询也能补发
+    replayed = admission._state_replay.replay(sid)
+    assert [w["body"]["delta"]["runtime_state_revision"] for w in replayed] == [1, projection.revision, projection.revision]
 
 
 def test_front_module_import_does_not_load_runtime() -> None:
@@ -958,6 +1024,44 @@ def test_attach_backend_does_not_mark_agent_ready() -> None:
 
 
 @pytest.mark.asyncio
+async def test_backend_rejects_before_runtime_claim_settles_admission(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    class _RejectingBackend:
+        async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+            _ = ws, request, send_lock
+
+    sent = []
+
+    async def capture(ws, wire):
+        _ = ws
+        sent.append(wire)
+        return True
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", capture)
+    readiness = Readiness()
+    readiness.mark_runtime_warming()
+    readiness.mark_agent_ready()
+    admission = ExecutionAdmission(readiness)
+    admission.attach_backend(_RejectingBackend())
+    request = _request(ReqMethod.CHAT_SEND)
+    request.session_id = "sess-1"
+
+    await admission.dispatch(object(), request, asyncio.Lock())
+
+    projection = SessionExecutionStateStore().get("sess-1")
+    assert projection is not None
+    assert projection.state == "interrupted"
+    assert projection.is_processing is False
+    assert sent[0]["body"]["delta"]["is_processing"] is True
+    assert sent[0]["metadata"]["runtime_state_revision"] < projection.revision
+    assert sent[-1]["metadata"]["runtime_state_revision"] == projection.revision
+    assert sent[-1]["body"]["delta"]["is_processing"] is False
+
+
+@pytest.mark.asyncio
 async def test_drain_rejects_new_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[object] = []
 
@@ -1070,7 +1174,12 @@ async def test_front_listen_marks_control_ready_within_budget() -> None:
 @pytest.mark.asyncio
 async def test_chat_cancel_drops_queued_execution(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     sent: list[object] = []
 
     async def _send(ws, payload) -> bool:
@@ -1097,12 +1206,25 @@ async def test_chat_cancel_drops_queued_execution(
     joined = " ".join(str(item) for item in sent)
     assert "REQUEST_CANCELLED" in joined
     assert "chat.interrupt_result" in joined
+    projection = SessionExecutionStateStore().get("sess-1")
+    assert projection is not None and projection.is_processing is False
+    assert projection.state == "cancelled"
+    assert any(
+        isinstance(frame, dict)
+        and frame.get("metadata", {}).get("runtime_state_revision") == projection.revision
+        and frame.get("body", {}).get("delta", {}).get("is_processing") is False
+        for frame in sent
+    )
 
 
 @pytest.mark.asyncio
 async def test_queued_stream_emits_runtime_warming(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
     sent: list[object] = []
 
     async def _send(ws, payload) -> bool:
@@ -1131,13 +1253,26 @@ async def test_queued_stream_emits_runtime_warming(
 class _RecoveryBackend:
     """Backend stub whose ``recover_from_failed`` mimics RuntimeSupervisor."""
 
+    _MAX_AUTO_ATTEMPTS = 2
+
     def __init__(self, readiness: Readiness, recovered: bool) -> None:
         self._readiness = readiness
         self._recovered = recovered
         self.recover_calls = 0
+        self.auto_recover_calls = 0
         self.dispatched: list[ReqMethod] = []
 
-    async def recover_from_failed(self) -> bool:
+    @property
+    def recovery_budget_exhausted(self) -> bool:
+        return self.auto_recover_calls >= self._MAX_AUTO_ATTEMPTS
+
+    async def recover_from_failed(
+        self, timeout: float = 90.0, operator_initiated: bool = True
+    ) -> bool:
+        if not operator_initiated:
+            if self.recovery_budget_exhausted:
+                return False
+            self.auto_recover_calls += 1
         self.recover_calls += 1
         if not self._recovered:
             return False
@@ -1201,3 +1336,121 @@ async def test_admission_reload_failed_recovery_still_rejects(
     assert sent
     assert "RUNTIME_FAILED" in str(sent[0])
     assert readiness.state is ReadinessState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_admission_work_request_auto_recovers_failed_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-185: a work request must drive the FAILED runtime restart, not just reload."""
+    readiness = Readiness()
+    admission = ExecutionAdmission(readiness, wait_seconds=0.05)
+    backend = _RecoveryBackend(readiness, recovered=True)
+    admission.attach_backend(backend)
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.admission.send_wire_payload", _send
+    )
+    readiness.mark_failed("worker killed under load")
+    chat = _request(ReqMethod.CHAT_SEND)
+    chat.session_id = "sess-r185"
+    await admission.dispatch(object(), chat, asyncio.Lock())
+    assert backend.auto_recover_calls == 1
+    assert readiness.state is ReadinessState.AGENT_READY
+    assert backend.dispatched == [ReqMethod.CHAT_SEND]
+
+
+@pytest.mark.asyncio
+async def test_admission_auto_recovery_budget_exhausted_rejects_with_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the per-episode budget, work requests fail fast with a recoverable error."""
+    readiness = Readiness()
+    admission = ExecutionAdmission(readiness, wait_seconds=0.05)
+    backend = _RecoveryBackend(readiness, recovered=False)
+    admission.attach_backend(backend)
+    sent: list[object] = []
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.front.admission.send_wire_payload", _send
+    )
+    readiness.mark_failed("worker keeps crashing")
+    for _ in range(2):
+        chat = _request(ReqMethod.CHAT_SEND)
+        chat.session_id = "sess-r185"
+        sent.clear()
+        await admission.dispatch(object(), chat, asyncio.Lock())
+    assert backend.auto_recover_calls == 2
+    assert readiness.state is ReadinessState.FAILED
+
+    # 预算耗尽后的第三次请求：不再调用恢复，快速失败并带恢复指引。
+    chat = _request(ReqMethod.CHAT_SEND)
+    chat.session_id = "sess-r185"
+    sent.clear()
+    await admission.dispatch(object(), chat, asyncio.Lock())
+    assert backend.auto_recover_calls == 2
+    assert "RUNTIME_FAILED" in str(sent[0])
+    assert "config reload" in str(sent[0])
+
+    # 运维显式重载不受预算限制，仍可恢复。
+    backend._recovered = True
+    await admission.dispatch(
+        object(), _request(ReqMethod.AGENT_RELOAD_CONFIG), asyncio.Lock()
+    )
+    assert readiness.state is ReadinessState.AGENT_READY
+
+
+@pytest.mark.asyncio
+async def test_committed_admission_survives_push_failure_and_recovery_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A lost self-produced state frame must not lose the committed state."""
+    import json
+
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+
+    async def _send(ws, payload) -> bool:
+        _ = ws
+        wire = payload if isinstance(payload, dict) else json.loads(payload)
+        if (wire.get("metadata") or {}).get("runtime_state_revision") is not None:
+            raise OSError("push window closed")
+        delivered.append(wire)
+        return True
+
+    monkeypatch.setattr("jiuwenswarm.server.front.admission.send_wire_payload", _send)
+
+    class _FakeBackend:
+        async def dispatch_parsed_request(self, ws, request, send_lock) -> None:
+            return None
+
+        def attach_gateway_connection(self, ws, send_lock) -> None:
+            return None
+
+        async def on_gateway_disconnect(self, ws, remote) -> None:
+            return None
+
+    readiness = Readiness()
+    admission = ExecutionAdmission(readiness, wait_seconds=0.05)
+    admission.attach_backend(_FakeBackend())
+    readiness.mark_agent_ready()
+    req = _request(ReqMethod.CHAT_SEND, session_id="push-loss-session")
+    await admission.dispatch(object(), req, asyncio.Lock())
+
+    projection = SessionExecutionStateStore().get("push-loss-session")
+    assert projection is not None and projection.revision >= 2
+    assert projection.state == "interrupted" and projection.is_processing is False
+    # Both self-produced pushes were lost; the durable projection is what a
+    # reconnecting client recovers from the authoritative snapshot.

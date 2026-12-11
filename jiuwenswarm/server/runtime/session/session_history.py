@@ -1104,17 +1104,17 @@ def _write_records_unfenced(path: Path, records: list[dict[str, Any]]) -> None:
         invalidate_snapshot_hint(sid)
 
 
-def _append_record_jsonl(path: Path, record: dict[str, Any]) -> None:
+def _append_record_jsonl(path: Path, record: dict[str, Any], *, durable: bool = False) -> None:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     sid = _managed_history_session_id(path)
     if sid is None:
-        return _append_record_unfenced(path, record)
+        return _append_record_unfenced(path, record, durable=durable)
     with lc.resource_lock("session", sid):
         lc.write_guard(sid)
-        return _append_record_unfenced(path, record)
+        return _append_record_unfenced(path, record, durable=durable)
 
 
-def _append_record_unfenced(path: Path, record: dict[str, Any]) -> None:
+def _append_record_unfenced(path: Path, record: dict[str, Any], *, durable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     sid = _managed_history_session_id(path)
     if sid is not None:
@@ -1125,6 +1125,11 @@ def _append_record_unfenced(path: Path, record: dict[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False))
         fh.write("\n")
+        if durable:
+            # A confirmed success-promise record must survive power loss, not
+            # merely process exit; match the execution projection's durability.
+            fh.flush()
+            os.fsync(fh.fileno())
     from jiuwenswarm.server.runtime.session.history_replay import note_history_append
 
     note_history_append(path, record, before)
@@ -1673,7 +1678,7 @@ def _write_item(
                 )
                 return
             if target_path.suffix.lower() == ".jsonl":
-                _append_record_jsonl(target_path, item)
+                _append_record_jsonl(target_path, item, durable=require_write)
             else:
                 records = _read_history(target_path)
                 records.append(item)
@@ -1694,7 +1699,7 @@ def _write_item(
         target_path = _ensure_jsonl_bootstrap(session_id)
         if _is_error_record(item) and _has_request_error(_iter_error_records(target_path), item):
             return
-        _append_record_jsonl(target_path, item)
+        _append_record_jsonl(target_path, item, durable=require_write)
 
 
 def _is_error_record(item: dict[str, Any]) -> bool:

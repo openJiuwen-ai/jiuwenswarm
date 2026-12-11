@@ -27,6 +27,32 @@ from jiuwenswarm.server.supervisor import identity
 from jiuwenswarm.server.worker import service, stub
 
 
+@pytest.mark.asyncio
+async def test_worker_runtime_lifecycle_commits_to_existing_session_resource(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
+    from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionExecutionState, SessionWorkKind
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    registry = SessionExecutionRegistry()
+    runtime = SimpleNamespace(_session_coordinator=SimpleNamespace(_registry=registry))
+    bridge = WorkerGatewayBridge(ConnHolder())
+    dispatcher = WorkerDispatcher(bridge)
+    await dispatcher.bind_runtime(runtime)
+    handle = SessionExecutionHandle(
+        execution_id="execution", session_id="session", request_id="request",
+        generation=1, work_kind=SessionWorkKind.CHAT_UNARY,
+    )
+    registry.register(handle)
+    registry.mark_running(handle)
+    registry.mark_terminal(handle, SessionExecutionState.SUCCEEDED)
+
+    stored = lifecycle.state("session", "session")["execution_state"]
+    assert stored["projection"]["revision"] == 3
+    assert stored["projection"]["is_processing"] is False
+    assert stored["executions"]["execution"]["owner_instance"] == bridge.events.instance
+
+
 def request(request_id="chat-1", *, user="owner", method=ReqMethod.CHAT_SEND):
     return AgentRequest(request_id=request_id, channel_id="web", user_id=user,
                         session_id="session-1", req_method=method, params={"query": "hello"},
@@ -41,6 +67,68 @@ class Connection:
     async def send(self, frame):
         self.frames.append(frame)
         self.sent.set()
+
+
+@pytest.mark.asyncio
+async def test_bridge_preserves_revision_of_a_delayed_terminal_frame(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    store = SessionExecutionStateStore()
+    for execution, rid in (("first", "chat-1"), ("second", "chat-2")):
+        for state in ("running", "succeeded"):
+            store.apply(session_id="session-1", execution_id=execution, request_id=rid,
+                        owner_instance="worker", state=state)
+    assert store.get("session-1").revision == 4
+
+    holder = ConnHolder()
+    conn = Connection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    bridge.events.register(request(), "dispatch")
+    wire = build_server_push_wire({
+        "request_id": "chat-1", "channel_id": "web", "session_id": "session-1",
+        "payload": {"event_type": "chat.processing_status", "is_processing": False,
+                    "is_complete": True, "runtime_state_revision": 2},
+        "metadata": {"runtime_state_revision": 2},
+    })
+    token = begin_request_dispatch("dispatch")
+    try:
+        await bridge.send(json.dumps(wire))
+    finally:
+        end_request_dispatch(token)
+    sent = conn.frames[0]["payload"]
+    assert sent["metadata"]["runtime_state_revision"] == 2
+    assert sent["body"]["delta"]["runtime_state_revision"] == 2
+
+
+@pytest.mark.asyncio
+async def test_worker_subscription_uses_committed_projection_at_replay_cut(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    projection = SessionExecutionStateStore().apply(
+        session_id="session-1", execution_id="execution", request_id="chat-1",
+        owner_instance="worker-1", state="succeeded",
+    )
+    holder = ConnHolder()
+    conn = Connection()
+    generation = holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    bridge.events.register(request(), "dispatch")
+    dispatcher = WorkerDispatcher(bridge)
+
+    await dispatcher._subscribe_locked(
+        {"query_id": "snapshot", "payload": dump_agent_request(request())}, conn, generation,
+    )
+
+    snapshot = conn.frames[0]["payload"]
+    assert snapshot["is_processing"] is False
+    assert snapshot["revision"] == projection.revision
+    assert snapshot["cursor"] == 0
 
 
 _SESSION_INSPECTION_REQUESTS = [
@@ -166,7 +254,7 @@ def test_cancel_with_legacy_request_id_param_retires_only_that_round() -> None:
 @pytest.mark.parametrize(
     "real_state", [None, "succeeded", "running", "waiting_for_input", "waiting_for_control", "queued"],
 )
-async def test_restored_session_queries_and_observers_do_not_create_work(real_state: str | None) -> None:
+async def test_restored_session_queries_and_observers_do_not_create_work(real_state: str | None, fact_store) -> None:
     from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionExecutionState, SessionWorkKind
 
     holder = ConnHolder()
@@ -186,6 +274,8 @@ async def test_restored_session_queries_and_observers_do_not_create_work(real_st
         bridge.events.register(replace(request(f"query-{index}", method=method), params=params), f"query-{index}")
     if real_state is not None:
         work = bridge.events.register(request("actual-work"), "actual-work")
+        fact_store.apply(session_id="session-1", execution_id="actual-work",
+                         request_id="actual-work", owner_instance="worker-test", state=real_state)
         if real_state != "queued":
             executions.append(SessionExecutionHandle(
                 execution_id="actual-work", session_id="session-1", request_id="actual-work", generation=1,
@@ -197,14 +287,13 @@ async def test_restored_session_queries_and_observers_do_not_create_work(real_st
     snapshot = conn.frames[-1]["payload"]
     expected_busy = real_state not in {None, "succeeded", "waiting_for_input"}
     assert snapshot["is_processing"] is expected_busy
-    assert bridge.events.snapshot(request())["is_processing"] is expected_busy
     assert len(snapshot["executions"]) == len(executions)
     assert all(bridge.events.records[f"observer-{index}"].active for index in range(3))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_running", [True, False])
-async def test_inspection_transport_cannot_hide_registered_background_execution(team_running: bool) -> None:
+async def test_inspection_transport_cannot_hide_registered_background_execution(team_running: bool, fact_store) -> None:
     """Team lifecycle, not a read RPC's context, owns actual background activity."""
     from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionExecutionState, SessionWorkKind
 
@@ -220,16 +309,14 @@ async def test_inspection_transport_cannot_hide_registered_background_execution(
         execution_id="background", session_id="session-1", request_id="background", root_request_id=query.request_id,
         generation=1, work_kind=SessionWorkKind.TEAM_BACKGROUND, state=SessionExecutionState.RUNNING,
     ).snapshot()
-    lifecycle = SimpleNamespace(is_running=Mock(return_value=team_running))
+    if team_running:
+        fact_store.apply(session_id="session-1", execution_id="background",
+                         request_id="background", owner_instance="worker-test", state="running")
     dispatcher._runtime = SimpleNamespace(
         get_session_snapshot=lambda _: SimpleNamespace(generation=1, executions=(execution,)),
-        _session_runtime_lifecycle=lifecycle,
     )
     await dispatcher._subscribe_locked({"payload": dump_agent_request(request())}, conn, generation)
     assert conn.frames[-1]["payload"]["is_processing"] is team_running
-    context = lifecycle.is_running.call_args.args[0]
-    assert context.session_id == query.session_id
-    assert context.generation == 1
 
 
 @pytest.mark.asyncio
@@ -410,7 +497,7 @@ async def test_resident_gateway_binding_keeps_mailbox_gated_until_runtime_ready(
 
 
 @pytest.mark.asyncio
-async def test_empty_execution_snapshot_does_not_hide_accepted_warming_work():
+async def test_empty_execution_snapshot_does_not_hide_accepted_warming_work(fact_store):
     holder = ConnHolder()
     conn = Connection()
     generation = holder.open_session(conn)
@@ -427,6 +514,10 @@ async def test_empty_execution_snapshot_does_not_hide_accepted_warming_work():
             return SimpleNamespace(executions=())
 
     await dispatcher.bind_runtime(Runtime())
+    # Production admissions commit before dispatching; the worker inherits
+    # the accepted fact instead of inferring busy from a warming handler.
+    fact_store.apply(session_id="session-1", execution_id="warming-admission",
+                     request_id="chat-1", owner_instance="front", state="accepted")
     await dispatcher.handle({"kind": KIND_REQUEST, "dispatch_id": "warming",
                              "payload": dump_agent_request(request())}, conn)
     await asyncio.sleep(0)
@@ -476,15 +567,34 @@ def test_replay_is_bounded_and_caller_isolated_with_terminal_snapshot():
     store.register(request(), "dispatch-1")
     store.register(request(user="other"), "dispatch-2")
     for i in range(3):
+        body = ({"event_type": "chat.processing_status", "is_processing": False,
+                 "is_complete": True, "content": str(i), "execution_id": "exec-1"}
+                if i == 2 else {"event_type": "chat.delta", "content": str(i),
+                                "execution_id": "exec-1"})
         store.append({"request_id": "chat-1", "is_stream": True,
-                      "body": {"event_type": "chat.final" if i == 2 else "chat.delta",
-                               "content": str(i), "execution_id": "exec-1"}}, "dispatch-1")
+                      "body": body}, "dispatch-1")
     store.finish("dispatch-1")
     snapshot = store.snapshot(request(), after=0)
     assert snapshot["history_required"] is True
     assert snapshot["dispatches"][0]["terminal"]["content"] == "2"
     assert len(store.replay(request(), after=0)) == 2
     assert store.replay(request(user="other"), after=0) == []
+
+
+def test_unrelated_session_eviction_does_not_create_replay_gap() -> None:
+    store = WorkerEventStore(max_events=2)
+    first = request("first")
+    second = replace(request("second"), session_id="session-2")
+    store.register(first, "first-dispatch")
+    store.register(second, "second-dispatch")
+    first_frame = store.append({"body": {"event_type": "chat.delta", "content": "first"}}, "first-dispatch")
+    for content in ("second-1", "second-2"):
+        store.append({"body": {"event_type": "chat.delta", "content": content}}, "second-dispatch")
+
+    snapshot = store.snapshot(second, after=first_frame["sequence"])
+    assert snapshot["history_required"] is False
+    assert snapshot["cursor"] == store.replay(second, after=0)[-1]["sequence"]
+    assert store.snapshot(first, after=0)["history_required"] is True
 
 
 @pytest.mark.parametrize("attach_only", [True, False, "true", None])
@@ -504,7 +614,7 @@ def test_passive_team_subscription_is_not_session_work(attach_only):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("real_state", [None, "succeeded", "running", "waiting_for_input", "queued"])
-async def test_resume_does_not_treat_attach_execution_as_busy(real_state):
+async def test_resume_does_not_treat_attach_execution_as_busy(real_state, fact_store):
     from jiuwenswarm.runtime.session.model import SessionExecutionHandle, SessionExecutionState, SessionWorkKind
 
     holder = ConnHolder()
@@ -524,6 +634,8 @@ async def test_resume_does_not_treat_attach_execution_as_busy(real_state):
     executions = [execution("observer", SessionExecutionState.WAITING_FOR_INPUT)]
     if real_state is not None:
         record = bridge.events.register(request("actual-work"), "actual-dispatch")
+        fact_store.apply(session_id="session-1", execution_id="actual-work",
+                         request_id="actual-work", owner_instance="worker-test", state=real_state)
         if real_state != "queued":
             executions.append(execution("actual-work", SessionExecutionState(real_state)))
             bridge.events.finish(record.dispatch_id)
@@ -623,10 +735,15 @@ def test_mailbox_push_and_execution_are_owned_by_target_session():
         snapshot = bridge.events.snapshot(target)
         assert snapshot["dispatches"][0]["execution_id"] == "target-execution"
         assert snapshot["dispatches"][0]["entered_at_ns"] is not None
-        assert not snapshot["is_processing"]
+        assert snapshot["is_processing"]
+        bridge.events.append({"request_id": target.request_id, "session_id": target.session_id,
+            "channel": "web", "metadata": {E2A_WIRE_SERVER_PUSH_KEY: True},
+            "body": {"event_type": "chat.processing_status", "is_processing": False,
+                     "is_complete": True}}, queued["dispatch_id"])
+        assert not bridge.events.snapshot(target)["is_processing"]
         assert frame["payload"]["session_id"] == target.session_id
         assert [row["payload"]["session_id"] for row in bridge.events.replay(target, after=0)] == [
-            "target-session", "target-session"]
+            "target-session", "target-session", "target-session"]
         assert bridge.events.replay(source, after=0) == []
         assert source_record.is_processing
         assert source_record.last_execution_id == ""
@@ -883,3 +1000,11 @@ async def test_resident_worker_startup_window_retries_without_spawning(monkeypat
     process.assert_not_called()
     connect.assert_awaited_once()
     assert 0 < connect.call_args.kwargs["timeout"] <= .5
+
+
+@pytest.fixture
+def fact_store(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+    return SessionExecutionStateStore()
