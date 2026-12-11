@@ -75,7 +75,7 @@ async def test_parallel_chats_keep_separate_logins_after_close(monkeypatch, tmp_
     for name in tuple(os.environ):
         if name.startswith(("BROWSER_", "PLAYWRIGHT_", "JIUWENSWARM_ELECTRON", "JIUWENSWARM_BROWSER_")):
             monkeypatch.delenv(name)
-    monkeypatch.setattr(session_browser, "get_domain_data_dir", lambda: root)
+    monkeypatch.setattr(session_browser, "get_user_workspace_dir", lambda: root)
     workspace = root / "original workspace"
     workspace.mkdir()
     allowed = workspace / "receipt.txt"

@@ -28,26 +28,24 @@ logger = logging.getLogger(__name__)
 
 
 def get_instances_yaml_path() -> Path:
-    """Return path to instances.yaml: ~/.jiuwenswarm/infra/instances.yaml.
+    """Return path to instances.yaml: ~/.jiuwenswarm/instances.yaml.
 
     机器级多实例注册表，按 ``JIUWENSWARM_HOME`` 定位，不随实例的
-    ``JIUWENSWARM_DATA_DIR`` 漂移——因此不走 ``get_infra_data_dir()``
+    ``JIUWENSWARM_DATA_DIR`` 漂移——因此不走 ``get_user_workspace_dir()``
     （那会落到当前实例数据根下，破坏注册表的全机唯一性）。
     """
-    return get_user_home() / ".jiuwenswarm" / "infra" / "instances.yaml"
+    return get_user_home() / ".jiuwenswarm" / "instances.yaml"
 
 
 def _legacy_instances_yaml_path(path: Path) -> Path | None:
-    """返回 *path* 对应的分区前注册表路径，无对应时返回 None。
+    """返回 *path* 对应的分区过渡期注册表路径，无对应时返回 None。
 
-    分区前注册表位于数据根：HOME/.jiuwenswarm/instances.yaml。
-    仅当 *path* 为分区后的规范位置（<root>/infra/instances.yaml）时存在对应关系。
+    分区过渡期注册表位于 HOME/.jiuwenswarm/infra/instances.yaml。
+    仅当 *path* 为规范位置（HOME/.jiuwenswarm/instances.yaml）时存在对应关系。
     """
-
-
-    if path.parent.name != "infra":
+    if path.parent.name != ".jiuwenswarm":
         return None
-    return path.parent.parent / "instances.yaml"
+    return path.parent / "infra" / "instances.yaml"
 
 
 def get_instances_dir() -> Path:
@@ -220,8 +218,8 @@ def load_instances_yaml() -> dict:
     """
     path = get_instances_yaml_path()
     if not path.exists():
-        # 分区迁移期兼容：新位置（infra/）优先，旧位置（数据根平铺）兜底读取；
-        # 写侧固定新位置，首次 update_instances_yaml 即把旧注册表搬运到位。
+        # 分区过渡期兼容：规范位置（数据根平铺）优先，过渡期 infra/ 位置兜底读取；
+        # 写侧固定规范位置，首次 update_instances_yaml 即把过渡期注册表搬运到位。
         legacy = _legacy_instances_yaml_path(path)
         if legacy is None or not legacy.exists():
             return {"instances": {}}

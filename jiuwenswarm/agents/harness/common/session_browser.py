@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from jiuwenswarm.agents.harness.common.electron_sideview import apply_session_sideview_target
 from jiuwenswarm.common.playwright_mcp_runtime import session_mcp_params
-from jiuwenswarm.common.utils import get_domain_data_dir
+from jiuwenswarm.common.utils import get_user_workspace_dir
 
 if TYPE_CHECKING:
     from openjiuwen.harness.tools.browser_move.playwright_runtime.config import RuntimeSettings
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def _sessions_root() -> Path:
-    return get_domain_data_dir().resolve() / ".browser-sessions"
+    return get_user_workspace_dir().resolve() / ".browser-sessions"
 
 
 def is_managed_session_key(name: str) -> bool:

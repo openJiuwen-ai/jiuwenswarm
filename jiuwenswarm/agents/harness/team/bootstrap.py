@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from jiuwenswarm.common.utils import get_domain_data_dir
+from jiuwenswarm.common.utils import get_user_workspace_dir
 
 
 def configure_agent_teams_home() -> None:
@@ -14,7 +14,7 @@ def configure_agent_teams_home() -> None:
     """
     from openjiuwen.agent_teams.paths import configure_openjiuwen_home
 
-    configure_openjiuwen_home(get_domain_data_dir())
+    configure_openjiuwen_home(get_user_workspace_dir())
     # Register installer only; Catalog/Launcher stay lazy until first org tool use.
     from jiuwenswarm.agents.harness.team.expert_org.wiring import (
         register_expert_adapter_installer,

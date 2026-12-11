@@ -59,8 +59,8 @@ PURPOSE_ASSET_EXPORT = "asset_export"
 def _get_secret_file_path() -> Path:
     workspace = os.getenv("JIUWENSWARM_WORKSPACE")
     if workspace:
-        return Path(workspace) / "infra" / "config" / _SECRET_FILE_NAME
-    return Path.home() / ".jiuwenswarm" / "infra" / "config" / _SECRET_FILE_NAME
+        return Path(workspace) / "config" / _SECRET_FILE_NAME
+    return Path.home() / ".jiuwenswarm" / "config" / _SECRET_FILE_NAME
 
 
 def _load_or_create_secret() -> str:

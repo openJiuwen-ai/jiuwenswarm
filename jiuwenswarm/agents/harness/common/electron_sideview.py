@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from jiuwenswarm.common.utils import get_domain_data_dir
+from jiuwenswarm.common.utils import get_user_workspace_dir
 
 if TYPE_CHECKING:
     from openjiuwen.harness.tools.browser_move.playwright_runtime.config import RuntimeSettings
@@ -70,11 +70,11 @@ def electron_browser_selected() -> bool:
 
 
 def electron_discovery_file_path() -> Path:
-    """Return the discovery file path under the domain zone (cross-pod visible).
+    """Return the discovery file path inside the shared jiuwenswarm data dir.
 
-    发现态随会话走，落 domain/runtime_state（与其他会话运行态同区）。
+    发现态随会话走，落数据根 runtime_state（与其他会话运行态同区）。
     """
-    return get_domain_data_dir() / "runtime_state" / DISCOVERY_FILE_NAME
+    return get_user_workspace_dir() / "runtime_state" / DISCOVERY_FILE_NAME
 
 
 def _pid_alive(pid: int) -> bool:

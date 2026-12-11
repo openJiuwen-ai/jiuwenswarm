@@ -63,7 +63,7 @@ def workspace_dir() -> Path:
 
 
 def infra_config_dir() -> Path:
-    """infra/config 分区（系统区）：clouddoc 状态文件落点。"""
+    """共享 config 目录：clouddoc 状态文件落点。"""
     if _infra_config_provider is not None:
         return _infra_config_provider()
     from jiuwenswarm.common.utils import get_config_dir
@@ -72,7 +72,7 @@ def infra_config_dir() -> Path:
 
 
 def agent_home_dir() -> Path:
-    """domain/agent 家目录（业务区）：旧版 clouddoc_state.json 位置。"""
+    """agent/ 家目录：旧版 clouddoc_state.json 位置。"""
     if _agent_home_provider is not None:
         return _agent_home_provider()
     from jiuwenswarm.common.utils import get_agent_home_dir

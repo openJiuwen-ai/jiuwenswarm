@@ -475,17 +475,6 @@ def get_user_workspace_dir() -> Path:
     return _workspace_base_dir
 
 
-def get_infra_data_dir() -> Path:
-    """System-data root for code restored with enterprise team mode.
-
-    Develop keeps one data root. Sockets, update files, and team-control
-    paths stay under the user workspace instead of an ``infra/`` partition.
-    """
-    return get_user_workspace_dir()
-
-
-
-
 # Cache for resolved paths
 _config_dir: Path | None = None
 _workspace_dir: Path | None = None
@@ -2058,9 +2047,9 @@ def get_gateway_config_dir(
     if override:
         path = Path(override).expanduser()
         if not path.is_absolute():
-            path = base / "infra" / "config" / path
+            path = base / "gateway" / "config" / path
         return path
-    return base / "infra" / "config"
+    return base / "gateway" / "config"
 
 
 def get_gateway_config_file() -> Path:
@@ -2162,17 +2151,6 @@ def get_default_project_session_workspace_dir(session_id: str | None = None) -> 
     workspace = base / safe_session
     workspace.mkdir(parents=True, exist_ok=True)
     return workspace
-
-
-def get_domain_data_dir() -> Path:
-    """Get the root directory that hosts user-owned business data.
-
-    Sessions, agent workspaces, tenant data and runtime-state snapshots are
-    derived from this root, so it is the parent of :func:`get_agent_root_dir`.
-    Personal edition resolves to the user workspace, enterprise edition to the
-    tenant workspace currently bound in ``TenantContext``.
-    """
-    return get_agent_root_dir().parent
 
 
 def get_agent_root_dir(tenant_key: str | None = None) -> Path:
