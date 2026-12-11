@@ -1055,8 +1055,10 @@ export function SkillPanel({
       // 进度由常驻 knowledge banner 展示，避免被广场安装等其它 toast 覆盖。
       setMessage(null);
       setMessageType(null);
+      let filePath = '';
+      // 仅在 RPC 确认终态后才由前端释放临时文档；超时/断连等未确认终态交给 Agent 侧与 TTL。
+      let rpcSettled = false;
       try {
-        let filePath = '';
         let link = '';
 
         if (params.file) {
@@ -1091,6 +1093,8 @@ export function SkillPanel({
         };
 
         let data = await doCreate();
+        // 收到响应（成功或失败）即确认终态，此后源文档不再被本链路使用。
+        rpcSettled = true;
         if (!data.success) {
           const skillName = data.skill_name || data.skill?.name || '';
           if (data.code === 'SKILL_ALREADY_EXISTS' || data.code === 'SKILL_IMPORT_OVERWRITE_REQUIRED') {
@@ -1110,6 +1114,13 @@ export function SkillPanel({
       } catch (error) {
         console.error(error);
         const code = (error as { code?: string } | null)?.code;
+        // 传输层与网关层不确定码意味着 RPC 未必到达终态：前端超时（REQUEST_*）、
+        // WS 断连（WS_*）、上下文切换（CONTEXT_CHANGED_*），以及网关等待 Agent
+        // 响应超时/断连下发的 AGENT_SERVER_TIMEOUT / AGENT_SERVER_CONNECTION_CLOSED
+        // （对齐 commitSessionMode UNCERTAIN_CODES 与 office-addin conversationModel
+        // 先例）。此时 Agent 静默任务可能仍在按路径读取源文档，不在前端释放，交给
+        // Agent 侧终态清理与 24h TTL 兜底；其余错误（含服务端错误响应、上传失败）视为已终态。
+        if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) rpcSettled = true;
         const payload = (error as { payload?: { skill_name?: string; code?: string } } | null)?.payload;
         const skillName = payload?.skill_name || '';
         if (
@@ -1127,6 +1138,10 @@ export function SkillPanel({
         }
         showErrorToast(error, 'skills.errors.importFailedHint');
       } finally {
+        // RPC 确认终态（收到响应，无论成败）后临时文档不再有保留价值；不等待释放请求，避免拖住 loading 态。
+        // 知识转技能没有“同名覆盖确认后复用同一路径重试”的流程，可安全释放；
+        // 超时/断连未确认终态时不在前端释放，避免删掉 Agent 静默任务仍在读取的源文档。
+        if (filePath && rpcSettled) void discardTempFile(filePath);
         let remaining = 0;
         setKnowledgeTaskCount((prev) => {
           remaining = Math.max(0, prev - 1);
@@ -1137,7 +1152,7 @@ export function SkillPanel({
         }
       }
     },
-    [uploadTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
+    [uploadTempFile, discardTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
   );
 
   const handleMarketplaceCategoryChange = useCallback(
