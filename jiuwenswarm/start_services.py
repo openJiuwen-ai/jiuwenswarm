@@ -44,7 +44,10 @@ from jiuwenswarm.common.utils import (
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
-from jiuwenswarm.common.python_process import resolve_python_command
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.instance_manager import (
     InstanceConfig,
     InstanceLock,
@@ -774,11 +777,11 @@ def _start_process(
             env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
-    if _is_python_service(name, cmd):
-        # Python is a console-subsystem executable on Windows.  Hide only the
-        # non-batch service children; their inherited stdout/stderr handles
-        # still point at the launcher's log file and their PIDs remain usable
-        # by the existing stop/identity flow.
+    if _is_python_service(name, cmd) and env.get(HEADLESS_PROCESS_ENV_VAR) == "1":
+        # The detached debug launcher has no console to inherit, so hide its
+        # Python children while preserving their redirected log handles. A
+        # foreground ``jiuwenswarm-start all`` keeps the console so Ctrl+C can
+        # reach the service shutdown handlers for graceful cleanup.
         return subprocess.Popen(
             cmd,
             cwd=str(cwd),

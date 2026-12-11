@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import sys
 
+HEADLESS_PROCESS_ENV_VAR = "JIUWENSWARM_HEADLESS"
+
 
 def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
@@ -47,4 +49,4 @@ def resolve_python_command(
     return [str(base), *resolved_command[1:]]
 
 
-__all__ = ["resolve_python_command"]
+__all__ = ["HEADLESS_PROCESS_ENV_VAR", "resolve_python_command"]

@@ -13,7 +13,10 @@ import time
 import uuid
 from pathlib import Path
 
-from jiuwenswarm.common.python_process import resolve_python_command
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 
 logger = logging.getLogger(__name__)
@@ -280,6 +283,7 @@ class WorkerProcess:
                 creation_kwargs = (
                     {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                     if os.name == "nt"
+                    and worker_env.get(HEADLESS_PROCESS_ENV_VAR) == "1"
                     else {}
                 )
                 self._proc = subprocess.Popen(
