@@ -25,6 +25,7 @@ from openjiuwen.core.runner.callback import AbortError
 
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     build_non_retryable_tool_result,
+    build_terminal_tool_result,
 )
 from jiuwenswarm.edition import is_enterprise
 
@@ -468,9 +469,11 @@ class SendFileToolkit:
                 missing_files,
             )
             msg_parts: list[str] = []
+            skipped_links: list[str] = []
             if skipped_files:
+                skipped_links = _format_skipped_file_links(skipped_files, route.session_id)
                 msg_parts.append("文件已在本次会话发送过，跳过重复投递。可直接使用以下链接下载：")
-                msg_parts.extend(_format_skipped_file_links(skipped_files, route.session_id))
+                msg_parts.extend(skipped_links)
             if missing_files:
                 msg_parts.append("以下文件不存在，未发送：")
                 for mf in missing_files:
@@ -481,8 +484,20 @@ class SendFileToolkit:
             # 统一失败标记：本轮没有任何文件被投递（且并非"全部为重复跳过"
             # 的良性情况）时，消费端必须能识别为失败。
             all_skipped = bool(skipped_files) and not missing_files
-            if not all_skipped:
-                result = "[ERROR]: " + result
+            if all_skipped:
+                # 终态语义：文件此前已在本次会话成功投递，重复调用不会带来新信息。
+                # 返回结构化终态结果，让模型明确停止重试，并让护栏识别重复循环。
+                message = "文件已在本次会话发送过，跳过重复投递。"
+                if size_warnings:
+                    message += (
+                        "\n"
+                        + "\n".join(size_warnings)
+                        + "\n如交付记账仍未完成，可再调用一次补记账；否则请直接输出最终总结。"
+                    )
+                else:
+                    message += "无需再次调用 send_file_to_user；请直接输出最终总结。"
+                return build_terminal_tool_result(message, links=skipped_links)
+            result = "[ERROR]: " + result
             return _append_size_warnings(result, size_warnings)
 
         logger.info(
