@@ -31,7 +31,9 @@ Applications send requests to Gateway's `POST /api/ag-ui/run` and receive text a
 
 Deploy an agent-gateway version that enables the AG-UI route by default and a JiuwenSwarm version that supports client tools and `execution.status`. The endpoint is available after deployment without any AG-UI environment variables. The server applies WebChannel authentication rules to determine the caller's identity and permissions.
 
-When Origin validation is disabled in the deployment configuration, the endpoint returns `Access-Control-Allow-Origin: *`. When validation is enabled, it does not return the wildcard `*`.
+Set `AGENT_GATEWAY_ENABLE_ORIGIN_CHECK=1` to enable Origin validation. The [JiuwenSwarm .env template](../../jiuwenswarm/resources/.env.template) enables it by default through the alias `JIUWENSWARM_ENABLE_ORIGIN_CHECK=1`. Set `AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS` (alias `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS`) to a comma-separated list of allowed app hostnames. The `none` entry allows requests without an `Origin` header.
+
+With validation disabled, the endpoint returns `Access-Control-Allow-Origin: *`. With validation enabled, responses to allowed cross-origin requests echo the request's `Origin` in `Access-Control-Allow-Origin` and include `Vary: Origin`. Allowed requests without an `Origin` header receive only `Vary: Origin` among those headers. Requests that fail Origin validation receive HTTP 403 (`ORIGIN_NOT_ALLOWED`).
 
 Gateway associates a host session with the authenticated identity and `threadId`. Keep the thread ID for subsequent requests and use a new `runId` for each run.
 
