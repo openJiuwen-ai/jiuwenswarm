@@ -150,3 +150,27 @@ def test_warns_with_routing_fields_before_raising(monkeypatch) -> None:
     assert "overlay_bound=False" in rendered
     assert "placeholder_key=True" in rendered
     assert "purpose=chat" in rendered
+
+
+def test_warns_with_span_context_session_id(monkeypatch) -> None:
+    """Production kwargs do not carry session_id; span_context must fill it."""
+    _patch_hook(monkeypatch)
+    _patch_overlay(monkeypatch, bound=False, headers=None)
+
+    from openjiuwen.extensions.observability import span_context
+
+    monkeypatch.setattr(span_context, "get_current_session_id", lambda: "sess-ctx")
+
+    warnings: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(
+        llm_sse_patch.logger,
+        "warning",
+        lambda msg, *args: warnings.append((str(msg), args)),
+    )
+
+    with pytest.raises(llm_sse_patch.ModelCredentialMissingError) as excinfo:
+        _run_guard(_FakeModelClient(), {"purpose": "chat"})
+
+    assert excinfo.value.session_id == "sess-ctx"
+    rendered = warnings[-1][0] % warnings[-1][1]
+    assert "session_id=sess-ctx" in rendered

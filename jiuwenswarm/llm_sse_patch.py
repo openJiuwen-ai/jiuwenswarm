@@ -309,6 +309,18 @@ def _current_request_id() -> str:
         return ""
 
 
+def _current_session_id() -> str:
+    """Best-effort session id from the same span context as request_id."""
+    try:
+        from openjiuwen.extensions.observability.span_context import (
+            get_current_session_id,
+        )
+
+        return str(get_current_session_id() or "")
+    except Exception:  # noqa: BLE001 - best-effort observability lookup
+        return ""
+
+
 def _header_authorization(headers: Any) -> tuple[str, str] | None:
     return _extract_authorization_header(headers if isinstance(headers, dict) else None)
 
@@ -359,7 +371,7 @@ def _guard_missing_maas_credential(
         return
 
     request_id = _current_request_id()
-    session_id = str(kwargs.get("session_id") or "").strip()
+    session_id = str(kwargs.get("session_id") or "").strip() or _current_session_id()
     purpose = _resolve_model_http_purpose(kwargs)
     host = (urlsplit(api_base).hostname or "") if api_base else ""
     logger.warning(
