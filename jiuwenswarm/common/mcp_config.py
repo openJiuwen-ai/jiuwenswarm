@@ -861,7 +861,7 @@ async def fill_mcp_tools_fallback(item: dict[str, Any], name: str) -> None:
         return
     try:
         config_entry = get_mcp_server_config(name)
-        if not config_entry or not bool(config_entry.get("enabled", True)):
+        if not config_entry or not coerce_config_bool(config_entry.get("enabled", True), False):
             return
         fetched = await fetch_mcp_tools_via_temp_connection(config_entry)
         if fetched:
