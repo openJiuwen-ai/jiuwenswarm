@@ -2804,6 +2804,8 @@
         "singleAgent": "Agent"
       },
       "permission": {
+        "teamProfileLabel": "Profile not recorded",
+        "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
         "automatic": "Smart Approval",

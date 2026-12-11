@@ -2804,6 +2804,8 @@
         "singleAgent": "单Agent模式"
       },
       "permission": {
+        "teamProfileLabel": "档位未记录",
+        "teamStatusOnly": "此团队暂不支持在此切换权限。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
         "automatic": "智能审批",
