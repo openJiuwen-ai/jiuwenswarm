@@ -11,6 +11,9 @@ import httpx
 import pytest
 
 from jiuwenswarm.server.runtime import jev_diagnostics, moa_retry, reference_diagnostics
+# Imported here so its first import, which _emit defers and which takes most of a second,
+# does not land inside the tens-of-milliseconds deadlines the JEV tests measure.
+from jiuwenswarm.server.runtime import moa_policy_evolution  # noqa: F401
 from jiuwenswarm.server.runtime.moa_progress import ProgressJevSystemOneClient, ReferenceProgressModel
 
 
