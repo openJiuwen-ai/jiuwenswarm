@@ -154,6 +154,23 @@ def test_state_connected_no_enabled_field_defaults_registered(tmp_path: Path) ->
         assert any(e["name"] == "baidu" for e in enabled_entries)
 
 
+def test_extract_treats_legacy_string_false_and_null_as_disabled(tmp_path: Path) -> None:
+    """Historical YAML values must not register: "false" and explicit null
+    both mean disabled, while a missing key keeps the default enabled."""
+    _write_config_yaml(tmp_path, [
+        {"name": "off-string", "transport": "sse", "url": "https://a", "enabled": "false"},
+        {"name": "off-null", "transport": "sse", "url": "https://b", "enabled": None},
+        {"name": "on-missing", "transport": "sse", "url": "https://c"},
+    ])
+    _write_state_json(tmp_path, {})
+    with patch.object(cfg_mod, "CONFIG_YAML_PATH", tmp_path / "config.yaml"), \
+         patch.object(common_utils, "get_workspace_dir", return_value=tmp_path), \
+         patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        from jiuwenswarm.common.mcp_config import extract_enabled_mcp_server_entries
+        names = [e["name"] for e in extract_enabled_mcp_server_entries()]
+    assert names == ["on-missing"]
+
+
 def test_state_overrides_config_yaml_on_name_conflict(tmp_path: Path) -> None:
     """During migration overlap, an MCP may exist in both config.yaml
     (stale) and state.json (authoritative). state.json wins on conflict."""
