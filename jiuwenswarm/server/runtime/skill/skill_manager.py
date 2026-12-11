@@ -7851,12 +7851,14 @@ class SkillManager:
             _log_rejected_name("skills.marketplace.remove", "marketplace", name, exc)
             return {"success": False, "detail": str(exc)}
 
-        # 未登记的源不触碰磁盘，避免删除同名但不受该接口管理的目录。
+        # Do not touch disk for an unregistered source; a same-named directory
+        # outside this API's control must survive.
         if not any(m.get("name") == name for m in self._get_marketplaces()):
             return {"success": False, "detail": f"marketplace 不存在: {name}"}
 
-        # 先删缓存，成功后再清账本：否则缓存删不掉时记录已被清，用户
-        # 没有任何入口重试清理。缓存目录不存在时不算失败。
+        # Remove the cache first and the ledger second. If the cache cannot be
+        # removed after the record is gone, the user has no entry point to retry.
+        # A missing cache directory is not a failure.
         cache_removed = False
         if bool(remove_cache):
             repo_dir = _safe_child_path(self._marketplace_dir, name, "marketplace")
@@ -10873,8 +10875,10 @@ class SkillManager:
         任一时刻磁盘上是完整版本。临时名带随机后缀避免并发写碰撞，失败时
         清理残留。
 
-        返回写入是否成功：用户可见的写操作（启停、marketplace 增删、装安装
-        记录）应检查此返回值，避免“提示成功但重启后状态回退”。
+        Returns:
+            Whether the write reached disk. User-visible mutations (toggle,
+            marketplace add/remove, ledger updates) must check this to avoid
+            reporting success while the state would revert after restart.
         """
         if not getattr(self, "_persist_skills_state", True):
             return True
