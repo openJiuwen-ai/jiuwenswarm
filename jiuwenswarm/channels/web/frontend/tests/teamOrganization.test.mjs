@@ -60,6 +60,12 @@ const {
   isOrganizationOwnerStopped,
   expertProcessingSnapshot,
   MemberToolEventProjector,
+  ProcessListCard,
+  AgentDetailModal,
+  buildProcessItems,
+  memberToolResultFields,
+  resolveMemberToolOwner,
+  normalizeToolResultPayload,
 } = await import('../node_modules/.cache/team-organization/organization.mjs');
 
 test('child member tools populate isolated process panels without duplicating Owner or Leader events', async () => {
@@ -77,7 +83,20 @@ test('child member tools populate isolated process panels without duplicating Ow
   webClient.getState = () => 'disconnected';
   webClient.onStateChange = () => () => {};
   const root = createRoot(document.getElementById('root'));
-  function Probe() { useOrganizationEvents(); return null; }
+  function Probe() {
+    useOrganizationEvents();
+    const events = useSessionStore((store) => store.runtimes['session::expert']?.teamMemberExecutionEvents);
+    const items = buildProcessItems('solution_architect', [], [], [], events ?? [], (key) => key);
+    return React.createElement(React.Fragment, null,
+      React.createElement(ProcessListCard, { items, expandedIds: new Set(items.map(item => item.id)) }),
+      React.createElement(AgentDetailModal, {
+        agentName: 'solution_architect',
+        state: { activeKey: 'activity', sections: [{ key: 'activity', label: 'Activity', icon: '', accent: 'blue', activity: [] }] },
+        callRecordsSource: { sessionId: 'session::expert', memberId: 'solution_architect' },
+        onClose() {},
+      }),
+    );
+  }
   const payload = (team, member, id) => ({
     session_id: 'session', team_id: team, member_name: member, role: 'teammate',
     source: 'org_expert_background', request_id: 'round', timestamp: 1_700_000_000,
@@ -86,6 +105,15 @@ test('child member tools populate isolated process panels without duplicating Ow
   const emit = (event, value) => callbacks.get(event)({ payload: value });
   try {
     await act(async () => root.render(React.createElement(Probe)));
+    const reviewFrame = (member, metadata) => ({
+      ...payload('expert', member, 'shared-id'), tool_call: undefined,
+      tool_name: 'claim_task', tool_call_id: 'shared-id', reviewer_metadata: metadata,
+    });
+    const waiting = { reviewer_status: 'manual', decision_source: 'auto_reviewer' };
+    const denied = { final_reviewer_status: 'denied', decision_source: 'manual_approval' };
+    await act(async () => emit('chat.tool_update', reviewFrame('solution_architect', waiting)));
+    assert.equal(document.querySelectorAll('[data-testid="team-area-process-item"]').length, 0);
+    assert.equal(document.querySelector('[data-testid="team-area-swarmflow-detail-modal-call-records-count"]').textContent, '0');
     await act(async () => {
       emit('chat.tool_call', payload('expert', 'solution_architect', 'shared-id'));
       emit('chat.tool_call', payload('expert', 'solution_architect', 'shared-id'));
@@ -97,6 +125,11 @@ test('child member tools populate isolated process panels without duplicating Ow
           tool_name: 'claim_task', tool_call_id: 'shared-id', result: 'claimed', success: true,
         });
       }
+      emit('chat.tool_result', {
+        ...reviewFrame('solution_architect', denied), result: 'denied', success: false,
+      });
+      emit('chat.tool_update', reviewFrame('solution_architect', waiting));
+      emit('chat.tool_result', { ...reviewFrame('solution_architect', waiting), status: 'pending' });
       emit('chat.tool_call', { ...payload('expert', 'team_leader', 'leader-id'), role: 'leader' });
       emit('chat.tool_call', { ...payload('owner', 'owner-member', 'owner-id'), source: 'org_root_background' });
       emit('chat.tool_result', {
@@ -114,7 +147,17 @@ test('child member tools populate isolated process panels without duplicating Ow
     const call = events.find(event => event.member_id === 'solution_architect' && event.kind === 'tool_call');
     const result = events.find(event => event.kind === 'tool_result');
     assert.equal(call.tool_call_id, result.tool_call_id);
-    assert.equal(result.content, 'claimed');
+    assert.equal(result.tool_result.result, 'denied');
+    assert.equal(result.tool_result.reviewer.decision_source, 'manual_approval');
+    assert.equal(result.tool_result.success, false);
+    assert.equal(result.tool_result.pending, undefined);
+    const cards = document.querySelectorAll('[data-testid="chat-panel-auto-reviewer-details"]');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].querySelector('[data-testid="chat-panel-auto-reviewer-badge"]').getAttribute('data-variant'), 'denied');
+    const modal = document.querySelector('[data-testid="team-area-swarmflow-detail-modal"]');
+    await act(async () => modal.querySelector('[data-testid="team-area-swarmflow-detail-modal-call-records-header"]').click());
+    await act(async () => modal.querySelector('[data-testid="team-area-process-item-toggle"]').click());
+    assert.equal(modal.querySelector('[data-testid="chat-panel-auto-reviewer-badge"]').getAttribute('data-variant'), 'denied');
     assert.deepEqual(runtimes['session::other-child'].teamMemberExecutionEvents.map(event => event.member_id),
       ['researcher', 'researcher']);
     assert.equal(runtimes.session.teamMemberExecutionEvents.length, 0);
@@ -131,6 +174,64 @@ test('child member tools populate isolated process panels without duplicating Ow
     delete globalThis.window;
     delete globalThis.document;
   }
+});
+
+test('ordinary Team result callback merges review transitions that share the generic dedup key', () => {
+  const source = ts.createSourceFile('useWebSocket.ts',
+    readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  let callback;
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'webClient.on'
+        && node.arguments[0]?.text === 'chat.tool_result') {
+      callback = node.arguments[1].getText(source);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(callback);
+  const bindings = {
+    useSessionStore,
+    normalizeToolResultPayload,
+    memberToolResultFields,
+    resolveMemberToolOwner,
+    resolveEventSessionId: (payload) => payload.session_id,
+    shouldDropDuplicatedEvent: () => true,
+    eventTimestampMs: (payload) => payload.timestamp,
+    stableEventId: (...parts) => JSON.stringify(parts),
+    stringifyCompact: String,
+    isRecord: (value) => Boolean(value && typeof value === 'object'),
+    t: (key) => key,
+  };
+  const { outputText } = ts.transpileModule(`const callback = ${callback};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  });
+  const onResult = new Function(...Object.keys(bindings), `${outputText}\nreturn callback;`)(...Object.values(bindings));
+
+  const store = useSessionStore.getState();
+  const session = 'approval-dedupe';
+  store.ensureRuntime(session);
+  useSessionStore.setState((state) => ({
+    runtimes: { ...state.runtimes, [session]: { ...state.runtimes[session], mode: 'team' } },
+  }));
+  const send = (member_name, extras) => onResult({ payload: {
+    session_id: session, member_name, role: 'teammate', request_id: 'round', timestamp: 1_700_000_000_000,
+    tool_call_id: 'same-id', tool_name: 'bash', ...extras,
+  } });
+  const waiting = { status: 'pending', success: true, reviewer_metadata: { reviewer_status: 'manual' } };
+  send('worker', waiting);
+  send('worker', { success: false, reviewer_metadata: { final_reviewer_status: 'denied', decision_source: 'manual_approval' } });
+  send('worker', waiting);
+  send('worker', { success: true });
+  send('second', { success: true, reviewer_metadata: { final_reviewer_status: 'approved', decision_source: 'auto_reviewer' } });
+  const rows = store.getRuntime(session).teamMemberExecutionEvents;
+  assert.equal(rows.length, 2);
+  const worker = rows.find(item => item.member_id === 'worker');
+  assert.equal(worker.tool_result.reviewer.final_reviewer_status, 'denied');
+  assert.equal(worker.tool_result.success, false);
+  assert.equal(worker.tool_result.pending, undefined);
+  assert.equal(rows.find(item => item.member_id === 'second').tool_result.success, true);
+  assert.equal(resolveMemberToolOwner(rows, { request_id: 'round' }, 'same-id'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { role: 'leader' }, 'same-id'), undefined);
 });
 
 test('history restores member tools by Team and preserves legacy behavior when organization UI is disabled', () => {
