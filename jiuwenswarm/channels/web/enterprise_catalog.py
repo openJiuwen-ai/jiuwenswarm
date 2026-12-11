@@ -132,15 +132,13 @@ class Catalog:
         )
         self._has_publish_column: bool | None = None
 
-    def _agent_base_columns(self) -> tuple[Any, ...]:
+    def _agent_base_columns(self) -> list[Any]:
         """Columns available in both the old and new user-access view."""
-        agents = self.agents.c
-        return (
-            agents.cluster_id, agents.resource_id, agents.resource_name,
-            agents.match_expr, agents.enabled, agents.expires_at,
-            agents.ref_template_id, agents.upload_local_skill,
-            agents.allow_custom_connector,
-        )
+        return [
+            column
+            for name, column in self.agents.c.items()
+            if name != "allow_skill_publish"
+        ]
 
     async def _agent_has_publish_column(self, db: AsyncConnection) -> bool:
         """Detect the newer flag so an old Manager view keeps working.
