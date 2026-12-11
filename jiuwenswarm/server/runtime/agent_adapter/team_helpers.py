@@ -4620,8 +4620,13 @@ async def recover_interrupted_team(
         await session.pre_run()
         if read_team_namespace(session, recipe["team_name"]) is None:
             raise team_recovery.RecoveryAdmissionError("Original Team namespace is missing")
+        from jiuwenswarm.common.permission_mode import project_permission_profile
+
+        config = get_config()
+        profile = await resolve_team_permission_profile(session_id, manager, recipe["team_name"])
+        config = {**config, "permissions": project_permission_profile(config.get("permissions", {}), profile)}
         spec = await manager.get_swarm_enriched_team_spec(
-            session_id, mode=recipe["mode"], project_dir=recipe.get("project_dir"),
+            session_id, mode=recipe["mode"], project_dir=recipe.get("project_dir"), config_base=config,
             channel_id=channel_id, request_id=f"recovery-{record['token']}",
             request_metadata={"mode": recipe["mode"], "supports_user_interaction": True},
             agent_group_name=recipe.get("agent_group_name"),
@@ -4846,19 +4851,56 @@ async def _resume_team_smart_permission(request: Any, incoming: Any, manager: An
         raise
 
 
-async def _has_persisted_team_smart_rail(session_id: str, team_name: str) -> bool:
-    """Read the same per-Team spec that the SDK will restore for this session."""
-    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
 
-    checkpoint = create_agent_team_session(session_id=session_id)
-    await checkpoint.pre_run()
-    bucket = read_team_namespace(checkpoint, team_name) or {}
-    spec = bucket.get("spec") or {}
+    if spec.get("enable_permissions") is False:
+        return "full_access"
     leader_spec = (spec.get("agents") or {}).get("leader") or {}
-    return any(
+    if any(
         rail.get("type") == TEAM_PERMISSION and (rail.get("params") or {}).get("team_smart") is True
         for rail in leader_spec.get("rails") or ()
+    ):
+        return "automatic"
+    return "default"
+
+
+async def resolve_team_permission_profile(
+    session_id: str, manager: Any, team_name: str | None = None, *, bound_only: bool = False,
+) -> str | None:
+    """Use the existing Team binding before consulting the session's creation intent."""
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not session_id or is_enterprise():
+        return None
+    metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
+    bound_name = metadata.get("team_name")
+    if (bound_only and not bound_name) or (team_name and bound_name and team_name != bound_name):
+        return None
+    agent = manager.get_team_agent(session_id) if manager is not None else None
+    spec = getattr(agent, "spec", None)
+    if spec is not None and spec.team_name == (bound_name or team_name):
+        return _bound_spec_permission_profile(spec.model_dump())
+    if bound_name:
+        from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+
+        checkpoint = create_agent_team_session(session_id=session_id)
+        await checkpoint.pre_run()
+        bucket = read_team_namespace(checkpoint, bound_name) or {}
+        spec = bucket.get("spec")
+        return _bound_spec_permission_profile(spec) if isinstance(spec, dict) and spec else "default"
+    selection = metadata.get("permission_selection")
+    return selection.get("profile") if isinstance(selection, dict) else None
+
+
+async def read_bound_team_permission_profile(session_id: str, channel_id: str, team_name: str) -> str | None:
+    """Project the bound Team profile for Web snapshots, including a stopped runtime."""
+    from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+    if channel_id != "web":
+        return None
+    return await resolve_team_permission_profile(
+        session_id, get_existing_team_manager(), team_name, bound_only=True,
     )
 
 
@@ -4896,7 +4938,11 @@ async def process_team_message_stream(
     state = manager.get_smart_permission_session(session_id) if manager is not None else None
     query = None if attach_only else inputs.get("query")
     permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
+    from jiuwenswarm.common.permission_mode import project_permission_profile
+
     permissions = swarm_config.get_config().get("permissions", {})
+    profile = None if attach_only else await resolve_team_permission_profile(session_id, manager)
+    permissions = project_permission_profile(permissions, profile)
     original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
     fresh = (isinstance(original_user_turn, UserTurn)
              and original_user_turn.origin_kind == HOST_USER_ORIGIN_EXTERNAL)
@@ -4947,7 +4993,7 @@ async def process_team_message_stream(
             if (not_initialized and not manager.is_runtime_pending(session_id)
                     and not manager.is_runtime_active(session_id)):
                 team_name = get_session_metadata(session_id, cache_bust=True, enable_writeback=False).get("team_name")
-                if not team_name or await _has_persisted_team_smart_rail(session_id, team_name):
+                if not team_name or profile == "automatic":
                     if isinstance(execution, TeamExecutionContext):
                         manager.bind_generation(session_id, execution.session.generation)
                     state = manager.accept_smart_permission_turn(
@@ -5868,7 +5914,15 @@ async def _process_team_message_stream(
         from jiuwenswarm.server.runtime.a2ui.integration import use_enterprise_a2ui_config
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
+        from jiuwenswarm.common.permission_mode import project_permission_profile
+
         team_runtime_config = resolved_config.config
+        profile = await resolve_team_permission_profile(session_id, team_manager)
+        if profile is not None:
+            team_runtime_config = {
+                **team_runtime_config,
+                "permissions": project_permission_profile(team_runtime_config.get("permissions", {}), profile),
+            }
         # 企业版：Leader/Teammate 共用这份 Agent 快照。外层流式已经 begin 时只就地更新；
         # 个人版 use 返回 None，继续读进程 yaml。
         _a2ui_turn = use_enterprise_a2ui_config(team_runtime_config)
@@ -7824,6 +7878,10 @@ async def _consume_stream_with_query(
                         session_id=session_id,
                         channel_id=channel_id,
                     )
+                    if channel_id == "web":
+                        profile = await resolve_team_permission_profile(session_id, tm, ready_team_name)
+                        if profile is not None:
+                            parsed["team_permission_profile"] = profile
                     await ensure_monitor_handlers_for_active_runtime(
                         channel_id,
                         session_id,

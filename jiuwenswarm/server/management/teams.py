@@ -891,6 +891,7 @@ class TeamsManagement:
     ) -> None:
         host = self.host
         from jiuwenswarm.server.handlers.team import _snapshot_tasks, resolve_team_snapshot
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import read_bound_team_permission_profile
 
         params = request.params if isinstance(request.params, dict) else {}
         session_id = str(params.get("session_id") or request.session_id or "").strip()
@@ -940,6 +941,10 @@ class TeamsManagement:
                     "[AgentWebSocketServer] team.snapshot recovery state unavailable session_id=%s",
                     session_id, exc_info=True,
                 )
+        profile = await read_bound_team_permission_profile(session_id, channel_id, requested_team_name)
+        if profile is not None:
+            payload["team_permission_profile"] = profile
+
         members = payload.get("members") if isinstance(payload, dict) else []
         tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
         logger.info(

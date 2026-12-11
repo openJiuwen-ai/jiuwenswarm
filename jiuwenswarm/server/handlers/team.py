@@ -788,6 +788,13 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
         "runtime_available": runtime_available,
         "recovery_required": recovery_required,
     }
+
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import read_bound_team_permission_profile
+
+    profile = await read_bound_team_permission_profile(session_id, channel_id, requested_team_name)
+    if profile is not None:
+        payload["team_permission_profile"] = profile
+
     members = payload.get("members") if isinstance(payload, dict) else []
     tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
     logger.info(

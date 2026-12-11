@@ -1351,6 +1351,7 @@ class AgentManager:
         prewarm_eligible: bool = True,
         moa_enabled: bool = False,
         create_token: str | None = None,
+        permission_create_intent: tuple[str, str | None] | None = None,
         execution_profile: str = "default",
         role_instructions: str = "",
         npc_team: dict | None = None,
@@ -1368,6 +1369,8 @@ class AgentManager:
         # Session，避免为布尔开关复制预热槽。但它属于 session.create 的幂等
         # 身份，同一 create_token 不允许用不同值重试。
         create_signature = (key, bool(prewarm_eligible), bool(persist_session), bool(moa_enabled))
+        if permission_create_intent is not None:
+            create_signature += (permission_create_intent,)
         if npc_session:
             create_signature += ("npc_session",)
         if execution_profile != "default":

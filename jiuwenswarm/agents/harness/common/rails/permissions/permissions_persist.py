@@ -207,6 +207,7 @@ def persist_exact_permission_allow_rule(
     auto_mode: bool = False,
     validate_only: bool = False,
     raise_on_invalid: bool = False,
+    session_profile: str | None = None,
     expected_global_permissions: dict[str, Any] | None = None,
 ) -> bool:
     """Validate one approval and save its standard User or Session increment."""
@@ -231,6 +232,9 @@ def persist_exact_permission_allow_rule(
         with layers.permission_storage_lock(session_id):
             global_perms, user, session = layers.read_permission_layers_locked(session_id)
             if expected_global_permissions is not None:
+                from jiuwenswarm.common.permission_mode import project_permission_profile
+
+                global_perms = project_permission_profile(global_perms, session_profile)
                 from jiuwenswarm.common.config import resolve_env_vars
                 global_perms = resolve_env_vars(global_perms)
                 if not validate_only and global_perms != expected_global_permissions:
