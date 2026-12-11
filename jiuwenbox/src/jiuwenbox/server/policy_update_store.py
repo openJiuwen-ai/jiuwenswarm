@@ -4,9 +4,8 @@
 ``update_policy.yaml`` under ``JIUWENBOX_HOME`` stores a single, fully merged
 ``SecurityPolicy``. Each ``PUT /api/v1/policies`` with
 ``update_default_policy: true`` merges the request fragment into the in-memory
-default and overwrites this file. On startup, if the file exists it becomes
-the default policy; otherwise the base YAML from ``JIUWENBOX_POLICY_PATH`` /
-bundled default is used.
+default and overwrites this file. Process startup does not read it: the
+default policy is always ``JIUWENBOX_POLICY_PATH`` or the bundled YAML.
 """
 
 from __future__ import annotations
@@ -74,16 +73,15 @@ class PolicyUpdateStore:
         self._atomic_write(policy.model_dump(mode="json"))
 
     def resolve(self, base_policy: SecurityPolicy) -> SecurityPolicy:
-        """Prefer the stored merged policy; otherwise return ``base_policy``."""
+        """Return the stored policy when present, otherwise ``base_policy``.
+
+        ``SandboxManager`` does not call this at startup. Startup always uses
+        the policy file passed to the process.
+        """
         stored = self.load()
         if stored is None:
             return base_policy
-        logger.info(
-            "Loaded merged default policy from %s "
-            "(replaces JIUWENBOX_POLICY_PATH / bundled YAML wholesale; "
-            "delete this file and restart to revert to the base policy)",
-            self.path,
-        )
+        logger.info("Loaded merged default policy from %s", self.path)
         return stored
 
     def _atomic_write(self, document: Mapping[str, Any]) -> None:
