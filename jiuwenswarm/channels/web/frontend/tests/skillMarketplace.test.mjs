@@ -21,6 +21,7 @@ await i18next.use(initReactI18next).init({
 });
 const { MarketplaceView } = await import('../node_modules/.cache/skill-marketplace/MarketplaceView.mjs');
 const {
+  canPublishSkill,
   canUploadLocalSkill,
   groupMarketplaceSkills,
   isUploadedSkill,
@@ -110,7 +111,12 @@ test('企业版上传门禁：仅 Agent 模板显式开启时允许上传', () =
   assert.equal(canUploadLocalSkill(false, true), false);
 });
 
-test('企业版不展示技能发布入口，单机版用户技能仍可发布', () => {
+test('企业版发布门禁：仅 Agent 模板显式开启时展示发布入口，单机版用户技能仍可发布', () => {
+  assert.equal(canPublishSkill(true, true), true);
+  assert.equal(canPublishSkill(true, false), false);
+  assert.equal(canPublishSkill(true, undefined), false);
+  assert.equal(canPublishSkill(false, false), true);
+  assert.equal(canPublishSkill(false, undefined), true);
   const uploaded = { source_type: 'user', source: 'local', origin: 'file-api:upload' };
   const local = { source_type: 'user', source: 'local', origin: 'local:demo' };
   assert.equal(isUploadedSkill(uploaded), true);
@@ -118,6 +124,10 @@ test('企业版不展示技能发布入口，单机版用户技能仍可发布',
   assert.equal(shouldShowSkillPublish(uploaded, true), false);
   assert.equal(shouldShowSkillPublish(local, true), false);
   assert.equal(shouldShowSkillPublish({ source_type: 'builtin', source: 'builtin' }, true), false);
+  assert.equal(shouldShowSkillPublish(uploaded, true, true), true);
+  assert.equal(shouldShowSkillPublish(local, true, true), true);
+  assert.equal(shouldShowSkillPublish({ source_type: 'builtin', source: 'builtin' }, true, true), false);
+  assert.equal(shouldShowSkillPublish(uploaded, true, false), false);
   assert.equal(shouldShowSkillPublish(uploaded, false), true);
   assert.equal(shouldShowSkillPublish(local, false), true);
   assert.equal(shouldShowSkillPublish({ source_type: 'builtin', source: 'builtin' }, false), false);
