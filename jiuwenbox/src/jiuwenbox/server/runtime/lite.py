@@ -41,6 +41,7 @@ from jiuwenbox.enclio import (
     SandboxPolicy,
 )
 from jiuwenbox.models.policy import SecurityPolicy
+from jiuwenbox.supervisor.visible_proc import ensure_visible_proc
 from jiuwenbox.models.sandbox import (
     BackgroundExecResult,
     BackgroundJobStatus,
@@ -279,6 +280,9 @@ class LiteRuntime(RuntimeAdapter):
             state.cancel = ev
             state.inflight += 1
             try:
+                # Ubuntu 5.15 blocks bwrap's fresh proc mount when the
+                # container /proc carries runtime masks. Mirror process.py.
+                ensure_visible_proc()
                 result = await self._engine_for(sandbox_id).run(
                     self._policies[sandbox_id],
                     CommandRequest(
