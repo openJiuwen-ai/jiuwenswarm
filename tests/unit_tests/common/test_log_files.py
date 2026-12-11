@@ -76,8 +76,14 @@ def test_each_log_goes_to_its_own_file_and_no_other(log_files) -> None:
 def test_logs_are_not_created_directly_under_logs(log_files) -> None:
     names = sorted(path.name for path in paths.get_logs_dir().iterdir())
     assert "full.log" not in names
+    # server.log is the compatibility symlink to server/agent_server.log, not a log file.
+    allowed = {"gateway", "channel", "server", "link_inventory.txt"}
+    legacy_alias = paths.get_logs_dir() / "server.log"
+    if legacy_alias.is_symlink():
+        assert Path(os.readlink(legacy_alias)) == Path("server") / "agent_server.log"
+        allowed.add("server.log")
     # link_inventory.txt is not a log: it lists the compatibility links of the data directory.
-    assert names == [name for name in names if name in {"gateway", "channel", "server", "link_inventory.txt"}]
+    assert names == [name for name in names if name in allowed]
 
 
 def test_lines_use_the_format_shared_by_the_main_logs(log_files) -> None:
