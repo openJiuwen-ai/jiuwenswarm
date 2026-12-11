@@ -1333,7 +1333,8 @@ test('an existing Team keeps its selected profile while all choices are read-onl
   await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
     const storageKey = 'jiuwenswarm.teamPermissionSelection.' + sessionId;
-    localStorage.setItem(storageKey, 'automatic');
+    localStorage.setItem(storageKey, 'full_access');
+    props.boundTeamPermission = 'automatic';
     props.permissionProfile = 'full_access';
     try {
       await render();
@@ -2114,5 +2115,39 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
     assert.deepEqual(switches, [[sessionId, 'agent', 'team']]);
   } finally {
     chat.removeRuntime(sessionId);
+  }
+});
+
+
+test('an unresolved single-agent profile preserves an explicit default selection', async () => {
+  await mount({ profile: null }, async ({ saved }) => {
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'unknown');
+    await click(trigger);
+    const option = byId('chat-panel-permission-selector-option', 'default');
+    assert.equal(option.getAttribute('aria-checked'), 'false');
+    await click(option);
+    assert.deepEqual(saved, [{ permissions_profile: 'default' }]);
+  });
+});
+
+test('late session records preserve a confirmed permission profile and revision', () => {
+  const id = 'permission-revision-fixture';
+  const store = useSessionStore.getState();
+  const original = store.currentSession;
+  const record = { session_id: id, mode: 'agent' };
+  try {
+    store.setCurrentSession(record);
+    store.setSessionPermissionSelection(id, null);
+    store.setCurrentSession(record);
+    assert.equal(store.getRuntime(id).permissionSelection, null);
+    const latest = { profile: 'full_access', revision: 3 };
+    store.updateSession(id, { permission_selection: latest });
+    store.setCurrentSession({ ...record, permission_selection: { profile: 'default', revision: 2 } });
+    store.setSessionPermissionSelection(id, null);
+    assert.deepEqual(store.getRuntime(id).permissionSelection, latest);
+  } finally {
+    store.removeRuntime(id);
+    store.setCurrentSession(original);
   }
 });

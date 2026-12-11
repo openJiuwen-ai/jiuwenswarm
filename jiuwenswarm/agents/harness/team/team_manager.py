@@ -626,7 +626,9 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import project_permission_profile
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (
@@ -2550,6 +2552,8 @@ class TeamManager:
         if spec.dispatch_mode != "scheduled":
             # Session dispatch overrides must not revive a template leader goal.
             spec.leader.goal = None
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:

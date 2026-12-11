@@ -24,6 +24,7 @@ export interface SessionCreatePayload {
   workMode?: WorkMode | string;
   persist_session?: boolean;
   persistSession?: boolean;
+  permission_selection?: CreatedConversationSession['permission_selection'];
   session_equipment?: CreatedConversationSession['session_equipment'];
 }
 
@@ -33,6 +34,7 @@ export interface CreatedConversationSession {
   project_dir?: string;
   work_mode?: WorkMode;
   persist_session: boolean;
+  permission_selection?: import('../../types').PermissionSelection;
   session_equipment?: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] };
 }
 
@@ -105,6 +107,7 @@ function normalizeCreatedSession(payload: SessionCreatePayload): CreatedConversa
     project_dir: payload.project_dir ?? payload.projectDir,
     work_mode: normalizeWorkMode(payload.work_mode ?? payload.workMode),
     persist_session: (payload.persist_session ?? payload.persistSession) === true,
+    ...(payload.permission_selection ? { permission_selection: payload.permission_selection } : {}),
     ...(payload.session_equipment ? { session_equipment: payload.session_equipment } : {}),
   };
 }

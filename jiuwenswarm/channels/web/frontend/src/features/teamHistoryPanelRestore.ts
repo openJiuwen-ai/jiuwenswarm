@@ -1,3 +1,5 @@
+import { normalizeToolCallPayload, normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
+import { memberToolCallFields, memberToolResultFields } from './teamMemberToolEvents';
 import { webClient } from '../services/webClient';
 import i18n from '../i18n';
 import { isEnterprise } from '../edition';
@@ -625,6 +627,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            ...memberToolCallFields({ ...record, ...payload }, normalizeToolCallPayload(payload)),
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -643,6 +646,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            ...memberToolResultFields({ ...record, ...payload }, normalizeToolResultPayload(payload)),
           });
         } else if (eventType === 'chat.file') {
           const files = Array.isArray(payload.files)

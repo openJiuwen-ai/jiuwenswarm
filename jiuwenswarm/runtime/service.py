@@ -2674,6 +2674,10 @@ class AgentRuntime:
                 if request.is_stream
                 else SessionWorkKind.CHAT_UNARY
             )
+        if request.params.get("permission_selection") is not None and work_kind not in {
+            SessionWorkKind.SESSION_INPUT, SessionWorkKind.CHAT_STREAM,
+        }:
+            raise ValueError("permission_update_requires_external_input")
         if work_kind is not None:
             await self._ensure_session_registered(request)
             if work_kind is SessionWorkKind.CONTROL_INPUT:
@@ -3226,6 +3230,8 @@ class AgentRuntime:
         from jiuwenswarm.runtime.events import RuntimeEvent
         from jiuwenswarm.runtime.session_input import SessionInputRejectedError
 
+        if request.params.get("permission_selection") is not None:
+            raise SessionInputRejectedError("permission_session_busy:retry_after_settlement")
         manager = await self._get_request_manager(request)
         lookup = getattr(manager, "get_agent_for_session_nowait", None)
         agent = lookup(owner_channel, request.session_id) if callable(lookup) else None
@@ -3798,6 +3804,7 @@ class AgentRuntime:
                 code="MODE_UNKNOWN",
             )
         return {
+            **({"permission_selection": metadata["permission_selection"]} if "permission_selection" in metadata else {}),
             "mode": mode,
             "work_mode": metadata.get("work_mode"),
             "project_id": metadata.get("project_id"),

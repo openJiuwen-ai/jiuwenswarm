@@ -18,7 +18,13 @@ export * from '../features/workspace/projectTypes';
 export type ModelSelection =
   { type: 'model'; id: string; route_id?: never } | { type: 'model_group'; id: string; route_id?: string | null };
 
+export interface PermissionSelection {
+  profile: Permission;
+  revision: number;
+}
+
 export interface Session {
+  permission_selection?: PermissionSelection;
   type?: 'chat' | 'group_chat';
   /** Application NPC conversations are read-only in the Swarm chat surface. */
   npc_session?: boolean;

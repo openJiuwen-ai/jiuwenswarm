@@ -1,3 +1,4 @@
+import { executionToolKey, mergeMemberToolEvent } from '../features/teamMemberToolEvents';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -5,6 +6,7 @@
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
@@ -19,6 +21,8 @@ import {
 import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
+  type Permission,
+  type PermissionSelection,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -403,6 +407,22 @@ export function normalizeAgentMode(mode: unknown): AgentMode {
   return 'agent';
 }
 
+export function readSessionPermissionSelection(selection?: PermissionSelection): PermissionSelection | undefined {
+  if (!selection || !Number.isSafeInteger(selection.revision) || selection.revision < 0) return;
+  if (selection.profile === 'default' || selection.profile === 'automatic' || selection.profile === 'full_access') {
+    return selection;
+  }
+}
+
+function mergeSessionPermissionSelection(
+  saved: PermissionSelection | null | undefined,
+  incoming: PermissionSelection | null | undefined,
+): PermissionSelection | null | undefined {
+  const selection = readSessionPermissionSelection(incoming ?? undefined);
+  if (selection && (!saved || selection.revision > saved.revision)) return selection;
+  return saved === undefined && incoming === null ? null : saved;
+}
+
 function normalizeSession(session: Session): Session {
   return {
     ...session,
@@ -658,6 +678,11 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
+  tool_arguments?: unknown;
   files?: Array<{
     name: string;
     size?: number;
@@ -678,6 +703,8 @@ export interface AppMarketPreview {
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  teamPermissionProfile?: Permission;
+  permissionSelection?: PermissionSelection | null;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -905,6 +932,8 @@ interface SessionState {
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
+  setTeamPermissionProfile: (sessionId: string, profile: Permission) => void;
+  setSessionPermissionSelection: (sessionId: string, selection: PermissionSelection | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -1092,6 +1121,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextAgentGroupBinding = sessionGroupBinding || baseRuntime.agentGroupBinding;
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
+        permissionSelection: mergeSessionPermissionSelection(
+          baseRuntime.permissionSelection, normalizedSession.permission_selection,
+        ),
         mode: normalizedSession.mode || baseRuntime.mode,
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
@@ -1127,6 +1159,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    const selection = readSessionPermissionSelection(updates.permission_selection);
+    if (selection) get().setSessionPermissionSelection(sessionId, selection);
     const normalizedUpdates =
       Object.prototype.hasOwnProperty.call(updates, 'mode')
         ? { ...updates, mode: normalizeAgentMode((updates as { mode?: unknown }).mode) }
@@ -1881,6 +1915,29 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  setSessionPermissionSelection: (sessionId, selection) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const permissionSelection = mergeSessionPermissionSelection(runtime.permissionSelection, selection);
+      if (permissionSelection === runtime.permissionSelection) return state;
+      return {
+        runtimes: { ...state.runtimes, [sessionId]: { ...runtime, permissionSelection } },
+      };
+    });
+  },
+
+  setTeamPermissionProfile: (sessionId, profile) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, teamPermissionProfile: profile },
+        },
+      };
+    });
+  },
+
   setTeamLeaderIdentity: (sessionId, identity) => {
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
@@ -2243,15 +2300,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           },
         };
       }
+      const toolKey = executionToolKey(eventPatch);
       const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
+        (item) => item.id === event.id || (toolKey !== null && executionToolKey(item) === toolKey)
       );
       if (existingIndex >= 0) {
         const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
+        const existing = updatedEvents[existingIndex];
+        updatedEvents[existingIndex] = toolKey ? {
+          ...mergeMemberToolEvent(existing, eventPatch),
+          id: existing.id,
+          timestamp: eventPatch.tool_update_only ? existing.timestamp
+            : existing.tool_update_only ? eventPatch.timestamp
+              : Math.min(existing.timestamp || eventPatch.timestamp, eventPatch.timestamp),
+        } : { ...existing, ...eventPatch };
         return {
           runtimes: {
             ...state.runtimes,
