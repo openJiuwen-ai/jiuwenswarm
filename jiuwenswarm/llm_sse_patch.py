@@ -32,6 +32,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import importlib
 import json
 import logging
@@ -260,6 +262,287 @@ def _resolve_model_client_authorization(
             exc_info=True,
         )
         return None
+
+
+# ── 401 re-auth replay ────────────────────────────────────────────────────
+# 请求开始时的快照刷新（B_14 / !12249）解决的是“请求开始前就陈旧”的凭证；
+# 同一次 ReAct 运行内“首调成功、后续调用 401”不会经过请求入口，必须在模型
+# HTTP 出口捕获 401、从当前租户 tip 重读 Authorization、再重放本次请求一次。
+# 只在 MaaS 端点、且 live 凭证确实发生变化时重放；凭证没变时交给
+# NotifyingLLMRetryRail 的 auth_transient（2×5s/10s）处理瞬时网关拒绝。
+_AUTH_REAUTH_PATCH_APPLIED = False
+
+
+def _auth_fp_short(value: str | None) -> str:
+    """Return a short, non-reversible credential fingerprint for logs."""
+    text = str(value or "").strip()
+    if not text:
+        return "none"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _read_live_tip_authorization() -> tuple[str, str] | None:
+    """Read the Authorization currently pushed by the bound tenant tip.
+
+    Returns ``None`` when no task env overlay is bound (no request-scoped
+    credential source is available) or the tip carries no Authorization.
+    """
+    try:
+        from jiuwenswarm.common.local_env_config import (
+            is_task_env_overlay_bound,
+            read_default_headers_live,
+        )
+
+        if not is_task_env_overlay_bound():
+            return None
+        return _extract_authorization_header(read_default_headers_live())
+    except Exception:
+        logger.debug(
+            "[llm_sse_patch] live tip Authorization unavailable", exc_info=True
+        )
+        return None
+
+
+def _set_authorization_value(
+    headers: dict[str, Any],
+    key: str,
+    value: str,
+) -> None:
+    """Set Authorization before dropping case-variant duplicates.
+
+    Setting first keeps a concurrent model call from observing a header map
+    without Authorization between the delete and the set.
+    """
+    headers[key] = value
+    for existing in [
+        item for item in headers if item != key and str(item).lower() == "authorization"
+    ]:
+        del headers[existing]
+
+
+def _reauth_model_client_from_live_tip(client: Any) -> tuple[bool, str, str]:
+    """Re-point one model client's MaaS credential snapshot at the live tip.
+
+    Updates both layers the request path reads: ``model_client_config
+    .custom_headers`` (the per-call ``with_options(default_headers=...)``
+    source) and ``OpenAIModelClient._base_headers`` (the request-level
+    ``extra_headers`` source, which wins over default headers on the wire).
+    Returns ``(changed, old_fp, new_fp)``; fingerprints are SHA-256 prefixes.
+    """
+    mcc = getattr(client, "model_client_config", None)
+    if mcc is None:
+        return False, "", ""
+    api_base = str(getattr(mcc, "api_base", "") or "")
+    if not _is_huawei_maas_api_base(api_base):
+        return False, "", ""
+    live = _read_live_tip_authorization()
+    if live is None:
+        return False, "", ""
+    config_headers = getattr(mcc, "custom_headers", None)
+    if not isinstance(config_headers, dict):
+        return False, "", ""
+    current = _extract_authorization_header(config_headers)
+    if current is None:
+        return False, "none", _auth_fp_short(live[1])
+    if current[1] == live[1]:
+        fingerprint = _auth_fp_short(current[1])
+        return False, fingerprint, fingerprint
+
+    old_fp = _auth_fp_short(current[1])
+    new_fp = _auth_fp_short(live[1])
+    _set_authorization_value(config_headers, current[0], live[1])
+    base_headers = getattr(client, "_base_headers", None)
+    if isinstance(base_headers, dict):
+        base_current = _extract_authorization_header(base_headers)
+        base_key = base_current[0] if base_current is not None else current[0]
+        _set_authorization_value(base_headers, base_key, live[1])
+    logger.warning(
+        "[MODEL_CRED_REAUTH] refreshed model credential from live tip: "
+        "model=%s host=%s old_fp=%s new_fp=%s",
+        str(getattr(getattr(client, "model_config", None), "model_name", "") or "-"),
+        urlsplit(api_base).hostname or "-",
+        old_fp,
+        new_fp,
+    )
+    return True, old_fp, new_fp
+
+
+def _is_auth_401_exception(exc: BaseException | None) -> bool:
+    """Match ``AuthenticationError`` with status 401 anywhere in the cause chain.
+
+    Also accepts the wrapped-agent error text (``... AuthenticationError:
+    Error code: 401``) because agent-core wraps SDK errors in a
+    ``FrameworkError`` whose own type is not ``AuthenticationError``.
+    """
+    if exc is None:
+        return False
+    try:
+        from openai import AuthenticationError as _OpenAIAuthenticationError
+    except Exception:  # pragma: no cover - openai is a runtime dependency
+        _OpenAIAuthenticationError = None
+
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, asyncio.CancelledError):
+            return False
+        seen.add(id(current))
+        try:
+            status = getattr(current, "status_code", None)
+            if status is None:
+                status = getattr(current, "status", None)
+            is_401 = status == 401 or str(status) == "401"
+            type_name = type(current).__name__.lower()
+            is_auth_type = "authenticationerror" in type_name or (
+                _OpenAIAuthenticationError is not None
+                and isinstance(current, _OpenAIAuthenticationError)
+            )
+        except Exception:
+            # A broken exception object must not mask the original model error.
+            logger.debug("[llm_sse_patch] auth 401 inspection failed")
+            return False
+        if is_auth_type and is_401:
+            return True
+        current = current.__cause__ or current.__context__
+    message = str(exc or "").lower()
+    return "authenticationerror" in message and "error code: 401" in message
+
+
+def _is_platform_auth_401(exc: BaseException | None, client: Any) -> bool:
+    """Whether this exception is a 401 from the platform-managed MaaS gateway."""
+    mcc = getattr(client, "model_client_config", None)
+    api_base = str(getattr(mcc, "api_base", "") or "") if mcc is not None else ""
+    return _is_huawei_maas_api_base(api_base) and _is_auth_401_exception(exc)
+
+
+def _wrap_auth_reauth_on_class(
+    client_cls: Any,
+    method_names: tuple[str, ...] = ("invoke", "stream"),
+) -> list[str]:
+    """Wrap a model client's call/stream exits with one 401 re-auth replay.
+
+    Idempotent per class. Only the method names the class itself defines are
+    wrapped; inherited methods are covered by their defining class.
+    """
+    if getattr(client_cls, "auth_reauth_patch_applied", False):
+        return []
+
+    wrapped: list[str] = []
+    for name in method_names:
+        if name not in vars(client_cls):
+            continue
+        orig = getattr(client_cls, name, None)
+        if orig is None:
+            continue
+        if name == "stream":
+
+            async def _stream_with_auth_reauth(
+                self: Any, *args, _orig=orig, **kwargs
+            ):
+                yielded = False
+                try:
+                    async for chunk in _orig(self, *args, **kwargs):
+                        yielded = True
+                        yield chunk
+                    return
+                except Exception as exc:
+                    # A partial stream cannot be replayed without duplicating
+                    # output; only the clean pre-token boundary is safe.
+                    if yielded or not _is_platform_auth_401(exc, self):
+                        raise
+                    try:
+                        changed, old_fp, new_fp = _reauth_model_client_from_live_tip(
+                            self
+                        )
+                    except Exception:
+                        logger.warning(
+                            "[MODEL_CRED_REAUTH] credential refresh failed",
+                            exc_info=True,
+                        )
+                        raise exc from None
+                    if not changed:
+                        raise
+                    logger.warning(
+                        "[MODEL_CRED_REAUTH] replaying model stream after 401: "
+                        "old_fp=%s new_fp=%s",
+                        old_fp,
+                        new_fp,
+                    )
+                async for chunk in _orig(self, *args, **kwargs):
+                    yield chunk
+
+            setattr(client_cls, name, _stream_with_auth_reauth)
+        else:
+
+            async def _call_with_auth_reauth(
+                self: Any, *args, _orig=orig, **kwargs
+            ):
+                try:
+                    return await _orig(self, *args, **kwargs)
+                except Exception as exc:
+                    if not _is_platform_auth_401(exc, self):
+                        raise
+                    try:
+                        changed, old_fp, new_fp = _reauth_model_client_from_live_tip(
+                            self
+                        )
+                    except Exception:
+                        logger.warning(
+                            "[MODEL_CRED_REAUTH] credential refresh failed",
+                            exc_info=True,
+                        )
+                        raise exc from None
+                    if not changed:
+                        raise
+                    logger.warning(
+                        "[MODEL_CRED_REAUTH] replaying model call after 401: "
+                        "old_fp=%s new_fp=%s",
+                        old_fp,
+                        new_fp,
+                    )
+                    return await _orig(self, *args, **kwargs)
+
+            setattr(client_cls, name, _call_with_auth_reauth)
+        wrapped.append(name)
+
+    if wrapped:
+        setattr(client_cls, "auth_reauth_patch_applied", True)
+    return wrapped
+
+
+def apply_openai_auth_reauth_patch() -> None:
+    """Patch: replay a MaaS model call once after a 401 with a refreshed credential.
+
+    Applied to ``OpenAIModelClient``; subclasses that override ``invoke`` /
+    ``stream`` keep their own implementation and are not wrapped. The replay is
+    a no-op for third-party endpoints and for an unchanged live credential.
+    """
+    global _AUTH_REAUTH_PATCH_APPLIED
+    if _AUTH_REAUTH_PATCH_APPLIED:
+        return
+    try:
+        from openjiuwen.core.foundation.llm.model_clients.openai_model_client import (
+            OpenAIModelClient,
+        )
+    except Exception as exc:  # pragma: no cover - openjiuwen is a runtime dependency
+        logger.warning(
+            "[llm_sse_patch] auth re-auth replay patch skipped: %s", exc
+        )
+        return
+    methods = []
+    try:
+        methods = _wrap_auth_reauth_on_class(OpenAIModelClient, ("invoke", "stream"))
+    except Exception:
+        logger.warning(
+            "[llm_sse_patch] auth re-auth replay patch failed", exc_info=True
+        )
+        return
+    if methods:
+        _AUTH_REAUTH_PATCH_APPLIED = True
+        logger.info(
+            "[llm_sse_patch] auth re-auth replay patch applied: %s",
+            ",".join(methods),
+        )
 
 
 def apply_openai_auth_header_patch() -> None:
@@ -1151,4 +1434,5 @@ def apply_openai_sse_invoke_patch() -> None:
     apply_glm_tool_xml_sanitize_patch()
     apply_huawei_maas_span_id_patch()
     apply_openai_response_assembly_patch()
+    apply_openai_auth_reauth_patch()
     _PATCH_APPLIED = True
