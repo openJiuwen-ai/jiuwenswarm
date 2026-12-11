@@ -3623,11 +3623,6 @@ async def _apply_enterprise_runtime_ready_hooks(
             max_teammates = 0
             from jiuwenswarm.enterprise.edition import is_enterprise
 
-            # Capture UI/preference language while still under request bind;
-            # deferred exceed callbacks may run after memo reset. Do not use
-            # resolve_preferred_language(): the turn memo is query/session lock.
-            notice_language = _resolve_team_notice_language(request)
-
             # Personal edition keeps its historical guard behavior. The owner
             # fallback and platform member cap are enterprise-only.
             if is_enterprise():
@@ -3687,6 +3682,12 @@ async def _apply_enterprise_runtime_ready_hooks(
                             session_id,
                             runtime_team_name,
                         )
+            # Resolve notice language when the quota fires, from the current
+            # stream request (ui_language → preference). Do not capture the
+            # runtime_ready language: the same Team backend keeps the guard
+            # (_GUARD_ATTR short-circuits re-attach) and a later chat.send may
+            # switch UI language. Do not use resolve_preferred_language(): the
+            # turn memo is query/session lock.
             attach_teammate_limit_guard(
                 team_agent,
                 max_teammates=max_teammates,
@@ -3695,7 +3696,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                 on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                     channel_id,
                     session_id,
-                    language=notice_language,
+                    language=_resolve_team_notice_language(
+                        _TEAM_STREAM_REQUEST.get()
+                    ),
                     **kwargs,
                 ),
             )
@@ -3725,7 +3728,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                     on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                         channel_id,
                         session_id,
-                        language=notice_language,
+                        language=_resolve_team_notice_language(
+                            _TEAM_STREAM_REQUEST.get()
+                        ),
                         **kwargs,
                     ),
                 )
