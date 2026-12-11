@@ -92,7 +92,6 @@ generated: true
 | [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
-| [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/advanced-daily-report](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin-references-capabilities-advanced-daily-report) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/workswarm-app-builder](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin-references-capabilities-workswarm-app-builder) |
 | [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
@@ -205,6 +204,7 @@ generated: true
 | [B_20261118_1127_tui-env-atomic-write](jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md) | B | TUI 配置保存写回 .env 非原子且静默失败 | taozhenyu | 无独立 D：对齐上游 Web 路径既有原子写契约的小范围修复，无独立设计文档。 |
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261201_1112_debug-state-atomic-write](jiuwenswarm/B_20261201_1112_debug-state-atomic-write.md) | B | 调试服务状态文件采用先删除后重命名导致状态丢失 | openjiuwen_ai | 无独立 D：与 instance_manager.lock 的 PID 文件修复同构的局部缺陷修复，无独立设计文档。 |
+| [B_20261210_2120_debug-ptc-native-build](jiuwenswarm/B_20261210_2120_debug-ptc-native-build.md) | B | PTC-enabled debug startup builds and verifies the native V8 module | yangzequ | 无独立 D：No independent design; follow the native PTC build contract in scripts/build-ptc-v8.psm1. |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -950,14 +950,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261103_1433_npc-session-project](jiuwenswarm/extensions/app_market/npc-session-project.md) | B | 微缩生活岛 NPC 会话归属错误 | kdgmpw | 无独立 D：根据明确的故障修复要求落实既有项目绑定接口，无独立设计。 |
-
-<a id="module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin-references-capabilities-advanced-daily-report"></a>
-
-## jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/advanced-daily-report
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [B_20261119_1547_daily-report-todo-collection](jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/advanced-daily-report/B_20261119_1547_daily-report-todo-collection.md) | B | 日报技能的待办采集始终为空 | liujiayu75 | 无独立 D：采集路径与现行存储契约不一致导致的实现缺陷；按 workspace todo.json 契约修复，无独立设计。 |
 
 <a id="module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin-references-capabilities-workswarm-app-builder"></a>
 

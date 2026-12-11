@@ -378,7 +378,10 @@ def test_run_debug_happy_path(debug_root: Path, caplog: pytest.LogCaptureFixture
     assert executed[0] == ["/usr/bin/npm", "install"]
     assert executed[1] == ["/usr/bin/npm", "run", "build"]
     assert executed[2] == ["/usr/bin/uv", "sync"]
-    assert executed[3] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_service_command = debug_launcher.resolve_python_command(
+        [sys.executable, "-m", "jiuwenswarm.start_services", "all"], {}
+    )
+    assert executed[3] == expected_service_command
 
     # npm steps run inside the frontend project, uv sync at the repo root.
     assert calls[0][1] == str(debug_launcher.WEB_DEV_DIR)
@@ -462,7 +465,10 @@ def test_run_debug_skip_build_omits_npm_steps(debug_root: Path):
 
     executed = [cmd for cmd, _cwd in calls]
     assert executed[0] == ["/usr/bin/uv", "sync"]
-    assert executed[1] == [sys.executable, "-m", "jiuwenswarm.start_services", "all"]
+    expected_service_command = debug_launcher.resolve_python_command(
+        [sys.executable, "-m", "jiuwenswarm.start_services", "all"], {}
+    )
+    assert executed[1] == expected_service_command
     assert not any("npm" in part for cmd in executed for part in cmd)
     assert read_debug_state() is not None
 

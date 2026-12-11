@@ -44,6 +44,7 @@ from jiuwenswarm.common.utils import (
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
+from jiuwenswarm.common.python_process import resolve_python_command
 from jiuwenswarm.instance_manager import (
     InstanceConfig,
     InstanceLock,
@@ -735,9 +736,10 @@ def _start_process(
     import json
     from jiuwenswarm.dotenv_early import CLI_PORTS_ENV_FLAG
 
-    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env = os.environ.copy()
     _inherit_system_proxy(env)
+    cmd = resolve_python_command(cmd, env)
+    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env["JIUWENSWARM_START_CMD"] = json.dumps(sys.argv[:])
     # This process already completed the workspace migration (module import
     # time). app/web must not re-run it concurrently: on Windows the legacy
@@ -772,6 +774,17 @@ def _start_process(
             env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+    if _is_python_service(name, cmd):
+        # Python is a console-subsystem executable on Windows.  Hide only the
+        # non-batch service children; their inherited stdout/stderr handles
+        # still point at the launcher's log file and their PIDs remain usable
+        # by the existing stop/identity flow.
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     return subprocess.Popen(cmd, cwd=str(cwd), env=env)
 
 
@@ -782,6 +795,14 @@ _WINDOWS_BATCH_SERVICES = frozenset({"web-dev"})
 
 def _is_batch_service(name: str) -> bool:
     return sys.platform == "win32" and name in _WINDOWS_BATCH_SERVICES
+
+
+def _is_python_service(name: str, cmd: list[str]) -> bool:
+    """Return whether *cmd* is a non-batch Python child on Windows."""
+    if sys.platform != "win32" or _is_batch_service(name) or not cmd:
+        return False
+    executable = Path(str(cmd[0])).stem.casefold()
+    return executable in {"python", "python3", "py"}
 
 
 # Ctrl+C already reaches every process sharing the console, so first give the

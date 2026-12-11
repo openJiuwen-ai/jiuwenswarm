@@ -22,6 +22,7 @@ parse_dotenv_early("jiuwenswarm-app")
 # --- Now safe to import jiuwenswarm modules ---
 from jiuwenswarm.common.debug_dump import install_async_dump_handler
 from jiuwenswarm.common.process_supervision import SUPERVISOR_PID_ENV, supervise
+from jiuwenswarm.common.python_process import resolve_python_command
 from jiuwenswarm.common.system_plugin_recovery import (
     SystemPluginRecovery,
     begin_system_plugin_recovery_session,
@@ -168,12 +169,17 @@ def main() -> None:
         for key, value in child_env.items()
         if key != "JIUWENSWARM_GATEWAY_CONFIG_DIR"
     }
+    recovery_cmd = resolve_python_command(recovery_cmd, child_env)
+    agent_cmd = resolve_python_command(agent_cmd, agent_env)
+    gateway_cmd = resolve_python_command(gateway_cmd, gateway_env)
     _popen_kwargs: dict = {"env": child_env}
     if os.name != "nt":
         # Own process group per child so a crash respawn can killpg the dead
         # child's lingering descendants (see process_supervision). Ctrl-C and
         # SIGTERM still tear everything down through this supervisor's handlers.
         _popen_kwargs["start_new_session"] = True
+    else:
+        _popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     gateway_popen_kwargs = {**_popen_kwargs, "env": gateway_env}
     agent_popen_kwargs = {**_popen_kwargs, "env": agent_env}
 
