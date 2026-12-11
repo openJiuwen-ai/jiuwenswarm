@@ -311,6 +311,7 @@ generated: true
 | [F_20261203_1735_macos-hopper-manual-configuration](F_20261203_1735_macos-hopper-manual-configuration.md) | F | macOS Hopper 改为手动下载与配置 | xiaotian077 | 无独立 D：这是 REA 安装页局部行为调整，目标是移除 macOS 上不可控的 Hopper 自动下载，不引入跨模块架构变更。 |
 | [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261210_1135_eval-mode-assembly-trim](F_20261210_1135_eval-mode-assembly-trim.md) | F | 评测模式装配裁剪（复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY） | kdgmpw | 无独立 D：按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。 |
+| [F_20261210_2259_post_model_lock_wakeup](F_20261210_2259_post_model_lock_wakeup.md) | F | 会话文件锁唤醒与 token 记账配置读取 | huanghongyun | 无独立 D：依据模型请求后阶段的分段实测及原型对照，保留可独立验证的两处局部优化。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -534,6 +535,7 @@ generated: true
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261210_1135_eval-mode-assembly-trim](F_20261210_1135_eval-mode-assembly-trim.md) | F | 评测模式装配裁剪（复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY） | kdgmpw | 无独立 D：按用户确认的三项决策实施：复用 JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY、激进裁剪、三模式覆盖；无独立设计文档。 |
+| [F_20261210_2259_post_model_lock_wakeup](F_20261210_2259_post_model_lock_wakeup.md) | F | 会话文件锁唤醒与 token 记账配置读取 | huanghongyun | 无独立 D：依据模型请求后阶段的分段实测及原型对照，保留可独立验证的两处局部优化。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

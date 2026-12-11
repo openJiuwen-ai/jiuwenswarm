@@ -407,6 +407,22 @@ def get_config():
     return apply_runtime_model_config(config_base)
 
 
+def get_token_usage_journal_mode() -> str:
+    """Use the default immediately when the current parsed YAML omits workspace_sqlite."""
+    from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
+
+    path = get_config_file()
+    stamp = _yaml_file_stamp(path)
+    if stamp is not None:
+        with _YAML_PARSE_CACHE_LOCK:
+            cached = _YAML_PARSE_CACHE.get(str(path))
+            if cached is not None and cached[0] == stamp:
+                parsed = cached[1]
+                if isinstance(parsed, dict) and "workspace_sqlite" not in parsed:
+                    return "WAL"
+    return workspace_sqlite_journal_mode(get_config()) or "WAL"
+
+
 def resolve_read_image_multimodal(value: Any) -> bool | None:
     """Translate Swarm's image policy into the bool-or-None accepted by core."""
     if isinstance(value, str):

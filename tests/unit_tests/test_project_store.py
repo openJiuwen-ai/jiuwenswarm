@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -1000,3 +1001,87 @@ class TestResolveCronBindingErrorCode:
         assert payload is None
         assert error == "project not found: 'proj_nonexistent_404'"
         assert code == "NOT_FOUND"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX release notifications")
+def test_local_file_unlock_wakes_contender(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from jiuwenswarm.server.runtime.session import project_store
+
+    path = tmp_path / "resource"
+    waiting = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with project_store.file_lock(path):
+            inode = path.with_suffix(".lock").stat().st_ino
+            notices = project_store._release_notices
+            notice = notices[inode % len(notices)]
+            original_wait = notice.wait
+
+            def wait_for_release(timeout):
+                waiting.set()
+                # A timeout here would mean that release missed the waiter.
+                assert original_wait(2)
+
+            def contend():
+                with project_store.file_lock(path):
+                    return True
+
+            monkeypatch.setattr(notice, "wait", wait_for_release)
+            result = pool.submit(contend)
+            assert waiting.wait(2)
+        assert result.result(timeout=2)
+
+
+def test_file_lock_recovers_after_external_holder_is_killed(tmp_path):
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from jiuwenswarm.server.runtime.session import project_store
+
+    path = tmp_path / "crash-recovery"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", """
+import sys, time
+from pathlib import Path
+from jiuwenswarm.server.runtime.session.project_store import file_lock
+with file_lock(Path(sys.argv[1])):
+    print("locked", flush=True)
+    time.sleep(20)
+""", str(path)],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        with pytest.raises(BlockingIOError), project_store.file_lock(path, blocking=False):
+            pass
+
+        def contend():
+            with project_store.file_lock(path):
+                return True
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(contend)
+            holder.kill()
+            assert result.result(timeout=5)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait(timeout=5)
+        holder.stdout.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX release notifications")
+def test_nonblocking_conflict_does_not_wait_for_notification_mutex(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from jiuwenswarm.server.runtime.session import project_store
+
+    path = tmp_path / "resource"
+
+    def contend():
+        with pytest.raises(BlockingIOError), project_store.file_lock(path, blocking=False):
+            pass
+
+    with ThreadPoolExecutor(max_workers=1) as pool, project_store.file_lock(path):
+        notices = project_store._release_notices
+        with notices[path.with_suffix(".lock").stat().st_ino % len(notices)]:
+            pool.submit(contend).result(timeout=2)
