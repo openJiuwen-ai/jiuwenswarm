@@ -257,7 +257,7 @@ def test_template_locate_missing_is_not_found(template_adapter):
 
 def test_template_import_roundtrip(tmp_path, template_adapter):
     pkg = _build_template_package(
-        tmp_path / "pkg", "expert.new", mcps=[{"connector": "demo-crm"}]
+        tmp_path / "expert.new", "expert.new", mcps=[{"connector": "demo-crm"}]
     )
     outcome = template_adapter.import_package(pkg)
     assert outcome.asset_id == "expert.new"
@@ -275,7 +275,7 @@ def test_template_import_roundtrip(tmp_path, template_adapter):
 
 
 def test_template_import_existing_readme_is_kept(tmp_path, template_adapter):
-    pkg = _build_template_package(tmp_path / "pkg", "expert.doc")
+    pkg = _build_template_package(tmp_path / "expert.doc", "expert.doc")
     (pkg / "README.md").write_text("# 自带说明\n", encoding="utf-8")
     template_adapter.import_package(pkg)
     installed = package_manager.get_local_root("agent_templates") / "expert.doc"
@@ -314,12 +314,16 @@ def test_template_export_keeps_existing_readme(template_adapter):
 def test_template_import_conflicts(tmp_path, template_adapter):
     _seed_template("expert.dup")
     with pytest.raises(AssetError) as excinfo:
-        template_adapter.import_package(_build_template_package(tmp_path / "p1", "expert.dup"))
+        template_adapter.import_package(
+            _build_template_package(tmp_path / "expert.dup", "expert.dup")
+        )
     assert excinfo.value.code == AssetErrorCode.ALREADY_EXISTS
 
     _seed_template("expert.bi", built_in=True)
     with pytest.raises(AssetError) as excinfo:
-        template_adapter.import_package(_build_template_package(tmp_path / "p2", "expert.bi"))
+        template_adapter.import_package(
+            _build_template_package(tmp_path / "expert.bi", "expert.bi")
+        )
     assert excinfo.value.code == AssetErrorCode.BUILTIN_READ_ONLY
 
 
