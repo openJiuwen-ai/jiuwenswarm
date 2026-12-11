@@ -214,10 +214,37 @@ def test_usage_snapshot_converts_existing_wal_without_losing_totals(tmp_path):
 def test_public_usage_read_and_write_follow_workspace_journal(tmp_path, monkeypatch):
     import sqlite3
     from jiuwenswarm.server.runtime.session import session_token_usage as usage, session_history, lifecycle
-    monkeypatch.setattr(usage, "get_config", lambda: {"workspace_sqlite": {"journal_mode": "DELETE"}})
+    from jiuwenswarm.common import config
+    settings = tmp_path / "config.yaml"
+    settings.write_text("workspace_sqlite: {journal_mode: DELETE}")
+    monkeypatch.setattr(config, "get_config_file", lambda: settings)
     monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
     monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: tmp_path)
     usage.record_session_token_usage(session_id="session", request_id="call", attribution=None, input_tokens=7, output_tokens=2)
     assert usage.get_session_token_usage("session")["main"]["input_tokens"] == 7
     with sqlite3.connect(tmp_path / "session" / "session_token_usage.sqlite3") as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_usage_journal_default_refreshes_after_config_change(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config
+
+    path = tmp_path / "config.yaml"
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    path.write_text("{}")
+    config.get_config()
+    with monkeypatch.context() as patch:
+        def unexpected_load():
+            pytest.fail("warm default journal mode loaded the full config")
+
+        patch.setattr(config, "get_config", unexpected_load)
+        assert config.get_token_usage_journal_mode() == "WAL"
+
+    path.write_text("workspace_sqlite: {journal_mode: '${TEST_USAGE_JOURNAL}'}")
+    monkeypatch.setenv("TEST_USAGE_JOURNAL", "DELETE")
+    assert config.get_token_usage_journal_mode() == "DELETE"
+    monkeypatch.setenv("TEST_USAGE_JOURNAL", "WAL")
+    assert config.get_token_usage_journal_mode() == "WAL"
+    path.write_text("workspace_sqlite: {journal_mode: invalid}")
+    with pytest.raises(ValueError, match="journal_mode"):
+        config.get_token_usage_journal_mode()

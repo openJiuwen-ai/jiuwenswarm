@@ -9,8 +9,8 @@ import sqlite3
 import threading
 from typing import Any
 
-from jiuwenswarm.common.config import get_config
-from jiuwenswarm.common.sqlite_config import normalize_journal_mode, workspace_sqlite_journal_mode
+from jiuwenswarm.common.config import get_token_usage_journal_mode
+from jiuwenswarm.common.sqlite_config import normalize_journal_mode
 
 _MAX_TOKEN_COUNT = (1 << 53) - 1
 _CATEGORIES = ("main", "others")
@@ -217,7 +217,7 @@ def record_session_token_usage(
         lifecycle.write_guard(session_id)
         ledger = SessionTokenUsageLedger(
             session_dir, session_id,
-            journal_mode=workspace_sqlite_journal_mode(get_config()) or "WAL",
+            journal_mode=get_token_usage_journal_mode(),
         )
         ledger.record(
             request_id,
@@ -234,5 +234,5 @@ def get_session_token_usage(session_id: str) -> dict[str, Any]:
     history_path = session_history.get_read_history_path(session_id)
     return SessionTokenUsageLedger(
         history_path.parent, session_id,
-        journal_mode=workspace_sqlite_journal_mode(get_config()) or "WAL",
+        journal_mode=get_token_usage_journal_mode(),
     ).snapshot()

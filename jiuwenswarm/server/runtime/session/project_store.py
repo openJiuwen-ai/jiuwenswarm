@@ -88,20 +88,31 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-    def _acquire(fd: int, *, blocking: bool) -> None:
+    # Bounded stripes avoid retaining one condition per historical session.
+    _release_notices = tuple(threading.Condition() for _ in range(64))
+
+    def _reset_release_notices() -> None:
+        global _release_notices
+        _release_notices = tuple(threading.Condition() for _ in range(64))
+
+    os.register_at_fork(after_in_child=_reset_release_notices)
+
+    def _acquire_posix(fd: int, notice: threading.Condition, *, blocking: bool) -> None:
+        if not blocking:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
         deadline = time.monotonic() + _LOCK_TIMEOUT_SEC
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return
-            except BlockingIOError as exc:
-                if not blocking:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    # 保留原始 BlockingIOError 的调用栈,便于排查锁竞争来源
-                    raise OSError("timeout acquiring projects.json lock") from exc
-                time.sleep(min(0.002, remaining))
+        with notice:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise OSError("timeout acquiring projects.json lock") from exc
+                    # External processes cannot notify us. Always retry the OS lock.
+                    notice.wait(min(0.002, remaining))
 
     def _release(fd: int) -> None:
         try:
@@ -119,15 +130,23 @@ def file_lock(data_path: Path, *, blocking: bool = True) -> Iterator[None]:
     lock_path = data_path.with_suffix(data_path.suffix + _LOCK_SUFFIX)
     with open(lock_path, "a+b") as f:
         # Windows 需要至少 1 字节才能锁定
-        if os.fstat(f.fileno()).st_size == 0:
+        identity = os.fstat(f.fileno())
+        if identity.st_size == 0:
             f.write(b"\x00")
             f.flush()
         f.seek(0)
-        _acquire(f.fileno(), blocking=blocking)
+        if sys.platform == "win32":
+            _acquire(f.fileno(), blocking=blocking)
+        else:
+            notice = _release_notices[identity.st_ino % len(_release_notices)]
+            _acquire_posix(f.fileno(), notice, blocking=blocking)
         try:
             yield
         finally:
             _release(f.fileno())
+            if sys.platform != "win32":
+                with notice:
+                    notice.notify_all()
 
 
 @dataclass
