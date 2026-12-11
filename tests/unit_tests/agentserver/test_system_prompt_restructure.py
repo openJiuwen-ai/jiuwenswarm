@@ -1285,6 +1285,131 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "## Browser Agent Routing Rules" not in prompt
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "timestamp_label"),
+    [("en", "Current request time: "), ("cn", "当前请求时间：")],
+)
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_runtime_setting_attachment_carries_current_external_user_timestamp(
+    language,
+    timestamp_label,
+    grouped,
+    tmp_path,
+    monkeypatch,
+):
+    import json
+
+    from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
+    from jiuwenswarm.server.runtime.a2ui import integration as a2ui_integration
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+
+    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        a2ui_integration,
+        "_get_runtime_a2ui_config",
+        lambda: SimpleNamespace(enabled=False),
+    )
+    turn = UserTurn(
+        text="What time is it?",
+        channel="web",
+        language=language,
+        files={},
+        origin_kind="external_user_authored",
+    )
+    query = turn.render()
+    envelope = json.loads(query[query.index("{"):])
+    builder = SystemPromptBuilder(language=language)
+    agent = _FakeAgent(builder)
+    agent.prompt_attachment_manager.group_after_user_message = grouped
+    runtime_rail = RuntimePromptRail(language=language, channel="web")
+    runtime_rail.init(agent)
+    context = SimpleNamespace(get_messages=lambda: [UserMessage(content=query)])
+    ctx = AgentCallbackContext(
+        agent=agent,
+        inputs=None,
+        session=_FakeSession(),
+        context=context,
+        extra={},
+    )
+
+    await runtime_rail.before_model_call(ctx)
+
+    runtime = await _runtime_attachment_content(agent, "runtime.setting")
+    assert f"{timestamp_label}{envelope['timestamp']}" in runtime
+
+    sections = {
+        item.section: item.content
+        for item in await agent.prompt_attachment_manager.collect_for_session("sess1")
+    }
+    platform = "Platform:" if language == "en" else "当前平台:"
+    if grouped:
+        assert platform in sections["runtime.environment"]
+        assert timestamp_label not in sections["runtime.environment"]
+        assert platform not in runtime
+    else:
+        assert "runtime.environment" not in sections
+        assert platform in runtime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["en", "cn"])
+async def test_user_origin_attachment_reuses_equal_metadata_and_updates_after_query(language):
+    from openjiuwen.core.context_engine import ContextEngine
+    from openjiuwen.core.context_engine.schema.config import ContextEngineConfig
+    from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+
+    turn = UserTurn(
+        text="first question", channel="web", language=language, files={},
+        origin_kind="external_user_authored",
+    )
+    agent = _FakeAgent(SystemPromptBuilder(language=language))
+    agent.context_engine = ContextEngine(ContextEngineConfig(enable_openrouter_model_context_window_tokens=False))
+    manager = agent.prompt_attachment_manager
+    manager.group_after_user_message = True
+    context = await agent.context_engine.create_context("sess1")
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), context=context, extra={})
+    rail = RuntimePromptRail(language=language, channel="web")
+    rail.init(agent)
+    rail._refresh_dynamic_attachments = AsyncMock(return_value={})
+
+    async def send(rendered):
+        await context.add_messages(UserMessage(content=rendered))
+        await rail.before_model_call(ctx)
+        return await manager.sync_to_context(context, "sess1")
+
+    initial = await send(turn.render())
+    assert initial is not None
+    assert ("# User Request Origin" if language == "en" else "# 用户请求来源") in initial.content
+    assert "type: user input" in initial.content
+    assert "origin_kind: external_user_authored" in initial.content
+    window = await context.get_context_window(run_processors=False)
+    question, attachment = window.context_messages
+    assert question.content == "first question"
+    assert "origin_kind: external_user_authored" in attachment.content
+    assert context.get_messages()[0].content != question.content
+
+    assert await send(turn.with_text("second question").render()) is None
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-1].content == "second question"
+
+    automated = UserTurn(text="cron task", channel="cron", language=language, files={}).render()
+    delta = await send(automated)
+    assert delta is not None
+    assert "`runtime.user_origin`" in delta.content
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-2].content == automated
+    assert window.context_messages[0].content == "first question"
+
+    added = await send(turn.with_text("third question").render())
+    assert added is not None and "origin_kind: external_user_authored" in added.content
+    window = await context.get_context_window(run_processors=False)
+    assert window.context_messages[-2].content == "third question"
+
+
 @pytest.mark.parametrize(
     ("language", "heading", "required", "forbidden"),
     [
