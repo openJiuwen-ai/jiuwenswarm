@@ -382,7 +382,7 @@ def ensure_audio_locks_on_analysis(
     audio["language_lock"] = lang
     audio = apply_default_speech_policy(audio, user)
     # The user's request decides whether this film has a score; the analysis
-    # model does not. Music is opt-in, so no invented BGM lock can reach a clip.
+    # model does not. Music is opt-in and stays scoped to session / music nodes.
     request = detect_music_request(user)
     if audio.get("policy") != "silent" and str(user).strip():
         audio["include_music"] = bool(request["requested"])
@@ -488,7 +488,7 @@ def resolve_audio_intent_flags(meta: dict[str, Any] | None, cfg: dict[str, Any] 
         or cfg.get("include_speech")
     )
     # Music is opt-in: a policy name never implies a score. A legacy graph can
-    # still carry a bgm_lock, which keeps its clip-level BGM statement.
+    # still carry a film-wide bgm_lock, which enables music at the session/music level.
     include_music = bool(audio.get("include_music") or cfg.get("include_music") or bgm)
     if str(audio.get("policy") or "") == "silent":
         include_speech = False
