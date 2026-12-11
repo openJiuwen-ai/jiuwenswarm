@@ -280,7 +280,14 @@ def _prepare_lines(
     *,
     ignore_trailing_whitespace: bool,
     ignore_blank_lines: bool,
-) -> list[str]:
+) -> tuple[list[str], list[int], int]:
+    """Normalize text into comparable lines.
+
+    Returns:
+        The kept lines, the 1-based original line number of each kept line
+        (blank lines may be dropped, so the two can differ), and the total
+        number of lines in the original text.
+    """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     raw_lines = normalized.split("\n")
     if normalized.endswith("\n"):
@@ -289,16 +296,46 @@ def _prepare_lines(
         raw_lines = []
 
     processed: list[str] = []
-    for line in raw_lines:
+    line_numbers: list[int] = []
+    for lineno, line in enumerate(raw_lines, start=1):
         item = line.rstrip() if ignore_trailing_whitespace else line
         if ignore_blank_lines and not item.strip():
             continue
         processed.append(item)
-    return processed
+        line_numbers.append(lineno)
+    return processed, line_numbers, len(raw_lines)
+
+
+def _original_hunk_range(start: int, length: str | None, numbers: list[int]) -> str:
+    """Map a unified-diff hunk range from compared-line to original-line numbering.
+
+    Args:
+        start: Hunk start in compared-line coordinates.
+        length: Hunk length text from the header (``None`` means 1).
+        numbers: Original line number of each compared line.
+
+    Returns:
+        The range in unified-diff form (``N``, ``N,L`` or ``N,0``), spanning the
+        original lines from the first to the last compared line in the hunk.
+
+    Note:
+        ``start`` and ``length`` must come from a hunk header that difflib built
+        from the same compared lines as ``numbers``; such a range always lies
+        within ``numbers``. Do not pass hunk headers from another source.
+    """
+    count = 1 if length is None else int(length)
+    if count == 0:
+        # Empty range: ``start`` is the compared line right before the gap.
+        return f"{numbers[start - 1] if start > 0 else 0},0"
+    first = numbers[start - 1]
+    span = numbers[start + count - 2] - first + 1
+    return str(first) if span == 1 else f"{first},{span}"
 
 
 def _format_numbered_diff(
     diff_lines: list[str],
+    old_numbers: list[int],
+    new_numbers: list[int],
 ) -> tuple[list[str], int, int, int]:
     rendered: list[str] = []
     insertions = 0
@@ -316,21 +353,29 @@ def _format_numbered_diff(
         if hunk_match:
             in_header = False
             hunks += 1
-            old_lineno = int(hunk_match.group(1))
-            new_lineno = int(hunk_match.group(3))
-            rendered.append(line)
+            old_start, old_len, new_start, new_len, tail = hunk_match.groups()
+            old_lineno = int(old_start)
+            new_lineno = int(new_start)
+            # Report original line numbers even when blank lines were dropped.
+            old_range = _original_hunk_range(old_lineno, old_len, old_numbers)
+            new_range = _original_hunk_range(new_lineno, new_len, new_numbers)
+            rendered.append(f"@@ -{old_range} +{new_range} @@{tail}")
             continue
         if line.startswith("-"):
             deletions += 1
-            rendered.append(f"-{old_lineno:>4d} {'':>4s} | {line[1:]}")
+            old_no = old_numbers[old_lineno - 1]
+            rendered.append(f"-{old_no:>4d} {'':>4s} | {line[1:]}")
             old_lineno += 1
         elif line.startswith("+"):
             insertions += 1
-            rendered.append(f"+{'':>4s} {new_lineno:>4d} | {line[1:]}")
+            new_no = new_numbers[new_lineno - 1]
+            rendered.append(f"+{'':>4s} {new_no:>4d} | {line[1:]}")
             new_lineno += 1
         elif line.startswith(" "):
+            old_no = old_numbers[old_lineno - 1]
+            new_no = new_numbers[new_lineno - 1]
             rendered.append(
-                f" {old_lineno:>4d} {new_lineno:>4d} | {line[1:]}"
+                f" {old_no:>4d} {new_no:>4d} | {line[1:]}"
             )
             old_lineno += 1
             new_lineno += 1
@@ -384,6 +429,7 @@ def _render_diff_output(
     labels: tuple[str, str],
     line_counts: tuple[int, int],
     raw_diff: list[str],
+    line_numbers: tuple[list[int], list[int]],
 ) -> str:
     label_a, label_b = labels
     count_a, count_b = line_counts
@@ -395,7 +441,7 @@ def _render_diff_output(
             "No differences found (+0, -0)."
         )
     numbered_lines, insertions, deletions, hunks = _format_numbered_diff(
-        raw_diff
+        raw_diff, *line_numbers
     )
     header = (
         f"Diff Summary: a/{label_a} -> b/{label_b} | mode: {req.mode}\n"
@@ -409,12 +455,12 @@ def _render_diff_output(
 
 def _diff_files_sync(req: DiffRequest) -> str:
     content_a, content_b, label_a, label_b = _load_diff_inputs(req)
-    lines_a = _prepare_lines(
+    lines_a, numbers_a, total_a = _prepare_lines(
         content_a,
         ignore_trailing_whitespace=req.ignore_trailing_whitespace,
         ignore_blank_lines=req.ignore_blank_lines,
     )
-    lines_b = _prepare_lines(
+    lines_b, numbers_b, total_b = _prepare_lines(
         content_b,
         ignore_trailing_whitespace=req.ignore_trailing_whitespace,
         ignore_blank_lines=req.ignore_blank_lines,
@@ -432,8 +478,9 @@ def _diff_files_sync(req: DiffRequest) -> str:
     return _render_diff_output(
         req,
         (label_a, label_b),
-        (len(lines_a), len(lines_b)),
+        (total_a, total_b),
         raw_diff,
+        (numbers_a, numbers_b),
     )
 
 

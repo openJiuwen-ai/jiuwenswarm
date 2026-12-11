@@ -89,8 +89,10 @@ export function McpPickerDrawer({
   const handleConnectMcp = useCallback(
     (mcp: McpOption) => {
       clearConnectorError();
-      setConnectingId(mcp.id);
-      connectFlow.start([mcp.runtimePackageName || mcp.id]);
+      // start 被单飞守卫拒绝时保持卡片原态：不点亮 connectingId，否则这条链收尾统一复位
+      // connectingId(null) 之前，这张卡会一直显示「连接中」。并发点击正常路径已被下方
+      // 连接按钮的禁用挡住（connectFlowInFlight），返回值判断只是兜底。
+      if (connectFlow.start([mcp.runtimePackageName || mcp.id])) setConnectingId(mcp.id);
     },
     [clearConnectorError, connectFlow],
   );
@@ -151,6 +153,13 @@ export function McpPickerDrawer({
   }, []);
   const sortedMcps = useMemo(() => sortMcpOptions(items), [items]);
 
+  // 连接续跑串行（hook 内单飞守卫）：一条连接链收尾（含停在授权弹窗等待用户输入）前，
+  // 其余卡片的连接按钮一并禁用——不给并发点击入口，用户看到的是「正在连」的禁用态，
+  // 而不是点了没反应的静默拒绝。安装流程的授权弹窗（下方独立 tokenTarget/authTarget）
+  // 不在此列，维持既有行为：装完的凭据弹窗打开时连接按钮仍可点。
+  const connectFlowInFlight =
+    connectFlow.active || connectFlow.tokenTarget !== null || connectFlow.authTarget !== null;
+
   return (
     <>
       <ConnectorPickerDrawer
@@ -175,6 +184,10 @@ export function McpPickerDrawer({
           const connectable = (installed || preset) && !selectable;
           const connecting = connectingId === mcp.id || mcp.connectionState === 'connecting';
           const installing = installingId === mcp.id;
+          // 单飞守卫在途（本卡在连，或流程被别的卡占用）时连接按钮禁用，文案统一切「连接中」：
+          // 灰着一块「连接」没有解释，用户会当成渲染故障；busy 只留给真正在连的卡，等待卡
+          // 不转圈，流程收尾即恢复「连接」。
+          const connectBlocked = connecting || (connectFlowInFlight && connectingId !== mcp.id);
           const defaultButton: PageCardDefaultButton | undefined =
             !installed && !preset
               ? {
@@ -187,10 +200,10 @@ export function McpPickerDrawer({
                 }
               : connectable
                 ? {
-                    text: connecting ? t('connectorMarket.card.connecting') : t('connectorMarket.card.connect'),
+                    text: connectBlocked ? t('connectorMarket.card.connecting') : t('connectorMarket.card.connect'),
                     testId: `${testId}-connect`,
                     variant: mcp.id,
-                    disabled: connecting,
+                    disabled: connectBlocked,
                     busy: connecting,
                     onClick: () => handleConnectMcp(mcp),
                   }

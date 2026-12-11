@@ -6,9 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.server.runtime.designer.pipeline.cast_prop_locks import (
-    occupancy_clause_for_clip,
-)
 from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
     handoff_clause_for_prompt,
     stamp_wan_prompt_handoff,
@@ -152,17 +149,6 @@ def test_wan_api_clause_does_not_paste_prior_prompt_marker() -> None:
     )
     assert marker not in clause
     assert "NEW" in clause or "do not" in clause.lower()
-
-
-def test_r2v_occupancy_does_not_use_image1_cast_lock() -> None:
-    text = occupancy_clause_for_clip(
-        {"occupancy": {"must_appear": ["char_1"], "must_not_appear": ["char_2"]}},
-        [{"id": "char_1", "name": "Dad"}, {"id": "char_2", "name": "Child"}],
-    )
-    assert "R2V CAST LOCK" in text
-    assert "Image 1" not in text
-    assert "Child" in text
-    assert "peopled" in text.lower() or "last environment" in text.lower()
 
 
 def test_narrative_strips_lock_banners() -> None:

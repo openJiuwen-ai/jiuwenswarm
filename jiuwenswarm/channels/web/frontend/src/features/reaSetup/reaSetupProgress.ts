@@ -140,6 +140,19 @@ export function canConfigureReaCapability(options: {
     && options.state !== 'verifying';
 }
 
+export function isReaCapabilityManuallyConfigurable(options: {
+  hasAssistedSetup: boolean;
+  installMode?: string;
+  installSupported?: boolean;
+  autoInstall?: boolean;
+}): boolean {
+  if (!options.hasAssistedSetup) return false;
+  if (['manual', 'manual_license', 'system'].includes(options.installMode ?? '')) {
+    return true;
+  }
+  return options.installSupported === false && options.autoInstall === false;
+}
+
 export function shouldShowReaCapabilityGuide(options: {
   configureVisible: boolean;
   guideActionCount: number;

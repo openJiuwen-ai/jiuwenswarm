@@ -49,6 +49,16 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 ---
 
+### Use multiple folders in one project
+
+Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
+
+![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
+
+Open **Edit project** and hover over an additional folder to select **Use as primary**. Select the × at the end of a row to remove that folder. New projects appear first in the sidebar’s Projects list. Save and start a new chat in the project to use the updated folders. Existing chats keep their original directories, including after a page refresh or session restore.
+
+For example, promoting `orders-web` above `orders-api` starts new chats in `orders-web` with `orders-api` as an additional folder. Ordinary Web chats read `AGENTS.md` from their primary directory. File operations continue to use the session’s permissions.
+
 ## 2. Data Structures
 
 ### ProjectInfo
@@ -255,14 +265,15 @@ Returns non-pinned sessions for a project. `default` returns unbound/fallback wo
 
 ### project.create - Create project
 
-Creates a project with an optional working directory. Duplicate directories or names within the same work mode return CONFLICT.
+Creates a project with an optional working directory. A directory may be shared by several projects within the same work mode, and names need not be unique, so same-name projects in different directories can coexist. Only a visible project with the same name and directory in the same work mode returns CONFLICT.
 
 **Request params:**
 
 | Param | Type | Required | Description |
 |-------|------|----------|-------------|
-| `name` | string | yes | Display name; unique within the same `work_mode` |
-| `project_dir` | string | no | Absolute directory; empty path projects are allowed |
+| `name` | string | yes | Display name; not required to be unique within the same `work_mode` |
+| `project_dir` | string | no | Absolute primary directory. Omit to create a default directory using the project name. |
+| `additional_dirs` | string[] | no | Ordered additional folders. Each must be an existing absolute server path. |
 | `work_mode` | string | no | `work` / `code`; inferred from channel when omitted |
 
 **Response payload:**
@@ -271,24 +282,26 @@ Creates a project with an optional working directory. Duplicate directories or n
 |-------|------|-------------|
 | `project_id` | string | New project ID |
 | `project_dir` | string | Project path |
-| `restored` | boolean | Always `false` (compatibility field) |
+| `restored` | boolean | `true` when a removed project with the same name and directory in the same work mode was restored; otherwise `false` |
 | `project` | ProjectInfo | Full project object |
 | `work_mode` | string | Project work mode |
 | `git` | object | Git snapshot for code projects; disabled/empty for work projects |
 
-**Error codes:** `BAD_REQUEST`, `CONFLICT`
+**Error codes:** `BAD_REQUEST`, `CONFLICT` (a visible project with the same name already uses the directory in the same work mode)
 
 ---
 
-### project.rename - Rename project
+### project.rename - Edit project
 
-Renames the display name only. Name conflicts are checked within the same `work_mode`.
+Updates the display name and optional folders for future chats. Names need not be unique; a project may be renamed to a name another project already uses, except that a visible project cannot take the name of another visible project in the same directory and work mode.
 
 **Request params:** `project_id` (string, required), `name` (string, required)
 
-**Response payload:** empty object.
+Pass `project_dir` to change the primary folder and `additional_dirs` to replace the additional folders. An empty list clears them. Pass the project's `edit_revision` as `expected_revision` to detect concurrent edits to its name or folders. Pinning and Git refreshes preserve this revision. A stale version returns `PROJECT_REVISION_CONFLICT`.
 
-**Error codes:** `BAD_REQUEST`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT`
+The response includes `project_id`, `name`, `project_dir` and `work_mode`.
+
+**Error codes:** `BAD_REQUEST`, `NOT_FOUND`, `FORBIDDEN`, `CONFLICT` (another visible project in the same directory and work mode already uses that name)
 
 ---
 
@@ -310,7 +323,7 @@ Toggles project pin state and compacts pin order.
 - `session.archived.list`: optional `project_id`, `work_mode`, `keyword`, `limit` (default 20, maximum 200), `offset`; returns `{sessions,total,limit,offset,has_more}`. Sorts by `archived_at DESC, session_id ASC`. Each item carries `project_hidden`, marking whether its project has been removed; an archive whose directory move is still pending carries `finalizing`/`stop_pending`.
 - `session.delete`: accepts `session_id` or batch `session_ids`; both active and archived sessions can be permanently deleted. The deleted state is persisted immediately and hidden from every list; stopping running work, flushing writes and removing the directory happen in the background. The response carries `accepted`/`finalizing` and no longer returns `SESSION_BUSY`.
 - `project.remove`: `{project_id:string}`; hide the project without deleting sessions, cron jobs or the working directory. The Gateway still stops the project's cron jobs first (disables them and cancels in-flight runs; the job records are kept) and aborts the removal if that fails, so a hidden project never has running or firing cron jobs. Running sessions no longer block removal; the AgentServer stops them in the background with a bounded retry budget. Returns `{project_id,hidden:true,affected_sessions,stopped_sessions}`, where `affected_sessions` counts the active conversations hidden with the project (pinned conversations included, cron execution sessions excluded) and `stopped_sessions` lists the running conversations whose background stop was scheduled.
-- `project.restore`: `{project_id:string}`; restore a hidden project. Returns `{project_id,restored:true,work_mode,affected_sessions}`. Stopped cron jobs stay stopped after the restore and must be re-enabled manually. `project.list` / `project.info` accept `include_hidden:true`.
+- `project.restore`: `{project_id:string}`; restore a hidden project. Returns `{project_id,restored:true,work_mode,affected_sessions}`. Returns `PROJECT_NAME_CONFLICT` (the same code the unarchive-linked restore uses) when another visible project already uses the same name in the same directory and work mode; the project stays hidden. Stopped cron jobs stay stopped after the restore and must be re-enabled manually. `project.list` / `project.info` accept `include_hidden:true`.
 - `project.sessions.archive`: `{project_id:string}`; archives a snapshot of all eligible active sessions. Running sessions are accepted too; stopping and directory moves happen in the background. Cron jobs stay unchanged.
 - `project.sessions.delete_archived`: `{project_id:string}`; permanently deletes only archived sessions in the project. Deletion is accepted immediately and cleaned up in the background.
 
@@ -322,9 +335,9 @@ An already archived session returns `accepted=true`, `finalizing=false` and `sto
 
 When project batch archive includes the conversation currently open in the browser, the page returns to a new chat. Conversations outside the successful archive results stay open.
 
-Project removal sets `hidden=true` and clears its pin. The project's active sessions disappear from the workspace with it: they are listed under neither the project nor the default project (default project lists and session counts exclude them), and pinned conversations leave the pinned area as well. Stored project IDs are unchanged. Archived sessions are unaffected and stay in the archive page under the real project name, flagged with `project_hidden` so the page can explain that the project was removed. Restoring the project, or creating it again with the same directory and work mode, brings those sessions back, pinned ones included. The project's cron jobs are stopped when it is removed — disabled, with in-flight runs cancelled — and remain in the store invisible to the cron list; after a restore they stay stopped by default. The working directory is preserved.
+Project removal sets `hidden=true` and clears its pin. The project's active sessions disappear from the workspace with it: they are listed under neither the project nor the default project (default project lists and session counts exclude them), and pinned conversations leave the pinned area as well. Stored project IDs are unchanged. Archived sessions are unaffected and stay in the archive page under the real project name, flagged with `project_hidden` so the page can explain that the project was removed. Restoring the project, or creating it again with the same directory, name, and work mode, brings those sessions back, pinned ones included; creating a differently named project on the same directory is allowed, leaves the removed project removed, and starts a project without those sessions. The project's cron jobs are stopped when it is removed — disabled, with in-flight runs cancelled — and remain in the store invisible to the cron list; after a restore they stay stopped by default. The working directory is preserved.
 
-Archiving and pinning are independent: archiving keeps the session's pinned state, and unarchiving restores it and renumbers the pinned ordering. Undoing the archive of a session whose project was removed restores that project too; when another project already holds the name, the call fails with `PROJECT_NAME_CONFLICT` and the session stays archived until the user resolves the clash.
+Archiving and pinning are independent: archiving keeps the session's pinned state, and unarchiving restores it and renumbers the pinned ordering. Undoing the archive of a session whose project was removed restores that project too. Project names need not be unique, so same-name projects in other directories are unaffected; if a visible project already holds the same name in the same directory and work mode, the linked restore returns `PROJECT_NAME_CONFLICT` and the archive is left untouched until the user renames the conflicting project.
 
 ---
 ### project.pinned_sessions - List pinned sessions
@@ -355,6 +368,8 @@ These methods use the regular `/ws` request envelope. They are only available fo
 | `generated_at` | number | Generation timestamp |
 
 > `project.git.status` reads the live worktree without persisting or waking watchers. `project.git.probe` re-detects Git state, persists `ProjectInfo.git`, and wakes `/ws/git` watchers.
+
+Project Git operations report `GIT_NOT_FOUND` when Git is missing or cannot run. Project creation and probing store `git.status = "git_missing"` in this case. On macOS, use `git --version` to check whether Git runs and check the Xcode Command Line Tools configuration if it fails. If the tools are missing, run `xcode-select --install`.
 
 ### DiffSummary / DiffFileEntry / Hunk
 

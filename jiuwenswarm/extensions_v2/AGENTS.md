@@ -59,6 +59,8 @@
 - [系统插件包开发指南](docs/designs/system-plugin-package-guide.md)：面向插件包作者，说明包结构、`manifest.json` 字段写法、`README.md` 生效机制说明与交付前自检。
 - [系统插件启用状态](docs/features/F_34_system-plugin-enable.md)：受管 manifest 的可选 `enable`、启用和禁用边界。
 - [系统插件还原](docs/features/F_35_system-plugin-recovery.md)：启动期还原记录、独立回环恢复页和恢复边界。
+- [系统插件接口 2.0](docs/specs/S_21_system-plugin-list-api.md)：目录过滤、搜索、排序、分页与批量启停/卸载的接口契约。
+- [系统插件接口 2.0 开发方案](docs/features/F_36_system-plugin-list-api.md)：复用共享列表层、前端分页与服务端批量操作的实施记录。
 
 新增内置事件或 Handler 时，先阅读内置事件开发模板，再根据涉及的模块查阅规约与特性方案；需要了解完整协作与生命周期时，再查阅详细架构。
 

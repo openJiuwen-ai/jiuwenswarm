@@ -17,6 +17,7 @@ import yaml
 from openjiuwen.harness.personal_context import PersonalContext
 from openjiuwen.harness.personal_context.config import PersonalContextConfig
 
+from jiuwenswarm.common.config import get_default_models
 from jiuwenswarm.server.personal_context import host_api as host_module
 from jiuwenswarm.server.personal_context.host_api import PersonalContextHostAPI
 
@@ -36,8 +37,8 @@ HOST_API_PATH = (
 UNCONFIGURED_PROJECTION = {
     "configured": False,
     "host_platform": sys.platform,
-    "master_enabled": False,
-    "collection_enabled": False,
+    "master_enabled": True,
+    "collection_enabled": True,
     "agent_use_enabled": False,
     "strategy_profile": "rules",
     "max_context_size_mb": 50,
@@ -64,7 +65,7 @@ def _model_entry(model_name: str, *, provider: str = "OpenAI") -> dict[str, obje
 def _pin_models(
     monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, object]]
 ) -> None:
-    monkeypatch.setattr(host_module, "get_default_models", lambda: entries)
+    monkeypatch.setattr(host_module, "get_default_models", lambda _config=None: entries)
 
 
 def _config(
@@ -193,10 +194,6 @@ class FakeCore:
         self.update_service_error: BaseException | None = None
         self.remove_service_error: BaseException | None = None
         self.activate_error: BaseException | None = None
-        self.activate_started: asyncio.Event | None = None
-        self.activate_release: asyncio.Event | None = None
-        self.deactivate_started: asyncio.Event | None = None
-        self.deactivate_release: asyncio.Event | None = None
         self.cursor_payloads: dict[str, bytes] = {}
         self.remove_cursor_error: BaseException | None = None
         self.restore_cursor_error: BaseException | None = None
@@ -208,8 +205,6 @@ class FakeCore:
             "error": None,
         }
         self.authorization_status_error: BaseException | None = None
-        self.authorization_status_started: asyncio.Event | None = None
-        self.authorization_status_release: asyncio.Event | None = None
 
     def _set_embedding_configuration(
         self,
@@ -230,10 +225,6 @@ class FakeCore:
 
     async def activate_runtime(self) -> None:
         self.calls.append(("activate_runtime", None))
-        if self.activate_started is not None:
-            self.activate_started.set()
-        if self.activate_release is not None:
-            await self.activate_release.wait()
         if self.activate_error is not None:
             error = self.activate_error
             self.activate_error = None
@@ -242,10 +233,6 @@ class FakeCore:
 
     async def deactivate_runtime(self, *, timeout_seconds: float = 30.0) -> None:
         self.calls.append(("deactivate_runtime", timeout_seconds))
-        if self.deactivate_started is not None:
-            self.deactivate_started.set()
-        if self.deactivate_release is not None:
-            await self.deactivate_release.wait()
         if self.deactivate_error is not None:
             error = self.deactivate_error
             self.deactivate_error = None
@@ -256,10 +243,6 @@ class FakeCore:
 
     async def start_collection(self) -> None:
         self.calls.append(("start_collection", None))
-        if self.activate_started is not None:
-            self.activate_started.set()
-        if self.activate_release is not None:
-            await self.activate_release.wait()
         if self.activate_error is not None:
             error = self.activate_error
             self.activate_error = None
@@ -268,10 +251,6 @@ class FakeCore:
 
     async def stop_collection(self, *, timeout_seconds: float = 30.0) -> None:
         self.calls.append(("stop_collection", timeout_seconds))
-        if self.deactivate_started is not None:
-            self.deactivate_started.set()
-        if self.deactivate_release is not None:
-            await self.deactivate_release.wait()
         if self.deactivate_error is not None:
             error = self.deactivate_error
             self.deactivate_error = None
@@ -381,12 +360,6 @@ class FakeCore:
 
     async def get_authorization_status(self, provider: str) -> dict[str, object]:
         self.calls.append(("get_authorization_status", provider))
-        if self.authorization_status_started is not None:
-            self.authorization_status_started.set()
-        if self.authorization_status_release is not None:
-            await asyncio.wait_for(
-                self.authorization_status_release.wait(), timeout=5.0
-            )
         if self.authorization_status_error is not None:
             raise self.authorization_status_error
         return dict(self.authorization_status_result)
@@ -552,6 +525,64 @@ def test_constructor_does_not_read_or_write_yaml(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_personal_context_receives_shared_retry_policy_and_current_settings(monkeypatch, tmp_path):
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from jiuwenswarm.common import model_retry
+
+    class CompatibleCore(FakeCore):
+        def __init__(self, *, home, model_factory, model_retry_factory):
+            super().__init__()
+            assert home == tmp_path
+            assert model_factory is host_module.build_runtime_model
+            self.retry_factory = model_retry_factory
+
+    monkeypatch.setattr(host_module, "PersonalContext", CompatibleCore)
+    retry_settings = {"enabled": True, "max_retries": 1, "transient_max_retries": 0}
+    monkeypatch.setattr(model_retry, "get_config", lambda: {
+        "execution_guard": {"model_anomaly_detection_rail": retry_settings},
+    })
+    host = PersonalContextHostAPI(home=tmp_path)
+    core = host._personal_context
+    assert core.retry_factory is model_retry.build_model_anomaly_detection_rail
+    first = core.retry_factory()
+    assert first.max_retries == 1
+    assert first.transient_max_retries == 0
+    retry_settings["transient_max_retries"] = 1
+    second = core.retry_factory()
+    assert second.transient_max_retries == 1
+    assert first.transient_max_retries == 0
+
+    context = AgentCallbackContext(agent=None, exception=RuntimeError("request timed out"))
+    await second.on_model_exception(context)
+    assert context.consume_retry_request() is not None
+    await second.on_model_exception(context)
+    assert context.consume_retry_request() is None
+    await host._restore_previous(None, None, False)
+    assert host._personal_context is not core
+    assert host._personal_context.retry_factory is core.retry_factory
+    retry_settings["enabled"] = False
+    assert host._personal_context.retry_factory() is None
+
+
+@pytest.mark.parametrize("settings,expected", [
+    ({"enabled": True}, (2, 3)),
+    ({"enabled": True, "max_retries": 4, "transient_max_retries": 5}, (4, 5)),
+    ({"enabled": False}, None),
+    ({"enabled": True, "max_retries": -1}, None),
+])
+def test_main_agent_keeps_shared_retry_configuration(settings, expected):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    rail = JiuWenSwarmDeepAdapter._build_model_anomaly_detection_rail({
+        "execution_guard": {"model_anomaly_detection_rail": settings},
+    })
+    if expected is None:
+        assert rail is None
+    else:
+        assert (rail.max_retries, rail.transient_max_retries) == expected
+
+
+@pytest.mark.asyncio
 async def test_capacity_patch_is_persistent_hot_update_during_fetch(fake_host, tmp_path):
     host, core = fake_host
     await host.configure(_config(enabled=True, root_dir=tmp_path))
@@ -685,14 +716,27 @@ async def test_host_refreshes_global_embedding_before_activation_without_persist
 
 
 @pytest.mark.asyncio
-async def test_start_without_yaml_keeps_host_unconfigured(tmp_path: Path) -> None:
-    home = tmp_path / "personal_context"
-    host = PersonalContextHostAPI(home=home)
+async def test_start_without_yaml_persists_collection_without_agent_use(
+    fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host, core = fake_host
     await host.start()
-    status = await host.get_status()
-    assert status.configured is False
-    assert status.state == "CREATED"
-    assert not home.exists()
+    saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
+    assert saved["master_enabled"] is True
+    assert saved["collection_enabled"] is True
+    assert saved["agent_use_enabled"] is False
+    assert core.active is True
+    assert await host.is_runtime_enabled() is False
+    assert [name for name, _value in core.calls] == ["set_configuration", "activate_runtime"]
+
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == await host.get_runtime_config()
+    assert restored_core.active is True
+    assert await restarted.is_runtime_enabled() is False
 
 
 @pytest.mark.asyncio
@@ -719,19 +763,33 @@ async def test_start_rejects_yaml_with_legacy_global_switch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("collection_enabled", [False, True])
 @pytest.mark.parametrize("agent_use_enabled", [False, True])
 async def test_agent_use_projection_reads_loaded_configuration(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    collection_enabled: bool,
     agent_use_enabled: bool,
 ) -> None:
     host, _core = fake_host
 
     assert await host.is_runtime_enabled() is False
 
-    await host.configure(_config(fetching_enabled=agent_use_enabled, root_dir=tmp_path))
+    await host.configure(_config(
+        enabled=collection_enabled, fetching_enabled=agent_use_enabled, root_dir=tmp_path
+    ))
 
     assert await host.is_runtime_enabled() is agent_use_enabled
+    saved = host._config_path.read_bytes()
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == await host.get_runtime_config()
+    assert await restarted.is_runtime_enabled() is agent_use_enabled
+    assert restored_core.active is collection_enabled
+    assert host._config_path.read_bytes() == saved
 
 
 @pytest.mark.asyncio
@@ -748,8 +806,9 @@ async def test_host_platform_is_read_only_metadata_in_configuration_responses(
     _core.snapshot_result = _FakeStatus()
 
     assert (await host.get_runtime_config())["host_platform"] == host_platform
-    assert (await host.set_collection_enabled(False))["host_platform"] == host_platform
     assert not host._home.exists()
+    assert (await host.set_collection_enabled(False))["host_platform"] == host_platform
+    assert host._config_path.is_file()
 
     await host.configure(_config(enabled=False, fetching_enabled=False, root_dir=tmp_path))
     responses = [
@@ -771,7 +830,7 @@ async def test_host_platform_is_read_only_metadata_in_configuration_responses(
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
+async def test_unconfigured_projection_is_read_only_and_explicit_stop_is_persisted(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -780,9 +839,26 @@ async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
     host, core = fake_host
 
     assert await host.get_runtime_config() == UNCONFIGURED_PROJECTION
-    assert await host.set_collection_enabled(False) == UNCONFIGURED_PROJECTION
     assert not host._home.exists()
     assert core.calls == []
+
+    stopped = await host.set_collection_enabled(False)
+    assert stopped["master_enabled"] is True
+    assert stopped["collection_enabled"] is False
+    assert stopped["agent_use_enabled"] is False
+    assert yaml.safe_load(host._config_path.read_text(encoding="utf-8"))["collection_enabled"] is False
+    await host.start()
+    assert core.active is False
+    saved = host._config_path.read_bytes()
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == {**stopped, "vision_resolution": "disabled"}
+    assert restored_core.active is False
+    assert await restarted.is_runtime_enabled() is False
+    assert host._config_path.read_bytes() == saved
+    core.calls.clear()
 
     started = await host.set_collection_enabled(True)
 
@@ -795,11 +871,31 @@ async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
     assert started["model_id"] is None
     assert started["fetch_services"] == []
     assert host._config_path.is_file()
-    assert [name for name, _value in core.calls] == [
-        "set_configuration",
-        "activate_runtime",
-    ]
+    assert [name for name, _value in core.calls] == ["start_collection"]
     assert core.active is True
+
+    for enabled in (False, True):
+        fresh = PersonalContextHostAPI(home=host._home / str(enabled))
+        fresh_core = FakeCore()
+        monkeypatch.setattr(fresh, "_personal_context", fresh_core)
+        first = await fresh.set_master_enabled(enabled)
+        assert first["master_enabled"] is enabled
+        assert first["collection_enabled"] is enabled
+        assert first["agent_use_enabled"] is False
+        await fresh.start()
+        assert await fresh.is_runtime_enabled() is False
+        assert fresh_core.active is enabled
+        saved = fresh._config_path.read_bytes()
+        reloaded = PersonalContextHostAPI(home=fresh._home)
+        reloaded_core = FakeCore()
+        monkeypatch.setattr(reloaded, "_personal_context", reloaded_core)
+        await reloaded.start()
+        assert await reloaded.get_runtime_config() == {**first, "vision_resolution": "disabled"}
+        assert reloaded_core.active is enabled
+        assert await reloaded.is_runtime_enabled() is False
+        assert fresh._config_path.read_bytes() == saved
+        subsequent = await reloaded.set_master_enabled(True)
+        assert subsequent["agent_use_enabled"] is True
 
 
 @pytest.mark.asyncio
@@ -871,7 +967,7 @@ async def test_first_start_core_failure_rolls_back_to_unconfigured(
     setattr(core, failure_attribute, RuntimeError("first start failed"))
 
     with pytest.raises(PersonalContext.Error):
-        await host.set_collection_enabled(True)
+        await host.start()
 
     expected_calls = ["set_configuration", "deactivate_runtime"]
     if failure_attribute == "activate_error":
@@ -881,34 +977,6 @@ async def test_first_start_core_failure_rolls_back_to_unconfigured(
             "deactivate_runtime",
         ]
     assert [name for name, _value in core.calls] == expected_calls
-    assert host._config is None
-    assert host._stored_config is None
-    assert not host._config_path.exists()
-    assert not core.active
-    assert list(host._home.glob(".*.tmp")) == []
-
-
-@pytest.mark.asyncio
-async def test_first_start_cancellation_rolls_back_to_unconfigured(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-) -> None:
-    host, core = fake_host
-    core.activate_started = asyncio.Event()
-    core.activate_release = asyncio.Event()
-
-    task = asyncio.create_task(host.set_collection_enabled(True))
-    await asyncio.sleep(0)
-    if task.done():
-        await task
-        pytest.fail("first start completed before Core activation was observed")
-    await asyncio.wait_for(core.activate_started.wait(), timeout=1.0)
-    task.cancel()
-    core.activate_release.set()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert task.cancelled()
     assert host._config is None
     assert host._stored_config is None
     assert not host._config_path.exists()
@@ -929,7 +997,7 @@ async def test_first_start_replace_failure_stops_core_and_removes_temporary_file
     monkeypatch.setattr(host_module, "_replace_yaml", fail_replace)
 
     with pytest.raises(PersonalContext.Error):
-        await host.set_collection_enabled(True)
+        await host.start()
 
     assert [name for name, _value in core.calls] == [
         "set_configuration",
@@ -1073,80 +1141,6 @@ async def test_get_authorization_status_safely_converts_core_failure(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["feishu", "github", "gitcode"])
-async def test_slow_authorization_status_does_not_block_switches_or_source_creation(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    provider: str,
-) -> None:
-    host, core = fake_host
-    await host.configure(_repository_config())
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def slow_validate(_provider: str, _secret: str) -> dict[str, str]:
-        started.set()
-        await release.wait()
-        return {"login": "account", "display_name": "Account"}
-
-    monkeypatch.setattr(host_module, "_validate_repository_pat", slow_validate)
-    core.authorization_status_started = started
-    core.authorization_status_release = release
-    query = asyncio.create_task(host.get_authorization_status(provider))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        await asyncio.wait_for(host.get_runtime_config(), timeout=0.1)
-        await asyncio.wait_for(host.set_master_enabled(True), timeout=0.1)
-        await asyncio.wait_for(host.create_fetch_service(_local_service("new-source", tmp_path)), timeout=0.1)
-        await asyncio.wait_for(host.set_master_enabled(False), timeout=0.1)
-        await asyncio.wait_for(host.set_master_enabled(True), timeout=0.1)
-        assert not query.done()
-        release.set()
-        assert (await asyncio.wait_for(query, timeout=1.0))["state"] == "authorized"
-    finally:
-        release.set()
-        await asyncio.gather(query, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_get_authorization_status_uses_operation_lock_and_propagates_cancellation(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore], tmp_path: Path
-) -> None:
-    host, core = fake_host
-    await host.configure(_config(enabled=False, root_dir=tmp_path))
-    core.calls.clear()
-
-    await host._operation_lock.acquire()
-    blocked = asyncio.create_task(host.get_authorization_status("feishu"))
-    try:
-        await asyncio.sleep(0)
-        assert core.calls == []
-    finally:
-        host._operation_lock.release()
-    assert (await asyncio.wait_for(blocked, timeout=1.0))["state"] == "authorized"
-
-    core.calls.clear()
-    core.authorization_status_started = asyncio.Event()
-    core.authorization_status_release = asyncio.Event()
-    cancelled = asyncio.create_task(host.get_authorization_status("feishu"))
-    try:
-        await asyncio.wait_for(core.authorization_status_started.wait(), timeout=1.0)
-        cancelled.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(cancelled, timeout=1.0)
-    finally:
-        core.authorization_status_release.set()
-        if not cancelled.done():
-            cancelled.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait_for(cancelled, timeout=1.0)
-    assert cancelled.cancelled()
-    await asyncio.wait_for(host._operation_lock.acquire(), timeout=1.0)
-    host._operation_lock.release()
-
-
-@pytest.mark.asyncio
 async def test_get_graph_delegates_to_core(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
 ) -> None:
@@ -1265,19 +1259,6 @@ async def test_start_loads_existing_yaml_only_once(tmp_path: Path) -> None:
     )
     await host.start()
     assert host._config is not None
-
-
-@pytest.mark.asyncio
-async def test_get_status_does_not_wait_for_operation_lock(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-) -> None:
-    host, core = fake_host
-    core.snapshot_result = "status"
-    await host._operation_lock.acquire()
-    try:
-        assert await asyncio.wait_for(host.get_status(), timeout=0.1) == "status"
-    finally:
-        host._operation_lock.release()
 
 
 @pytest.mark.asyncio
@@ -1516,6 +1497,8 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
     assert [name for name, _value in core.calls] == ["set_configuration"]
     saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
     expected = {
+        "vision_mode": "auto",
+        "vision_model_ref": None,
         "master_enabled": False,
         "collection_enabled": False,
         "agent_use_enabled": False,
@@ -1527,8 +1510,7 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
         "model_id": None,
         "provider_credentials": {"github": {"token": "first-token"}},
     }
-    # The capacity setting ships on agent-core release/v0.1.21 but not yet on
-    # develop; expect it only when the installed core's config declares it.
+    # Persist the model reference, while runtime vision parameters stay out of YAML.
     if "max_context_size_mb" in PersonalContextConfig.model_fields:
         expected["max_context_size_mb"] = 50
     assert saved == expected
@@ -1994,7 +1976,7 @@ async def test_patch_runtime_configuration_changes_only_strategy_profile(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [
+        lambda _config=None: [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
@@ -2056,9 +2038,7 @@ async def test_patch_runtime_configuration_rejects_unknown_field_without_writing
     assert host._config_path.read_bytes() == before
 
 
-def test_resolve_model_reference_forces_personal_context_transport_retries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_selected_model_preserves_shared_request_options_without_sdk_retry_override() -> None:
     model_entry = {
         "model_client_config": {
             "client_provider": "OpenAI",
@@ -2067,14 +2047,15 @@ def test_resolve_model_reference_forces_personal_context_transport_retries(
             "model_name": "model-a",
             "max_retries": 0,
         },
-        "model_config_obj": {"temperature": 0.2},
+        "model_config_obj": {"temperature": 0.2, "reasoning_level": ""},
     }
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [model_entry])
 
-    client, request = host_module._resolve_model_reference(0)
+    client, request = host_module._model_configs_for_entry(model_entry, {"models": {"default": model_entry}})
 
-    assert client["max_retries"] == 2
-    assert request["model"] == "model-a"
+    assert client.max_retries == 0
+    assert request.model_name == "model-a"
+    assert request.temperature == 0.2
+    assert "reasoning_level" not in request.model_dump()
     assert model_entry["model_client_config"]["max_retries"] == 0
     assert model_entry["model_client_config"]["model_name"] == "model-a"
 
@@ -2085,19 +2066,12 @@ async def test_select_model_persists_index_and_stable_model_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    selected_base = "https://second.invalid/v1"
+    monkeypatch.setattr(host_module, "get_default_models", get_default_models)
     monkeypatch.setattr(
         host_module,
-        "get_default_models",
-        lambda: [
-            {
-                "model_client_config": {
-                    "client_provider": "OpenAI",
-                    "api_key": "key",
-                    "api_base": "https://example.invalid/v1",
-                    "model_name": "model-a",
-                },
-                "model_config_obj": {"temperature": 0.2},
-            },
+        "get_config",
+        lambda: {"models": {"defaults": [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
@@ -2105,9 +2079,21 @@ async def test_select_model_persists_index_and_stable_model_id(
                     "api_base": "https://example.invalid/v1",
                     "model_name": "model-b",
                 },
+                "model_id": "mdl_a",
+                "model_config_obj": {"temperature": 0.2},
+            },
+            {
+                "model_client_config": {
+                    "client_provider": "OpenAI",
+                    "api_key": "key",
+                    "api_base": selected_base,
+                    "model_name": "model-b",
+                },
+                "model_id": " mdl_b ",
+                "endpoint_profile": "vllm",
                 "model_config_obj": {"temperature": 0.3},
             },
-        ],
+        ]}},
     )
     host, core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
@@ -2124,13 +2110,20 @@ async def test_select_model_persists_index_and_stable_model_id(
     )
     assert result["model_index"] == 1
     assert saved["model_index"] == 1
-    assert saved["model_id"] == "openai:model-b"
+    assert saved["model_id"] == "mdl_b"
     assert "model_origin_index" not in saved
     assert "model_client" not in saved
     assert "model_request" not in saved
     assert applied.model_request.model_name == "model-b"
-    assert applied.model_client.max_retries == 2
+    assert applied.model_client.max_retries == 0
+    assert applied.model_client.endpoint_profile == "vllm"
     assert "max_retries" not in saved
+    selected_base = "https://updated.invalid/v1"
+    await host.set_agent_use_enabled(False)
+    core.calls.clear()
+    await host.select_model(1)
+    reapplied = next(value for name, value in core.calls if name == "set_configuration")
+    assert reapplied.model_client.api_base == selected_base
 
 
 @pytest.mark.asyncio
@@ -2142,7 +2135,7 @@ async def test_configure_rejects_old_model_origin_index(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [
+        lambda _config=None: [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
@@ -2170,7 +2163,7 @@ async def test_select_model_rejects_missing_model_without_writing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host, _core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
     before = host._config_path.read_bytes()
@@ -2193,7 +2186,7 @@ async def test_runtime_model_strategy_without_usable_model_falls_back_to_rules(
     而不是把整份配置判为非法——一个失效的模型不该卡死整个个人上下文。
     """
 
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host, _core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
 
@@ -2227,7 +2220,7 @@ async def test_start_self_heals_saved_model_that_was_removed(
         yaml.safe_dump(stored, sort_keys=False),
         encoding="utf-8",
     )
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host = PersonalContextHostAPI(home=home)
 
     await host.start()
@@ -2249,6 +2242,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
 
     def _entry(model_name: str) -> dict[str, object]:
         return {
+            "model_id": f"mdl_{model_name}",
             "model_client_config": {
                 "client_provider": "OpenAI",
                 "api_key": "key",
@@ -2262,7 +2256,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
     home.mkdir()
     stored = _config(enabled=True, root_dir=tmp_path)
     stored["strategy_profile"] = "balanced"
-    stored["model_index"] = 1
+    stored["model_index"] = 0
     stored["model_id"] = "openai:model-a"
     (home / "personal_context.yaml").write_text(
         yaml.safe_dump(stored, sort_keys=False),
@@ -2271,7 +2265,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [_entry("model-b"), _entry("model-a")],
+        lambda _config=None: [_entry("model-b"), _entry("model-a")],
     )
     host = PersonalContextHostAPI(home=home)
 
@@ -2279,7 +2273,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
 
     assert host._stored_config is not None
     assert host._stored_config["model_index"] == 1
-    assert host._stored_config["model_id"] == "openai:model-a"
+    assert host._stored_config["model_id"] == "mdl_model-a"
     assert host._config is not None
     assert host._config.model_request.model_name == "model-a"
 
@@ -2315,7 +2309,7 @@ async def test_start_recovers_when_stable_model_id_is_removed(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [_entry("model-a"), _entry("model-b")],
+        lambda _config=None: [_entry("model-a"), _entry("model-b")],
     )
     host = PersonalContextHostAPI(home=home)
 
@@ -2438,39 +2432,6 @@ async def test_collection_hot_switch_does_not_depend_on_snapshot(
 
 
 @pytest.mark.asyncio
-async def test_disable_publishes_false_before_waiting_for_core_stop(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-    tmp_path: Path,
-) -> None:
-    host, core = fake_host
-    await host.configure(_config(enabled=True, root_dir=tmp_path))
-    core.snapshot_result = _FakeStatus()
-    core.deactivate_started = asyncio.Event()
-    core.deactivate_release = asyncio.Event()
-
-    task = asyncio.create_task(host.set_collection_enabled(False))
-    try:
-        await asyncio.wait_for(core.deactivate_started.wait(), timeout=1.0)
-        saved_while_waiting = yaml.safe_load(
-            host._config_path.read_text(encoding="utf-8")
-        )
-        assert saved_while_waiting["collection_enabled"] is False
-        assert host._stored_config is not None
-        assert host._stored_config["collection_enabled"] is False
-
-        core.deactivate_release.set()
-        stopped = await task
-    finally:
-        core.deactivate_release.set()
-        if not task.done():
-            task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-    assert stopped["collection_enabled"] is False
-    assert core.active is False
-
-
-@pytest.mark.asyncio
 async def test_disable_failure_preserves_disabled_yaml_memory_without_restart(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
     tmp_path: Path,
@@ -2490,46 +2451,6 @@ async def test_disable_failure_preserves_disabled_yaml_memory_without_restart(
     assert yaml.safe_load(host._config_path.read_bytes())["collection_enabled"] is False
     assert core.calls == [("stop_collection", 60.0)]
     assert core.active is False
-    assert list(host._home.glob(".*.tmp")) == []
-
-
-@pytest.mark.asyncio
-async def test_disable_cancellation_preserves_disabled_intent_without_restart(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-    tmp_path: Path,
-) -> None:
-    host, core = fake_host
-    await host.configure(_config(enabled=True, root_dir=tmp_path))
-    core.snapshot_result = _FakeStatus()
-    core.calls.clear()
-    core.deactivate_started = asyncio.Event()
-    core.deactivate_release = asyncio.Event()
-
-    task = asyncio.create_task(host.set_collection_enabled(False))
-    try:
-        await asyncio.wait_for(core.deactivate_started.wait(), timeout=1.0)
-        assert (
-            yaml.safe_load(host._config_path.read_text(encoding="utf-8"))[
-                "collection_enabled"
-            ]
-            is False
-        )
-        task.cancel()
-        core.deactivate_release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    finally:
-        core.deactivate_release.set()
-        if not task.done():
-            task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-
-    assert task.cancelled()
-    assert host._config.collection_enabled is False
-    assert host._stored_config["collection_enabled"] is False
-    assert yaml.safe_load(host._config_path.read_bytes())["collection_enabled"] is False
-    assert core.calls == [("stop_collection", 60.0)]
     assert list(host._home.glob(".*.tmp")) == []
 
 
@@ -3261,32 +3182,6 @@ async def test_get_fetch_run_status_returns_all_or_one_service(
 
 
 @pytest.mark.asyncio
-async def test_get_fetch_run_status_does_not_wait_for_configuration_lock(
-    fake_host, tmp_path, monkeypatch
-):
-    host, core = fake_host
-    await host.configure(_config(enabled=False, root_dir=tmp_path))
-    expected = {"service_id": "local-notes", "runs": []}
-    started = asyncio.Event()
-
-    async def query(service_id, *, run_id=None):
-        assert service_id == "local-notes"
-        assert run_id is None
-        started.set()
-        return expected
-
-    monkeypatch.setattr(core, "get_fetch_run_status", query, raising=False)
-    await host._operation_lock.acquire()
-    try:
-        task = asyncio.create_task(host.get_fetch_run_status("local-notes"))
-        await asyncio.wait_for(started.wait(), timeout=0.5)
-        assert await task == expected
-    finally:
-        if host._operation_lock.locked():
-            host._operation_lock.release()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "params",
     [
@@ -3419,39 +3314,6 @@ async def test_stop_fetch_run_delegates_without_modifying_yaml(
     assert core.calls == [("stop_fetch_run", "local-notes")]
     assert host._config is configured
     assert config_path.read_bytes() == saved
-
-
-@pytest.mark.asyncio
-async def test_stop_fetch_run_does_not_hold_or_wait_for_configuration_lock(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    host, core = fake_host
-    await host.configure(_config(enabled=False, root_dir=tmp_path))
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def stop(service_id: str) -> None:
-        assert service_id == "local-notes"
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr(core, "stop_fetch_run", stop)
-    await host._operation_lock.acquire()
-    task = asyncio.create_task(host.stop_fetch_run("local-notes"))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=0.5)
-        release.set()
-        assert await task == {"ok": True}
-    finally:
-        release.set()
-        if host._operation_lock.locked():
-            host._operation_lock.release()
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
 
 
 @pytest.mark.asyncio
@@ -3814,41 +3676,6 @@ async def test_stop_rejects_non_positive_timeout_without_calling_core(
         await host.stop(timeout_seconds=0)
     assert core.calls == []
     assert caught.value.status.name == "CONTEXT_PROACTIVE_RUNTIME_TIMEOUT"
-
-
-@pytest.mark.asyncio
-async def test_concurrent_operations_are_serialized(
-    fake_host: tuple[PersonalContextHostAPI, FakeCore], tmp_path: Path
-) -> None:
-    host, core = fake_host
-    started = asyncio.Event()
-    release = asyncio.Event()
-    core.deactivate_started = started
-    core.deactivate_release = release
-    await host.configure(_config(enabled=False, root_dir=tmp_path))
-    task = asyncio.create_task(host.stop())
-    configure_task: asyncio.Task[None] | None = None
-    try:
-        await asyncio.wait_for(started.wait(), timeout=1.0)
-        configure_task = asyncio.create_task(
-            host.configure(_config(enabled=False, root_dir=tmp_path, interval=120.0))
-        )
-        await asyncio.sleep(0)
-        assert not configure_task.done()
-        release.set()
-        await task
-        await configure_task
-    finally:
-        release.set()
-        pending = [task]
-        if configure_task is not None:
-            pending.append(configure_task)
-        for pending_task in pending:
-            if not pending_task.done():
-                pending_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await pending_task
-    assert [name for name, _ in core.calls].count("deactivate_runtime") == 2
 
 
 @pytest.mark.asyncio

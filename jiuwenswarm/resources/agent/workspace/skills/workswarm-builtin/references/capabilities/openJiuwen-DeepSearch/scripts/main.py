@@ -41,9 +41,9 @@ LEGACY_CITATION_RE = re.compile(r"\[\s*citation:\s*\d+\s*\]")
 # 获取技能根目录，优先使用 SKILL_ROOT 环境变量，否则自动检测
 SKILL_ROOT = Path(os.getenv("SKILL_ROOT", Path(__file__).parent.parent))
 
-# 加载 .env 文件
+# 加载 .env 文件（utf-8-sig 剥离可能的 UTF-8 BOM，无 BOM 时等价 utf-8）
 env_path = SKILL_ROOT / ".env"
-load_dotenv(env_path)
+load_dotenv(env_path, encoding="utf-8-sig")
 
 os.environ["LLM_SSL_VERIFY"] = "false"
 os.environ["TOOL_SSL_VERIFY"] = "false"
@@ -116,7 +116,7 @@ async def run_jiuwen_workflow(query: str, agent_config: dict):
             f.write(full_report)
         convert_md_to_html(output_md, output_html)
         convert_md_to_docx(output_md, output_docx)
-        
+
         shutil.move(output_md, output_md_path)
         shutil.move(output_html, output_html_path)
         shutil.move(output_docx, output_docx_path)

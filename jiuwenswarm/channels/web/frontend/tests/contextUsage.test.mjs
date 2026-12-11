@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   formatContextPercent,
-  formatContextLimitTokens,
   formatContextTokens,
   getContextRingPercent,
   parseContextUsageSnapshot,
@@ -153,9 +152,11 @@ test('uses backend ratios even when they differ from locally calculated token sh
   assert.equal(formatContextPercent(0.2584), '25.8%');
   assert.equal(formatContextTokens(999), '999');
   assert.equal(formatContextTokens(1250), '1.3K');
-  assert.equal(formatContextLimitTokens(50 * 1024), '50K');
-  assert.equal(formatContextLimitTokens(256 * 1024), '256K');
-  assert.equal(formatContextLimitTokens(1024 * 1024), '1M');
+  assert.equal(formatContextTokens(128_000), '128K');
+  assert.equal(formatContextTokens(200_000), '200K');
+  assert.equal(formatContextTokens(999_999), '1000K');
+  assert.equal(formatContextTokens(1_000_000), '1M');
+  assert.equal(formatContextTokens(1_250_000), '1.3M');
 });
 
 test('routes single-agent root snapshots by product session, never the currently visible session', () => {

@@ -1706,15 +1706,17 @@ def _preferred_download_sources(sources: list[str]) -> list[str]:
     """Try verified domestic mirrors and proxies before foreign origins."""
 
     ranked_prefixes = (
-        ("https://mirrors.aliyun.com/", 0),
-        ("https://mirror.nju.edu.cn/", 0),
         ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
-        ("https://mirrors.cloud.tencent.com/", 1),
-        ("https://mirrors.huaweicloud.com/", 1),
-        ("https://registry.npmmirror.com/", 1),
-        ("https://gh-proxy.com/", 2),
-        ("https://ghfast.top/", 2),
+        ("https://mirror.nju.edu.cn/", 1),
+        ("https://mirrors.aliyun.com/", 2),
+        ("https://mirrors.cloud.tencent.com/", 3),
+        ("https://mirrors.huaweicloud.com/", 3),
+        ("https://registry.npmmirror.com/", 3),
+        ("https://gh-proxy.org/", 4),
+        ("https://ghfast.top/", 5),
+        ("https://gh-proxy.com/", 6),
     )
+    default_priority = 7
     indexed = list(enumerate(sources))
 
     def rank(item: tuple[int, str]) -> tuple[int, int]:
@@ -1722,7 +1724,7 @@ def _preferred_download_sources(sources: list[str]) -> list[str]:
         for prefix, priority in ranked_prefixes:
             if source.startswith(prefix):
                 return priority, index
-        return 3, index
+        return default_priority, index
 
     return [source for _, source in sorted(indexed, key=rank)]
 
@@ -1794,6 +1796,15 @@ def _download_component_artifact(
             if source_url:
                 sources.append(source_url)
                 source_timeouts[source_url] = fallback_timeout
+    component_id = str(component.get("id") or "")
+    # The verified proxy is materially faster for these large assets.
+    if component_id in {"ghidra", "jadx"}:
+        for source in list(sources):
+            if source.startswith("https://github.com/"):
+                proxied = f"https://gh-proxy.org/{source}"
+                if proxied not in sources:
+                    sources.append(proxied)
+                    source_timeouts[proxied] = fallback_timeout
     github_proxy = os.getenv("JIUWENSWARM_REA_GITHUB_PROXY", "").strip().rstrip("/")
     if github_proxy:
         for source in list(sources):
@@ -2335,7 +2346,10 @@ def ensure_node_runtime(
     if not isinstance(platform_data, dict):
         raise RuntimeError(f"没有适用于 {_platform_id()} 的受管 Node 运行时")
 
-    version = str(manifest.get("version") or "").strip()
+    version = str(platform_data.get("version") or manifest.get("version") or "").strip()
+    npm_version = str(
+        platform_data.get("npm_version") or manifest.get("npm_version") or ""
+    ).strip()
     extract_to = str(platform_data.get("extract_to") or "").strip()
     if not version or not extract_to:
         raise RuntimeError("受管 Node 运行时清单不完整")
@@ -2387,7 +2401,7 @@ def ensure_node_runtime(
         npx=npx.resolve(),
         npx_cli=npx_cli.resolve(),
         version=detected,
-        npm_version=str(manifest.get("npm_version") or "").strip() or None,
+        npm_version=npm_version or None,
     )
 
 
@@ -4072,6 +4086,8 @@ def install_managed_enhancements(
             "python_tool",
         }:
             continue
+        if component_id == "hopper" and _platform_id().startswith("macos-"):
+            continue
         if install_mode == "package_manager" and _package_manager_config(component) is None:
             continue
         if selected is not None:
@@ -4893,7 +4909,7 @@ def enhanced_component_plan(
             state = "planned"
             reason = str(component.get("install_hint") or "需要用户安装或复用本机程序")
         elif not auto_supported:
-            state = "planned"
+            state = "needs_action" if isinstance(component.get("assisted_setup"), dict) else "planned"
             reason = str(component.get("install_hint") or "当前平台尚未提供自动安装适配器")
         else:
             state = "planned"

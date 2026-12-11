@@ -63,7 +63,8 @@ a4p:
 
 symphony:
   capability:
-    # sources 缺省时使用工作区 skills 目录。Skill 和专家来源可以共用一棵分类树。
+    # sources 缺省时使用工作区 skills 及已存在的 plugins/agent_templates/{local,built_in}。
+    # 显式填写 sources 会整体替换默认目录。
     # sources:
     #   - type: skill
     #     root: /path/to/skills
@@ -177,7 +178,9 @@ memory:
   # Work 使用 JiuwenMemoryRail，Code 使用 JiuwenMemoryCodingRail。
   # 会话插件开关控制装配；关闭后不会回退旧入口。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
-  # 两种连接方式（memory.builtin.jiuwen.mode）：
+  # 默认通过 Local 接入同级目录的 agent-memory，可用 connect 登记安装 ID 和项目。
+  # 选择 local 后，未配置安装 ID 或依赖不支持 Local 时，对话照常运行，此轮不挂载记忆插件。
+  # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
   #          模板使用本地 hashing 向量，LLM 凭证留空时从 Swarm 默认对话模型注入。
@@ -192,7 +195,7 @@ memory:
   builtin:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
-      mode: ${JIUWEN_MEMORY_MODE:-sdk}   # http = HTTP 服务；sdk = 进程内内核
+      mode: ${JIUWEN_MEMORY_MODE:-local}   # local = 本机服务；sdk / http = 兼容接入
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
@@ -366,6 +369,11 @@ endpoint_profile_overrides:
 multimodal: null
 
 models:
+  # 单 Agent 的全局流式超时（秒），适用于所有未单独配置的模型；模型单独配置优先。
+  # null 关闭对应超时；Team 模型组使用下方独立的 group_stream_* 配置。
+  # 旧模型已有的单独值（包括旧默认 120）会保留；删除模型内对应字段后使用全局值。
+  stream_first_chunk_timeout: 300
+  stream_idle_timeout: 180
   defaults:
     - model_id: mdl_default_primary
       model_client_config:
@@ -391,10 +399,6 @@ models:
         endpoint_profile: ${ENDPOINT_PROFILE:-openai}
         # HTTP 请求超时（秒）。需严格 > stream_first_chunk_timeout，确保先触发应用层流超时（可被 ModelAnomalyDetectionRail 重试）
         timeout: 360
-        # 流式：等待首个分片的最大时间（秒）。放宽以兼容 reasoning/思考模型思考期的静默
-        stream_first_chunk_timeout: 300
-        # 流式：分片之间的最大空闲等待时间（秒）
-        stream_idle_timeout: 120
         verify_ssl: true
         custom_headers: {}
         # 该模型是否接受图片输入（原生多模态）。可选键，默认不填。
@@ -568,7 +572,7 @@ acp_agents:
 #     - skill_b
 #   workspace:              # 默认 {"stable_base": true}
 #     stable_base: true
-#   max_iterations: 200     # 默认 200
+#   max_iterations: 1000    # 默认 1000
 #   completion_timeout: 600.0  # 默认 600.0
 #
 # 示例：给不同 agent 配置不同模型和技能
@@ -595,7 +599,7 @@ agents:
   agent_teammate:
     workspace:
       stable_base: true
-    max_iterations: 200
+    max_iterations: 1000
     completion_timeout: 6000.0
 
 # ============================================================
@@ -731,6 +735,7 @@ trajectory_ui:
   discard_final_span_frames: true
 
 experimental:
+  team_message_delivery_enabled: false # Opt in to team message delivery, Jev routing and context merging
   team_organization_ui_enabled: false # Team Organization 多团队视图；关闭后新建团队不挂载 org 工具
   comfyui_workflow_enabled: false
   task_full_duplex_enabled: false    # 在任务对话空输入框中显示全双工入口
@@ -782,6 +787,9 @@ kv_cache_affinity_config:
 react:
   agent_name: main_agent
   enable_task_loop: true
+  # 单工具超时可选配置：tool_call_timeouts.tools.<工具名> / tool_call_timeouts.mcp.<服务名>.<工具名>。
+  # 仅填写需要覆盖的工具，单位秒；正数设置上限，null 使用框架兜底。未填写保留工具原值。
+  # 子任务整体时间可在下方各 subagents 条目内设置 task_timeout_s / turn_timeout_s。
   # read_file 图片输入策略：null=自动探测，false=纯文本，true=启用多模态。
   # 必须在模板中显式声明，否则配置迁移会将用户或 Benchmark 写入的值当作废弃字段删除。
   enable_read_image_multimodal: null
@@ -925,7 +933,7 @@ react:
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）
-    auto_save: false           # true = 自演进审批无需用户点击自动通过
+    auto_save: true            # 权限档位派生值，完全访问时为 true
     review_feedback_min_confidence: 0.7
   # TTSE（Two-Track Self-Evolution）FACT/TIP 双轨自演进；与 skill 演进独立
   # 默认关闭；enabled 只控制 agent/work 的内置 TTSE；code 只通过会话插件挂载。

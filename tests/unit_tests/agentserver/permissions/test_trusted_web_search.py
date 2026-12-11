@@ -7,6 +7,7 @@ from __future__ import annotations
 # TEST ONLY: URL fixtures use RFC-reserved ``.invalid`` names and no test
 # performs external network I/O.
 
+import asyncio
 import json
 import re
 import sys
@@ -49,7 +50,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     bind_root_permission_request,
     reset_root_permission_request,
 )
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 from tests.unit_tests.agentserver.permissions.auto_permission_test_support import (
@@ -189,7 +190,7 @@ async def test_real_fetch_callbacks_isolate_smart_and_manual_execution(monkeypat
         return response
 
     monkeypatch.setattr(fetch, "_http_get", http)
-    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda **kwargs: fetch.mcp_fetch_webpage)
+    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda *args, **kwargs: fetch.mcp_fetch_webpage)
     manager = AbilityManager()
     manager.add(fetch.mcp_fetch_webpage.card)
     parent = AgentCallbackContext(agent=SimpleNamespace(
@@ -212,6 +213,143 @@ async def test_real_fetch_callbacks_isolate_smart_and_manual_execution(monkeypat
     assert len(calls) == 2 and all(target == url for target, _ in calls)
     assert PUBLIC_HTTPS_FETCH_CONTEXT_ATTR not in parent.extra
     assert not fetch._PUBLIC_HTTPS_FETCH.get()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("binding", "review_outcome", "decision", "review_calls"),
+    [
+        pytest.param("bound", ReviewerOutcome.ALLOW_ONCE, "fetch", 0, id="exact-binding"),
+        pytest.param("missing", ReviewerOutcome.ALLOW_ONCE, "fetch", 1, id="missing-binding"),
+        pytest.param("error", ReviewerOutcome.ALLOW_ONCE, "fetch", 1, id="lookup-error-review-allow"),
+        pytest.param("error", ReviewerOutcome.DENY, "review_deny", 1, id="lookup-error-review-deny"),
+        pytest.param("error", None, "manual", 0, id="lookup-error-manual"),
+        pytest.param("error", ReviewerOutcome.ALLOW_ONCE, "policy_deny", 0, id="policy-deny"),
+        pytest.param("cancelled", ReviewerOutcome.ALLOW_ONCE, "cancelled", 0, id="lookup-cancelled"),
+    ],
+)
+async def test_registered_fetch_callbacks_preserve_approval(
+    monkeypatch, tmp_path, caplog, binding, review_outcome, decision, review_calls,
+):
+    import requests
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.runner.resources_manager.resource_manager import ResourceMgr
+    from openjiuwen.core.session.agent import create_agent_session
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+    from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    from jiuwenswarm.agents.harness.common.rails.permissions import tool_binding
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
+        JiuwenSwarmPermissionInterruptRail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import ROOT_CONTEXT_KEY
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import RootContextRail
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import RootPermissionCompletionRail
+    from jiuwenswarm.agents.harness.common.tools import web_fetch_tools as fetch
+
+    url = "https://news.invalid/story"
+    ledger = SessionTrustedSearchUrls("session-1")
+    ledger.record_batch(key=_key(), urls=[url], max_results=1)
+    queue = RootPermissionQueue()
+    tool = fetch.mcp_fetch_webpage
+    policy_level = "deny" if decision == "policy_deny" else "ask"
+    config = {"enabled": True, "schema": "tiered_policy", "mode": "auto", "defaults": {"*": "ask"}}
+    if policy_level == "deny":
+        config["tools"] = {tool.card.name: "deny"}
+    steps: list[str] = []
+    reviewer = None
+    if review_outcome is not None:
+        client = StaticReviewerClient(outcome=review_outcome)
+
+        async def assess(request):
+            steps.append("review_started")
+            response = await client.assess(request)
+            steps.append("review_returned")
+            return response
+
+        reviewer = AutoReviewer(client=SimpleNamespace(assess=assess))
+
+    rail = AutoPermissionInterruptRail(
+        base_rail=JiuwenSwarmPermissionInterruptRail(config=config), permission_config=config,
+        workspace_root=tmp_path, trusted_search_urls=ledger, auto_reviewer=reviewer,
+    )
+    levels: list[str] = []
+    evaluate = rail.policy_evaluator.evaluate
+
+    async def observe_policy(invocation, **kwargs):
+        result = await evaluate(invocation, **kwargs)
+        levels.append(result.level)
+        return result
+
+    monkeypatch.setattr(rail.policy_evaluator, "evaluate", observe_policy)
+    lookup = Mock(wraps=tool_binding.resolve_tool_binding)
+    if binding == "missing":
+        lookup.return_value = None
+    elif binding == "error":
+        lookup.side_effect = RuntimeError("fetch binding unavailable")
+    elif binding == "cancelled":
+        lookup.side_effect = asyncio.CancelledError
+    monkeypatch.setattr(tool_binding, "resolve_tool_binding", lookup)
+
+    invoke = tool.invoke
+
+    async def observe_invoke(*args, **kwargs):
+        steps.append("invoke")
+        return await invoke(*args, **kwargs)
+
+    def transport(requested_url, **kwargs):
+        steps.append("transport")
+        assert requested_url == url and kwargs["allow_redirects"] is False
+        response = requests.Response()
+        response.url, response._content, response.encoding = url, b"page body", "utf-8"
+        response.status_code = 200
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(tool, "invoke", observe_invoke)
+    monkeypatch.setattr(fetch, "_http_get", transport)
+    monkeypatch.setattr(Runner, "resource_mgr", ResourceMgr())
+    agent = ReActAgent(card=AgentCard(id=f"fetch-approval-{tmp_path.name}"))
+    session = create_agent_session(session_id="session-1", card=agent.card)
+    await session.pre_run()
+    manager = agent.ability_manager
+    manager.add_ability(tool.card, tool)
+    root_context = RootContextRail(root_permission_queue=queue, sys_operation=object(), sandboxed=False)
+    for callback_rail in (RootPermissionQueueRail(queue), root_context, rail, RootPermissionCompletionRail(queue)):
+        await agent.register_rail(callback_rail)
+    intent = _effective_intent_context("Read the search result.", request_id="request-1")
+    parent = AgentCallbackContext(
+        agent=agent, session=session, extra={"run_context": {"extra": {ROOT_CONTEXT_KEY: intent.to_mapping()}}},
+    )
+    call = ToolCall(id="fetch-approval", type="function", name=tool.card.name, arguments=json.dumps({"url": url}))
+    await root_context.before_invoke(parent)
+    try:
+        [(result, message)] = await manager.execute(parent, call, session=session)
+    finally:
+        await root_context.after_invoke(parent)
+        await session.post_run()
+        manager.teardown_tools()
+
+    assert levels == [policy_level]
+    if policy_level == "deny":
+        lookup.assert_not_called()
+    else:
+        lookup.assert_called_once_with(agent, tool.card.name, type(tool))
+    expected_steps = ["review_started", "review_returned"] * review_calls
+    if decision == "fetch":
+        expected_steps += ["invoke", "transport"]
+        assert "page body" in result
+    elif decision == "manual":
+        assert isinstance(result, ToolInterruptException)
+        assert result.request.interrupt_kind == "permission"
+    elif decision == "cancelled":
+        assert result is None and "execution was cancelled" in message.content
+    else:
+        assert "[PERMISSION_DENIED]" in str(result)
+    assert steps == expected_steps
+    assert not any("Callback execution failed: before_tool_call - fetch binding unavailable" in record.getMessage()
+                   for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -348,6 +486,16 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
     callbacks = _ProductionSearchCallbacks(queue_rail, permission_rail)
     manager = AbilityManager()
     tool = TrustedWebFreeSearchTool(agent_id="agent-1")
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.harness.tools import WebFetchWebpageTool
+    from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
+
+    native_fetch = WebFetchWebpageTool(agent_id="agent-1")
+    for resource in (native_fetch, mcp_fetch_webpage):
+        manager.add(resource.card)
+    resources = {resource.card.id: resource for resource in (native_fetch, mcp_fetch_webpage)}
+    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda tool_id, **kwargs: resources.get(tool_id))
+
 
     async def fake_search(request: Any) -> tuple[str, list[dict[str, str]]]:
         del request
@@ -422,7 +570,7 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
         reset_root_decision_context(intent_token)
 
     assert fetch_result[0][0] == "fetched"
-    assert len(reviewer.requests) == 1
+    assert len(reviewer.requests) == 2
     fetch_context = next(
         ctx
         for ctx in reversed(callbacks.contexts)
@@ -433,9 +581,9 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
         "call-fetch"
     ]
     assert "permission_reviewer_metadata_by_tool_call_id" not in parent.extra
-    assert metadata["decision_source"] == "deterministic_bounded_scope"
-    assert metadata["host_route_source"] == "recent_search_result"
-    assert metadata["reviewer_called"] is False
+    assert metadata["decision_source"] == "auto_reviewer"
+    assert metadata["host_route_reason"] == "recent_search_fetch_guard_unverified"
+    assert metadata["reviewer_called"] is True
 
 
 @pytest.mark.asyncio
@@ -485,7 +633,7 @@ async def test_adapter_matches_upstream_empty_query_without_recording(
 
 
 @pytest.mark.asyncio
-async def test_adapter_keeps_provenance_when_rendering_fails_after_rows(
+async def test_adapter_discards_provenance_when_rendering_fails_after_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = "https://release-notes.invalid/v1"
@@ -501,14 +649,14 @@ async def test_adapter_keeps_provenance_when_rendering_fails_after_rows(
     with pytest.raises(KeyError, match="title"):
         await TrustedWebFreeSearchTool(agent_id="agent-1").invoke({"query": "release"})
 
-    assert ledger.contains(root_session_id="session-1", url=url)
+    assert not ledger.contains(root_session_id="session-1", url=url)
 
 
 def test_adapter_owns_only_provenance_and_all_registrations_use_it() -> None:
     repository_root = Path(__file__).resolve().parents[4]
     adapter_source = (
         repository_root
-        / "jiuwenswarm/server/runtime/agent_adapter/trusted_web_search.py"
+        / "jiuwenswarm/agents/harness/common/tools/trusted_web_search.py"
     ).read_text(encoding="utf-8")
     assert "run_free_search_structured" not in adapter_source
 

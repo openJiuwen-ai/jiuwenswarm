@@ -156,6 +156,8 @@ export default function ScheduleEditor({
   const savedByModeRef = useRef<Partial<Record<'period' | 'interval' | 'once', CronSchedule>>>(
     initialParsed ? { [topModeOf(initialParsed.kind)]: initialParsed } : {},
   );
+  // Existing custom expressions and edits in the Cron tab keep their own draft.
+  const cronDraftRef = useRef<string | null>(!initialParsed && value.trim() ? value : null);
 
   const validation = value.trim() ? validateCronExpr(value) : { valid: true };
 
@@ -187,6 +189,12 @@ export default function ScheduleEditor({
     setTopMode(mode);
     if (mode === 'interval') setIntervalNumberText(intervalNumberTextOf(next));
     updateSchedule(next, mode);
+  }
+
+  function switchToCronExpr() {
+    if (topMode === 'cronExpr') return;
+    setTopMode('cronExpr');
+    if (cronDraftRef.current !== null) onChange(cronDraftRef.current);
   }
 
   // "按间隔"的小时/分钟单位切换：数字重置为空，避免"同一串数字换个单位该怎么解读"的歧义
@@ -279,7 +287,7 @@ export default function ScheduleEditor({
         ))}
         <button
           type="button"
-          onClick={() => setTopMode('cronExpr')}
+          onClick={switchToCronExpr}
           data-testid="cron-schedule-mode-tab-cron-expr"
           className={`rounded px-4 py-1.5 text-sm transition-colors ${
             topMode === 'cronExpr' ? 'bg-card font-bold text-text-strong shadow-sm' : 'text-text-muted hover:text-text'
@@ -568,7 +576,11 @@ export default function ScheduleEditor({
             <input
               type="text"
               value={value}
-              onChange={(e) => onChange(e.target.value)}
+              onChange={(e) => {
+                const expression = e.target.value;
+                cronDraftRef.current = expression;
+                onChange(expression);
+              }}
               placeholder={t('cron.schedule.cronExprPlaceholder') ?? undefined}
               data-testid="cron-schedule-cron-expr-input"
               className={`w-full rounded-md border bg-card px-3 py-1.5 pr-8 text-sm text-text outline-none mono ${

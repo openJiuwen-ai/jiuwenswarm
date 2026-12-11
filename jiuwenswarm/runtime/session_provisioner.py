@@ -161,6 +161,7 @@ class SessionCreateInput:
     user_id: str = ""
     model_name: str = ""
     model_selection: dict[str, Any] | None = None
+    model_mode: str | None = None
     moa_enabled: bool | None = None
     cron_id: str = ""
     client_app: str = ""
@@ -186,9 +187,17 @@ class SessionCreateInput:
         _require_bool("team_hint", self.team_hint)
         _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
+        from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+        selection_type = None
         if self.model_selection is not None:
             from agent_gateway.common.model_selection import ModelSelection
-            ModelSelection.model_validate(self.model_selection)
+
+            selection_type = ModelSelection.model_validate(self.model_selection).type
+        try:
+            validate_model_mode(self.model_mode, selection_type)
+        except ValueError as exc:
+            raise SessionProvisionError(str(exc), code="BAD_REQUEST") from exc
         _require_optional_bool("work_mode_explicit", self.work_mode_explicit)
 
 
@@ -662,7 +671,7 @@ class RuntimeSessionProvisioner:
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
-                    provision_input.execution_profile, provision_input.role_instructions, channel_id=channel_id,
+                    provision_input.execution_profile, provision_input.role_instructions,
                 )
                 npc_team: dict[str, Any] | None = None
                 if provision_input.role_tools:
@@ -716,6 +725,8 @@ class RuntimeSessionProvisioner:
                 "team": provision_input.team_hint,
                 "previous_mode": provision_input.previous_mode,
             }
+            if channel_id.lower() == "tui" and params.get("work_mode") == "work" and not params.get("project_dir"):
+                params["cwd"] = ""
             existing_metadata = (
                 get_session_metadata(requested_session_id)
                 if explicit_tui_session
@@ -742,8 +753,9 @@ class RuntimeSessionProvisioner:
                 persist_session = stored_persist
                 for field in ("project_id", "project_dir", "work_mode", "mode"):
                     value = existing_metadata.get(field)
-                    if isinstance(value, str) and value.strip():
+                    if isinstance(value, str):
                         params[field] = value.strip()
+                params["cwd"] = str(existing_metadata.get("project_dir") or "")
             elif explicit_tui_session and not self._uses_projectless_workspace(
                 params, channel_id
             ):
@@ -801,16 +813,21 @@ class RuntimeSessionProvisioner:
                 if provision_input.work_mode_explicit is not None
                 else binding.has_explicit_work_mode
             )
+            workspace_snapshot = None
             if not is_default_project_id(project_id):
                 project = project_store.get_project_by_id(
                     project_id,
                     cache_bust=True,
                 )
-                if project is None:
+                if project is None or project.hidden:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
                         code="NOT_FOUND",
                     )
+                if channel_id == "web" and project.project_dir:
+                    project_dir = project.project_dir
+                    workspace_snapshot = project_store.project_workspace_snapshot(project)
+
                 project_work_mode = project.work_mode or DEFAULT_WEB_WORK_MODE
                 if has_explicit_work_mode and project_work_mode != binding.work_mode:
                     raise SessionProvisionError(
@@ -844,6 +861,12 @@ class RuntimeSessionProvisioner:
             )
             canonical_mode = resolved.canonical_mode
             is_swarm = provision_input.is_swarm or resolved.is_team
+            from jiuwenswarm.agents.harness.ptc.config import validate_ptc_request_gate
+
+            ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
+            if ptc_gate_failure is not None:
+                gate_code, gate_message = ptc_gate_failure
+                raise SessionProvisionError(gate_message, code=gate_code)
             if execution_profile == APP_ROLE_PROFILE and is_swarm:
                 from agent_gateway.common.mode_matrix import NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL
                 from openjiuwen.agent_teams.constants import RESERVED_MEMBER_NAMES
@@ -943,15 +966,9 @@ class RuntimeSessionProvisioner:
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
-                stored_instructions = stored.get("role_instructions", "")
-                if channel_id == "ag-ui" and isinstance(stored_instructions, str):
-                    stored_instructions = stored_instructions.strip()
-                    stored = {**stored, "role_instructions": stored_instructions}
                 if _stored_profile_conflicts(
                     stored, execution_profile, role_instructions, npc_team, npc_session,
                 ):
-                    if channel_id == "ag-ui" and stored_instructions != role_instructions:
-                        raise SessionProvisionError("create_token has different role instructions", code="CONFLICT")
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
@@ -1023,9 +1040,14 @@ class RuntimeSessionProvisioner:
                         mode=canonical_mode,
                         project_dir=project_dir,
                         project_id=project_id,
+                        workspace_snapshot=workspace_snapshot,
                         persist_session=persist_session,
                         work_mode=final_work_mode,
                         model=str(provision_input.model_name or "").strip(),
+                        model_mode=provision_input.model_mode,
+                        model_selection=(
+                            selection.model_dump() if provision_input.model_mode is not None else None
+                        ),
                         moa_enabled=moa_enabled,
                         cron_id=str(provision_input.cron_id or "").strip(),
                         channel_metadata=channel_metadata,
@@ -1052,6 +1074,7 @@ class RuntimeSessionProvisioner:
                                 mode=canonical_mode,
                                 project_dir=project_dir,
                                 project_id=project_id,
+                                workspace_snapshot=workspace_snapshot,
                                 persist_session=False,
                                 work_mode=final_work_mode,
                                 model=leader_model,
@@ -1072,10 +1095,14 @@ class RuntimeSessionProvisioner:
                 if not explicit_tui_session:
                     self._agent_manager.activate_session_prewarm(session_id)
 
-            if provision_input.model_selection is not None:
+            mode_written_at_create = session_created and provision_input.model_mode is not None
+            if provision_input.model_selection is not None and not mode_written_at_create:
                 from jiuwenswarm.server.runtime.session.model_selection_store import set_session_model_selection
 
-                set_session_model_selection(session_id, selection)
+                if provision_input.model_mode is None:
+                    set_session_model_selection(session_id, selection)
+                else:
+                    set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
             switch_context, dispatch_signals = await self._prepare_create_owner(
                 channel_id=channel_id,
                 session_id=session_id,

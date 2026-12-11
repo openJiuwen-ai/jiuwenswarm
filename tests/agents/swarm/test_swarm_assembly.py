@@ -230,6 +230,7 @@ def test_canonical_code_team_modes_use_code_profile(mode: str) -> None:
 _TEAM_SHARED_RAIL_NAMES: frozenset[str] = frozenset(
     {
         registry.USER_HOOKS,
+        registry.WORKSPACE_QUOTA,
         registry.RUNTIME_PROMPT,
         registry.TEAM_SKILL_STORAGE_POLICY,
         registry.TEAM_SKILL_LIBRARY_RELOAD,
@@ -643,7 +644,6 @@ def test_build_member_capability_specs_rail_names(
 
     assert _TEAM_SHARED_RAIL_NAMES <= rail_names
     assert extra_rails <= rail_names
-    assert len(_TEAM_SHARED_RAIL_NAMES) == 21
     assert rail_names == expected
     # No DeepAgent is involved; every entry is a plain declarative RailSpec.
     assert all(isinstance(spec, RailSpec) for spec in rails_specs)
@@ -1146,6 +1146,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
         "agent_group_name",
         "agent_group_package",
         "config_base",
+        "smart_permission_session",
     }
 
 
@@ -1168,6 +1169,15 @@ def test_enrich_applies_scheduled_fork_default(
         spec.enable_fork = explicit_fork
     enrich_team_spec_for_swarm(spec, session_id="s", mode="team", channel_id="web")
     assert spec.enable_fork is enabled
+
+
+def test_enrich_applies_the_scheduled_fork_default_to_a_cli_leader() -> None:
+    spec = _make_team_spec()
+    spec.dispatch_mode = "scheduled"
+    spec.spawn_mode = "inprocess"
+    spec.leader.cli_agent = "claude"
+    enrich_team_spec_for_swarm(spec, session_id="s", mode="team", channel_id="web")
+    assert spec.enable_fork is True
 
 
 @pytest.mark.parametrize(
@@ -1903,9 +1913,11 @@ def test_enrich_applies_agent_group_as_hybrid_member_snapshots(
         assert restored.leader.prompt == spec.leader.prompt
 
 
+@pytest.mark.parametrize("smart", [False, True])
 def test_enrich_agent_group_builds_predefined_external_member(
     monkeypatch,
     tmp_path: Path,
+    smart: bool,
 ) -> None:
     from jiuwenswarm.server.runtime import extension_package_manager as package_manager
 
@@ -1927,6 +1939,7 @@ def test_enrich_agent_group_builds_predefined_external_member(
         mode="team",
         channel_id="web",
         agent_group_name="sample-expert-group",
+        smart_permission_session=object() if smart else None,
     )
 
     members = {member.member_name: member for member in spec.predefined_members}
@@ -1937,6 +1950,8 @@ def test_enrich_agent_group_builds_predefined_external_member(
         "skill_name_1"
     ]
     assert spec.agents["member1"].agent_template_spec is None
+
+    assert "swarm.team_smart_permission_session" not in spec.build_context.extras
 
 
 def test_send_file_returns_empty_without_request_id() -> None:
@@ -1980,10 +1995,11 @@ def test_xiaoyi_send_file_is_disabled_even_when_config_enabled() -> None:
     assert not runtime_tools._is_send_file_enabled(enabled, "xiaoyi:app")
 
 
-def test_team_send_file_does_not_enable_auto_authorization(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("smart", [False, True])
+def test_team_send_file_enables_execution_authorization_only_in_smart(
+    monkeypatch: pytest.MonkeyPatch, smart: bool,
 ) -> None:
-    """Team assembly keeps the legacy manual send-file execution path."""
+    """Require an exact execution grant when a Smart session is installed."""
     toolkit = MagicMock()
     toolkit.get_tools.return_value = [object()]
     toolkit_type = MagicMock(return_value=toolkit)
@@ -1995,16 +2011,31 @@ def test_team_send_file_does_not_enable_auto_authorization(
         request_metadata={"mode": "team"},
     )
 
+    if smart:
+        ctx.extras["swarm.team_smart_permission_session"] = object()
+
     assert runtime_tools.build_send_file_tools({}, ctx) == toolkit.get_tools.return_value
-    toolkit_type.assert_called_once_with(
-        request_id="request-team",
-        session_id="session-team",
-        channel_id="web",
-        metadata={"mode": "team"},
-        user_id=None,
-        project_dir=None,
-        team_workspace_root=None,
-    )
+    toolkit_type.assert_called_once()
+    assert toolkit_type.call_args.kwargs["require_execution_authorization"] is smart
+    assert toolkit_type.call_args.kwargs["session_id"] == "session-team"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_stored_web_search_spec_preserves_core_factory_except_in_smart_team(role):
+    from openjiuwen.harness.tools import WebFreeSearchTool
+    from jiuwenswarm.agents.harness.common.tools.trusted_web_search import TrustedWebFreeSearchTool
+
+    registry.register_swarm_providers()
+    ctx = SwarmBuildContext(session_id="session-team",
+                            role=role, member_card_id=f"member-{role}")
+    spec = BuiltinToolSpec(type=registry.WEB_SEARCH)
+    ordinary = spec.build(language=ctx.language, context=ctx)
+    ctx.extras["swarm.team_smart_permission_session"] = object()
+    smart = spec.build(language=ctx.language, context=ctx)
+    assert type(ordinary) is WebFreeSearchTool
+    assert type(smart) is TrustedWebFreeSearchTool
+    assert smart.card.id == ordinary.card.id
+    assert smart.card.name == ordinary.card.name == "free_search"
 
 
 def test_cron_tools_built(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2294,7 +2325,8 @@ def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
     class FakeSymphonyToolkit:
         @staticmethod
-        def get_tools(config_base):
+        def get_tools(config_base, *, team_mode: bool = False):
+            assert team_mode is True
             seen_configs.append(config_base)
             return [fake_tool] if config_base["symphony"]["enabled"] else []
 
@@ -2458,7 +2490,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     class _FakeManager:
         @staticmethod
         def register_team_live_rail(session_id, agent, rail) -> None:
-            calls.append(f"live:{session_id}")
+            assert rail is approval_rail or isinstance(rail, evolution_rails.SwarmTeamSkillEvolutionRail)
+            kind = "interrupt" if rail is approval_rail else "evolution"
+            calls.append(f"live:{session_id}:{kind}")
 
         @staticmethod
         def register_team_skill_rail(session_id, rail) -> None:
@@ -2489,7 +2523,9 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
     rail = evolution_rails.SwarmTeamSkillEvolutionRail.__new__(
         evolution_rails.SwarmTeamSkillEvolutionRail
     )
+    approval_rail = evolution_rails.EvolutionInterruptRail()
     rail.bind_swarm_context(
+        approval_rail=approval_rail,
         channel="web",
         session_id="sess-1",
         team_ws_root=None,
@@ -2501,7 +2537,8 @@ def test_swarm_team_skill_evolution_registration_retries_deferred_watcher(
 
     assert rail._review_feedback_skill_create_rail is create_rail
     assert calls == [
-        "live:sess-1",
+        "live:sess-1:interrupt",
+        "live:sess-1:evolution",
         "skill:sess-1",
         "create:sess-1",
         "consume:sess-1",
@@ -3061,6 +3098,26 @@ def test_code_runtime_prompt_provider_carries_project_dir(tmp_path: Path) -> Non
     assert getattr(rail, "_cwd") == str(project_dir)
     assert getattr(rail, "_mode") == "code.team"
     assert getattr(rail, "_session_id") == "sess-code-team-runtime"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+@pytest.mark.parametrize("has_additional", [False, True])
+def test_web_code_team_renders_session_roots(tmp_path: Path, role: str, has_additional: bool) -> None:
+    from xml.etree import ElementTree
+
+    register_swarm_providers()
+    primary = str(tmp_path / "primary")
+    additional = [str(tmp_path / "reference")] if has_additional else []
+    ctx = SwarmBuildContext(
+        mode="team.code.normal", role=role, channel="web", project_dir=primary,
+        trusted_dirs=additional, session_id="web-code-roots",
+    )
+    rail = RailSpec(type=registry.CODE_RUNTIME_PROMPT).build(language="en", context=ctx)
+
+    assert rail._has_web_project_roots()
+    env = ElementTree.fromstring(rail._workspace_environment(primary))
+    assert env.findtext("cwd") == primary
+    assert [node.text for node in env.findall("filesystem/workspace_roots/root")] == [primary, *additional]
 
 
 def test_team_plan_approval_provider_builds_only_for_leader() -> None:
@@ -4074,19 +4131,22 @@ def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
     restored = SwarmBuildContext.from_seed(seed, config=config, trajectory_span_processor=None)
     assert restored.memory_team == base.memory_team
     assert restored.memory_agent_name == expected
-    calls = []
-    def build(*args, **kwargs):
-        calls.append(kwargs)
-        return object()
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", build)
-    leader = team_memory.build_team_memory({}, base.derive(member_name="leader"))
-    member = team_memory.build_team_memory({}, restored.derive(member_name="replacement"))
-    assert leader is not None and member is not None
-    assert leader[-1] is not member[-1]
-    assert all("agent_name" not in call for call in calls)
-    assert {call["collective_agent"] for call in calls} == {"main_agent"}
-    assert {call["team_binding"]["team"] for call in calls} == {base.memory_team}
-    assert calls[0]["team_binding"]["member"] != calls[1]["team_binding"]["member"]
+    from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import (
+        MemoryForbiddenRail,
+    )
+
+    leader_context = base.derive(member_name="leader")
+    member_context = restored.derive(member_name="replacement")
+    leader = team_memory.build_team_memory({}, leader_context)
+    member = team_memory.build_team_memory({}, member_context)
+    assert isinstance(leader[0], MemoryForbiddenRail)
+    assert isinstance(member[0], MemoryForbiddenRail)
+    assert isinstance(leader[-1], team_memory.TeamMemoryPluginMount)
+    assert isinstance(member[-1], team_memory.TeamMemoryPluginMount)
+    assert leader[-1]._context is leader_context
+    assert member[-1]._context is member_context
+    assert leader_context.extras["_coding_memory_rail"] is leader[-1]
+    assert member_context.extras["_coding_memory_rail"] is member[-1]
     assert team_memory_key("org", "", "user", "experts") != base.memory_team
     assert team_memory_key("org", "", "other") != base.memory_team
 
@@ -4095,12 +4155,19 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     from jiuwenswarm.agents.swarm.providers import team_memory
     config = {"memory": {"mode": "local", "engine": "builtin", "builtin": {"provider": "jiuwen"}},
               "modes": {"agent": {"memory": {"enabled": True}}}}
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", lambda *args, **kw: None)
     context = SwarmBuildContext(config=config, mode="team.work.normal", memory_team="bound")
-    assert team_memory.build_team_memory({}, context) is None
+    forbidden, mount = team_memory.build_team_memory({}, context)
+    from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import (
+        MemoryForbiddenRail,
+    )
+
+    assert isinstance(forbidden, MemoryForbiddenRail)
+    assert isinstance(mount, team_memory.TeamMemoryPluginMount)
+    assert mount._context is context
+    assert context.extras["_coding_memory_rail"] is mount
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", unexpected_build)
+    monkeypatch.setattr(team_memory, "TeamMemoryPluginMount", unexpected_build)
     context.mode = "team.design"
     assert team_memory.build_team_memory({}, context) is None
     context.mode = "agent.work.normal"
@@ -4111,6 +4178,69 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert "missing host-bound team coordinate" in caplog.text
     caplog.clear()
     context.memory_team = "bound"
+    context.extras["team.memory_members_ready"] = False
+    assert team_memory.build_team_memory({}, context) is None
+    assert not caplog.records
+    context.extras.pop("team.memory_members_ready")
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None
     assert not caplog.records, "disabled Team memory must not warn about coordinates"
+
+
+@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents", "native"])
+def test_final_capability_ceiling_selects_smart_without_changing_features(capability):
+    from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
+    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+
+    spec = _make_team_spec()
+    spec.dispatch_mode = "autonomous"
+    spec.spawn_mode = "inprocess"
+    spec.enable_hitt = capability == "enable_hitt"
+    spec.enable_bridge = capability == "enable_bridge"
+    if capability == "external_cli_agents":
+        spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
+    original = (spec.enable_hitt, spec.enable_bridge, list(spec.external_cli_agents))
+    session = object()
+    enrich_team_spec_for_swarm(spec, session_id="compat", mode="team", channel_id="web",
+                               smart_permission_session=session)
+    supported = capability == "native"
+    assert supports_native_smart_team(spec) is supported
+    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == original
+    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) is supported
+    for member in spec.agents.values():
+        assert any(rail.params.get("team_smart") for rail in member.rails
+                   if rail.type == registry.TEAM_PERMISSION) is supported
+    assert not any(rail.params.get("team_smart") for rail in spec.reviewer_agent.rails)
+
+
+def test_final_native_agent_group_installs_smart_on_templates_and_named_members(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime import extension_package_manager as package_manager
+
+    group = _write_agent_group_assembly_fixture(tmp_path)
+    monkeypatch.setattr(package_manager, "resolve_agent_group_dir", lambda _: group)
+    ordinary, smart = _make_team_spec(), _make_team_spec()
+    for spec in (ordinary, smart):
+        spec.dispatch_mode = "autonomous"
+        spec.spawn_mode = "inprocess"
+        spec.enable_hitt = False
+        spec.enable_bridge = False
+        spec.external_cli_agents = []
+    enrich_team_spec_for_swarm(ordinary, session_id="native", mode="team", channel_id="web",
+                               agent_group_name="native-group")
+    session = object()
+    enrich_team_spec_for_swarm(smart, session_id="native", mode="team", channel_id="web",
+                               agent_group_name="native-group", smart_permission_session=session)
+    from jiuwenswarm.agents.swarm.config_specs import TEAM_APPROVAL_RAIL_TYPES
+
+    assert set(smart.agents) >= {"leader", "teammate", "member1", "member2"}
+    for name, member in smart.agents.items():
+        before = ordinary.agents[name]
+        assert member.tools == before.tools
+        assert member.system_prompt == before.system_prompt
+        assert [rail for rail in member.rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES] == [
+            rail for rail in before.rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES
+        ]
+        approvals = [rail for rail in member.rails if rail.type in TEAM_APPROVAL_RAIL_TYPES]
+        assert len(approvals) == 1 and approvals[0].params["team_smart"] is True
+    assert smart.reviewer_agent == ordinary.reviewer_agent
+    assert smart.build_context.extras["swarm.team_smart_permission_session"] is session

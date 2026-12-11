@@ -8,6 +8,7 @@
     "unknownVersion": "unknown"
   },
   "userLogin": {
+    "expired": "Your login authorization has expired. Please sign in again.",
     "language": "Interface language",
     "title": "JiuwenSwarm Sign In",
     "username": "Username",
@@ -25,8 +26,6 @@
     "backToLogin": "Back to Sign in",
     "language": "Interface language",
     "noContext": "No Agent is available for this account. Please grant access in the Manager console first.",
-    "emptyTitleNoTemplate": "No Agent",
-    "noContextNoTemplate": "No Agent is available for this account. Please ask your administrator to add Agent Templates in the Manager console.",
     "loadFailed": "Failed to load Agent contexts.",
     "switchFailed": "Failed to switch context.",
     "noOrganization": "No organization",
@@ -487,10 +486,8 @@
       "inputPlaceholder": "Describe what you want to create…",
       "collapse": "Collapse chat",
       "expand": "Expand chat",
-      "thinking": "Thinking about how to build your design workflow…",
       "updating": "Updating the workflow from your request…",
       "updateError": "Could not update the workflow. Please try again later.",
-      "bootstrapDone": "Your initial design workflow is ready.",
       "bootstrapError": "Failed to build the workflow. Please try again later.",
       "notImplemented": "Not implemented",
       "send": "Send",
@@ -538,7 +535,7 @@
       "generate": "Generate",
       "material": "Asset",
       "removeMaterial": "Remove asset",
-      "promptPlaceholder": "This clip's prompt; sent to the model with the reference images above",
+      "promptPlaceholder": "This node's content description; sent to the model",
       "promptHint": "Prompt for this node's subagent. You can optionally edit it before generating; the subagent may still refine it based on the project.",
       "sceneReferenceMissing": "The original scene card is gone; this run will generate without a scene reference, so the environment may differ between shots.",
       "editPlaceholder": "Edit text content…",
@@ -627,7 +624,7 @@
       "node": {
         "image": "Image",
         "video": "Video",
-        "audio": "Audio",
+        "audio": "Music",
         "comfyui": "ComfyUI"
       }
     },
@@ -805,11 +802,328 @@
       "inactivePlaceholder": "Start Full-duplex first…",
       "send": "Send question"
     },
-    "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
+    "realtimeProviderUnavailable": "The selected realtime provider is unavailable.",
+    "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings.",
+    "failure": {
+      "domain": {
+        "connection": "Connection",
+        "input": "Audio input",
+        "response": "Model response",
+        "playback": "Audio playback",
+        "task": "Background task",
+        "history": "History sync",
+        "receipt": "Result subscription",
+        "screen": "Screen sharing",
+        "runtime": "Full-duplex runtime",
+        "unknown": "Full duplex"
+      },
+      "state": {
+        "unknown": "Unconfirmed",
+        "connecting": "Connecting",
+        "ready": "Ready",
+        "closed": "Closed",
+        "vad_loading": "Loading voice detection",
+        "initializing": "Initializing",
+        "permission": "Awaiting device permission",
+        "capturing": "Capturing",
+        "stopped": "Stopped",
+        "generating": "Generating",
+        "playing": "Playing",
+        "idle": "Idle",
+        "configuring": "Loading configuration",
+        "subscribing": "Subscribing",
+        "accepting": "Awaiting acceptance",
+        "persisting": "Awaiting persistence",
+        "submitting": "Submitting",
+        "starting": "Starting",
+        "active": "Active",
+        "awaiting": "Awaiting response",
+        "transcribing": "Transcribing",
+        "renewing": "Renewing subscription",
+        "unconfirmed": "Unconfirmed",
+        "running": "Running",
+        "queued": "Queued",
+        "failed": "Failed",
+        "completed": "Completed",
+        "cancelled": "Cancelled",
+        "cancelling": "Cancelling",
+        "waiting_user": "Waiting for your answer",
+        "awaiting_confirmation": "Awaiting confirmation",
+        "rejected": "Rejected"
+      },
+      "operation": {
+        "provider_event": "Handle model event",
+        "decode_audio": "Decode or play audio",
+        "socket_error": "WebSocket communication",
+        "socket_closed": "Remote connection closed",
+        "transcribe": "Transcribe speech",
+        "subscribe": "Subscribe to Core results",
+        "gateway_closed": "Jiuwen connection interrupted",
+        "video.realtime.config": "Load session configuration",
+        "realtime_session_create": "Create realtime session",
+        "realtime_session_start": "Start realtime session",
+        "persist_history": "Persist history",
+        "vad_error": "Detect speech",
+        "parse_event": "Parse model event",
+        "getDisplayMedia": "Request screen sharing",
+        "videoTrack": "Read video track",
+        "attachStream": "Attach screen stream",
+        "report_error": "Handle runtime event",
+        "unknown": "Handle service request",
+        "renew": "Renew result subscription",
+        "cancel": "Stop task",
+        "next": "Prioritize task",
+        "before": "Reorder task",
+        "preempt": "Preempt task",
+        "execute_task": "Execute task",
+        "configure_image": "Check image configuration",
+        "first_frame": "Read the first video frame",
+        "create_conversation": "Create conversation",
+        "start_session": "Start duplex session",
+        "stop_session": "Stop duplex session",
+        "cancel_session": "Stop session tasks",
+        "load_vad": "Load voice detection",
+        "initialize_playback": "Initialize audio playback",
+        "request_microphone": "Request microphone access",
+        "initialize_capture": "Initialize microphone capture",
+        "configure_connection": "Check connection configuration",
+        "connect": "Establish realtime connection",
+        "mute_microphone": "Toggle microphone",
+        "mute_speaker": "Toggle speaker",
+        "stop_screen": "Stop screen sharing",
+        "jiuwen_delegate": "Submit background task",
+        "jiuwen_task_query": "Query task",
+        "jiuwen_task_control": "Control task",
+        "jiuwen_form_answer": "Submit form answer",
+        "jiuwen_task_answer": "Submit task answer",
+        "jiuwen_cron_query": "Query scheduled task",
+        "jiuwen_cron_create": "Create scheduled task",
+        "jiuwen_cron_control": "Control scheduled task",
+        "error": "Receive model error event",
+        "encode_frame": "Capture and encode shared frame",
+        "preview_play": "Play shared screen preview",
+        "response_failed": "Finish failed model response"
+      },
+      "details": "Error details",
+      "reason": {
+        "authentication": "The service could not verify your credentials. Check your sign-in or service key.",
+        "access": "Your account does not have permission to access this service or model.",
+        "quota": "The service quota is exhausted or requests are too frequent. Check your quota or try later.",
+        "permission": "Device access was not granted. Check browser and system permissions.",
+        "timeout": "The service did not respond in time.",
+        "address": "The service address could not be found. Check your network and service settings.",
+        "connection": "There is a problem communicating with the service. Check your network and service status.",
+        "unsupported": "The current environment or selected model does not support this operation.",
+        "configuration": "The service configuration is incomplete. Check the model and connection settings.",
+        "parameter": "The request does not meet the service requirements. Check the relevant settings or input.",
+        "service": "The service encountered an error.",
+        "runtime": "Full duplex encountered an error. The operation outcome is unconfirmed.",
+        "input": "Speech input processing failed. See details for diagnostic information.",
+        "response": "The model response did not finish normally. Check the text response and task results.",
+        "playback": "The audio could not play normally. Check the text response.",
+        "task": "The task operation could not be confirmed. Check the task list first.",
+        "history": "Conversation history has not been confirmed saved. Events are retained for retry.",
+        "receipt": "The result subscription could not be confirmed. Check results in the original chat.",
+        "screen": "The shared screen could not be read. Check sharing permissions and the source.",
+        "screen_limit": "The screen sharing limit has been reached. Close a shared screen first.",
+        "first_frame": "No video frame is available yet. Check the shared content and try again.",
+        "not_ready": "The required service is not ready yet. Please try again shortly.",
+        "cancelled": "This operation was cancelled. You can start it again when ready.",
+        "unknown": "The result of this operation is uncertain. Check the details and current status."
+      },
+      "summary": {
+        "observed": {
+          "connection": {
+            "ready": "Real-time voice communication previously encountered an error. The connection is now confirmed ready.",
+            "closed": "Real-time voice communication previously encountered an error. The connection is now confirmed closed. Start voice conversation again."
+          },
+          "history": {
+            "ready": "Saving this conversation entry previously encountered an error. It is now confirmed saved."
+          },
+          "receipt": {
+            "ready": "The task result subscription previously encountered an error. It has now recovered.",
+            "stopped": "The task result subscription previously encountered an error. That subscription has now stopped."
+          },
+          "task": {
+            "queued": "The earlier request to {{operation}} encountered an error. The task is now confirmed queued.",
+            "running": "The earlier request to {{operation}} encountered an error. The task is now confirmed running.",
+            "waiting_user": "The earlier request to {{operation}} encountered an error. The task is now confirmed waiting for your answer.",
+            "cancelling": "The earlier request to {{operation}} encountered an error. The task is now confirmed cancelling.",
+            "cancelled": "The earlier request to {{operation}} encountered an error. The task is now confirmed cancelled.",
+            "completed": "The earlier request to {{operation}} encountered an error. The task is now confirmed completed.",
+            "failed": "The earlier request to {{operation}} encountered an error. The task is now confirmed failed. Check its details."
+          }
+        },
+        "operation": {
+          "configure_connection": "Could not read or validate the real-time voice configuration. Check the model and connection settings.",
+          "video.realtime.config": "Could not obtain the real-time voice session configuration. Check the app connection and retry.",
+          "realtime_session_create": "Could not create the real-time voice session. Retry; see details for diagnostic information.",
+          "realtime_session_start": "The real-time voice session could not start. Start voice conversation again.",
+          "connect": "Could not establish the real-time voice connection. Check the network and service address.",
+          "socket_closed": "The real-time voice connection has closed. Start voice conversation again.",
+          "socket_error": "Real-time voice communication encountered an error. Connection status confirmation is pending.",
+          "gateway_closed": "The app service connection was interrupted. Reconnect before continuing.",
+          "load_vad": "Could not load speech detection, so voice conversation could not start. Start it again.",
+          "vad_error": "Speech detection failed to identify speech boundaries. Start voice conversation again.",
+          "request_microphone": "Could not open the microphone. Check device availability and browser permissions.",
+          "initialize_capture": "Microphone capture could not start. Check the input device and start voice conversation again.",
+          "transcribe": "This speech segment could not be transcribed. Please say it again; diagnostic information is in the details.",
+          "mute_microphone": "Could not toggle the microphone. Check its current state and retry.",
+          "initialize_playback": "Voice playback could not start. Start voice conversation again.",
+          "decode_audio": "Received speech could not be decoded or played. Read the text response.",
+          "mute_speaker": "Could not toggle voice playback. Check its current state and retry.",
+          "provider_event": "The real-time model returned an error while processing this turn. See details for diagnostic information.",
+          "parse_event": "A received model message could not be parsed or processed.",
+          "response_failed": "The model response failed. Ask again; see details for diagnostic information.",
+          "execute_task": "This task call could not be submitted. Check the details, adjust the request and retry.",
+          "cancel": "Could not confirm whether the task stopped. Its status is being checked.",
+          "next": "Could not confirm the priority change. Check the task queue.",
+          "before": "Could not confirm the task reorder. Check the task queue.",
+          "preempt": "Could not confirm the preemption request. Check the currently running task.",
+          "cancel_session": "Could not confirm that all session tasks stopped. Check the task list.",
+          "persist_history": "Saving this conversation entry is not yet confirmed. The system will retry; keep this page open for now.",
+          "subscribe": "The task result subscription is not yet confirmed. The system will keep trying; results remain available in the original chat.",
+          "renew": "Task result subscription renewal is not yet confirmed. The system will keep trying; check the original chat for results.",
+          "configure_image": "Could not enable shared-screen image input. Check the selected real-time model’s image capability settings.",
+          "getDisplayMedia": "Could not obtain the selected screen capture. Select a window or screen again.",
+          "videoTrack": "The shared source has no readable video track. Select a window or screen again.",
+          "attachStream": "The shared screen could not load in the preview. Select the source again.",
+          "first_frame": "The first shared-screen frame could not be read. Make sure the target window is visible and share it again.",
+          "encode_frame": "The shared frame could not be converted to an image for the model. Share the screen again.",
+          "preview_play": "The shared-screen preview could not play. Select the source again.",
+          "stop_screen": "Screen sharing could not be stopped normally. Check the browser’s sharing indicator.",
+          "create_conversation": "Could not create a chat for full duplex. Check the app service connection and retry.",
+          "start_session": "Full duplex could not start. Check the details and start it again.",
+          "stop_session": "Full duplex could not stop normally. Check whether the microphone and screen sharing are off.",
+          "report_error": "Full duplex encountered an error during the current operation. See details for diagnostic information.",
+          "jiuwen_delegate": "Could not confirm the request to submit a background task. Check task status before trying again.",
+          "jiuwen_research": "Could not confirm the request to submit a research task. Check task status before trying again.",
+          "jiuwen_queue_manage": "Could not confirm the request to change the task queue. Check task status before trying again.",
+          "jiuwen_task_query": "Could not confirm the request to query task status. Check task status before trying again.",
+          "jiuwen_task_cancel": "Could not confirm the request to stop a background task. Check task status before trying again.",
+          "jiuwen_task_modify": "Could not confirm the request to modify a background task. Check task status before trying again.",
+          "jiuwen_task_reorder": "Could not confirm the request to reorder tasks. Check task status before trying again.",
+          "jiuwen_task_answer": "Could not confirm the request to submit a task answer. Check task status before trying again.",
+          "jiuwen_form_answer": "Could not confirm the request to submit a form answer. Check task status before trying again."
+        },
+        "operationCause": {
+          "configure_connection": "While checking the real-time voice configuration. {{reason}}",
+          "video.realtime.config": "While obtaining the real-time voice session configuration. {{reason}}",
+          "realtime_session_create": "While creating the real-time voice session. {{reason}}",
+          "realtime_session_start": "While starting the real-time voice session. {{reason}}",
+          "connect": "While establishing the real-time voice connection. {{reason}}",
+          "socket_closed": "The real-time voice connection has closed. {{reason}}",
+          "socket_error": "During real-time voice communication. {{reason}}",
+          "gateway_closed": "The app service connection was interrupted. {{reason}}",
+          "load_vad": "While loading speech detection. {{reason}}",
+          "vad_error": "While detecting speech boundaries. {{reason}}",
+          "request_microphone": "While opening the microphone. {{reason}}",
+          "initialize_capture": "While starting microphone capture. {{reason}}",
+          "transcribe": "While transcribing this speech segment. {{reason}}",
+          "mute_microphone": "While toggling the microphone. {{reason}}",
+          "initialize_playback": "While starting voice playback. {{reason}}",
+          "decode_audio": "While decoding or playing received speech. {{reason}}",
+          "mute_speaker": "While toggling voice playback. {{reason}}",
+          "provider_event": "While the real-time model was processing this turn. {{reason}}",
+          "parse_event": "While parsing a model message. {{reason}}",
+          "response_failed": "While generating this model response. {{reason}}",
+          "execute_task": "While submitting a task call. {{reason}}",
+          "cancel": "While requesting to stop the task. {{reason}}",
+          "next": "While requesting task priority. {{reason}}",
+          "before": "While reordering tasks. {{reason}}",
+          "preempt": "While requesting task preemption. {{reason}}",
+          "cancel_session": "While requesting to stop session tasks. {{reason}}",
+          "persist_history": "While saving a conversation entry. {{reason}}",
+          "subscribe": "While subscribing to task results. {{reason}}",
+          "renew": "While renewing the task result subscription. {{reason}}",
+          "configure_image": "While enabling shared-screen input. {{reason}}",
+          "getDisplayMedia": "While obtaining screen capture. {{reason}}",
+          "videoTrack": "While reading the shared video track. {{reason}}",
+          "attachStream": "While loading the shared-screen preview. {{reason}}",
+          "first_frame": "While reading the first shared-screen frame. {{reason}}",
+          "encode_frame": "While converting a shared frame to an image. {{reason}}",
+          "preview_play": "While playing the shared-screen preview. {{reason}}",
+          "stop_screen": "While stopping screen sharing. {{reason}}",
+          "create_conversation": "While creating a chat for full duplex. {{reason}}",
+          "start_session": "While starting full duplex. {{reason}}",
+          "stop_session": "While stopping full duplex. {{reason}}",
+          "report_error": "During the current full-duplex operation. {{reason}}",
+          "jiuwen_delegate": "While attempting to submit a background task. {{reason}}",
+          "jiuwen_research": "While attempting to submit a research task. {{reason}}",
+          "jiuwen_queue_manage": "While attempting to change the task queue. {{reason}}",
+          "jiuwen_task_query": "While attempting to query task status. {{reason}}",
+          "jiuwen_task_cancel": "While attempting to stop a background task. {{reason}}",
+          "jiuwen_task_modify": "While attempting to modify a background task. {{reason}}",
+          "jiuwen_task_reorder": "While attempting to reorder tasks. {{reason}}",
+          "jiuwen_task_answer": "While attempting to submit a task answer. {{reason}}",
+          "jiuwen_form_answer": "While attempting to submit a form answer. {{reason}}"
+        },
+        "specific": {
+          "invalid_service_key": "The real-time voice service rejected the current key. Check the service key in the real-time model settings.",
+          "quota_exhausted": "The real-time voice service quota is exhausted. Check the service account balance or available quota.",
+          "rate_limited": "Real-time voice requests were rate-limited. Please try again later.",
+          "invalid_voice": "The real-time voice service rejected the selected voice. Choose a voice supported by the configured model.",
+          "model_unavailable": "The service could not find the configured real-time voice model. Check its identifier and availability.",
+          "audio_format": "The service or player could not read the audio format. Check audio encoding and sample rate settings for the real-time model.",
+          "invalid_tool_call": "The model returned a task call without a valid tool name or arguments. It was not submitted. Please clarify your request.",
+          "task_failed": "The background task failed. See the task details for diagnostic information.",
+          "task_failed_cause": "The background task failed. {{reason}}",
+          "microphone_permission": "Microphone access was not granted. Allow it in browser and system settings.",
+          "screen_permission": "Screen-sharing access was not granted. Check browser and system permissions, then select a source again.",
+          "browser_audio_unsupported": "This browser lacks the audio capabilities required for real-time voice. Use a browser that supports them.",
+          "model_image_unsupported": "The selected real-time model does not support shared-screen input. Select a real-time model with image input support.",
+          "missing_address": "The real-time voice service address is missing. Enter its WebSocket address in the real-time model settings.",
+          "missing_key": "The real-time voice service key is missing. Enter it in the real-time model settings.",
+          "missing_model": "No real-time voice model is configured. Select or enter a real-time model in settings.",
+          "startup_timeout": "The real-time voice connection timed out during startup because session readiness was not confirmed in time. Check the service address and network, then start again.",
+          "microphone_missing": "No usable microphone was found. Connect one and check system input device settings.",
+          "microphone_busy": "The microphone could not be read. It may be in use or unavailable. Check the input device and retry.",
+          "announcement_conflict": "Task result voice announcements repeatedly conflicted with another response, so automatic retries stopped. Check the task list for results.",
+          "tool_retry_limit": "The model repeated task calls or exceeded the call limit. Further submissions stopped. Check existing tasks and clarify your request.",
+          "screen_unreadable": "The system could not read the selected sharing source. Check that the window is available and screen-recording access is allowed.",
+          "screen_inactive": "This page is not in a state that allows screen sharing. Return to this page and click Share again.",
+          "screen_security": "Security restrictions blocked screen sharing. Check how this page is opened and the system security settings."
+        }
+      },
+      "context": "State: {{domain}} / {{from}}\nOperation: {{operation}}\nTransition: {{transition}}",
+      "result": {
+        "authentication": "Authentication rejected",
+        "access": "Access denied",
+        "quota": "Request quota or rate limited",
+        "permission": "Device access not granted",
+        "cancelled": "Operation cancelled",
+        "timeout": "Response timed out",
+        "address": "Service address resolution failed",
+        "connection": "Communication error",
+        "unsupported": "Operation unsupported",
+        "configuration": "Configuration check failed",
+        "parameter": "Request parameters rejected",
+        "service": "Service returned an error",
+        "screen_limit": "Screen sharing limit reached",
+        "first_frame": "First frame not ready",
+        "not_ready": "Service not ready",
+        "closed": "Connection closed",
+        "failed": "Operation failed",
+        "unknown": "Operation reported an error"
+      },
+      "trackingIncomplete": "Incomplete diagnostic tracking",
+      "waitingHint": "Waiting for a service receipt or status query. This notice will update when confirmed."
+    }
   },
   "settingsPanel": {
+    "realtimeModel": {
+      "imageNotConfigured": "Image understanding is disabled for this realtime model. Enable it in model settings.",
+      "provider": "Provider",
+      "api_base": "WebSocket URL",
+      "api_key": "API key",
+      "model_name": "Model name",
+      "voice": "Voice",
+      "add": "Add realtime model",
+      "select": "Select a realtime model"
+    },
     "memory": {
       "reconnect": "Reconnect",
+      "copyFailed": "Unable to copy automatically. Select the text and copy it manually.",
       "errors": {
         "not_enabled": "Enable the Memory management page in Settings.",
         "disconnected": "Swarm is disconnected. Reconnect and retry.",
@@ -819,6 +1133,7 @@
       }
     },
     "multimodal": {
+      "realtime": "Realtime audio and video",
       "tab": "Multimodal models",
       "tabHelp": "Manage models for image, audio and video understanding, and image and video generation. Adjust tool switches and model bindings in Settings → Agent → Tools.",
       "purpose": "Model purpose",
@@ -851,6 +1166,8 @@
       "empty": "No multimodal models configured",
       "emptyDescription": "Add a model and select its capabilities. If any matching tools are off, you can choose to enable them or keep them off when you save.",
       "tools": {
+        "realtime": "Realtime conversation",
+        "realtime_vision": "Image understanding",
         "vision": "Image processing",
         "audio": "Audio processing",
         "video": "Video understanding",
@@ -897,8 +1214,9 @@
       "quotaLoggedOut": "Sign in to view",
       "signedIn": "Signed in",
       "enabled": "Enabled",
-      "quotaLabel": "Quota",
-      "weeklyQuotaDescription": "Quota refreshes every Monday at 8:00 and includes multiple models",
+      "quotaLabel": "Remaining quota",
+      "quotaResetDescription": "{{reset}}, and includes multiple models",
+      "quotaDescription": "Includes multiple models; credits are deducted as you use them",
       "loggedInDescription": "Limited-time free models are now available in the chat model dropdown",
       "endedTitle": "Campaign ended",
       "endedDescription": "This round of limited-time free models has ended. Thanks for taking part.",
@@ -998,7 +1316,7 @@
         "sessionGone": "This conversation no longer exists and cannot be restored.",
         "requestFailed": "The operation failed. Please try again later.",
         "sessionRestoreFailed": "Failed to restore the conversation. Refresh and try again.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first."
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored along with the conversation. Rename that project first."
       },
       "designModeNote": "Design mode doesn't support archiving yet."
     },
@@ -1056,7 +1374,7 @@
       "tabsLabel": "Model settings categories",
       "modelsTab": "Models",
       "jevTab": "Decision models",
-      "jevTabHelp": "Optional. Enhances decision-making for browser subagents and multi-model collaboration in single-agent conversations.",
+      "jevTabHelp": "Single-agent chats with multi-member groups use JEV when configured and the primary model otherwise. Browser subagents can also use this connection.",
       "jevModels": "Jev models",
       "jevDeleteFailed": "Failed to clear the Jev configuration. Please try again.",
       "jevEmpty": "No Jev model configured",
@@ -1279,7 +1597,7 @@
       "videoConfigTitle": "Configure video understanding model",
       "videoGenConfigTitle": "Configure video generation model",
       "visualGenConfigTitle": "Configure visual generation model",
-      "musicGenConfigTitle": "Configure audio generation model",
+      "musicGenConfigTitle": "Configure music generation model",
       "toggleCapability": "Toggle {{name}} capability",
       "saveAndEnable": "Save and enable",
       "savedRestartRequired": "Saved; takes effect after restart.",
@@ -1312,8 +1630,8 @@
       "providerTypesafe": "TypeSafe",
       "providerCustom": "Custom",
       "jevConfig": "Jev Model Configuration",
-      "jevKeyMissing": "Jev API key is not configured. Add a Jev model under Models > Decision models first.",
-      "clearSharedJevConfirm": "Clear the current Jev model's API key and display name? Connection settings will be retained. Browser decisions will return to LLM only, and JEV decision for multi-model collaboration will be disabled.",
+      "jevKeyMissing": "Configure a JEV connection in Settings → Models → Decision models first.",
+      "clearSharedJevConfirm": "Clear the current JEV API key and display name? Connection settings will be retained, and browser decisions will return to LLM only. Single-agent chats with multi-member groups will use the primary model for evaluation.",
       "jevBaseInvalid": "Enter an HTTPS API base URL without credentials, query parameters or fragments",
       "jevModelInvalid": "Enter a valid OpenRouter Jev model, such as typesafe/jev-1.13"
     },
@@ -1327,10 +1645,10 @@
       "rea": "Reverse engineering",
       "trajectoryUi": "Trajectory diagnosis",
       "kvCacheAffinity": "Compute affinity",
+      "teamMessageDelivery": "Team message interaction",
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "Scheduled dispatch",
       "skillPack": "Skill Packs",
-      "multiModelCollaboration": "Multi-model collaboration",
       "toolOptimize": "Tool retrieval optimization",
       "designMode": "Design Mode",
       "computerControl": "Computer control"
@@ -1370,6 +1688,10 @@
       "qwenVoiceLabel": "Qwen voice",
       "doubaoProvider": "Doubao Seed-Realtime",
       "doubaoKeyLabel": "Doubao Voice API Key",
+      "vllmRequiredFields": "Enter the duplex WebSocket endpoint and deployment model. The API key is optional.",
+      "vllmApiKey": "API key (optional)",
+      "vllmEndpoint": "WebSocket endpoint",
+      "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
       "replyLanguageLabel": "Reply language",
       "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
@@ -1381,6 +1703,20 @@
       "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
     },
     "fields": {
+      "realtime_model_id": {
+        "title": "Realtime model",
+        "description": "",
+        "placeholder": "Select a realtime model"
+      },
+      "realtime_reply_language": {
+        "title": "Reply language",
+        "description": "",
+        "placeholder": ""
+      },
+      "vision_model_ref": {
+        "title": "Auxiliary vision model",
+        "description": "Used when the organizing model cannot see images. Every selection validates again."
+      },
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -1434,7 +1770,7 @@
       },
       "decision_mode": {
         "title": "Browser decisions",
-        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Models > Decision models."
+        "description": "Choose who decides each browser step. Jev modes use the shared configuration under Settings → Models → Decision models."
       },
       "decision_provider": {
         "title": "Jev provider",
@@ -1659,6 +1995,10 @@
         "title": "Enable trajectory diagnosis",
         "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
       },
+      "team_message_delivery_enabled": {
+        "title": "Enable team message delivery modes",
+        "description": "Enable private steer / follow_up / abort, Jev routing for broadcasts and group mentions, and pending-message context merging on steer. Off by default; when off, use the original interaction rules. Applies to new team sessions."
+      },
       "team_organization_ui_enabled": {
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
@@ -1668,7 +2008,7 @@
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
       },
       "music_gen_enabled": {
-        "title": "Audio generation",
+        "title": "Music generation",
         "description": "Generate background music (BGM) for the design canvas: planning adds a BGM node and compose mixes it in; disabling it keeps the saved model configuration."
       },
       "progressive_tool_optimize": {
@@ -1700,7 +2040,7 @@
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
       },
       "task_full_duplex_enabled": {
-        "title": "Enable Full-duplex in task chat",
+        "title": "Full-duplex realtime conversation",
         "description": "Full-duplex is only available in single-Agent mode; its entry is hidden in swarm/team mode. Show a Full-duplex action when the composer is empty. Start a continuous voice conversation; the switch below controls optional screen sharing."
       },
       "kv_cache_affinity_enabled": {
@@ -1728,18 +2068,6 @@
       },
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI path"
-      },
-      "multi_model_collaboration_enabled": {
-        "title": "Multi-model collaboration",
-        "description": "In a single-agent conversation, select a model group to let its default model combine suggestions from the other members."
-      },
-      "moa_jev_enabled": {
-        "title": "JEV decision",
-        "description": "Use Jev configured under Models > Decision models to decide whether to consult reference models. When off, use the selected model group’s default model to verify execution progress."
-      },
-      "moa_verifier_interval": {
-        "title": "Verification interval (rounds)",
-        "description": "Verify every N agent execution rounds. One round includes a primary model decision and any tool execution, rather than a user conversation turn."
       },
       "moa_jev_api_base": {
         "title": "API URL",
@@ -1773,7 +2101,7 @@
       "clearKeyConfirm": "Clear the JEV key and turn off JEV decision? Subsequent verification will use the model group’s default model.",
       "errors": {
         "apiBaseInvalid": "Enter a valid HTTP or HTTPS URL without login credentials.",
-        "intervalInvalid": "Enter an integer greater than 0."
+        "scoreInvalid": "Enter a finite number between 0 and 1."
       }
     }
   },
@@ -2134,10 +2462,40 @@
       "loadTeams": "Failed to load teams",
       "partialLoad": "Some team data failed to load. Showing available data",
       "deleteTeam": "Failed to delete team: {{team}}",
-      "stopTeam": "Failed to stop team"
+      "stopTeam": "Failed to stop team",
+      "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
+      "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid.",
+      "interact": {
+        "notActive": "Team is initializing, please try again later",
+        "sessionMismatch": "Session state mismatch, please refresh and retry",
+        "gateClosed": "Team is shutting down, please try again later",
+        "unknownHumanAgent": "Member not found, please check the name. Note: $ only addresses human members; to reach an AI member, use @member_name instead.",
+        "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
+        "noTeamBackend": "Team backend not ready, please try again later",
+        "agentUnavailable": "Target member not available, please check the member name",
+        "sendFailed": "Failed to send message, please try again later"
+      }
     }
   },
   "team": {
+    "delivery": {
+      "requested": "Requested mode",
+      "receipt": "Receipt",
+      "receiverDecision": "Receiver decision",
+      "handled": "Handled",
+      "pending": "Pending",
+      "unrecorded": "Not recorded",
+      "unavailable": "Not yet available",
+      "evidenceTip": "Modes come from native message metadata. Handled means consumed, not task completion. Historical broadcasts may lack a mode.",
+      "modes": {
+        "steer": "steer: notify at a tool boundary",
+        "follow_up": "follow_up: process after the current task",
+        "abort": "abort: stop immediately",
+        "drop": "drop: discard",
+        "legacy": "legacy: Jev unavailable; original behavior"
+      }
+    },
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",
@@ -2208,6 +2566,18 @@
       }
     },
     "memberTasksTitle": "Tasks executed by {{member}}",
+    "memberChat": {
+      "title": "Conversation with {{member}}",
+      "chatMode": "Chat",
+      "listMode": "Tasks",
+      "switchToChat": "Switch to conversation view",
+      "switchToList": "Switch back to task view",
+      "placeholder": "Message {{member}}…",
+      "hint": "Sent to {{member}} directly as you, same as @{{member}} in the team",
+      "send": "Send",
+      "empty": "No conversation with {{member}} yet",
+      "unreachable": "{{member}} has left the team and cannot receive messages"
+    },
     "memberTasks": "Their tasks",
     "noProcessData": "No execution process data for this member",
     "collapseView": "Collapse view",
@@ -2682,8 +3052,7 @@
       "selectionFailed": "Model selection could not be applied. Please choose again.",
       "empty": "No models available. Add a model in Settings first.",
       "placeholder": "Select Model",
-      "selectOrdinaryModel": "Select an individual model",
-      "collaborationDisabled": "Multi-model collaboration is off. Select an individual model before sending."
+      "jevConfigurationRequired": "Configure JEV in Settings → Models → Decision models, then try again."
     },
     "contextUsage": {
       "title": "Context usage",
@@ -2826,13 +3195,50 @@
     "historyLoadMore": "Load more history",
     "continuedFromChat": "Continued from chat",
     "openSourceChat": "Open source chat",
+    "ptc": {
+      "disabledBanner": "PTC mode is currently disabled. Existing PTC sessions remain read-only.",
+      "disabledNotice": "PTC mode is disabled. Enable JIUWENSWARM_PTC_ENABLED or switch to another mode to send messages.",
+      "requiresFullAccessBanner": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector below before sending.",
+      "requiresFullAccessNotice": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector.",
+      "status": {
+        "running": "Running",
+        "yielded": "Running (yielded)",
+        "waitingApproval": "Waiting Approval",
+        "completed": "Completed",
+        "failed": "Failed",
+        "timedOut": "Timed Out",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted (server restart)"
+      },
+      "subcall": {
+        "running": "Running",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "rejected": "Rejected",
+        "aborted": "Aborted"
+      },
+      "card": {
+        "defaultTitle": "PTC Script Run",
+        "subcallCount": "{{count}} sub-calls",
+        "scriptSection": "JavaScript Script",
+        "timelineSection": "Sub-call Timeline ({{count}})",
+        "outputSection": "Console & Return Output",
+        "argumentsLabel": "Arguments",
+        "resultLabel": "Result",
+        "spilledOutputHint": "Full output saved to: {{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "Cluster",
         "clusterDesc": "Deep reasoning, complex tasks, long-running workflows",
-        "singleAgent": "Agent"
+        "singleAgent": "Agent",
+        "ptc": "PTC Mode",
+        "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
+        "teamProfileLabel": "Profile not recorded",
+        "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
         "automatic": "Smart Approval",
@@ -3101,8 +3507,6 @@
     "enterpriseContext": {
       "user": "User",
       "userContext": "User context",
-      "agentNameLabel": "Agent name",
-      "agentNameHint": "Agent Name",
       "modeAria": "Context mode",
       "selectAgent": "Select agent",
       "custom": "Custom",
@@ -3110,11 +3514,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "Apply",
       "switching": "Switching...",
       "logout": "Log out",
-      "customRequired": "bot_id, group_id, user_id and jiuwenclaw_id are required",
+      "customRequired": "bot_id, group_id, user_id and cluster_id are required",
       "noMatch": "No matches",
       "pleaseSelect": "Select"
     }
@@ -3309,7 +3713,6 @@
     "clickSettings": "Select Settings to continue",
     "acknowledge": "Got it",
     "skip": "Skip",
-    "open": "Setup guide",
     "steps": {
       "1": {
         "title": "Configure your first model",
@@ -3382,6 +3785,7 @@
       "upload": "Upload and install",
       "uploading": "Installing",
       "uploadFailed": "Installation failed",
+      "customAgentFileTooLarge": "File too large: the provider wheel and CLI combined must not exceed 512MB.",
       "removeCustomAgent": "Remove this agent",
       "removeCustomAgentConfirm": "Confirm removal",
       "claude": "Claude",
@@ -3416,6 +3820,8 @@
       "installNow": "Install",
       "notInstalledHint": "No SDK detected yet. Click",
       "savedHint": "Saved",
+      "unableEnableDeletedPath": "Cannot enable {{path}}: the executable no longer exists, the agent has been disabled.",
+      "unableEnableDeletedBuiltin": "Cannot enable the built-in CLI: the executable no longer exists, the agent has been disabled.",
       "detectSucceeded": "Detection passed",
       "editPath": "Edit",
       "openFile": "Open file",
@@ -3659,15 +4065,15 @@
     "template": {
       "trend": {
         "title": "Daily industry news",
-        "description": "Every day at 8am, send me the latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
+        "description": "Send me today's latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
       },
       "newspaper": {
         "title": "Market sentiment tracking",
-        "description": "Every day at noon, search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
+        "description": "Search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
       },
       "briefcase": {
         "title": "Weekly work report",
-        "description": "Every Friday at 6pm, generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
+        "description": "Generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
       }
     },
     "status": {
@@ -3807,6 +4213,17 @@
     }
   },
   "personalContext": {
+    "vision": {
+      "none": "Not configured",
+      "unavailable": "Saved model (select again)",
+      "checking": "Validating; not yet applied",
+      "unconfirmed": "The save result is not yet confirmed. Reopen settings later to check.",
+      "saved": "Saved",
+      "failed": "Could not save. The previous setting is unchanged. Retry.",
+      "textSucceededImageFailed": "Text succeeded, images failed",
+      "imagesSucceeded": "Understood {{count}} images",
+      "imagesFailed": "{{count}} images could not be processed"
+    },
     "intro": {
       "title": "Personal Context — weaving knowledge into a network",
       "subtitle": "Turn scattered local documents and web sources into a clear, visual, structured knowledge brain in one click.",
@@ -3957,7 +4374,9 @@
       "tokenUsageUnavailable": "Token usage was not fully recorded for this run",
       "collectionDisabledHint": "Enable Personal Context and content collection in settings before fetching now.",
       "collectionStoppingHint": "Collection is stopping. Wait until it has stopped and try again.",
-      "statePartial": "Partially completed: {{completed}}/{{total}}, {{failed}} failed",
+      "statePartial": "Partially completed",
+      "viewDetails": "View details",
+      "hideDetails": "Hide details",
       "stateFailed": "Failed",
       "failureStage": {
         "scan": "Failed at: directory scan",
@@ -3970,8 +4389,10 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
+      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
-      "failureOmitted": "{{count}} more failed items are not shown; check the run log for details",
+      "failureOmitted": "The service did not return details for {{count}} other failed items",
       "stateWaiting": "Waiting",
       "stateStopped": "Stopped",
       "stateStopping": "Stopping",
@@ -4019,6 +4440,8 @@
       "dateRangeTitle": "Select Date Range",
       "dateRangePlaceholder": "Select a date range",
       "dateRangeRequired": "Select a custom date range",
+      "dateRangeInvalid": "Invalid date format. Use YYYY-MM-DD (e.g. 2026-12-08)",
+      "dateRangeReversed": "End date must be on or after the start date",
       "addUrl": "+ Add",
       "frequencyLabel": "Auto fetch frequency",
       "frequencyHour": "Every {{n}} hour(s)",
@@ -4153,7 +4576,7 @@
       "disabled": "Disabled",
       "builtin": "Builtin",
       "prebuilt": "Prebuilt",
-      "user": "User-installed",
+      "user": "Marketplace",
       "local": "Local"
     },
     "mySkillsGroups": {
@@ -4176,7 +4599,7 @@
       "packs": "No skill packs yet"
     },
     "noPrebuiltSkills": "No prebuilt skills",
-    "noUserSkills": "No user-installed skills",
+    "noUserSkills": "No marketplace skills",
     "noLocalSkills": "No local skills",
     "skillTypes": {
       "skill": "Skill Pack",
@@ -4790,6 +5213,33 @@
     "installPrompt": "Enter plugin spec (plugin@marketplace)",
     "importPrompt": "Enter a local skill path on the server (SKILL.md or directory)",
     "uninstallConfirm": "Uninstall {{pluginName}}?",
+    "batchUninstall": {
+      "enter": "Batch uninstall",
+      "cancel": "Cancel",
+      "selectAll": "Select all",
+      "delete": "Uninstall",
+      "selected": "{{count}} selected",
+      "confirmTitle": "Batch uninstall",
+      "confirmMessage": "Uninstall {{count}} skills: {{preview}}",
+      "previewMore": "{{names}} and {{count}} total",
+      "nameSeparator": ", ",
+      "limitHint": "You can uninstall up to 50 skills at a time",
+      "protectedHint": "Built-in and prebuilt skills cannot be uninstalled",
+      "emptySelectable": "No skills can be uninstalled in the current list",
+      "deleting": "Uninstalling…",
+      "success": "Uninstalled {{count}} skills",
+      "partial": "Uninstalled {{succeeded}}, {{failed}} could not be uninstalled",
+      "unknown": "The uninstall result is unknown. Check the current list",
+      "errors": {
+        "prebuiltNotRemovable": "Built-in and prebuilt skills cannot be uninstalled",
+        "referenced": "This skill is still referenced by a skill pack",
+        "removeFailed": "The skill files could not be removed. Close the program using them and retry",
+        "notFound": "The skill was not found",
+        "failed": "Uninstall failed",
+        "invalid": "The batch uninstall request is invalid",
+        "tooMany": "You can uninstall up to 50 skills at a time"
+      }
+    },
     "overwriteConfirm": "Overwrite existing?",
     "messages": {
       "installing": "Installing: {{name}}...",
@@ -5034,6 +5484,9 @@
       "agentAccessDenied": "You are outside the authorized scope. The action was denied.",
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
       "deleteSuccess": "Expert \"{{name}}\" was deleted.",
+      "createSuccess": "Expert \"{{name}}\" was created.",
+      "installSuccess": "Expert \"{{name}}\" was installed.",
+      "uninstallSuccess": "Expert \"{{name}}\" was uninstalled.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
@@ -5093,6 +5546,7 @@
       "subtitle": "Create a reusable Expert definition",
       "createOnly": "Create only",
       "createTabsLabel": "Creation type",
+      "unsavedTabConfirm": "This editor has unsaved changes. Switching will discard them. Continue?",
       "createAgentTab": "Create Expert",
       "basic": "Basic information",
       "idLabel": "Runtime id",
@@ -5112,6 +5566,7 @@
       "tagScrollNext": "View domain tags to the right",
       "removeTag": "Remove domain tag {{name}}",
       "customTagPlaceholder": "Enter a custom domain tag",
+      "customTagTooLong": "These custom domain tags exceed {{max}} characters: {{tags}}. Legacy tags are preserved in display and data, but shorten or remove the over-long tags before saving your edits.",
       "addCustomTag": "Add",
       "removeCustomTag": "Remove custom domain tag {{name}}",
       "tagOptions": {
@@ -5214,12 +5669,14 @@
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
+        "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "uploadError": "Unable to import the Expert Team package. Check the file and try again.",
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
         "noMatch": "No matching Expert Teams found",
-        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams."
+        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams.",
+        "uninstallSuccess": "Expert Team \"{{name}}\" was uninstalled."
       },
       "detail": {
         "membersTitle": "Expert Team members",
@@ -5306,6 +5763,27 @@
   "chatUi": {
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
+    "skillApproval": {
+      "title": "Skill load approval",
+      "trustBuiltin": "builtin",
+      "trustPrebuilt": "enterprise prebuilt",
+      "versionLocal": "local (no version)",
+      "source": "Source",
+      "version": "Version",
+      "hash": "Permissions hash",
+      "cached": "This skill was already approved in this session (previous decision: {{decision}}); confirm to reuse it.",
+      "cachedLocal": "allow once",
+      "cachedSession": "allow for session",
+      "widened": "Permission increases (effective after approval)",
+      "tightened": "Restrictions (applied after approval)",
+      "rejected": "Declarations dropped by security policy (deny cannot be overridden)",
+      "approveOnce": "Allow once",
+      "approveOnceDesc": "Only for this skill activation",
+      "approveSession": "Allow for session",
+      "approveSessionDesc": "Approval cached for this session; revoked when the skill ends",
+      "continueWithout": "Continue without extra permissions",
+      "continueWithoutDesc": "Load the skill without granting additional permissions"
+    },
     "copyMessage": "Copy message",
     "copied": "Copied",
     "usageInput": "Input",
@@ -5785,7 +6263,7 @@
       "transientState": "The repository is merging or rebasing; branch switching is temporarily unavailable.",
       "branchNotFound": "Branch not found; refresh and try again.",
       "branchAlreadyExists": "A branch with this name already exists.",
-      "gitNotFound": "Git is not installed in this environment; branch features are unavailable.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run to use branch features.",
       "operationFailed": "Git operation failed; please retry later."
     },
     "publish": {
@@ -5830,7 +6308,7 @@
       "pushRejected": "The remote rejected the push; sync remote changes and check branch protection or permissions.",
       "gitTimeout": "Git operation timed out; check repository status and network, then retry.",
       "notGitRepository": "This project is not a Git repository.",
-      "gitNotFound": "Git is not installed in this environment.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run.",
       "projectDirMissing": "The project directory does not exist."
     },
     "reviewPanel": {
@@ -5941,11 +6419,24 @@
       "newConversation": "New conversation",
       "pinned": "Pinned",
       "newProject": "New project",
-      "createBlank": "Create blank project",
+      "createBlank": "Create project",
       "selectExisting": "Select existing directory",
       "addNewProject": "Add new project",
       "namePlaceholder": "Enter a short, recognizable project name",
       "pathPlaceholder": "Enter an absolute project directory path",
+      "editProject": "Edit project",
+      "additionalDirs": "Additional directories",
+      "makePrimary": "Use as primary",
+      "primaryDirectory": "Primary directory",
+      "workspaceDirectoryAccess": "In project read/write scope; session permissions apply",
+      "workspaceDirectoryMissing": "Folder unavailable. Add it again.",
+      "nameField": "Project name",
+      "newChatsOnly": "Folder changes apply to new chats.",
+      "sourceFolders": "Source folders",
+      "addDirectory": "Add folder",
+      "waitingForFolder": "Choose a folder in the system window…",
+      "browseDirectory": "Browse for directory",
+      "removeDirectory": "Remove directory",
       "chooseProjectDirectory": "Choose project directory",
       "directoryPickerUnsupported": "This environment cannot open the system directory picker. Enter the project name and path manually.",
       "directoryPickerFailed": "Failed to choose directory. Enter the project name and path manually.",
@@ -5991,6 +6482,7 @@
       "errors": {
         "pathExists": "This project path already exists. Choose another directory or start a new conversation from the existing project.",
         "nameExists": "This project name already exists. Please choose another name.",
+        "editConflict": "This project changed while you were editing. Cancel, refresh the project list, and reopen the editor.",
         "pathMissing": "Project directory does not exist. Choose an existing directory.",
         "projectUnavailable": "Project unavailable. Refresh and retry.",
         "archiveSessionBusy": "This conversation is running and cannot be archived. Stop it manually, then try again.",
@@ -6002,7 +6494,7 @@
         "archiveForbidden": "This task does not support archiving.",
         "archiveNotFound": "The resource no longer exists or has changed. Refresh and try again.",
         "archiveFailed": "The archive operation failed. Please try again later.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first.",
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored. Rename that project first.",
         "cronStopFailed": "Its cron jobs could not all be stopped, so the project stays visible and was not removed. Please try again.",
         "removeSessionBusy": "Some conversations in this project are still running, so it cannot be removed. Stop them first, then try again.",
         "archiveSessionFinalizing": "This conversation is still finishing up. Try archiving again shortly.",
@@ -6164,12 +6656,14 @@
       "Design": "Design",
       "other": "Other",
       "Office Productivity": "Office Productivity",
+      "Office & Productivity": "Office & Productivity",
       "Software Development": "Software Development",
       "Data Science & Research": "Data Science & Research",
       "Multimodal & Media": "Multimodal & Media",
       "Content Creation": "Content Creation",
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
+      "Finance & Wealth": "Finance & Wealth",
       "Compliance & Legal": "Compliance & Legal"
     },
     "search": {
@@ -6199,12 +6693,55 @@
       "custom": "Custom",
       "hub": "From marketplace"
     },
+    "sourceFilter": {
+      "builtin": "Built-in",
+      "hub": "Marketplace",
+      "installed": "Installed",
+      "uninstalled": "Not installed"
+    },
+    "sort": {
+      "popular": "Popular",
+      "downloads": "Most downloaded",
+      "updateDesc": "Recently updated",
+      "updateAsc": "Least recently updated",
+      "nameAsc": "Name A-Z",
+      "nameDesc": "Name Z-A"
+    },
+    "batch": {
+      "manage": "Batch actions",
+      "exit": "Done",
+      "selectItem": "Select {{name}}",
+      "selected": "{{count}} selected",
+      "selectAll": "Select all",
+      "clearAll": "Clear all",
+      "enable": "Enable",
+      "disable": "Disable",
+      "connect": "Connect",
+      "disconnect": "Disconnect",
+      "delete": "Delete",
+      "uninstall": "Uninstall",
+      "deleteTitle": "Delete selected items",
+      "deleteMessage": "Delete the selected {{count}} items? Built-in items are skipped.",
+      "deleteConnectedMessage": "Delete the selected {{count}} items? Connected items are disconnected before deletion; built-in items are skipped.",
+      "connectTitle": "Connect selected connectors",
+      "connectMessage": "Connect the selected {{count}} connectors? Already connected items are skipped.",
+      "disconnectTitle": "Disconnect selected connectors",
+      "disconnectMessage": "Disconnect the selected {{count}} connectors? Disconnected items are skipped.",
+      "uninstallSystemTitle": "Uninstall selected system plugins",
+      "uninstallSystemMessage": "Uninstall the selected {{count}} system plugins? All installed versions will be removed.",
+      "uninstallSystemEnabledMessage": "Uninstall the selected {{count}} system plugins? Enabled plugins are disabled first, then all installed versions are removed.",
+      "enableTitle": "Enable selected items",
+      "enableMessage": "Enable the selected {{count}} items? Items already enabled are skipped.",
+      "disableTitle": "Disable selected items",
+      "disableMessage": "Disable the selected {{count}} items? Items already disabled are skipped."
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
       "withSkill": "Create via chat",
       "withUpload": "Create from file",
       "registerMcp": "Configure connector",
+      "uploadMcp": "Upload connector package",
       "basicInfo": "Basic info",
       "uploadHint": "Supports png, jpeg, gif, jpg, up to 200Kb",
       "avatarNotPersisted": "Local preview only for now, can't be saved yet (awaiting backend support)",
@@ -6276,6 +6813,7 @@
     "detail": {
       "breadcrumbMy": "My Extensions",
       "breadcrumbPlugin": "Plugin details",
+      "updateTime": "Updated",
       "memoryConnection": {
         "edit": "Edit connection settings",
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
@@ -6285,7 +6823,11 @@
       "memoryAccess": {
         "managedHttp": "Built-in HTTP service",
         "serviceRunning": "Service running",
-        "serviceStopped": "Service not running"
+        "serviceStopped": "Service not running",
+        "localService": "Local memory service",
+        "localConfigured": "Configured. The service starts when memory is used.",
+        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
+        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
@@ -6306,6 +6848,12 @@
         "remoteMcp": "Remote Connector",
         "skillOnly": "Skills only",
         "hub": "OpenJiuwen Agentic Hub"
+      },
+      "defaultSwitch": {
+        "label": "Use by default",
+        "hint": "When checked, new sessions will use this connector by default",
+        "unavailableHint": "Marked as default, but currently disconnected — new sessions will skip it",
+        "disabledDisconnected": "Connect first to set as default"
       },
       "cliSpecPresentHint": "Supports CLI-driven setup",
       "config": {
@@ -6347,11 +6895,14 @@
       "mcpConnected": "Connector connected successfully.",
       "mcpInstalled": "Connector installed. Connect it before use.",
       "mcpUninstalled": "Connector uninstalled successfully.",
+      "mcpUninstallFailed": "Failed to uninstall the connector.",
       "mcpUninstallPendingReload": "The package was removed, but the running service will finish refreshing on the next reload.",
+      "batchConnectIncomplete": "Some connectors were not connected; they need authorization or credentials: {{names}}",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
-      "pluginUninstalled": "Plugin uninstalled successfully."
+      "pluginUninstalled": "Plugin uninstalled successfully.",
+      "pluginUpdated": "Plugin updated."
     },
     "tokenModal": {
       "title": "Connect {{name}}",
@@ -6404,7 +6955,9 @@
       "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
-      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "removeRow": "Remove row",
+      "addRow": "Add row"
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",
@@ -6412,6 +6965,10 @@
       "webHint": "Click to upload a file",
       "invalidType": "Only .zip files are supported",
       "importSuccess": "Plugin imported successfully",
+      "mcpTitle": "Upload connector package",
+      "mcpHint": "Supports .zip connector packages, validated against manifest.json; connect it from “My MCP” after import.",
+      "mcpMissingManifest": "The connector package is missing manifest.json, or the file is corrupt.",
+      "mcpImportSuccess": "Connector package imported. Connect it from “My MCP”.",
       "missingManifest": "The plugin package is missing manifest.json, or the file is corrupt.",
       "missingReadme": "The plugin package is missing README.md.",
       "skillPathNotRelative": "Skill paths in the package must be relative to the package root (e.g. ./skills/xxx), not absolute host paths.",
@@ -6485,6 +7042,12 @@
       "uninstallFallbackNone": "Uninstall only",
       "statusNotEffective": "Not active"
     },
+    "plugin": {
+      "editTitle": "Edit plugin",
+      "updateError": "Failed to save. Please retry later.",
+      "connectorAuthIncomplete": "Connector setup did not finish; the plugin was not saved",
+      "packageMcps": "Package MCPs"
+    },
     "common": {
       "back": "Back",
       "cancel": "Cancel",
@@ -6518,6 +7081,9 @@
       "title": "Sign in with HUAWEI ID",
       "subtitle": "Sign in to use the models your account provides — no API key needed.",
       "accountTitle": "HUAWEI ID",
+      "openidLabel": "OpenID",
+      "openidCopy": "Copy",
+      "openidCopied": "Copied",
       "reasonModel": "This model requires signing in with a HUAWEI ID.",
       "reasonExpired": "Your session has expired. Please sign in again.",
       "login": "Sign in",
@@ -6925,6 +7491,22 @@
     "toggleHint": "When on, the system builds a general-purpose team as the session starts; the leader creates members per task without a build_team step",
     "readonlyHint": "The team has started; the bootstrap mode can no longer be changed"
   },
+  "teamLeaderHarness": {
+    "label": "Leader Engine",
+    "toggleHint": "Choose the harness the team leader runs on for this conversation: Jiuwen is native; Claude / Codex must be enabled under Settings → Agents → Third-party agents first. Fixed once the first message builds the team",
+    "readonlyHint": "The team has started; the leader engine can no longer be changed. Start a new conversation to switch",
+    "unavailableHint": "Not enabled under Settings → Agents → Third-party agents",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
+  "teamHitt": {
+    "toggleLabel": "Human Members",
+    "toggleHint": "When on, the leader can bring human members into the team; when off, the team has AI members only",
+    "readonlyHint": "The team has started; the human members switch can no longer be changed"
+  },
   "swarmflow": {
     "statusPlanned": "Planned",
     "statusPending": "Pending",
@@ -6962,7 +7544,6 @@
     "closeTag": "Close SwarmFlow",
     "closeTagDisabled": "Cannot close while processing",
     "readonlyHint": "The team has started; the dynamic workflow can no longer be changed",
-    "forbiddenHint": "SwarmFlow is disabled by your administrator",
     "configTitle": "SwarmFlow Configuration",
     "configReadonlyHint": "Session is active, config is read-only",
     "budgetPanelTitle": "SwarmFlow Budget",
@@ -6995,6 +7576,7 @@
     "sectionError": "Error",
     "charUnit": "chars",
     "clickToViewDetail": "Click to view details",
+    "waitingForHumanFallback": "This step is waiting for your input (details not loaded yet; click to retry)",
     "runIdTooltip": "Run ID: {{id}}",
     "executorTooltip": "currently hosted by {{name}}",
     "forkFromSession": "Forked from session {{name}}",
@@ -8422,6 +9004,17 @@
     }
   },
   "assetPublish": {
+    "auth": {
+      "portalAccount": "Portal account",
+      "checking": "Checking the publishing sign-in method…",
+      "signInRequired": "Publishing requires an active Keycloak session from the portal.",
+      "identityMismatch": "Publishing could not verify the Keycloak session for the current portal account.",
+      "forbidden": "Your account does not have permission to publish this asset.",
+      "hubMisconfigured": "The target SkillHub URL is invalid. Contact your administrator to check the publishing configuration.",
+      "audienceMismatch": "The portal session token is not intended for the target SkillHub. Contact your administrator to check the Keycloak client configuration.",
+      "modeUnsupported": "This publishing method or asset type is unavailable in the current environment.",
+      "unavailable": "Publishing sign-in is temporarily unavailable. Try again or contact your administrator."
+    },
     "errors": {
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",

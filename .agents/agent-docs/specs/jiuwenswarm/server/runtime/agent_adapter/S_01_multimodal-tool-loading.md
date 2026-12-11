@@ -14,7 +14,7 @@ files: []
 | --- | --- |
 | 类型 | spec |
 | 关联模块 | `jiuwenswarm/server/runtime/agent_adapter`、`jiuwenswarm/agents/harness/code`、`jiuwenswarm/agents/harness/common/tools` |
-| 最近一次修订日期 | 2026-11-23 |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | — |
 | 修复依据 | [B_20261026_1602_code-multimodal-loading](../../../../../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261026_1602_code-multimodal-loading.md) |
 
@@ -42,6 +42,12 @@ files: []
 - **I-3：** 默认配置转换器生成的工具 bundle 通过 `include_multimodal=True` 启用公共装配。调用方自定义 bundle 缺省不启用；显式指定的多模态名称仍复用公共工厂。调用方自定义 Spec 不因配置热更新而扩展或替换工具集合。
 - **I-4：** 所有装配路径保留已有工具 ownership 和 Agent 权限边界。视觉／音频实例使用 owner 作用域；共享工具仍使用共享注册，禁用单个会话的能力不得删除其他会话依赖的共享资源。
 
+## 模型请求中的用户消息
+
+内置 Work、Code 主 Agent 在最终模型上下文窗口中将宿主包装的普通用户消息渲染为 `<user_message>`。来源、消息类型、用户来源标记、时间和回复语言放在根节点属性中，用户原话放在 `<content>`。上传文档、图片和用户明确指定的 Skill 有值时，分别渲染为 `files_updated_by_user`、`images` 和 `skills_to_use` 子块。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
+
+原生图片块和 XML 文本在同一条用户消息中按顺序发送。本轮纯文本消息无法解析为 XML 时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息中的 `images` 和 `image_tool_context`。系统动态附件保留现有分组和消息位置。
+
 ## 生命周期和失败行为
 
 内置 JiuwenMemory SDK 独立透传每组已启用且完整的模型配置，音频为 `asr_*`、视频为 `video_*`，部署配置可以补齐另一组。Work/Code/Team 公共装配在首次创建共享 Runtime 前准备媒体配置；配置明确为完全访问（`permissions.enabled=false`，非 auto）且存在媒体模型配置时，自动创建并授权当前用户／租户的 `get_agent_sessions_dir()`，按 org、space、user、agent、session 精确绑定。无需已有上传文件，之后创建的会话目录自动落入该授权范围。该授权覆盖整个 sessions 子树的合法视频文件，不仅限于当前会话或 uploads 目录；不覆盖其他用户／租户根目录，也不改变记忆的 project/team 过滤。
@@ -64,4 +70,5 @@ SDK 按文档根复用 Runtime，首份模型与授权配置持续有效。Rail 
 - 开关热更新和实例参数刷新：`tests/unit_tests/agentserver/test_multimodal_capability_hot_reload.py`。
 - Spec 全量重载与失败回滚：`tests/unit_tests/agentserver/test_code_spec_reload.py`。
 - 配置解析和 ownership：`tests/unit_tests/agents/harness/test_multimodal_config.py`、`tests/unit_tests/agentserver/test_deep_adapter_tool_ownership.py`。
+- 用户消息 XML、原生图片和视觉工具回退、会话历史兼容：`tests/unit_tests/agents/harness/test_native_image_run_context.py`。
 - 内置记忆 SDK 装配、目录和身份边界、配置变更重建：`tests/unit_tests/agentserver/memory/test_jiuwen_rail_builder.py`。

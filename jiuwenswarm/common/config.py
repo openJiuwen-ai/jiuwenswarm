@@ -22,6 +22,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
 import yaml
 import portalocker
 
+from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
@@ -32,6 +33,12 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     validate_affinity_invariant,
     prepare_model_affinity_update,
     set_affinity_enabled,
+)
+from jiuwenswarm.common.model_config_validation import (
+    MODEL_TIMEOUT_FIELDS,
+    invalid_model_execution_fields,
+    is_valid_model_vision_config,
+    parse_model_bool,
 )
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
@@ -70,6 +77,7 @@ DEFAULT_TEAM_MEMBER_SUBTASK_DEPTH = 2
 EXTERNAL_CLI_PUBLISH_URL_FRONT_KEY = "external_cli_publish_url"
 EXTERNAL_CLI_AGENTS_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_agents")
 EXTERNAL_CLI_PATH_HISTORIES_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_path_histories")
+EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_disabled_modes")
 # Cap per-kind CLI path histories so the config file cannot grow unbounded.
 EXTERNAL_CLI_PATH_HISTORY_LIMIT = 10
 EXTERNAL_TRANSPORT_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_transport")
@@ -214,11 +222,27 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
         return
     models = config.get("models", {})
     if isinstance(models, dict):
-        for entry in models.values():
-            if isinstance(entry, dict):
-                mcc = entry.get("model_client_config")
-                if isinstance(mcc, dict) and "custom_headers" in mcc:
+        for source, value in models.items():
+            entries = value if source in ("defaults", "agentos") and isinstance(value, list) else [value]
+            for entry in entries:
+                mcc = entry.get("model_client_config") if isinstance(entry, dict) else None
+                if not isinstance(mcc, dict):
+                    continue
+                if "custom_headers" in mcc:
                     mcc["custom_headers"] = _parse_custom_headers(mcc["custom_headers"])
+                if source not in ("default", "defaults", "agentos"):
+                    continue
+                if mcc.get("supports_vision") is not None:
+                    supports_vision = parse_model_bool(mcc["supports_vision"])
+                    if supports_vision is None:
+                        mcc.pop("supports_vision")
+                    else:
+                        mcc["supports_vision"] = supports_vision
+                mco = entry.get("model_config_obj")
+                if isinstance(mco, dict):
+                    max_tokens = parse_positive_int(mco.get("max_tokens"))
+                    if max_tokens is not None:
+                        mco["max_tokens"] = max_tokens
 
     react = config.get("react", {})
     if isinstance(react, dict):
@@ -512,6 +536,17 @@ def get_config():
     return apply_runtime_model_config(config_base)
 
 
+def get_config_without_symphony() -> dict[str, Any]:
+    """Resolve config.yaml without the Symphony layer.
+
+    The startup supervisor and the system-plugin recovery sidecar only read a
+    few non-Symphony sections. Resolving Symphony imports
+    ``openjiuwen.symphony`` (tens of MB of heap and seconds on a cold cache),
+    which those processes never use, so they take this lighter path instead.
+    """
+    return apply_runtime_model_config(_resolved_config())
+
+
 def get_configured_read_image_multimodal(
     config: dict[str, Any] | None = None,
 ) -> bool | None:
@@ -734,23 +769,28 @@ def get_evolution_review_feedback_min_confidence(config: dict[str, Any] | None) 
 
 
 def get_evolution_auto_save_enabled(config: dict[str, Any] | None = None) -> bool:
-    """Return canonical ``react.evolution.auto_save`` without disk/env reads."""
-    return _get_evolution_config(config).get("auto_save") is True
+    """Return the evolution auto-save policy implied by the permission profile."""
+    permissions = config.get("permissions") if isinstance(config, dict) else None
+    return isinstance(permissions, dict) and permissions.get("enabled") is False
+
+
+def _ensure_evolution_config(data: dict[str, Any]) -> dict[str, Any]:
+    react = data.get("react")
+    if not isinstance(react, dict):
+        react = {}
+        data["react"] = react
+    evolution = react.get("evolution")
+    if not isinstance(evolution, dict):
+        evolution = {}
+        react["evolution"] = evolution
+    return evolution
 
 
 def update_skill_evolution_enabled_in_config(enabled: bool) -> None:
     """Atomically update the canonical evolution capability switch."""
 
     def mutator(data: dict[str, Any]) -> dict[str, Any]:
-        react = data.get("react")
-        if not isinstance(react, dict):
-            react = {}
-            data["react"] = react
-        evolution = react.get("evolution")
-        if not isinstance(evolution, dict):
-            evolution = {}
-            react["evolution"] = evolution
-        evolution["skill_evolution"] = bool(enabled)
+        _ensure_evolution_config(data)["skill_evolution"] = bool(enabled)
         return data
 
     update_config(mutator)
@@ -1297,7 +1337,7 @@ def update_permissions_enabled_in_config(value: bool) -> None:
 
 
 def update_permissions_profile_in_config(profile: str) -> None:
-    """Atomically persist the Web permission profile to runtime fields."""
+    """Atomically persist permissions and the derived evolution auto-save value."""
     runtime_values = {
         "default": (True, "manual"),
         "automatic": (True, "auto"),
@@ -1315,6 +1355,7 @@ def update_permissions_profile_in_config(profile: str) -> None:
             data["permissions"] = permissions
         permissions["enabled"] = enabled
         permissions["mode"] = mode
+        _ensure_evolution_config(data)["auto_save"] = get_evolution_auto_save_enabled(data)
         return data
 
     update_config(_mutate)
@@ -1442,6 +1483,15 @@ def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     flag = bool(enabled)
     data["trajectory_ui"]["diagnosis_enabled"] = flag
     data["trajectory_ui"]["enabled"] = flag
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
+def update_team_message_delivery_in_config(enabled: bool) -> None:
+    """Persist the opt-in team message delivery switch."""
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"]["team_message_delivery_enabled"] = bool(enabled)
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
@@ -1857,7 +1907,7 @@ def _normalize_rule_severity_action(rule: dict[str, Any]) -> None:
         rule["action"] = act
 
 
-def _parse_custom_headers(value: str | dict | None) -> dict[str, Any] | None:
+def _parse_custom_headers(value: Any) -> dict[str, Any] | None:
     """解析 custom_headers 配置，支持 JSON 字符串格式或已解析的字典。
 
     Args:
@@ -1870,7 +1920,7 @@ def _parse_custom_headers(value: str | dict | None) -> dict[str, Any] | None:
         return None
     if isinstance(value, dict):
         return value
-    if not value or value.strip() == "":
+    if not isinstance(value, str) or not value.strip():
         return None
     try:
         result = json.loads(value)
@@ -1986,6 +2036,12 @@ def _recover_model_fields(entry: dict[str, Any]) -> bool:
             entry[key] = {}
             recovered = recovered or value is not None
     client = entry.get("model_client_config")
+    request = entry.get("model_config_obj")
+    for section, key in invalid_model_execution_fields(
+        client if isinstance(client, dict) else {}, request if isinstance(request, dict) else {},
+    ):
+        entry[section].pop(key)
+        recovered = True
     if isinstance(client, dict):
         for key in ("model_name", "api_base", "api_key", "client_provider"):
             value = client.get(key)
@@ -1995,6 +2051,9 @@ def _recover_model_fields(entry: dict[str, Any]) -> bool:
         headers = client.get("custom_headers")
         if headers is not None and not isinstance(headers, (str, dict)):
             client["custom_headers"] = {}
+            recovered = True
+        if not is_valid_model_vision_config(client.get("supports_vision")):
+            client.pop("supports_vision")
             recovered = True
     detail = entry.get("model_detail")
     if isinstance(detail, dict):
@@ -2094,7 +2153,8 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
             # model_name 为空 = 该条未配置，跳过不入缓存
             continue
         agentos_entry = deepcopy(agentos_block)
-        _recover_model_fields(agentos_entry)
+        if _recover_model_fields(agentos_entry):
+            logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
         agentos_entry["is_default"] = False
         # _source 注入到 model_config_obj 内部，仅供前端 is_agentos 置灰只读展示
         # （不再参与 context_window 出口判断——所有条目一视同仁）。context_window
@@ -2218,7 +2278,7 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     if isinstance(saved.get("model_client_config"), dict):
         return saved
     mcc: dict[str, Any] = {}
-    mco: dict[str, Any] = {}
+    mco: dict[str, Any] = dict(saved.get("model_config_obj") or {})
     if "model_name" in saved:
         mcc["model_name"] = str(saved.pop("model_name") or "")
     if "api_base" in saved:
@@ -2228,8 +2288,9 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     provider = str(saved.pop("model_provider", saved.pop("client_provider", "")) or "")
     if provider:
         mcc["client_provider"] = provider
-    if "timeout" in saved:
-        mcc["timeout"] = saved.pop("timeout")
+    for key in MODEL_TIMEOUT_FIELDS:
+        if key in saved:
+            mcc[key] = saved.pop(key)
     if "verify_ssl" in saved:
         mcc["verify_ssl"] = bool(saved.pop("verify_ssl"))
     for key in ("endpoint_profile", "vendor_key", "plan"):
@@ -2242,6 +2303,8 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     # An empty string means "unset" (same as models.replace_all); float("") raises.
     if temp is not None and not (isinstance(temp, str) and not temp.strip()):
         mco["temperature"] = float(temp)
+    if "max_tokens" in saved:
+        mco["max_tokens"] = saved.pop("max_tokens")
     rl = saved.pop("reasoning_level", None)
     if rl is not None and str(rl).strip():
         mco["reasoning_level"] = str(rl).strip()
@@ -2337,9 +2400,9 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
     saved = _normalize_model_entry(entry)
     clear_temperature = _clears_temperature(entry)
     clear_max_tokens = (
-        isinstance(entry.get("model_config_obj"), dict)
-        and "max_tokens" in entry["model_config_obj"]
-        and entry["model_config_obj"]["max_tokens"] is None
+        isinstance(saved.get("model_config_obj"), dict)
+        and "max_tokens" in saved["model_config_obj"]
+        and saved["model_config_obj"]["max_tokens"] is None
     )
     model_config = saved.get("model_config_obj")
     if isinstance(model_config, dict) and "reasoning_level" in model_config:
@@ -2510,11 +2573,20 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
     only; see raw_api_key_by_model_id). Covers defaults/default/agentos so
     an agentos reference does not fall back to its resolved plaintext.
     """
+    return {
+        model_id: fields["api_key"]
+        for model_id, fields in raw_model_credential_references_by_id().items()
+        if "api_key" in fields
+    }
+
+
+def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
+    """Collect stored exec references so model responses never return their resolved values."""
     raw = get_config_raw()
     models = raw.get("models") if isinstance(raw, dict) else None
     if not isinstance(models, dict):
         return {}
-    result: dict[str, str] = {}
+    result: dict[str, dict[str, Any]] = {}
     for section in ("defaults", "default", "agentos"):
         entries = models.get(section)
         if isinstance(entries, dict):
@@ -2531,9 +2603,22 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
             if not isinstance(client, dict):
                 continue
             model_id = str(entry.get("model_id") or "").strip()
-            key = str(client.get("api_key") or "")
-            if model_id and key.startswith(EXEC_PREFIX):
-                result[model_id] = key
+            if not model_id:
+                continue
+            fields: dict[str, Any] = {}
+            key = client.get("api_key")
+            if isinstance(key, str) and key.startswith(EXEC_PREFIX):
+                fields["api_key"] = key
+            headers = client.get("custom_headers")
+            if isinstance(headers, dict):
+                references = {
+                    name: value for name, value in headers.items()
+                    if isinstance(value, str) and value.startswith(EXEC_PREFIX)
+                }
+                if references:
+                    fields["custom_headers"] = references
+            if fields:
+                result[model_id] = fields
     return result
 
 
@@ -2704,6 +2789,53 @@ def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     return entries
 
 
+def configured_selection_names(entries: list[dict[str, Any]]) -> set[str]:
+    """Return every name that picks a configured entry: its model name and its alias."""
+    names: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        names.add(str((entry.get("model_client_config") or {}).get("model_name") or "").strip())
+        names.add(str(entry.get("alias") or "").strip())
+    return names - {""}
+
+
+def selects_login_model(
+    model_name: str | None, *, has_login_auth: bool, config: dict[str, Any] | None = None
+) -> bool:
+    """Whether a requested name picks a login model instead of a configured one.
+
+    The Gateway attaches login credentials by name, so a configured model that shares
+    its name with a login model carries them too; the bare name still means that model.
+    """
+    from jiuwenswarm.common.auth.login_credentials import bare_model_name
+    from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
+
+    if is_qualified_login_model_name(model_name):
+        return True
+    bare_name = bare_model_name(model_name)
+    if not has_login_auth or not bare_name:
+        return False
+    # ``name#index`` picks a configured entry, and a configured name may itself contain ``#``.
+    requested_names = {str(model_name).strip(), bare_name}
+    return requested_names.isdisjoint(configured_selection_names(get_default_models(config)))
+
+
+def _qualified_login_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy a login entry under its ``#login`` selection name, keeping the display name."""
+    from jiuwenswarm.common.login_model_name import qualify_login_model_name
+
+    model_name = str(entry["model_client_config"]["model_name"]).strip()
+    return {
+        **entry,
+        "model_client_config": {
+            **entry["model_client_config"],
+            "model_name": qualify_login_model_name(model_name),
+        },
+        "alias": entry.get("alias") or model_name,
+    }
+
+
 def get_available_models(
     config: dict[str, Any] | None = None, session_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -2736,17 +2868,15 @@ def get_available_models(
     if not login_entries:
         return configured
 
-    # 同名以用户自配的为准。按**原样**比较，不做大小写归一：``GLM-5.2``（自配）和
-    # ``glm-5.2``（登录送的）是两个模型，归一化会把其中一个藏掉。
-    configured_names = {
-        str((entry.get("model_client_config") or {}).get("model_name") or "").strip()
-        for entry in configured
-        if isinstance(entry, dict)
-    }
+    # 与自配的模型名或别名同名时两个都要列出来：裸名归用户自配的，登录送的换成带 ``#login`` 的选择名，否则按
+    # 名字选模的各层分不清，点了免费的却走自配的 Key。按**原样**比较，不做大小写归一：
+    # ``GLM-5.2``（自配）和 ``glm-5.2``（登录送的）本来就分得开。
+    configured_names = configured_selection_names(configured)
     extra = [
-        entry
+        _qualified_login_entry(entry)
+        if str(entry["model_client_config"]["model_name"]).strip() in configured_names
+        else entry
         for entry in login_entries
-        if str(entry["model_client_config"]["model_name"]).strip() not in configured_names
     ]
     # 登录模型只能追加在配置的模型**之后**：models.list 的 origin_index 就是这里的下标，
     # 保存设置时拿它回查 models.defaults；排到前面会让配置模型的下标错开、保存时写串。
@@ -3382,6 +3512,14 @@ def replace_teams_in_config(front_payload: dict[str, Any]) -> None:
             histories = existing_teams["jiuwen_team"].get("external_cli_path_histories")
             if histories:
                 default_team["external_cli_path_histories"] = histories
+    # Same for the builtin-mode intent of disabled external CLI agents
+    # (#6753): dropping it makes the next re-enable fall back to the path
+    # history's local CLI instead of the built-in CLI.
+    if isinstance(default_team, dict) and "external_cli_disabled_modes" not in default_team:
+        if isinstance(existing_teams, dict) and isinstance(existing_teams.get("jiuwen_team"), dict):
+            disabled_modes = existing_teams["jiuwen_team"].get("external_cli_disabled_modes")
+            if disabled_modes:
+                default_team["external_cli_disabled_modes"] = disabled_modes
     data["modes"]["team"] = team_mapping
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
@@ -3600,6 +3738,33 @@ def update_external_cli_path_histories_in_config(histories: dict[str, list[str]]
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def update_external_cli_disabled_modes_in_config(modes: dict[str, bool]) -> None:
+    """Persist the builtin-mode intent of currently disabled external CLI agents.
+
+    Disabled agents keep no ``external_cli_agents`` entry, so their
+    ``use_builtin`` choice would otherwise be lost and re-enabling after a
+    reload falls back to the path history's local CLI. Only true (builtin)
+    entries are stored; an empty mapping removes the whole key.
+    """
+    normalized: dict[str, bool] = {}
+    for cli_agent, use_builtin in modes.items():
+        name = str(cli_agent).strip()
+        if name and use_builtin:
+            normalized[name] = True
+
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    current = data
+    path_so_far: list[str] = []
+    for segment in EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[:-1]:
+        path_so_far.append(segment)
+        current = _ensure_config_object(current, segment, ".".join(path_so_far))
+    if normalized:
+        current[EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[-1]] = normalized
+    else:
+        current.pop(EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[-1], None)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
 def update_external_cli_builtin_models_in_config(catalogs: dict[str, list[dict[str, Any]]]) -> None:
     """Replace the built-in model catalog of the named CLI kinds.
 
@@ -3695,13 +3860,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
       connect/disconnect/enable/disable 经 mcp handler 写 state.json。
     """
     # A. config.yaml — 手填 MCP（raw, no env resolve）.
-    data = get_config_raw()
-    mcp_cfg = data.get("mcp", {})
-    if not isinstance(mcp_cfg, dict):
-        servers_yaml: list[dict[str, Any]] = []
-    else:
-        servers_yaml = [item for item in mcp_cfg.get("servers", [])
-                        if isinstance(item, dict)]
+    servers_yaml = get_config_yaml_mcp_servers()
 
     # B. mcp/state.json — 已连接 MCP（state==connected）.
     state_mcps: list[dict[str, Any]] = []
@@ -3733,7 +3892,39 @@ def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
     mcp_cfg = data.get("mcp", {})
     if not isinstance(mcp_cfg, dict):
         return []
-    return [item for item in mcp_cfg.get("servers", []) if isinstance(item, dict)]
+    servers = mcp_cfg.get("servers")
+    if not isinstance(servers, list):
+        return []
+    return [item for item in servers if isinstance(item, dict)]
+
+
+def get_default_equipment_mcp_names() -> list[str]:
+    """Effective global default MCP set for fresh web sessions.
+
+    The default equipment's single source of truth is the ``is_default`` flag
+    on state.json MCP records (runtime UI toggles), filtered to live
+    (connected/connecting) records by ``list_default_mcps``. ``mcp.servers``
+    config.yaml registrations are already visible to every session by design
+    and need no default mechanism. Any provider failure degrades to ``[]``:
+    default equipment must never break chat.send. Read by
+    ``restore_chat_send_equipment_params`` when a session has no equipment
+    snapshot yet; an empty list simply means the feature is off (per-session
+    manual selection behavior).
+    """
+    try:
+        from jiuwenswarm.common.external_providers import provider
+
+        names = provider("mcp_state").list_default_mcps()
+        return sorted(
+            {
+                name.strip()
+                for name in names
+                if isinstance(name, str) and name.strip()
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[config] failed to read state.json default mcps: %s", exc)
+        return []
 
 
 def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any], bool]:

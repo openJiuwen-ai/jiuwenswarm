@@ -89,11 +89,25 @@ macOS Frida binding 属于增强能力，不再在基础安装阶段提前处理
 REA，并继续对 macOS npm 子进程设置 `npm_config_ignore_scripts=true`；正式 Frida 增强
 组件仍按现有 managed 安装、binding 校验和实际设备探测路径执行。
 
-macOS PCAP 使用镜像中相同的 147,277,050 字节 DMG 和既有 SHA-256。实测 1 MiB 区间：
-阿里云约 2.65 MiB/s、南京大学约 2.07 MiB/s、清华约 0.58 MiB/s，Wireshark 官方
-`2.na` 10 秒仅收到约 31 KiB。因此首选阿里云，随后回退南京大学、清华和 Wireshark
-官方 `2.na`/`1.na`。对阿里云文件执行完整下载后 SHA-256 与清单一致：
-`10bd54ccd...623dacbf38`。Windows MSI 下载源和安装器完全未改。
+macOS PCAP 使用镜像中相同的 147,277,050 字节 DMG 和既有 SHA-256。2026-12-03 在
+无代理环境按每个源连续下载 10 秒复测：清华约 6.83 MiB/s、南京大学约 4.27 MiB/s、
+阿里云约 0.77 MiB/s，Wireshark 官方源读超时。因此 macOS 顺序调整为清华、南京大学、
+阿里云，再回退 Wireshark 官方 `2.na`/`1.na`。SHA-256 仍为
+`10bd54ccd...623dacbf38`。Windows MSI 下载源、安装器和 source ranking 完全未改。
+
+macOS GitHub 资源在相同条件下复测：直连连接超时，`gh-proxy.com` 对 Kuna 约
+28.7 KiB/s、对大多数文件读超时，`ghfast.top` 为 0.22–1.38 MiB/s。进一步对同一
+Ghidra 543.3 MiB 文件做至少 10 秒连续读取，`gh-proxy.org` 为 0.68–3.11 MiB/s，
+而 `gh-proxy.com` 为 0.11–0.25 MiB/s、`ghfast.top` 返回 403。macOS 因此在 Ghidra
+和 JADX 的 GitHub 原始地址上派生 `gh-proxy.org` 并排在首位，随后回退
+`ghfast.top`、`gh-proxy.com`；其他下载源顺序不变，Windows 不派生、不注入也不重排
+新代理。`gh-proxy.org` 完整下载后的大小和 SHA-256
+`ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db` 与清单一致；
+所有代理结果仍必须通过清单中的大小和 SHA-256 校验。
+
+macOS Temurin JDK 镜像实际只提供 `21.0.13.1+2`，旧清单的 `21.0.13+9` 在清华镜像
+返回 404。macOS x64/arm64 更新为镜像实际文件并固定大小和 SHA-256，清华实测约
+3.66 MiB/s；Windows JDK 版本、URL、路径和哈希完全未改。
 
 REA 6.8.0 要求 macOS 12 或更高版本；低版本在写入 MCP 配置前明确失败。`discovered`、
 `partial`、`cached` 等本地库存状态一律不能单独把组件提升为可用。只有
@@ -132,7 +146,7 @@ Android 卡片继续按成员聚合：Java 是前置依赖，不参与完成度�
 
 ```text
 tests/unit_tests/common/test_rea_setup.py
-  108 passed
+  134 passed
 
 tests/unit_tests/agentserver/test_ask_user_disposition.py
   26 passed

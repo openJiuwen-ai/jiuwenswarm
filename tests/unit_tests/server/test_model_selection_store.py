@@ -209,3 +209,158 @@ def test_reader_and_writer_normalize_the_same_session_id(sessions):
     store.set_session_model_selection(" session-a ", selection)
     assert store.get_session_model_selection(" session-a ") == selection
     assert not (sessions / " session-a ").exists()
+
+
+def test_chat_selection_and_stale_metadata_preserve_mode(sessions):
+    stale = {
+        "session_id": "session-a", "project_id": "default", "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    }
+    path = write_metadata(sessions, stale)
+    store.set_session_model_selection(
+        "session-a", ModelSelection(type="model", id="new"), model_mode="auto",
+    )
+    session_metadata.update_session_model_selection("session-a", {"type": "model", "id": "replacement"})
+    session_metadata._write_metadata_sync("session-a", {**stale, "title": "updated"})
+    saved = json.loads(path.read_text())
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"]["id"] == "replacement"
+    assert saved["title"] == "updated"
+
+    store.set_session_model_selection("session-a", ModelSelection(type="model_group", id="group"))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"]["type"] == "model_group"
+
+
+def test_legacy_selection_update_does_not_invent_mode(sessions):
+    path = write_metadata(sessions, {"session_id": "session-a", "project_id": "default"})
+    store.set_session_model_selection("session-a", ModelSelection(type="model", id="new"))
+    saved = json.loads(path.read_text())
+    assert "model_mode" not in saved
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+    assert "model_mode" not in to_session_info(saved)
+
+
+@pytest.mark.parametrize("model_mode, selection_type", [("default", "model"), (True, "model"), ("auto", "model_group")])
+def test_invalid_model_mode_does_not_change_metadata(sessions, model_mode, selection_type):
+    path = write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "model_mode": "manual",
+    })
+    before = path.read_text()
+    with pytest.raises(ValueError, match="model_mode"):
+        store.set_session_model_selection(
+            "session-a", ModelSelection(type=selection_type, id="new"), model_mode=model_mode,
+        )
+    assert path.read_text() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_selection_handler_returns_persisted_mode(sessions, model_mode):
+    from jiuwenswarm.common.config_panel.model_resource_handlers import session_selection_handler
+    from types import SimpleNamespace
+    path = write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "title": "keep",
+        "model_mode": "manual" if model_mode == "auto" else "auto",
+        "model_selection": {"type": "model", "id": "old"},
+    })
+    responses = []
+    async def send_response(*args, **kwargs):
+        responses.append(kwargs)
+    async def validate(*args, **kwargs):
+        return None
+    await session_selection_handler(
+        SimpleNamespace(send_response=send_response), None, "req",
+        {"session_id": "session-a", "model_mode": model_mode,
+         "model_selection": {"type": "model", "id": "new"}},
+        None, selection_validator=validate,
+    )
+    assert responses[-1]["ok"] is True
+    assert responses[-1]["payload"]["model_mode"] == model_mode
+    saved = json.loads(path.read_text())
+    assert saved["model_mode"] == model_mode
+    assert saved["model_selection"]["id"] == "new"
+    assert saved["title"] == "keep"
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+    assert to_session_info(saved)["model_mode"] == model_mode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [
+    {"model_mode": "default", "model_selection": {"type": "model", "id": "new"}},
+    {"model_mode": "auto"},
+    {"model_mode": "auto", "model_selection": {"type": "model_group", "id": "new"}},
+])
+async def test_selection_handler_rejects_invalid_policy_without_writing(sessions, params):
+    from jiuwenswarm.common.config_panel.model_resource_handlers import session_selection_handler
+    from types import SimpleNamespace
+    path = write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    })
+    before = path.read_text()
+    responses = []
+    async def validate(*args, **kwargs):
+        return None
+    async def send_response(*args, **kwargs):
+        responses.append(kwargs)
+    await session_selection_handler(
+        SimpleNamespace(send_response=send_response), None, "req",
+        {"session_id": "session-a", **params}, None, selection_validator=validate,
+    )
+    assert responses[-1]["ok"] is False
+    assert responses[-1]["code"] == "BAD_REQUEST"
+    assert path.read_text() == before
+
+
+def test_failed_policy_write_preserves_both_committed_fields(sessions, monkeypatch):
+    original = {
+        "session_id": "session-a", "project_id": "default", "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    }
+    path = write_metadata(sessions, original)
+    def fail_replace(*args, **kwargs):
+        raise OSError("write failed")
+    monkeypatch.setattr(session_metadata, "_atomic_replace", fail_replace)
+    with pytest.raises(OSError, match="write failed"):
+        store.set_session_model_selection(
+            "session-a", ModelSelection(type="model", id="new"), model_mode="auto",
+        )
+    assert json.loads(path.read_text()) == original
+
+
+def test_session_details_return_saved_mode(sessions):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.control.repositories.session_repository import _load_metadata
+    write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "work_mode": "work",
+        "mode": "agent.work.normal", "model_mode": "auto",
+        "model_selection": {"type": "model", "id": "chosen"},
+    })
+    response = _load_metadata(AgentRequest(
+        request_id="details", channel_id="web", req_method=ReqMethod.SESSION_GET_METADATA,
+        params={"session_id": "session-a"},
+    ))
+    assert response.ok
+    assert response.payload["model_mode"] == "auto"
+    assert response.payload["model_selection"]["id"] == "chosen"
+
+
+
+def test_model_policy_init_preserves_metadata_already_published(sessions):
+    path = write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "title": "existing",
+        "message_count": 3, "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    })
+    session_metadata.init_session_metadata(
+        session_id="session-a", project_id="default", model_mode="auto",
+        model_selection={"type": "model", "id": "new"},
+    )
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"] == {"type": "model", "id": "new"}
+    assert saved["title"] == "existing"
+    assert saved["message_count"] == 3

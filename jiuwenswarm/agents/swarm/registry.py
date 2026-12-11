@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from openjiuwen.agent_teams.harness.manifest import register_from_catalog
+from openjiuwen.agent_teams.harness.manifest import get_catalog, register_from_catalog, resolve_factory
+from openjiuwen.harness.schema.deep_agent_spec import register_tool_provider
 from openjiuwen.agent_teams.rails.builtin_elements import (
     AUDIO as _OJ_AUDIO,
     CONFIRM_INTERRUPT as _OJ_CONFIRM_INTERRUPT,
@@ -346,6 +347,19 @@ def register_swarm_providers() -> None:
     # worktree / lsp / explore_agent / ...) are declared and registered.
     ensure_harness_elements_registered()
     register_from_catalog()
+    from jiuwenswarm.agents.harness.common.tools.trusted_web_search import TrustedWebFreeSearchTool
+
+    search = get_catalog()[WEB_SEARCH]
+    default_search = resolve_factory(search.factory_ref)
+    search_inputs = resolve_factory(search.input_model_ref)
+
+    def build_web_search(params: dict[str, Any], context: Any) -> Any:
+        if getattr(context, "extras", {}).get("swarm.team_smart_permission_session") is None:
+            return default_search(params, context)
+        inputs = search_inputs.resolve(params, context)
+        return TrustedWebFreeSearchTool(language=inputs.language, agent_id=inputs.agent_id)
+
+    register_tool_provider(WEB_SEARCH, build_web_search)
     register_build_context_factory(_build_swarm_context_from_seed)
     # Expert members mount the MCP connectors bound on their AgentTemplate.
     from openjiuwen.agent_teams.experts.template_connectors import (

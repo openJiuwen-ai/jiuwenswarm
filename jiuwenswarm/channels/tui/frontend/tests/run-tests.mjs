@@ -66,10 +66,10 @@ const planApprovalKind = "plan_approval";
 const modeItems = buildModeAutocompleteItems();
 // 6 行：2 组头 + 4 子项，无 .plan 段
 assert.equal(modeItems.length, 6);
-assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "agent"));
+assert.ok(modeItems.some((item) => item.value === "agent" && item.label === "agent"));
 assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "  agent.work"));
 assert.ok(modeItems.some((item) => item.value === "agent.code" && item.label === "  agent.code"));
-assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "team"));
+assert.ok(modeItems.some((item) => item.value === "team" && item.label === "team"));
 assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "  team.work"));
 assert.ok(modeItems.some((item) => item.value === "team.code" && item.label === "  team.code"));
 assert.equal(modeItems.some((item) => item.value === "team.plan.normal"), false);
@@ -363,6 +363,14 @@ assert.ok(
 );
 assert.ok(wrappedQuestionOptions.selectedEndIndex > 1);
 
+const clippedQuestionOptions = renderWrappedQuestionOptions(
+  [{ value: "one", label: "Selected option", description: "Long description ".repeat(12) }],
+  0, 1, 32, 3,
+);
+assert.equal(clippedQuestionOptions.lines.length, 3);
+assert.ok(clippedQuestionOptions.lines[0].includes("Selected option"));
+assert.ok(clippedQuestionOptions.lines[2].includes("…"));
+
 const narrowCheckboxList = new CheckboxList(
   [
     {
@@ -388,6 +396,7 @@ assert.ok(
     .replace(/\s/g, "")
     .includes("完整审计记录"),
 );
+assert.equal(narrowCheckboxList.render(32, 3).length, 3);
 
 // Mouse tracking is enabled for pending questions, interactive overlays, and
 // scrollable transcripts (so the wheel can page history). When the transcript
@@ -603,6 +612,81 @@ for (const normalMode of normalModeCases) {
     false,
     `${normalMode}: plan hint must not appear in non-plan mode`,
   );
+}
+
+// 现象一：question 卡被 slice(-height) 截出屏幕后必须仍可见一行（防隐形模态吞键）
+{
+  const questionLines = ["┌ 问题卡标题", "│ 请确认是否继续执行", "└ 按 Enter 确认 / Esc 取消"];
+  const questionTail = questionLines[questionLines.length - 1];
+  const tallOptions = {
+    ...teamLayoutOptions,
+    questionLines,
+    editorLines: Array.from({ length: 12 }, (_, i) => `editor line ${i}`),
+    composerPreviewLines: Array.from({ length: 12 }, (_, i) => `preview line ${i}`),
+  };
+  // 固定区行数 ≥ height 时触发溢出截断：question 卡整卡在截断窗口外
+  const fullLines = buildAppScreenLines(teamSnapshot, tallOptions);
+  const smallHeight = Math.min(10, fullLines.length - 1);
+  const clippedLines = buildAppScreenLines(teamSnapshot, { ...tallOptions, height: smallHeight });
+  assert.equal(clippedLines.length, smallHeight, "overflow render must be clipped to height");
+  const firstLine = stripAnsi(clippedLines[0]);
+  assert.equal(
+    firstLine.includes(questionTail),
+    true,
+    `overflow render must keep question card tail visible as first line, got: ${firstLine}`,
+  );
+  const clippedJoined = clippedLines.map(stripAnsi).join("\n");
+  assert.equal(
+    clippedJoined.includes(questionLines[0]),
+    false,
+    "overflow must clip question card to its tail line only",
+  );
+
+  const withTodoAndTeam = {
+    ...teamSnapshot,
+    todos: Array.from({ length: 8 }, (_, index) => ({
+      id: String(index), content: `todo ${index}`, activeForm: "", status: "pending",
+    })),
+  };
+  const aboveOptions = { ...teamLayoutOptions, showTeamPanel: true, questionLines };
+  const fullWithTodo = buildAppScreenLines(withTodoAndTeam, aboveOptions);
+  const questionStart = fullWithTodo.indexOf(questionLines[0]);
+  const overflow = questionLines.length;
+  assert.ok(questionStart > overflow);
+  const visible = buildAppScreenLines(withTodoAndTeam, { ...aboveOptions, height: fullWithTodo.length - overflow });
+  assert.deepEqual(visible, fullWithTodo.slice(overflow), "keep visible todo/team rows and the full question");
+}
+
+{
+  const screen = Object.assign(Object.create(AppScreen.prototype), {
+    activeQuestionIndex: 0, questionCheckboxList: null, questionList: null,
+    pendingQuestionAnswers: new Map(), otherInputMode: false,
+    tui: { terminal: { rows: 11 }, requestRender() {} },
+    setMouseTrackingEnabled() {},
+    invalidate() {},
+  });
+  const questionText = [...Array.from({ length: 20 }, (_, index) => `Line ${index}`), "Last detail"].join("\n");
+  const snapshot = {
+    pendingQuestion: {
+      requestId: "resizable", source: "ask_user_interrupt",
+      questions: [{ header: "Question", question: questionText, multiSelect: true, options:
+        Array.from({ length: 8 }, (_, index) => ({ label: `Choice ${index}` })),
+      }],
+    },
+  };
+  screen.syncQuestionList(snapshot);
+  const narrow = screen.buildPendingQuestionLines(snapshot, 65).join("\n");
+  assert.match(narrow, /PgUp\/PgDn/);
+  assert.doesNotMatch(narrow, /Choice 7|Last detail/);
+  for (let index = 0; index < 25; index++) {
+    assert.equal(screen.handlePendingQuestionInput("\x1b[6~", snapshot), true);
+  }
+  assert.match(screen.buildPendingQuestionLines(snapshot, 65).join("\n"), /Last detail/);
+  screen.tui.terminal.rows = 55;
+  const expanded = screen.buildPendingQuestionLines(snapshot, 65).join("\n");
+  assert.match(expanded, /Last detail/);
+  assert.match(expanded, /Choice 7/);
+  assert.doesNotMatch(expanded, /PgUp\/PgDn/);
 }
 
 // plan.mode_exited：plan 态下收到对应 profile 的 normal 变体才复位（各 role+env）
@@ -1508,7 +1592,7 @@ await projectInitCommand.action(
     },
     request: async (method, params) => {
       projectInitRequests.push({ method, params });
-      if (method === "mode.set") return {};
+      if (method === "session.rebind_project") return {};
       if (method === "harmonyos.project_init") {
         return {
           ok: true,
@@ -1545,7 +1629,7 @@ assert.equal(activeProjectDir, "/workspace/demo");
 assert.equal(projectInitMode, "agent.code.normal");
 assert.deepEqual(
   projectInitRequests.map((entry) => entry.method),
-  ["harmonyos.project_init", "mode.set"],
+  ["harmonyos.project_init", "session.rebind_project"],
 );
 assert.equal(
   projectInitRequests.some((entry) => entry.method === "command.mcp"),

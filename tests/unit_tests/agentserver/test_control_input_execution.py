@@ -52,7 +52,7 @@ def make_facade(monkeypatch):
         adapter = SimpleNamespace(process_message_stream_impl=adapter_stream, cleanup=AsyncMock())
         facade._adapter = adapter
         facade._ensure_adapter = lambda **kwargs: adapter
-        monkeypatch.setattr(interface, "restore_chat_send_equipment_params", lambda *_: None)
+        monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
         monkeypatch.setattr(interface, "compute_chat_send_mcp_needed", lambda *_: [])
         monkeypatch.setattr(interface, "append_history_record", append or (lambda **record: writes.append(record)))
         def completed_request(*_args, **_kwargs):
@@ -165,7 +165,11 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
     def append(**record):
         if record["event_type"] == "chat.final":
             entered.set()
-            assert release.wait(5)
+            # Every wakeup here crosses a thread or an xdist-loaded event loop,
+            # so the bounds must stay well above any scheduling delay. The
+            # writer parks longest: it must outlast the consumer-side waits
+            # below, which always reach release.set() first.
+            assert release.wait(15)
         writes.append(record)
 
     async def stream(request):
@@ -178,7 +182,7 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
             seen.append(chunk.payload["event_type"])
     task = asyncio.create_task(collect())
     try:
-        assert await asyncio.to_thread(entered.wait, 3)
+        assert await asyncio.to_thread(entered.wait, 10)
         task.cancel()
         await asyncio.sleep(0)
         task.cancel()
@@ -186,7 +190,7 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
         assert not task.done() and closed == []
         release.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(task, 10)
     finally:
         release.set()
         if not task.done():
@@ -282,13 +286,15 @@ async def test_cleanup_cancels_running_control_owner_before_closing_adapter(make
     task = asyncio.create_task(collect())
     cleanup = None
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        # CI/xdist can delay task scheduling past a 2s barrier; keep assertions,
+        # only widen the wait so cleanup ownership checks stay deterministic.
+        await asyncio.wait_for(entered.wait(), 10)
         cleanup = asyncio.create_task(facade.cleanup())
-        await asyncio.wait_for(completion_requested.wait(), 2)
+        await asyncio.wait_for(completion_requested.wait(), 10)
         assert not cleanup.done()
         adapter.cleanup.assert_not_awaited()
         receipt.set_result(None)
-        await asyncio.wait_for(cleanup, 2)
+        await asyncio.wait_for(cleanup, 10)
         assert task.cancelled()
     finally:
         if not receipt.done():
@@ -320,7 +326,7 @@ async def test_retry_from_another_task_does_not_cancel_the_finished_control_call
     with pytest.raises(OSError, match="disk full"):
         _chunks = [chunk async for chunk in facade.deliver_control_input(resume())]
     fail = False
-    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 2)
+    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 10)
     assert not facade._control_input_executions
     assert writes[-1]["content"] == "partial"
 

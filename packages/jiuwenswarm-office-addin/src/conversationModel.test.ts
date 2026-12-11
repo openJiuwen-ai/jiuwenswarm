@@ -124,6 +124,13 @@ describe('a live turn', () => {
       text: '出错了：boom', failure: { action: 'copyDetails', detail: 'toString: boom' } });
   });
 
+  it('says a slash command is not supported here in plain words instead of an error', () => {
+    const ended = play([['chat.error', { error: 'COMMAND_UNKNOWN' }]]);
+    expect(shown(ended)).toEqual([
+      { kind: 'notice', tone: 'info', text: '侧边栏不支持这个命令，直接用文字说明你想做什么就行。' }]);
+    expect(ended.turn).toBe('idle');
+  });
+
   it('says when the model cannot see the images sent, and nothing for other notices', () => {
     const notice = '当前模型不支持图片输入，已切换为图片理解工具处理。';
     expect(shown(play([

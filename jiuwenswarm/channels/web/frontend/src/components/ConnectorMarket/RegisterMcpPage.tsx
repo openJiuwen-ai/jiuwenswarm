@@ -252,6 +252,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       const extras: Record<string, unknown> = {};
       if (detail.dynamicTokenUrl) extras.dynamic_token_url = detail.dynamicTokenUrl;
       if (typeof detail.sslVerify === 'boolean') extras.ssl_verify = detail.sslVerify;
+      if (typeof detail.serverTlsVerify === 'boolean') extras.server_tls_verify = detail.serverTlsVerify;
       if (Object.keys(extras).length > 0) setCustomConfig(customConfigFromExtras(extras));
     } else if (detail.transport === 'streamable-http' || detail.transport === 'sse') {
       // 单机版用户面保持原交互：远程一律按 streamable-http 展示。
@@ -347,6 +348,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       registerParams.timeoutS = timeoutS.trim() ? Number(timeoutS.trim()) : null;
       registerParams.dynamicTokenUrl = dynamicTokenUrl || null;
       registerParams.sslVerify = typeof extras.ssl_verify === 'boolean' ? extras.ssl_verify : null;
+      registerParams.serverTlsVerify = typeof extras.server_tls_verify === 'boolean' ? extras.server_tls_verify : null;
     }
 
     setCreating(true);
@@ -647,6 +649,7 @@ function KeyValueField({
   keyTestId?: string;
   valueTestId?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="mb-4">
       <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
@@ -676,15 +679,20 @@ function KeyValueField({
             )}
             <button
               type="button"
+              disabled={rows.length <= 1}
               onClick={() => onChange(rows.filter((r) => r.id !== row.id))}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover"
+              aria-label={t('connectorMarket.registerMcp.removeRow')}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border"
+              data-testid={keyTestId ? `${keyTestId}-remove-btn-${row.id}` : undefined}
             >
               <Minus size={13} />
             </button>
             <button
               type="button"
               onClick={() => onChange([...rows, newRow()])}
+              aria-label={t('connectorMarket.registerMcp.addRow')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover"
+              data-testid={keyTestId ? `${keyTestId}-add-btn-${row.id}` : undefined}
             >
               <Plus size={13} />
             </button>

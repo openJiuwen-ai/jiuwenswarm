@@ -72,6 +72,8 @@ export interface AutoReviewerMetadata {
   final_reviewer_status?: AutoReviewerStatus;
   decision_source?: string;
   risk_level?: string;
+  tool_category?: string;
+  action_summary?: string;
   evidence_summary?: string;
   manual_reason_summary?: string;
   user_review_hint?: string;
@@ -170,6 +172,11 @@ export interface Message {
   isStreaming?: boolean;
   /** 未收到工具/final 分段边界的集群输出；暂停只关闭光标，不移除此关联。 */
   teamStream?: { requestId?: string };
+  /** Observed Team segment boundary and the latest accepted transport frame. */
+  teamOutput?: {
+    state?: 'closed' | 'final';
+    frame?: { workerInstance: string; sequence: number };
+  };
   usageSummary?: UsageSummary;
   // Harness message flag for special styling
   isHarnessMessage?: boolean;

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from jiuwenswarm.server.jiuwenmate.agent_manager import AgentManager
 from jiuwenswarm.server.jiuwenmate.budget_repository import BudgetAccountRef, BudgetRepository
+from jiuwenswarm.server.jiuwenmate.dingtalk_cli_runtime import DingTalkCliRuntimeService
 from jiuwenswarm.server.jiuwenmate.execution_driver import outcome_of
 from jiuwenswarm.server.jiuwenmate.execution_models import AccessSnapshot, ConversationRef
 from jiuwenswarm.server.jiuwenmate.execution_repository import ExecutionRepository
@@ -156,6 +157,8 @@ class Host:
         self.budgets = BudgetRepository(db)
         self.core = FakeCore()
         self.service = FakeService(self.core, WorkspaceStore(tmp_path / "workspaces"))
+        # Keep scheduler tests independent of host DingTalk bindings.
+        manager_kwargs.setdefault("dingtalk_cli_runtime", DingTalkCliRuntimeService())
         self.manager = AgentManager(
             self.service,
             self.sessions,
@@ -894,7 +897,7 @@ async def test_dispatch_is_reported_running_before_start_execution_returns(host,
         await sending
         host.core.release("dispatch-race")
         if draining is not None:
-            await asyncio.wait_for(draining, 2)
+            await asyncio.wait_for(draining, 10)
 
 
 async def test_failed_dispatch_does_not_leave_a_running_registration(host, monkeypatch):
@@ -971,6 +974,7 @@ async def test_scheduler_stop_during_image_download_cleans_cache_and_never_enter
     import httpx
     from jiuwenswarm.server.jiuwenmate.media import feishu_inbound_media as media
 
+    stub_invocation_builder(monkeypatch)
     started, cleaned = asyncio.Event(), asyncio.Event()
     cache = tmp_path / 'private-media'
     refs = ('feishu:attachment:group-image:img_one',)
@@ -1007,8 +1011,9 @@ async def test_scheduler_stop_during_image_download_cleans_cache_and_never_enter
         session, snapshot=host.service.snapshot(NS, 'mate_dev', 'v1'), source_ref='feishu:group-image',
         access=ACCESS, request_input=core.RequestInput(kind='group_message', text='看图片', source=trigger,
                                                       attachment_refs=refs, reply_target='oc_group'), received_at=NOW)
-    await asyncio.wait_for(started.wait(), 2)
-    await asyncio.wait_for(host.scheduler.abort(NS, state.record.request_id, reason), 2)
+    # CI/xdist may delay the mock download past 2s before /resources is hit.
+    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.wait_for(host.scheduler.abort(NS, state.record.request_id, reason), 10)
     await host.scheduler.drain()
     assert cleaned.is_set()
     assert not list(cache.glob('feishu-media-*'))

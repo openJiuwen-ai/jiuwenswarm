@@ -51,6 +51,8 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
+from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
+from jiuwenswarm.common.path_boundaries import is_allowed_project_dir, path_contains
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -245,6 +247,11 @@ def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, st
     both paths get identical encoding behaviour.  ``errors`` is forwarded to
     ``bytes.decode``; tail reads pass ``"replace"`` because the window may
     start mid-character even after line alignment.
+
+    When detection and every CJK fallback fail, this raises ``OSError``;
+    the file-content handler classifies it as HTTP 500 (content
+    undecodable), distinct from explicit ``encoding`` failures which
+    surface as HTTP 400 ``invalid_encoding``.
     """
     import charset_normalizer
 
@@ -261,7 +268,7 @@ def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, st
                 return raw_data.decode(try_encoding, errors), try_encoding
             except (UnicodeDecodeError, LookupError):
                 continue
-    raise OSError("Unable to decode file with any known encoding") from decode_exc
+        raise OSError("Unable to decode file with any known encoding") from decode_exc
 
 
 _TEXTUAL_MIME_TYPES = frozenset(
@@ -589,8 +596,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     # Set only in desktop mode, where the office add-in routes exist.
     office_addins: OfficeAddins | None = None
     _OFFICE_ADDINS_PATH = "/desktop-api/office-addins"
-    # The login the desktop window's latest /ws handshake carried; task panes borrow it.
-    desktop_login_session = ""
+    # The desktop window's login and the task panes' connections that borrow it.
+    pane_logins = PaneLogins()
+    # The desktop window's gateway connection; its other sockets (code mode's git watch) carry no login.
+    _GATEWAY_WS_PATHS = frozenset({"/ws", "/ws/gateway"})
+    # The app_ids Office and WPS task panes pass on /ws (gatewayClient.ts -> profile.json).
+    _OFFICE_PANE_APP_IDS = frozenset({"office_powerpoint", "office_word", "office_excel"})
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
@@ -1054,6 +1065,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.log_error("proxy ws rejected origin: %s", self.headers.get("Origin"))
             self.send_error(403, "ws origin not allowed")
             return
+        if self._pane_suite() == "wps" and self.office_addins is not None and not self.office_addins.registered("wps"):
+            self.send_error(403, "the WPS add-in is removed")
+            return
         parsed = urlparse(target or self.ws_target)
         if parsed.scheme not in ("ws", "wss", "http", "https"):
             self.send_error(500, "ws proxy target must be ws/wss/http/https")
@@ -1382,27 +1396,57 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
         runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
-        account's models. The desktop window's handshakes record their login here, and those of the panes borrow
-        it. A pane connected before the sign-in keeps no login until it reconnects.
+        account's models. The desktop window's gateway connection records its login, and the panes borrow it.
         """
-        listener_origin = getattr(self.server, "pane_origin", None)
         own_login = self._handshake_login()
+        if self._is_desktop_window_handshake():
+            if urlparse(self.path).path in self._GATEWAY_WS_PATHS:
+                self.pane_logins.desktop_login(own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else "")
+            return ""
+        suite = self._pane_suite()
+        if suite is None:
+            return ""
+        return self.pane_logins.open_pane(self.connection, suite, borrow=not own_login)
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            self.pane_logins.close_pane(self.connection)
+
+    def _is_office_pane_ws(self) -> bool:
+        """Whether this /ws handshake carries an Office/WPS task pane's ``app_id``."""
+        app_id = parse_qs(urlparse(self.path).query).get("app_id", [""])[0].strip()
+        return app_id in self._OFFICE_PANE_APP_IDS
+
+    def _is_desktop_window_handshake(self) -> bool:
+        return (
+            getattr(self.server, "pane_origin", None) is None
+            and bool(self.headers.get("Origin"))
+            and self._is_this_machines_page()
+            and not self._is_office_pane_ws()
+        )
+
+    def _pane_suite(self) -> PaneSuite | None:
+        """The suite of the task pane making this request: by the Office listener it came to, or the WPS origin."""
         origin = self.headers.get("Origin")
-        if listener_origin is None and origin and self._is_this_machines_page():
-            type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
-            return ""
-        if own_login or not origin or origin != (listener_origin or self._wps_pane_origin()):
-            return ""
-        return type(self).desktop_login_session
+        listener_origin = getattr(self.server, "pane_origin", None)
+        if not origin or self._is_desktop_window_handshake():
+            return None
+        if listener_origin is not None:
+            return "office" if origin == listener_origin else None
+        return "wps" if origin == self._wps_pane_origin() else None
 
     def _wps_pane_origin(self) -> str | None:
         """The origin of a WPS task pane: this desktop server's own, over a loopback name.
 
         WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
-        No other page of this origin runs there: a document this server serves inline is sandboxed to an opaque
-        origin, and the Host check keeps out a site that points its own name at 127.0.0.1.
+        Without a desktop token (unlocked loopback mode), WPS panes are distinguished from the browser page by
+        their Office ``app_id`` on ``/ws``. No other page of this origin runs there: a document this server serves
+        inline is sandboxed to an opaque origin, and the Host check keeps out a site that points its own name at
+        127.0.0.1.
         """
-        if not self.desktop_token:
+        if not self.desktop_token and not self._is_office_pane_ws():
             return None
         host = self.headers.get("Host", "")
         hostname = urlparse(f"//{host}").hostname or ""
@@ -1439,8 +1483,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         match (self.command, route.split("/")):
             case ("GET", [""]):
                 self._write_json(200, {"suites": {name: asdict(status) for name, status in addins.status().items()}})
-            case ("POST", ["", suite, "install" | "remove" as action]) if same_origin and suite in addins.suites:
-                self._write_json(200, asdict(addins.install(suite) if action == "install" else addins.remove(suite)))
+            case ("POST", ["", suite, "install"]) if same_origin and suite in addins.suites:
+                self._write_json(200, asdict(addins.install(suite)))
+            case ("POST", ["", suite, "remove"]) if same_origin and suite in addins.suites:
+                status = addins.remove(suite)
+                if not addins.registered(suite):
+                    self.pane_logins.end_panes(suite)
+                self._write_json(200, asdict(status))
             case _:
                 self._write_json(404, {"error": "not_found"})
         return True
@@ -1552,7 +1601,24 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             )
         return True
 
+    def write_portal_error(self, status: int, code: str, message: str) -> None:
+        """Send a Portal transport error through the Web response writer."""
+        self._write_json(status, {"error": code, "message": message})
+
+    def portal_access_denied(self) -> bool:
+        """Apply the desktop access policy before forwarding a Portal request."""
+        return self._check_desktop_access()
+
     def _dispatch_proxy(self) -> bool:
+        from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
+
+        trusted_https = (
+            _is_loopback_address(self.client_address[0])
+            and self.headers.get_all("X-Forwarded-Proto", []) == ["https"]
+        )
+        same_origin = self._is_same_origin_request("https" if trusted_https else "http")
+        if dispatch_portal_proxy(self, same_origin=same_origin):
+            return True
         if self._is_api_route() or self._is_extension_asset_route():
             self._proxy_http()
             return True
@@ -1577,7 +1643,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return None
         return route
 
-    def _is_same_origin_system_plugin_recovery_request(self, scheme: str) -> bool:
+    def _is_same_origin_request(self, scheme: str) -> bool:
         outer_host = self._clean_outer_host()
         if outer_host is None:
             return False
@@ -1683,7 +1749,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         loopback_peer = _is_loopback_address(self.client_address[0])
         forwarded_proto = self.headers.get_all("X-Forwarded-Proto", [])
         trusted_https = loopback_peer and forwarded_proto == ["https"]
-        if not self._is_same_origin_system_plugin_recovery_request("https" if trusted_https else "http"):
+        if not self._is_same_origin_request("https" if trusted_https else "http"):
             self._write_json(403, {"error": "forbidden"})
             return True
         if self._check_desktop_access():
@@ -1810,17 +1876,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     resolved = Path(raw).expanduser().resolve()
                 except (OSError, RuntimeError):
                     continue
-                if resolved.is_absolute():
+                if resolved.is_absolute() and is_allowed_project_dir(resolved):
                     dirs.append(resolved)
         cls._registered_project_dir_cache = (mtime, dirs)
         return dirs
 
     @staticmethod
     def _is_path_under(root: Path, target: Path) -> bool:
-        try:
-            return os.path.commonpath([str(root), str(target)]) == str(root)
-        except ValueError:
-            return False
+        return path_contains(root, target)
 
     @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
@@ -1849,7 +1912,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
-            return (self.project_root / rel_path).resolve()
+            project_root = Path(self.project_root).expanduser().resolve()
+            candidate = Path(rel_path).expanduser()
+            if candidate.is_absolute():
+                # Resolve first, then apply the same allowlist used by every file
+                # endpoint. Session uploads, team artifacts and organization
+                # summaries are legitimate absolute paths outside project roots.
+                return candidate.resolve()
+            target = (project_root / candidate).resolve()
+            if not self._is_path_under(project_root, target):
+                raise _BadRequestError("forbidden_path")
+            return target
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
 
@@ -2674,7 +2747,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
             if not file_name:
                 file_name = os.path.basename(file_path)
-            mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+            from jiuwenswarm.common.file_download_token import (
+                guess_download_mime_type,
+            )
+
+            mime_type = guess_download_mime_type(file_name)
             # Only an inline document can run script in this origin; attachments
             # are downloaded, so they keep ``nosniff`` alone.
             secured_mime = (
@@ -3561,6 +3638,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         if is_enterprise():
             return None
+        from jiuwenswarm.channels.web.memory_portal_proxy import PORTAL_DOCUMENT_CSP, is_portal_page
+
+        if is_portal_page(urlparse(self.path).path):
+            return PORTAL_DOCUMENT_CSP
         recovery_route = self._system_plugin_recovery_route(urlparse(self.path).path)
         if recovery_route in {"/", "/proxy"}:
             return self._RECOVERY_DOCUMENT_CSP

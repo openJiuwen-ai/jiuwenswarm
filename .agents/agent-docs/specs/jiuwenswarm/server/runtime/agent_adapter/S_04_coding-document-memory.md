@@ -14,7 +14,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-12-02。
+最近一次修订日期：2026-12-08。
 
 ## 单人 Work / Code 插件
 
@@ -25,6 +25,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - 内置监听器最多并行处理 32 个连接，连接 I/O 超时为 5 秒。停止时断开监听端口和现有连接，不再准入宿主成员操作，宿主最多等待 5 秒；如有 HTTP 请求或宿主成员操作仍在执行，后台继续清理，在处理结束前不释放或重新打开同一记忆库。
 - 个人版在 AgentServer 启动时拉起监听器，在会话 Runtime 关闭后停止。仅监听回环地址，使用进程内生成并传递的密钥；插件详情只显示状态和本地地址。企业版不启用此单一身份的服务。
 - 装配复用现有 Rail 和 Provider；Work 使用 `JiuwenMemoryRail`，Code 使用 `JiuwenMemoryCodingRail` 和 Code 专用工具。单次挂载只有一个写入者。有效回合结束排队回写，卸载收束已有写入并移除工具、回调和临时上下文。超时不把任务假定为已结束。加载失败对该请求报告原因，不回退旧路线。
+- 会话插件按预检得到的生效选项、项目、宿主 Agent 和插件清单决定是否重新挂载。Portal 开关和其他不影响当前挂载的配置变化会复用插件。Work 卸载时，后台回写和可选的会话结束提取共用 10 秒预算。预算用尽时，取消未完成的本地任务并等待取消结束，再关闭 Provider。插件管理器仍等待资源关闭，整个关闭窗口为 15 秒。
 - HTTP 使用服务侧的身份映射、模型和存储，复用 `agent/memory/managed-http`，不自动迁移或删除 SDK、外部服务的旧记忆；卸载插件不删除存量数据。
 - `modes.code.memory.enabled` 单独控制 `ProjectMemoryRail`；Code 工具不能覆盖宿主绑定的项目键。
 
@@ -83,6 +84,10 @@ Work 的 `SwarmJiuwenMemoryRail.after_invoke` 捕获本轮 query、output 和 pr
 
 宿主卸载和内置插件 `aclose` 都先调用 `drain_pending_syncs`，再关闭 Provider。排空前停止接收新写入，沿用宿主 10 秒等待窗口；超时后取消剩余任务，等任务退出后再关闭资源。Provider 必须遵守 asyncio 取消契约。进程退出、超时取消或积压满时不保证写入落盘，日志记录未完成数量。
 
+Code 和 Team 插件在关闭时也最多等待后台写入 10 秒。超时后取消仍在执行或排队的写入，等任务退出后再关闭 Provider。关闭尝试结束时清除该次等待预算。最后一个共享 Agent 注销 Rail 时适用同样的预算。单个共享 Agent 离开时，其他 Agent 继续使用 Provider。Team 的停用和成员清理沿用 Team 自己的装配入口。Team 挂载在清理失败后保留旧 Rail，并在后续回合重试清理。清理未成功时，该回合跳过 Team 记忆。
+
+内置 HTTP 会将插件发出的同步写入按请求中的作用域串行准入。插件取消等待时，服务端已接收的写入仍由当前监听器负责。同一作用域的新插件写入等待该请求处理结束，其他作用域可继续。尚未被服务端接收的请求在取消后失去写入资格，迟到的请求会被拒绝。
+
 ```mermaid
 flowchart LR
     A[回合结束] --> B[捕获并入队]
@@ -94,3 +99,19 @@ flowchart LR
 ```
 
 关联故障 #7147、#7149 的会话隔离约束：普通聊天自动播报的 `tts.synthesize` 只传 text，不携带 session_id，不进入 Agent 回合。独立聊天在上一输出读端尚未释放、且没有活动回合时等待原输出交接；仍无法取得读端时返回结构化 `SESSION_BUSY`，不得以 `runtime.accepted` 假受理。活动 Goal 和仅注入消息沿用原有输出所有者。
+
+
+## TUI 管理与 IM 群聊权限
+
+- TUI 复用 Work/Code/Team 现有插件装配。五个 `memory.*` RPC 经 Gateway 转发到用户 AgentServer；Jiuwen 路线读取当前 Local／托管服务的文档根和已保存会话绑定，忽略客户端指定的项目／团队范围。原生路线继续使用原处理器。
+- 允许管理用户画像、当前项目的单人及共享文档、日记和当前团队文档；拒绝越界路径与符号链接。TUI 本机编辑器保存文件后由 Memory 看门狗更新索引，不在 Swarm 中建立另一套索引。现有指令文件管理不变。本契约不覆盖跨机器直连终端的文件编辑。
+- `memory.toggle(key=memory_enabled)` 更新当前会话装备的 `agent-memory-plugin`，保留其它插件、MCP 和模板信息；未显式选择时沿用插件默认值。`memory_forbidden_enabled` 仍采用原配置语义。
+- TUI 裸 `/mode agent/team` 仅更改角色，保留 work/code 和计划状态；下一回合提交模式，Runtime 不将其回退到旧角色。服务端在创建 Agent、预取和写入前拒绝已有 TUI 会话的跨环境聊天请求，错误码为 `TUI_ENVIRONMENT_MISMATCH`；中断等控制请求按已保存的模式和环境路由，不受客户端旧模式影响。TUI 显式角色变更在请求准入时同步保存，后续项目重绑不会读到旧角色。Web 的 `mode.set` 事务与 IM 原有行为保持不变。
+- `/new/clear/persist` 共享环境参数；显式工作会话不绑定终端 cwd。创建成功后立即同步项目状态，包括空项目值。恢复会话使用保存的模式、项目和装备；元数据读取失败时明确报告恢复失败，`/persist` 不发送首条任务并提示原因；`/workspace set` 成功重绑定后才更新客户端状态，陈旧元数据快照不得覆盖新项目及其模式。
+- 群聊数字分身权限由宿主请求元数据生成每轮读写快照，经 `run.context.extra` 跨任务传递，Memory Rail 在回调作用域内恢复并在 `finally` 清理；无权限的记忆工具在执行前通过既有工具拒绝机制返回失败，不跨回调保留权限令牌；不依赖自动权限模式，不存到共享 Provider 全局状态。普通请求显式恢复正常权限，缺少快照的既有调用兼容 `PermissionContext`。允许记忆时仅允许预取和只读工具；关闭时连读取也拒绝。工作轨在创建任务前、编码／团队轨在 `_enqueue_write` 前拦截写入，Provider 再校验工具、`sync_turn` 和会话收尾。普通单聊和正常团队沿用原有行为。IM 不新增项目管理或记忆控制台。
+
+### TUI Local 文档管理边界
+
+TUI 的五个 `memory.*` RPC 同时支持 Local 和原托管服务。Local 从当前 `JIUWEN_MEMORY_HOME` 对应的 `service.yaml` 读取 `memory_api.markdown_store.default` 的绝对文档根，使用记忆插件的有效安装绑定认证服务并解析 Agent 身份；项目与团队键继续按已保存会话和现有业务装配规则生成。配置缺失、绑定失效、非本地文档存储或相对目录均不回退到旧托管目录。修改服务配置中的目录后须先 reload 服务，再管理文档；不新增服务端目录查询接口。
+
+插件与内容过滤开关不依赖文档服务可用性。`memory.status(selection_only=true)` 仅返回开关状态；完整状态在文档不可用时返回 `document_error` 并保留开关状态，TUI 明确展示原因，不将失败伪装为空目录。列表、编辑和打开仍在范围解析失败时拒绝。当前适配不改变 Local 初始化、连接、模型配置、生命周期或 IM 行为。

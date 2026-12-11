@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 import asyncio
+import threading
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -107,16 +108,18 @@ async def test_owner_bound_to_another_session_is_rejected():
 async def test_new_owner_is_created_and_paused_without_starting_a_chat(monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {"enable_swarmflow": False})
     monkeypatch.setattr(batch, "update_session_metadata", Mock())
     backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
     agent = SimpleNamespace(team_backend=backend, stream=Mock(side_effect=AssertionError("no LLM turn")))
     spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
-                           bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+                           bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
                               prepare_runtime_activation=AsyncMock(), commit_runtime_ready=Mock(),
                               clear_pending_runtime=Mock(), clear_active_runtime=Mock(),
@@ -141,10 +144,12 @@ async def test_new_owner_uses_request_scoped_config_like_chat_send(monkeypatch):
     from jiuwenswarm.enterprise.config import config_provider
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     swarmflow = Mock(return_value={"enable_swarmflow": False})
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", swarmflow)
     monkeypatch.setattr(batch, "update_session_metadata", Mock())
@@ -154,7 +159,7 @@ async def test_new_owner_uses_request_scoped_config_like_chat_send(monkeypatch):
     monkeypatch.setattr(config_provider, "resolve_agent_config", resolve)
     backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
     spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
-                           bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+                           bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
                               prepare_runtime_activation=AsyncMock(), clear_pending_runtime=Mock(),
                               clear_active_runtime=Mock(), clear_session_initialized=Mock())
@@ -292,14 +297,16 @@ async def test_first_selected_expert_owns_new_organization_and_remains_owner_on_
     saved = {}
     monkeypatch.setattr(identities, "save_organization_team_identity", lambda team_id, **identity: saved.update({team_id: identity}))
     monkeypatch.setattr(identities, "load_organization_team_identity", lambda team_id: saved.get(team_id, {}))
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "autonomous")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {"enable_swarmflow": False})
     spec = SimpleNamespace(team_name="owner", agents={}, metadata={}, enable_organization=False,
         leader=SimpleNamespace(prompt="research expertise", model_copy=lambda *, update: SimpleNamespace(**update)),
-        dispatch_mode="autonomous", bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+        dispatch_mode="autonomous", bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     backend = SimpleNamespace(team_name="owner", db=object(), org_task_manager=None, build_team=AsyncMock())
     agent = SimpleNamespace(team_backend=backend, spec=spec, member_name="research-leader")
     members = [SimpleNamespace(team_id="owner")]
@@ -397,3 +404,212 @@ async def test_team_list_keeps_live_teams_when_optional_persistence_fails(monkey
     if failed_read == "identity":
         assert entries["bad"]["leader_id"] == "bad-leader"
         assert entries["good"]["agent_group_name"] == "writing"
+
+
+def _record_thread(calls, name, result=None):
+    def call(*args, **kwargs):
+        calls.append((name, threading.get_ident()))
+        return result
+    return call
+
+
+@pytest.mark.asyncio
+async def test_session_metadata_read_runs_off_event_loop_under_startup_lock(monkeypatch):
+    from jiuwenswarm.agents.harness import team
+    from jiuwenswarm.server.runtime import team_organization_history as history
+
+    loop_thread = threading.get_ident()
+    lock = asyncio.Lock()
+    calls = []
+
+    def read(*args, **kwargs):
+        assert lock.locked(), "metadata read must stay inside the session startup lock"
+        calls.append(("get_session_metadata", threading.get_ident(), args, kwargs))
+        return None
+
+    monkeypatch.setattr(team, "get_team_manager", lambda _: SimpleNamespace(get_startup_lock=lambda _: lock))
+    monkeypatch.setattr(history, "organization_enabled", lambda: True)
+    monkeypatch.setattr(batch, "get_session_metadata", read)
+    request = SimpleNamespace(session_id="s", channel_id="web", params={"agent_group_names": ["a"]})
+    # A missing metadata file still falls back to {} and is rejected as non-team.
+    with pytest.raises(ValueError, match="Team session"):
+        await batch.add_expert_teams(request)
+    assert [(c[0], c[2], c[3]) for c in calls] == [("get_session_metadata", ("s",), {"cache_bust": True})]
+    assert calls[0][1] != loop_thread
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_new_owner_session_metadata_io_runs_off_event_loop_in_order(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    loop_thread = threading.get_ident()
+    calls = []
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode",
+                 "persist_session_team_enable_hitt", "persist_session_swarmflow_config"):
+        monkeypatch.setattr(team_helpers, name, _record_thread(calls, name))
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode",
+                        _record_thread(calls, "resolve_dispatch", "scheduled"))
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode",
+                        _record_thread(calls, "resolve_bootstrap", "leader"))
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt",
+                        _record_thread(calls, "resolve_enable_hitt", None))
+    monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config",
+                        _record_thread(calls, "resolve_swarmflow", {"swarmflow_user_enable": True}))
+    update = Mock(side_effect=_record_thread(calls, "update_session_metadata"))
+    monkeypatch.setattr(batch, "update_session_metadata", update)
+    backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
+    spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
+                           bootstrap_mode="leader", enable_hitt=True)
+    manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
+                              prepare_runtime_activation=AsyncMock(), clear_pending_runtime=Mock(),
+                              clear_active_runtime=Mock(), clear_session_initialized=Mock())
+    runtime = SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None)),
+                              activate=AsyncMock(return_value=SimpleNamespace(
+                                  agent=SimpleNamespace(team_backend=backend))),
+                              pause=AsyncMock())
+    request = SimpleNamespace(session_id="s", request_id="r", user_id="u", channel_id="web", metadata={}, params={})
+    metadata = {"mode": "team"}
+    assert await batch._prepare_owner(request, manager, runtime, metadata) is backend
+    assert [name for name, _ in calls] == [
+        "resolve_dispatch", "resolve_bootstrap", "resolve_enable_hitt", "resolve_swarmflow",
+        "update_session_metadata", "persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode",
+        "persist_session_team_enable_hitt", "persist_session_swarmflow_config",
+    ]
+    assert all(thread != loop_thread for _, thread in calls)
+    assert update.call_args.kwargs["sync_write"] is True
+    assert metadata["team_name"] == "owner"
+    runtime.pause.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_owner_metadata_write_failure_cleans_up_activation(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    persist = Mock()
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode",
+                 "persist_session_team_enable_hitt", "persist_session_swarmflow_config"):
+        monkeypatch.setattr(team_helpers, name, persist)
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {})
+    monkeypatch.setattr(batch, "update_session_metadata", Mock(side_effect=OSError("disk full")))
+    backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
+    spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
+                           bootstrap_mode="leader", enable_hitt=True)
+    manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
+                              prepare_runtime_activation=AsyncMock(), clear_pending_runtime=Mock())
+    runtime = SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None)),
+                              activate=AsyncMock(return_value=SimpleNamespace(
+                                  agent=SimpleNamespace(team_backend=backend))),
+                              pause=AsyncMock(), stop_team=AsyncMock())
+    request = SimpleNamespace(session_id="s", request_id="r", user_id="u", channel_id="web", metadata={}, params={})
+    with pytest.raises(OSError, match="disk full"):
+        await batch._prepare_owner(request, manager, runtime, {"mode": "team"})
+    persist.assert_not_called()
+    runtime.pause.assert_not_awaited()
+    manager.clear_pending_runtime.assert_called_once_with("s")
+    runtime.stop_team.assert_awaited_once_with(team_name="owner", session_id="s")
+
+
+def _owner_activation_fakes(events, lock):
+    backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
+    spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
+                           bootstrap_mode="leader", enable_hitt=True)
+    manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
+                              prepare_runtime_activation=AsyncMock(),
+                              clear_pending_runtime=Mock(side_effect=lambda _: events.append(
+                                  ("clear_pending_runtime", lock.locked()))))
+
+    async def stop_team(**kwargs):
+        events.append(("stop_team", lock.locked()))
+
+    runtime = SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None)),
+                              activate=AsyncMock(return_value=SimpleNamespace(
+                                  agent=SimpleNamespace(team_backend=backend))),
+                              pause=AsyncMock(), stop_team=AsyncMock(side_effect=stop_team))
+    return manager, runtime
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_owner_metadata_write_waits_for_write_before_cleanup(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode",
+                 "persist_session_team_enable_hitt", "persist_session_swarmflow_config"):
+        monkeypatch.setattr(team_helpers, name, Mock())
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
+    monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {})
+    started, release = threading.Event(), threading.Event()
+    events = []
+    lock = asyncio.Lock()
+
+    def slow_write(**kwargs):
+        started.set()
+        release.wait(5)
+        events.append(("write_done", lock.locked()))
+
+    monkeypatch.setattr(batch, "update_session_metadata", slow_write)
+    manager, runtime = _owner_activation_fakes(events, lock)
+    request = SimpleNamespace(session_id="s", request_id="r", user_id="u", channel_id="web", metadata={}, params={})
+
+    async def guarded():
+        async with lock:
+            await batch._prepare_owner(request, manager, runtime, {"mode": "team"})
+
+    task = asyncio.create_task(guarded())
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        # The cancelled caller is still waiting for the in-flight write.
+        assert not task.done()
+        assert events == []
+        assert lock.locked()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert events == [("write_done", True), ("clear_pending_runtime", True), ("stop_team", True)]
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_metadata_write_failure_without_cancellation_propagates():
+    def fail():
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        await batch._write_off_loop(fail)
+    assert await batch._write_off_loop(lambda value: value, 7) == 7
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancel_still_waits_for_failed_write_and_raises_cancelled(caplog):
+    started, release = threading.Event(), threading.Event()
+    finished = []
+
+    def failing_write():
+        started.set()
+        release.wait(5)
+        finished.append(True)
+        raise OSError("disk full")
+
+    task = asyncio.create_task(batch._write_off_loop(failing_write))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+    finally:
+        release.set()
+    with caplog.at_level("WARNING", logger=batch.__name__):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert finished == [True]
+    assert any("failing_write" in record.getMessage() for record in caplog.records)

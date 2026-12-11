@@ -19,6 +19,7 @@ from jiuwenswarm.server.ipc.protocol import IpcError, KIND_HELLO, KIND_SHUTDOWN_
 from jiuwenswarm.server.ipc.server import IpcServer
 from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.ipc.stream import IpcConnection
+from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.diagnostics import (
     LoopBeat,
@@ -74,6 +75,9 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                        code_identity_value: str | None = None,
                        session_source: IpcSessionSource | None = None,
                        trace_state: dict[str, Any] | None = None) -> None:
+    from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
+    install_stdio_ownership_tracking()
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
@@ -382,7 +386,14 @@ async def _close_worker(
         logger.error(
             "[Worker] dispatch still running after shutdown timeout; skipping runtime shutdown"
         )
+        _reap_owned_subprocesses()
         raise WorkerForceExit("dispatch still running")
+    # Dispatch has finished. Stop only subprocesses this Worker registered
+    # (stdio MCP, mailbox and CLI logins) so their wait() calls can return.
+    # Do this on the event-loop thread: a saturated default executor must not
+    # postpone shutdown. Application-market and sandbox processes keep their
+    # own stop paths.
+    _reap_owned_subprocesses()
     # An interrupted cold import can need more than the old per-stage cap.
     # Let it finish within the same total deadline before closing its Runtime.
     load_limit = total_timeout if load_timeout is None else load_timeout
@@ -448,6 +459,12 @@ async def _shutdown_runtime(runtime: Any, *, timeout: float) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("[Worker] runtime shutdown failed")
         raise WorkerForceExit("runtime shutdown failed; persistence or resource cleanup incomplete") from None
+
+
+def _reap_owned_subprocesses() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
 
 
 async def _invoke_shutdown(runtime: Any) -> None:
@@ -542,6 +559,7 @@ async def _send_hello(
             "deployment_scope": deployment_scope(),
             "shutdown_ack": True,
             "heartbeat_probe": True,
+            "ipc_flow_control": FLOW_CAPABILITY,
             **process_fields,
             "code_identity": identity,
         }
@@ -550,12 +568,26 @@ async def _send_hello(
 
 
 async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bool:
-    arm_stall_dump()
-    try:
+    async def receive() -> bool:
         while True:
             message = await conn.recv()
             arm_stall_dump()
             if not await dispatcher.handle(message, conn):
                 return False
+
+    replies = dispatcher.completion_replies(conn)
+    receiver = asyncio.create_task(receive(), name="runtime-ipc-dispatch")
+    clean_shutdown = False
+    arm_stall_dump()
+    try:
+        done, _ = await asyncio.wait({receiver, replies.failure}, return_when=asyncio.FIRST_COMPLETED)
+        if receiver in done:
+            result = receiver.result()
+            clean_shutdown = result is False
+            return result
+        raise replies.failure.result()
     finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        await dispatcher.retire_completion_replies(replies.generation, flush=clean_shutdown)
         cancel_stall_dump()

@@ -104,8 +104,9 @@ class _SendFileRuntimeEnvelope:
 
 # Session-level dedup for send_file_to_user. Compression may drop prior tool
 # results, so the agent can re-call the same path; IM request-level dedup alone
-# cannot stop cross-turn duplicates.
-_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], set[str]] = {}
+# cannot stop cross-turn duplicates. Identity is path plus content digest:
+# rewriting the same path must be delivered again.
+_SENT_FILE_PATHS_BY_SESSION: dict[str | tuple[str, str], dict[str, str]] = {}
 
 
 def _sent_files_key(session_id: str) -> str | tuple[str, str]:
@@ -121,31 +122,42 @@ def _normalize_sent_file_path(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/").lower()
 
 
+def _sent_file_content_digest(path: str) -> str:
+    from jiuwenswarm.common.file_download_token import file_content_digest
+
+    return file_content_digest(path)
+
+
 def _partition_sent_files(
     session_id: str,
     paths: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry."""
+    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry.
+
+    A path is already sent only when its current bytes match the digest stored
+    for the last successful delivery. Unreadable files use an empty digest, so
+    a missing path stays path-stable until it can actually be read.
+    """
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or set()
-    seen = set(sent)
+    seen = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
     new_paths: list[str] = []
     skipped: list[str] = []
     for path in paths:
         key = _normalize_sent_file_path(path)
-        if key in seen:
+        digest = _sent_file_content_digest(path)
+        if key in seen and seen[key] == digest:
             skipped.append(path)
-        else:
-            new_paths.append(path)
-            seen.add(key)
+            continue
+        new_paths.append(path)
+        seen[key] = digest
     return new_paths, skipped
 
 
 def _mark_files_sent(session_id: str, paths: list[str]) -> None:
     sid = _sent_files_key(session_id)
-    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, set())
+    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, {})
     for path in paths:
-        sent.add(_normalize_sent_file_path(path))
+        sent[_normalize_sent_file_path(path)] = _sent_file_content_digest(path)
 
 
 def clear_sent_files_for_session(session_id: str | None) -> None:
@@ -155,20 +167,24 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
 
 
 def _resolve_send_file_language(language: object | None = None) -> str:
-    """Resolve UI language for send_file copy (``zh`` / ``en``)."""
-    from jiuwenswarm.common.i18n import (
-        normalize_preferred_language,
-        try_normalize_preferred_language,
-    )
+    """Resolve send_file copy to harness ``cn`` / ``en``.
+
+    Explicit language, then the locked session language, then preference.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        session_turn_language,
     )
 
-    mapped = try_normalize_preferred_language(language)
+    mapped = to_runtime_language(language)
+    if mapped is not None:
+        return mapped
+    mapped = to_runtime_language(session_turn_language())
     if mapped is not None:
         return mapped
     try:
-        return normalize_preferred_language(resolve_preferred_language())
+        return to_runtime_language(resolve_preferred_language()) or "en"
     except Exception:  # noqa: BLE001 - toolkit init must not fail on language lookup
         return "en"
 
@@ -202,7 +218,8 @@ class SendFileToolkit:
             team_workspace_root: Optional exact team workspace root.
             require_execution_authorization: Require an exact host capability.
             asset_owner: Optional injected durable verified-asset owner.
-            language: UI language for result copy (``zh`` / ``en``).
+            language: Result-copy language. ``zh`` / ``cn`` are Chinese; ``en`` is
+                English. Omitted values follow the session lock, then preference.
         """
         self.routing_request_id = request_id
         self.session_id = session_id
@@ -871,12 +888,15 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self, language: str = "cn") -> list[Tool]:
+    def get_tools(self, language: str | None = None) -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
             List of tools for sending files.
         """
+        from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+        language = to_runtime_language(language) or resolved_runtime_language()
 
         def make_tool(
             name: str,

@@ -197,6 +197,8 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
 
+import portalocker
+
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
@@ -816,22 +818,17 @@ def get_default_project_session_workspace_dir(session_id: str | None = None) -> 
     一次性会话目录。
     """
 
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
     base = get_default_project_workspace_dir()
     raw_session = str(session_id or "").strip()
     if not raw_session:
         base.mkdir(parents=True, exist_ok=True)
-        ensure_sandbox_writable(base)
         return base
     safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_session).strip("._-")
     if not safe_session:
         base.mkdir(parents=True, exist_ok=True)
-        ensure_sandbox_writable(base)
         return base
     workspace = base / safe_session
     workspace.mkdir(parents=True, exist_ok=True)
-    ensure_sandbox_writable(workspace)
     return workspace
 
 
@@ -955,21 +952,17 @@ def get_interactions_dir() -> Path:
 
 
 def get_cron_jobs_path() -> Path:
-    """
-    cron_jobs.json 的规范路径，固定在 ``agent/home`` 下。
+    """Return the file-based Gateway cron store used by Swarm readers."""
+    from agent_gateway.common.paths import get_cron_jobs_path as get_gateway_cron_jobs_path
 
-    Gateway、Agent 工具与存储层统一经本函数取路径，禁止在业务代码中
-    硬编码该路径。历史版本遗留的 ``gateway/cron_jobs.json`` 不再读取。
-    """
-
-    return get_agent_home_dir() / "cron_jobs.json"
+    return get_gateway_cron_jobs_path()
 
 
 def get_heartbeat_jobs_path() -> Path:
     """
     心跳任务文件（heartbeat_jobs.json）规范路径，位于 ``agent/home``。
 
-    与 :func:`get_cron_jobs_path` 同目录，禁止在业务代码中硬编码该路径。
+    心跳任务路径由 Agent 持有，禁止在业务代码中硬编码该路径。
     """
     
     return get_agent_home_dir() / "heartbeat_jobs.json"
@@ -1287,6 +1280,11 @@ _LEGACY_LAYOUT_MARKERS = (
     ".logs",
 )
 
+# 迁移单飞锁：并发入口（jiuwenswarm-start 的 app/web 兄弟子进程、双开的 exe）
+# 串行化布局迁移与 Windows 清场，保证全树恰好一次。持锁进程退出时锁由 OS
+# 自动释放；先行的迁移方完成搬迁后，后到进程重跑迁移命中幂等空操作。
+_MIGRATION_LOCK_FILENAME = ".migration.lock"
+
 
 def _has_unmigrated_legacy_layout(root: Path) -> bool:
     """Return whether root still carries real (non-link) legacy-layout entries."""
@@ -1295,7 +1293,33 @@ def _has_unmigrated_legacy_layout(root: Path) -> bool:
     for name in _LEGACY_LAYOUT_MARKERS:
         candidate = root / name
         try:
-            if candidate.exists() and not _is_migration_link(candidate):
+            if not candidate.exists() or _is_migration_link(candidate):
+                continue
+            if candidate.is_file() or _dir_has_real_entries(candidate, depth=8):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _dir_has_real_entries(directory: Path, depth: int) -> bool:
+    """Return whether directory still holds any real (non-link) entry, recursively.
+
+    兼容软链/junction 残留（目标已收敛 profile 侧）不算未迁移数据：全为链接
+    的空壳目录视为已迁移，避免每次启动重复触发迁移清场（Windows 下清场会
+    强杀持有数据根句柄的兄弟进程）。
+    """
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            if _is_migration_link(entry):
+                continue
+            if entry.is_file():
+                return True
+            if entry.is_dir() and depth > 0 and _dir_has_real_entries(entry, depth - 1):
                 return True
         except OSError:
             continue
@@ -1311,13 +1335,24 @@ def _win32_release_workspace_locks(root: Path) -> None:
     """
     if sys.platform != "win32" or not _has_unmigrated_legacy_layout(root):
         return
+    # 只扫描仍为真实目录的旧布局路径——新版本进程只持有 profile 侧文件句柄，
+    # 天然不在名单内，从根上排除并发迁移/兄弟进程被误杀的可能。
     files: list[Path] = []
-    for entry in root.rglob("*"):
+    for name in _LEGACY_LAYOUT_MARKERS:
+        legacy_dir = root / name
         try:
-            if entry.is_file():
-                files.append(entry)
+            if not legacy_dir.is_dir() or _is_migration_link(legacy_dir):
+                continue
         except OSError:
             continue
+        for entry in legacy_dir.rglob("*"):
+            try:
+                if entry.is_file() and not _is_migration_link(entry):
+                    files.append(entry)
+            except OSError:
+                continue
+            if len(files) >= _RM_SCAN_FILE_LIMIT:
+                break
         if len(files) >= _RM_SCAN_FILE_LIMIT:
             break
     if not files:
@@ -1378,6 +1413,10 @@ def _with_windows_lock_release(paths: Sequence[Path], op: Callable[[], _T]) -> _
                 ) from exc
             killed = False
             for pid, name in victims:
+                logger.warning(
+                    "[Migration] killed occupier of %s: %s (pid %d)",
+                    exc.filename, name or "unknown", pid,
+                )
                 killed = _win32_kill_process_tree(pid, name) or killed
             if not killed:
                 time.sleep(0.5 * (attempt + 1))
@@ -1466,10 +1505,27 @@ def _migrate_absorb(old: Path, new: Path) -> None:
         for entry in sorted(old.iterdir()):
             _migrate_absorb(entry, new / entry.name)
         try:
-            if not any(old.iterdir()):
-                old.rmdir()
+            remaining = list(old.iterdir())
         except OSError:
-            pass
+            return
+        if not remaining:
+            try:
+                old.rmdir()
+            except OSError:
+                pass
+        elif all(
+            _is_migration_link(entry) and _link_within_profile(entry, get_profile_data_dir())
+            for entry in remaining
+        ):
+            # 剩余全部为迁移期创建、指向 profile 的兼容链接（目标已就位）：
+            # 清掉空壳树，老位置才能被 compat 链接整体替换（解决纯链接
+            # 残留导致的每次启动重复清场死锁）
+            for entry in remaining:
+                _unlink_locked(entry)
+            try:
+                old.rmdir()
+            except OSError:
+                pass
         return
     _migrate_absorb_file(old, new)
 
@@ -1535,20 +1591,49 @@ def migrate_profile_data_root_layout() -> None:
     global _partition_migration_done
     if _partition_migration_done:
         return
-    _partition_migration_done = True
+    root = get_user_workspace_dir()
+    if not root.is_dir():
+        # 数据根尚不存在（首次安装）：无旧布局数据可迁移，也无需清场
+        _partition_migration_done = True
+        return
+    lock_path = root / _MIGRATION_LOCK_FILENAME
     try:
-        _do_migrate_profile_data_root_layout()
-    except WorkspaceMigrationError:
-        _partition_migration_done = False
-        raise
-    except Exception as exc:  # noqa: BLE001
-        _partition_migration_done = False
-        logger.critical(
-            "workspace profile migration failed; aborting startup instead of"
-            " continuing with a degraded layout",
-            exc_info=True,
-        )
-        raise WorkspaceMigrationError(f"workspace profile migration failed: {exc}") from exc
+        with portalocker.Lock(str(lock_path), timeout=300):
+            if _partition_migration_done:
+                return
+            _partition_migration_done = True
+            try:
+                _do_migrate_profile_data_root_layout()
+            except WorkspaceMigrationError:
+                _partition_migration_done = False
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _partition_migration_done = False
+                logger.critical(
+                    "workspace profile migration failed; aborting startup instead of"
+                    " continuing with a degraded layout",
+                    exc_info=True,
+                )
+                raise WorkspaceMigrationError(f"workspace profile migration failed: {exc}") from exc
+    except portalocker.exceptions.LockException as exc:
+        raise WorkspaceMigrationError(
+            f"workspace migration lock {lock_path} timed out"
+            f" (another process may still be migrating): {exc}"
+        ) from exc
+
+
+def _link_within_profile(link: Path, profile: Path) -> bool:
+    """Return whether link resolves into the profile tree（迁移期兼容链接）。
+
+    只有指向 profile 侧的链接才是迁移自己创建的兼容链接，可随空壳树清场；
+    用户自建的指向外部的软链是用户数据，必须保留。
+    """
+    try:
+        resolved = link.resolve()
+        profile_resolved = profile.resolve()
+    except OSError:
+        return False
+    return resolved == profile_resolved or profile_resolved in resolved.parents
 
 
 def _do_migrate_profile_data_root_layout() -> None:
@@ -1580,7 +1665,12 @@ def _do_migrate_profile_data_root_layout() -> None:
         # 迁移幂等，下次启动重试
         try:
             for child in top.iterdir():
-                _prune_empty_tree(child)
+                if _is_migration_link(child) and _link_within_profile(child, profile):
+                    # 迁移期创建的兼容链接（目标已收敛 profile 侧）：随空壳树
+                    # 一并清场，老位置才能被 compat 链接整体替换
+                    _unlink_locked(child)
+                else:
+                    _prune_empty_tree(child)
             if not any(top.iterdir()):
                 _rmdir_locked(top)
         except OSError:

@@ -1,3 +1,4 @@
+import { modeWithEnvironment } from "./session-options.js";
 import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -214,24 +215,17 @@ export function createWorkspaceCommand(): SlashCommand {
             return;
           }
 
-          const result = switchProjectScope(ctx, rawPath);
-          if (!result.ok && result.reason === "not_found") {
-            ctx.addItem(addError(ctx.sessionId, `Path does not exist: ${rawPath}`));
+          if (ctx.isProcessing) {
+            ctx.addItem(addError(ctx.sessionId, "Stop the current run before switching projects."));
             return;
           }
-          if (!result.ok && result.reason === "invalid") {
-            ctx.addItem(addError(ctx.sessionId, `Path is not a directory: ${rawPath}`));
+          if (ctx.validateDirPath(rawPath) !== "valid") {
+            ctx.addItem(addError(ctx.sessionId, "The project directory must exist and be accessible."));
             return;
           }
-          if (!result.ok && result.reason === "no_access") {
-            ctx.addItem(addError(ctx.sessionId, `Permission denied: cannot access directory ${rawPath}`));
-            return;
-          }
-          if (!result.ok) return;
-          const rebindItems: Array<{ label: string; value: string }> = [
-            { label: "project scope", value: result.projectDir },
-            ...result.trustedDirs.map((dir, i) => ({ label: `trusted[${i}]`, value: dir })),
-          ];
+          const expanded = rawPath === "~" ? homedir() : rawPath.startsWith("~/") ? join(homedir(), rawPath.slice(2)) : rawPath;
+          const projectDir = resolve(expanded);
+          const rebindItems: Array<{ label: string; value: string }> = [];
           try {
             const rebind = await ctx.request<{
               session_id?: string;
@@ -241,8 +235,10 @@ export function createWorkspaceCommand(): SlashCommand {
               work_mode?: string;
             }>("session.rebind_project", {
               session_id: ctx.sessionId,
-              project_dir: result.projectDir,
+              project_dir: projectDir,
             });
+            switchProjectScope(ctx, rebind.project_dir || projectDir);
+            ctx.setMode(modeWithEnvironment(ctx.mode, rebind.work_mode || "code"));
             rebindItems.push(
               { label: "rebind project", value: rebind?.project_name || rebind?.project_id || "" },
               { label: "rebind project_id", value: rebind?.project_id || "" },
@@ -251,7 +247,7 @@ export function createWorkspaceCommand(): SlashCommand {
             ctx.addItem(
               addInfo(
                 ctx.sessionId,
-                `Project scope switched & session rebound: ${result.projectDir}`,
+                `Project scope switched & session rebound: ${ctx.getCurrentProjectDir()}`,
                 "c",
                 { view: "kv", title: "Set Trusted Dir", items: rebindItems },
               ),
@@ -260,12 +256,7 @@ export function createWorkspaceCommand(): SlashCommand {
             const message = error instanceof Error ? error.message : String(error);
             rebindItems.push({ label: "rebind", value: `failed: ${message}` });
             ctx.addItem(
-              addInfo(
-                ctx.sessionId,
-                `Project scope switched but session rebind failed: ${message}`,
-                "c",
-                { view: "kv", title: "Set Trusted Dir", items: rebindItems },
-              ),
+              addError(ctx.sessionId, `Project switch failed; the previous binding is unchanged: ${message}`),
             );
           }
         },

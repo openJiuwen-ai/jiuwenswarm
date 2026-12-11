@@ -50,18 +50,31 @@ export interface PluginPackageSummary {
    */
   connectionState: PluginConnectionState;
   version?: string;
+  installedVersion?: string;
+  /** 内容更新时间（Unix ms），列表排序与详情展示用。 */
+  updateTime?: number;
+  /** 仅本地自定义包可编辑。 */
+  editable?: boolean;
+  /** Hub 热度字段，暂不参与前端展示，留给后续扩展。 */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface PluginCapabilityRef {
   id: string;
   displayName: LocalizedText;
   displayDescription: LocalizedText;
+  /** MCP 条目来源：connector = 外部连接器，package = 插件包自带。 */
+  kind?: 'connector' | 'package' | string;
 }
 
-export interface MemoryPluginAccess {
-  mode: 'http';
-  managed_http: ManagedMemoryHttpStatus;
-}
+export type MemoryPluginAccess =
+  | { mode: 'http'; managed_http: ManagedMemoryHttpStatus }
+  | { mode: 'local'; configured: boolean; supported: boolean; managed_http?: never };
 
 export type ManagedMemoryHttpStatus = { running: false } | { running: true; base_url: string };
 

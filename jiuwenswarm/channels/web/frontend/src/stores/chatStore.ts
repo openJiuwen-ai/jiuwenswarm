@@ -30,7 +30,12 @@ import {
   MediaItem,
 } from '../types';
 import { useTodoStore } from './todoStore';
-import { findActiveTeamLeaderMessage } from '../features/teamLeaderMessages';
+import {
+  findActiveTeamLeaderMessage,
+  isTeamLeaderSegment,
+  reconcileTeamLeaderHistoryMessage,
+  retainLiveTeamLeaderSegments,
+} from '../features/teamLeaderMessages';
 import {
   mergeReviewerProgress,
   mergeToolResultProgress,
@@ -291,8 +296,8 @@ export interface ChatRuntime {
   interruptResultClearTimer: ReturnType<typeof setTimeout> | null;
   /**
    * Epoch of the last authoritative settlement (pause/cancel, lifecycle stop,
-   * or Goal stream terminal) for this turn. While set, a lagging runtime
-   * snapshot or synthetic recovery event must not relight foreground
+   * Goal stream terminal, or completed live round) for this turn. While set,
+   * a lagging runtime snapshot or synthetic recovery event must not relight foreground
    * processing; the next real processing_status(true), Goal command, or user
    * send clears it.
    */
@@ -402,7 +407,7 @@ interface ChatState {
   removeRuntime: (sessionId: string) => void;
 
   addMessage: (sessionId: string, message: Message) => void;
-  replaceHistoryMessages: (sessionId: string, messages: Message[]) => void;
+  replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
   appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
@@ -671,7 +676,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  replaceHistoryMessages: (sessionId, messages) => {
+  replaceHistoryMessages: (sessionId, messages, retainLiveTeamSegments = false) => {
     if (!sessionId.includes(CONVERSATION_KEY_SEPARATOR)) {
       const teams = new Map<string, Message[]>();
       for (const message of messages) {
@@ -682,7 +687,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       }
       for (const [teamId, history] of teams) {
         useChatStore.getState().ensureTeamRuntime(sessionId, teamId);
-        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history);
+        useChatStore.getState().replaceHistoryMessages(conversationKey(sessionId, teamId), history, retainLiveTeamSegments);
       }
       messages = messages.flatMap((message) => {
         if (!message.teamId) return [message];
@@ -697,7 +702,12 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         clearTimeout(runtime.evolutionStatusClearTimer);
       }
       const assigned = assignMessageRenderKeys(
-        runtime, omitLiveQuestionHistory(sessionId, messages, runtime.pendingQuestions),
+        runtime,
+        omitLiveQuestionHistory(
+          sessionId,
+          retainLiveTeamSegments ? retainLiveTeamLeaderSegments(messages, runtime.messages) : messages,
+          runtime.pendingQuestions,
+        ),
       );
       return {
         runtimes: {
@@ -1000,9 +1010,12 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: runtime.messages.map((msg) =>
-              msg.id === targetId ? { ...msg, isStreaming: false, teamStream: undefined } : msg
-            ),
+            messages: runtime.messages.map((msg): Message => msg.id === targetId ? {
+              ...msg,
+              isStreaming: false,
+              teamStream: undefined,
+              ...(isTeamLeaderSegment(msg) ? { teamOutput: { ...msg.teamOutput, state: 'closed' } } : {}),
+            } : msg),
             assistantStreamSplit: true,
           },
         },
@@ -1459,7 +1472,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, interruptSettledEpoch: Date.now() },
+          [sessionId]: { ...runtime, interruptSettledEpoch: Math.max(Date.now(), (runtime.interruptSettledEpoch ?? 0) + 1) },
         },
       };
     });
@@ -1989,18 +2002,27 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       // History pages may overlap live Team events whose transport IDs differ.
-      const existing = new Set(runtime.messages);
       const history = omitLiveQuestionHistory(sessionId, olderFirst, runtime.pendingQuestions);
-      const incoming = mergeUniqueMessages([...runtime.messages, ...history])
+      const segments = new Map(history.filter(isTeamLeaderSegment).map((message) => [message.id, message]));
+      const matched = new Set<string>();
+      const current = runtime.messages.map((message) => {
+        const segment = segments.get(message.id);
+        if (!segment) return message;
+        matched.add(message.id);
+        // A live row remains visible while this page is still unpublished.
+        return reconcileTeamLeaderHistoryMessage(message, segment, message.historyBatchSeq ?? 0);
+      });
+      const existing = new Set(current);
+      const incoming = mergeUniqueMessages([...current, ...history.filter((message) => !matched.has(message.id))])
         .filter((message) => !existing.has(message));
-      if (!incoming.length) return state;
+      if (!incoming.length && !matched.size) return state;
       const assigned = assignMessageRenderKeys(runtime, incoming);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            messages: [...assigned.messages, ...runtime.messages],
+            messages: [...assigned.messages, ...current],
             messageRenderKeySeq: assigned.messageRenderKeySeq,
           },
         },

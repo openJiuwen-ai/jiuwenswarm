@@ -51,6 +51,15 @@ async def _revoke_template_memory(template: str) -> None:
         logger.exception("Could not revoke collective memory membership for expert template %s", template)
 
 
+def _uninstall_refreshes_skill_rail(handler_name: str, payload: dict) -> bool:
+    """卸载成功后只刷新 skill rail，不重建 agent。"""
+    if handler_name == "handle_skills_uninstall":
+        return bool(payload.get("success"))
+    if handler_name == "handle_skills_uninstall_batch":
+        return int(payload.get("succeeded_count") or 0) > 0
+    return False
+
+
 
 
 
@@ -253,7 +262,7 @@ class ManagementRequests:
                     # turn of every open session.
                     await self._host._refresh_skill_rails_after_change()
                 await self._host._reload_team_skill_rails(request.session_id)
-            elif handler_name == "handle_skills_uninstall" and payload.get("success"):
+            elif _uninstall_refreshes_skill_rail(handler_name, payload):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
                 # SkillUseRail 会通过文件系统签名检测到目录删除并自动刷新，
                 # 这里主动调用 reload_skills() 确保立即生效，避免延迟到下一次模型调用。
@@ -518,14 +527,14 @@ class ManagementRequests:
 
     @staticmethod
     def _cleanup_knowledge_upload_file(input_file: str) -> None:
-        if not input_file:
-            return
-        try:
-            path = Path(input_file)
-            if path.is_file() and "jiuwenswarm_knowledge_upload_" in str(path.parent):
-                shutil.rmtree(path.parent, ignore_errors=True)
-        except OSError:
-            pass
+        # 两种上传前缀的回收规则集中在 skills_multipart_http，见
+        # discard_knowledge_input_upload：Web 前端知识转技能复用 upload-temp
+        # 两步上传，文件并不总是落在 knowledge 前缀目录，需统一兜底。
+        from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            discard_knowledge_input_upload,
+        )
+
+        discard_knowledge_input_upload(input_file)
 
     async def _run_skills_create_from_knowledge_silent(
         self,
@@ -560,8 +569,20 @@ class ManagementRequests:
             )
             adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
             inputs, _, _ = await host._build_inputs_async(chat_request)
+            # 静默流里的错误会被 finalize 的阶段错误覆盖（如"缺少 SKILL.md"），
+            # 保留首个 chat.error 原文，便于把真实原因透传给调用方。
+            stream_error = ""
             async for _chunk in adapter.process_message_stream_impl(chat_request, inputs):
-                pass
+                chunk_payload = getattr(_chunk, "payload", None)
+                if (
+                    not stream_error
+                    and isinstance(chunk_payload, dict)
+                    and chunk_payload.get("event_type") == "chat.error"
+                ):
+                    stream_error = str(chunk_payload.get("error") or "").strip()
+                    logger.error(
+                        "[JiuWenSwarm] 知识转技能静默流返回错误: %s", stream_error
+                    )
 
             after_names = set(self._host._skill_manager.list_installed_skill_dir_names())
             skip_names = {
@@ -599,6 +620,12 @@ class ManagementRequests:
                         "skills.create_from_knowledge finalize failed during cancellation: %s",
                         exc,
                     )
+                raise
+            except SkillRpcError as exc:
+                if stream_error:
+                    raise SkillRpcError(
+                        exc.code, f"{exc.message} ({stream_error})"
+                    ) from exc
                 raise
             if result.get("success"):
                 await self._host._refresh_skill_rails_after_change()
@@ -722,7 +749,18 @@ class ManagementRequests:
                 )
             elif method == ReqMethod.PLUGIN_PACKAGES_LIST:
                 cards = await package_manager.list_plugin_packages_with_hub(params)
-                payload = {"packages": cards}
+                payload = {
+                    "type": "list",
+                    "items": list(cards),
+                    "packages": list(cards),
+                    "total": int(getattr(cards, "total", len(cards))),
+                    "page": int(getattr(cards, "page", 1)),
+                    "page_size": int(getattr(cards, "page_size", 20)),
+                    "has_more": bool(getattr(cards, "has_more", False)),
+                    "degraded": bool(getattr(cards, "degraded", False)),
+                    "truncated": bool(getattr(cards, "truncated", False)),
+                    "categories": list(getattr(cards, "categories", [])),
+                }
                 if hasattr(cards, "cache"):
                     payload["cache"] = cards.cache
             elif method == ReqMethod.PLUGIN_PACKAGES_SHOW:
@@ -771,15 +809,49 @@ class ManagementRequests:
                 )
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_UNINSTALL:
+                raw_ids = params.get("ids") if isinstance(params, dict) else None
+                if raw_ids is None and isinstance(params, dict):
+                    raw_ids = params.get("names")
+                if isinstance(raw_ids, str):
+                    raw_ids = [raw_ids]
+                if not isinstance(raw_ids, (list, tuple)):
+                    raw_ids = [params.get("id")] if isinstance(params, dict) and params.get("id") else []
                 unload_live = getattr(self._host, "_unload_live_equipment", None)
+                blocked: dict[str, str] = {}
                 if unload_live is not None:
-                    runtime_name = package_manager.resolve_equipment_runtime_id(
-                        "plugin_packages", name
+                    for identifier in raw_ids:
+                        try:
+                            runtime_name = package_manager.resolve_equipment_runtime_id(
+                                "plugin_packages", identifier
+                            )
+                            await unload_live("plugin_packages", runtime_name)
+                        except Exception as unload_exc:  # noqa: BLE001
+                            # A package still loaded in a live session must not be
+                            # deleted; report it as a failed item instead.
+                            blocked[str(identifier)] = str(unload_exc)
+                if not blocked:
+                    payload = package_manager.uninstall_plugin_packages_bulk(params)
+                else:
+                    remaining = [item for item in raw_ids if str(item) not in blocked]
+                    payload = (
+                        package_manager.uninstall_plugin_packages_bulk({"ids": remaining})
+                        if remaining
+                        else {"type": "uninstalled", "results": []}
                     )
-                    await unload_live("plugin_packages", runtime_name)
-                payload = package_manager.uninstall_equipment_with_notice(
-                    "plugin_packages", params
-                )
+                    merged = {
+                        str(result.get("id")): result
+                        for result in payload.get("results", [])
+                    }
+                    payload["results"] = [
+                        merged.get(str(item))
+                        or {
+                            "id": str(item),
+                            "ok": False,
+                            "code": "PLUGIN_INTERNAL",
+                            "error": blocked[str(item)],
+                        }
+                        for item in raw_ids
+                    ]
             elif method == ReqMethod.AGENT_TEMPLATES_IMPORT_LOCAL:
                 payload = package_manager.import_agent_template(params)
             elif method == ReqMethod.AGENT_TEMPLATES_UPDATE:
@@ -803,7 +875,17 @@ class ManagementRequests:
                 payload = {}
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_IMPORT_LOCAL:
-                payload = package_manager.import_plugin_package(params)
+                payload = await package_manager.import_plugin_package_checked(params)
+            elif method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                runtime_name = package_manager.resolve_equipment_runtime_id(
+                    "plugin_packages", params.get("id")
+                )
+                unload_live = getattr(self._host, "_unload_live_equipment", None)
+                if unload_live is not None:
+                    # Unload errors propagate: editing a package a live session still
+                    # holds would rewrite files under it.
+                    await unload_live("plugin_packages", runtime_name)
+                payload = package_manager.update_plugin_package(params)
             else:
                 # lifecycle: create → ok + {}
                 getattr(package_manager, _PACKAGE_ROUTES[method])(params)
@@ -826,6 +908,41 @@ class ManagementRequests:
                 error_code = "AGENT_GROUP_REQUEST_FAILED"
             if isinstance(error_code, str) and error_code:
                 error_payload["code"] = error_code
+            if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                if isinstance(exc, package_manager.PluginNotEditableError):
+                    error_payload["code"] = "PLUGIN_NOT_EDITABLE"
+                elif isinstance(exc, package_manager.PluginConnectorNotReadyError):
+                    error_payload["code"] = "PLUGIN_CONNECTOR_NOT_READY"
+                elif isinstance(exc, KeyError):
+                    error_payload["code"] = "PLUGIN_NOT_FOUND"
+                elif isinstance(exc, ValueError):
+                    error_payload["code"] = "PLUGIN_BAD_REQUEST"
+            if (
+                str(getattr(method, "value", method)).startswith("plugin_packages.")
+                and "code" not in error_payload
+            ):
+                if isinstance(exc, KeyError):
+                    error_payload["code"] = "PLUGIN_NOT_FOUND"
+                elif isinstance(exc, ValueError):
+                    error_payload["code"] = "PLUGIN_BAD_REQUEST"
+                else:
+                    error_payload["code"] = "PLUGIN_INTERNAL"
+            # Plugin update/uninstall document a payload `type` (API doc §4.3/§5.4),
+            # mirroring the mcp.* error envelope.
+            if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
+                code = error_payload.get("code")
+                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE", "PLUGIN_CONNECTOR_NOT_READY"}:
+                    error_payload["type"] = "update_failed"
+                elif code == "PLUGIN_BAD_REQUEST":
+                    error_payload["type"] = "bad_request"
+                else:
+                    error_payload["type"] = "internal_error"
+            elif method == ReqMethod.PLUGIN_PACKAGES_UNINSTALL:
+                error_payload["type"] = (
+                    "bad_request"
+                    if error_payload.get("code") == "PLUGIN_BAD_REQUEST"
+                    else "internal_error"
+                )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

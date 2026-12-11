@@ -327,7 +327,7 @@ class StreamExecutionService:
             ports=ports,
         )
         if isinstance(request.params, dict):
-            ports.restore_chat_send_equipment_params(session_id, request.params)
+            await ports.restore_chat_send_equipment_params(session_id, request.params)
         query = request.params.get("query", "")
 
         mode = (
@@ -341,6 +341,7 @@ class StreamExecutionService:
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.request_completion import RequestCompletion
         completion = RequestCompletion(request, session_id, is_team_mode=is_team_mode, ports=ports)
+        _a2ui_turn = None
         try:
             # proactive_recommendation 是系统触发的推荐指令（不是用户说的话），不写 user
             # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
@@ -405,6 +406,13 @@ class StreamExecutionService:
             rid = request.request_id
             cid = request.channel_id
 
+            # 仅企业版挂当前 Agent 快照；个人版与缺方法的 facade mock 都不改 yaml 读源。
+            from jiuwenswarm.server.runtime.a2ui.integration import (
+                begin_enterprise_a2ui,
+                refresh_enterprise_a2ui,
+            )
+
+            _a2ui_turn = begin_enterprise_a2ui(adapter)
             try:
                 inputs, memory_mode, user_turn = await facade._build_inputs_async(request)
             except ports.team_plan_approval_payload_error as exc:
@@ -455,6 +463,8 @@ class StreamExecutionService:
                 ports.compute_chat_send_mcp_needed(params),
                 **reconcile_kwargs,
             )
+            # reconcile 可能换了当前 Agent 的企业快照；就地更新同一份。
+            refresh_enterprise_a2ui(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await ports.persist_ask_user_answer_history(request, session_id, params)
@@ -524,4 +534,7 @@ class StreamExecutionService:
             completion.complete("error")
             raise
         finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+            end_enterprise_a2ui(_a2ui_turn)
             completion.complete()

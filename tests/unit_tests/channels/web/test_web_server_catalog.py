@@ -1,14 +1,130 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+﻿# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 """Regression tests for the enterprise user-plane read boundary."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, insert, update
 from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.websockets import WebSocketDisconnect
 
 from jiuwenswarm.channels.web.enterprise_backend import Settings, _target, create_app
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User, _matches_agent_rule
+
+
+@pytest.fixture
+def gateway_proxy_app(monkeypatch, tmp_path):
+    from openjiuwen_runtime.foundation.security import link_profile
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    # Requests name their instance with the ``cluster_id`` cookie; without it no instance is found.
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(
+        side_effect=lambda db, jid: SimpleNamespace(
+            gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+        ) if jid else None,
+    ))
+
+    def identity(request):
+        pytest.fail(f"unexpected identity request: {request.url.path}")
+
+    async_client = httpx.AsyncClient
+    identity_transport = httpx.MockTransport(identity)
+
+    def make_client(**kwargs):
+        kwargs.setdefault("transport", identity_transport)
+        return async_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    gateway = Mock(return_value=httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, stream=httpx.ByteStream(b"data: ok\n\n"),
+    ))
+    link = SimpleNamespace(
+        endpoint=Mock(return_value="https://gateway.example:19000"),
+        headers=Mock(return_value={
+            "X-Jiuwenswarm-Mtls-Binding-Id": "trusted",
+            "X-Jiuwenswarm-Mtls-Binding-Epoch": "7",
+        }),
+        client_kwargs=Mock(return_value={"transport": httpx.MockTransport(gateway)}),
+    )
+    load = Mock(return_value=link)
+    monkeypatch.setattr(link_profile, "load_service_identity", load)
+    settings = Settings(
+        database=URL.create("sqlite+aiosqlite", database=str(tmp_path / "gateway-proxy.db")),
+        schema=None, identity="https://identity.example", manager="", default_http="", default_ws="",
+    )
+    return SimpleNamespace(
+        create=lambda: create_app(settings), load=load, link=link, gateway=gateway, client=async_client,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "link", "upstream"])
+async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_proxy_app, failure):
+    from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
+
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
+    setup = gateway_proxy_app
+    if failure == "link":
+        setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
+    if failure == "upstream":
+        setup.gateway.side_effect = httpx.ConnectError("upstream unavailable")
+    app = setup.create()
+    setup.load.assert_called_once_with("web-server")
+    async with (
+        app.router.lifespan_context(app),
+        setup.client(transport=httpx.ASGITransport(app=app), base_url="https://web.example") as client,
+    ):
+        response = await client.get(
+            "/gateway-api/v1/events/stream?scope=alice", cookies={"cluster_id": "X"}, headers=[
+            ("Authorization", "Bearer fixture"),
+            ("X-Jiuwenswarm-Mtls-Binding-Id", "untrusted-1"),
+            ("x-jiuwenswarm-mtls-binding-id", "untrusted-2"),
+            ("X-Jiuwenswarm-Mtls-Binding-Epoch", "0"),
+        ])
+
+    setup.link.endpoint.assert_called_once_with("http://gateway.example:19000", role="gateway")
+    setup.link.client_kwargs.assert_called_once_with(role="gateway")
+    if failure == "link":
+        assert response.status_code == 502
+        assert response.json()["detail"] == "gateway link binding unavailable"
+        setup.gateway.assert_not_called()
+    elif failure == "upstream":
+        assert response.status_code == 502
+        assert response.json()["detail"] == "upstream unavailable"
+    else:
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "text/event-stream"
+        assert response.text == "data: ok\n\n"
+        request = setup.gateway.call_args.args[0]
+        assert str(request.url) == "https://gateway.example:19000/api/v1/events/stream?scope=alice"
+        assert request.headers["authorization"] == "Bearer fixture"
+        assert request.headers.get_list("x-jiuwenswarm-mtls-binding-id") == ["trusted"]
+        assert request.headers.get_list("x-jiuwenswarm-mtls-binding-epoch") == ["7"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "path", "reason"),
+    [
+        ("enforce", "/ws", "Enterprise mTLS requires HTTP/SSE"),
+        ("enforce", "/ws/git", "Enterprise mTLS requires HTTP/SSE"),
+        ("off", "/ws", ""),
+    ],
+)
+def test_gateway_websocket_policy(monkeypatch, gateway_proxy_app, mode, path, reason):
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    app = gateway_proxy_app.create()
+    with TestClient(app) as client, pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(path):
+            pytest.fail("unauthenticated WebSocket was accepted")
+
+    assert closed.value.code == 1008
+    assert closed.value.reason == reason
+    assert gateway_proxy_app.load.call_count == (1 if mode == "enforce" else 0)
+    gateway_proxy_app.gateway.assert_not_called()
 
 
 def test_app_web_exports_enterprise_backend(monkeypatch):
@@ -54,8 +170,15 @@ def test_direct_enterprise_backend_requires_enterprise_edition(monkeypatch, edit
 
 
 @pytest.mark.asyncio
-async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch):
+@pytest.mark.parametrize("mtls_mode", ["off", "enforce"])
+async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch, mtls_mode):
+    from openjiuwen_runtime.foundation.security import link_profile
+
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    gateway_link = Mock()
+    gateway_link.client_kwargs.return_value = {}
+    monkeypatch.setattr(link_profile, "load_service_identity", Mock(return_value=gateway_link))
     cookie_name = "__Host-identity_federation_browser"
     upstream_cookies = []
 
@@ -95,6 +218,8 @@ async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch
         assert browser_a.cookies[cookie_name] == "binding-1"
         assert browser_b.cookies[cookie_name] == "binding-2"
         assert upstream_cookies == [None, None, f"{cookie_name}=binding-1"]
+        gateway_link.endpoint.assert_not_called()
+        gateway_link.headers.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -106,36 +231,32 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
             await db.execute(insert(catalog.instances), [{
-                "jiuwenclaw_id": "X", "jiuwenclaw_name": "Cluster X",
+                "cluster_id": "X", "cluster_name": "Cluster X",
                 "gateway_http": "http://gateway:19000",
             }, {
-                "jiuwenclaw_id": "Y", "jiuwenclaw_name": "Cluster Y",
+                "cluster_id": "Y", "cluster_name": "Cluster Y",
                 "gateway_http": "http://gateway-y:19000",
             }])
             await db.execute(insert(catalog.grants), [{
-                "jiuwenclaw_id": "X", "subject_type": "org", "subject_id": "A",
+                "cluster_id": "X", "subject_type": "org", "subject_id": "A",
                 "login_policy": "allow", "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "subject_type": "user", "subject_id": "Bob",
+                "cluster_id": "Y", "subject_type": "user", "subject_id": "Bob",
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "1", "ref_template_id": "cfg",
+                "cluster_id": "X", "resource_id": "1", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "resource_id": "1", "ref_template_id": "cfg",
+                "cluster_id": "Y", "resource_id": "1", "ref_template_id": "cfg",
                 "match_expr": "group_id == 'B'", "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
-                "jiuwenclaw_id": "X", "resource_id": "scope-x",
+                "cluster_id": "X", "resource_id": "scope-x",
                 "ref_template_id": "rt", "priority": 0, "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "resource_id": "scope-y",
+                "cluster_id": "Y", "resource_id": "scope-y",
                 "ref_template_id": "rt", "priority": 0, "enabled": True,
-            }])
-            await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": "cfg", "runtime_template_id": "rt",
-                "agent_name": "Agent One",
             }])
 
         async with engine.connect() as db:
@@ -161,66 +282,58 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
 
 
 @pytest.mark.asyncio
-async def test_agent_catalog_requires_configured_agent_template():
+@pytest.mark.asyncio
+async def test_agent_catalog_names_context_from_resource():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
     config_id = "00000000-0000-0000-0000-000000000002"
     runtime_id = "00000000-0000-0000-0000-000000000001"
+    expected_id = "0000000000000000000007n42DGM5Tflk9n8mt7FhcA"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
             await db.execute(insert(catalog.instances), [{
-                "jiuwenclaw_id": "X", "jiuwenclaw_name": "Cluster X",
+                "cluster_id": "X", "cluster_name": "Cluster X",
             }])
             await db.execute(insert(catalog.grants), [{
-                "jiuwenclaw_id": "X", "subject_type": "org", "subject_id": "A",
+                "cluster_id": "X", "subject_type": "org", "subject_id": "A",
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "bot", "ref_template_id": config_id,
+                "cluster_id": "X", "resource_id": "bot",
+                "resource_name": "Resource bot", "ref_template_id": config_id,
                 "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
-                "jiuwenclaw_id": "X", "resource_id": "scope-a",
+                "cluster_id": "X", "resource_id": "scope-a",
                 "ref_template_id": runtime_id, "priority": 0, "enabled": True,
             }, {
-                "jiuwenclaw_id": "X", "resource_id": "scope-b",
+                "cluster_id": "X", "resource_id": "scope-b",
                 "ref_template_id": "rt-b", "priority": 1, "enabled": True,
             }])
 
         async with engine.connect() as db:
-            # No configured Agent template: hidden, but still counted as matched.
-            assert await catalog.contexts(db, user) == ([], 1)
-
-        async with engine.begin() as db:
-            await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": config_id, "runtime_template_id": "rt-b",
-                "agent_name": "Wrong runtime",
-            }])
-
-        async with engine.connect() as db:
             # First-fit resolves the highest-priority scope (rt-a), not rt-b.
-            assert await catalog.contexts(db, user) == ([], 1)
-
-        async with engine.begin() as db:
-            await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": config_id, "runtime_template_id": runtime_id,
-                "agent_name": "Configured",
-            }])
-
-        async with engine.connect() as db:
             contexts, matched = await catalog.contexts(db, user)
             assert matched == 1
             assert contexts == [{
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
-                "jiuwenclaw_id": "X", "runtime_template_id": runtime_id,
-                "agent_template_id": config_id, "agent_name": "Configured",
-                "agent_id": "0000000000000000000007n42DGM5Tflk9n8mt7FhcA",
+                "cluster_id": "X", "runtime_template_id": runtime_id,
+                "agent_template_id": config_id, "agent_name": "Resource bot",
+                "agent_id": expected_id,
                 "allow_local_skill_upload": False,
                 "allow_custom_connector": False,
-                "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",
+                "group_name": "Organization A", "cluster_name": "Cluster X",
             }]
+
+        async with engine.begin() as db:
+            await db.execute(update(catalog.agents).values(resource_name=None))
+
+        async with engine.connect() as db:
+            # Without a resource name the resource id is the display name.
+            contexts, _ = await catalog.contexts(db, user)
+            assert contexts[0]["agent_name"] == "bot"
     finally:
         await engine.dispose()
 

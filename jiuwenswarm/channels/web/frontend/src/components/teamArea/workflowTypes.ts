@@ -21,17 +21,13 @@ export type WorkflowStatus =
 
 export type WorkflowNodeType = 'agent' | 'agent_session' | 'agent_session_fork' | 'human' | 'human_session';
 
-function isTerminalWorkflowStatus(status?: WorkflowStatus): boolean {
-  return status === 'completed' || status === 'failed' || status === 'stopped';
-}
-
-/** Empty phases settle when they terminate themselves or their run succeeds. */
+/** Empty phases settle only on success; stopped and failed phases stay at zero. */
 function isEmptyWorkflowWorkSettled(status?: WorkflowStatus, runStatus?: WorkflowStatus): boolean {
-  return isTerminalWorkflowStatus(status) ||
+  return status === 'completed' ||
     (runStatus === 'completed' && (status === 'planned' || status === 'pending'));
 }
 
-/** Empty work reaches 100% when its phase terminates or a successful run settles it. */
+/** Empty work reaches 100% only when completed or settled by a successful run. */
 export function workflowAgentProgressPercent(
   completed: number,
   total: number,
@@ -917,6 +913,18 @@ export function findWorkflowAgent(
     if (agent) return { workflow, phase, agent };
   }
   return null;
+}
+
+export async function resolveWaitingAgentQuestion(
+  agent: WorkflowAgent,
+  findCurrent: () => ReturnType<typeof findWorkflowAgent>,
+  loadDetail: (phaseId: string) => Promise<unknown>,
+): Promise<string | undefined> {
+  const current = findCurrent();
+  const question = current?.agent.human_prompt?.trim() || agent.human_prompt?.trim();
+  if (question || current?.agent.detail_pending !== true) return question;
+  await loadDetail(current.phase.id).catch(() => undefined);
+  return findCurrent()?.agent.human_prompt?.trim();
 }
 
 /**

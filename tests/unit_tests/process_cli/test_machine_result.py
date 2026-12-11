@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 
 from jiuwenswarm.channels.process_cli.machine_result import RunSummary
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 
 
 def _event(event_type: str, **payload: object) -> RuntimeEvent:
@@ -191,7 +191,7 @@ def test_usage_is_detached_from_event_and_returned_snapshot() -> None:
     assert summary.usage == {"nested": {"total_tokens": 5}}
 
 
-@pytest.mark.parametrize("event_type", ["chat.error", "runtime.error"])
+@pytest.mark.parametrize("event_type", sorted(TERMINAL_ERROR_EVENT_TYPES))
 def test_late_error_marks_run_failed_after_final(event_type: str) -> None:
     summary = RunSummary()
     summary.observe(_event("chat.final", content="partial answer"))

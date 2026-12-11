@@ -243,17 +243,17 @@ def get_sandbox_manager() -> SandboxManager:
 def _chmod_uds_socket_if_any() -> None:
     """启动后给 UDS socket 文件打权限位.
 
-    背景: uvicorn 自己创建 UDS 时不暴露 ``--uds-mode`` flag, 落地权限完全由
-    进程 umask 决定 (典型容器内 root umask=022 -> 0755), 这对宿主机非 root
-    用户经常不够友好。launcher 会把 socket 路径写进 ``JIUWENBOX_UDS_PATH``;
-    本函数在 lifespan startup 阶段读一次 ``JIUWENBOX_UDS_MODE`` (默认 0666)
-    做一次同步 ``chmod``。socket 文件由 uvicorn 在监听阶段已经创建, 这里
-    无需 polling。任何失败仅 warn, 不阻塞服务起动。
+    uvicorn 自己创建 UDS 时不暴露 mode, 落地权限由进程 umask 决定
+    (典型 umask=022 -> 0644)。launcher 会把 socket 路径写进
+    ``JIUWENBOX_UDS_PATH``; 本函数在 lifespan startup 阶段读一次
+    ``JIUWENBOX_UDS_MODE`` (默认 0600, 仅属主可读写) 做一次同步 ``chmod``。
+    socket 文件由 uvicorn 在监听阶段已经创建, 这里无需 polling。任何失败
+    仅 warn, 不阻塞服务起动。
     """
     uds_path = os.environ.get("JIUWENBOX_UDS_PATH")
     if not uds_path:
         return
-    mode_str = os.environ.get("JIUWENBOX_UDS_MODE", "0666")
+    mode_str = os.environ.get("JIUWENBOX_UDS_MODE", "0600")
     try:
         mode_value = int(mode_str, 8)
     except ValueError as exc:

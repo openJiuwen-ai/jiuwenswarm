@@ -65,22 +65,11 @@ def test_dict_blocking_never_becomes_an_opening_hold() -> None:
 
 
 @pytest.mark.usefixtures("zh_session")
-def test_chinese_reference_clip_prompt_uses_content_language() -> None:
-    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-        compose_reference_clip_prompt,
-    )
+def test_saved_reference_still_prompt_uses_content_language() -> None:
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import still_task_prompt
 
-    cfg = {
-        "clip_index": 2,
-        "clip_action": "女孩转身挥手",
-        "timeline": "4.0-8.0s",
-        "duration_sec": 4,
-        "style_lock": {"look": "水彩插画"},
-        "previous_end_state": "女孩站在花园中央",
-        "reference_call_mode": "i2v",
-    }
-    prompt = compose_reference_clip_prompt(cfg)
-    assert "本镜头承接上一镜的结尾：女孩站在花园中央。" in prompt
+    prompt = still_task_prompt({"reference_image_task": "medium_change", "style_lock": {"medium": "水彩"}})
+    assert "水彩" in prompt
     assert _english_words(prompt) == set()
 
 

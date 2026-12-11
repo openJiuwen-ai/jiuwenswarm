@@ -18,14 +18,14 @@
 | 方法 | params | 行为 |
 | --- | --- | --- |
 | `extensions.v2.query` | 可选 `package_id: str` | 查询全部或一个包 |
-| `extensions.v2.catalog` | `scope: "catalog" \| "mine"` | 列出预设包或已生效包 |
+| `extensions.v2.catalog` | `scope: "catalog" \| "mine"`；接口 2.0 的过滤、搜索、排序与分页参数见 [S_21](S_21_system-plugin-list-api.md) | 列出预设包、Hub 包或已安装包 |
 | `extensions.v2.show` | `package_id: str`，可选 `version: str` | 返回一个包的详情投影；指定版本时优先返回该版本的 Hub 详情 |
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
 | `extensions.v2.install` | `package_ids: list[str]`，可选 `version: str` | 按包 ID 从本地预设或 Hub 安装；目标版本已生效时幂等，换版本时保留旧副本并切换生效；Gateway 域包等待宿主加载结果，加载失败以 FAILED Report 返回并保持原版本生效 |
 | `extensions.v2.import` | `path: str`，现有 ZIP 归档的绝对路径 | 与 `extensions.v2.install` 的单 `paths` 形态等价：由 AgentServer 安装；拒绝目录与非 `.zip`；同版本已安装返回 FAILED `PACKAGE_EXISTS` |
-| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str` | 不带 `version` 时卸载所有版本；带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
+| `extensions.v2.uninstall` | `package_id: str`，可选 `version: str`；接口 2.0 另支持 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本；带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
-| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`（仅组合包） | 保留安装副本，启用或禁用系统插件；指定版本时作用于该版本（启用未生效版本会加载该副本），省略时作用于当前生效版本，无生效版本时作用于最新安装版本；独立插件携带 `version` 返回 `INVALID_PARAMS` |
+| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`（仅组合包）；接口 2.0 另支持 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 保留安装副本，启用或禁用系统插件；指定版本时作用于该版本（启用未生效版本会加载该副本），省略时作用于当前生效版本，无生效版本时作用于最新安装版本；独立插件携带 `version` 返回 `INVALID_PARAMS` |
 | `extensions.v2.file.list` | `package_id: str`，可选 `version: str` | 列出包内可预览文件树；已安装版本读本地副本，指定版本时读该版本副本 |
 | `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可预览文件；已安装版本读本地副本，指定版本时读该版本副本 |
 
@@ -87,6 +87,7 @@ Core 解析并校验 `package.domain`；`expose`、`display`、`ui`、`client` �
 | `avatar` | 否 | 包内相对路径，不超过 1 MB |
 | `details` | 否 | `{zh, en}` Markdown，详情页“内容详情” |
 | `events` | 否 | `[{name, description}]`，详情页“依赖事件” |
+| `category` | 否 | 分类标签；列表分类过滤与 facet 使用，缺省为空并归入“其他” |
 
 界面文案统一使用 `{zh, en}` 对象，单语字符串按双语同值处理；声明与消费不再有其它文案来源。
 
@@ -183,7 +184,7 @@ Web 服务故障时，持有启动器登记的本机恢复地址的管理员可�
 | `installedVersion` | 当前安装版本；未安装为空 |
 | `versions` | Hub 已发布版本；本地包只有自身版本 |
 | `versionStates` | 详情投影中各已安装版本的存储状态 `{version, status, error}`；`failed` 表示该副本加载失败，界面禁用对应版本 |
-| `origin` / `source` | 安装来源，`source` 为界面使用的 `hub` / `local` 二分 |
+| `origin` / `source` | 安装来源；`origin` 为 `preset` / `user` / `hub`，`source` 为界面使用的 `builtin` / `local` / `hub` |
 
 按包 ID 安装时：目标版本已生效直接返回成功；目标版本尚未安装时从 Hub 下载或使用本地副本，
 先停用当前版本再启用目标版本，旧版本文件保留在工作区。用户上传与预设包记录 `origin=user` / `origin=preset`，

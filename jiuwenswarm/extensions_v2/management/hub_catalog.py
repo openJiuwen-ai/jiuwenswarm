@@ -54,6 +54,41 @@ def _localized_value(value: Any) -> dict[str, str]:
     return _localized(str(value or ""))
 
 
+def _claim_on_disk(store: ExtensionInstallState | None, package_name: str) -> bool:
+    """Return whether the active claim still points at a copy on disk."""
+
+    if store is None:
+        return False
+    claim = store.active_instance(package_name)
+    if claim is None:
+        return False
+    if not claim.root:
+        return True
+    return Path(claim.root).expanduser().is_dir()
+
+
+def _loaded_copy(record: ExtensionInstallRecord, claim_active: bool) -> bool:
+    """A pending or loaded copy, or one holding the package claim, counts."""
+
+    return record.status == "pending" or record.active or claim_active
+
+
+def _record_enabled(record: ExtensionInstallRecord, claim_active: bool) -> bool:
+    """Only a loaded (or in-flight) copy counts as enabled.
+
+    A standby or disabled copy keeps the ledger flag from an earlier switch; the
+    card switch and the detail page must agree with what actually runs.
+    """
+
+    if record.status == "failed":
+        return False
+    if record.install_path and _loaded_copy(record, claim_active):
+        return True
+    if record.status in {"standby", "disabled", "uninstalling"}:
+        return False
+    return bool(record.enabled)
+
+
 def _live_container(
     store: ExtensionInstallState | None,
     package_name: str,
@@ -74,6 +109,28 @@ def _live_container(
     return container
 
 
+HUB_METRIC_FIELDS = (
+    "publisher_name",
+    "install_count",
+    "view_count",
+    "like_count",
+    "star_count",
+    "hot_score",
+)
+
+
+def hub_metric_fields(item: HubAssetSummary) -> dict[str, Any]:
+    """Hub popularity fields kept on cards for future UI use."""
+    return {
+        "publisher_name": str(getattr(item, "publisher_name", "") or ""),
+        "install_count": int(getattr(item, "install_count", 0) or 0),
+        "view_count": int(getattr(item, "view_count", 0) or 0),
+        "like_count": int(getattr(item, "like_count", 0) or 0),
+        "star_count": int(getattr(item, "star_count", 0) or 0),
+        "hot_score": float(getattr(item, "hot_score", 0.0) or 0.0),
+    }
+
+
 def hub_card(
     item: HubAssetSummary,
     index: StateIndex,
@@ -87,9 +144,10 @@ def hub_card(
     active = package_name in index.active or bool(
         container and container.active and container.status in {"active", "partial"}
     )
-    # A standby copy is an enabled-but-not-loaded install; the switch follows
-    # the requested state so the Hub card matches "My Extensions".
-    record_enabled = bool(record.enabled) and record.status != "failed" if record else True
+    # Only a loaded (or in-flight) copy counts as enabled; a standby copy
+    # must not light the switch while nothing runs.
+    claim_active = _claim_on_disk(store, package_name)
+    record_enabled = _record_enabled(record, claim_active) if record else True
     enabled = active or record_enabled
     kind, members_count, overall = _asset_state(
         container, store, installed, active, enabled,
@@ -102,6 +160,11 @@ def hub_card(
     installed_version_value = installed_version(index, package_name) or (
         record.version if record is not None else ""
     ) or (container.version if container is not None else "")
+    if not active and store is not None:
+        last_active = store.last_active_version(package_name)
+        candidate = store.get(package_name, last_active) if last_active else None
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            installed_version_value = last_active
     return {
         "id": item.asset_id,
         "assetId": item.asset_id,
@@ -112,6 +175,9 @@ def hub_card(
         "displayName": _localized(item.display_name),
         "displayDescription": _localized(item.short_description),
         "tags": [_localized(tag) for tag in item.tags],
+        "category": item.category_name,
+        "update_time": item.update_time,
+        **hub_metric_fields(item),
         "avatar": item.icon_uri or None,
         "source": "hub",
         "origin": "hub",
@@ -129,8 +195,8 @@ async def list_hub_system_plugins(
     install_dir: Path | None = None,
     *,
     refresh: bool = False,
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Return Hub cards and cache state, degrading to no cards when the Hub is unreachable."""
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, bool]:
+    """Return Hub cards, cache state and whether the Hub degraded to local-only."""
 
     from jiuwenswarm.server.runtime.marketplace.hub_catalog_cache import cached_asset_catalog
 
@@ -139,14 +205,14 @@ async def list_hub_system_plugins(
         items, cache = await cached_asset_catalog(port, SYSTEM_PLUGIN_KIND, refresh=refresh)
     except Exception:  # noqa: BLE001 - the local catalog must stay usable offline
         logger.warning("[ExtensionsV2] failed to list Hub system plugins", exc_info=True)
-        return [], None
+        return [], None, True
     if install_dir is not None:
         store = ExtensionInstallState.for_install_dir(install_dir)
         index = build_state_index(state, store)
     else:
         index = build_state_index(state)
         store = _install_state(index)
-    return [hub_card(item, index, store, install_dir) for item in items], cache
+    return [hub_card(item, index, store, install_dir) for item in items], cache, False
 
 
 async def get_hub_system_plugin(asset_id: str, version: str = "") -> HubAssetDetail:
@@ -195,9 +261,10 @@ def hub_detail(
     active = package_name in index.active or bool(
         container and container.active and container.status in {"active", "partial"}
     )
-    # A standby copy is an enabled-but-not-loaded install; the switch follows
-    # the requested state so the Hub card matches "My Extensions".
-    record_enabled = bool(record.enabled) and record.status != "failed" if record else True
+    # Only a loaded (or in-flight) copy counts as enabled; a standby copy
+    # must not light the switch while nothing runs.
+    claim_active = _claim_on_disk(store, package_name)
+    record_enabled = _record_enabled(record, claim_active) if record else True
     enabled = active or record_enabled
     installed = (
         bool(record) or package_name in index.installed or package_name in index.active
@@ -217,21 +284,30 @@ def hub_detail(
         if is_bundle
         else []
     )
+    installed_version_value = (
+        installed_version(index, package_name)
+        or (record.version if record is not None else "")
+        or (container.version if container is not None and container.active else "")
+    )
+    if not active and store is not None:
+        last_active = store.last_active_version(package_name)
+        candidate = store.get(package_name, last_active) if last_active else None
+        if candidate is not None and record_copy_exists(candidate, install_dir):
+            installed_version_value = last_active
     return {
         "id": detail.asset_id,
         "assetId": detail.asset_id,
         "packageId": package_name,
         "packageName": package_name,
         "version": detail.version,
-        "installedVersion": (
-            installed_version(index, package_name)
-            or (record.version if record is not None else "")
-            or (container.version if container is not None and container.active else "")
-        ),
+        "installedVersion": installed_version_value,
         "versions": versions,
         "displayName": _localized(detail.display_name),
         "displayDescription": _localized(detail.short_description),
         "tags": [_localized(tag) for tag in detail.tags],
+        "category": detail.category_name,
+        "update_time": detail.update_time,
+        **hub_metric_fields(detail),
         "avatar": detail.icon_uri or None,
         "source": "hub",
         "origin": "hub",

@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+
 from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
     SessionMessagingRouteRail,
     SessionMessagingRoute,
@@ -35,16 +37,18 @@ from jiuwenswarm.server.runtime.session.session_message_service import (
 )
 
 
-def _rail_with_builder(service) -> tuple[SessionMessagingRouteRail, Mock]:
+def _rail_with_builder(service) -> tuple[SessionMessagingRouteRail, Mock, PromptAttachmentManager]:
     rail = SessionMessagingRouteRail()
     builder = Mock()
-    rail.init(SimpleNamespace(system_prompt_builder=builder))
+    manager = PromptAttachmentManager()
+    rail.init(SimpleNamespace(system_prompt_builder=builder, prompt_attachment_manager=manager))
     rail.set_service(service)
-    return rail, builder
+    return rail, builder, manager
 
 
 def _route_ctx(route: SessionMessagingRoute) -> SimpleNamespace:
     return SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: route.session_id),
         extra={
             "run_context": with_session_messaging_route({}, route)["run"]["context"]
         }
@@ -58,7 +62,7 @@ async def test_server_rejection_skips_prompt_without_warning(caplog):
     service.pending_context = AsyncMock(
         side_effect=SessionMessagingError("NOT_FOUND_OR_FORBIDDEN", "Session was not found")
     )
-    rail, builder = _rail_with_builder(service)
+    rail, builder, manager = _rail_with_builder(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query")
     try:
         with caplog.at_level(logging.DEBUG, logger="jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit"):
@@ -66,6 +70,7 @@ async def test_server_rejection_skips_prompt_without_warning(caplog):
         # No session_tools section is injected at all — no state_unavailable snapshot.
         builder.add_section.assert_not_called()
         builder.remove_section.assert_called_once_with("session_tools")
+        assert not await manager.list_by_filter(session_id=route.session_id)
         # The expected deny is logged at debug level without a traceback.
         denials = [r for r in caplog.records if "Skipping cross-Session queue context" in r.message]
         assert len(denials) == 1
@@ -84,14 +89,14 @@ async def test_unexpected_messaging_error_keeps_warning_with_snapshot(caplog):
             "STORE_CORRUPT", "mailbox store returned an invalid record"
         )
     )
-    rail, builder = _rail_with_builder(service)
+    rail, builder, manager = _rail_with_builder(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query")
     try:
         with caplog.at_level(logging.WARNING, logger="jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit"):
             await rail.before_model_call(_route_ctx(route))
-        assert builder.add_section.call_count == 1
-        section = builder.add_section.call_args.args[0]
-        state = json.loads(section.content["en"].split("\n", 1)[1])
+        builder.add_section.assert_not_called()
+        (attachment,) = await manager.list_by_filter(session_id=route.session_id)
+        state = json.loads(attachment.content.split("\n", 1)[1])
         assert state == {"state_unavailable": True}
         warnings = [r for r in caplog.records if "Could not refresh cross-Session queue context" in r.message]
         assert len(warnings) == 1
@@ -108,14 +113,14 @@ async def test_real_io_failure_keeps_warning_with_snapshot(caplog):
     """OSError/sqlite3.Error remain WARNING with traceback and the fail-safe snapshot."""
     service = Mock()
     service.pending_context = AsyncMock(side_effect=OSError("mailbox store unreadable"))
-    rail, builder = _rail_with_builder(service)
+    rail, builder, manager = _rail_with_builder(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query")
     try:
         with caplog.at_level(logging.WARNING, logger="jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit"):
             await rail.before_model_call(_route_ctx(route))
-        assert builder.add_section.call_count == 1
-        section = builder.add_section.call_args.args[0]
-        state = json.loads(section.content["en"].split("\n", 1)[1])
+        builder.add_section.assert_not_called()
+        (attachment,) = await manager.list_by_filter(session_id=route.session_id)
+        state = json.loads(attachment.content.split("\n", 1)[1])
         assert state == {"state_unavailable": True}
         warnings = [r for r in caplog.records if "Could not refresh cross-Session queue context" in r.message]
         assert len(warnings) == 1
@@ -130,21 +135,19 @@ async def test_real_io_failure_keeps_warning_with_snapshot(caplog):
 async def test_sqlite_failure_keeps_warning_and_successful_refresh_keeps_snapshot():
     """sqlite3.Error stays on the WARNING path; a healthy refresh injects queues."""
     service = Mock()
-    rail, builder = _rail_with_builder(service)
+    rail, builder, manager = _rail_with_builder(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query")
     try:
         service.pending_context = AsyncMock(side_effect=sqlite3.Error("locked"))
         await rail.before_model_call(_route_ctx(route))
-        assert builder.add_section.call_count == 1
-        section = builder.add_section.call_args.args[0]
-        assert json.loads(section.content["en"].split("\n", 1)[1]) == {"state_unavailable": True}
+        (attachment,) = await manager.list_by_filter(session_id=route.session_id)
+        assert json.loads(attachment.content.split("\n", 1)[1]) == {"state_unavailable": True}
 
         builder.reset_mock()
         service.pending_context = AsyncMock(return_value={"queues": [], "has_more": False})
         await rail.before_model_call(_route_ctx(route))
-        assert builder.add_section.call_count == 1
-        section = builder.add_section.call_args.args[0]
-        assert json.loads(section.content["en"].split("\n", 1)[1]) == {"queues": [], "has_more": False}
+        builder.add_section.assert_not_called()
+        assert not await manager.list_by_filter(session_id=route.session_id)
     finally:
         rail.uninit(None)
 

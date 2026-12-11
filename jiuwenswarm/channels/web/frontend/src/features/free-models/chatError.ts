@@ -15,6 +15,7 @@ const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
   SESSION_INPUT_DELIVERY_FAILED: 'chat.steerDeliveryFailed',
   SWARMFLOW_SESSION_BUDGET_EXHAUSTED: 'swarmflow.budgetExhaustedSession',
   WORKSPACE_QUOTA_EXCEEDED: 'agent.quota.chatBlockBody',
+  JEV_CONFIGURATION_REQUIRED: 'chat.modelSelector.jevConfigurationRequired',
 };
 
 // "ambiguous legacy model name"（ModelSelectionError 固定文案）：模型目录存在
@@ -46,10 +47,18 @@ function withQuotaExhaustedHint(message: string, t: Translate): string | null {
 }
 
 export function describeChatError(
-  payload: { code?: unknown; upstream?: unknown; error?: unknown; detail?: unknown },
+  payload: {
+    code?: unknown;
+    upstream?: unknown;
+    error?: unknown;
+    detail?: unknown;
+    detail_key?: unknown;
+  },
   rawErrorMsg: string,
   t: Translate,
 ): string {
+  const detailKey = typeof payload.detail_key === 'string' ? payload.detail_key.trim() : '';
+  if (detailKey) return t(detailKey);
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');
   const lifecycleKey = LIFECYCLE_ERROR_KEYS[code];

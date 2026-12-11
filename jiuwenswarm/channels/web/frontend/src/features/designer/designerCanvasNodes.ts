@@ -663,6 +663,24 @@ export function withPredecessorInput(
   };
 }
 
+/** Refresh the compatibility input cache from actual data edges for edited targets. */
+export function syncPredecessorInputs(
+  nodes: DesignerGraphNode[],
+  edges: DesignerGraphEdge[],
+  targetIds: Iterable<string>,
+): DesignerGraphNode[] {
+  const targets = new Set(targetIds);
+  return nodes.map((node) => {
+    if (!targets.has(node.id)) return node;
+    const connected = edges
+      .filter((edge) => edge.target === node.id && (!edge.kind || edge.kind === 'data'))
+      .map((edge) => edge.source);
+    const declared = Array.isArray(node.config?.inputs) ? node.config.inputs.map(String) : [];
+    const inputs = [...new Set([...declared, ...connected])].filter((source) => connected.includes(source));
+    return { ...node, config: { ...(node.config ?? {}), inputs } };
+  });
+}
+
 export type UserCanvasEdit = {
   op: 'add' | 'remove' | 'connect' | 'disconnect' | 'replace';
   node_id: string;

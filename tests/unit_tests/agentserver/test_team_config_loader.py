@@ -460,6 +460,34 @@ def test_configured_model_wins_over_login_entry_with_the_same_name():
     assert mcc["api_key"] == "model-key"
 
 
+def test_qualified_login_model_replaces_its_configured_namesake_for_the_team(monkeypatch):
+    from jiuwenswarm.agents.harness.team import team_manager as team_manager_module
+    from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    namesake = deepcopy(_CONFIGURED_ENTRY)
+    namesake["model_client_config"]["model_name"] = "glm-5"
+    config["models"]["defaults"].append(namesake)
+    monkeypatch.setattr(team_manager_module, "get_config", lambda: config)
+
+    spec = load_team_spec_dict(
+        config_base=config, requested_model_name="glm-5#login", login_model_entry=_login_model_entry()
+    )
+    for member in ("leader", "teammate"):
+        mcc = spec["agents"][member]["model"]["model_client_config"]
+        assert mcc["model_name"] == "glm-5"
+        assert mcc["api_base"] == "https://apig.example.com/v1"
+
+    # The pool rotates over entries sharing a name, so only the login endpoint may remain.
+    pool = TeamManager._load_team_spec(
+        "session-one", requested_model_name="glm-5#login", login_model_entry=_login_model_entry()
+    ).model_pool
+    assert sorted((entry.model_name, entry.api_base_url) for entry in pool) == [
+        ("configured-model", "https://models.example/v1"),
+        ("glm-5", "https://apig.example.com/v1"),
+    ]
+
+
 def test_team_pool_carries_the_login_model_without_the_real_token(monkeypatch):
     from jiuwenswarm.agents.harness.team import team_manager as team_manager_module
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
@@ -1854,6 +1882,16 @@ def test_leader_from_top_level_reference_is_unbounded():
     assert config["agents"]["agent_leader"]["max_iterations"] == 200
 
 
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_team_delivery_switch_reaches_new_team_spec(monkeypatch, enabled):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    config = _agentos_test_config()
+    if enabled is not None:
+        config["experimental"] = {"team_message_delivery_enabled": enabled}
+    result = load_team_spec_dict(config_base=config)
+    assert result["enable_message_delivery_modes"] is (enabled is True)
+
+
 @pytest.mark.parametrize("mode,enabled", [("scheduled", True), ("autonomous", False)])
 def test_leader_goal_only_applies_to_scheduled_templates(mode: str, enabled: bool) -> None:
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
@@ -1894,6 +1932,55 @@ def test_member_goal_remains_yaml_only_and_leader_cli_is_rejected() -> None:
     team.update({"dispatch_mode": "scheduled", "leader": {"goal": {}, "cli_agent": "codex"}})
     with pytest.raises(ValueError, match="CLI leader"):
         load_team_spec_dict(config_base=config)
+
+
+def test_blank_leader_cli_agent_keeps_a_native_leader_goal() -> None:
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"].update({
+        "dispatch_mode": "scheduled",
+        "leader": {"goal": {}, "cli_agent": "  "},
+    })
+    loaded = load_team_spec_dict(config_base=config)
+    assert loaded["leader"]["cli_agent"] is None
+    assert loaded["leader"]["goal"] is not None
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(" claude ", "claude"), ("", None), (None, None)])
+def test_leader_cli_agent_reaches_the_team_spec(raw: str | None, expected: str | None) -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team["external_cli_agents"] = [{"cli_agent": "claude"}]
+    team["leader"] = {"display_name": "CLI Leader", "cli_agent": raw}
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == expected
+    assert spec.leader.display_name == "CLI Leader"
+
+
+def test_scheduled_cli_leader_accepts_fork() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team.update({
+        "dispatch_mode": "scheduled",
+        "enable_fork": True,
+        "external_cli_agents": [{"cli_agent": "claude"}],
+        "leader": {"cli_agent": "claude"},
+    })
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == "claude"
+    assert spec.enable_fork is True
+
+
+def test_undeclared_leader_cli_agent_is_rejected_by_core() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"]["leader"] = {"cli_agent": "codex"}
+    with pytest.raises(ValueError, match="not declared in external_cli_agents"):
+        TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
 
 
 def test_goal_enablement_rejects_an_old_core_schema(monkeypatch: pytest.MonkeyPatch) -> None:

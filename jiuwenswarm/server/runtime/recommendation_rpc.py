@@ -269,6 +269,7 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
         try:
             from jiuwenswarm.agents.harness.common.recommendation import topic_history
             from jiuwenswarm.common.config import get_config, get_default_models
+            from jiuwenswarm.common.model_config_validation import apply_global_stream_timeouts_to_entries
             from jiuwenswarm.server.runtime.opencode_zen import get_zen_free_model_entries
 
             config = get_config()
@@ -276,8 +277,8 @@ async def _get(host: Any, params: dict[str, Any], session_id: str) -> Recommenda
                 params,
                 store=_history_store(host),
                 received_at=received_at,
-                config_entries=get_default_models(config),
-                zen_entries=get_zen_free_model_entries(),
+                config_entries=apply_global_stream_timeouts_to_entries(get_default_models(config), config),
+                zen_entries=apply_global_stream_timeouts_to_entries(get_zen_free_model_entries(), config),
                 context_engine_config=(
                     (config.get("react", {}) or {}).get("context_engine_config", {}) or {}
                 ),

@@ -364,8 +364,7 @@ def collect_clip_reference_slots(
 ) -> list[ReferenceSlot]:
     """Wan reference_images with their roles: character specs, user images, scene spec last.
 
-    Design clips always attach these as R2V refs — never as a single
-    first-frame image. Order matches Wan R2V labeling: character specs are
+    For multi-reference clips the order matches Wan R2V labeling: character specs are
     character1…, uploads and user-wired image nodes follow, and the scene spec
     stays last as the environment. The slots carry what each image is so the
     prompt binding can be rendered from the files actually sent.
@@ -402,6 +401,16 @@ def collect_clip_reference_slots(
             role, label, nid = by_path[str(path)]
             out.append(ReferenceSlot(index=index, role=role, label=label, path=path, node_id=nid))
         return out
+
+    def add_user_uploads() -> None:
+        """User stills ride along as extra refs. They do not choose another graph."""
+        from jiuwenswarm.server.runtime.designer.user_references import (
+            identity_reference_image_paths,
+        )
+
+        graph = ctx.graph if isinstance(getattr(ctx, "graph", None), dict) else {}
+        for path in identity_reference_image_paths(graph, visible_cast=set(on_screen) - offscreen):
+            add("upload", path.stem, path)
 
     if ctx is None:
         return []
@@ -479,6 +488,7 @@ def collect_clip_reference_slots(
                 add("character", label, item.path, item.node_id)
         for path in attached:
             add("upload", path.stem, path)
+        add_user_uploads()
         for item in images:
             if _flow_role_bucket(item.role) == "other":
                 add("other", item.label, item.path, item.node_id)
@@ -510,6 +520,7 @@ def collect_clip_reference_slots(
 
     for path in attached:
         add("upload", path.stem, path)
+    add_user_uploads()
 
     scene = collect_clip_scene_image(ctx, clip_index, node=node)
     # Scene specs is the last environment reference for every clip.
@@ -646,43 +657,22 @@ async def generate_clip_video(
 
     clamped_duration = clamp_clip_duration(duration)
     resolved_model = (str(model).strip() or None) if model else None
-    tool_input = {
-        "prompt": prompt,
-        "aspect_ratio": aspect_ratio,
-        "resolution": resolution,
-        "first_frame": first_frame,
-        "reference_images": reference_images,
-        "reference_file": reference_file,
-        "duration": clamped_duration,
-        "audio": audio,
-        "model": resolved_model,
-        "force_reference_mode": force_reference_mode,
-    }
-    from jiuwenswarm.server.runtime.designer.trajectory import (
-        current_trajectory_span,
-    )
 
-    with current_trajectory_span(
-        action="tool_call",
-        tool="video_generation",
-        phase="tool",
-        detail={"input": tool_input},
-    ):
-        result = await media_generation.generate_video(
-            media_generation.DesignerVideoRequest(
-                prompt=prompt,
-                aspect_ratio=aspect_ratio,
-                resolution=resolution,
-                duration=clamped_duration,
-                first_frame=first_frame,
-                reference_images=tuple(reference_images or ()),
-                reference_file=reference_file,
-                audio=bool(audio),
-                reference_mode=force_reference_mode,
-                model=resolved_model,
-            ),
-            save_dir=save_dir,
-        )
+    result = await media_generation.generate_video(
+        media_generation.DesignerVideoRequest(
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            duration=clamped_duration,
+            first_frame=first_frame,
+            reference_images=tuple(reference_images or ()),
+            reference_file=reference_file,
+            audio=bool(audio),
+            reference_mode=force_reference_mode,
+            model=resolved_model,
+        ),
+        save_dir=save_dir,
+    )
     if "error" in result:
         raise RuntimeError(str(result["error"]))
 

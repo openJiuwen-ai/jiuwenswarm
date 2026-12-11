@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -71,6 +72,115 @@ def _front(conn):
     supervisor._peer_generation = supervisor._generation = 1
     supervisor._registry.upsert(WorkerSlot(worker_id="primary", pid=os.getpid(), socket_path="test", ready=True))
     return supervisor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["tcp", "resident"])
+async def test_failed_completions_release_retention_without_ipc_reconnect(transport, tmp_path, monkeypatch):
+    """Production IPC/dispatch with a controlled Runtime and default queue limits."""
+    from tests.unit_tests.agentserver.test_ipc_control_isolation import _negotiate, _reply
+    from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
+    from jiuwenswarm.server.worker.service import _read_session
+
+    monkeypatch.setattr(supervisor_module, "_FORWARD_TIMEOUT", 120.)
+    assert supervisor_module._FORWARD_QUEUE_SIZE == 256
+    executed = []
+    blocked, release = asyncio.Event(), asyncio.Event()
+
+    class BlockedGateway(Gateway):
+        async def send(self, raw):
+            blocked.set()
+            await release.wait()
+            await super().send(raw)
+
+    class Runtime:
+        async def dispatch_parsed_request(self, ws, request, lock):
+            executed.append(request.request_id)
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        _reply(worker)
+        holder = ConnHolder()
+        holder.open_session(worker)
+        bridge = WorkerGatewayBridge(holder)
+        dispatcher = WorkerDispatcher(bridge)
+        await dispatcher.bind_runtime(Runtime())
+        await dispatcher.mark_ready()
+        supervisor = _front(front)
+        supervisor._worker_instance = bridge.events.instance
+        gateway = BlockedGateway()
+        supervisor._routes["blocker"] = (gateway, asyncio.Lock())
+        supervisor._last_rx = time.monotonic()
+        receiver = asyncio.create_task(_read_session(worker, dispatcher))
+        pump = asyncio.create_task(supervisor._pump())
+
+        async def request(index):
+            dispatch_id = f"retained-{index}"
+            request = replace(_request(), request_id=dispatch_id)
+            future = asyncio.get_running_loop().create_future()
+            supervisor._pending[dispatch_id] = future
+            supervisor._routes[dispatch_id] = (Gateway(), asyncio.Lock())
+            try:
+                await front.send({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": dispatch_id,
+                                  "request_id": dispatch_id, "payload": dump_agent_request(request)})
+                return await asyncio.wait_for(future, 5)
+            finally:
+                supervisor._pending.pop(dispatch_id, None)
+                supervisor._routes.pop(dispatch_id, None)
+
+        try:
+            await _until(lambda: supervisor._forward_queue is not None)
+            for index in range(257):
+                await worker.send({"kind": KIND_WIRE, "generation": 1, "request_id": "blocker",
+                                   "payload": {"request_id": "blocker", "index": index}})
+                if index == 0:
+                    await asyncio.wait_for(blocked.wait(), 2)
+            await _until(lambda: supervisor._forward_queue.full())
+            for index in range(2048):
+                result = await request(index)
+                assert result["code"] == "GATEWAY_FORWARD_FAILED"
+                assert result["ok"] is False
+            await _until(lambda: not supervisor._completion_acks)
+            heartbeat = await front.probe_heartbeat(1., correlated=True)
+            retained = len(bridge.events.records)
+            waiting = sum(record.awaiting_completion_ack for record in bridge.events.records.values())
+            assert heartbeat.state == "received"
+            assert not release.is_set() and not supervisor._pending and not supervisor._streams
+            assert supervisor._generation == holder.generation == 1
+            release.set()
+            await _until(lambda: supervisor._forward_queue.empty())
+            accepted = await request(2048)
+            await _until(lambda: not supervisor._completion_acks)
+            evidence = {"transport": transport, "retained_after_pressure": retained,
+                        "awaiting_completion_ack": waiting, "heartbeat": heartbeat.state,
+                        "generation": supervisor._generation, "forward_queue_limit": 256,
+                        "next_request": accepted, "runtime_invocations": len(executed),
+                        "pending_requests": len(supervisor._pending),
+                        "inflight_streams": len(supervisor._streams),
+                        "sender_tasks": sum(task.get_name() == "runtime-completion-acks"
+                                            for task in supervisor._side_tasks)}
+            output = os.environ.get("JW_COMPLETION_RECLAIM_EVIDENCE")
+            if output:
+                destination = Path(output)
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / f"retention-{transport}.json").write_text(
+                    json.dumps(evidence, indent=2), encoding="utf8",
+                )
+            assert accepted["ok"] is True, evidence
+            assert executed == [f"retained-{index}" for index in range(2049)]
+            assert waiting == 0 and retained <= 512, evidence
+            assert evidence["sender_tasks"] == 1
+            assert front._reader_error is None and worker._reader_error is None
+            assert not receiver.done() and not pump.done()
+        finally:
+            release.set()
+            supervisor._stopping = True
+            pump.cancel()
+            receiver.cancel()
+            await asyncio.gather(pump, receiver, return_exceptions=True)
+            await supervisor._cancel_side_tasks()
+            await dispatcher.drain()
+        assert not supervisor._side_tasks
 
 
 @pytest.mark.asyncio
@@ -203,6 +313,7 @@ async def test_cancelled_supervisor_resolves_its_pending_stream(monkeypatch):
     loop = asyncio.create_task(supervisor._supervise())
     supervisor._loop_task = loop
     try:
+        await _until(lambda: bool(conn.frames))
         await entered.wait()
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
@@ -330,7 +441,9 @@ async def test_replayable_frames_wait_for_subscription(server_push):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["completed", "other_scope_eviction", "expired", "user", "session", "instance", "missing"])
+@pytest.mark.parametrize("case", [
+    "completed", "other_scope_eviction", "record_churn", "expired", "user", "session", "instance", "missing",
+])
 async def test_worker_replay_validates_owner_identity_and_cursor(case):
     holder = ConnHolder()
     old = Connection()
@@ -372,6 +485,12 @@ async def test_worker_replay_validates_owner_identity_and_cursor(case):
         bridge.events.finish("other-dispatch")
     release.set()
     await _until(lambda: bridge.events.records["dispatch"].completion is not None)
+    if case == "record_churn":
+        for index in range(600):
+            poll = replace(request, request_id=f"poll-{index}", is_stream=False,
+                           req_method=ReqMethod.SESSION_GET_METADATA)
+            bridge.events.register(poll, f"poll-{index}")
+            bridge.events.finish(f"poll-{index}")
     new = Connection()
     holder.open_session(new)
     if case == "user":
@@ -385,9 +504,9 @@ async def test_worker_replay_validates_owner_identity_and_cursor(case):
     await dispatcher.handle(message, new)
     await _until(lambda: any(frame["kind"] == KIND_SNAPSHOT for frame in new.frames))
     snapshot = next(frame["payload"] for frame in new.frames if frame["kind"] == KIND_SNAPSHOT)
-    if case in {"completed", "other_scope_eviction"}:
-        await _until(lambda: any(frame["kind"] == KIND_REQUEST_DONE for frame in new.frames))
+    if case in {"completed", "other_scope_eviction", "record_churn"}:
         assert not snapshot["recovery_error"]
+        await _until(lambda: any(frame["kind"] == KIND_REQUEST_DONE for frame in new.frames))
         assert [frame["payload"]["index"] for frame in new.frames if frame["kind"] == KIND_WIRE] == list(range(1, 7))
         assert new.frames[-1]["ok"] is True and new.frames[-1]["generation"] == 2
     else:
@@ -395,6 +514,161 @@ async def test_worker_replay_validates_owner_identity_and_cursor(case):
         assert not any(frame["kind"] in {KIND_WIRE, KIND_REQUEST_DONE} for frame in new.frames)
     assert runtime.calls == 1
     await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ack", [
+    "current", "stale", "other_worker", "premature", "missing_generation", "boolean_generation",
+])
+async def test_stream_record_reclamation_requires_completion_receipt(ack):
+    holder = ConnHolder()
+    conn = Connection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Runtime:
+        async def dispatch_parsed_request(self, ws, request, lock):
+            started.set()
+            await release.wait()
+
+    await dispatcher.bind_runtime(Runtime())
+    await dispatcher.mark_ready()
+    request = _request()
+    message = {"kind": "request.done.ack", "dispatch_id": "dispatch",
+               "generation": 0 if ack == "stale" else 1,
+               "worker_instance": "other" if ack == "other_worker" else bridge.events.instance}
+    if ack == "missing_generation":
+        message.pop("generation")
+    elif ack == "boolean_generation":
+        message["generation"] = True
+    try:
+        await dispatcher.handle({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": "dispatch",
+                                 "payload": dump_agent_request(request)}, conn)
+        await asyncio.wait_for(started.wait(), 1)
+        if ack == "premature":
+            await dispatcher.handle(message, conn)
+        release.set()
+        await _until(lambda: any(frame["kind"] == KIND_REQUEST_DONE for frame in conn.frames))
+        done = next(frame for frame in conn.frames if frame["kind"] == KIND_REQUEST_DONE)
+        assert done.get("completion_ack_required") is True
+        assert done["worker_instance"] == bridge.events.instance
+        if ack != "premature":
+            await dispatcher.handle(message, conn)
+        for index in range(600):
+            poll = replace(request, request_id=f"poll-{index}", is_stream=False,
+                           req_method=ReqMethod.SESSION_GET_METADATA)
+            bridge.events.register(poll, f"poll-{index}")
+            bridge.events.finish(f"poll-{index}")
+        assert ("dispatch" in bridge.events.records) is (ack != "current")
+        assert len(bridge.events.records) == 512
+        if ack == "current":
+            await dispatcher.handle(message, conn)
+            await _until(lambda: any(frame["kind"] == "request.done.ack" for frame in conn.frames))
+            assert conn.frames[-1]["acknowledged"] is True
+        else:
+            assert not any(frame["kind"] == "request.done.ack" for frame in conn.frames)
+    finally:
+        release.set()
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize(("case", "generation", "retained"), [
+    ("claimed", 2, True), ("abandoned", 2, False), ("new_admission", 1, True), ("other_worker", 2, True),
+])
+async def test_reconnect_reconciles_completion_ownership_without_stopping_work(active, case, generation, retained):
+    holder = ConnHolder()
+    conn = Connection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Runtime:
+        calls = 0
+
+        async def dispatch_parsed_request(self, ws, request, lock):
+            self.calls += 1
+            started.set()
+            await release.wait()
+
+    runtime = Runtime()
+    await dispatcher.bind_runtime(runtime)
+    await dispatcher.mark_ready()
+    request = _request()
+    try:
+        await dispatcher.handle({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": "dispatch",
+                                 "payload": dump_agent_request(request)}, conn)
+        await asyncio.wait_for(started.wait(), 1)
+        if not active:
+            release.set()
+            await _until(lambda: not dispatcher._tasks)
+        if generation == 2:
+            await dispatcher.retire_generation(holder.close_session())
+            conn = Connection()
+            holder.open_session(conn)
+        await dispatcher.handle({"kind": "execution.retention", "generation": generation,
+            "worker_instance": "other" if case == "other_worker" else bridge.events.instance,
+            "dispatch_ids": ["dispatch"] if case == "claimed" else []}, conn)
+        assert bridge.events.records["dispatch"].awaiting_completion_ack is retained
+        assert bridge.events.records["dispatch"].active is active
+        release.set()
+        await _until(lambda: not dispatcher._tasks)
+        for index in range(600):
+            poll = replace(request, request_id=f"poll-{index}", is_stream=False,
+                           req_method=ReqMethod.SESSION_GET_METADATA)
+            bridge.events.register(poll, f"poll-{index}")
+            bridge.events.finish(f"poll-{index}")
+        assert ("dispatch" in bridge.events.records) is retained
+        assert runtime.calls == 1
+    finally:
+        release.set()
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_worker", [False, True])
+@pytest.mark.parametrize("send_raises", [False, True])
+async def test_lost_completion_receipt_retries_only_for_the_same_worker(changed_worker, send_raises):
+    class LostReceipt(Connection):
+        async def send(self, message):
+            await super().send(message)
+            if message["kind"] == "request.done.ack" and send_raises:
+                raise ConnectionError("completion receipt lost")
+
+    conn = LostReceipt()
+    supervisor = _front(conn)
+    gateway = Gateway()
+    pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, _request(), asyncio.Lock()))
+    await _until(lambda: bool(conn.frames))
+    dispatch_id = conn.frames[0]["dispatch_id"]
+    await supervisor._handle({"kind": KIND_REQUEST_DONE, "generation": 1, "dispatch_id": dispatch_id,
+                              "ok": True, "delivered": True, "completion_ack_required": True,
+                              "worker_instance": "resident-instance"})
+    await pending
+    assert conn.frames[-1]["kind"] == "request.done.ack"
+    assert not gateway.frames
+    restored = Connection()
+    supervisor._conn = supervisor._validated_conn = restored
+    supervisor._peer_generation = 2
+    if changed_worker:
+        supervisor._worker_instance = "replacement-instance"
+    await supervisor._resume_streams(restored)
+    assert restored.frames == ([] if changed_worker else [{
+        "kind": "request.done.ack", "dispatch_id": dispatch_id, "generation": 2,
+        "worker_instance": "resident-instance",
+    }])
+    if not changed_worker:
+        await supervisor._handle({"kind": "request.done.ack", "dispatch_id": dispatch_id,
+                                  "generation": 1, "worker_instance": "resident-instance", "acknowledged": True})
+        assert dispatch_id in supervisor._completion_acks
+        await supervisor._handle({"kind": "request.done.ack", "dispatch_id": dispatch_id,
+                                  "generation": 2, "worker_instance": "resident-instance", "acknowledged": True})
+    assert not supervisor._completion_acks
+    assert not supervisor._streams and not supervisor._pending
 
 
 @pytest.mark.asyncio
@@ -523,21 +797,30 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.parametrize(("finish_offline", "delayed_resume", "uncertain_send"), [
-    (False, False, False), (True, False, False), (True, True, False), (True, False, True),
+@pytest.mark.parametrize(("finish_offline", "delayed_resume", "uncertain_send", "record_churn", "lost_receipt", "credit_stall"), [
+    (False, False, False, False, False, False), (True, False, False, False, False, False),
+    (True, True, False, False, False, False), (True, False, True, False, False, False),
+    (True, False, False, True, False, False), (True, False, False, False, True, False),
+    (True, False, False, False, False, True),
 ])
 async def test_real_worker_resumes_original_stream_once(
-    monkeypatch, tmp_path, ipc_dir, finish_offline, delayed_resume, uncertain_send,
+    monkeypatch, tmp_path, ipc_dir, finish_offline, delayed_resume, uncertain_send, record_churn, lost_receipt,
+    credit_stall, send_busy=False,
 ):
     source = Path(supervisor_module.__file__).resolve().parents[3]
     bootstrap = tmp_path / "bootstrap"
     bootstrap.mkdir()
-    (bootstrap / "sitecustomize.py").write_text(
+    bootstrap_code = (
         "import sys\n"
         "if 'jiuwenswarm.server.worker.main' in getattr(sys, 'orig_argv', []):\n"
         "    from inflight_stream_runtime import configure\n"
-        "    configure()\n", encoding="utf-8",
+        "    configure()\n"
     )
+    if credit_stall:
+        bootstrap_code += ("    from jiuwenswarm.server.ipc import flow_control\n"
+                           "    flow_control._CREDIT_STALL_TIMEOUT = 0.5\n")
+        monkeypatch.setattr(supervisor_module, "_HEARTBEAT_INTERVAL", 0.05)
+    (bootstrap / "sitecustomize.py").write_text(bootstrap_code, encoding="utf-8")
     paths = [str(bootstrap), str(Path(__file__).parent / "fixtures"), str(source)]
     if os.environ.get("PYTHONPATH"):
         paths.append(os.environ["PYTHONPATH"])
@@ -550,6 +833,8 @@ async def test_real_worker_resumes_original_stream_once(
         socket_path=str(ipc_dir / "runtime.pipe"))
     reconnect = asyncio.Event()
     detached = asyncio.Event()
+    consumer_release = asyncio.Event()
+    consumer_paused = asyncio.Event()
     schedule = supervisor._schedule_restart
 
     async def delay_reconnect(reason, *, reason_code="ipc_eof"):
@@ -558,6 +843,42 @@ async def test_real_worker_resumes_original_stream_once(
         return await schedule(reason, reason_code=reason_code)
 
     monkeypatch.setattr(supervisor, "_schedule_restart", delay_reconnect)
+    if credit_stall:
+        handle = supervisor._handle
+
+        async def pause_business_consumer(message, *, received_at=None):
+            if message.get("kind") == KIND_WIRE and (message.get("payload") or {}).get("index") == 5:
+                consumer_paused.set()
+                await consumer_release.wait()
+            await handle(message, received_at=received_at)
+
+        monkeypatch.setattr(supervisor, "_handle", pause_business_consumer)
+    if record_churn:
+        resume = supervisor._resume_streams
+
+        async def inspect_before_resume(conn):
+            for index in range(600):
+                poll = AgentRequest(request_id=f"poll-{index}", channel_id="web", user_id="owner",
+                    session_id="inflight-session", req_method=ReqMethod.SESSION_GET_METADATA, is_stream=False)
+                await conn.send({"kind": KIND_REQUEST, "generation": supervisor._peer_generation,
+                                 "dispatch_id": f"poll-{index}", "payload": dump_agent_request(poll)})
+                await _until(lambda: (tmp_path / "inspections.jsonl").exists()
+                    and len((tmp_path / "inspections.jsonl").read_text("utf-8").splitlines()) > index)
+            await resume(conn)
+
+        monkeypatch.setattr(supervisor, "_resume_streams", inspect_before_resume)
+    receipt_lost = False
+    if lost_receipt:
+        acknowledge = supervisor._ack_completion
+
+        async def lose_first_receipt(conn, dispatch_id, instance):
+            nonlocal receipt_lost
+            if not receipt_lost:
+                receipt_lost = True
+                await conn.close()
+            await acknowledge(conn, dispatch_id, instance)
+
+        monkeypatch.setattr(supervisor, "_ack_completion", lose_first_receipt)
     if delayed_resume:
         resume = supervisor._resume_streams
 
@@ -602,14 +923,28 @@ async def test_real_worker_resumes_original_stream_once(
 
             monkeypatch.setattr(original_conn, "send", uncertain_write)
             monkeypatch.setattr(original_conn, "close", broken_close)
-        frame_count = 600 if delayed_resume else 40
+        frame_count = 600 if delayed_resume or credit_stall else 40
         request = AgentRequest(request_id="original", channel_id="web", user_id="owner",
             session_id="inflight-session", req_method=ReqMethod.CHAT_SEND,
-            params={"query": "run exactly once", "frames": frame_count}, is_stream=True)
+            params={"query": "run exactly once", "frames": frame_count, "send_busy": send_busy}, is_stream=True)
         pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, request, asyncio.Lock()))
         await _until(lambda: sum("index" in frame for frame in gateway.frames) == 5)
         old_generation = supervisor._generation
-        if not uncertain_send:
+        if credit_stall:
+            connection = supervisor._conn
+            (tmp_path / "release-4").touch()
+            await asyncio.wait_for(consumer_paused.wait(), 5)
+            await _until(lambda: (tmp_path / "at-19").exists())
+            (tmp_path / "release-19").touch()
+            await _until(lambda: (tmp_path / "finished").exists())
+            await _until(lambda: connection._reader_error is not None)
+            _received_at, beat = connection.liveness_snapshot()
+            assert beat is not None and beat[0].get("loop_beat_age", 99) < 1.5
+            assert supervisor.worker_pid == pid and not pending.done()
+            consumer_release.set()
+        elif send_busy:
+            (tmp_path / "release-4").touch()
+        elif not uncertain_send:
             await supervisor._conn.close()
         await asyncio.wait_for(detached.wait(), 5)
         # This is the bug's externally visible invariant, before any replay.
@@ -626,17 +961,21 @@ async def test_real_worker_resumes_original_stream_once(
             assert not pending.done()
             (tmp_path / "release-19").touch()
         await asyncio.wait_for(pending, 10)
+        assert not any(frame.get("response_kind") == "e2a.error" for frame in gateway.frames), gateway.frames
+        await _until(lambda: not supervisor._completion_acks)
         assert [frame["index"] for frame in gateway.frames if "index" in frame] == list(range(frame_count))
         assert sum(frame.get("phase") == "final" for frame in gateway.frames) == 1
         assert not any(frame.get("response_kind") == "e2a.error" for frame in gateway.frames)
         executions = (tmp_path / "executions.jsonl").read_text("utf-8").splitlines()
         assert len(executions) == 1
         assert supervisor.worker_pid == pid and supervisor.worker_instance == instance
-        assert supervisor._generation == old_generation + 1
+        assert supervisor._generation == old_generation + (2 if lost_receipt else 1)
+        assert receipt_lost is lost_receipt
         assert psutil.Process(pid).create_time() == created
         assert not supervisor._pending and not supervisor._routes and not supervisor._streams
     finally:
         reconnect.set()
+        consumer_release.set()
         for index in [4, 19]:
             (tmp_path / f"release-{index}").touch()
         if pending is not None and not pending.done():

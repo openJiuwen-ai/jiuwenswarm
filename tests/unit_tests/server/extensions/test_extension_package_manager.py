@@ -45,6 +45,47 @@ def _run(coro):
     return _asyncio.run(coro)
 
 
+def test_marketplace_status_updates_preserve_content_update_time(
+    extension_workspace: Path,
+) -> None:
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=False, source="local", update_time=123
+    )
+
+    catalog.upsert_plugin_marketplace_entry("demo", installed=True, source="local")
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 123
+
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=True, source="local", update_time=456
+    )
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 456
+
+
+def test_marketplace_zero_update_time_stays_unknown(extension_workspace: Path) -> None:
+    catalog.upsert_plugin_marketplace_entry(
+        "demo", installed=True, source="hub", update_time=0
+    )
+    entry = next(e for e in marketplace_entries(PLUGIN_PACKAGES) if e["id"] == "demo")
+    assert entry["update_time"] == 0
+
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "demo"
+    pkg.mkdir(parents=True)
+    (pkg / "manifest.json").write_text(
+        json.dumps(
+            {
+                "package_type": "plugin",
+                "id": "demo",
+                "update_time": 1_700_000_000_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    card = next(card for card in catalog.list_plugin_packages({}) if card["id"] == "demo")
+    assert card["update_time"] == 1_700_000_000_000
+
+
 def test_package_avatar_thumbnail_stays_inside_package(tmp_path: Path) -> None:
     package_dir = tmp_path / "expert"
     package_dir.mkdir()
@@ -67,6 +108,68 @@ def test_package_avatar_thumbnail_rejects_symlink_to_other_directory(tmp_path: P
     Image.new("RGB", (32, 32), "blue").save(image)
     (package_dir / "outside.png").symlink_to(image)
     assert catalog.resolve_package_avatar_thumbnail(package_dir, "outside.png") == ""
+
+
+def test_instruction_as_persona_text_prefers_zh_then_en() -> None:
+    assert catalog._instruction_as_persona_text("plain") == "plain"
+    assert (
+        catalog._instruction_as_persona_text(
+            {"zh": "中文说明", "en": "English instruction"}
+        )
+        == "中文说明"
+    )
+    assert catalog._instruction_as_persona_text({"en": "English only"}) == "English only"
+    assert catalog._instruction_as_persona_text({"zh": "", "en": "fallback"}) == "fallback"
+    assert catalog._instruction_as_persona_text({"fr": "bonjour"}) == "bonjour"
+    assert catalog._instruction_as_persona_text({}) == ""
+    assert catalog._instruction_as_persona_text(None) == ""
+
+
+def test_read_agent_template_persona_prefers_lang_dirs_suffix_then_flat(
+    tmp_path: Path,
+) -> None:
+    """Lock bilingual template persona read: dirs → *.lang.md → flat (skip suffix)."""
+
+    def _pkg(name: str) -> Path:
+        root = tmp_path / name
+        (root / "persona").mkdir(parents=True)
+        return root
+
+    zh_en = _pkg("slot-zh-en")
+    (zh_en / "persona" / "zh").mkdir()
+    (zh_en / "persona" / "en").mkdir()
+    (zh_en / "persona" / "zh" / "a.md").write_text("zh-slot", encoding="utf-8")
+    (zh_en / "persona" / "en" / "b.md").write_text("en-slot", encoding="utf-8")
+    assert catalog._read_agent_template_persona(zh_en) == "zh-slot"
+
+    cn_only = _pkg("slot-cn")
+    (cn_only / "persona" / "cn").mkdir()
+    (cn_only / "persona" / "cn" / "x.md").write_text("cn-slot", encoding="utf-8")
+    assert catalog._read_agent_template_persona(cn_only) == "cn-slot"
+
+    suffix_over_flat = _pkg("suffix-over-flat")
+    (suffix_over_flat / "persona" / "foo.zh.md").write_text(
+        "suffix-zh", encoding="utf-8"
+    )
+    (suffix_over_flat / "persona" / "foo.md").write_text("flat-body", encoding="utf-8")
+    assert catalog._read_agent_template_persona(suffix_over_flat) == "suffix-zh"
+
+    suffix_only = _pkg("suffix-only")
+    (suffix_only / "persona" / "foo.zh.md").write_text("suffix-only", encoding="utf-8")
+    assert catalog._read_agent_template_persona(suffix_only) == "suffix-only"
+
+    flat_only = _pkg("flat-only")
+    (flat_only / "persona" / "name.md").write_text("flat-compat", encoding="utf-8")
+    assert catalog._read_agent_template_persona(flat_only) == "flat-compat"
+
+    bad_then_ok = _pkg("bad-encoding")
+    (bad_then_ok / "persona" / "zh").mkdir()
+    # Lexicographically before readable.md so sorted() hits the bad file first.
+    (bad_then_ok / "persona" / "zh" / "a-bad.md").write_bytes(b"\xff\xfe\x00not-utf8")
+    (bad_then_ok / "persona" / "zh" / "readable.md").write_text(
+        "after-bad", encoding="utf-8"
+    )
+    assert catalog._read_agent_template_persona(bad_then_ok) == "after-bad"
 
 
 def test_normalize_agent_group_display_identity_preserves_binding_and_asset_id():
@@ -725,9 +828,13 @@ class TestAgentGroupLifecycle:
             "delivery-review-team", "agents/leader/manifest.json"
         )["content"]
         content = catalog.read_agent_group_file(
-            "delivery-review-team", "agents/leader/AGENT.md"
+            "delivery-review-team", "agents/leader/AGENT.zh.md"
         )
         assert "专家团 Leader" in content["content"]
+        en_content = catalog.read_agent_group_file(
+            "delivery-review-team", "agents/leader/AGENT.en.md"
+        )
+        assert "expert-group Leader" in en_content["content"]
         json_preview = json.loads(
             catalog.read_agent_group_file(
                 "delivery-review-team", "sensitive.json"
@@ -933,6 +1040,98 @@ class TestAgentGroupLifecycle:
             / "local"
             / "another-delivery-review-team"
         ).exists()
+
+    def test_create_keeps_leader_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+        leader_src = catalog.resolve_agent_template_dir("planning-expert")
+        assert leader_src is not None
+        (leader_src / "AGENT.zh.md").write_text("# 已有中文规则\n", encoding="utf-8")
+        (leader_src / "AGENT.en.md").write_text("# Existing English rules\n", encoding="utf-8")
+
+        catalog.create_agent_group(
+            {
+                "id": "bilingual-leader-team",
+                "name": "双语 Leader 专家团",
+                "description": "保留模板分语种 AGENT 规则。",
+                "persona": "先独立分析，再汇总结论。",
+                "leaderId": "planning-expert",
+                "memberIds": ["review-expert"],
+                "skills": [],
+            }
+        )
+        leader_dir = (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "bilingual-leader-team"
+            / "agents"
+            / "leader"
+        )
+        assert (leader_dir / "AGENT.zh.md").is_file()
+        assert (leader_dir / "AGENT.en.md").is_file()
+        assert not (leader_dir / "AGENT.md").exists()
+
+    def test_create_seeds_bilingual_agent_rules_when_leader_has_none(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+
+        catalog.create_agent_group(
+            {
+                "id": "seed-bilingual-rules-team",
+                "name": "默认双语规则专家团",
+                "description": "无模板规则时写入 AGENT.zh/en.md。",
+                "persona": "先独立分析，再汇总结论。",
+                "leaderId": "planning-expert",
+                "memberIds": ["review-expert"],
+                "skills": [],
+            }
+        )
+        leader_dir = (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "seed-bilingual-rules-team"
+            / "agents"
+            / "leader"
+        )
+        assert (leader_dir / "AGENT.zh.md").is_file()
+        assert (leader_dir / "AGENT.en.md").is_file()
+        assert not (leader_dir / "AGENT.md").exists()
+        zh_text = (leader_dir / "AGENT.zh.md").read_text(encoding="utf-8")
+        en_text = (leader_dir / "AGENT.en.md").read_text(encoding="utf-8")
+        assert "专家团 Leader" in zh_text
+        assert "expert-group Leader" in en_text
+
+    def test_create_rejects_member_with_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+        member_src = catalog.resolve_agent_template_dir("review-expert")
+        assert member_src is not None
+        (member_src / "AGENT.zh.md").write_text("# 成员不应有规则\n", encoding="utf-8")
+
+        with pytest.raises(catalog.AgentGroupPackageError) as exc_info:
+            catalog.create_agent_group(
+                {
+                    "id": "member-agent-md-team",
+                    "name": "非法成员专家团",
+                    "description": "成员带 AGENT 规则应失败。",
+                    "persona": "先独立分析，再汇总结论。",
+                    "leaderId": "planning-expert",
+                    "memberIds": ["review-expert"],
+                    "skills": [],
+                }
+            )
+        assert exc_info.value.code == "AGENT_GROUP_MEMBER_AGENT_MD"
+        assert "AGENT.*.md" in str(exc_info.value)
 
     def test_import_valid_group_installs_local_group(
         self, extension_workspace: Path, tmp_path: Path
@@ -1439,7 +1638,7 @@ class TestCreateInstallUninstall:
         entry = next(e for e in marketplace_entries(kind) if e["id"] == "mine")
         assert entry["installed"] is False
         assert entry["source"] == "local"
-        assert set(entry) == {"id", "source", "installed"}
+        assert set(entry) == {"id", "source", "installed", "updated_at_ns", "update_time"}
         assert "mcps" not in manifest
 
     @pytest.mark.parametrize("kind", _KINDS)
@@ -1484,7 +1683,8 @@ class TestCreateInstallUninstall:
         )
         pkg = extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "mine"
         manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
-        assert manifest["name"] == "N"
+        # name 是包标识（与目录名一致），显示名只写 display_name
+        assert manifest["name"] == "mine"
         assert manifest["display_name"] == {"zh": "N", "en": "N"}
         assert manifest["tags"] == [
             {"zh": "产品研发", "en": "Product Development"},
@@ -1746,6 +1946,25 @@ def _write_src_zip(root: Path, kind: str, package_id: str) -> Path:
     return zip_path
 
 
+def _write_plugin_zip_with_mcps(
+    root: Path, package_id: str, mcps: list
+) -> Path:
+    manifest = {"package_type": "plugin", "id": package_id, "mcps": mcps}
+    zip_path = root / f"{package_id}.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(f"{package_id}/manifest.json", json.dumps(manifest))
+        archive.writestr(f"{package_id}/README.md", "Connector plugin.")
+    return zip_path
+
+
+def _write_plugin_zip_with_connector(
+    root: Path, package_id: str, connector: str
+) -> Path:
+    return _write_plugin_zip_with_mcps(
+        root, package_id, [{"connector": connector}]
+    )
+
+
 @pytest.mark.parametrize("provider_name", ["gemini", "dsh"])
 def test_install_imported_expert_lists_only_supported_providers(
     extension_workspace: Path, tmp_path: Path, provider_name: str
@@ -1881,6 +2100,288 @@ class TestImportLocal:
         assert entry["installed"] is False
         assert entry["source"] == "local"
 
+    def test_import_dir_uses_package_id_over_legacy_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 旧版本把显示名写进 manifest.name；包根目录仍是原包 ID。导入按
+        # 目录名落库，避免标识漂移到显示名（显示名可能含非法路径字符）。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-legacy-2f9a")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "示例: 专家"
+        manifest["display_name"] = {"zh": "示例: 专家", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-legacy-2f9a"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-legacy-2f9a"
+        )
+        installed_manifest = json.loads(
+            (dest / "manifest.json").read_text(encoding="utf-8")
+        )
+        # 落库后 manifest.name 与目录、市场 id 一致；显示名保持原值
+        assert installed_manifest["name"] == "expert-legacy-2f9a"
+        assert installed_manifest["display_name"] == {
+            "zh": "示例: 专家",
+            "en": "Demo Expert",
+        }
+        entry = next(
+            e
+            for e in marketplace_entries(AGENT_TEMPLATES)
+            if e["id"] == "expert-legacy-2f9a"
+        )
+        assert entry["installed"] is False
+        assert entry["source"] == "local"
+
+    def test_import_zip_uses_archive_root_id_over_legacy_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-zip-1a2b")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "示例: 专家"
+        manifest["display_name"] = {"zh": "示例: 专家", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+        zip_path = tmp_path / "export.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            for path in src.rglob("*"):
+                if path.is_file():
+                    zf.write(path, Path(src.name) / path.relative_to(src))
+
+        result = catalog.import_agent_template({"path": str(zip_path)})
+
+        assert result == {"id": "expert-zip-1a2b"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-zip-1a2b"
+        )
+        installed_manifest = json.loads(
+            (dest / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert installed_manifest["name"] == "expert-zip-1a2b"
+        assert installed_manifest["display_name"] == {
+            "zh": "示例: 专家",
+            "en": "Demo Expert",
+        }
+
+    @pytest.mark.parametrize(
+        "display_name",
+        [
+            None,
+            "",
+            {},
+            {"zh": "", "en": ""},
+            {"zh": None},
+            {"zh": "   "},
+            {"en": " "},
+        ],
+        ids=[
+            "missing",
+            "empty-string",
+            "empty-dict",
+            "blank-both",
+            "null-zh",
+            "blank-zh",
+            "blank-en",
+        ],
+    )
+    def test_import_preserves_legacy_name_as_display_name_when_unusable(
+        self, extension_workspace: Path, tmp_path: Path, display_name: object
+    ) -> None:
+        # 旧包没有可用 display_name 时，manifest.name 是唯一可读标签；
+        # 同步包 ID 后把它保留为显示名，避免界面退化为内部目录名。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-label-3c4d")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "旧显示名"
+        if display_name is None:
+            manifest.pop("display_name", None)
+        else:
+            manifest["display_name"] = display_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-label-3c4d"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-label-3c4d"
+            / "manifest.json"
+        )
+        installed_manifest = json.loads(dest.read_text(encoding="utf-8"))
+        assert installed_manifest["name"] == "expert-label-3c4d"
+        assert installed_manifest["display_name"] == {
+            "zh": "旧显示名",
+            "en": "旧显示名",
+        }
+
+    def test_import_keeps_partially_usable_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 任一语言有可用文本时保持原显示名，不被旧 name 覆盖。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-label-5e6f")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "旧显示名"
+        manifest["display_name"] = {"zh": "", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-label-5e6f"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-label-5e6f"
+            / "manifest.json"
+        )
+        installed_manifest = json.loads(dest.read_text(encoding="utf-8"))
+        assert installed_manifest["name"] == "expert-label-5e6f"
+        assert installed_manifest["display_name"] == {
+            "zh": "",
+            "en": "Demo Expert",
+        }
+
+    @pytest.mark.parametrize("manifest_name", ["", None, 3], ids=["empty", "null", "number"])
+    def test_import_rejects_unusable_manifest_name_even_with_directory_id(
+        self, extension_workspace: Path, tmp_path: Path, manifest_name: object
+    ) -> None:
+        # 目录名可作为落库 ID 时，manifest.name 仍须是非空字符串；
+        # 其余路径形态由后续改写消除，不再作为拒绝条件。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-safe")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = manifest_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        with pytest.raises(ValueError):
+            catalog.import_agent_template({"path": str(src)})
+
+        local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
+        assert not (local_root / "expert-safe").exists()
+        assert marketplace_entries(AGENT_TEMPLATES) == []
+
+    @pytest.mark.parametrize(
+        "legacy_name", ["前端/后端 专家", ".NET 专家", ".."]
+    )
+    def test_import_accepts_legacy_display_name_with_path_characters(
+        self, extension_workspace: Path, tmp_path: Path, legacy_name: str
+    ) -> None:
+        # 旧包 name 存的是显示名，斜杠、点开头等字符合法但不可作目录名；
+        # 有合法包根目录时按目录名落库并改写 name，不应被旧标签卡住。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-legacy-7a8b")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = legacy_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-legacy-7a8b"}
+        installed_manifest = json.loads(
+            (
+                extension_workspace
+                / "plugins"
+                / AGENT_TEMPLATES
+                / "local"
+                / "expert-legacy-7a8b"
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert installed_manifest["name"] == "expert-legacy-7a8b"
+        assert installed_manifest["display_name"] == {
+            "zh": legacy_name,
+            "en": legacy_name,
+        }
+
+    def test_import_flat_zip_falls_back_to_manifest_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 无包根目录的扁平压缩包没有可用目录名，仍按 manifest.name 落库。
+        zip_path = tmp_path / "flat.zip"
+        manifest = {
+            "package_type": "agent_template",
+            "name": "flat-expert",
+            "description": "Imported expert package.",
+            "persona": {"dir": "./persona"},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("README.md", "Flat package.")
+            zf.writestr("persona/flat-expert.md", "# Persona")
+
+        result = catalog.import_agent_template({"path": str(zip_path)})
+
+        assert result == {"id": "flat-expert"}
+        dest = (
+            extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "flat-expert"
+        )
+        assert (dest / "manifest.json").is_file()
+
+    def test_create_export_import_roundtrip_keeps_package_id(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "expert-7c31",
+                "name": "示例专家",
+                "description": "D",
+                "persona": "P",
+                "skills": [],
+            }
+        )
+        pkg = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-7c31"
+        )
+        manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["name"] == "expert-7c31"
+        assert manifest["display_name"] == {"zh": "示例专家", "en": "示例专家"}
+
+        # 模拟导出：zip 根目录为包 ID，导入时不得退化为显示名
+        exported = tmp_path / "expert-7c31"
+        shutil.copytree(pkg, exported)
+        (exported / "README.md").write_text("# 示例专家\n", encoding="utf-8")
+        catalog.delete_agent_template({"id": "expert-7c31"})
+
+        result = catalog.import_agent_template({"path": str(exported)})
+
+        assert result == {"id": "expert-7c31"}
+        imported = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-7c31"
+        )
+        assert (imported / "manifest.json").is_file()
+        card = catalog.show_agent_template("expert-7c31")
+        assert card is not None
+        assert card["displayName"] == {"zh": "示例专家", "en": "示例专家"}
+
     @pytest.mark.parametrize("kind", _KINDS)
     def test_import_rejects_existing_id(
         self, extension_workspace: Path, tmp_path: Path, kind: str
@@ -1936,6 +2437,152 @@ class TestImportLocal:
         dest = extension_workspace / "plugins" / kind / "local"
         assert not dest.exists() or not any(dest.iterdir())
         assert marketplace_entries(kind) == []
+
+    def test_import_rolls_back_when_a_connector_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def missing(name: str, **_kwargs) -> dict:
+            raise HubNotFoundError(f"mcp '{name}' not found")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", missing)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-ghost", "ghost-mcp")
+
+        with pytest.raises(ValueError, match="mcp 'ghost-mcp' not found"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-ghost"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "needs-ghost" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_a_package_whose_connector_resolves_on_the_hub(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def found(name: str, **_kwargs) -> dict:
+            return {"name": name, "source": "hub"}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", found)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-hub", "hub-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-hub"}
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-hub"
+        assert dest.is_dir()
+        entry = next(
+            entry for entry in marketplace_entries(PLUGIN_PACKAGES) if entry["id"] == "needs-hub"
+        )
+        assert entry["installed"] is False
+
+    def test_import_trusts_a_connector_known_to_the_local_registry(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def unexpected(name: str, **_kwargs) -> dict:
+            raise AssertionError(f"hub must not be queried for {name}")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: {"name": name})
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", unexpected)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-local", "local-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-local"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-local"
+        ).is_dir()
+
+    def test_import_survives_an_unavailable_connector_catalog(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def broken(name: str, **_kwargs) -> dict:
+            raise RuntimeError("hub unreachable")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", broken)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-offline", "offline-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-offline"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-offline"
+        ).is_dir()
+
+    def test_import_rolls_back_when_connector_entries_are_malformed(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        zip_path = _write_plugin_zip_with_mcps(
+            tmp_path, "bad-connector", [{"connector": 123}]
+        )
+
+        with pytest.raises(ValueError, match="connector entry must be"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "bad-connector"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "bad-connector" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_the_package_when_the_hub_probe_times_out(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def slow(name: str, **_kwargs) -> dict:
+            await _asyncio.sleep(0.2)
+            return {"name": name}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", slow)
+        monkeypatch.setattr(catalog, "_CONNECTOR_PROBE_BUDGET_S", 0.05)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "slow-hub", "slow-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "slow-hub"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "slow-hub"
+        ).is_dir()
+
+    def test_import_rolls_back_when_the_probe_is_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def cancelled(name: str, **_kwargs) -> dict:
+            raise _asyncio.CancelledError
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", cancelled)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "cancelled-probe", "some-mcp")
+
+        with pytest.raises(_asyncio.CancelledError):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "cancelled-probe"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "cancelled-probe" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
 
     def test_import_rejects_missing_persona(
         self, extension_workspace: Path, tmp_path: Path
@@ -2015,9 +2662,10 @@ class TestAgentTemplateNameUniqueness:
     def test_import_rejects_exported_copy_of_created_package(
         self, extension_workspace: Path, tmp_path: Path
     ) -> None:
-        # Created packages live under a uuid-suffixed directory id while the
-        # exported copy imports under its clean manifest name, so only the
-        # display-name check can catch the duplicate.
+        # Created packages live under a uuid-suffixed directory id. A copy
+        # exported by an older version carries the display name in ``name``
+        # and a different root directory, so only the display-name check can
+        # catch the duplicate.
         seed_package(
             extension_workspace,
             AGENT_TEMPLATES,
@@ -2028,13 +2676,19 @@ class TestAgentTemplateNameUniqueness:
                 "persona": {"dir": "./persona"},
             },
         )
-        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "demo-expert")
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "demo-expert-copy")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "demo-expert"
+        manifest["display_name"] = {"zh": "demo-expert", "en": "demo-expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
 
         with pytest.raises(ValueError, match="already exists in local: demo-expert"):
             catalog.import_agent_template({"path": str(src)})
 
         local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
-        assert not (local_root / "demo-expert").exists()
+        assert not (local_root / "demo-expert-copy").exists()
         assert (local_root / "demo-expert-9f1c2ab4" / "manifest.json").is_file()
         assert marketplace_entries(AGENT_TEMPLATES) == []
 
@@ -2169,7 +2823,8 @@ class TestAgentTemplateNameUniqueness:
                 / "manifest.json"
             ).read_text(encoding="utf-8")
         )
-        assert manifest["name"] == "Demo-Expert"
+        assert manifest["name"] == "demo-expert"
+        assert manifest["display_name"] == {"zh": "Demo-Expert", "en": "Demo-Expert"}
         assert manifest["description"] == "D2"
 
     def test_update_allows_unchanged_name_despite_legacy_duplicate(
@@ -2450,6 +3105,51 @@ class TestListShowAndFileRead:
         assert group_card["teamCompatible"] == {"leader": True, "member": True}
         assert len(calls) == 1
 
+    def test_agent_template_team_compatibility_recognizes_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "bilingual-leader",
+                "name": "bilingual-leader",
+                "description": "leader rules compatibility",
+                "persona": "# bilingual-leader\n",
+                "skills": [],
+            }
+        )
+        pkg = catalog.resolve_agent_template_dir("bilingual-leader")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": True}
+
+        (pkg / "AGENT.zh.md").write_text("# leader rules\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
+
+    def test_agent_template_team_compatibility_recognizes_cased_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "cased-agent-rules",
+                "name": "cased-agent-rules",
+                "description": "case-insensitive AGENT.*.md",
+                "persona": "# cased-agent-rules\n",
+                "skills": [],
+            }
+        )
+        pkg = catalog.resolve_agent_template_dir("cased-agent-rules")
+        (pkg / "AGENT.ZH.md").write_text("# UPPER zh\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
+        (pkg / "AGENT.ZH.md").unlink()
+        (pkg / "AGENT.En.md").write_text("# Mixed en\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
+
     def test_show_pending_connectors_and_resources_shelf(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extension_workspace: Path
     ) -> None:
@@ -2544,7 +3244,8 @@ class TestUpdateAndDeleteAgentTemplate:
             }
         )
         manifest = self._manifest(extension_workspace, "mine")
-        assert manifest["name"] == "New Name"
+        # 包标识保持目录名不变，改名只更新显示名
+        assert manifest["name"] == "mine"
         assert manifest["description"] == "New description"
         assert manifest["display_name"] == {"zh": "New Name", "en": "New Name"}
         persona = (

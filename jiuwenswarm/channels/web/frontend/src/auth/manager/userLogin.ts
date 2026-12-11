@@ -1,5 +1,7 @@
 import { managerAuthenticatedFetch, setManagerTokens } from './authSession';
 
+import { beginFederatedSession } from './federationExpiry';
+
 export interface FederationConnection {
   connection_id: string;
   name: string;
@@ -18,6 +20,7 @@ export interface FederationConfiguration {
 interface TokenBundle {
   access_token: string;
   refresh_token: string;
+  federation_expires_at?: number;
   federation?: { connection_id: string; user_id: string; access_token: string; token_type: string };
 }
 
@@ -37,9 +40,33 @@ function json(body: unknown, authorization?: string): RequestInit {
   };
 }
 
-function saveSession(bundle: TokenBundle): void {
+function saveSession(bundle: TokenBundle, externalToken?: string): void {
+  beginFederatedSession(externalToken || bundle.federation?.access_token, bundle.federation_expires_at);
   setManagerTokens(bundle.access_token, bundle.refresh_token);
   setFederationToken(bundle.federation);
+}
+
+export function getValidFederationToken(): TokenBundle['federation'] {
+  if (typeof localStorage === 'undefined') return undefined;
+  try {
+    const token = JSON.parse(localStorage.getItem('openjiuwen_federation') || 'null');
+    if (
+      token?.token_type?.toLowerCase() === 'bearer' &&
+      typeof token.connection_id === 'string' &&
+      typeof token.user_id === 'string' &&
+      typeof token.access_token === 'string' &&
+      token.access_token
+    ) {
+      // This check only avoids sending expired tokens. Gateway verifies the session binding.
+      const parts = token.access_token.split('.');
+      if (parts.length !== 3) return undefined;
+      const { exp } = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (typeof exp === 'number' && Number.isFinite(exp) && exp > Date.now() / 1000) return token;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function setFederationToken(token?: TokenBundle['federation']): void {
@@ -69,7 +96,7 @@ export const AuthApi = {
     saveSession(await request<TokenBundle>(
       `/federation/${encodeURIComponent(connectionId)}/token-login?surface=user`,
       json({}, `Bearer ${token}`),
-    ));
+    ), token);
   },
   async exchangeFederationCode(code: string): Promise<void> {
     saveSession(await request<TokenBundle>('/federation/exchange?surface=user', json({ code })));

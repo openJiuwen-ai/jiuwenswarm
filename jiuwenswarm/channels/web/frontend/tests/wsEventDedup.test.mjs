@@ -6,6 +6,26 @@ import { makeEventDedupKey } from '../node_modules/.cache/ws-event-dedup/utils/w
 const session = 'web_sess_1';
 const requestId = 'req_msr7rhfm_290';
 
+test('distinct Team idle frames on one request do not suppress each other', () => {
+  const idle = {
+    session_id: session,
+    event_type: 'chat.processing_status',
+    request_id: requestId,
+    is_processing: false,
+    is_complete: true,
+    runtime_event: { worker_instance: 'worker', sequence: 10 },
+  };
+  const completed = { ...idle, rid: 1, runtime_event: { worker_instance: 'worker', sequence: 11 } };
+  assert.notEqual(
+    makeEventDedupKey('chat.processing_status', idle),
+    makeEventDedupKey('chat.processing_status', completed),
+  );
+  assert.equal(
+    makeEventDedupKey('chat.processing_status', completed),
+    makeEventDedupKey('chat.processing_status', { ...completed, timestamp: 'later delivery' }),
+  );
+});
+
 const modelRetryNotice = {
   session_id: session,
   event_type: 'chat.notice',
@@ -350,6 +370,21 @@ test('chat.file with the same request_id and overlapping files dedups by file id
     files: [{ name: 'qa-red.txt', size: 7, path: '/ws/qa-red.txt' }],
   });
   assert.equal(first, second);
+});
+
+test('history segments and lifecycle frame identities both survive deduplication', () => {
+  const frame = { session_id: session, request_id: requestId, event_type: 'chat.final',
+    segment_id: 'segment-A', runtime_event: { worker_instance: 'worker', sequence: 10 } };
+  const key = makeEventDedupKey('chat.final', frame);
+  assert.equal(key, makeEventDedupKey('chat.final', { ...frame }));
+  assert.notEqual(key, makeEventDedupKey('chat.final', { ...frame, segment_id: 'segment-B' }));
+  assert.notEqual(key, makeEventDedupKey('chat.final', {
+    ...frame, runtime_event: { worker_instance: 'worker', sequence: 11 },
+  }));
+  const idle = { ...frame, event_type: 'chat.processing_status', is_processing: false };
+  assert.notEqual(makeEventDedupKey('chat.processing_status', idle), makeEventDedupKey('chat.processing_status', {
+    ...idle, runtime_event: { worker_instance: 'worker', sequence: 11 },
+  }));
 });
 
 test('chat.file different file sets in one request stay distinct', () => {

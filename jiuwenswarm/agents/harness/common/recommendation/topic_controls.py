@@ -345,6 +345,19 @@ def _unusable_reason(entry: dict[str, Any]) -> str | None:
     return None
 
 
+def _runtime_config() -> dict[str, Any]:
+    """企业本轮快照优先，否则进程 yaml。选题模型必须和开关读同一份。"""
+
+    from jiuwenswarm.common.recommendation_config_source import (
+        get_current_recommendation_config,
+    )
+
+    snapshot = get_current_recommendation_config()
+    if isinstance(snapshot, dict):
+        return snapshot
+    return get_config() or {}
+
+
 def _chosen_entry(config: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return only the explicitly chosen entry, never an implicit chat model."""
     section = config.get("recommendation")
@@ -372,13 +385,14 @@ def recommendation_model_options(auth_session: str | None) -> dict[str, Any]:
             "selected_model": dedicated_name,
             "model_options": [],
         }
-    section = get_config().get("recommendation") or {}
+    config = _runtime_config()
+    section = config.get("recommendation") or {}
     model_id = str(section.get("model") or "").strip() if isinstance(section, dict) else ""
     if model_id in ("", FOLLOW_MAIN_MODEL):
         model_id = ""
     elif not any(
         str(entry.get("model_id") or "") == model_id
-        for entry in get_default_models(get_config())
+        for entry in get_default_models(config)
     ):
         # Stale binding: not selected and not inherited as a chat model.
         model_id = ""
@@ -413,7 +427,7 @@ def save_recommendation_model(model: str) -> bool:
 
 def recommendation_model_configuration(*, include_api_key: bool = False) -> dict[str, Any]:
     """Return dedicated configuration, optionally including the key for editing."""
-    section = get_config().get("recommendation") or {}
+    section = _runtime_config().get("recommendation") or {}
     stored = section.get("model_config") if isinstance(section, dict) else None
     if not isinstance(stored, dict):
         return {}
@@ -479,7 +493,8 @@ def recommendation_model_config(environ: Any = None) -> ArkBackgroundConfig | No
     override = ArkBackgroundConfig.from_environ(environ)
     if override is not None:
         return override
-    config = get_config()
+    # 企业路径：快照里已有模板 model id + 合并后的模型表；勿再读裸 yaml。
+    config = _runtime_config()
     section = config.get("recommendation") or {}
     dedicated = section.get("model_config") if isinstance(section, dict) else None
     if isinstance(dedicated, dict):

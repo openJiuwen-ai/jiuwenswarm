@@ -52,6 +52,7 @@ const { useChatStore, useSessionStore, usePlanStore } = await import('../node_mo
 const { default: i18n } = await import('../node_modules/.cache/permission-answer-transport/i18n/index.js');
 const { webClient } = await import('../node_modules/.cache/permission-answer-transport/services/webClient.js');
 const { evaluatePlanToggle, resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } = await import('../node_modules/.cache/permission-answer-transport/features/planMode/planModeGate.js');
+const { InlineQuestionCard } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/InlineQuestionCard.js');
 const sessionId = 'permission-transport';
 
 test('only enterprise cards display literal matched rules in both languages', async () => {
@@ -96,6 +97,9 @@ async function mounted(run, content = null) {
     observed.api = useWebSocket({ activeSessionId: sessionId, onError: (error) => observed.errors.push(error) });
     const pending = useChatStore((state) => state.runtimes[sessionId]?.pendingQuestions[0]);
     if (content) return content;
+    if (pending?.skill_approval_card) return createElement(InlineQuestionCard, {
+      onSubmit: (...args) => observed.api.sendUserAnswer(sessionId, ...args),
+    });
     const Prompt = pending?.request_id?.startsWith('symphony_experience_') ? InteractionPrompt : AuthorizationPrompt;
     return pending ? createElement(Prompt, {
       pending,
@@ -124,6 +128,164 @@ const deliver = async (socket, value) => act(async () => socket.receive({ type: 
 const respond = async (socket, request, ok = true) => act(async () => socket.receive({ type: 'res', id: request.id, ok, payload: { accepted: ok } }));
 const runtimeAck = async (socket, id) => act(async () => socket.receive({ type: 'event', event: 'runtime.accepted', payload: { request_id: id, accepted: true } }));
 
+for (const [mode, code] of [
+  ['agent', 'permission_card_expired'],
+  ['team', 'permission_card_expired'],
+  ['team', 'team_permission_card_not_found'],
+]) {
+  test(`a stale ${mode} permission click with ${code} retires only the submitted card`, async () => mounted(async ({ socket, observed }) => {
+    useSessionStore.getState().setMode(sessionId, mode);
+    const stale = 'previously-answered';
+    const next = 'still-pending';
+    for (const id of [stale, next]) {
+      await deliver(socket, { ...payload([question({ card_id: id })]), request_id: id });
+    }
+    const runtime = () => useChatStore.getState().getRuntime(sessionId);
+    const cardIds = () => runtime().pendingQuestions.map(item => item.request_id);
+    const staleError = (rpcId) => act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+      session_id: sessionId, request_id: rpcId, code,
+      error: code, output_suppressed: true, team_permission_answer_failed: true,
+    } }));
+    const click = async () => {
+      await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+      return socket.requests.at(-1);
+    };
+    await staleError('other-page-rpc');
+    assert.deepEqual(cardIds(), [stale, next]);
+    const submitted = await click();
+    await staleError(submitted.id);
+    assert.deepEqual(cardIds(), [next]);
+    assert.deepEqual(observed.results, [false]);
+    assert.deepEqual(observed.errors, []);
+    assert.equal(runtime().messages.some(item => item.content.includes(code)), false);
+
+    // An ordinary delivery failure keeps the next card actionable.
+    const failed = await click();
+    await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+      session_id: sessionId, request_id: failed.id, code: 'team_permission_delivery_failed', error: 'Delivery failed',
+    } }));
+    assert.deepEqual(cardIds(), [next]);
+    assert.deepEqual(observed.results, [false, false]);
+    assert.ok(observed.errors.includes('Delivery failed'));
+    const valid = await click();
+    await runtimeAck(socket, valid.id);
+    assert.deepEqual(cardIds(), []);
+    assert.deepEqual(observed.results, [false, false, true]);
+  }));
+}
+
+async function expireCardWhileProcessing(socket) {
+  const cardId = 'old-turn-card';
+  await act(async () => useChatStore.getState().setProcessing(sessionId, true));
+  await deliver(socket, { ...payload([question({ card_id: cardId })]), request_id: cardId });
+  await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+  const answer = socket.requests.at(-1);
+  await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+    session_id: sessionId, request_id: answer.id, code: 'permission_card_expired',
+    error: 'permission_card_expired', output_suppressed: true,
+  } }));
+  const metadata = socket.requests.at(-1);
+  assert.equal(metadata.method, 'session.get_metadata');
+  assert.equal(metadata.params.runtime_resume, undefined);
+  assert.equal(prompt(), null);
+  assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
+  return metadata;
+}
+
+for (const [scenario, snapshot, newTurn, remainsBusy] of [
+  ['idle Worker', { is_processing: false }, false, false],
+  ['active Worker', { is_processing: true, worker_instance: 'active' }, false, true],
+  ['pending recovery', { recovery_pending: true, is_processing: false }, false, true],
+  ['newer turn', { is_processing: false }, true, true],
+]) {
+  test(`expired single-agent card reconciles processing for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const metadata = await expireCardWhileProcessing(socket);
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive({
+      type: 'res', id: metadata.id, ok: true, payload: { runtime: snapshot },
+    }));
+    assert.equal(socket.requests.at(-1), metadata);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, remainsBusy);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, snapshot, newTurn, secondError] of [
+  ['idle Worker', { is_processing: false }, false, false],
+  ['active Worker', { is_processing: true }, false, false],
+  ['pending recovery', { is_processing: false, recovery_pending: true }, false, false],
+  ['newer turn', { is_processing: false }, true, false],
+  ['another timeout', undefined, false, true],
+]) {
+  test(`a timed-out expired-card status check retries once for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const first = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out',
+    }));
+    assert.equal(socket.requests.length, count + 1);
+    const retry = socket.requests.at(-1);
+    assert.notEqual(retry.id, first.id);
+    assert.equal(retry.method, first.method);
+    assert.deepEqual(retry.params, first.params);
+
+    // A timed-out response must not settle the turn while the retry is pending.
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: true, payload: { runtime: { is_processing: false } },
+    }));
+    const runtime = () => useChatStore.getState().getRuntime(sessionId);
+    assert.equal(runtime().foregroundIsProcessing, true);
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive(secondError
+      ? { type: 'res', id: retry.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out' }
+      : { type: 'res', id: retry.id, ok: true, payload: { runtime: snapshot } }));
+    assert.equal(socket.requests.length, count + 1);
+    assert.equal(runtime().foregroundIsProcessing, scenario !== 'idle Worker');
+    assert.equal(prompt(), null);
+    assert.deepEqual(observed.results, [false]);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, code, newTurn] of [
+  ['a permanent error', 'PERMISSION_DENIED', false],
+  ['a timeout after the turn changed', 'REQUEST_TIMEOUT', true],
+]) {
+  test(`an expired-card status check does not retry after ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const metadata = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive({ type: 'res', id: metadata.id, ok: false, code, error: scenario }));
+    assert.equal(socket.requests.length, count);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+test('an expiration receipt keeps a newer interrupt using the same card alias', async () => mounted(async ({ socket, observed }) => {
+  const card = { ...payload([question({ card_id: 'same-card' })]), request_id: 'same-card' };
+  await deliver(socket, { ...card, interrupt_id: 'old-interrupt' });
+  await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+  const submitted = socket.requests.at(-1);
+  await act(async () => useChatStore.getState().enqueuePendingQuestion(sessionId, {
+    ...card, interruptId: 'replacement-interrupt',
+  }));
+  await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+    session_id: sessionId, request_id: submitted.id, code: 'permission_card_expired',
+    error: 'permission_card_expired', output_suppressed: true,
+  } }));
+  const pending = useChatStore.getState().getRuntime(sessionId).pendingQuestions;
+  assert.deepEqual(pending.map(item => item.interruptId), ['replacement-interrupt']);
+  assert.deepEqual(observed.results, [false]);
+  assert.deepEqual(observed.errors, []);
+}));
+
 for (const callId of ['call_A', 'c'.repeat(129), 'c'.repeat(512)]) {
   test(`equal call identity (${callId.length}) preserves submission and exact ACK matching`, async () => mounted(async ({ socket, observed }) => {
     await deliver(socket, { ...payload([question({ card_id: callId })]), request_id: callId });
@@ -144,6 +306,27 @@ for (const callId of ['call_A', 'c'.repeat(129), 'c'.repeat(512)]) {
 const assertPlanToggleAllowed = (allowed) => {
   for (const next of [false, true]) assert.equal(evaluatePlanToggle(sessionId, next).ok, allowed);
 };
+
+for (const action of ['approve_once', 'approve_session', 'continue_without_overlay']) {
+  test(`Skill approval ${action}: live payload → card → existing answer transport`, async () => mounted(async ({ socket }) => {
+    const card = {
+      kind: 'skill_approval', schema_version: 1, skill_name: 'probe', source: 'builtin',
+      version: '1', trust: 'builtin', permissions_hash: 'hash', agent_scope_id: 'main',
+      diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+      actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
+    };
+    await deliver(socket, { ...payload(), skill_approval_card: card, interrupt_id: 'intr_skill' });
+    assert.ok(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'));
+    assert.equal(prompt(), null, 'Skill gate must not render a second ordinary permission card');
+    await act(async () => document.querySelector(`[data-testid="chat-panel-skill-approval-${action}"]`).click());
+    const request = socket.requests.findLast((item) => item.method === 'chat.send');
+    assert.equal(request.params.answers[0].action, action);
+    assert.equal(request.params.interrupt_id, 'intr_skill');
+    assert.equal(request.params.source, 'permission_interrupt');
+    await respond(socket, request);
+    assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+  }));
+}
 
 for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
   test(`legacy ${count}-question ${action}: actual event → prompt → hook → res consumes pending`, async () => mounted(async ({ socket, observed }) => {
@@ -168,6 +351,36 @@ for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
     assert.deepEqual(observed.errors, []);
   }));
 }
+
+test('child Skill approval answers its Future, not a new chat turn', async () => mounted(async ({ socket }) => {
+  const card = {
+    kind: 'skill_approval', schema_version: 1, skill_name: 'child-probe', source: 'installed',
+    trust: 'other', permissions_hash: 'hash', agent_scope_id: 'child-1',
+    diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+    actions: ['approve_once', 'continue_without_overlay'],
+  };
+  await deliver(socket, { ...payload(), request_id: 'subagent_skill_load_1',
+    source: 'subagent_skill_load', skill_approval_card: card });
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-approve_session"]'), null);
+  await act(async () => document.querySelector('[data-testid="chat-panel-skill-approval-approve_once"]').click());
+  const request = socket.requests.findLast((item) => item.method === 'chat.user_answer');
+  assert.equal(request.params.source, 'subagent_skill_load');
+  assert.equal(request.params.answers[0].action, 'approve_once');
+  assert.equal(socket.requests.some((item) => item.method === 'chat.send'), false);
+  await respond(socket, request);
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+}));
+
+test('child expiry consumes only the matching request and source', async () => mounted(async ({ socket }) => {
+  await deliver(socket, { ...payload(), request_id: 'subagent_tool_permission_1', source: 'subagent_tool_permission' });
+  const expiry = { type: 'event', event: 'chat.ask_user_question_expired', payload: {
+    session_id: sessionId, request_id: 'subagent_tool_permission_1', source: 'subagent_skill_load', reason: 'timeout',
+  } };
+  await act(async () => socket.receive(expiry));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+  await act(async () => socket.receive({ ...expiry, payload: { ...expiry.payload, source: 'subagent_tool_permission' } }));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 0);
+}));
 
 const automatic = {
   reviewer_status: 'approved', final_reviewer_status: 'approved', decision_source: 'auto_reviewer',

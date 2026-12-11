@@ -7,7 +7,27 @@ import type {
   DesignerMediaCapabilities,
   DesignerGraphSummary,
 } from './executionGraphTypes';
-import type { DesignerChatMessage } from './designerChatStore';
+import type { DesignerStoredReference } from './designerReferences';
+
+export type DesignerChatRole = 'user' | 'assistant' | 'system';
+
+export type DesignerChatMessageKind = // Runtime emits user/chat_ack; other kinds preserve legacy canvas chat history.
+  | 'user'
+  | 'thinking'
+  | 'bootstrap_done'
+  | 'bootstrap_error'
+  | 'chat_ack'
+  | 'chat_error'
+  | 'not_implemented';
+
+export type DesignerChatMessage = {
+  id: string;
+  role: DesignerChatRole;
+  content: string;
+  kind: DesignerChatMessageKind;
+  createdAt: number;
+  references?: DesignerStoredReference[];
+};
 
 export type DesignerSessionSummary = {
   session_id: string;
@@ -44,24 +64,6 @@ function stableModelPayload(selection?: ModelSelection | null): { model_selectio
 }
 
 export const designerWorkspaceClient = {
-  create: (params: {
-    prompt: string;
-    createToken: string;
-    modelName?: string;
-    modelSelection?: ModelSelection | null;
-    references?: Array<Record<string, unknown>>;
-  }) =>
-    webRequest<DesignerWorkspace>(
-      'designer.workspace.create',
-      {
-        prompt: params.prompt,
-        create_token: params.createToken,
-        ...(params.modelName ? { model_name: params.modelName } : {}),
-        ...stableModelPayload(params.modelSelection),
-        ...(params.references?.length ? { references: params.references } : {}),
-      },
-      { timeoutMs: 60_000 },
-    ),
   get: (projectId: string, sessionId?: string) =>
     webRequest<DesignerWorkspace>('designer.workspace.get', {
       project_id: projectId,
@@ -146,21 +148,4 @@ export const designerGraphClient = {
     }),
 
   cancelRun: (runId: string) => webRequest<{ run: DesignerExecutionRun }>('designer.run.cancel', { run_id: runId }),
-
-  listAgentTemplates: () =>
-    webRequest<{ templates?: Array<{ id?: string; displayName?: { zh?: string; en?: string } }> }>(
-      'agent_templates.list',
-      {},
-    ),
-
-  getAgentGroup: (id: string) =>
-    webRequest<{
-      group?: {
-        id?: string;
-        members?: Array<{
-          id?: string;
-          displayName?: { zh?: string; en?: string };
-        }>;
-      };
-    }>('agent_groups.show', { id }),
 };

@@ -74,7 +74,13 @@ async function mount(run, { language = 'zh', keyEnv = 'TYPESAFE_API_KEY', save, 
   await i18n.init({ lng: language, fallbackLng: 'en', resources, interpolation: { escapeValue: false } });
   let services;
   let browser = { chrome_path: '', headless: true, decision_mode: 'llm', jev_key_configured: false };
-  let config = { multi_model_collaboration_enabled: 'true', moa_jev_enabled: 'false', moa_verifier_interval: '3' };
+  let config = {
+    moa_execution_score_threshold: '0.4',
+    moa_proposal_score_threshold: '0.8',
+    moa_persist_reference_proposals: 'false',
+    moa_verifier_interval: '5',
+    progressive_tool_optimize: 'false',
+  };
   const writes = [];
   const request = async (method, params) => {
     if (method === 'config.get') return { ...config };
@@ -96,10 +102,7 @@ async function mount(run, { language = 'zh', keyEnv = 'TYPESAFE_API_KEY', save, 
   function Capture() { services = useSettingsServices(); return null; }
   const definition = {
     id: 'feedback-test', compositionMode: 'base', accessPolicy: { evaluate: () => ({ level: 'editable' }) },
-    modules: [browserModule, {
-      ...experimentalModule,
-      sections: experimentalModule.sections.filter(section => section.id === 'multi-model-collaboration'),
-    }, {
+    modules: [browserModule, experimentalModule, {
       id: 'models', titleKey: 'settingsPanel.categories.models', icon: () => null,
       sections: [{ id: 'models', items: [{ id: 'models', component: 'custom', render: () => null }] }],
     }],
@@ -194,65 +197,24 @@ test('pending saves still block navigation and valid Jev settings can be saved',
   }, { save: params => new Promise(done => { resolve = () => done(params); }) });
 });
 
-for (const language of ['zh', 'en']) {
-  test(`${language}: JEV collaboration error is shown next to and associated with its switch`, async () => {
-    let configured = false;
-    await mount(async ({ i18n, writes }) => {
-      await click('settings-switch', 'collaboration-jev-enabled');
-      const control = get('settings-switch', 'collaboration-jev-enabled');
-      const error = get('settings-item-error', 'collaboration-jev-enabled');
-      assert.equal(control.getAttribute('aria-checked'), 'false');
-      assert.ok(error);
-      assert.equal(error.getAttribute('role'), 'alert');
-      assert.equal(error.textContent, i18n.t('settingsPanel.browser.jevKeyMissing'));
-      assert.equal(control.getAttribute('aria-describedby'), error.id);
-      assert.ok(control.closest('.setting-row').contains(error));
-      assert.equal(get('settings-save-status', 'error'), null);
-      assert.deepEqual(writes, [{ moa_jev_enabled: 'true' }]);
-
-      configured = true;
-      await click('settings-switch', 'collaboration-jev-enabled');
-      assert.equal(control.getAttribute('aria-checked'), 'true');
-      assert.equal(get('settings-item-error', 'collaboration-jev-enabled'), null);
-      await click('settings-switch', 'collaboration-jev-enabled');
-      assert.equal(control.getAttribute('aria-checked'), 'false');
-      assert.deepEqual(writes, [
-        { moa_jev_enabled: 'true' }, { moa_jev_enabled: 'true' }, { moa_jev_enabled: 'false' },
-      ]);
-    }, {
-      language,
-      initialModule: 'experimental',
-      configSave: async () => {
-        if (!configured) throw new Error('Jev API key is required in Models > Jev settings');
-      },
-    });
+for (const [language, heading] of [['zh', '多模型协同'], ['en', 'Multi-model collaboration']]) {
+  test(`experimental settings hide the MoA section and preserve saved values in ${language}`, async () => {
+    await mount(async ({ services, writes, remount }) => {
+      assert.ok(get('settings-module', 'experimental'));
+      assert.ok(!Array.from(document.querySelectorAll('h2')).some(element => element.textContent === heading));
+      assert.ok(!get('settings-inline-input-field', 'moa-execution-score-threshold'));
+      assert.ok(!get('settings-inline-input-field', 'moa-proposal-score-threshold'));
+      assert.ok(!get('settings-switch', 'moa-persist-reference-proposals'));
+      assert.ok(!get('settings-collaboration-interval-input'));
+      const before = await services.request('config.get');
+      assert.deepEqual(writes, []);
+      await click('settings-switch', 'progressive-tool-optimize-enabled');
+      await remount();
+      assert.deepEqual(writes, [{ progressive_tool_optimize: 'true' }]);
+      assert.deepEqual(await services.request('config.get'), { ...before, progressive_tool_optimize: 'true' });
+    }, { initialModule: 'experimental', language });
   });
 }
-
-test('JEV collaboration preserves other error messages and clears them on navigation', async () => {
-  await mount(async () => {
-    await click('settings-switch', 'collaboration-jev-enabled');
-    const error = get('settings-item-error', 'collaboration-jev-enabled');
-    assert.equal(error.textContent, 'Connection refused');
-    assert.equal(get('settings-save-status', 'error'), null);
-    await click('settings-nav-button', 'models');
-    assert.equal(get('settings-item-error', 'collaboration-jev-enabled'), null);
-    await click('settings-nav-button', 'experimental');
-    assert.equal(get('settings-item-error', 'collaboration-jev-enabled'), null);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').getAttribute('aria-checked'), 'false');
-  }, { initialModule: 'experimental', configSave: async () => { throw new Error('Connection refused'); } });
-});
-
-test('clearing the save error removes the local alert and its association', async () => {
-  await mount(async ({ services }) => {
-    await click('settings-switch', 'collaboration-jev-enabled');
-    const control = get('settings-switch', 'collaboration-jev-enabled');
-    assert.ok(control.getAttribute('aria-describedby'));
-    await act(async () => services.saveQueue.clear());
-    assert.equal(get('settings-item-error', 'collaboration-jev-enabled'), null);
-    assert.equal(control.getAttribute('aria-describedby'), null);
-  }, { initialModule: 'experimental', configSave: async () => { throw new Error('Connection refused'); } });
-});
 
 test('temporarily hiding settings preserves errors from ordinary browser settings', async () => {
   await mount(async ({ render }) => {
@@ -287,17 +249,3 @@ for (const succeeds of [true, false]) {
     }) });
   });
 }
-
-test('unmounting and reopening settings starts without the previous JEV error', async () => {
-  await mount(async ({ remount }) => {
-    await click('settings-switch', 'collaboration-jev-enabled');
-    assert.ok(get('settings-item-error', 'collaboration-jev-enabled'));
-    await remount();
-    assert.equal(get('settings-item-error', 'collaboration-jev-enabled'), null);
-    assert.equal(get('settings-save-status', 'error'), null);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled').getAttribute('aria-checked'), 'false');
-    await click('settings-switch', 'collaboration-jev-enabled');
-    assert.ok(get('settings-item-error', 'collaboration-jev-enabled'));
-    assert.equal(get('settings-save-status', 'error'), null);
-  }, { initialModule: 'experimental', configSave: async () => { throw new Error('Connection refused'); } });
-});
