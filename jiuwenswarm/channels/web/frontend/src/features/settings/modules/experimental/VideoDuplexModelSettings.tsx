@@ -47,11 +47,12 @@ export function VideoDuplexModelSettings({ disabled = false, enabled, onEnabledC
   onEnabledChange: (enabled: boolean) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const { snapshot } = useMultimodalSettings();
+  const { snapshot, error: modelsError } = useMultimodalSettings();
   const { request } = useSettingsServices();
   const source = useRpcSettingsSource('video.duplex.settings.get', 'video.duplex.settings.update', REALTIME_FIELDS);
   const selected = String(source.values.realtime_model_id ?? '');
-  const saving = source.loading || source.savingKeys.size > 0;
+  const loading = source.loading || (!snapshot && !modelsError);
+  const saving = loading || source.savingKeys.size > 0;
   const error = source.error;
   const [testing, setTesting] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -64,6 +65,7 @@ export function VideoDuplexModelSettings({ disabled = false, enabled, onEnabledC
   }
   const controller: SettingsSourceController = {
     ...source,
+    loading,
     values: { ...source.values, task_full_duplex_enabled: enabled },
     optionsFor: () => models.map((model) => ({ value: model.model_id, label: model.display_name, icon: realtimeProviderIcon(model.provider) })),
     save: async (updates, operation) => {
