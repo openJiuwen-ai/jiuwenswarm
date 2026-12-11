@@ -3851,6 +3851,14 @@ def update_swarmflow_budget_in_config(budget: str) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def _normalize_mcp_server_enabled(server: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy with an existing ``enabled`` field normalized to bool."""
+    normalized = dict(server)
+    if "enabled" in normalized:
+        normalized["enabled"] = coerce_config_bool(normalized["enabled"], False)
+    return normalized
+
+
 def get_mcp_servers() -> list[dict[str, Any]]:
     """合并 config.yaml mcp.servers（command.mcp/TUI 手填）+ mcp/state.json（连接器）。
 
@@ -3885,7 +3893,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
     state_names = {s["name"] for s in state_mcps}
     merged = [s for s in servers_yaml if s.get("name") not in state_names]
     merged.extend(state_mcps)
-    return merged
+    return [_normalize_mcp_server_enabled(item) for item in merged]
 
 
 def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
@@ -3989,7 +3997,7 @@ def set_mcp_server_enabled_in_config(name: str, enabled: bool) -> dict[str, Any]
 
 
 def get_mcp_server_config(name: str) -> dict[str, Any] | None:
-    """按名称读取单个 mcp server 配置（原始结构）。"""
+    """按名称读取单个 mcp server 配置，``enabled`` 已归一化为布尔值。"""
     target = str(name or "").strip()
     if not target:
         return None

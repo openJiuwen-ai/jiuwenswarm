@@ -378,7 +378,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 except Exception as exc:
                     logger.debug("[command.mcp] show tool_count from ToolMgr failed: %s", exc)
                 # If ToolMgr has no data, try temporary connection
-                if tool_count == 0 and bool(item.get("enabled", True)):
+                if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
                     try:
                         tools = await _fetch_mcp_tools_from_config(item)
                         tool_count = len(tools)
@@ -395,7 +395,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 enabled_items = [
                     _mask_sensitive_fields(item)
                     for item in get_mcp_servers()
-                    if bool(item.get("enabled", True))
+                    if coerce_config_bool(item.get("enabled", True), False)
                 ]
                 resp = AgentResponse(
                     request_id=request.request_id,
@@ -411,7 +411,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             # cold-start corrupts the anyio task group ("restart then can't
             # chat" symptom).
             pre_check_failed = False
-            if bool(server_payload.get("enabled", True)):
+            if coerce_config_bool(server_payload.get("enabled", True), False):
                 _need_pre_check = False
                 _transport = str(server_payload.get("transport", "") or "").strip().lower()
                 if _transport == "stdio":
@@ -467,7 +467,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             try:
                 old_item = get_mcp_server_config(name)
                 if old_item is not None:
-                    old_enabled = bool(old_item.get("enabled", True))
+                    old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
             except Exception:  # noqa: BLE001
                 old_enabled = None
 
@@ -552,7 +552,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             # to upsert_mcp_server (state.json-routing) to match the
             # dynamic-loading MCP feature on the feature branch.
             pre_check_failed = False
-            if bool(normalized.get("enabled", True)):
+            if coerce_config_bool(normalized.get("enabled", True), False):
                 _transport = str(normalized.get("transport", "") or "").strip().lower()
                 if _transport in ("sse", "http", "streamable-http", "streamable_http"):
                     check_ok, check_msg = await _pre_check_mcp_http_auth(normalized)
@@ -670,7 +670,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             if not tools_info:
                 try:
                     config_entry = get_mcp_server_config(name)
-                    if config_entry and bool(config_entry.get("enabled", True)):
+                    if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                         tools_info = await _fetch_mcp_tools_from_config(config_entry)
                 except Exception as exc:
                     logger.warning("[command.mcp] list_tools from temp connection failed: %s", exc)

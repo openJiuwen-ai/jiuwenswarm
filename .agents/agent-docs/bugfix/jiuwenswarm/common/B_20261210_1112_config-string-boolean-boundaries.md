@@ -58,7 +58,7 @@ files:
 
 - 所有列出入口改用 `coerce_config_bool(value, default)`，`default` 保持该配置项原有缺省值；
 - `None` 的处理保持入口原有语义：原先回退默认值的仍回退默认值，原先 `bool(None)` 即为关闭的（MCP `enabled`、mem0 `rerank`、jiuwen `infer_turns`）显式 `null` 仍为关闭；真实 `bool`、`int`、`float` 行为不变；未知字符串不再按真值规则静默转换为真；
-- MCP `enabled` 区分“键缺失”（默认 `True`）与“键存在但为 null/字符串”（按解析结果），保持原有缺失语义；`command.mcp` add/update 的 `_normalize_mcp_payload` 在进入 `upsert_mcp_server` 前也会归一 `enabled`，Web 与 management 两条主链路的归一同样改用 `coerce_config_bool`，否则字符串会在 handler 层先被反转；直连更新 config.yaml 的 `upsert_mcp_server_in_config` 在写入前把字符串/`null` 归一为布尔，启动时的 `extract_enabled_mcp_server_entries` 也兼容历史 YAML 中的 `"false"`；
+- MCP `enabled` 区分“键缺失”（默认 `True`）与“键存在但为 null/字符串”（按解析结果），保持原有缺失语义；`command.mcp` add/update 的 `_normalize_mcp_payload` 在进入 `upsert_mcp_server` 前也会归一 `enabled`，Web 与 management 两条主链路的归一同样改用 `coerce_config_bool`，否则字符串会在 handler 层先被反转；直连更新 config.yaml 的 `upsert_mcp_server_in_config` 在写入前把字符串/`null` 归一为布尔，启动时的 `extract_enabled_mcp_server_entries` 也兼容历史 YAML 中的 `"false"`；`get_mcp_servers()` / `get_mcp_server_config()` 在共享读取出口统一归一 `enabled`，command.mcp 与 management 的 list/show/tools/add/update/enable/disable 判断也显式使用同一解析函数，避免读取、展示和重载判定口径分裂；
 - `verify_ssl` 的保存路径与 Web/TUI“测试连接”路径使用同一解析函数，两侧结果一致；
 - team swarmflow 在 `_resolve_session_swarmflow_config` 收敛 request params、persisted metadata 和 config.yaml 三个来源，避免上游先把 `"false"` 转成 `True`，`team_manager` 再解析已无意义；`_persist_swarmflow_gate_snapshot` 的持久化镜像与 TUI 配置回显也使用同一解析，避免面板显示与生效值不一致；
 - dreaming 的环境变量与 YAML 值共用同一词汇表（`"on"` / `"off"` 不再出现 env 与 YAML 结果不一致）；
@@ -73,6 +73,12 @@ files:
 ```text
 tests/unit_tests/common/test_config_string_boolean_boundaries.py
 43 passed
+
+tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
+tests/unit_tests/agentserver/mcp/test_mcp_servers_merge.py
+tests/unit_tests/common/test_mcp_config_yaml.py
+tests/unit_tests/common/test_config_string_boolean_boundaries.py
+77 passed
 
 tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
 tests/unit_tests/agentserver/mcp/test_mcp_servers_merge.py
@@ -92,6 +98,7 @@ tests/unit_tests/common/test_config_string_boolean_boundaries.py -k "coerce or s
 - `verify_ssl` 扁平 payload 保存路径与 Web/TUI 测试连接入口；
 - MCP 字符串 `enabled: "false"` 写入 state.json 后保持禁用；
 - `command.mcp` 与 management 的 `_normalize_mcp_payload` 不再把字符串 `"false"` 预先反转为 `True`，显式 `null` 与旧 `bool()` 语义一致保持禁用；
+- 历史 YAML / state.json 条目经 `get_mcp_servers()` / `get_mcp_server_config()` 读取后 `enabled` 已为布尔值；字符串 `"false"` 不出现在 command.mcp 的启用列表，enable 动作将其旧状态读为 `False` 并触发 reload；management 路径使用相同的旧状态与重载判断；
 - 直连更新 config.yaml 时字符串 `"false"` 落盘为布尔 `false`，启动筛选不会注册历史 YAML 中的 `"false"` / `null` 条目，键缺失仍默认启用；
 - mem0 `rerank` 与 jiuwen `infer_turns` 的显式 `null` 保持关闭，键缺失仍为默认启用；
 - swarmflow 的 config.yaml、request params、persisted metadata 三个来源均不被字符串反转；

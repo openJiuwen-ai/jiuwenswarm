@@ -12,8 +12,11 @@ backend locates each record in whichever file holds it.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -123,6 +126,137 @@ def test_management_normalization_keeps_explicit_null_disabled() -> None:
         },
     )
     assert payload["enabled"] is False
+
+
+def test_mcp_read_boundary_normalizes_enabled(monkeypatch) -> None:
+    """Runtime consumers see one canonical bool regardless of the source."""
+    raw = [
+        {"name": "legacy-false", "enabled": "false"},
+        {"name": "legacy-null", "enabled": None},
+        {"name": "legacy-missing"},
+        {"name": "legacy-true", "enabled": "true"},
+    ]
+    monkeypatch.setattr(
+        cfg,
+        "get_config_yaml_mcp_servers",
+        lambda: [dict(item) for item in raw],
+    )
+    with patch(
+        "jiuwenswarm.common.external_providers.provider",
+        side_effect=RuntimeError("state store unavailable"),
+    ):
+        servers = {item["name"]: item for item in cfg.get_mcp_servers()}
+        selected = cfg.get_mcp_server_config("legacy-false")
+
+    assert servers["legacy-false"]["enabled"] is False
+    assert servers["legacy-null"]["enabled"] is False
+    assert "enabled" not in servers["legacy-missing"]
+    assert servers["legacy-missing"].get("enabled", True) is True
+    assert servers["legacy-true"]["enabled"] is True
+    assert selected is not None
+    assert selected["enabled"] is False
+
+
+def _command_ctx(params: dict) -> SimpleNamespace:
+    sink = SimpleNamespace(send_response=AsyncMock())
+    request = SimpleNamespace(
+        request_id="req-command",
+        channel_id="test",
+        params=params,
+    )
+    services = SimpleNamespace(
+        agent_manager=SimpleNamespace(reload_agents_config=AsyncMock()),
+    )
+    return SimpleNamespace(request=request, services=services, sink=sink)
+
+
+def test_command_mcp_show_without_name_filters_string_false() -> None:
+    """The command.mcp list view must not treat a string false as enabled."""
+    from jiuwenswarm.server.handlers import mcp as mcp_handlers
+
+    ctx = _command_ctx({"action": "show"})
+    rows = [
+        {"name": "off", "enabled": "false"},
+        {"name": "on", "enabled": "true"},
+    ]
+    with patch.object(mcp_handlers, "get_mcp_servers", return_value=rows):
+        asyncio.run(mcp_handlers.handle_command_mcp(ctx))
+
+    response = ctx.sink.send_response.await_args.args[0]
+    assert [item["name"] for item in response.payload["items"]] == ["on"]
+
+
+def test_command_mcp_enable_parses_string_false_old_state() -> None:
+    """Enabling a legacy string-false entry must reload instead of skipping."""
+    from jiuwenswarm.server.handlers import mcp as mcp_handlers
+
+    @asynccontextmanager
+    async def _guard(*_args, **_kwargs):
+        yield
+
+    ctx = _command_ctx({"action": "enable", "name": "legacy"})
+    with (
+        patch.object(
+            mcp_handlers,
+            "get_mcp_server_config",
+            return_value={"name": "legacy", "enabled": "false"},
+        ),
+        patch.object(
+            mcp_handlers,
+            "set_mcp_server_enabled",
+            return_value={"name": "legacy", "enabled": True},
+        ),
+        patch(
+            "jiuwenswarm.server.runtime.mcp.control.mcp_change_guard",
+            _guard,
+        ),
+    ):
+        asyncio.run(mcp_handlers.handle_command_mcp(ctx))
+
+    ctx.services.agent_manager.reload_agents_config.assert_awaited_once()
+    response = ctx.sink.send_response.await_args.args[0]
+    assert response.payload["type"] == "enabled"
+    assert response.payload["applied"] is True
+
+
+def test_management_enable_parses_string_false_old_state() -> None:
+    """Management enable uses the same string-false state comparison."""
+    from jiuwenswarm.server.management.mcp import McpManagement
+
+    reload = AsyncMock()
+    host = SimpleNamespace(
+        _agent_manager=SimpleNamespace(reload_agents_config=reload),
+        _mask_sensitive_fields=lambda value: value,
+        services=SimpleNamespace(
+            encode_response=lambda response, response_id: response,
+            send=AsyncMock(),
+        ),
+    )
+    management = McpManagement(host)
+    request = SimpleNamespace(
+        request_id="req-management",
+        channel_id="test",
+        params={"action": "enable", "name": "legacy"},
+    )
+
+    async def _run() -> None:
+        with (
+            patch(
+                "jiuwenswarm.server.management.mcp.get_mcp_server_config",
+                return_value={"name": "legacy", "enabled": "false"},
+            ),
+            patch(
+                "jiuwenswarm.server.management.mcp.set_mcp_server_enabled",
+                return_value={"name": "legacy", "enabled": True},
+            ),
+        ):
+            await management._handle_command_mcp(object(), request, asyncio.Lock())
+
+    asyncio.run(_run())
+    reload.assert_awaited_once()
+    response = host.services.send.await_args.args[1]
+    assert response.payload["type"] == "enabled"
+    assert response.payload["applied"] is True
 
 
 def test_yaml_upsert_parses_string_enabled(tmp_path: Path) -> None:
