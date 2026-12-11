@@ -79,6 +79,7 @@ export type CronScheduleKind = 'daily' | 'weekly' | 'monthly' | 'monthlyWeekday'
 
 export interface CronSchedule {
   kind: CronScheduleKind;
+  second?: number; // 现有表达式的触发秒数；新建表单默认在第 0 秒触发
   time?: string; // HH:mm，daily/weekly/monthly/monthlyWeekday/yearly/once 用
   weekdays?: number[]; // 0=周日...6=周六（croniter 真实编号），weekly/interval/monthlyWeekday 用
   day?: number | 'L'; // monthly 用："每月第几天"，或 'L' 表示月末最后一天

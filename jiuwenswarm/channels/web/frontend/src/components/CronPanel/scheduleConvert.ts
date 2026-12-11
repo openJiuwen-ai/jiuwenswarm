@@ -76,22 +76,23 @@ function parseMonthlyWeekdayField(field: string): { weekdays: number[]; weekOfMo
 }
 
 export function scheduleToCronExpr(schedule: CronSchedule): string {
+  const second = schedule.second ?? 0;
   switch (schedule.kind) {
     case 'daily': {
       const t = parseTime(schedule.time);
       if (!t) return '';
-      return `0 ${t.m} ${t.h} * * ? *`;
+      return `${second} ${t.m} ${t.h} * * ? *`;
     }
     case 'weekly': {
       const t = parseTime(schedule.time);
       if (!t || !schedule.weekdays || schedule.weekdays.length === 0) return '';
       const days = Array.from(new Set(schedule.weekdays)).sort((a, b) => a - b).join(',');
-      return `0 ${t.m} ${t.h} ? * ${days} *`;
+      return `${second} ${t.m} ${t.h} ? * ${days} *`;
     }
     case 'monthly': {
       const t = parseTime(schedule.time);
       if (!t || schedule.day === undefined) return '';
-      return `0 ${t.m} ${t.h} ${schedule.day} * ? *`;
+      return `${second} ${t.m} ${t.h} ${schedule.day} * ? *`;
     }
     case 'monthlyWeekday': {
       const t = parseTime(schedule.time);
@@ -99,12 +100,12 @@ export function scheduleToCronExpr(schedule: CronSchedule): string {
       const days = Array.from(new Set(schedule.weekdays)).sort((a, b) => a - b)
         .map((d) => (schedule.weekOfMonth === 'L' ? `L${d}` : `${d}#${schedule.weekOfMonth}`))
         .join(',');
-      return `0 ${t.m} ${t.h} ? * ${days} *`;
+      return `${second} ${t.m} ${t.h} ? * ${days} *`;
     }
     case 'yearly': {
       const t = parseTime(schedule.time);
       if (!t || !schedule.month || !schedule.day) return '';
-      return `0 ${t.m} ${t.h} ${schedule.day} ${schedule.month} ? *`;
+      return `${second} ${t.m} ${t.h} ${schedule.day} ${schedule.month} ? *`;
     }
     case 'interval': {
       const days = schedule.weekdays && schedule.weekdays.length > 0
@@ -115,10 +116,10 @@ export function scheduleToCronExpr(schedule: CronSchedule): string {
       // 需要更精确的报错文案时复用同一个判断（见 2026-07-23 bugfix，bug002）。
       if (schedule.intervalUnit === 'minutes') {
         if (schedule.everyMinutes === undefined || schedule.everyMinutes < 1) return '';
-        return `0 */${schedule.everyMinutes} * * * ${days} *`;
+        return `${second} */${schedule.everyMinutes} * * * ${days} *`;
       }
       if (schedule.everyHours === undefined || schedule.everyHours < 1) return '';
-      return `0 0 */${schedule.everyHours} * * ${days} *`;
+      return `${second} 0 */${schedule.everyHours} * * ${days} *`;
     }
     case 'once': {
       const t = parseTime(schedule.time);
@@ -126,7 +127,7 @@ export function scheduleToCronExpr(schedule: CronSchedule): string {
       const m = schedule.date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
       if (!m) return '';
       const [, y, mo, d] = m;
-      return `0 ${t.m} ${t.h} ${Number(d)} ${Number(mo)} ? ${y}`;
+      return `${second} ${t.m} ${t.h} ${Number(d)} ${Number(mo)} ? ${y}`;
     }
     default:
       return '';
@@ -136,19 +137,22 @@ export function scheduleToCronExpr(schedule: CronSchedule): string {
 export function cronExprToSchedule(expr: string): CronSchedule | null {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 7) return null;
-  const [second, minute, hour, day, month, weekRaw, year] = parts;
+  const [secondField, ...fields] = parts;
+  const second = parseSingleInt(secondField);
+  if (second === null || second > 59) return null;
+  const schedule = parseScheduleFields(fields);
+  // 周期、间隔和单次表单都精确到分钟。把原有秒数带回表达式，包括工具创建的单次任务。
+  if (schedule && second !== 0) schedule.second = second;
+  return schedule;
+}
+
+function parseScheduleFields([minute, hour, day, month, weekRaw, year]: string[]): CronSchedule | null {
   // 周字段可能带英文缩写（SUN/MON/.../SAT，大小写不敏感，见 cronExprValidation.ts 里
   // isValidWeekField 的同款归一化——bugfix 2026072401/bug010 第 4 轮：cron 表达式校验那边已经
   // 支持缩写、能创建成功，但这里解析成"周期/按间隔/单次"可视化表单时如果不归一化，
   // parseIntList/parseMonthlyWeekdayField 只认纯数字，会把 MON 当成无法识别，导致可视化 Tab
   // 显示不出对应的星期选项）。先归一化成数字，下面的解析逻辑不用再改。
   const week = normalizeWeekAlphas(weekRaw);
-  // 秒字段只要求"是单个具体数字"（不含 */,- 等形状），具体数值不参与结构化模型——
-  // 结构化 tab 本身不提供秒级精度，生成时永远写 0；但识别时不应该因为秒不是 0
-  // 就整体拒绝，否则像 Agent 工具/OpenClaw "at" 调度产生的、秒字段带着原始时间戳
-  // 秒数的单次 cron（如 `2 4 12 16 7 ? 2026`）会被误判成"识别不了"而只能看 Cron
-  // 表达式原文，实际上它的日/月/年形状清楚地是"单次"（见 2026-07-16 bugfix）。
-  if (parseSingleInt(second) === null) return null;
 
   const min = parseSingleInt(minute);
   const hr = parseSingleInt(hour);
@@ -254,15 +258,16 @@ function readZonedWallClockParts(ms: number, timezone: string): WallClockParts {
 }
 
 /**
- * 给定时区当前的墙钟时间，格式为 "YYYY-MM-DDTHH:mm"（零填充）。
+ * 给定时区当前的墙钟时间，默认精确到分钟，校验已有触发秒数时可精确到秒。
  * 用来跟"单次"排班的 date+time 做字符串比较——两者都是零填充的 ISO 前缀，
  * 按字典序比较等价于按时间先后比较，不需要引入日期库做时区换算。
  * 用 hourCycle: 'h23' 而不是 hour12: false，避免个别引擎在午夜把小时格式化成 "24" 而不是 "00"。
  */
-export function nowWallClock(timezone: string): string {
+export function nowWallClock(timezone: string, includeSeconds = false): string {
   const parts = readZonedWallClockParts(Date.now(), timezone);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`;
+  const minute = `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`;
+  return includeSeconds ? `${minute}:${pad(parts.second)}` : minute;
 }
 
 /**
@@ -313,7 +318,7 @@ export function epochSecondsToWallClock(
 /** "单次"排班的日期+时间是否已经过去（按 schedule 所在时区的当前墙钟时间比较）。 */
 export function isOnceScheduleExpired(schedule: CronSchedule, timezone: string): boolean {
   if (schedule.kind !== 'once' || !schedule.date || !schedule.time) return false;
-  return `${schedule.date}T${schedule.time}` <= nowWallClock(timezone);
+  return `${schedule.date}T${schedule.time}:${pad2(schedule.second ?? 0)}` <= nowWallClock(timezone, true);
 }
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;

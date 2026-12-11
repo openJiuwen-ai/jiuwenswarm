@@ -927,6 +927,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_1753_cron-expression-tab-draft](bugfix/jiuwenswarm/channels/web/frontend/B_20261201_1753_cron-expression-tab-draft.md) | B | 定时任务切换执行计划标签时恢复手写 Cron 表达式 | taozhenyu | 无独立 D：补齐执行计划编辑器的标签页草稿行为，沿用已有表单和调度协议。 |
+| [B_20261211_0917_cron-trigger-second](bugfix/jiuwenswarm/channels/web/frontend/B_20261211_0917_cron-trigger-second.md) | B | 编辑定时任务时保留 Cron 表达式的触发秒数 | xiaoxd16 | 无独立 D：沿用定时任务抽屉已有的七段 Cron 表达式和编辑表单，修复编辑时丢失触发秒数的问题。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-SkillPanel"></a>
 
