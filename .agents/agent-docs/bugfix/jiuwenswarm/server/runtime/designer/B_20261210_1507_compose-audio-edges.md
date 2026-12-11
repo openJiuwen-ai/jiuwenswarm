@@ -43,11 +43,13 @@ Issue 建议的“清理 inputs + edges 权威”方向正确，但必须同时�
 
 ## 验证与适用范围
 
-使用 Python 3.12 与仓库锁定依赖验证；测试音频由本地 FFmpeg 生成，无付费模型调用。
+使用 Python 3.12 与仓库锁定依赖验证，无付费模型调用。新增的无连边回归使用 FFmpeg 替身记录命令，验证输入选择及混音文件是否生成，不验证媒体编码质量。
 
-- 现有后端用例覆盖已连接音乐的混音、上传替换、音乐生成与对齐、全局 BGM 布线及图编译就绪性；`test_compose_supplied_music.py` 增加断开后不再混音的断言。
+- 现有后端用例覆盖已连接音乐的混音、上传替换、音乐生成与对齐、全局 BGM 布线及图编译就绪性；`test_compose_supplied_music.py::test_unwired_uploaded_music_does_not_mix_into_film` 覆盖有全局上传音频但无音乐入边的场景，断言返回原成片、不生成混音文件，且 FFmpeg 不读取上传音频。
 - 前端 `test:designer-store-save` 覆盖断线、改连、重连、删除音乐节点和平行边移除；`test:designer-canvas-nodes` 验证节点映射。
 - 人工核对执行路径：配乐对齐、成片音轨收集和节点依赖检查均读取目标成片的直接数据入边；分镜扩展保留现有音频边，不补回已断开的默认音乐边。
+
+2026-12-11 补充验证：新增用例在 `develop` 基线 `993de1370e1e1298c1e934e7a8da96a79a2bfc9a` 上因返回 `film_bgm.mp4` 而失败，在两个修复分支上均通过。针对 supplied music、node uploads、designer foundation、design regressions 和 graph compiler upstream ready 的现有测试文件执行回归，develop 分支 95 项通过、releases/0.2.11 分支 94 项通过。
 
 已连线的视频输入保留原有顺序；音乐成员资格和混音顺序只取直接数据边。没有新增图字段、模型调用或用户可见控件。原视频中已经烘焙的音乐不属于此次修复范围。
 
