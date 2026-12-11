@@ -244,6 +244,7 @@ EMAIL_PROVIDER=163
 - `schedule.type`: `cron`
 - `schedule.cron_expr`: `0 18 * * *`
 - `prompt`: "调用 advanced-daily-report 技能生成今日日报并展示结果。"
+- `max_runs`: `null`（不限次数）。省略时按默认上限 12 次创建，达到上限后任务会被调度器自动停跑；需要长期重复执行时必须显式传 `null`。
 
 ## API 参考
 
