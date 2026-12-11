@@ -40,14 +40,17 @@ Windows 下 `SKILL.md` 被其他进程占用时，Web 端卸载技能会显示�
 
 ```text
 pytest tests/unit_tests/agentserver/test_skill_uninstall_remove_failure.py -q --no-cov
-3 passed
+4 passed
 ```
 
 覆盖：
 
 - 普通卸载路径在 `_safe_rmtree` 返回 `False` 时返回失败，目录与本地技能账本保留；
 - 普通卸载正常删除时仍返回成功并清账本；
-- 安装记录/企业路径删除失败时返回失败，安装记录保留。
+- 安装记录/企业路径删除失败时返回失败，安装记录保留；
+- 主目录删除成功但 mirror 副本删除失败时仍返回成功并清账本，mirror 残留由 warning 追踪。
+
+0.2.11 分支已包含原始修复提交 `80220b234`；本 PR 补齐 mirror 清理失败边界回归，作为对应 0.2.10 PR 的 0.2.11 独立交付。
 
 同时回归技能管理相关用例：
 
@@ -55,7 +58,7 @@ pytest tests/unit_tests/agentserver/test_skill_uninstall_remove_failure.py -q --
 pytest tests/unit_tests/agentserver/test_skill_manager_enterprise_state.py \
   tests/unit_tests/agentserver/test_skill_manager_path_safety.py \
   tests/unit_tests/agentserver/test_skill_manager_enable_disable.py -q --no-cov
-121 passed, 1 skipped
+125 passed, 1 skipped
 ```
 
 修复前已在本地 Web UI 复现（技能 `skill-demo`，`SKILL.md` 被 Python 进程占用）：页面提示“已卸载: skill-demo”，列表仍显示该技能，资源管理器提示文件正在使用。修复后在本地重启 AgentServer，通过 Web UI 复测失败语义：锁定 `skill-demo/SKILL.md` 时卸载返回失败提示和 `error_code=SKILL_REMOVE_FAILED`，技能、目录和账本均保留；释放文件后再次卸载成功，技能从列表消失，目录与账本均已清理。随后错误文案改为不包含本机绝对路径（完整路径只写后端日志），该返回内容由单测覆盖；另用真实文件占用直接调用卸载接口验证，结果与 UI 一致。

@@ -69,3 +69,32 @@ def test_enterprise_uninstall_reports_failure_and_keeps_installation(tmp_path: P
     assert dest.is_dir()
     assert (dest / "SKILL.md").is_file()
     assert [item["name"] for item in manager.list_skill_installations()] == ["demo-lock"]
+
+
+def test_mirror_cleanup_failure_does_not_keep_primary_registered(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    manager = sm.SkillManager(workspace_dir=str(tmp_path))
+    dest = _write_skill(tmp_path)
+    mirror_root = tmp_path / "mirror-skills"
+    mirror_dest = mirror_root / "demo-lock"
+    mirror_dest.mkdir(parents=True)
+    (mirror_dest / "SKILL.md").write_text("# mirror copy\n", encoding="utf-8")
+    manager._add_local_skill({"name": "demo-lock", "origin": "local", "source": "local"})
+    monkeypatch.setattr(manager, "_get_mirror_skills_dirs", lambda: [mirror_root])
+    real_safe_rmtree = sm._safe_rmtree
+
+    def fail_only_mirror(path: Path) -> bool:
+        if Path(path) == mirror_dest:
+            return False
+        return real_safe_rmtree(path)
+
+    monkeypatch.setattr(sm, "_safe_rmtree", fail_only_mirror)
+
+    result = asyncio.run(manager.handle_skills_uninstall({"name": "demo-lock"}))
+
+    assert result["success"] is True
+    assert not dest.exists()
+    assert mirror_dest.is_dir()
+    assert not any(item.get("name") == "demo-lock" for item in manager.get_local_skills())
