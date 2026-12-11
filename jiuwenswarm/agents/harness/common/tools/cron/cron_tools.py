@@ -104,12 +104,14 @@ def install_gateway_jobs_snapshot(rows: list[Any], *, user_id: str = "") -> int:
     return len(snapshot)
 
 
-# ── run_now 反向确认 ──────────────────────────────────────────────────────────
-# CronTools.run_now 经 gateway_push 异步提交 Gateway，Gateway 处理后把 run_id
-# 经 E2A（cron.run_now.ack）回传。同一轮对话的多个 run_now 共享 request_id，
-# 且 ack 可能迟到，因此按 (request_id, job_id) 关联等待方；Gateway ack 已带
-# job_id，旧版 ack 则从 run_id 的 "<job_id>:<timestamp>" 前缀反推。
-# 无 request_id（单用户 legacy）或回传超时/失败时，run_now 降级为不返回 run_id。
+# ── run_now reverse acknowledgement ─────────────────────────────────────────
+# CronTools.run_now submits asynchronously through gateway_push. Gateway returns
+# the run_id through E2A (cron.run_now.ack). Multiple run_now calls in one turn
+# share request_id and may receive late acks, so waiters are keyed by
+# (request_id, job_id). Gateway acks carry job_id; legacy acks derive it from
+# the "<job_id>:<timestamp>" run_id prefix.
+# Without request_id (single-user legacy) or on timeout/failure, run_now falls
+# back to returning no run_id.
 _gateway_run_acks: dict[str, dict[str, asyncio.Future[str]]] = {}
 _gateway_command_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
@@ -160,7 +162,10 @@ _PENDING_SCOPE_MAX = 128
 
 
 def register_gateway_run_ack(request_id: str, job_id: str) -> asyncio.Future[str] | None:
-    """注册等待 Gateway run_now 确认的 Future（按 request_id + job_id 关联）。"""
+    """Register a Future waiting for a Gateway run_now acknowledgement.
+
+    Waiters are keyed by ``(request_id, job_id)``.
+    """
     rid, jid = _run_ack_key(request_id, job_id)
     if not rid or not jid:
         return None
@@ -176,10 +181,11 @@ def register_gateway_run_ack(request_id: str, job_id: str) -> asyncio.Future[str
 
 
 def resolve_gateway_run_ack(request_id: str, run_id: str, job_id: str = "") -> None:
-    """AgentServer 收到 Gateway 的 cron.run_now.ack 时唤醒匹配的等待方。
+    """Wake the matching waiter for a Gateway cron.run_now.ack callback.
 
-    ``job_id`` 优先取 ack 自带字段；旧版 ack 没有该字段时从 run_id 前缀反推。
-    迟到 ack 若匹配不到仍在等待的同一 job，会被丢弃，不能唤醒下一轮调用。
+    Prefer the ``job_id`` carried by the ack. Legacy acks without it derive the
+    job id from the run_id prefix. Late acks that do not match a pending waiter
+    for the same job are dropped and must not wake a later call.
     """
     rid = str(request_id or "").strip()
     if not rid:
@@ -912,15 +918,16 @@ class CronTools:
         return out
 
     async def run_now(self, job_id: str) -> Any:
-        """提交立即执行并等待 Gateway 回传 run_id（P2 修复）。
+        """Submit an immediate run and wait for Gateway to return its run_id.
 
-        Gateway 异步处理后经 E2A（cron.run_now.ack）回传 run_id。
-        无 request_id（单用户 legacy）或超时/回传失败时降级返回 submitted 状态，
-        不阻塞 agent 主流程。
+        Gateway executes asynchronously and returns the run_id through E2A
+        (cron.run_now.ack). Without request_id (single-user legacy), or when the
+        ack times out or fails, fall back to a submitted result without blocking
+        the agent turn.
 
-        同一轮对话里可能并行发起多个 run_now，它们共享 request_id；ack 也可能
-        迟到。等待方按 (request_id, job_id) 关联，迟到 ack 匹配不到仍在等待的
-        同一 job 时会被丢弃，不会唤醒下一次调用。
+        Multiple run_now calls in the same turn can share request_id and receive
+        late acks. Waiters are keyed by ``(request_id, job_id)``; unmatched late
+        acks are dropped and cannot wake the next call.
         """
         route = self._route()
         request_id = str(route.request_id or "").strip()
