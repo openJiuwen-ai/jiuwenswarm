@@ -7759,9 +7759,15 @@ class JiuWenSwarmDeepAdapter:
                 )
                 supported_modes = (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN, "agent.code.normal", "agent.code.plan")
                 if mode in supported_modes and is_builtin_agent:
-                    for rail in pending:
-                        if isinstance(rail, ProgressiveToolRail):
-                            rail.enable_catalog_attachment()
+                    progressive = next((rail for rail in pending if isinstance(rail, ProgressiveToolRail)), None)
+                    if progressive is not None:
+                        from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
+                            DeferredToolCatalogPrefixRail,
+                        )
+
+                        progressive.enable_catalog_attachment()
+                        if not any(isinstance(rail, DeferredToolCatalogPrefixRail) for rail in pending):
+                            pending.append(DeferredToolCatalogPrefixRail())
                 return
             kept = [rail for rail in pending if not isinstance(rail, ProgressiveToolRail)]
             if len(kept) != len(pending):

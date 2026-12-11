@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openjiuwen.core.foundation.llm.schema.message import UserMessage
 from openjiuwen.core.foundation.tool import (
     McpToolCard,
     ToolCard,
@@ -17,6 +18,7 @@ from openjiuwen.core.foundation.tool import (
 )
 from openjiuwen.core.foundation.tool.schema import McpToolInfo
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.single_agent import create_agent_session
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     AgentCallbackEvent,
@@ -195,6 +197,9 @@ async def registered_discovery(request, monkeypatch, tmp_path):
     adapter = adapter_type()
     adapter.mark_as_session_scoped(session_id)
     adapter._last_mode = "code" if adapter_type is JiuwenSwarmCodeAdapter else "agent"
+    adapter._session_instance_mode = (
+        "agent.code.normal" if adapter_type is JiuwenSwarmCodeAdapter else "agent.work.normal"
+    )
     adapter._config_base_cache = config
     context = CronToolContext(channel_id="web", session_id=session_id)
     adapter._runtime_cron_tool_context = context
@@ -314,6 +319,36 @@ async def test_registered_search_tracks_cron_reregistration_and_removal(register
     agent.ability_manager.remove_ability("cron_create_job")
     names = await _registered_search(agent, optimized, "明天上午九点通知我开会")
     assert "cron_create_job" not in names
+
+
+async def test_registered_bundled_catalogue_precedes_the_first_user_question(registered_discovery):
+    _adapter, agent, optimized = registered_discovery
+    session_id = agent.card.id
+    session = create_agent_session(session_id=session_id, card=agent.card)
+    query = UserMessage(content="List my scheduled tasks.")
+    context = await agent.react_agent.context_engine.create_context(session_id, history_messages=[query])
+    agent.prompt_attachment_manager.group_after_user_message = True
+    ctx = AgentCallbackContext(
+        agent=agent.react_agent, session=session, context=context,
+        inputs=ModelCallInputs(tools=await agent.ability_manager.list_tool_info()),
+    )
+    await ctx.fire(AgentCallbackEvent.BEFORE_MODEL_CALL)
+    await agent.prompt_attachment_manager.sync_to_context(context, session_id)
+    window = await context.get_context_window(run_processors=False)
+
+    if optimized:
+        assert window.context_messages[0].content == query.content
+        return
+
+    prefix, first_user, *_ = window.context_messages
+    assert first_user.content == query.content
+    assert "cron_list_jobs" in prefix.content
+    assert "heartbeat_create_job" in prefix.content
+    if agent.system_prompt_builder.language == "en":
+        heartbeat = next(line for line in prefix.content.splitlines() if line.startswith("- **heartbeat_create_job**:"))
+        assert "Resume this session's existing task" in heartbeat
+        assert "cron_create_job" in heartbeat
+        assert "independent schedules" in heartbeat
 
 
 def _info(name: str, description: str = "Authoritative tool instructions") -> ToolInfo:
