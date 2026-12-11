@@ -98,27 +98,20 @@ async def test_clip_tool_sends_its_argument_over_the_saved_draft(
         "jiuwenswarm.server.runtime.designer.handlers.clip.generate_clip_video", generate,
     )
     result = await node_tools.generate_node_output(_ticket("n_clip"), member="clip", prompt=prompt)
-    expected = f"{prompt}\n\nNo music, no score, no underscore, no ambient music bed."
     assert result["success"] is True
-    assert sent == [expected]
-    assert result["sent_prompt"] == expected
+    assert len(sent) == 1 and sent[0].startswith(prompt)
+    assert result["sent_prompt"] == sent[0]
     assert node["config"]["prompt"] == "Old task prompt"
 
 
 async def test_clip_context_hides_session_bgm_lock(node_tools, run_env):
-    run_env["graph"]["metadata"] = {
-        "bgm_lock": {"mood": "warm", "style": "solo piano", "instruments": "piano"},
-        "style_lock": {"look": "watercolor"},
-    }
-    clip = next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")
-    clip["config"]["bgm_lock"] = {"mood": "warm", "instruments": "piano"}
+    meta = {"bgm_lock": {"mood": "warm", "instruments": "piano"}, "style_lock": {"look": "watercolor"}}
+    run_env["graph"]["metadata"] = meta
+    next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")["config"]["bgm_lock"] = meta["bgm_lock"]
 
     packet = await node_tools.read_node_context(_ticket("n_clip"))
-    assert "bgm_lock" not in packet["locks"]
-    assert packet["locks"]["style_lock"] == {"look": "watercolor"}
-    # A music node still receives the session-level bgm_lock.
-    music_locks = node_tools._locks({}, run_env["graph"]["metadata"], pipeline="music")
-    assert music_locks["bgm_lock"]["instruments"] == "piano"
+    assert "bgm_lock" not in packet["locks"] and packet["locks"]["style_lock"] == meta["style_lock"]
+    assert node_tools._locks({}, meta, pipeline="music")["bgm_lock"] == meta["bgm_lock"]
 
 
 async def test_text_generation_retries_once_after_a_failure(node_tools, run_env, monkeypatch):

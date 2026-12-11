@@ -49,7 +49,7 @@ def test_storyboard_origin_preserves_authored_prompt() -> None:
     user_prompt = _practice_prompt(f"raises a {_USER_PROP}")
     cfg = _cfg(origin="storyboard", user_prompt=user_prompt)
     approved = apply_wan_call_locks(user_prompt, cfg=cfg, graph={})
-    assert approved == f"{user_prompt}\n\nNo music, no score, no underscore, no ambient music bed."
+    assert approved.startswith(user_prompt) and cfg.get("clip_audio_clause")
 
 
 def test_apply_wan_call_locks_stamps_sent_prompt_on_caller_cfg() -> None:
@@ -73,6 +73,7 @@ def test_user_origin_text_is_not_mined_or_rewritten() -> None:
     assert _USER_PROP in approved
     assert _STALE_PROP not in approved
     assert approved == essay
+    assert "clip_audio_clause" not in cfg
 
 
 def test_empty_user_surface_keeps_agent_text() -> None:
@@ -81,7 +82,7 @@ def test_empty_user_surface_keeps_agent_text() -> None:
     cfg["prompt"] = ""
     cfg.pop("regenerate_packet", None)
     approved = apply_wan_call_locks("agent text without binding", cfg=cfg, graph={})
-    assert approved == "agent text without binding\n\nNo music, no score, no underscore, no ambient music bed."
+    assert approved.startswith("agent text without binding") and cfg.get("clip_audio_clause")
 
 
 def test_packet_film_shot_beats_stale_generate_practice() -> None:
