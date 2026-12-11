@@ -2399,3 +2399,37 @@ test('Team drafts allow selecting Smart Approval with HITT enabled', async () =>
     assert.equal(trigger.dataset.variant, 'automatic');
   });
 });
+
+
+test('an unresolved single-agent profile preserves an explicit default selection', async () => {
+  await mount({ profile: null }, async ({ saved }) => {
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'unknown');
+    await click(trigger);
+    const option = byId('chat-panel-permission-selector-option', 'default');
+    assert.equal(option.getAttribute('aria-checked'), 'false');
+    await click(option);
+    assert.deepEqual(saved, [{ permissions_profile: 'default' }]);
+  });
+});
+
+test('late session records preserve a confirmed permission profile and revision', () => {
+  const id = 'permission-revision-fixture';
+  const store = useSessionStore.getState();
+  const original = store.currentSession;
+  const record = { session_id: id, mode: 'agent' };
+  try {
+    store.setCurrentSession(record);
+    store.setSessionPermissionSelection(id, null);
+    store.setCurrentSession(record);
+    assert.equal(store.getRuntime(id).permissionSelection, null);
+    const latest = { profile: 'full_access', revision: 3 };
+    store.updateSession(id, { permission_selection: latest });
+    store.setCurrentSession({ ...record, permission_selection: { profile: 'default', revision: 2 } });
+    store.setSessionPermissionSelection(id, null);
+    assert.deepEqual(store.getRuntime(id).permissionSelection, latest);
+  } finally {
+    store.removeRuntime(id);
+    store.setCurrentSession(original);
+  }
+});
