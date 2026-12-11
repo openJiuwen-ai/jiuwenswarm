@@ -111,6 +111,56 @@ async def adapter_for(monkeypatch, tmp_path, url, permissions=None):
 
 
 @pytest.mark.asyncio
+async def test_prepared_normal_session_reuses_agent_on_first_model_request(sdk, monkeypatch, tmp_path):
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        first = request()
+        try:
+            await adapter.prepare_session(session_id=first.session_id, channel_id=first.channel_id,
+                                          mode="normal", project_dir=str(tmp_path), speculative_prewarm=True)
+            state = adapter._sessions[first.session_id]
+            assert calls == []
+            await adapter.process_message_impl(first, {"query": "FIRST INPUT", "project_dir": str(tmp_path)})
+            assert adapter._sessions[first.session_id] is state
+            assert len(calls) == 1
+            assert any(message["content"] == "FIRST INPUT" for message in calls[0]["messages"])
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_prepared_normal_session_rebuilds_after_sandbox_enable(sdk, monkeypatch, tmp_path):
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        first = request()
+        runtime = {"enabled": False}
+        sandbox_calls = []
+        monkeypatch.setattr(minimal, "get_sandbox_runtime", lambda **_: runtime)
+        monkeypatch.setattr(minimal, "get_sandbox_endpoint", lambda **_: {"url": url, "type": "local"})
+
+        def sandbox_card(endpoint, sandbox_type, *, project_dir, **_):
+            sandbox_calls.append((endpoint, sandbox_type, project_dir))
+            return minimal.create_local_sysop_card()
+
+        monkeypatch.setattr(minimal, "create_sandbox_sysop_card", sandbox_card)
+        try:
+            await adapter.prepare_session(session_id=first.session_id, channel_id=first.channel_id,
+                                          mode="normal", project_dir=str(tmp_path), speculative_prewarm=True)
+            state = adapter._sessions[first.session_id]
+            assert not state.sandboxed
+            runtime["enabled"] = True
+
+            await adapter.process_message_impl(first, {"query": "FIRST INPUT", "project_dir": str(tmp_path)})
+
+            assert adapter._sessions[first.session_id].agent is not state.agent
+            assert adapter._sessions[first.session_id].sandboxed
+            assert sandbox_calls == [(url, "local", tmp_path.resolve())]
+            assert len(calls) == 1
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("permission_mode", ["manual", "auto"])
 async def test_minimal_denied_bash_cannot_modify_files(sdk, monkeypatch, tmp_path, permission_mode):
     target = tmp_path / "must-not-exist.txt"

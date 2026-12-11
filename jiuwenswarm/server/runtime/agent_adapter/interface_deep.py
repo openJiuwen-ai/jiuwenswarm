@@ -17624,6 +17624,37 @@ class JiuWenSwarmDeepAdapter:
             mode=mode,
             project_dir=project_dir,
         )
+        if speculative_prewarm:
+            await adapter._prepare_speculative_rails(session_id, mode, project_dir)
+
+    async def _prepare_speculative_rails(
+        self, session_id: str, mode: str, project_dir: str | None,
+    ) -> None:
+        """Mount default session Rails without opening a turn or saving equipment."""
+        if is_eval_mode():
+            return
+        from jiuwenswarm.agents.harness.common.memory.plugin import (
+            MEMORY_PLUGIN_ID, memory_plugin_selected_by_default,
+        )
+        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+        from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
+
+        params = {"mode": mode, "plugin_names": [MEMORY_PLUGIN_ID]}
+        try:
+            if not memory_plugin_selected_by_default(params) or not managed_memory_http.status()["running"]:
+                return
+            with use_plugins([MEMORY_PLUGIN_ID]):
+                manager = self.get_plugin_runtime_manager()
+                async with manager.transition(params, session_id) as unchanged:
+                    if not unchanged:
+                        await self._load_plugins_for_request(params)
+                binding = manager.bindings.get(MEMORY_PLUGIN_ID)
+                for rail in binding.runtime.resources if binding else ():
+                    prepare_provider = getattr(rail, "prepare_provider", None)
+                    if callable(prepare_provider):
+                        await prepare_provider()
+        except Exception:
+            logger.debug("Optional memory Rail prewarm failed: session_id=%s", session_id, exc_info=True)
 
     async def prepare_kernel(self) -> None:
         """Prepare shared model resources without an artificial session/Agent."""

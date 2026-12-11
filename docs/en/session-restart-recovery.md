@@ -20,6 +20,10 @@ For an ordinary streaming request to an idle, warm Web single-agent session with
 
 After a tool iteration, the next model call can reuse the committed checkpoint when the effective context, native state, recovery boundary and committed file can all be verified as unchanged. If verification fails or any state changed, the model call still waits for a checkpoint. Publishing a new snapshot only flushes a recovery hint if it is missing.
 
-After the personal-edition Worker is ready, it prepares one default Web Work session while idle for a subsequent ordinary session creation. Session metadata is written when the slot is claimed. Disposing an unclaimed slot removes its temporary workspace. Set `JIUWENSWARM_AGENT_PREWARM=0` to disable prewarming or `1` to use the existing shared-resource prewarming mode.
+The personal-edition Worker prewarms up to four complete session instances while idle, starting with default Web Work and Code. Standalone Normal can prewarm registered projects with a directory. It uses the `default` channel unless `JIUWENSWARM_NORMAL_PREWARM_CHANNEL` names another non-Web channel. Pass the project ID when creating a Normal session. `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY` controls the capabilities assembled for each mode.
+
+When the default model, channel, mode, and project match, session creation claims the prepared instance and writes metadata under its reserved session ID. The Worker replenishes slots while idle and removes temporary directories when disposing of unclaimed sessions. A pool miss builds the session on demand. The first chat message supplies the turn input. Set `JIUWENSWARM_AGENT_PREWARM=0` to disable prewarming.
+
+If the sandbox endpoint or runtime settings change after a Normal session is prewarmed, the first turn rebuilds the instance with the current settings.
 
 A ready Worker does not prove session recovery. Acceptance also checks old history in new inference, durable new turns, preserved team members and tasks, and process cleanup. Continued session use does not authorize automatic replay of external tool side effects interrupted by a crash.

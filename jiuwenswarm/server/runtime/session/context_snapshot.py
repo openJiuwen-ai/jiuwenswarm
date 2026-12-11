@@ -444,7 +444,10 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
         lc.write_guard(session_id)
         path = get_read_history_path(session_id)
         generation = int(lc.state("session", session_id).get("generation", 0))
-        identity = _identity(path) if path.exists() else (0, 0, 0, 0, 0)
+        try:
+            identity = _identity(path)
+        except FileNotFoundError:
+            identity = (0, 0, 0, 0, 0)
         start = cursor.offset if cursor is not None else 0
         if cursor is not None:
             if cursor.path != path or cursor.generation != generation:
@@ -458,7 +461,7 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
                     )
                 start = 0  # Legacy JSON writers atomically replace the array on append.
         offset = start
-        if path.exists():
+        if start < identity[2]:
             for row in iter_history_rows(path, session_id=session_id, start=start, end=identity[2], metadata_only=True):
                 record = row.record
                 voice_consumed = (record.get("channel_id") == "video_duplex" and (
@@ -472,6 +475,30 @@ def _advance_boundary(session_id: str, cursor: HistoryReplayCursor | None,
                 if record.get("event_type") == SESSION_REQUEST_COMPLETED_EVENT:
                     covered.discard(str(record.get("request_id") or ""))
         return HistoryReplayCursor(path, generation, identity, offset)
+
+
+def _advance_and_write_snapshot(
+    session_id: str,
+    states: dict[str, Any],
+    cursor: HistoryReplayCursor | None,
+    covered: set[str],
+    owner: str,
+    voice_cursor: HistoryReplayCursor | None,
+    voice_ids: set[str],
+    known_voice_ids: tuple[str, ...],
+    previous: Any,
+) -> tuple[HistoryReplayCursor, dict[str, Any]]:
+    """Run the ordered history and snapshot I/O in one worker dispatch."""
+    next_cursor = _advance_boundary(session_id, cursor, covered, voice_cursor, voice_ids)
+    if len(covered) > MAX_COVERED_REQUESTS:
+        raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
+    if voice_cursor is None or voice_cursor.offset < next_cursor.offset:
+        voice_cursor = next_cursor
+    voice_ids.update(known_voice_ids)
+    if len(voice_ids) > 8192:
+        raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
+    reference = _write_snapshot(session_id, states, next_cursor, covered, owner, voice_cursor, voice_ids, previous)
+    return next_cursor, reference
 
 
 def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
@@ -633,21 +660,14 @@ async def _prepare_context_snapshot_locked(*, context_engine: Any, session: Any,
                     )
             saved_messages.append(message)
         state["messages"] = saved_messages
-    with checkpoint_phase("history"):
-        next_cursor = await run_history_io(_advance_boundary, session_id, cursor, covered, voice_cursor, voice_ids)
-    if len(covered) > MAX_COVERED_REQUESTS:
-        raise HistoryReplayError("Too many consumed requests await a durable boundary", code="HISTORY_RESTORE_LIMIT")
     # The current window is the sole source; audit summaries are never substituted.
-    if voice_cursor is None or voice_cursor.offset < next_cursor.offset:
-        voice_cursor = next_cursor
-    for identity in getattr(context, "duplex_history_ids", ()):
-        if isinstance(identity, str):
-            voice_ids.add(identity)
-        if len(voice_ids) > 8192:
-            raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
-    with checkpoint_phase("snapshot"):
-        reference = await run_history_io(_write_snapshot, session_id, states, next_cursor, covered,
-                                         owner, voice_cursor, voice_ids, session.get_state(SNAPSHOT_KEY))
+    known_voice_ids = tuple(identity for identity in getattr(context, "duplex_history_ids", ())
+                            if isinstance(identity, str))
+    with checkpoint_phase("history_snapshot"):
+        next_cursor, reference = await run_history_io(
+            _advance_and_write_snapshot, session_id, states, cursor, covered, owner, voice_cursor, voice_ids,
+            known_voice_ids, session.get_state(SNAPSHOT_KEY),
+        )
     session.update_state({SNAPSHOT_KEY: None})
     session.update_state({SNAPSHOT_KEY: reference})
     bind_recovery_boundary(context, next_cursor, covered)

@@ -20,6 +20,7 @@ from agent_gateway.common.work_mode import (
     DEFAULT_PROJECT_ID_WORK,
 )
 
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.session import project_store
 
@@ -30,8 +31,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# An explicit switch controls the broad pool. The product manager can opt the
-# default personal Web Work slot in when no switch was supplied.
+# The personal worker enables full prewarming by default. Other pool callers
+# can opt in to the original shared-resource prewarm.
 _PREWARM_ENABLED_ENV_KEY = "JIUWENSWARM_AGENT_PREWARM"
 _PREWARM_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 _PREWARM_OFF_VALUES = frozenset({"0", "false", "no", "off"})
@@ -69,7 +70,7 @@ def _normalize_project_dir(value: str | None) -> str:
     raw = str(value or "").strip()
     if not raw:
         return ""
-    return os.path.normcase(os.path.abspath(os.path.expanduser(raw))).casefold()
+    return os.path.normcase(os.path.abspath(os.path.expanduser(raw)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,9 +80,12 @@ class WarmKey:
     project_dir: str
     work_mode: str
     is_swarm: bool = False
+    standalone_normal: bool = False
 
     @property
     def agent_mode(self) -> str:
+        if self.standalone_normal:
+            return NORMAL_MODE
         return "code" if self.work_mode == "code" else "agent"
 
     @property
@@ -127,13 +131,19 @@ class AgentWarmPool:
         background_cooldown_seconds: float = 0.25,
         enabled: bool | None = None,
         default_web_work: bool = False,
+        full_sessions: bool = False,
     ) -> None:
         self._manager = manager
-        self._default_web_only = (
-            enabled is None and default_web_work
-            and not str(os.environ.get(_PREWARM_ENABLED_ENV_KEY, "")).strip()
+        use_default = enabled is None and not os.environ.get(_PREWARM_ENABLED_ENV_KEY, "").strip()
+        self._default_web_only = use_default and default_web_work and not full_sessions
+        self._enabled = (
+            (use_default and (default_web_work or full_sessions)) or prewarm_enabled_by_env()
+        ) if enabled is None else enabled
+        self._full_sessions = full_sessions and self._enabled
+        normal_channel = os.environ.get("JIUWENSWARM_NORMAL_PREWARM_CHANNEL", "").strip().lower() or "default"
+        self._normal_channel = (
+            normal_channel if self._full_sessions and normal_channel not in self.EXCLUDED_CHANNELS | {"web"} else ""
         )
-        self._enabled = (self._default_web_only or prewarm_enabled_by_env()) if enabled is None else bool(enabled)
         self._boot_id = uuid.uuid4().hex
         self._sequence = 0
         self._revision = WarmRevision(self._boot_id, "", 0)
@@ -178,6 +188,10 @@ class AgentWarmPool:
     def defaults_to_web_work(self) -> bool:
         return self._default_web_only
 
+    @property
+    def warms_full_sessions(self) -> bool:
+        return self._full_sessions
+
     @staticmethod
     def make_key(
         *,
@@ -186,13 +200,16 @@ class AgentWarmPool:
         project_dir: str | None,
         work_mode: str,
         is_swarm: bool = False,
+        mode: str | None = None,
     ) -> WarmKey:
+        standalone_normal = is_normal_mode(mode)
         return WarmKey(
             channel_id=str(channel_id or "default").strip() or "default",
             project_id=str(project_id or "").strip(),
             project_dir=_normalize_project_dir(project_dir),
-            work_mode="code" if str(work_mode).strip().lower() == "code" else "work",
+            work_mode="code" if not standalone_normal and str(work_mode).strip().lower() == "code" else "work",
             is_swarm=bool(is_swarm),
+            standalone_normal=standalone_normal,
         )
 
     @staticmethod
@@ -283,7 +300,7 @@ class AgentWarmPool:
                 return set()
             return {self.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_WORK,
                                   project_dir=None, work_mode="work")}
-        projects = list(project_store.list_projects(cache_bust=True))
+        projects = [project for project in project_store.list_projects(cache_bust=True) if not project.hidden]
         records = [
             (p.project_id, p.project_dir, p.work_mode) for p in projects
         ]
@@ -293,7 +310,7 @@ class AgentWarmPool:
                 (DEFAULT_PROJECT_ID_CODE, "", "code"),
             ]
         )
-        return {
+        keys = {
             self.make_key(
                 channel_id=channel,
                 project_id=project_id,
@@ -303,22 +320,34 @@ class AgentWarmPool:
             for channel in channels
             for project_id, project_dir, work_mode in records
         }
+        if self._normal_channel:
+            keys.update(
+                self.make_key(
+                    channel_id=self._normal_channel, project_id=project.project_id,
+                    project_dir=project.project_dir, work_mode=project.work_mode, mode=NORMAL_MODE,
+                )
+                for project in projects if project.project_dir
+            )
+        return keys
 
     @staticmethod
-    def _key_priority(key: WarmKey) -> tuple[int, int, int, str, str]:
-        """Prefer the normal Web work slot for the initial global READY slot."""
-        return (
-            0 if key.channel_id == "web" else 1,
-            0 if key.work_mode == "work" else 1,
-            0 if key.project_id == DEFAULT_PROJECT_ID_WORK else 1,
-            key.channel_id,
-            key.project_id,
-        )
+    def _key_priority(key: WarmKey) -> tuple[int, str, str]:
+        """Prioritize default Web sessions, then fixed-project Normal and Code."""
+        if AgentWarmPool._is_default_web_work(key):
+            return 0, key.channel_id, key.project_id
+        if key.channel_id == "web" and key.project_id == DEFAULT_PROJECT_ID_CODE and not key.project_dir:
+            return 1, key.channel_id, key.project_id
+        if key.standalone_normal:
+            return 2, key.channel_id, key.project_id
+        if key.channel_id == "web" and key.work_mode == "code":
+            return 3, key.channel_id, key.project_id
+        return 4, key.channel_id, key.project_id
 
     @staticmethod
     def _is_default_web_work(key: WarmKey) -> bool:
         return (key.channel_id == "web" and key.work_mode == "work"
-                and key.project_id == DEFAULT_PROJECT_ID_WORK and not key.project_dir)
+                and key.project_id == DEFAULT_PROJECT_ID_WORK and not key.project_dir
+                and not key.standalone_normal)
 
     async def sync(
         self,
@@ -334,6 +363,8 @@ class AgentWarmPool:
             normalized_channel = str(channel).strip().lower()
             if normalized_channel and normalized_channel not in self.EXCLUDED_CHANNELS:
                 channels.add(normalized_channel)
+        if self._full_sessions:
+            channels.add("web")
         revision = self._next_revision(config, env)
         # Project discovery can touch persistent metadata. Keep it outside both
         # the AgentServer event loop and the pool lock, then reconcile against
@@ -601,15 +632,16 @@ class AgentWarmPool:
                     if keep_as_slot and session_id not in self._promoted_sessions:
                         await self._foreground_idle.wait()
                     prepare_kernel = getattr(agent, "prepare_kernel", None)
-                    if keep_as_slot and not self._default_web_only and callable(prepare_kernel):
+                    full_session = self._full_sessions or self._default_web_only
+                    if keep_as_slot and not full_session and callable(prepare_kernel):
                         await prepare_kernel(mode=key.agent_mode)
                     else:
                         await agent.prepare_session(
                             session_id=session_id,
                             channel_id=key.channel_id,
-                            mode=("code.normal" if key.work_mode == "code" else "agent"),
+                            mode="code.normal" if key.agent_mode == "code" else key.agent_mode,
                             project_dir=key.project_dir or None,
-                            speculative_prewarm=keep_as_slot and self._default_web_only,
+                            speculative_prewarm=keep_as_slot and full_session,
                         )
             logger.info(
                 "Agent prepare completed: session_id=%s foreground=%s duration_ms=%.1f",
@@ -653,7 +685,7 @@ class AgentWarmPool:
                     self._failed.pop(key, None)
             if stale:
                 await self._dispose_runtime(
-                    agent, key.channel_id, session_id, pinned=True
+                    agent, key.channel_id, session_id, pinned=pinned
                 )
                 pinned = False
                 disposed = True
@@ -690,6 +722,7 @@ class AgentWarmPool:
 
     async def claim(self, key: WarmKey) -> WarmClaim:
         if (not self._enabled or key.is_swarm
+                or (key.standalone_normal and (not key.project_dir or key.channel_id != self._normal_channel))
                 or (self._default_web_only and not self._is_default_web_work(key))):
             return WarmClaim(self._new_session_id(key.channel_id), False, "bypassed")
         async with self._lock:
@@ -720,7 +753,7 @@ class AgentWarmPool:
                 if is_desired:
                     self._enqueue_prepare_locked(key, self._revision, prioritize=True)
             else:
-                if self._default_web_only:
+                if self._default_web_only or self._full_sessions:
                     return WarmClaim(self._new_session_id(key.channel_id), False, "bypassed")
                 sid, _ = self._schedule_prepare_locked(
                     key, self._revision, keep_as_slot=False

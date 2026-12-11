@@ -101,6 +101,7 @@ class _MinimalSession:
     sandboxed: bool
     permission_queue: RootPermissionQueue
     permission: Any
+    prewarm_sandbox: tuple[dict[str, Any], dict[str, Any]] | None = None
     trusted_history: list[Any] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task | None = None
@@ -138,6 +139,23 @@ class MinimalAdapter:
         self._config_cache = get_config()
         register_minimal_spec_providers()
         await ensure_persistent_checkpointer()
+
+    async def prepare_session(
+        self,
+        *,
+        session_id: str,
+        channel_id: str,
+        mode: str,
+        project_dir: str | None = None,
+        speculative_prewarm: bool = False,
+    ) -> None:
+        """Prepare a new Normal conversation with an already known project root."""
+        if not is_normal_mode(mode) or not speculative_prewarm or not project_dir:
+            raise ValueError("Normal prewarming requires a new session with a project directory")
+        await self._session(AgentRequest(
+            request_id="", session_id=session_id, channel_id=channel_id,
+            params={"mode": NORMAL_MODE, "project_dir": project_dir},
+        ), restore_history=False)
 
     def get_session_workspace_paths(self, session_id: str) -> Any:
         state = self._sessions.get(_normalize_session_id(session_id))
@@ -210,22 +228,27 @@ class MinimalAdapter:
             return False
         async with lock:
             state = self._sessions.get(sid)
-            if state is None or state.lock.locked():
+            if state is not None and state.lock.locked():
                 return False
-            async with state.lock:
-                await self._discard_pending(sid, state)
-                await state.agent.stop()
-                from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
-                unregister_preflight_rail(sid)
-                Runner.resource_mgr.remove_sys_operation(state.operation_id)
-                self._sessions.pop(sid)
-                if self._instance is state.agent:
-                    self._instance = next((item.agent for item in self._sessions.values()), None)
+            if state is not None:
+                async with state.lock:
+                    await self._stop_session(sid, state)
         # A waiter already owns a reference to this lock; preserve it until all
         # admitted creators have settled so another lock cannot split admission.
         if not lock.locked() and not any(not waiter.done() for waiter in (getattr(lock, "_waiters", None) or ())):
             self._locks.pop(sid, None)
-        return True
+        return state is not None
+
+    async def _stop_session(self, sid: str, state: _MinimalSession) -> None:
+        from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
+
+        await self._discard_pending(sid, state)
+        await state.agent.stop()
+        unregister_preflight_rail(sid)
+        Runner.resource_mgr.remove_sys_operation(state.operation_id)
+        self._sessions.pop(sid)
+        if self._instance is state.agent:
+            self._instance = next((item.agent for item in self._sessions.values()), None)
 
     def _resolve_model_selection(self, request: AgentRequest) -> tuple[Any, str]:
         from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
@@ -322,7 +345,9 @@ class MinimalAdapter:
             blocks.append(render_skill(name, str(path), body))
         return "\n\n".join(blocks)
 
-    async def _session(self, request: AgentRequest, inputs: dict[str, Any] | None = None) -> _MinimalSession:
+    async def _session(
+        self, request: AgentRequest, inputs: dict[str, Any] | None = None, *, restore_history: bool = True,
+    ) -> _MinimalSession:
         if str(request.channel_id or "").strip().lower() == "web":
             raise ValueError("normal mode is only available to server evaluation clients")
         sid = _normalize_session_id(request.session_id)
@@ -331,8 +356,17 @@ class MinimalAdapter:
         lock = self._locks.setdefault(sid, asyncio.Lock())
         async with lock:
             state = self._sessions.get(sid)
-            if state is not None:
+            if state is not None and (state.prewarm_sandbox is None or not restore_history):
                 return state
+            sandbox_config = get_config()
+            endpoint = get_sandbox_endpoint(config=sandbox_config)
+            runtime = get_sandbox_runtime(config=sandbox_config)
+            if state is not None:
+                if state.prewarm_sandbox == (endpoint, runtime):
+                    state.prewarm_sandbox = None
+                    return state
+                async with state.lock:
+                    await self._stop_session(sid, state)
             selection, identity = self._resolve_model_selection(request)
             model = build_model_from_selection(selection)
             params = request.params or {}
@@ -351,9 +385,6 @@ class MinimalAdapter:
             paths = bind_session_runtime_workspace(
                 internal_workspace_dir=get_agent_workspace_dir(), project_dir=project, session_id=sid,
             )
-            sandbox_config = get_config()
-            endpoint = get_sandbox_endpoint(config=sandbox_config)
-            runtime = get_sandbox_runtime(config=sandbox_config)
             if runtime.get("enabled"):
                 if not endpoint.get("url") or not endpoint.get("type"):
                     raise RuntimeError("Enabled sandbox requires an endpoint and type")
@@ -414,10 +445,11 @@ class MinimalAdapter:
             agent = None
             try:
                 agent = spec.build(context)
-                from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
                 await agent.ensure_initialized()
-                await warmup_session_context(deep_agent=agent, session_id=sid,
-                                             history_before_request_id=request.request_id)
+                if restore_history:
+                    from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
+                    await warmup_session_context(deep_agent=agent, session_id=sid,
+                                                 history_before_request_id=request.request_id)
             except BaseException:
                 try:
                     if agent is not None:
@@ -428,6 +460,8 @@ class MinimalAdapter:
                     Runner.resource_mgr.remove_sys_operation(card.id)
                 raise
             state = _MinimalSession(agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission)
+            if not restore_history:
+                state.prewarm_sandbox = deepcopy((endpoint, runtime))
             self._sessions[sid] = state
             self._instance = agent
             return state

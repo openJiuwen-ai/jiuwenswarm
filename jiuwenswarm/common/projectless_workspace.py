@@ -159,7 +159,7 @@ def get_projectless_task_workspace(
     back to the current local date.
     """
     tasks_dir = get_projectless_tasks_dir()
-    root = allocate_task_workspace(
+    root = _allocate_resolved_task_workspace(
         tasks_dir,
         registry_dir=None,
         session_id=session_id,
@@ -191,7 +191,7 @@ def get_registered_projectless_task_root(
     safe_session = slugify(raw_session, fallback="default")
     if not safe_session:
         return None
-    return _read_registered_root(get_projectless_tasks_dir(), safe_session)
+    return _read_registered_root(get_projectless_tasks_dir(), safe_session, _registry_path(safe_session))
 
 
 def allocate_task_workspace(
@@ -227,9 +227,21 @@ def allocate_task_workspace(
     Returns:
         The resolved task root directory (created or reused).
     """
-    tasks_dir = tasks_dir.resolve()
+    return _allocate_resolved_task_workspace(
+        tasks_dir.resolve(), registry_dir=registry_dir, session_id=session_id, task_name=task_name,
+    )
+
+
+def _allocate_resolved_task_workspace(
+    tasks_dir: Path,
+    *,
+    registry_dir: Path | None,
+    session_id: str | None,
+    task_name: str | None,
+) -> Path:
     safe_session = slugify(session_id, fallback="default")
-    registered_root = _read_registered_root(tasks_dir, safe_session, registry_dir)
+    registry_path = _registry_path(safe_session, registry_dir)
+    registered_root = _read_registered_root(tasks_dir, safe_session, registry_path)
     if registered_root is None:
         task_date = _get_session_task_date(session_id) or _local_today()
         registered_root = _allocate_task_root(
@@ -237,7 +249,7 @@ def allocate_task_workspace(
             task_date,
             safe_session,
         )
-        _write_registered_root(safe_session, registered_root, registry_dir)
+        _write_registered_root(registry_path, registered_root)
         _write_task_metadata(
             registered_root,
             session_id=session_id,
@@ -376,10 +388,13 @@ def _allocate_task_root(
 ) -> Path:
     date_dir = tasks_dir / task_date
     date_dir.mkdir(parents=True, exist_ok=True)
+    # One directory listing replaces an existence probe for each occupied slot.
+    occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
     index = 1
     while True:
         candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
-        if candidate.exists():
+        candidate_name = os.path.normcase(candidate.name)
+        if candidate_name in occupied:
             if _read_session_marker(candidate) == safe_session:
                 return candidate.resolve()
             index += 1
@@ -387,6 +402,8 @@ def _allocate_task_root(
         try:
             candidate.mkdir(parents=True)
         except FileExistsError:
+            # A concurrent allocator can take the slot after the listing.
+            occupied.add(candidate_name)
             continue
         _write_session_marker(candidate, safe_session)
         return candidate.resolve()
@@ -423,22 +440,19 @@ def _legacy_registry_path(tasks_dir: Path, safe_session: str) -> Path:
 def _read_registered_root(
     tasks_dir: Path,
     safe_session: str,
-    registry_dir: Path | None = None,
+    primary_path: Path,
 ) -> Path | None:
-    primary_path = _registry_path(safe_session, registry_dir)
     for path in (primary_path, _legacy_registry_path(tasks_dir, safe_session)):
-        if path == primary_path and not path.exists():
-            continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             raw_root = record.get("root_dir") if isinstance(record, dict) else None
             if not isinstance(raw_root, str) or not raw_root.strip():
                 continue
             root = Path(raw_root).expanduser().resolve()
-            if not root.is_relative_to(tasks_dir.resolve()) or not root.is_dir():
+            if not root.is_relative_to(tasks_dir) or not root.is_dir():
                 continue
             if path != primary_path:
-                _write_registered_root(safe_session, root, registry_dir)
+                _write_registered_root(primary_path, root)
             return root
         except (OSError, ValueError, TypeError):
             continue
@@ -446,13 +460,10 @@ def _read_registered_root(
 
 
 def _write_registered_root(
-    safe_session: str,
+    path: Path,
     root: Path,
-    registry_dir: Path | None = None,
 ) -> None:
-    resolved_dir = _resolve_registry_dir(registry_dir)
-    resolved_dir.mkdir(parents=True, exist_ok=True)
-    path = _registry_path(safe_session, registry_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # A unique sibling keeps concurrent turns for the same session from
     # clobbering one another's temporary registry file before os.replace().
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
