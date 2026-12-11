@@ -25,3 +25,10 @@ export { loadTeamHistoryPanelState } from '../../src/features/teamHistoryPanelRe
 export { mergeUniqueMessages, toOwnerTeamMessage } from '../../src/components/ChatPanel/teamEventUtils';
 
 export { readComposerText } from '../../src/components/ChatPanel/composerDraftHydrate';
+
+export { ProcessListCard } from '../../src/components/teamArea/ProcessListCard';
+export { buildProcessItems } from '../../src/components/teamArea/shared';
+export { memberToolResultFields, resolveMemberToolOwner } from '../../src/features/teamMemberToolEvents';
+export { normalizeToolResultPayload } from '../../src/features/tool-events/toolEventNormalizer';
+export { humanMemberDeliveries } from '../../src/features/humanMemberDeliveries';
+export { AgentDetailModal } from '../../src/components/teamArea/AgentDetailModal';

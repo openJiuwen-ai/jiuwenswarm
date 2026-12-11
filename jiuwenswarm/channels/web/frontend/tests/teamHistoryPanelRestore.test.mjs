@@ -8,6 +8,37 @@ const {
   parseTeamHistoryPanelRecords,
 } = await import('../node_modules/.cache/team-history-panel/teamHistoryPanelRestore.mjs');
 
+test('member history preserves the Bash review and independently reports execution status', () => {
+  const common = { mode: 'team', role: 'teammate', session_id: 'session-1', member_name: 'worker' };
+  const args = { command: 'printf SMART_CARD_ONCE >> smart-card-probe.txt' };
+  const cases = [
+    ['auto', { final_reviewer_status: 'approved', decision_source: 'auto_reviewer' }, undefined, true],
+    ['failed-after-allow', { final_reviewer_status: 'approved', decision_source: 'manual_approval' }, 'error', false],
+    ['denied', { final_reviewer_status: 'denied', decision_source: 'manual_approval' }, undefined, false],
+    ['pending', { reviewer_status: 'manual' }, 'pending', true],
+    ['timeout', undefined, 'timeout', false],
+    ['legacy', undefined, undefined, true],
+  ];
+  const records = cases.flatMap(([id, reviewer, status, success], index) => [
+    { ...common, event_type: 'chat.tool_call', timestamp: 1_700_000_000_000 + index,
+      tool_call: { id, name: 'bash', arguments: args } },
+    { ...common, event_type: 'chat.tool_result', timestamp: 1_700_000_001_000 + index,
+      tool_name: 'bash', tool_call_id: id, status, success, reviewer_metadata: reviewer },
+  ]);
+  const { executionEvents } = parseTeamHistoryPanelRecords(records, 'session-1');
+  for (const [id, reviewer, status, success] of cases) {
+    const call = executionEvents.find(event => event.tool_call_id === id && event.kind === 'tool_call');
+    const result = executionEvents.find(event => event.tool_call_id === id && event.kind === 'tool_result');
+    assert.deepEqual(call.tool_arguments, args);
+    assert.equal(result.tool_result.reviewer?.final_reviewer_status, reviewer?.final_reviewer_status);
+    assert.equal(result.tool_result.reviewer?.reviewer_status, reviewer?.reviewer_status);
+    assert.equal(result.tool_result.reviewer?.decision_source, reviewer?.decision_source);
+    assert.equal(result.tool_result.success, success);
+    assert.equal(Boolean(result.tool_result.pending), status === 'pending');
+    assert.equal(Boolean(result.tool_result.timedOut), status === 'timeout');
+  }
+});
+
 function spawnRecord() {
   return {
     mode: 'team',
