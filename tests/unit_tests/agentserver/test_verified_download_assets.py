@@ -176,14 +176,17 @@ def test_stage_is_durable_private_and_commit_keeps_same_asset(
     )
 
 
-def test_json_snapshot_does_not_share_the_sidecar_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("file_name", ["data.json", "DATA.JSON", "data.Json"])
+def test_json_snapshot_does_not_share_the_sidecar_path(
+    tmp_path: Path, file_name: str
+) -> None:
     now = [100.0]
     content = '{"hello": "world"}'
-    source = tmp_path / "data.json"
+    source = tmp_path / file_name
     source.write_text(content, encoding="utf-8")
     owner = _owner(tmp_path / "assets", now)
 
-    asset = owner.stage(source, file_name=source.name, expires_at=160.0)
+    asset = owner.stage(source, file_name=file_name, expires_at=160.0)
 
     assert asset.sealed_path != owner.root / f"{asset.asset_id}.json"
     assert asset.sealed_path.read_text(encoding="utf-8") == content
