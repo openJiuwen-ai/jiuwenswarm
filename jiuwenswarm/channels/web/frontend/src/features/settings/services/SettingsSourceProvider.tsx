@@ -16,6 +16,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
+  loading?: boolean;
   optionsFor?: (key: string) => readonly SettingsSourceOption[];
   feedbackFor?: (key: string) => { message: string; error?: boolean } | undefined;
   requiresConfiguration?: (key: string) => boolean;
