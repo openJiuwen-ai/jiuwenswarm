@@ -294,7 +294,11 @@ def _env_api_base() -> str:
 
 def _model_entries() -> list[dict[str, Any]]:
     """Settings chat-model entries with decrypted credentials (``get_default_models``)."""
-    return [entry for entry in get_default_models(get_config() or {}) if isinstance(entry, dict)]
+    from jiuwenswarm.common.model_config_validation import apply_global_stream_timeouts_to_entries
+
+    config = get_config() or {}
+    entries = [entry for entry in get_default_models(config) if isinstance(entry, dict)]
+    return apply_global_stream_timeouts_to_entries(entries, config)
 
 
 def _entry_configs(chosen: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

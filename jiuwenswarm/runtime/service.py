@@ -863,14 +863,16 @@ class AgentRuntime:
         self._require_started()
         from collections.abc import Mapping
 
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import get_config, get_default_models
+        from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
         from jiuwenswarm.runtime.model_catalog import build_model_catalog
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
             build_model_from_entry,
         )
 
         try:
-            configured_entries = tuple(get_default_models())
+            config = get_config()
+            configured_entries = tuple(get_default_models(config))
         except Exception:  # noqa: BLE001 - stable secret-free SDK boundary
             from jiuwenswarm.runtime.model_catalog import ModelCatalogError
 
@@ -893,7 +895,7 @@ class AgentRuntime:
                 continue
             try:
                 build_model_from_entry(
-                    dict(client_config),
+                    apply_global_model_stream_timeouts(client_config, config),
                     dict(model_config or {}),
                 )
             except Exception:  # noqa: BLE001 - match Adapter skip semantics

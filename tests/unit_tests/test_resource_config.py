@@ -13,7 +13,19 @@ def test_default_model_config_does_not_set_context_window():
     assert "context_window" not in model_config
 
 
-def test_default_model_group_routing_timeout_matches_single_model():
+def test_default_model_stream_timeouts():
+    repo_root = Path(__file__).resolve().parents[2]
+    config_file = repo_root / "jiuwenswarm" / "resources" / "config.yaml"
+    models = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]
+
+    assert models["stream_first_chunk_timeout"] == 300
+    assert models["stream_idle_timeout"] == 180
+    client = models["defaults"][0]["model_client_config"]
+    assert "stream_first_chunk_timeout" not in client
+    assert "stream_idle_timeout" not in client
+
+
+def test_default_model_group_routing_timeouts():
     repo_root = Path(__file__).resolve().parents[2]
     config_file = repo_root / "jiuwenswarm" / "resources" / "config.yaml"
     models = yaml.safe_load(config_file.read_text(encoding="utf-8"))["models"]
