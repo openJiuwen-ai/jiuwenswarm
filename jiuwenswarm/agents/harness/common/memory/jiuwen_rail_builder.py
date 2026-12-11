@@ -88,7 +88,9 @@ _DEFAULT_USER = "__default__"
 _DEFAULT_SCOPE = "__default__"
 _DEFAULT_PROJECT = "default"
 _LOCAL_MEMORY_CONNECT_LOCK = Lock()
-_DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
+_DOCUMENT_TOOLS = {
+    "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
+}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
 }
