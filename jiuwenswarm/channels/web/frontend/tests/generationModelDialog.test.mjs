@@ -143,15 +143,27 @@ async function mountDialog(t, slot, apiBase, fetchResult = async () => remoteRes
 }
 
 for (const slot of ['visual_gen', 'video_gen']) {
-  test(`${slot} rejects a custom modelark proxy before saving`, async (t) => {
+  test(`${slot} saves a custom modelark proxy without official host restriction`, async (t) => {
     const proxy = 'https://my-proxy.example/api/v3';
-    const { saved } = await mountDialog(t, slot, proxy, async () => remoteResult(), {
-      [`${slot}_provider`]: 'My proxy',
+    const { requests, saved } = await mountDialog(t, slot, proxy, async () => remoteResult(), {
+      [`${slot}_provider`]: 'OpenAI',
     });
     assert.ok(get('settings-model-provider-select-value').textContent.includes(i18n.t('settingsPanel.models.customVendor')));
     await act(async () => get('settings-agent-config-dialog-save-btn').click());
+    assert.equal(requests.some((entry) => entry.method === 'vendors.fetch_models'), false);
+    assert.deepEqual(saved, [{
+      [`${slot}_provider`]: 'OpenAI', [`${slot}_protocol`]: 'modelark',
+      [`${slot}_api_base`]: proxy, [`${slot}_api_key`]: 'test-key', [`${slot}_model`]: 'saved-model',
+    }]);
+  });
+
+  test(`${slot} rejects plaintext http modelark api_base before saving`, async (t) => {
+    const { saved } = await mountDialog(t, slot, 'http://my-proxy.example/api/v3', async () => remoteResult(), {
+      [`${slot}_provider`]: 'OpenAI',
+    });
+    await act(async () => get('settings-agent-config-dialog-save-btn').click());
     assert.equal(saved.length, 0);
-    assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.arkGenerationBaseInvalid')));
+    assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.modelarkHttpsRequired')));
   });
 
   for (const apiBase of [base, 'https://ark.ap-southeast.bytepluses.com/api/v3', 'https://ark.cn-beijing.volces.com']) {

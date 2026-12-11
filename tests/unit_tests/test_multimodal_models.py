@@ -489,6 +489,37 @@ def test_malformed_ark_address_returns_field_validation_error(api_base):
     assert {"field": "connection.api_base", "key": "invalid"} in error.value.payload["field_errors"]
 
 
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://proxy.example/api/v3",
+        "https://proxy.example/custom/v3",
+        "https://ark.cn-beijing.volces.com",
+        "https://ark.cn-beijing.volces.com/api/coding/v3",
+    ],
+)
+def test_modelark_allows_custom_proxy_and_official_addresses(api_base):
+    model = model_for(["video_gen"])
+    model["connection"].update(provider="OpenAI", protocol="modelark", api_base=api_base)
+    validated = validate_model(model)
+    assert validated["connection"]["api_base"] == api_base
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "http://ark.cn-beijing.volces.com/api/v3",
+        "http://proxy.example/api/v3",
+    ],
+)
+def test_modelark_rejects_plaintext_http_addresses(api_base):
+    model = model_for(["video_gen"])
+    model["connection"].update(provider="OpenAI", protocol="modelark", api_base=api_base)
+    with pytest.raises(MultimodalError, match="MM_VALIDATION_FAILED") as error:
+        validate_model(model)
+    assert {"field": "connection.api_base", "key": "invalid"} in error.value.payload["field_errors"]
+
+
 def test_malformed_confirmation_cannot_delete_referenced_model():
     model = model_for(["vision"])
     state = create(empty_state(), model)
