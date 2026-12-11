@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from collections import Counter
 from contextlib import AbstractContextManager, aclosing, nullcontext
 from contextvars import ContextVar, Token
@@ -228,6 +229,8 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _restore_omitted_reload_fields,
     _run_cleanup_steps,
     _select_registered_runtime_tool_names,
+    _loop_running_elsewhere,
+    _is_cross_loop_error,
     _session_adapter_key,
     _session_adapter_lock_has_waiters,
     _session_has_live_subagent_runtime,
@@ -1139,6 +1142,7 @@ class JiuWenSwarmDeepAdapter:
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
+    SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC = 5.0
     # session.prepare 建好后一直没等到对话的实例，到点按空闲淘汰同款守卫回收。
     PREPARED_SESSION_UNUSED_TTL_SEC = 600.0
     PREPARED_SESSION_RECLAIM_RETRY_SEC = 60.0
@@ -1410,6 +1414,13 @@ class JiuWenSwarmDeepAdapter:
         self._instance_overrides: dict[str, Any] = {}
         self._is_session_scoped_adapter: bool = False
         self._session_parent_adapter: "JiuWenSwarmDeepAdapter | None" = None
+        # Session child only: the loop its DeepAgent interaction was started on.
+        # The DeepAgent's output queue, locks and background tasks bind to that
+        # loop; a request on any other loop must rebuild the child (issue13).
+        self.owner_event_loop: asyncio.AbstractEventLoop | None = None
+        # Session child only: a request hit a cross-loop RuntimeError, so the
+        # next request must rebuild this child instead of failing again.
+        self._event_loop_poisoned: bool = False
         # Parent-only: cron/tool pause pins so eviction and session lookup keep the owner.
         self._sessions_awaiting_tool_permission: set[str] = set()
         self._steering_control: SteeringSession | None = None
@@ -1446,6 +1457,14 @@ class JiuWenSwarmDeepAdapter:
         self._root_instance_lock: asyncio.Lock | None = None
         self._session_adapters: dict[str, JiuWenSwarmDeepAdapter] = {}
         self._session_adapter_locks: dict[str, asyncio.Lock] = {}
+        # The loop each session lock belongs to, and locks of loops that have
+        # handed the session to another loop but still run (issue13).
+        self._session_adapter_lock_loops: weakref.WeakKeyDictionary[
+            asyncio.Lock, asyncio.AbstractEventLoop
+        ] = weakref.WeakKeyDictionary()
+        self._session_adapter_parked_locks: dict[
+            tuple[str, asyncio.AbstractEventLoop], asyncio.Lock
+        ] = {}
         self._session_adapter_last_used: dict[str, float] = {}
         self._session_adapter_config_version: int = 0
         self._session_adapter_versions: dict[str, int] = {}
@@ -1841,7 +1860,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
     async def _reload_prepared_session(self, sid: str) -> None:
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             async with lock:
                 adapter = self._session_adapters.get(sid)
@@ -1973,6 +1992,110 @@ class JiuWenSwarmDeepAdapter:
             return
         self._session_adapter_versions[session_id] = current_version
         self._session_adapter_reload_failures.pop(session_id, None)
+
+    @staticmethod
+    def _session_adapter_loop_mismatch(adapter: Any) -> str | None:
+        """Return why a cached session child cannot serve the running loop, or None."""
+        if getattr(adapter, "_event_loop_poisoned", False):
+            return "cross_loop_error"
+        owner = getattr(adapter, "owner_event_loop", None)
+        if owner is not None and owner is not asyncio.get_running_loop():
+            return "event_loop_changed"
+        return None
+
+    def _session_adapter_lock_owner_loops(
+        self,
+    ) -> weakref.WeakKeyDictionary[asyncio.Lock, asyncio.AbstractEventLoop]:
+        owners = getattr(self, "_session_adapter_lock_loops", None)
+        if owners is None:
+            owners = self._session_adapter_lock_loops = weakref.WeakKeyDictionary()
+        return owners
+
+    def _parked_session_adapter_locks(
+        self,
+    ) -> dict[tuple[str, asyncio.AbstractEventLoop], asyncio.Lock]:
+        parked = getattr(self, "_session_adapter_parked_locks", None)
+        if parked is None:
+            parked = self._session_adapter_parked_locks = {}
+        return parked
+
+    def _session_adapter_lock(self, sid: str) -> asyncio.Lock:
+        """Lock serializing work on one session, for the running event loop.
+
+        An asyncio.Lock only excludes coroutines of one loop, and a waiter from
+        another loop makes it raise. So each loop gets its own lock per session
+        and keeps getting that same one: when another loop takes over the
+        session, the previous loop's lock is parked while that loop still runs,
+        and handed back to it if it asks again. Every lookup of a session lock
+        goes through here, so one loop never ends up with two locks for a sid.
+        """
+        loop = asyncio.get_running_loop()
+        owners = self._session_adapter_lock_owner_loops()
+        parked = self._parked_session_adapter_locks()
+        lock = self._session_adapter_locks.get(sid)
+        if lock is not None:
+            # A lock made elsewhere belongs to the loop it is bound to, else to this one.
+            owner = owners.setdefault(lock, getattr(lock, "_loop", None) or loop)
+            if owner is loop:
+                return lock
+            if owner.is_running():
+                parked[(sid, owner)] = lock
+        for key in [key for key in parked if not key[1].is_running()]:
+            del parked[key]
+        lock = parked.pop((sid, loop), None) or asyncio.Lock()
+        owners[lock] = loop
+        self._session_adapter_locks[sid] = lock
+        return lock
+
+    async def _discard_session_adapter_for_loop(
+        self,
+        sid: str,
+        adapter: Any,
+        reason: str,
+    ) -> None:
+        """Drop a session child bound to another event loop; keep its on-disk history."""
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] rebuilding session adapter bound to another "
+            "event loop: session_id=%s reason=%s",
+            sid,
+            reason,
+        )
+        # Its tasks and futures belong to the owner loop. While that loop still
+        # runs (another thread), clean up there so its background tasks really
+        # stop; once it is closed, only a partial cleanup here is possible.
+        # The timeout keeps a stuck owner loop from stalling this request. Any
+        # failure, scheduling included (the owner loop may close in between),
+        # only ends the cleanup: the cache entry is dropped either way.
+        owner = getattr(adapter, "owner_event_loop", None)
+        cleanup = None
+        scheduled = False
+        try:
+            cleanup = adapter.cleanup()
+            waitable = cleanup
+            if _loop_running_elsewhere(owner):
+                waitable = asyncio.wrap_future(
+                    asyncio.run_coroutine_threadsafe(cleanup, owner)
+                )
+            scheduled = True
+            await asyncio.wait_for(
+                waitable,
+                timeout=self.SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort; the child is dropped either way
+            if not scheduled and asyncio.iscoroutine(cleanup):
+                cleanup.close()
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] cleanup of cross-loop session adapter "
+                "incomplete: session_id=%s error=%r",
+                sid,
+                exc,
+            )
+        finally:
+            self._drop_session_adapter_cache_entry(
+                sid,
+                remove_lock=False,
+                remove_runtime_state=False,
+            )
 
     def bump_skill_enabled_version(self) -> int | None:
         """Mark session SkillUseRail allow-lists stale after workspace skill changes.
@@ -2130,7 +2253,7 @@ class JiuWenSwarmDeepAdapter:
             # Synthetic facade sessions (bff-*) never create a session adapter
             # on this root; keep the lazy next-turn behavior for them.
             return
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             adapter = None
             async with lock:
@@ -2204,7 +2327,11 @@ class JiuWenSwarmDeepAdapter:
             await self.cleanup()
             return True
 
-        lock = self._session_adapter_locks.get(sid)
+        lock = (
+            self._session_adapter_lock(sid)
+            if sid in self._session_adapter_locks
+            else None
+        )
         if lock is not None and (
             lock.locked() or _session_adapter_lock_has_waiters(lock)
         ):
@@ -2213,7 +2340,7 @@ class JiuWenSwarmDeepAdapter:
             # A request that was creating/reloading this child may be about to mark it active.
             return False
 
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         cleaned = False
         remove_lock_after_release = False
         async with lock:
@@ -2306,11 +2433,18 @@ class JiuWenSwarmDeepAdapter:
             return self
 
         sid = _session_adapter_key(session_id)
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
         async with lock:
             existing = self._session_adapters.get(sid)
+            if existing is not None:
+                loop_mismatch = self._session_adapter_loop_mismatch(existing)
+                if loop_mismatch is not None:
+                    await self._discard_session_adapter_for_loop(
+                        sid, existing, loop_mismatch
+                    )
+                    existing = None
             requested_resource_id = _enterprise_resource_id_from_request(request)
             existing_resource_id = str(
                 getattr(existing, "_enterprise_config_resource_id", None) or ""
@@ -2399,6 +2533,7 @@ class JiuWenSwarmDeepAdapter:
                 raise
             interaction_ready_at = time.monotonic()
 
+            adapter.owner_event_loop = asyncio.get_running_loop()
             self._session_adapters[sid] = adapter
             # A brand-new session adapter is created from ``_session_instance_config``
             # (which may predate the latest global reload). If a global reload left a
@@ -13564,6 +13699,7 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_session_timers().clear()
             self._session_adapters.clear()
             self._session_adapter_locks.clear()
+            self._parked_session_adapter_locks().clear()
             self._session_adapter_last_used.clear()
             self._session_adapter_versions.clear()
             self._session_adapter_reload_failures.clear()
@@ -19768,6 +19904,16 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:
             perf_summary_status = "error"
             logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
+            if _is_cross_loop_error(exc):
+                # Every retry on this DeepAgent would hit the same bound object;
+                # let the parent rebuild this session child on the next request.
+                self._event_loop_poisoned = True
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] session adapter marked for rebuild after "
+                    "cross-loop error: session_id=%s request_id=%s",
+                    session_id,
+                    rid,
+                )
             if _debug_logger is not None:
                 _debug_logger.end_run(status="error", error=exc)
             self._revoke_main_skill_authorization(
