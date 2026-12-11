@@ -25,6 +25,7 @@ sys.dont_write_bytecode = True
 import yaml
 
 import generate_index
+import module_indexes
 import lib_frontmatter
 from document_identity import GitIdentity, IdentitySource, author_fields, git_identity, public_author, valid_email
 
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
-_SECTIONS = ("designs", "features", "bugfix", "specs")
+_SECTIONS = ("architecture", "designs", "features", "bugfix", "specs")
 _NAMES = {"designs": "设计 D", "features": "实施与决策 F", "bugfix": "故障修复 B", "specs": "当前规约 S"}
 _TYPES = {"designs": "D", "features": "F", "bugfix": "B", "specs": "S"}
 _MODULE_PREFIX = ""
@@ -62,6 +63,8 @@ def read_document(path: Path, root: Path) -> Document:
     body = text[match.end():] if match else text
     parts = path.relative_to(root).parts
     section = "testing" if "testing" in parts else (parts[0] if parts[0] in _SECTIONS else "reference")
+    if section == "architecture" and path.name not in ("overview.md", "architecture.md"):
+        section = "reference"
     return Document(path, text, data, body, section)
 
 
@@ -237,11 +240,12 @@ def prepare_metadata(
     if completing and not valid_email(data.get("author_email")):
         raise ValueError(f"{doc.path}: supply the declared creator's valid author_email")
     if doc.section in _SECTIONS:
-        data.setdefault("id", doc.path.stem)
-        data.setdefault("type", _TYPES[doc.section])
+        if doc.section != "architecture":
+            data.setdefault("id", doc.path.stem)
+        data.setdefault("type", doc.path.stem if doc.section == "architecture" else _TYPES[doc.section])
         if "modules" not in data:
             parent = doc.path.parent.name
-            data["modules"] = [f"openjiuwen/{parent}"] if parent in ("harness", "agent_teams") else []
+            data["modules"] = [f"openjiuwen/{parent}"] if doc.section != "architecture" and parent in ("harness", "agent_teams") else []
         data.setdefault("files", [])
         list_value(data["modules"], doc.path, "modules")
         list_value(data["files"], doc.path, "files")
@@ -301,11 +305,8 @@ def document_modules(doc: Document) -> list[str]:
 def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     """Render one source document without altering author or design metadata.
 
-    The module column is omitted because rows are already grouped by module and a
-    cross-module document is repeated in every group; listing modules again would
-    make one metadata edit rewrite every copy of the row. Code files stay in the
-    source frontmatter only: they are long, change often and would be repeated
-    for every module group.
+    Category indexes supply the module through their group heading. The root
+    mapping view adds logical modules and declared code scope before these fields.
     """
     data = doc.metadata
     label = cell(data.get("id", doc.path.stem))
@@ -409,7 +410,10 @@ def planned_outputs(
     root_docs = [doc for doc in docs if doc.section != "testing"]
     root_index = root / "INDEX.md"
     if needs_index("root", root_index, bool(root_docs)):
-        writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
+        if (root / "architecture/MODULES.yaml").is_file():
+            writes[root_index] = module_indexes.render_document_mapping(root_index, root_docs, designs, identity)
+        else:
+            writes[root_index] = render_index(root_index, "D/F/B/S 文档总索引", root_docs, designs, identity)
     design_root = root / "designs"
     has_designs = any(doc.section == "designs" for doc in docs)
     if design_root.is_dir() and needs_index("designs", design_root / "INDEX.md", has_designs):
@@ -420,6 +424,9 @@ def planned_outputs(
                 record.fm = by_path[record.path].metadata
                 record.parse_error = None
         writes[design_root / "INDEX.md"] = generate_index.render_design_index(records, design_root / "INDEX.md", identity)
+    writes.update(module_indexes.planned_indexes(root, docs, designs, identity, index_sections))
+    if root_index in writes and root / "architecture/INDEX.md" in writes:
+        writes[root_index] += "\n[模块概览与架构](architecture/INDEX.md)\n"
     return docs, writes
 
 
@@ -1098,8 +1105,8 @@ def design_index_findings(design_root: Path, content: str) -> list[str]:
 
 def source_document_paths(root: Path) -> list[Path]:
     """Discover existing asset layouts; archived originals remain opaque evidence."""
-    return [path for path in sorted(root.rglob("*.md"))
-            if path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+    return [path for path in sorted(root.rglob("*"))
+            if path.suffix.lower() == ".md" and path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
             and lib_frontmatter.is_file(path) and not path.is_symlink()
             and lib_frontmatter.resolve_path(path).is_relative_to(root)]
 

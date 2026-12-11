@@ -49,11 +49,11 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
+| [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
+| [scripts](#module-scripts) |
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
-| [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
-| [scripts](#module-scripts) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -214,9 +214,9 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 | [D-20261204-1016-my-skills-batch-uninstall](active/D-20261204-1016-my-skills-batch-uninstall/design.md) | 我的技能批量卸载设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
 | [D-20261204-1537-skills-list-page](active/D-20261204-1537-skills-list-page/design.md) | 技能列表分页查询设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
-| [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -457,17 +457,6 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
 
-<a id="module-server-runtime-agent_adapter"></a>
-
-## server/runtime/agent_adapter
-
-<a id="module-server-runtime-mcp"></a>
-
-## server/runtime/mcp
-
-<a id="module-server-runtime-session"></a>
-
-## server/runtime/session
 <a id="module-packages-ptc-v8-native"></a>
 
 ## packages/ptc-v8-native
@@ -487,3 +476,15 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
+
+<a id="module-server-runtime-agent_adapter"></a>
+
+## server/runtime/agent_adapter
+
+<a id="module-server-runtime-mcp"></a>
+
+## server/runtime/mcp
+
+<a id="module-server-runtime-session"></a>
+
+## server/runtime/session

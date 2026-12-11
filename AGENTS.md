@@ -111,7 +111,7 @@ grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_
 
 实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
 新设计使用 `D-YYYYMMDD-HHMM-<slug>`，feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。
-时间采用 Asia/Singapore、精确到分钟，历史编号不调整。模块使用真实仓库相对路径，跨仓模块保留完整路径。
+时间采用 Asia/Singapore、精确到分钟，历史编号不调整。新模块关联使用已登记的逻辑模块 ID，代码范围填 files；旧路径声明随对应类型批次迁移。
 流程、模板和索引工具见各技能；现有与迁入设计从 `.agents/agent-docs/designs/README.md` 进入。
 core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本仓。提交、推送和 PR 遵循既有授权规则。
 
@@ -139,3 +139,19 @@ python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新�
 
 执行 Python 前按本仓要求初始化环境；--document 只处理指定文档；批量维护用可重复的 --scope 指明文档根内的实际文件或子目录。省略两者时仅刷新索引，不清理或重署源文档作者。写入前阻断选中资料/实际输出的错误及本次新造成的引用问题；无关未改资料的既有断链仍由全仓 --check 报告。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
 这项同步是写作收尾，不安装 watcher/Git hook，不授权提交；检视阶段保持候选只读。转测资料继续由 jw-testing 独立管理，不进入正式索引。
+
+## 模块概览与架构
+
+业务模块登记在 `.agents/agent-docs/architecture/MODULES.yaml`，各仓独立维护。
+MODULES.yaml 只定义模块标识、名称、职责、parent 与必要的跨仓 imports。
+逻辑关联和代码范围在源文档 modules/files 中维护，不从目录推断所属模块。
+M 固定使用 `architecture/<模块父链>/overview.md` 和 `architecture.md`，不进入 D 生命周期。
+总索引每篇文档只列一次，展示逻辑模块、代码路径及来源和文档的映射；分类索引保留原有分组。
+旧声明优先复用带固定 Git 来源的 LEGACY_MODULE_MAP.yaml，明确标注历史登记映射；未覆盖或有歧义时保留待映射。
+源文档原声明不改，不补造当前代码归属；不额外生成每模块 INDEX.md。
+已核实的文档级关联和辅助/治理范围的不适用结论写入过渡映射的 documents，限定具体路径与原声明，保留代码路径；源文档指纹变化后重新核对。
+企业专属职责统一关联 enterprise 下的逻辑子模块；混合文档通过 documents.associations 叠加企业关联，保留原公共关联。
+外仓业务范围明确标为“外仓引用”，保留来源仓库和原路径，不标为辅助、不编造未提供的外仓模块 ID。跨仓新模块仅兼容已核实指纹的旧登记；损坏、身份错误或未核实的对端登记仍报错。
+architecture/INDEX.md 仅导航实际存在的模块概览与架构文档，不为无文档模块生成空页面。
+生成与只读校验复用 `sync_documents.py`，保留 develop 的作者与邮箱规则。
+未迁移类型继续通过现有路径查阅，跨仓 imports 仅在实际引用外仓模块时读取。
