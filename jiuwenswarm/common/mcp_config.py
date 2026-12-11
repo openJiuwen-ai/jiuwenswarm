@@ -77,6 +77,8 @@ def build_mcp_credential_resolver(name: str) -> Callable[[str], str | None] | No
             return stored[key]
         return os.environ.get(key)
 
+    if stored.get("OAUTH_RESOURCE") and stored.get("OAUTH_TOKEN_ENDPOINT"):
+        resolver.oauth_binding = {"name": name, "workspace": str(store._workspace), "resource": stored["OAUTH_RESOURCE"]}
     return resolver
 
 
@@ -277,10 +279,18 @@ def build_mcp_server_config(
                 str(k): _resolve_string(str(v), credential_resolver)
                 for k, v in headers.items()
             }
+        binding = getattr(credential_resolver, "oauth_binding", None)
+        if (isinstance(binding, dict) and isinstance(headers, dict)
+                and any(str(k).lower() == "authorization" and v == "Bearer ${OAUTH_ACCESS_TOKEN}" for k, v in headers.items())):
+            if binding.get("resource") != url or entry.get("dynamic_token_url"):
+                logger.warning("[mcp-config] OAuth grant does not match connection '%s'; skipping", name)
+                return None
+            params["host_oauth_binding"] = dict(binding)
+            payload["auth_headers"] = {k: v for k, v in payload.get("auth_headers", {}).items() if k.lower() != "authorization"}
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
-        if entry.get("server_tls_verify") is False:
+        if entry.get("server_tls_verify") is False and not params.get("host_oauth_binding"):
             params["server_tls_verify"] = False
         # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
         # 显式配置 false 时，取动态 token 的请求跳过证书校验。绑定在唯一落点
@@ -641,8 +651,11 @@ async def preflight_mcp_server_reachable(
                 headers[TOKEN_HEADER_NAME] = TOKEN_HEADER_PREFIX + token
 
     try:
+        binding = params.get("host_oauth_binding")
+        auth = provider("mcp_credential").host_oauth_auth(binding) if binding else None
         async with httpx.AsyncClient(
             timeout=http_timeout, follow_redirects=False, verify=params.get("server_tls_verify") is not False,
+            auth=auth,
         ) as http:
             if transport == "sse":
                 # Legacy SSE MCP servers handshake with GET-only (e.g.
@@ -778,21 +791,23 @@ async def fetch_mcp_tools_via_temp_connection(entry: dict[str, Any]) -> list[dic
         logger.debug("[mcp-config] fetch skipped: name=%r transport=%r", name, transport)
         return []
 
-    # Resolve ${VAR} placeholders from the CredentialStore so form-B
-    # (token) connectors send real credentials, not the literal
-    # ``Bearer ${BAIDU_ACCESS_TOKEN}`` string. No-op for form-A entries
-    # (no placeholders) and for non-MCP entries (empty store).
-    try:
-        entry = provider("mcp_credential").resolve_placeholders(
-            entry, _credential_store(), name
-        )
-    except Exception as resolve_exc:  # noqa: BLE001
-        logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
+    resolver = build_mcp_credential_resolver(name)
+    # OAuth must retain its placeholder until the resource binding is checked.
+    if not getattr(resolver, "oauth_binding", None):
+        try:
+            entry = provider("mcp_credential").resolve_placeholders(
+                entry, _credential_store(), name
+            )
+        except Exception as resolve_exc:  # noqa: BLE001
+            logger.debug("[mcp-config] placeholder resolve failed: %s", resolve_exc)
 
-    cfg = build_mcp_server_config(entry, resolve_node_launcher=True)
+    cfg = build_mcp_server_config(entry, credential_resolver=resolver, resolve_node_launcher=True)
     if cfg is None:
         logger.debug("[mcp-config] fetch skipped: invalid entry name=%r", name)
         return []
+    if (cfg.params or {}).get("host_oauth_binding"):
+        from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
+        apply_mcp_dynamic_token_patch()
     client = ToolMgr._create_client(cfg)
     try:
         connected = await client.connect()
@@ -907,16 +922,7 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     if entry is None:
         # No MCP server entry (skill-only / pure-CLI) — nothing to connect.
         return True, ""
-    resolver = None
-    try:
-        stored = _credential_store().get_all(n)
-        if stored:
-            def resolver(key: str) -> str | None:  # noqa: B023
-                if key in stored:
-                    return stored[key]
-                return os.environ.get(key)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("[mcp-config] probe resolver build for '%s' failed: %s", n, exc)
+    resolver = build_mcp_credential_resolver(n)
     cfg = build_mcp_server_config(
         entry, server_id_scope="jiuwenswarm", credential_resolver=resolver,
         resolve_node_launcher=True,
@@ -950,6 +956,9 @@ async def probe_mcp_live_connection(name: str) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001
         return False, f"Runner unavailable: {exc}"
     try:
+        if (cfg.params or {}).get("host_oauth_binding"):
+            from jiuwenswarm.common.mcp_dynamic_token_patch import apply_mcp_dynamic_token_patch
+            apply_mcp_dynamic_token_patch()
         result = await asyncio.wait_for(
             Runner.resource_mgr.add_mcp_server(cfg, tag="mcp.probe"),
             timeout=_PROBE_STALL_TIMEOUT_S,

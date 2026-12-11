@@ -4,17 +4,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit
+from urllib.request import parse_http_list, parse_keqv_list
+
+from filelock import FileLock
 
 import httpx
 
@@ -29,9 +35,8 @@ _PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 
 logger = logging.getLogger(__name__)
 
-# Canva is currently the only package using this flow. Keeping the provider
-# metadata in code avoids shipping a client registration or token endpoint in
-# a package that can be edited locally.
+# Backward-compatible defaults for packages that predate OAuth declarations.
+# New packages declare client metadata; server endpoints always use discovery.
 _PROVIDERS: dict[str, dict[str, Any]] = {
     "canva": {
         "mcp_url": "https://mcp.canva.cn/mcp",
@@ -137,6 +142,87 @@ def _validate_metadata(metadata: dict[str, Any]) -> None:
         raise McpOAuthError("OAuth server does not support public clients")
 
 
+def _secure_url(value: str) -> str:
+    """Accept HTTPS endpoints without embedded credentials or fragments."""
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.fragment):
+        raise McpOAuthError("OAuth endpoints must be HTTPS URLs without credentials or fragments")
+    return value
+
+
+def _resource_metadata_hint(header: str) -> str | None:
+    """Parse Bearer auth parameters without splitting quoted commas."""
+    active = False
+    for part in parse_http_list(header):
+        challenge = re.match(r"^([A-Za-z][A-Za-z0-9_-]*)\s+(.+)$", part)
+        if challenge:
+            active = challenge.group(1).lower() == "bearer"
+            part = challenge.group(2)
+        if active and "=" in part:
+            params = {key.lower(): value for key, value in parse_keqv_list([part]).items()}
+            if "resource_metadata" in params:
+                return _secure_url(params["resource_metadata"])
+    return None
+
+
+def _discover_protected_resource(client: httpx.Client, provider: dict[str, Any]) -> dict[str, Any]:
+    resource = _secure_url(provider["mcp_url"])
+    parsed = urlsplit(resource)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    # Existing built-in providers retain their original discovery contract.
+    if not provider.get("package_oauth"):
+        response = client.get(origin + _PROTECTED_RESOURCE_PATH)
+        if response.status_code == 200:
+            return _get_json(response)
+    if provider.get("transport") == "sse":
+        # Do not buffer an unbounded SSE stream on an unprotected endpoint.
+        with client.stream("GET", resource, headers={"Accept": "text/event-stream"}) as response:
+            hint = _resource_metadata_hint(response.headers.get("WWW-Authenticate", "")) if response.status_code == 401 else None
+    else:
+        response = client.post(resource, json={
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "JiuwenSwarm", "version": "1.0"}},
+        }, headers={"Accept": "application/json, text/event-stream"})
+        hint = _resource_metadata_hint(response.headers.get("WWW-Authenticate", "")) if response.status_code == 401 else None
+    candidates = [hint] if hint else list(dict.fromkeys([
+        origin + _PROTECTED_RESOURCE_PATH + parsed.path,
+        origin + _PROTECTED_RESOURCE_PATH,
+    ]))
+    for endpoint in candidates:
+        response = client.get(endpoint)
+        if response.status_code != 200:
+            if hint:
+                raise McpOAuthError("Advertised OAuth resource metadata is unavailable")
+            continue
+        metadata = _get_json(response)
+        if metadata.get("resource") != resource:
+            raise McpOAuthError("OAuth resource metadata does not match the configured MCP URL")
+        return metadata
+    raise McpOAuthError("OAuth resource discovery failed")
+
+
+def _discover_authorization_server(client: httpx.Client, resource: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    issuer = _secure_url(_authorization_server_url(resource, metadata))
+    parsed = urlsplit(issuer)
+    endpoint = f"{parsed.scheme}://{parsed.netloc}/.well-known/oauth-authorization-server{parsed.path.rstrip('/')}"
+    response = client.get(endpoint)
+    if response.status_code != 200:
+        raise McpOAuthError(f"OAuth metadata fetch failed ({response.status_code})")
+    result = _get_json(response)
+    _validate_metadata(result)
+    if result.get("issuer") and result["issuer"].rstrip("/") != issuer.rstrip("/"):
+        raise McpOAuthError("OAuth issuer mismatch")
+    for key in ("authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint"):
+        if result.get(key):
+            _secure_url(result[key])
+    methods = result.get("code_challenge_methods_supported")
+    if methods is not None and "S256" not in methods:
+        raise McpOAuthError("OAuth server does not support PKCE S256")
+    return result
+
+
 def _register_client(
     client: httpx.Client,
     registration_endpoint: str,
@@ -145,6 +231,7 @@ def _register_client(
 ) -> str:
     payload = {
         "client_name": provider["client_name"],
+        "application_type": "native",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -191,8 +278,123 @@ def load_oauth_credentials(name: str) -> OAuthCredentials | None:
     )
 
 
+def _grant_lock(store: CredentialStore, name: str) -> FileLock:
+    return FileLock(str(store._path(name)) + ".lock", timeout=60)
+
+
+def _save_grant(store: CredentialStore, name: str, stored: dict[str, str], body: dict[str, Any], now: float) -> None:
+    token = body.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise McpOAuthError("OAuth token response is missing access_token")
+    if str(body.get("token_type", "Bearer")).lower() != "bearer":
+        raise McpOAuthError("Unsupported OAuth token type")
+    stored = dict(stored)
+    stored["OAUTH_ACCESS_TOKEN"] = token
+    for key in ("refresh_token", "token_type", "scope"):
+        if body.get(key):
+            stored[f"OAUTH_{key.upper()}"] = str(body[key])
+    stored.pop("OAUTH_EXPIRES_AT", None)
+    if body.get("expires_in") is not None:
+        try:
+            expires = float(body["expires_in"])
+            if not 0 < expires < 10 ** 12:
+                raise ValueError()
+        except (ValueError, TypeError) as exc:
+            raise McpOAuthError("Invalid OAuth token expiry") from exc
+        stored["OAUTH_EXPIRES_IN"] = str(body["expires_in"])
+        stored["OAUTH_EXPIRES_AT"] = str(now + expires)
+    store.replace_all(name, stored)
+
+
 def clear_oauth_credentials(name: str) -> None:
-    CredentialStore(workspace_dir=get_workspace_dir()).delete_mcp(str(name or "").strip())
+    disconnect_oauth(name)
+
+
+def access_token_for_request(name: str, workspace_dir, resource: str, *, client_factory=None, time_fn=_current_time) -> str:
+    """Refresh under a shared filesystem lock; never retry a business request."""
+    store = CredentialStore(workspace_dir=workspace_dir)
+    with _grant_lock(store, name):
+        stored = store.get_all(name)
+        if stored.get("OAUTH_RESOURCE") != resource or not stored.get("OAUTH_ACCESS_TOKEN"):
+            raise McpOAuthError("OAuth connection requires authorization")
+        deadline = stored.get("OAUTH_EXPIRES_AT")
+        if deadline is None or float(deadline) > time_fn() + 30:
+            return stored["OAUTH_ACCESS_TOKEN"]
+        refresh = stored.get("OAUTH_REFRESH_TOKEN")
+        endpoint = stored.get("OAUTH_TOKEN_ENDPOINT")
+        if not refresh or not endpoint:
+            raise McpOAuthError("OAuth token expired; reconnect to authorize")
+        factory = client_factory or (lambda: httpx.Client(timeout=_HTTP_TIMEOUT_S, follow_redirects=False))
+        with factory() as client:
+            response = client.post(_secure_url(endpoint), data={
+                "grant_type": "refresh_token", "refresh_token": refresh,
+                "client_id": stored["OAUTH_CLIENT_ID"], "resource": resource,
+            })
+        if response.status_code != 200:
+            if response.status_code == 400 and _get_json(response).get("error") == "invalid_grant":
+                store.delete_mcp(name)
+            raise McpOAuthError(f"OAuth refresh failed ({response.status_code}); reconnect if authorization expired")
+        _save_grant(store, name, stored, _get_json(response), time_fn())
+        return store.get_all(name)["OAUTH_ACCESS_TOKEN"]
+
+
+def disconnect_oauth(name: str, workspace_dir=None, *, client_factory=None) -> None:
+    """Serialize with refresh/callback, revoke if advertised, always unlink locally."""
+    store = CredentialStore(workspace_dir=workspace_dir)
+    with _grant_lock(store, name):
+        stored = store.get_all(name)
+        try:
+            endpoint = stored.get("OAUTH_REVOCATION_ENDPOINT")
+            if endpoint:
+                factory = client_factory or (lambda: httpx.Client(timeout=_HTTP_TIMEOUT_S, follow_redirects=False))
+                with factory() as client:
+                    for key, hint in (("OAUTH_REFRESH_TOKEN", "refresh_token"), ("OAUTH_ACCESS_TOKEN", "access_token")):
+                        if stored.get(key):
+                            response = client.post(_secure_url(endpoint), data={
+                                "token": stored[key], "token_type_hint": hint,
+                                "client_id": stored.get("OAUTH_CLIENT_ID", ""),
+                            })
+                            if response.status_code != 200:
+                                logger.warning("[MCP OAuth] Remote revocation did not succeed (%s)", response.status_code)
+        except Exception as exc:
+            logger.warning("[MCP OAuth] Remote revocation unavailable (%s)", type(exc).__name__)
+        finally:
+            store.delete_mcp(name)
+
+
+class HostOAuthAuth(httpx.Auth):
+    """Request-time token resolution bound to one workspace and resource."""
+
+    host_oauth = True
+
+    def __init__(self, binding: dict[str, str], headers: dict[str, str] | None = None):
+        self.name = binding["name"]
+        self.workspace = Path(binding["workspace"])
+        self.resource = binding["resource"]
+        self.headers = {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
+
+    def validate_url(self, url: httpx.URL) -> None:
+        expected = httpx.URL(self.resource)
+        if (url.scheme, url.host, url.port) != (expected.scheme, expected.host, expected.port) or url.userinfo:
+            raise McpOAuthError("OAuth request target is outside the authorized resource origin")
+
+    def _rejected(self, token: str) -> None:
+        store = CredentialStore(workspace_dir=self.workspace)
+        with _grant_lock(store, self.name):
+            stored = store.get_all(self.name)
+            if stored.get("OAUTH_ACCESS_TOKEN") == token:
+                # A subsequent request may refresh; never replay the failed call.
+                stored["OAUTH_EXPIRES_AT"] = "0"
+                store.replace_all(self.name, stored)
+
+    async def async_auth_flow(self, request):
+        self.validate_url(request.url)
+        token = await asyncio.to_thread(access_token_for_request, self.name, self.workspace, self.resource)
+        request.headers.update(self.headers)
+        request.headers["Authorization"] = "Bearer " + token
+        response = yield request
+        if response.status_code == 401:
+            await asyncio.to_thread(self._rejected, token)
 
 
 class OAuthFlowManager:
@@ -291,10 +493,29 @@ class OAuthFlowManager:
 
     @staticmethod
     def _provider(name: str) -> dict[str, Any]:
-        provider = _PROVIDERS.get(name)
-        if provider is None:
-            raise McpOAuthError(f"MCP '{name}' does not support host OAuth")
-        return provider
+        from jiuwenswarm.server.runtime.mcp.registry import _resolve_package
+
+        package = _resolve_package(name)
+        if package is not None and (package.credentials_type != "oauth" or package.integration_type != "remote-mcp"):
+            raise McpOAuthError(f"MCP '{name}' does not declare remote host OAuth")
+        declaration = package.raw.get("oauth") if package is not None else None
+        if declaration is None and name in _PROVIDERS:
+            return dict(_PROVIDERS[name])
+        if not isinstance(declaration, dict):
+            raise McpOAuthError(f"MCP '{name}' does not support host OAuth without a package declaration")
+        client_name = declaration.get("client_name")
+        scopes = declaration.get("scopes", [])
+        if not isinstance(client_name, str) or not client_name.strip():
+            raise McpOAuthError("OAuth client_name must be a non-empty string")
+        if not isinstance(scopes, list) or any(not isinstance(item, str) or not item or any(c.isspace() for c in item) for item in scopes):
+            raise McpOAuthError("OAuth scopes must be a list of scope tokens")
+        config = package.server_config or {}
+        resource = _secure_url(str(config.get("url") or ""))
+        headers = config.get("headers") or {}
+        if any(str(key).lower() == "authorization" for key in headers):
+            raise McpOAuthError("OAuth packages must not supply a static Authorization header")
+        return {"mcp_url": resource, "client_name": client_name.strip(), "scope": " ".join(scopes),
+                "transport": config.get("type", config.get("transport", "streamable-http")), "package_oauth": True}
 
     def start(self, name: str, callback_url: str) -> dict[str, Any]:
         """Discover metadata, dynamically register a client, and build the URL."""
@@ -308,21 +529,12 @@ class OAuthFlowManager:
         state = secrets.token_urlsafe(32)
         verifier, challenge = _make_pkce()
         redirect_uri = f"http://127.0.0.1:{port}/mcp/oauth/callback"
-        if n == "canva":
+        if n == "canva" and not provider.get("package_oauth"):
             redirect_uri = "http://127.0.0.1:19000/mcp/oauth/callback"
 
         with self._client() as client:
-            resource_url = _authorization_server_url(provider["mcp_url"], {})
-            resource_response = client.get(f"{resource_url}{_PROTECTED_RESOURCE_PATH}")
-            if resource_response.status_code != 200:
-                raise McpOAuthError(f"OAuth discovery failed ({resource_response.status_code})")
-            resource_metadata = _get_json(resource_response)
-            server_url = _authorization_server_url(provider["mcp_url"], resource_metadata)
-            metadata_response = client.get(f"{server_url}/.well-known/oauth-authorization-server")
-            if metadata_response.status_code != 200:
-                raise McpOAuthError(f"OAuth metadata fetch failed ({metadata_response.status_code})")
-            metadata = _get_json(metadata_response)
-            _validate_metadata(metadata)
+            resource_metadata = _discover_protected_resource(client, provider)
+            metadata = _discover_authorization_server(client, provider["mcp_url"], resource_metadata)
             client_id = _register_client(
                 client, str(metadata["registration_endpoint"]), provider, redirect_uri
             )
@@ -339,7 +551,8 @@ class OAuthFlowManager:
                 "resource": provider["mcp_url"],
             }
         )
-        authorize_url = f"{metadata['authorization_endpoint']}?{query}"
+        separator = "&" if "?" in metadata["authorization_endpoint"] else "?"
+        authorize_url = f"{metadata['authorization_endpoint']}{separator}{query}"
         flow = OAuthFlow(
             name=n,
             provider=provider,
@@ -350,6 +563,12 @@ class OAuthFlowManager:
             code_verifier=verifier,
             created_at=self._time_fn(),
         )
+        store = self._store()
+        with _grant_lock(store, n):
+            stored = store.get_all(n)
+            provider["generation"] = secrets.token_urlsafe(24)
+            stored["OAUTH_GENERATION"] = provider["generation"]
+            store.replace_all(n, stored)
         with self._lock:
             self._prune_locked()
             self._flows[flow_id] = flow
@@ -457,14 +676,20 @@ class OAuthFlowManager:
             raise McpOAuthError("OAuth token response is missing access_token")
 
         store = self._store()
-        store.save_token(flow.name, "OAUTH_CLIENT_ID", flow.client_id)
-        store.save_token(flow.name, "OAUTH_ACCESS_TOKEN", access_token)
-        refresh_token = str(body.get("refresh_token") or "")
-        if refresh_token:
-            store.save_token(flow.name, "OAUTH_REFRESH_TOKEN", refresh_token)
-        for key in ("expires_in", "token_type", "scope"):
-            if body.get(key) is not None:
-                store.save_token(flow.name, f"OAUTH_{key.upper()}", str(body[key]))
+        with _grant_lock(store, flow.name):
+            existing = store.get_all(flow.name)
+            generation = flow.provider.get("generation")
+            if generation and existing.get("OAUTH_GENERATION") != generation:
+                self._fail_flow(flow_id)
+                raise McpOAuthError("OAuth connection was disconnected or superseded")
+            stored = {
+                "OAUTH_CLIENT_ID": flow.client_id,
+                "OAUTH_RESOURCE": flow.provider["mcp_url"],
+                "OAUTH_TOKEN_ENDPOINT": flow.metadata["token_endpoint"],
+                "OAUTH_REVOCATION_ENDPOINT": flow.metadata.get("revocation_endpoint", ""),
+                "OAUTH_GENERATION": generation or "",
+            }
+            _save_grant(store, flow.name, stored, body, self._time_fn())
         with self._lock:
             flow.status = "complete"
             self._flows.pop(flow_id, None)

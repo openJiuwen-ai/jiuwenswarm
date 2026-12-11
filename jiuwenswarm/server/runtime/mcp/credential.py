@@ -333,6 +333,12 @@ def detect_credential_kind(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def host_oauth_auth(binding: dict[str, str], headers: dict[str, str] | None = None):
+    """Expose request-time host OAuth through the existing credential provider."""
+    from jiuwenswarm.server.runtime.mcp.oauth_flow import HostOAuthAuth
+    return HostOAuthAuth(binding, headers)
+
+
 class CredentialStore:
     """File-backed per-MCP token storage.
 
@@ -382,7 +388,7 @@ class CredentialStore:
         self._needs_reencrypt.add(name)
         return data
 
-    def _save(self, name: str, data: dict[str, str]) -> None:
+    def _save(self, name: str, data: dict[str, str], *, strict: bool = False) -> None:
         """原子写入加密信封 + Unix 权限收紧到 0600。
 
         明文 dict 先经 _encrypt_payload 加密为 {v,salt,nonce,ct} 再落盘；
@@ -418,6 +424,13 @@ class CredentialStore:
                     tmp_path.unlink()
             except OSError:  # noqa: BLE001
                 pass
+
+            if strict:
+                raise
+
+    def replace_all(self, name: str, data: dict[str, str]) -> None:
+        """Atomically persist a complete grant; callers serialize updates."""
+        self._save(name, data, strict=True)
 
     def save_token(self, name: str, key: str, value: str) -> None:
         data = self._load(name)
