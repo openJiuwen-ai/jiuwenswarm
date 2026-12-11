@@ -1092,9 +1092,13 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     try {
       const response = await connectorApi.registerCustom(params);
       const connectResult = await get().connect(params.name);
-      set({
+      set((state) => ({
+        // invalidateDetail 的注释已把 registerCustom 列入"成功后必须失效 detail 缓存"的操作
+        // 清单，此前唯独这里漏调：connect() 只在 connected 分支失效缓存，编辑保存后若连接
+        // 未成功，旧缓存会让详情页与再次进入的编辑表单回填到修改前的数据。
+        detailCache: invalidateDetail(state.detailCache, params.name),
         successMessage: connectResult?.type === 'connected' ? successKey.mcpCreatedAndConnected : successKey.mcpCreated,
-      });
+      }));
       void get().loadList('mine', { reuseParams: true });
       return response;
     } catch (error) {
