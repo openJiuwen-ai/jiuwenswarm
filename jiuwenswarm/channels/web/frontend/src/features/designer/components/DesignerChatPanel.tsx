@@ -11,7 +11,6 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import SendPlaneIcon from '../../../assets/send_plane.svg?react';
-import { ConversationHeaderPluginActions } from '../../../components/ChatPanel/ConversationHeaderPluginActions';
 import { MessageList } from '../../../components/ChatPanel/MessageList';
 import { InlineQuestionCard } from '../../../components/ChatPanel/InlineQuestionCard';
 import { InteractionSlot } from '../../../components/InteractionSlot';
@@ -21,6 +20,7 @@ import { ApplicationPluginTaskInputActions } from '../../../applicationPlugins/A
 import { SETTINGS_CONFIG_CHANGED_EVENT } from '../../settings/services/settingsContract';
 import { DESIGN_GENERATION_CHANGED_EVENT } from '../useDesignerModelConfiguration';
 import { requestSettingsModule } from '../../settings/settingsNavigation';
+import { WebUIHost, type WebUIStyleOverrides } from '../../webui';
 import { toast } from '../../../components/ui';
 import { useChatStore } from '../../../stores/chatStore';
 import { isModelCatalogPending, useSessionStore } from '../../../stores/sessionStore';
@@ -137,6 +137,11 @@ function MentionKindIcon({ type }: { type: string }) {
 }
 
 const EMPTY_MESSAGES: Message[] = [];
+
+const pluginHeaderActionStyles: WebUIStyleOverrides = {
+  Button: { className: 'chat-panel-header__plugin-action shrink-0' },
+  Box: { unstyled: true, className: 'flex min-w-0 items-center gap-2' },
+};
 
 export function DesignerChatPanel() {
   const { t } = useTranslation();
@@ -538,7 +543,14 @@ export function DesignerChatPanel() {
         <h2 className="designer-chat-panel__title" data-testid="designer-chat-panel-title">
           {t('designer.sidebar.conversation')}
         </h2>
-        <ConversationHeaderPluginActions sessionId={isDesignerPreviewGraph(domainGraph) ? null : sessionId} />
+        <WebUIHost
+          slotId="conversation.header.actions"
+          sessionId={isDesignerPreviewGraph(domainGraph) ? null : sessionId}
+          layout="row"
+          className="chat-panel-header__plugin-actions"
+          instanceClassName="flex min-w-0 items-center gap-2"
+          styles={pluginHeaderActionStyles}
+        />
         <button
           type="button"
           className="designer-chat-panel__collapse"
