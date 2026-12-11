@@ -115,6 +115,13 @@ disable the active provider.
 
 ## 5. Configuration
 
+In `~/.jiuwenswarm/config/config.yaml`, set `react.subagents.browser_agent.simple_task_timeout_s`
+and `complex_task_timeout_s` to positive numbers of seconds. Omitted or null values use
+300 and 600 seconds respectively. For a slower self-hosted model, for example, use
+900 and 1800. Restart the service or rebuild the agent. Startup, inference, actions,
+and the gap before a focused resume all count against the original deadline. A shorter
+parent deadline still applies; other subagents and per-request timeouts are unchanged.
+
 ### 5.1 `config.yaml`
 
 | Configuration | Type | Default | Description |
