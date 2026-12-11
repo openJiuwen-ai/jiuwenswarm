@@ -1,4 +1,5 @@
 import { bool, component, text, token } from './shared.ts';
+import { isPublishedWebUIAsset } from '../../../webuiExtensionsV2/packagePaths';
 
 const MEDIA_PREFIX = '/extension-assets/';
 const PATH_CHARS = /^[A-Za-z0-9\-._~!$&'()*+,;=:@%/]*$/;
@@ -11,6 +12,7 @@ const BAD_SEGMENT = /[/\\\u0000-\u001f\u007f]/;
 export function validMediaURL(value: unknown): boolean {
   if (typeof value !== 'string' || FORBIDDEN.test(value)) return false;
   const path = value.split(/[?#]/, 1)[0];
+  if (isPublishedWebUIAsset(path)) return true;
   if (!path.startsWith(MEDIA_PREFIX) || !PATH_CHARS.test(path) || BAD_ESCAPE.test(path)) return false;
   const segments = path.slice(MEDIA_PREFIX.length).split('/');
   return segments.length >= 3 && segments.every((segment) => {

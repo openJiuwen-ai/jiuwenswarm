@@ -1,3 +1,5 @@
+import { useNativeServices } from '../../features/webuiExtensionsV2/useNativeServices';
+import { isConversationDraft, entityServiceId, rawServiceId } from '../../services/serviceIdentity';
 
 import { isEnterprise } from '../../edition';
 import {
@@ -21,6 +23,7 @@ import {
   FormEvent,
   Fragment,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
   type SVGProps,
 } from 'react';
@@ -363,7 +366,7 @@ function WorkIcon({ name, className }: { name: WorkIconName; className?: string 
 }
 
 function isDefaultProject(project: ProjectInfo): boolean {
-  return project.is_default || project.project_id === 'default' || project.project_id === 'default_code';
+  return project.is_default || ['default', 'default_code'].includes(rawServiceId(project.project_id));
 }
 
 interface InputAreaProps {
@@ -384,6 +387,7 @@ interface InputAreaProps {
   onCancel: () => void;
   /** Resolves true only when the current Session itself switched to `mode`. */
   onSwitchMode: (mode: AgentMode) => Promise<boolean>;
+  onCreateProject: (name: string, projectDir: string) => Promise<ProjectInfo>;
   isProcessing: boolean;
   autoFocusKey?: string | null;
   /** 跳转到技能管理页 */
@@ -408,10 +412,14 @@ interface InputAreaProps {
    * 真的空闲，空闲才会真正发送，不会重复触发。
    */
   onDrainTaskQueueIfIdle?: (sessionId: string) => void;
+  /** 渲染在工作栏右端的草稿插件槽位（conversation.input.footer.actions），由 ChatPanel 提供。 */
+  workContextActions?: ReactNode;
 }
 
 export type InputAreaHandle = {
+  appendFiles: (files: FileList) => void;
   appendLocalFilePicks: (picks: LocalFilePick[]) => void;
+  replaceDraft: (sessionId: string, text: string) => void;
 };
 
 function clipboardHasFileItems(clipboardData: DataTransfer | null | undefined): boolean {
@@ -683,12 +691,8 @@ function isDocumentFile(file: File): boolean {
   return !isForbiddenDocumentFile(file);
 }
 
-/** Local absolute path when available (desktop native picker / Electron File.path). */
-function getLocalFilePath(file: File | undefined, explicitPath?: string): string | undefined {
-  if (typeof explicitPath === 'string' && explicitPath.trim()) {
-    return explicitPath.trim();
-  }
-  if (!file) return undefined;
+/** Local absolute path from a desktop File when available. */
+function getLocalFilePath(file: File): string | undefined {
   const maybePath = (file as File & { path?: string }).path;
   if (typeof maybePath === 'string' && maybePath.trim()) {
     return maybePath.trim();
@@ -752,7 +756,7 @@ function getDocumentValidationError(
   const filename = options?.filename || file?.name || t('chat.inputAttachment.unnamedFile');
   const enterprise = isEnterprise();
   const maxBytes = enterprise ? ENTERPRISE_ATTACHMENT_MAX_BYTES : MAX_FILE_BYTES;
-  if (file && !getLocalFilePath(file, options?.localPath) && file.size > maxBytes) {
+  if (file && !options?.localPath && file.size > maxBytes) {
     const limit = enterprise ? `${maxBytes / (1024 * 1024)} MiB` : formatAttachmentSize(maxBytes);
     return t('chat.inputAttachment.fileSizeExceeded', { name: filename, limit });
   }
@@ -764,7 +768,7 @@ function getDocumentValidationError(
   }
   // 桌面端依赖本机绝对路径；浏览器端（Docker/远程，无服务器侧路径）由 base64 内容上传，
   // 因此没有本地路径时只要携带浏览器 File 即视为可上传。
-  if (!getLocalFilePath(file, options?.localPath) && !file) {
+  if (!options?.localPath && !file) {
     return t('chat.inputAttachment.localPathUnavailable', { name: filename });
   }
   return null;
@@ -829,6 +833,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onInterrupt,
     onCancel,
     onSwitchMode,
+    onCreateProject,
     isProcessing,
     autoFocusKey = null,
     onNavigateToSkills,
@@ -842,10 +847,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onRefreshGoal,
     onClearGoal,
     onDrainTaskQueueIfIdle,
+    workContextActions,
   },
   ref,
 ) {
   const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const workspace = useNativeServices();
+  const serviceId = entityServiceId(activeSessionId);
+  const service = workspace.services.find((service) => service.id === serviceId);
+  const isRemoteSession = serviceId !== undefined && serviceId !== 'local';
+
   const [speechError, setSpeechError] = useState('');
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentDraft[]>(() =>
@@ -1014,9 +1025,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const workMode = useWorkspaceStore((state) => state.workMode);
   // Design mode reuses this composer for the old DesignerLanding page. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
-  const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
+  const isDesignLanding = workMode === 'design' && isConversationDraft(activeSessionId);
   const designLandingSubmitting = isDesignLanding && isProcessing;
   const composerDisabled =
+    Boolean(service && service.state !== 'ready') ||
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
     isCompactRunning ||
@@ -1058,7 +1070,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const runtime = s.runtimes[activeSessionId ?? ''];
     if (runtime?.mode !== 'team') return null;
     if (runtime.agentGroupBinding?.trim()) return runtime.agentGroupBinding.trim();
-    if (activeSessionId !== NEW_CONVERSATION_ID && !runtime.agentGroupBindingPending?.trim()) return null;
+    if (!isConversationDraft(activeSessionId) && !runtime.agentGroupBindingPending?.trim()) return null;
     const intent = runtime.agentGroupSelectionIntent;
     return intent?.kind === 'select' ? intent.id : null;
   });
@@ -1200,16 +1212,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   ) as InputAreaTeamMember[];
   const currentSession = useSessionStore((s) => s.currentSession);
   const activeSession = useSessionStore((s) => {
-    if (!activeSessionId || activeSessionId === NEW_CONVERSATION_ID) return null;
+    if (!activeSessionId || isConversationDraft(activeSessionId)) return null;
     if (s.currentSession?.session_id === activeSessionId) return s.currentSession;
     return s.sessions.find((session) => session.session_id === activeSessionId) ?? null;
   });
-  const canPersistAttachments = Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
-  const { projects, selectedProject, setSelectedProject, createProject } = useWorkspaceStore();
+  const canPersistAttachments = Boolean(activeSessionId && !isConversationDraft(activeSessionId));
+  const { projects: allProjects, selectedProject, setSelectedProject } = useWorkspaceStore();
+  const projects = useMemo(() => allProjects.filter((project) =>
+    entityServiceId(project.project_id) === serviceId), [allProjects, serviceId]);
   const loadedMsgLen = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.messages?.length ?? 0);
   const hasHistory = (currentSession?.message_count ?? 0) > 0 || loadedMsgLen > 0;
   const externalAgentSwitchBlocked = Boolean(
-    activeSessionId && activeSessionId !== NEW_CONVERSATION_ID && hasHistory,
+    activeSessionId && !isConversationDraft(activeSessionId) && hasHistory,
   );
 
   useEffect(() => {
@@ -1239,7 +1253,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     enterprise,
     activeSessionId,
     teamSessionLive,
-    NEW_CONVERSATION_ID,
+    isConversationDraft(activeSessionId) ? activeSessionId ?? NEW_CONVERSATION_ID : NEW_CONVERSATION_ID,
   );
   // A conversation with history changes mode in place via mode.set (personal edition over WebSocket).
   const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({
@@ -1253,7 +1267,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [teamCreateBlocked, setTeamCreateBlocked] = useState(false);
 
   useEffect(() => {
-    if (!enterprise || !isTeamMode || activeSessionId !== NEW_CONVERSATION_ID) {
+    if (!enterprise || !isTeamMode || !isConversationDraft(activeSessionId)) {
       setTeamQuotaHint('');
       setTeamCreateBlocked(false);
       return;
@@ -1294,7 +1308,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   }, [enterprise, isTeamMode, activeSessionId, t]);
   const isAutoHarnessMode = mode === 'auto_harness';
   const existingTeamGroupSelectionDisabled = Boolean(
-    isTeamMode && activeSessionId !== NEW_CONVERSATION_ID && !agentGroupBinding && !agentGroupBindingPending,
+    isTeamMode && !isConversationDraft(activeSessionId) && !agentGroupBinding && !agentGroupBindingPending,
   );
   const agentGroupPickerLocked = agentGroupLocked || existingTeamGroupSelectionDisabled;
   const teamGroupSelectionActive = isTeamMode && Boolean(selectedGroupId);
@@ -1309,8 +1323,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setPickerTab(isTeamMode ? 'group' : 'agent');
   }, [isAgentMode, isTeamMode]);
 
-  const isWorkContextLocked = Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
-  const showWorkContextRow = !enterprise && activeSessionId === NEW_CONVERSATION_ID;
+  const isWorkContextLocked = Boolean(activeSessionId && !isConversationDraft(activeSessionId));
+  const showWorkContextRow = !enterprise && isConversationDraft(activeSessionId);
   /** Goal 入口是否适用于当前上下文（agent 模式 + 已接入 onSetGoal，如欢迎页新会话就不适用） */
   const canUseGoalMenu = !enterprise && isAgentMode && Boolean(onSetGoal);
   // bugfix 2026092201 bug001 第2轮修订：原来只跟 armed 挂钩（发送后 armed 变 false 就消失，
@@ -1347,7 +1361,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const swarmflowActive = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enableSwarmflow ?? false);
   const swarmflowBudget = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudget ?? null);
   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
-  const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
+  const swarmflowSessionFrozen = !isConversationDraft(activeSessionId) && hasHistory;
   const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen;
   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
@@ -1383,7 +1397,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (s) => s.runtimes[activeSessionId ?? '']?.persistSession ?? false,
   );
   const persistTagVisible = Boolean(
-    activeSessionId && activeSessionId !== NEW_CONVERSATION_ID && persistSessionActive,
+    activeSessionId && !isConversationDraft(activeSessionId) && persistSessionActive,
   );
 
   const mentionableMembers = useMemo(() => {
@@ -1596,7 +1610,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         .filter((command) =>
           canUseSlashCommand(
             findSlashCommand(command.name),
-            Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID),
+            Boolean(activeSessionId && !isConversationDraft(activeSessionId)),
           ),
         )
         .map((command) => ({
@@ -1797,7 +1811,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isDesktopBridgeReady = useDesktopLocalFilePickerReady();
   const uploadLimitsTooltip = [
     t('chat.inputAttachment.imageLimitTooltip', { limit: MAX_IMAGE_BYTES / (1024 * 1024) }),
-    ...(!isDesktopBridgeReady
+    ...(!isDesktopBridgeReady || isRemoteSession
       ? [
           enterprise
             ? t('chat.inputAttachment.enterpriseDocumentLimitTooltip', {
@@ -1885,7 +1899,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
   const requestImageDiscard = useCallback((sessionId: string, path: string) => {
     const discard = onDiscardMediaRef.current;
-    if (!discard || !sessionId || sessionId === NEW_CONVERSATION_ID || !path) return;
+    if (!discard || !sessionId || isConversationDraft(sessionId) || !path) return;
     void discard(sessionId, path).catch((error) => {
       console.error('Failed to discard unsent image:', error);
     });
@@ -1945,7 +1959,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         });
         if (!stillShared && sessionId) unmarkUploadDispatched(sessionId, draftPath);
       }
-      if (!sessionId || sessionId === NEW_CONVERSATION_ID) continue;
+      if (!sessionId || isConversationDraft(sessionId)) continue;
       void useSessionAssetsStore
         .getState()
         .remove(sessionId, assetId)
@@ -2062,6 +2076,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     const previousSessionId = attachmentSessionIdRef.current;
     if (previousSessionId) attachmentDraftsBySession.set(previousSessionId, attachments);
     attachmentSessionIdRef.current = activeSessionId;
+    setIsPreparingFiles(false);
     setAttachments(
       activeSessionId ? ((attachmentDraftsBySession.get(activeSessionId) as AttachmentDraft[] | undefined) ?? []) : [],
     );
@@ -2127,7 +2142,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
       // Documents: desktop 走本机路径；浏览器（Docker/远程）走 base64 内容上传。
       if (attachment.kind === 'document') {
-        const localPath = getLocalFilePath(attachment.file, attachment.localPath);
+        const { localPath } = attachment;
         const browserFile = attachment.file && !localPath ? attachment.file : undefined;
         if (!localPath && !browserFile) {
           const error = t('chat.inputAttachment.localPathUnavailable', {
@@ -2199,7 +2214,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
 
       if (attachment.kind === 'video' || attachment.kind === 'audio') {
-        const localPath = getLocalFilePath(attachment.file, attachment.localPath);
+        const { localPath } = attachment;
         if (localPath) {
           updateAttachment(attachment.id, {
             persistedMediaItem: {
@@ -2375,7 +2390,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           pushAttachmentAlert(message);
           return items;
         }
-        const localPath = getLocalFilePath(file);
+        const localPath = isRemoteSession ? undefined : getLocalFilePath(file);
         const base = {
           id: makeAttachmentId(file),
           kind,
@@ -2418,12 +2433,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         uploadAttachment(draft);
       });
     },
-    [attachments, pushAttachmentAlert, uploadAttachment, t, workMode],
+    [attachments, isRemoteSession, pushAttachmentAlert, uploadAttachment, t, workMode],
   );
 
   const appendLocalFilePicks = useCallback(
     (picks: LocalFilePick[]) => {
-      if (!picks.length) return;
+      if (!picks.length || isRemoteSession) return;
 
       const remaining = MAX_ATTACHMENT_COUNT - attachments.length;
       if (remaining <= 0) {
@@ -2499,14 +2514,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
         uploadAttachment(draft);
       });
     },
-    [attachments, pushAttachmentAlert, uploadAttachment, t],
+    [attachments, isRemoteSession, pushAttachmentAlert, uploadAttachment, t],
   );
 
   const openAttachmentPicker = useCallback(async () => {
     if (imageInputDisabled) return;
     setAttachMenuOpen(false);
-    // Web 直接选择访问者电脑上的文件；桌面端通过原生桥接保留本机路径引用。
-    if (!isDesktopBridgeReady && !isDesktopLocalFilePicker()) {
+    // Remote services need the file contents. The native picker returns paths on this computer.
+    if (isRemoteSession || (!isDesktopBridgeReady && !isDesktopLocalFilePicker())) {
       if (fileInputRef.current) {
         setIsPreparingFiles(true);
         fileInputRef.current.click();
@@ -2521,6 +2536,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
     setIsPreparingFiles(true);
     const result = await selectLocalFiles(true);
+    if (useChatStore.getState().activeSessionId !== activeSessionId) return;
     setIsPreparingFiles(false);
     if (result.ok) {
       appendLocalFilePicks(result.files);
@@ -2530,7 +2546,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       return;
     }
     pushAttachmentAlert(t('chat.inputAttachment.filePickerFailed'));
-  }, [appendLocalFilePicks, imageInputDisabled, isDesktopBridgeReady, pushAttachmentAlert, t]);
+  }, [
+    activeSessionId, appendLocalFilePicks, imageInputDisabled, isDesktopBridgeReady,
+    isRemoteSession, pushAttachmentAlert, t,
+  ]);
 
   const acceptExternalLocalFilePicks = useCallback(
     (picks: LocalFilePick[]) => {
@@ -2547,9 +2566,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   useImperativeHandle(
     ref,
     () => ({
+      appendFiles: (files) => {
+        if (imageInputDisabled) {
+          pushAttachmentAlert(t('chat.addFileDisabled'));
+          return;
+        }
+        appendAttachmentFiles(files);
+      },
       appendLocalFilePicks: acceptExternalLocalFilePicks,
+      replaceDraft: (sid, text) => {
+        const editor = inputRef.current;
+        const chat = useChatStore.getState();
+        if (!editor?.isConnected || chat.activeSessionId !== sid || !isConversationDraft(sid) || isComposingRef.current) {
+          throw new Error('The draft editor is unavailable');
+        }
+        // Keep the editor's existing skill nodes and their event bindings.
+        const chips = Array.from(editor.querySelectorAll('[data-skill]'));
+        const children = chips.flatMap((chip) => [chip, document.createTextNode('​')]);
+        editor.replaceChildren(...children, document.createTextNode(text));
+        chat.setInputValue(sid, text, readComposerSkillPositions(editor));
+        savedRangeRef.current = null;
+        editor.focus();
+        const selection = window.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+      },
     }),
-    [acceptExternalLocalFilePicks],
+    [acceptExternalLocalFilePicks, appendAttachmentFiles, imageInputDisabled, pushAttachmentAlert, t],
   );
 
   useEffect(() => {
@@ -2844,12 +2887,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
   const runGoalSlashAction = useCallback(
     async (sessionId: string, action: GoalSlashAction, objective?: string): Promise<GoalSlashSnapshot> => {
-      if (action === 'get' && sessionId === NEW_CONVERSATION_ID) return null;
+      if (action === 'get' && isConversationDraft(sessionId)) return null;
 
       if (action === 'set') {
         const normalizedObjective = objective?.trim() ?? '';
         if (!onSetGoal || !normalizedObjective) throw new Error('Goal setting is unavailable');
-        if (sessionId === NEW_CONVERSATION_ID) {
+        if (isConversationDraft(sessionId)) {
           // 欢迎页没有真实 session：复用工具栏 Goal 的懒创建路径，
           // 由 App 在 session.create 成功后迁移 armed 状态并发出 command.goal set。
           useGoalStore.getState().setArmed(sessionId, true);
@@ -2936,7 +2979,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (
       enterprise &&
       isTeamMode &&
-      (useChatStore.getState().activeSessionId ?? NEW_CONVERSATION_ID) === NEW_CONVERSATION_ID &&
+      isConversationDraft(useChatStore.getState().activeSessionId ?? NEW_CONVERSATION_ID) &&
       teamCreateBlocked
     ) {
       if (teamQuotaHint) pushAttachmentAlert(teamQuotaHint);
@@ -2955,7 +2998,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const slashSid = useChatStore.getState().activeSessionId;
       const slashMode = useSessionStore.getState().getRuntime(slashSid)?.mode ?? mode;
       if (cmd && shouldExecuteRegisteredSlashCommand(name, args, slashMode)) {
-        if (!canUseSlashCommand(cmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
+        if (!canUseSlashCommand(cmd, Boolean(slashSid && !isConversationDraft(slashSid)))) {
           pushAttachmentAlert(t('chat.commandRequiresSession'));
           return;
         }
@@ -3032,7 +3075,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       if (goalArmed && trimmedBase) return;
       useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
       sentViaTaskQueue = true;
-    } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
+    } else if (goalArmed && trimmedBase && sid && onSetGoal && !isConversationDraft(sid)) {
       // command.goal carries a text objective only; silently dropping attachments
       // would make users believe they were sent, so block explicitly with an alert.
       if (readyMediaItems.length > 0) {
@@ -3043,12 +3086,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       queueOrAddGoalObjectiveMessage(sid, trimmedBase);
       useGoalStore.getState().setArmed(sid, false);
       onSetGoal(sid, trimmedBase);
-    } else if (goalArmed && trimmedBase && sid === NEW_CONVERSATION_ID) {
+    } else if (goalArmed && trimmedBase && isConversationDraft(sid)) {
       // 欢迎页尚无真实 session，armed 状态先保留，交给 App.tsx 的 handleSendMessage
       // 在 session.create 成功、拿到真实 session id 后再落地消息 + 调 onSetGoal
       onSubmit(submitContent, readyMediaItems);
     } else if (isTeamMode) {
-      if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), NEW_CONVERSATION_ID)) return;
+      if (!teamFollowUpLiveReady(enterprise, sid, getTeamSessionLive(), isConversationDraft(sid) ? sid ?? NEW_CONVERSATION_ID : NEW_CONVERSATION_ID)) return;
       onSubmit(submitContent, readyMediaItems);
     } else if (queuePaused && isAgentMode && sid) {
       // 队列已暂停时，弹窗提示用户选择
@@ -3104,7 +3147,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     //    wipe them before the drain.
     // For direct onSubmit paths, sendMessage reads selectedSkills synchronously
     // before its first await, so clearing here is safe.
-    const queuedToNewConversation = sid === NEW_CONVERSATION_ID;
+    const queuedToNewConversation = isConversationDraft(sid);
     if (sid && !queuedToNewConversation && !sentViaTaskQueue) {
       clearSelectedSkills(sid);
     }
@@ -3321,7 +3364,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           setComposerSuggestion(null);
           return;
         }
-        if (!canUseSlashCommand(slashCmd, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID))) {
+        if (!canUseSlashCommand(slashCmd, Boolean(slashSid && !isConversationDraft(slashSid)))) {
           pushAttachmentAlert(t('chat.commandRequiresSession'));
           return;
         }
@@ -3561,7 +3604,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             if (
               command &&
               shouldExecuteRegisteredSlashCommand(name, args, slashMode) &&
-              (!item || !canUseSlashCommand(command, Boolean(slashSid && slashSid !== NEW_CONVERSATION_ID)))
+              (!item || !canUseSlashCommand(command, Boolean(slashSid && !isConversationDraft(slashSid))))
             ) {
               handleSubmit();
               return;
@@ -3632,7 +3675,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       text = '';
     }
     useChatStore.getState().setInputValue(sid, text);
-    if (text.trim() && sid !== NEW_CONVERSATION_ID) {
+    if (text.trim() && !isConversationDraft(sid)) {
       notifyKVCInputIntent();
     }
     // 联动 selectedSkills：扫描 contenteditable 现有 chip，移除已不在的技能（backspace 删除等情况）
@@ -3679,7 +3722,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
   const handleDesktopFilePaste = useCallback(
     (event: ClipboardEvent | globalThis.ClipboardEvent) => {
-      if (!isDesktopBridgeReady && !isDesktopLocalFilePicker()) return false;
+      if (isRemoteSession || (!isDesktopBridgeReady && !isDesktopLocalFilePicker())) return false;
 
       const target = event.target as Node | null;
       const shell = inputRef.current?.closest('.chat-panel-shell');
@@ -3722,7 +3765,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
       return false;
     },
-    [appendAttachmentFiles, appendLocalFilePicks, imageInputDisabled, isDesktopBridgeReady, pushAttachmentAlert, t],
+    [
+      appendAttachmentFiles, appendLocalFilePicks, imageInputDisabled, isDesktopBridgeReady,
+      isRemoteSession, pushAttachmentAlert, t,
+    ],
   );
 
   const handlePaste = useCallback(
@@ -4178,13 +4224,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       }
 
       try {
-        await createProject(result.name, result.path);
+        await onCreateProject(result.name, result.path);
       } catch (error) {
         const errorKey = projectCreateErrorKey(error);
         setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
       }
     },
-    [createProject, t],
+    [onCreateProject, t],
   );
 
   const handleAddProjectDir = useCallback(async () => {
@@ -4197,7 +4243,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       return;
     }
     try {
-      await createProject(name, projectDir);
+      await onCreateProject(name, projectDir);
       setProjectNameDraft('');
       setProjectDirDraft('');
       setWorkDialogOpen(false);
@@ -4205,7 +4251,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const errorKey = projectCreateErrorKey(error);
       setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
     }
-  }, [createProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
+  }, [onCreateProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
 
   const currentMode = AGENT_MODE_OPTIONS.find((item) => item.value === mode) ?? AGENT_MODE_OPTIONS[0];
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
@@ -4571,6 +4617,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               autoCapitalize="off"
               spellCheck={false}
               aria-disabled={composerDisabled}
+              title={service && service.state !== 'ready' ? t('webuiExtensions.serviceDisconnected') : undefined}
               suppressContentEditableWarning
               onBeforeInput={handleEditorBeforeInput}
               onInput={handleEditorInput}
@@ -5514,7 +5561,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       document.body,
                     )}
                 </div>
-                {enterprise && isTeamMode && activeSessionId === NEW_CONVERSATION_ID && teamQuotaHint ? (
+                {enterprise && isTeamMode && isConversationDraft(activeSessionId) && teamQuotaHint ? (
                   <span
                     className={clsx('chat-team-quota-hint', teamCreateBlocked && 'chat-team-quota-hint--blocked')}
                     data-testid="chat-panel-team-quota"
@@ -5796,7 +5843,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     disabled={isProcessing || composerDisabled} readOnly={!isDesignLanding} />
                 ) : <ChatModelSelector
                   disabled={
-                    isProcessing || composerDisabled || (!isAgentMode && activeSessionId !== NEW_CONVERSATION_ID)
+                    isProcessing || composerDisabled || (!isAgentMode && !isConversationDraft(activeSessionId))
                   }
                   includeModelGroups={!isDesignLanding}
                 />}
@@ -6070,6 +6117,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 {workMode === 'code' ? (
                   <CodeBranchSelector project={displayedProject} disabled={isProcessing} compact />
                 ) : null}
+                <div className="chat-work-context-actions" data-testid="chat-panel-work-context-actions">
+                  {workContextActions}
+                </div>
                 {projectDirError && !workDialogOpen ? (
                   <div className="app-toast-wrapper app-toast-wrapper--top-center">
                     <div

@@ -8,14 +8,14 @@ import { validMediaURL } from '../catalog/components/mediaSurface.ts';
 export const WEBUI_APPEARANCE_EVENT = 'webui.appearance';
 
 /** Every part, in snapshot order. */
-export const APPEARANCE_PARTS = ['colors', 'identity', 'welcome', 'mascot'] as const;
+export const APPEARANCE_PARTS = ['colors', 'identity', 'welcome', 'mascot', 'replyAvatar', 'subagentAvatar', 'teamMemberAvatars'] as const;
 export type WebUIAppearancePart = (typeof APPEARANCE_PARTS)[number];
 
 /** Work modes the welcome text can address; host defaults cover the rest. */
 export const WELCOME_MODES = ['work', 'code', 'design'] as const;
 export type WebUIWelcomeMode = (typeof WELCOME_MODES)[number];
 
-/** Decorative variables a package may set directly; text and surfaces stay host-owned. */
+/** Decorative variables a package may set directly. */
 export const APPEARANCE_TOKEN_NAMES: readonly string[] = [
   '--color-scrollbar-thumb',
   '--color-sidebar-nav-active',
@@ -31,10 +31,11 @@ export const DEFAULT_SURFACE_OPACITY = 0.86;
 export const MAX_NAME_CHARS = 32;
 export const MAX_WELCOME_CHARS = 64;
 export const MIN_HOVER_MS = 500;
-export const MAX_HOVER_MS = 10_000;
+export const MAX_HOVER_MS = 30_000;
 export const MAX_HIGHLIGHT_COLORS = 2;
 const MIN_SURFACE_OPACITY = 0.3;
-const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'tokens'];
+const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'surfaces', 'tokens'];
+const SURFACE_REGIONS = ['sidebar', 'newConversation'] as const;
 const LANGUAGES = ['zh', 'en'] as const;
 const IMAGE_SUFFIXES = ['.png', '.webp', '.svg', '.gif'];
 const ACCENT = /^#[0-9A-Fa-f]{6}$/;
@@ -46,11 +47,19 @@ const RGBA = new RegExp(`^rgba\\(${CHANNEL},${CHANNEL},${CHANNEL},${ALPHA}\\)$`)
 // Python's unicodedata categories Cc, Zl and Zp.
 const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
+export type WebUISurfaceFill = string | Readonly<{ src: string }> | Readonly<{
+  angle: number;
+  stops: readonly Readonly<{ color: string; position: number }>[];
+}>;
+
+type WebUISurfaces = Readonly<Partial<Record<(typeof SURFACE_REGIONS)[number], WebUISurfaceFill>>>;
+
 /** The colors part. */
 export interface WebUIColors {
   accent?: string;
   surface?: 'opaque' | 'translucent';
   surfaceOpacity?: number;
+  surfaces?: WebUISurfaces;
   tokens?: Readonly<Record<string, string>>;
 }
 
@@ -66,8 +75,9 @@ export interface WebUIIdentity {
 /** What the welcome highlight colours: the brand name only, or the whole line. */
 export type WebUIHighlightScope = 'brand' | 'line';
 
-/** The second half of the welcome line, and the colour of the brand name before it. */
+/** The complete welcome heading, or per-mode text after the brand name, and its highlight. */
 export interface WebUIWelcome {
+  heading?: WebUILocalizedText;
   default?: WebUILocalizedText;
   modes?: Readonly<Partial<Record<WebUIWelcomeMode, WebUILocalizedText>>>;
   /** One colour, or two for a left-to-right gradient; the host adjusts them for contrast. */
@@ -80,13 +90,26 @@ export interface WebUIMascot {
   src: string;
   hoverSrc?: string;
   hoverMs?: number;
+  playOn?: 'hover' | 'enter';
 }
+
+const REPLY_AVATAR_STATES = ['default', 'generating', 'done', 'error', 'question', 'cancelled'] as const;
+export type WebUIReplyAvatar = Partial<Record<(typeof REPLY_AVATAR_STATES)[number], string>>;
+
+const SUBAGENT_AVATAR_STATES = ['default', 'running', 'done', 'error', 'cancelled'] as const;
+const TEAM_AVATAR_STATES = ['default', 'running', 'done', 'error', 'question', 'cancelled', 'restarting', 'dormant', 'shutdown'] as const;
+export type TeamAvatarState = (typeof TEAM_AVATAR_STATES)[number];
+export type WebUITeamAvatar = Partial<Record<TeamAvatarState, string>>;
+export type WebUIMemberAvatar = WebUITeamAvatar & { memberId?: string };
 
 export interface WebUIAppearanceParts {
   colors: WebUIColors;
   identity: WebUIIdentity;
   welcome: WebUIWelcome;
   mascot: WebUIMascot;
+  replyAvatar: WebUIReplyAvatar;
+  subagentAvatar: Partial<Record<(typeof SUBAGENT_AVATAR_STATES)[number], string>>;
+  teamMemberAvatars: WebUIMemberAvatar[];
 }
 
 /** What one `ops.appearance.apply` call sets (a value) or withdraws (null) per part. */
@@ -113,11 +136,44 @@ function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): b
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
-export function validColor(value: unknown): boolean {
+export function validColor(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   if (HEX_COLOR.test(value)) return true;
   const match = RGB.exec(value) ?? RGBA.exec(value);
   return !!match && match.slice(1, 4).every((channel) => Number(channel) <= 255);
+}
+
+function validateSurfaceFill(value: unknown): WebUISurfaceFill | null {
+  if (validColor(value)) return value;
+  if (!isPlainObject(value)) return null;
+  if ('src' in value) return onlyKeys(value, ['src']) && validImage(value.src) ? { src: value.src } : null;
+  if (!onlyKeys(value, ['angle', 'stops'])) return null;
+  const { angle, stops } = value;
+  if (typeof angle !== 'number' || !Number.isInteger(angle) || angle < 0 || angle > 360
+    || !Array.isArray(stops) || stops.length < 2 || stops.length > 8) return null;
+  const validated: Array<{ color: string; position: number }> = [];
+  let previousPosition = -1;
+  for (const stop of stops) {
+    if (!isPlainObject(stop) || !onlyKeys(stop, ['color', 'position'])) return null;
+    const { color, position } = stop;
+    if (!validColor(color) || typeof position !== 'number' || !Number.isInteger(position)
+      || position < 0 || position > 100 || position < previousPosition) return null;
+    validated.push({ color, position });
+    previousPosition = position;
+  }
+  return { angle, stops: validated };
+}
+
+function validateSurfaces(value: unknown): WebUISurfaces | null {
+  if (!isPlainObject(value) || Object.keys(value).length === 0 || !onlyKeys(value, SURFACE_REGIONS)) return null;
+  const result: Partial<Record<(typeof SURFACE_REGIONS)[number], WebUISurfaceFill>> = {};
+  for (const region of SURFACE_REGIONS) {
+    if (!(region in value)) continue;
+    const fill = validateSurfaceFill(value[region]);
+    if (fill === null) return null;
+    result[region] = fill;
+  }
+  return result;
 }
 
 /** Return a copy of a valid colors part, or null when any rule fails. */
@@ -139,6 +195,11 @@ export function validateColors(value: unknown): WebUIColors | null {
     if (typeof opacity !== 'number' || !Number.isFinite(opacity) || opacity < MIN_SURFACE_OPACITY || opacity > 1
       || value.surface !== 'translucent') return null;
     result.surfaceOpacity = opacity;
+  }
+  if ('surfaces' in value) {
+    const surfaces = validateSurfaces(value.surfaces);
+    if (surfaces === null) return null;
+    result.surfaces = surfaces;
   }
   if ('tokens' in value) {
     const tokens = value.tokens;
@@ -202,10 +263,15 @@ export function validateIdentity(value: unknown): WebUIIdentity | null {
 
 export function validateWelcome(value: unknown): WebUIWelcome | null {
   if (!isPlainObject(value) || Object.keys(value).length === 0
-    || !onlyKeys(value, ['default', 'modes', 'highlight', 'highlightScope'])) {
+    || !onlyKeys(value, ['heading', 'default', 'modes', 'highlight', 'highlightScope'])) {
     return null;
   }
   const result: { -readonly [K in keyof WebUIWelcome]: WebUIWelcome[K] } = {};
+  if ('heading' in value) {
+    const item = localized(value.heading, MAX_WELCOME_CHARS);
+    if (item === null) return null;
+    result.heading = item;
+  }
   if ('default' in value) {
     const item = localized(value.default, MAX_WELCOME_CHARS);
     if (item === null) return null;
@@ -238,9 +304,13 @@ export function validateWelcome(value: unknown): WebUIWelcome | null {
 }
 
 export function validateMascot(value: unknown): WebUIMascot | null {
-  if (!isPlainObject(value) || !('src' in value) || !onlyKeys(value, ['src', 'hoverSrc', 'hoverMs'])) return null;
+  if (!isPlainObject(value) || !('src' in value) || !onlyKeys(value, ['src', 'hoverSrc', 'hoverMs', 'playOn'])) return null;
   if (('hoverSrc' in value) !== ('hoverMs' in value) || !validImage(value.src)) return null;
   const result: WebUIMascot = { src: value.src };
+  if ('playOn' in value) {
+    if (!('hoverSrc' in value) || (value.playOn !== 'hover' && value.playOn !== 'enter')) return null;
+    result.playOn = value.playOn;
+  }
   if ('hoverSrc' in value) {
     const duration = value.hoverMs;
     if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < MIN_HOVER_MS || duration > MAX_HOVER_MS
@@ -250,11 +320,46 @@ export function validateMascot(value: unknown): WebUIMascot | null {
   return result;
 }
 
+function validateAvatar<S extends string>(value: unknown, states: readonly S[]): Partial<Record<S, string>> | null {
+  if (!isPlainObject(value) || !Object.keys(value).length || !onlyKeys(value, states)) return null;
+  const result: Partial<Record<S, string>> = {};
+  for (const state of states) {
+    if (!(state in value)) continue;
+    const src = value[state];
+    if (!validImage(src)) return null;
+    result[state] = src;
+  }
+  return result;
+}
+
+function validateMemberAvatars(value: unknown): WebUIMemberAvatar[] | null {
+  if (!Array.isArray(value) || !value.length) return null;
+  const result: WebUIMemberAvatar[] = [];
+  const ids = new Set<string>();
+  for (const entry of value) {
+    if (!isPlainObject(entry)) return null;
+    const { memberId, ...states } = entry;
+    const avatar = validateAvatar(states, TEAM_AVATAR_STATES);
+    if (!avatar) return null;
+    if ('memberId' in entry) {
+      if (typeof memberId !== 'string' || !memberId || memberId.trim() !== memberId || ids.has(memberId)) return null;
+      ids.add(memberId);
+      result.push({ ...avatar, memberId });
+    } else {
+      result.push(avatar);
+    }
+  }
+  return result;
+}
+
 const PART_VALIDATORS: { [P in WebUIAppearancePart]: (value: unknown) => WebUIAppearanceParts[P] | null } = {
   colors: validateColors,
   identity: validateIdentity,
   welcome: validateWelcome,
   mascot: validateMascot,
+  replyAvatar: (v) => validateAvatar(v, REPLY_AVATAR_STATES),
+  subagentAvatar: (v) => validateAvatar(v, SUBAGENT_AVATAR_STATES),
+  teamMemberAvatars: validateMemberAvatars,
 };
 
 /**

@@ -1,4 +1,15 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "无法加载本次部署的工作台扩展。",
+    "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
+    "entryFailed": "工作台入口插件启动失败，已进入本机工作台。",
+    "actionFailed": "扩展未能完成此操作。",
+    "retry": "重试",
+    "sourceUnavailable": "{{source}}暂不可用，点击重试",
+    "nativeService": "服务连接",
+    "serviceDisconnected": "服务连接已断开",
+    "serviceFilesUnavailable": "当前服务未开放文件访问"
+  },
   "pluginReplacement": {
     "title": "插件已存在",
     "message": "本地已存在插件 {{id}}（版本 {{localVersion}}）。是否使用广场版本 {{hubVersion}} 替换？本地修改将被覆盖。",
@@ -2639,6 +2650,16 @@
     "taskFullDuplexStarting": "正在启动全双工对话",
     "taskFullDuplexStop": "停止全双工对话和屏幕共享",
     "modelSelector": {
+      "localSource": "本机",
+      "remoteSource": "远端",
+      "differentLocation": "当前对话不可用",
+      "offline": "未连接",
+      "unsupported": "不支持本机调用",
+      "remoteUnavailableLabel": "远端模型不可用",
+      "catalogFailed": "模型列表加载失败",
+      "retryCatalog": "重试加载「{{source}}」模型列表",
+      "catalogPending": "正在加载模型…",
+      "remoteUnavailable": "远端模型不可用，请重新连接或选择其他模型。",
       "tooltip": "切换对话使用的模型",
       "configuredGroups": "模型组",
       "followGroupDefault": "跟随组内默认",

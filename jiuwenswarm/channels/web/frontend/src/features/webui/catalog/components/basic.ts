@@ -1,12 +1,16 @@
 import type { WebUIComponentRule } from '../types.ts';
 import {
-  bool, component, number, object, presetColors, size, text, token, union, validDimension, validURL,
+  bool, component, noData, number, object, presetColors, size, text, token, union, validDimension, validURL,
 } from './shared.ts';
 import { WEBUI_ICON_NAMES } from '../../icons/names.ts';
 import { hasNonEmptyLocalizedText, localizedTextRule } from './localizedText.ts';
 
 /** Shared layout, text and button rules for the component protocol. */
 export const basicComponentRules: readonly WebUIComponentRule[] = [
+  component('Checkbox', { label: localizedTextRule, checked: bool, disabled: bool }, {
+    required: ['label'],
+    events: { 'ui.change': object({ checked: bool }, ['checked']) },
+  }),
   {
     // 布局容器：取代旧 Row，direction 决定行/列，其余 props 全部是受控布局 token。
     name: 'Box',
@@ -25,6 +29,7 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
       marginInline: { kind: 'union', choices: [{ kind: 'number' }, { kind: 'string' }] },
       padding: token('none', 'sm', 'md', 'lg'),
       backgroundImage: { kind: 'string' },
+      backgroundColor: text,
       backgroundFit: token('cover', 'contain'),
       visibleFrom: token('sm', 'md', 'lg'),
     },
@@ -47,13 +52,25 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
         return 'invalid Box dimension';
       }
       if (props.marginInline !== undefined && !validDimension(props.marginInline)) return 'invalid Box inline margin';
+      if (props.backgroundColor !== undefined && !/^#[0-9a-f]{6}$/i.test(props.backgroundColor as string)) {
+        return 'invalid Box background color';
+      }
       return props.backgroundImage !== undefined && !validURL(props.backgroundImage) ? 'invalid background URL' : null;
     },
   },
+  component('Modal', { open: bool, title: localizedTextRule, closable: bool, keyboard: bool }, {
+    required: ['open', 'title'],
+    allowChildren: true,
+    events: { 'ui.cancel': noData },
+    validate: (props) => hasNonEmptyLocalizedText(props.title) ? null : 'modal title must be non-empty',
+    validateEvent: (_event, _data, props) =>
+      props.open && (props.closable !== false || props.keyboard !== false) ? null : 'modal cannot be dismissed',
+  }),
   component('Text', {
     value: localizedTextRule,
     type: token('secondary', 'success', 'warning', 'danger'),
     size,
+    heading: { kind: 'number', integer: true, min: 1, max: 5 },
     strong: bool,
     italic: bool,
     underline: bool,
@@ -82,6 +99,7 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
       href: text,
       target: token('_self', '_blank'),
       icon: token(...WEBUI_ICON_NAMES),
+      iconSrc: text,
       iconPlacement: token('start', 'end'),
       'aria-label': localizedTextRule,
       form: { kind: 'string', maxBytes: 200 },
@@ -96,7 +114,10 @@ export const basicComponentRules: readonly WebUIComponentRule[] = [
         }
         const label = hasNonEmptyLocalizedText(props.value);
         const accessible = hasNonEmptyLocalizedText(props['aria-label']);
-        if (props.icon && !label && !accessible) return 'icon-only buttons require a non-empty aria-label';
+        if (props.iconSrc !== undefined && (!validURL(props.iconSrc) || props.icon !== undefined)) {
+          return 'button image icon must be a valid URL and cannot be combined with icon';
+        }
+        if ((props.icon || props.iconSrc) && !label && !accessible) return 'icon-only buttons require a non-empty aria-label';
         if (props.href !== undefined && !validURL(props.href)) return 'invalid button URL';
         return props.target !== undefined && props.href === undefined ? 'button target requires href' : null;
       },

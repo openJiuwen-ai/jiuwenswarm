@@ -2,7 +2,9 @@
 
 import { useEffect } from 'react';
 import { conversationKey, useChatStore, useTeamSelectorStore } from '../../stores';
-import { webClient } from '../../services/webClient';
+import { nativeConnections, webClient, webRequest } from '../../services/webClient';
+import { entityServiceId } from '../../services/serviceIdentity';
+import { getWorkspaceContext } from '../../services/nativeWorkspaceStorage';
 import { normalizeToolCallPayload, normalizeToolResultPayload } from '../tool-events/toolEventNormalizer';
 import { expertTeamId, ownerTeamId } from './conversation';
 import { useTeamOrganizationUiEnabled } from './featureConfig';
@@ -33,27 +35,34 @@ export function useOrganizationEvents(): void {
     const pendingKeys = new Set<string>();
     let disposed = false;
     let syncing = false;
-    const unsubscribeModel = webClient.on('team.model_changed', ({ payload }) => {
-      const sessionId = String(payload.session_id ?? '');
+    const ready = (sessionId: string) => {
+      const service = nativeConnections.serviceFor(sessionId);
+      return service ? service.state === 'ready'
+        : entityServiceId(sessionId) === 'local' && nativeConnections.isCurrent(sessionId) && webClient.getState() === 'ready';
+    };
+    const unsubscribeModel = nativeConnections.on('team.model_changed', ({ payload }) => {
+      const sessionId = String(payload.session_id ?? payload.product_session_id ?? '');
       if (sessionId) void useTeamSelectorStore.getState().fetchTeams(sessionId);
     });
     const synchronize = async () => {
-      if (syncing || webClient.getState() !== 'ready') return;
+      if (syncing) return;
+      const workspace = getWorkspaceContext();
       const snapshot = expertProcessingSnapshot();
       const keys = new Set([...pendingKeys, ...snapshot.keys]);
-      if (!keys.size) return;
+      const sessions = [...new Set([...keys].map((key) => key.split('::')[0]))].filter(ready);
+      if (!sessions.length) return;
       syncing = true;
       try {
-        const sessions = [...new Set([...keys].map((key) => key.split('::')[0]))];
         const results = await Promise.all(sessions.map(async (sessionId) => ({
           sessionId,
-          result: await webClient.request<OrganizationRequestSnapshot>(
+          result: await webRequest<OrganizationRequestSnapshot>(
             'team.list', { session_id: sessionId },
-          ),
+          ).catch(() => undefined),
         })));
         // A new send or terminal received while querying wins over an older snapshot.
-        if (disposed || webClient.getState() !== 'ready' || expertProcessingSnapshot().revision !== snapshot.revision) return;
+        if (disposed || workspace !== getWorkspaceContext() || expertProcessingSnapshot().revision !== snapshot.revision) return;
         for (const { sessionId, result } of results) {
+          if (!result || !ready(sessionId)) continue;
           if (Array.isArray(result.organization_requests)) {
             reconcileOrganizationRequests(
               sessionId, result.teams?.find((team) => team.is_owner)?.team_id || ownerTeamId(sessionId),
@@ -79,22 +88,25 @@ export function useOrganizationEvents(): void {
         syncing = false;
       }
     };
-    const unsubscribeState = webClient.onStateChange((state) => {
-      if (state === 'ready') {
-        void synchronize();
-      } else {
-        for (const key of expertProcessingSnapshot().keys) {
+    const connectionChanged = () => {
+      for (const key of expertProcessingSnapshot().keys) {
+        if (!ready(key.split('::')[0])) {
           pendingKeys.add(key);
           replaceExpertRequests(key, []);
         }
       }
-    });
+      if (pendingKeys.size) void synchronize();
+    };
+    const unsubscribeState = webClient.onStateChange(connectionChanged);
+    const unsubscribeServices = nativeConnections.subscribe(connectionChanged);
     const timer = window.setInterval(() => { void synchronize(); }, 10000);
-    const lifecycleUnsubs = ['session.deleted', 'session.archived'].map((event) => webClient.on(event, ({ payload }) => {
-      clearOrganizationRequests(String(payload.session_id ?? ''));
-      const prefix = `${payload.session_id}::`;
+    const lifecycleUnsubs = ['session.deleted', 'session.archived'].map((event) => nativeConnections.on(event, ({ payload }) => {
+      const sessionId = String(payload.session_id ?? payload.product_session_id ?? '');
+      if (!sessionId) return;
+      clearOrganizationRequests(sessionId);
+      const prefix = `${sessionId}::`;
       for (const key of new Set([...pendingKeys, ...expertProcessingSnapshot().keys])) {
-        if (key === payload.session_id || key.startsWith(prefix)) {
+        if (key === sessionId || key.startsWith(prefix)) {
           pendingKeys.delete(key);
           replaceExpertRequests(key, []);
         }
@@ -115,8 +127,8 @@ export function useOrganizationEvents(): void {
       'team.message',
     ];
     const unsubs = events.map((event) =>
-      webClient.on(event, ({ payload }) => {
-        const sessionId = String(payload.session_id ?? '');
+      nativeConnections.on(event, ({ payload }) => {
+        const sessionId = String(payload.session_id ?? payload.product_session_id ?? '');
         if (!sessionId) return;
         const source = String(payload.source ?? '');
         const teamId = expertTeamId(payload, sessionId);
@@ -280,6 +292,7 @@ export function useOrganizationEvents(): void {
       disposed = true;
       window.clearInterval(timer);
       unsubscribeState();
+      unsubscribeServices();
       unsubscribeModel();
       [...unsubs, ...lifecycleUnsubs].forEach((unsubscribe) => unsubscribe());
       for (const key of expertProcessingSnapshot().keys) replaceExpertRequests(key, []);

@@ -7,6 +7,8 @@ export interface WebUIPageTarget extends WebUINormalizedTarget {
 
 export interface WebUISlotContextValue {
   sessionId: string | null;
+  /** Browser session identity, including the connection when a native source owns the chat. */
+  sessionKey?: string | null;
   onOpenPage?: (target: WebUIPageTarget) => void;
   activePage?: WebUIPageTarget | null;
 }

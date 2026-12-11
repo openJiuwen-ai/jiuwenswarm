@@ -2,46 +2,75 @@
  * WebUIRuntime：实例状态的唯一管理者。
  * 负责实例绑定、revision 比较、clear/error、挂载所有权、当前帧校验与显示反馈。
  * 不依赖 React；内容变化只通知对应实例，实例增删只通知对应挂载区。
+ * A frame enters the instance table through one inlet, whether it arrived over the connection or a
+ * package of this page submitted it, and leaves it with the last consumer of its slot, whatever rendered it.
  */
 
 import type { WebUIInteractionResult } from '../contracts/interaction.ts';
-import { findNormalizedNode, webUIInstanceKey, webUISlotKey } from '../contracts/normalized.ts';
-import type { WebUIComponentEvent } from '../contracts/wire.ts';
-import { checkPropValue } from '../protocol/checkPropValue.ts';
-import { formFields } from '../protocol/formStructure.ts';
+import { webUIInstanceKey, webUISlotKey } from '../contracts/normalized.ts';
 import { DEFAULT_WEBUI_LIMITS } from '../protocol/limits.ts';
-import { isJSONData, isRecord, jsonByteLength } from '../protocol/utils.ts';
+import { emitBrowserEvent } from '../host/browserEvents.ts';
+import { executeBrowserOperation, type LocalAppearance } from '../host/browserOperations.ts';
 import type {
   WebUINormalizedClearFrame,
   WebUINormalizedErrorFrame,
+  WebUINormalizedFrame,
   WebUINormalizedRenderFrame,
   WebUINormalizedTarget,
 } from '../contracts/normalized.ts';
 import { createProtocolPipeline } from '../protocol/process.ts';
+import { createWebUIInstance, type WebUIComponentAction, type WebUIInstance } from './createWebUIInstance.ts';
 import { createRestoreReconnectTracker } from './restoreReconnect.ts';
-import { readAppearanceFrame, type WebUIAppearanceSnapshot } from '../appearance/appearance.ts';
+import { selectShownInstances } from '../react/slotSelection.ts';
+import { readAppearanceFrame, type WebUIAppearanceChange, type WebUIAppearanceSnapshot } from '../appearance/appearance.ts';
+import type { WebUICatalog } from '../catalog/types.ts';
+import { WEBUI_COMPONENT_SCHEMA_VERSION } from '../contracts/wire.ts';
 import type { WebUIProtocol } from '../protocol/process.ts';
 import type { WebUIConnectionState, WebUIDispatchReceipt, WebUITransportHandlers } from '../transport/types.ts';
+import {
+  WEBUI_PAGE_INSTANCE_LIMIT,
+  WebUIPageInstanceError,
+  type WebUIPageBinding,
+  type WebUIPageMessage,
+  type WebUIPageSource,
+} from './types.ts';
 import type {
   WebUIInstanceDispatch,
   WebUIInstanceSnapshot,
   WebUIMountHandle,
   WebUIMountOptions,
+  WebUINodeBinding,
   WebUIRuntime,
   WebUIRuntimeOptions,
   WebUIScopeSnapshot,
 } from './types.ts';
 
+interface PageRecordState {
+  binding: WebUIPageBinding;
+  /** Component rules the frame of the instance was checked against, and that its events are checked against. */
+  catalog: WebUICatalog;
+  /** First registration order among the page instances of a scope. */
+  order: number;
+  lifetime: AbortController;
+  /** The frame sits at the key its view declares; a frame at a key the package chose is an instance it added. */
+  declared: boolean;
+}
+
 interface InstanceRecord {
   key: string;
   target: WebUINormalizedTarget;
   lastRenderRevision: number;
-  snapshot: WebUIInstanceSnapshot;
+  instance: WebUIInstance;
+  /** Present for an instance rendered by a package in this page; absent for service frames. */
+  page?: PageRecordState;
 }
+
+/** What the page layer adds to a frame: its source, and the declared view the frame was rendered for. */
+type PageFrameSource = WebUIPageSource & { readonly viewId: string };
 
 interface MountedOwner extends WebUIMountOptions {
   id: number;
-  scope: 'session' | 'application';
+  scope: NonNullable<WebUIMountOptions['scope']>;
   sessionId: string;
   slotId: string;
   instanceKey?: string;
@@ -54,14 +83,34 @@ interface MountedOwner extends WebUIMountOptions {
 
 type Listener = () => void;
 
+/** The wire form of a page target: the fields the service sends for one of its own instances. */
+function wireTarget(target: WebUINormalizedTarget): Record<string, string> {
+  return {
+    slot_id: target.slotId,
+    package_id: target.packageId,
+    instance_key: target.instanceKey,
+    ...(target.scope !== undefined ? { scope: target.scope } : {}),
+    ...(target.scope !== 'application' ? { session_id: target.sessionId } : {}),
+  };
+}
+
+function withTarget<F extends WebUINormalizedFrame>(frame: F, target: WebUINormalizedTarget): F {
+  return { ...frame, target };
+}
+
 export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   const { transport, catalog } = options;
   const protocol: WebUIProtocol = options.protocol ?? createProtocolPipeline(catalog, options.limits);
+  /** The validation of the protocol for each catalog a frame is checked against; a frame satisfies the catalog of its source. */
+  const protocols = new WeakMap<WebUICatalog, WebUIProtocol>();
+  const pageInstanceLimit = options.pageInstanceLimit ?? WEBUI_PAGE_INSTANCE_LIMIT;
 
   const records = new Map<string, InstanceRecord>();
   const restoreReconnect = createRestoreReconnectTracker();
   // Clear revisions outlive local instances and mounts, until the connection/request context ends.
   const clearedRevisions = new Map<string, number>();
+  /** Last frame number of each page instance address; it outlives the record, as the revision of the service does. */
+  const pageRevisions = new Map<string, number>();
   let entryContextChanged = false;
   /** 挂载区 -> 实例键集合，范围订阅只关心成员变化。 */
   const scopeIndex = new Map<string, Set<string>>();
@@ -74,12 +123,10 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   const instanceVersions = new Map<string, number>();
   const scopeVersions = new Map<string, number>();
 
-  const nodeBindings = new Map<number, { instanceKey: string; localFrameId: number; nodeKey: string; ownerIds: number[] }>();
-  let localFrameCounter = 0;
-  let nodeLeaseCounter = 0;
   let ownerCounter = 0;
+  let pageOrder = 0;
   let version = 0;
-  let connectionState: WebUIConnectionState = transport.getConnectionState();
+  let connectionState: WebUIConnectionState = transport?.getConnectionState() ?? 'idle';
   // Appearance follows the connection: revisions restart with each connection, and a snapshot
   // kept through a disconnect is dropped if no provider re-applies it after the reconnect readies.
   // `appearance` is what consumers see; `latestAppearance` waits there while holds are active.
@@ -88,6 +135,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   let appearanceHolds = 0;
   let appearanceRevision = 0;
   let appearanceStale = false;
+  const localAppearance = new Map<string, LocalAppearance>();
   const appearanceListeners = new Set<Listener>();
   let unsubscribeTransport: (() => void) | null = null;
   let started = false;
@@ -171,63 +219,214 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     }
   }
 
-  function buildSnapshot(
-    target: WebUINormalizedTarget,
-    state: 'active' | 'error',
-    revision: number,
-    frame: WebUINormalizedRenderFrame | null,
-    error: WebUIInstanceSnapshot['error'],
-    displayedRevision = 0,
-  ): WebUIInstanceSnapshot {
-    return {
-      key: webUIInstanceKey(target),
-      target,
-      state,
-      revision,
-      frame,
-      error,
-      connected: connectionState === 'connected',
-      displayedRevision,
-      renderFailure: null,
-      localFrameId: ++localFrameCounter,
-      lifetimeId: localFrameCounter,
-      displayedLocalFrameId: null,
-    };
+  function createRecord(target: WebUINormalizedTarget, source?: WebUIPageSource): InstanceRecord {
+    const key = webUIInstanceKey(target);
+    const limits = options.limits ?? DEFAULT_WEBUI_LIMITS;
+    const lifetime = new AbortController();
+    const page = source
+      ? {
+        binding: source.attach(lifetime.signal, target), catalog: source.catalog, declared: source.declared,
+        order: ++pageOrder, lifetime,
+      }
+      : undefined;
+    const instance = createWebUIInstance({
+      key, catalog: page?.catalog ?? catalog, limits,
+      page: page ? (page.declared ? 'declared' : 'chosen') : undefined,
+      styleScopeClass: page?.binding.styleScopeClass,
+      deliver(action: WebUIComponentAction, frame, isBindingCurrent) {
+        // A page instance is answered by its package in this page; a service instance over the connection.
+        return page
+          ? page.binding.deliver(action, frame, isBindingCurrent)
+          : emitBrowserEvent(
+            { kind: 'remote', transport, target: frame.target, maxPayloadBytes: limits.maxFrameBytes },
+            { kind: 'component', action, revision: frame.revision },
+            isBindingCurrent,
+          );
+      },
+    });
+    if (page) instance.setConnected(true);
+    instance.subscribe(() => notifyInstance(key));
+    const record: InstanceRecord = { key, target, lastRenderRevision: -1, instance, ...(page ? { page } : {}) };
+    records.set(key, record);
+    indexInstance(target);
+    if (page) {
+      // The binding carries the signal of the package activation. When the package is deactivated every
+      // record it registered ends, and a listener that runs next cannot find the record twice.
+      const owned = () => {
+        if (records.get(key) === record) removePageRecord(record);
+      };
+      if (page.binding.signal.aborted) owned();
+      else page.binding.signal.addEventListener('abort', owned, { once: true });
+    }
+    return record;
   }
 
-  function commitRenderFrame(frame: WebUINormalizedRenderFrame): void {
-    adoptEntryContext(frame.target);
+  function removeRecord(record: InstanceRecord): void {
+    // Leave the table first. The callbacks of the record are revoked next, and the abort that wakes
+    // the page layer comes last: a listener it runs cannot find the record, or remove it twice.
+    records.delete(record.key);
+    unindexInstance(record.target);
+    record.instance.invalidateBindings();
+    record.page?.lifetime.abort();
+  }
+
+  /** Remove a page instance and tell the scope and the instance views that it is gone. */
+  function removePageRecord(record: InstanceRecord): void {
+    removeRecord(record);
+    notifyInstance(record.key);
+    notifyScope(webUISlotKey(record.target.sessionId, record.target.slotId));
+  }
+
+  /** Scope keys in display order: service frames, then page instances by first registration. */
+  function orderedScopeKeys(scopeKey: string): string[] {
+    const page: Array<{ key: string; order: number }> = [];
+    const service: string[] = [];
+    for (const key of scopeIndex.get(scopeKey) ?? []) {
+      const record = records.get(key);
+      if (record?.page) page.push({ key, order: record.page.order });
+      else service.push(key);
+    }
+    page.sort((left, right) => left.order - right.order);
+    return [...service, ...page.map((entry) => entry.key)];
+  }
+
+  /**
+   * The display places a slot shows, taken by the frames it shows under its rules: the frames of views and
+   * of the instances packages added alike. A record that only reports an error takes no place and makes
+   * room for a frame; a frame that waits behind the frames of a full slot takes no place until it is shown.
+   */
+  function occupiedDisplayPlaces(sessionId: string, slotId: string): number {
+    return selectShownInstances(catalog, orderedScopeKeys(webUISlotKey(sessionId, slotId)),
+      (key) => records.get(key)?.instance.getSnapshot(), slotId).shown.filter((instance) => instance.frame).length;
+  }
+
+  /** Instances a package of this page added under addresses of its own choice, for one application scope or one conversation. */
+  function countPageInstances(sessionId: string): number {
+    let count = 0;
+    for (const record of records.values()) {
+      if (record.page && !record.page.declared && record.target.sessionId === sessionId) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * What the service checks before it sends a frame, done here for an instance a package of this page adds:
+   * it needs a free display place in its slot, and a free registration for the scope as well. The frame of
+   * a view at the address its host gave it is no added instance: it waits behind the frames that are shown,
+   * as a service frame does, and takes no registration.
+   */
+  function requirePagePlace(target: WebUINormalizedTarget): void {
+    const slot = catalog.getSlot(target.slotId);
+    const limit = slot?.display === 'single' ? 1 : slot?.maxVisible;
+    if (limit !== undefined && occupiedDisplayPlaces(target.sessionId, target.slotId) >= limit) {
+      throw new WebUIPageInstanceError('SLOT_FULL', `WebUI slot is full: ${target.slotId}`);
+    }
+    if (countPageInstances(target.sessionId) >= pageInstanceLimit) {
+      throw new WebUIPageInstanceError(
+        'INSTANCE_LIMIT',
+        `WebUI keeps at most ${pageInstanceLimit} instances a page package adds per conversation`,
+      );
+    }
+  }
+
+  function checkPageTarget(target: WebUINormalizedTarget): void {
+    if (target.source !== 'page' || typeof target.viewId !== 'string' || !target.viewId) {
+      throw new Error('WebUI page instances must declare the page source and their view');
+    }
+  }
+
+  /** Keep the address of a frame on the wire, the way the service addresses one of its own instances. */
+  function pagePayload(message: WebUIPageMessage, revision: number): Record<string, unknown> {
+    const target = wireTarget(message.target);
+    if (message.kind === 'render') {
+      return {
+        target, revision, mode: 'replace', schema_version: WEBUI_COMPONENT_SCHEMA_VERSION, root: message.root,
+        ...(message.visibleWhen ? { visible_when: message.visibleWhen } : {}),
+      };
+    }
+    return message.kind === 'clear' ? { target, revision } : { target, code: message.code, message: message.message };
+  }
+
+  function submitPageFrame(message: WebUIPageMessage, source: WebUIPageSource): void {
+    if (disposed) throw new Error('WebUI runtime is disposed');
+    const { target } = message;
+    checkPageTarget(target);
+    // The revision of a page frame keeps counting after a clear, as the revision the service assigns does.
+    const revision = (pageRevisions.get(webUIInstanceKey(target)) ?? 0) + 1;
+    receiveFrame(message.kind, pagePayload(message, revision), { ...source, viewId: target.viewId ?? '' });
+  }
+
+  /**
+   * The one inlet of the instance table. A frame arrives over the connection, or a package of this page
+   * submits it: both pass the validation of the protocol and the commit below it. A page render also needs
+   * a position that is shown. As before, service frames for a conversation can arrive ahead of its mount.
+   * The runtime drops invalid service frames and reports invalid page frames to the calling package.
+   */
+  function receiveFrame(kind: WebUINormalizedFrame['kind'], payload: unknown, page?: PageFrameSource): void {
+    // A page frame satisfies the catalog of the page package that submitted it; a service frame the catalog
+    // of the runtime. The rules of the protocol are the same for both.
+    let check = protocol;
+    if (page && page.catalog !== catalog) {
+      check = protocols.get(page.catalog) ?? createProtocolPipeline(page.catalog, options.limits);
+      protocols.set(page.catalog, check);
+    }
+    const context = page && { source: 'page' as const, localViewStyles: page.localViewStyles };
+    const result = kind === 'render' ? check.processRenderFrame(payload, context)
+      : kind === 'clear' ? check.processClearFrame(payload, context) : check.processErrorFrame(payload, context);
+    if (!result.ok) {
+      if (page) throw new Error(result.failure.message);
+      return;
+    }
+    const frame = result.value;
+    // A page instance names the declared view it was rendered for; the service cannot address one.
+    const target = page ? { ...frame.target, source: 'page' as const, viewId: page.viewId } : frame.target;
+    if (!page) {
+      if (acceptsTarget(target)) commitFrame(withTarget(frame, target));
+      return;
+    }
+    if (frame.kind === 'render') {
+      // The frame reaches the table only while its position is shown: the page layer knows whether a view
+      // of the slot is mounted, and the consumers of the slot are registered in the runtime.
+      if (!page.shown && !heldByConsumer(target)) {
+        throw new WebUIPageInstanceError('TARGET_UNMOUNTED', `WebUI slot is not shown: ${target.slotId}`);
+      }
+      page.checkFrame?.(frame.tree);
+      // A frame for an instance that exists replaces it in its place and needs no new capacity.
+      if (!page.declared && !records.has(webUIInstanceKey(target))) requirePagePlace(target);
+    }
+    if (frame.kind !== 'error') pageRevisions.set(webUIInstanceKey(target), frame.revision);
+    commitFrame(withTarget(frame, target), page);
+  }
+
+  function commitFrame(frame: WebUINormalizedFrame, page?: WebUIPageSource): void {
+    if (frame.kind === 'render') {
+      commitRenderFrame(frame, page);
+    } else if (frame.kind === 'clear') {
+      commitClearFrame(frame);
+    } else {
+      commitErrorFrame(frame, page);
+    }
+  }
+
+  function commitRenderFrame(frame: WebUINormalizedRenderFrame, page?: WebUIPageSource): void {
+    // A new request context replaces service frames; page instances belong to no service request.
+    if (!page) adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
     const existing = records.get(key);
     if (existing && frame.revision <= existing.lastRenderRevision) {
       return;
     }
-    const visibilityChanged =
-      existing?.snapshot.frame?.visibleWhen?.key !== frame.visibleWhen?.key ||
-      existing?.snapshot.frame?.visibleWhen?.default !== frame.visibleWhen?.default;
-    const recoveredFromError = !!existing && !existing.snapshot.frame;
-    invalidateBindings(key);
-    const snapshot = buildSnapshot(
-      frame.target,
-      'active',
-      frame.revision,
-      frame,
-      null,
-      existing?.snapshot.displayedRevision ?? 0,
-    );
-    if (existing) {
-      snapshot.lifetimeId = existing.snapshot.lifetimeId;
-      existing.target = frame.target;
-      existing.lastRenderRevision = frame.revision;
-      existing.snapshot = snapshot;
-    } else {
-      records.set(key, { key, target: frame.target, lastRenderRevision: frame.revision, snapshot });
-      indexInstance(frame.target);
-      notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
-    }
-    notifyInstance(key);
-    if (existing && (catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged || recoveredFromError)) {
+    const previous = existing?.instance.getSnapshot()?.frame;
+    const visibilityChanged = previous?.visibleWhen?.key !== frame.visibleWhen?.key
+      || previous?.visibleWhen?.default !== frame.visibleWhen?.default;
+    const recoveredFromError = !!existing && !previous;
+    const record = existing ?? createRecord(frame.target, page);
+    record.target = frame.target;
+    record.lastRenderRevision = frame.revision;
+    // A page instance is always reachable; a service instance follows the connection.
+    executeBrowserOperation('render', record.instance, frame, !!record.page || connectionState === 'connected');
+    if (!existing || catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged || recoveredFromError) {
       notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
     }
   }
@@ -249,74 +448,59 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       return;
     }
     const target = existing.target;
-    if (target.slotId === 'application.entry') entryContextChanged = false;
-    invalidateBindings(key);
-    records.delete(key);
-    unindexInstance(target);
+    if (!existing.page && target.slotId === 'application.entry') entryContextChanged = false;
+    removeRecord(existing);
     notifyScope(webUISlotKey(target.sessionId, target.slotId));
     notifyInstance(key);
   }
 
-  function commitErrorFrame(frame: WebUINormalizedErrorFrame): void {
-    adoptEntryContext(frame.target);
+  function commitErrorFrame(frame: WebUINormalizedErrorFrame, page?: WebUIPageSource): void {
+    if (!page) adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
     const existing = records.get(key);
-    const error = { code: frame.code, message: frame.message };
-    if (existing) {
-      if (frame.revision < existing.lastRenderRevision) return;
-      // 有旧界面时保留并附带错误，不清空已显示内容。
-      existing.target = frame.target;
-      existing.snapshot = {
-        ...existing.snapshot,
-        target: frame.target,
-        state: existing.snapshot.frame ? 'active' : 'error',
-        error,
-        connected: connectionState === 'connected',
-      };
-      notifyInstance(key);
-      return;
-    }
-    records.set(key, {
-      key,
-      target: frame.target,
-      lastRenderRevision: -1,
-      snapshot: buildSnapshot(frame.target, 'error', frame.revision, null, error),
-    });
-    indexInstance(frame.target);
-    notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
-    notifyInstance(key);
+    if (existing && frame.revision < existing.lastRenderRevision) return;
+    const record = existing ?? createRecord(frame.target, page);
+    record.target = frame.target;
+    executeBrowserOperation('renderError', record.instance, frame, !!record.page || connectionState === 'connected');
+    if (!existing) notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
   }
 
+  /** The connection carries service frames only; a page instance is always reachable. */
   function refreshConnectedFlag(): void {
     const connected = connectionState === 'connected';
     for (const record of records.values()) {
-      record.snapshot = { ...record.snapshot, connected };
+      if (!record.page) record.instance.setConnected(connected);
     }
   }
 
+  /** Whether a consumer that shows the slot of an address still holds an instance with that address. */
+  function heldByConsumer(target: WebUINormalizedTarget): boolean {
+    return [...owners.values()].some((owner) => owner.sessionId === target.sessionId
+      && owner.slotId === target.slotId
+      && owner.scope === (target.scope ?? 'session')
+      && !owner.closed
+      && (owner.instanceKey === undefined || owner.instanceKey === target.instanceKey)
+      && (owner.packageId === undefined || owner.packageId === target.packageId));
+  }
+
   function acceptsTarget(target: WebUINormalizedTarget): boolean {
-    if (target.scope === 'application' && connectionState !== 'connected') return false;
+    if (target.scope !== undefined && target.scope !== 'session' && connectionState !== 'connected') return false;
+    // One service entry at a time; a page entry is placed by the slot's display order instead.
     if (!entryContextChanged && target.slotId === 'application.entry' && [...records.values()].some((record) =>
-      record.target.slotId === target.slotId && record.key !== webUIInstanceKey(target))) return false;
-    if (target.scope !== 'application') {
+      !record.page && record.target.slotId === target.slotId && record.key !== webUIInstanceKey(target))) return false;
+    if (target.scope === undefined || target.scope === 'session') {
       return true;
     }
-    return [...owners.values()].some(
-      (owner) =>
-        owner.sessionId === target.sessionId &&
-        owner.slotId === target.slotId &&
-        !owner.closed &&
-        (owner.instanceKey === undefined || owner.instanceKey === target.instanceKey) &&
-        (owner.packageId === undefined || owner.packageId === target.packageId),
-    );
+    // An application frame names the browser connection, and reaches only a slot that a consumer shows.
+    return heldByConsumer(target);
   }
 
   const transportHandlers: WebUITransportHandlers = {
     onPackagesChanged(packageIds, sessionId) {
       const targets = new Set<string>();
       for (const owner of owners.values()) {
-        if (owner.closed || (sessionId !== undefined && owner.sessionId !== sessionId)) continue;
+        if (owner.closed || owner.notifyReady === false || (sessionId !== undefined && owner.sessionId !== sessionId)) continue;
         for (const packageId of packageIds) {
           if (!packageId || (owner.packageId !== undefined && owner.packageId !== packageId)) continue;
           const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
@@ -330,31 +514,13 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       }
     },
     onRenderFrame(payload) {
-      if (disposed) {
-        return;
-      }
-      const result = protocol.processRenderFrame(payload);
-      if (result.ok && acceptsTarget(result.value.target)) {
-        commitRenderFrame(result.value);
-      }
+      if (!disposed) receiveFrame('render', payload);
     },
     onClearFrame(payload) {
-      if (disposed) {
-        return;
-      }
-      const result = protocol.processClearFrame(payload);
-      if (result.ok && acceptsTarget(result.value.target)) {
-        commitClearFrame(result.value);
-      }
+      if (!disposed) receiveFrame('clear', payload);
     },
     onErrorFrame(payload) {
-      if (disposed) {
-        return;
-      }
-      const result = protocol.processErrorFrame(payload);
-      if (result.ok && acceptsTarget(result.value.target)) {
-        commitErrorFrame(result.value);
-      }
+      if (!disposed) receiveFrame('error', payload);
     },
     onAppearanceFrame(payload) {
       if (disposed || connectionState !== 'connected') {
@@ -378,7 +544,6 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       if (state !== 'connected') {
         appearanceRevision = 0;
         appearanceStale = latestAppearance !== null;
-        nodeBindings.clear();
         for (const owner of owners.values()) {
           if (owner.scope === 'application') {
             owner.readySent = false;
@@ -393,11 +558,11 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
         // drop every new frame until a page reload. Accept the replayed frames again;
         // the kept snapshots stay visible until the host replaces them.
         for (const record of records.values()) {
-          record.lastRenderRevision = -1;
+          if (!record.page) record.lastRenderRevision = -1;
         }
         clearedRevisions.clear();
         void reportReadyAfterReconnect().then(() => {
-          if (!disposed && appearanceStale && connectionState === 'connected') {
+          if (!disposed && connectionState === 'connected' && appearanceStale) {
             appearanceStale = false;
             setAppearance(null);
           }
@@ -409,11 +574,13 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   function clearRestoredPluginState(): void {
     // Keep the mounted hosts and their subscriptions. Deleted instance keys must
     // also advance their external-store versions before listeners are notified.
-    for (const key of records.keys()) bumpInstance(key);
-    records.clear();
-    scopeIndex.clear();
+    // A restored service plugin replays its own frames; page instances did not change.
+    for (const record of [...records.values()]) {
+      if (record.page) continue;
+      bumpInstance(record.key);
+      removeRecord(record);
+    }
     clearedRevisions.clear();
-    nodeBindings.clear();
     entryContextChanged = false;
     appearanceRevision = 0;
     appearanceStale = false;
@@ -430,17 +597,18 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   async function notifyClosed(instanceKey: string, reason: string, expectedRevision?: number, presentationId?: number): Promise<WebUIDispatchReceipt | null> {
     const record = records.get(instanceKey);
-    if (disposed || !record || connectionState !== 'connected'
-      || (expectedRevision !== undefined && record.snapshot.revision !== expectedRevision)) {
+    const snapshot = record?.instance.getSnapshot();
+    if (!transport || disposed || !record || record.page || !snapshot || connectionState !== 'connected'
+      || (expectedRevision !== undefined && snapshot.revision !== expectedRevision)) {
       return null;
     }
     try {
-      return await transport.dispatch({
-        event: 'ui.closed',
-        target: { ...record.target, scope: 'application' },
-        payload: { reason, revision: record.snapshot.revision,
-          ...(presentationId === undefined ? {} : { presentation_id: presentationId }) },
-      });
+      const result = await emitBrowserEvent(
+        { kind: 'remote', transport, target: { ...record.target, scope: 'application' } },
+        { kind: 'ui.closed', payload: { reason, revision: snapshot.revision,
+          ...(presentationId === undefined ? {} : { presentation_id: presentationId }) } },
+      );
+      return result.receipt ?? null;
     } catch {
       return null;
     }
@@ -452,9 +620,20 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   }
 
   function publishAppearance(): void {
-    if (latestAppearance === appearance) return;
-    appearance = latestAppearance;
+    const composed = executeBrowserOperation('composeAppearance', latestAppearance, localAppearance.values());
+    if (composed === appearance) return;
+    appearance = composed;
     for (const listener of [...appearanceListeners]) listener();
+  }
+
+  function setLocalAppearance(key: string, packageId: string, order: number, change: WebUIAppearanceChange | null): void {
+    if (disposed) return;
+    if (change === null) {
+      if (!localAppearance.delete(key)) return;
+    } else {
+      localAppearance.set(key, { packageId, order, change: { ...localAppearance.get(key)?.change, ...change } });
+    }
+    if (appearanceHolds === 0) publishAppearance();
   }
 
   function holdAppearance(): () => void {
@@ -470,7 +649,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   async function sendReady(owner: MountedOwner, instanceKey: string, packageId?: string): Promise<void> {
     if (
-      disposed || connectionState !== 'connected' || owner.closed || owner.notifyReady === false
+      !transport || disposed || connectionState !== 'connected' || owner.closed || owner.notifyReady === false
       || (packageId === undefined && owner.readyOnce && owner.readySent)
     ) {
       return;
@@ -478,18 +657,18 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     owner.readySent = true;
     owner.onReadyStart?.(packageId);
     try {
-      const receipt = await transport.dispatch({
-        event: 'ui.ready',
-        target: {
-          sessionId: owner.sessionId,
-          slotId: owner.slotId,
-          packageId: packageId ?? owner.packageId ?? '',
-          instanceKey,
-          ...(owner.scope === 'application' ? { scope: 'application' as const } : {}),
-        },
-        payload: owner.readyPayload ? { ...owner.readyPayload } : {},
-      });
-      owner.onReadySettled?.(receipt, packageId);
+      const target: WebUINormalizedTarget = {
+        sessionId: owner.sessionId,
+        slotId: owner.slotId,
+        packageId: packageId ?? owner.packageId ?? '',
+        instanceKey,
+        ...(owner.scope !== 'session' ? { scope: owner.scope } : {}),
+      };
+      const result = await emitBrowserEvent(
+        { kind: 'remote', transport, target },
+        { kind: 'ui.ready', payload: { ...owner.readyPayload } },
+      );
+      owner.onReadySettled?.(result.receipt ?? null, packageId);
     } catch {
       // Ready failures do not affect mounting; reconnect retries the request.
       owner.onReadySettled?.(null, packageId);
@@ -518,9 +697,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     if (!slot) {
       throw new Error(`WebUI slot is not registered: ${slotId}`);
     }
-    const defaultScope = slot.scope ?? 'session';
-    const scope = mountOptions.scope ?? defaultScope;
-    if (scope !== defaultScope && !slot.additionalScopes?.includes(scope)) {
+    const scope = mountOptions.scope ?? (sessionId === '' && slot.scopes.includes('application') ? 'application' : slot.scopes[0]);
+    if (!slot.scopes.includes(scope) || (scope === 'draft' && mountOptions.notifyReady !== false)) {
       throw new Error(`WebUI scope does not match slot: ${slotId}`);
     }
     if (scope === 'application' && sessionId !== '') {
@@ -567,27 +745,23 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
         }
         released = true;
         owners.delete(owner.id);
-        for (const [id, binding] of nodeBindings) {
-          if (!binding.ownerIds.some((ownerId) => owners.has(ownerId))) nodeBindings.delete(id);
-        }
+        for (const key of scopeIndex.get(scopeKey) ?? []) records.get(key)?.instance.releaseInactiveBindings();
         const currentOwnerIds = scopeOwners.get(scopeKey);
         currentOwnerIds?.delete(owner.id);
         if (currentOwnerIds && currentOwnerIds.size > 0) {
           for (const key of [...(scopeIndex.get(scopeKey) ?? [])]) {
             const record = records.get(key);
             if (!record) continue;
-            const held = [...owners.values()].some((remaining) => remaining.sessionId === record.target.sessionId
-              && remaining.slotId === record.target.slotId
-              && (remaining.instanceKey === undefined || remaining.instanceKey === record.target.instanceKey)
-              && (remaining.packageId === undefined || remaining.packageId === record.target.packageId));
-            if (!held) {
-              invalidateBindings(key); records.delete(key); unindexInstance(record.target); notifyInstance(key);
+            if (!heldByConsumer(record.target)) {
+              removeRecord(record);
+              notifyInstance(key);
             }
           }
           notifyScope(scopeKey);
           return;
         }
-        // 最后一个消费者退出：移除该范围不再被持有的本地实例。
+        // 最后一个消费者退出：移除这个位置上的全部实例。服务端帧和页内插件提交的帧一样处理，
+        // 之后由插件在收到下一次就绪通知时重新提交。
         scopeOwners.delete(scopeKey);
         const instanceKeys = scopeIndex.get(scopeKey);
         if (instanceKeys) {
@@ -596,8 +770,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
             if (!record) {
               continue;
             }
-            records.delete(instanceKey);
-            unindexInstance(record.target);
+            removeRecord(record);
             notifyInstance(instanceKey);
           }
         }
@@ -608,131 +781,83 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   }
 
   async function dispatchIntent(request: WebUIInstanceDispatch): Promise<WebUIInteractionResult> {
-    const record = records.get(request.instanceKey);
-    const frame = record?.snapshot.frame;
-    if (!record || !frame || frame.revision !== request.frameRevision) {
-      return { status: 'inactive' };
-    }
-    if (connectionState !== 'connected') {
-      return { status: 'disconnected' };
-    }
-    return dispatchComponentEvent(request, record, frame);
+    return await records.get(request.instanceKey)?.instance.dispatch(request) ?? { status: 'inactive' };
   }
 
-  function invalidateBindings(instanceKey: string): void {
-    for (const [id, binding] of nodeBindings) {
-      if (binding.instanceKey === instanceKey) nodeBindings.delete(id);
-    }
-  }
-
-  function bindNode(instanceKey: string, localFrameId: number, nodeKey: string, mountLeaseId?: number) {
-    const id = ++nodeLeaseCounter;
+  function bindNode(instanceKey: string, localFrameId: number, nodeKey: string, mountLeaseId?: number): WebUINodeBinding {
     const record = records.get(instanceKey);
-    const ownerIds = record ? [...owners.values()].filter((owner) => owner.sessionId === record.target.sessionId
-      && owner.slotId === record.target.slotId
-      && (owner.instanceKey === undefined || owner.instanceKey === record.target.instanceKey)
-      && (owner.packageId === undefined || owner.packageId === record.target.packageId)
-      && (mountLeaseId === undefined || owner.id === mountLeaseId)).map((owner) => owner.id).slice(0, 1) : [];
-    if (!disposed && record?.snapshot.localFrameId === localFrameId && connectionState === 'connected' && ownerIds.length) {
-      nodeBindings.set(id, { instanceKey, localFrameId, nodeKey, ownerIds });
-    }
-    return {
-      emit: (event: string, data: Record<string, unknown>) => dispatchIntent({
-        instanceKey, localFrameId, frameRevision: record?.snapshot.frame?.revision ?? -1,
-        nodeKey, nodeLeaseId: id, event, data,
-      }),
-      release: () => { nodeBindings.delete(id); },
-    };
+    if (!record || disposed) return { emit: async () => ({ status: 'inactive' }), release: () => {} };
+    const owner = [...owners.values()].find((candidate) => candidate.sessionId === record.target.sessionId
+      && candidate.slotId === record.target.slotId
+      && (candidate.instanceKey === undefined || candidate.instanceKey === record.target.instanceKey)
+      && (candidate.packageId === undefined || candidate.packageId === record.target.packageId)
+      && (mountLeaseId === undefined || candidate.id === mountLeaseId));
+    return record.instance.bindNode(localFrameId, nodeKey, () => !!owner && owners.get(owner.id) === owner, dispatchIntent);
   }
 
-  async function dispatchComponentEvent(
-    request: WebUIInstanceDispatch,
-    record: InstanceRecord,
-    frame: WebUINormalizedRenderFrame,
-  ): Promise<WebUIInteractionResult> {
-    const binding = request.nodeLeaseId === undefined ? undefined : nodeBindings.get(request.nodeLeaseId);
-    if (disposed || !binding || binding.instanceKey !== request.instanceKey || binding.nodeKey !== request.nodeKey
-      || binding.localFrameId !== record.snapshot.localFrameId || request.localFrameId !== record.snapshot.localFrameId
-      || !binding.ownerIds.some((id) => owners.has(id))
-      || record.snapshot.displayedLocalFrameId !== record.snapshot.localFrameId || record.snapshot.renderFailure) return { status: 'inactive' };
-    const node = findNormalizedNode(frame.tree, request.nodeKey);
-    if (!node || node.props.disabled === true || node.props.loading === true) return { status: 'inactive' };
-    const event = request.event ?? '';
-    if (node.component === 'Input' && node.props.readOnly === true && event !== 'ui.click') return { status: 'inactive' };
-    const rule = catalog.getComponent(node.component);
-    const dataRule = rule?.events?.[event];
-    const action = node.events?.[event];
-    if (!dataRule || !action || !Object.prototype.hasOwnProperty.call(rule?.events ?? {}, event)
-      || !Object.prototype.hasOwnProperty.call(node.events ?? {}, event)) return { status: 'invalid_action' };
-    const data = request.data;
-    const limits = options.limits ?? DEFAULT_WEBUI_LIMITS;
-    if (!isRecord(data) || !isJSONData(data) || checkPropValue(dataRule, data, limits)) {
-      return { status: 'invalid_action' };
-    }
-    if (rule?.validateEvent?.(event, data, node.props)) return { status: 'invalid_action' };
-    if (node.component === 'Button' && typeof node.props.form === 'string') {
-      const fields = formFields(frame.tree, node.props.form);
-      if (Object.keys(data).length !== fields.length || fields.some((name) => typeof data[name] !== 'string')) {
-        return { status: 'invalid_action' };
+  function bindPageNode(
+    instanceKey: string, localFrameId: number, nodeKey: string, mounted: () => boolean,
+  ): WebUINodeBinding {
+    const record = records.get(instanceKey);
+    if (!record?.page || disposed) return { emit: async () => ({ status: 'inactive' }), release: () => {} };
+    // The record outlives any slot consumer, so the view that shows it decides when it is mounted.
+    return record.instance.bindNode(localFrameId, nodeKey, mounted, dispatchIntent);
+  }
+
+  function reportPageClosed(instanceKey: string, reason: string, revision: number, presentationId: number): void {
+    const record = records.get(instanceKey);
+    if (disposed || !record?.page || record.instance.getSnapshot()?.revision !== revision) return;
+    record.page.binding.closed?.(reason, revision, presentationId);
+  }
+
+  function listMountedInstanceKeys(sessionId: string, slotId: string): readonly string[] {
+    const keys = new Set<string>();
+    for (const owner of owners.values()) {
+      if (!owner.closed && owner.sessionId === sessionId && owner.slotId === slotId && owner.instanceKey !== undefined) {
+        keys.add(owner.instanceKey);
       }
     }
-    const payload = {
-      action_id: action.id, args: action.args, data: JSON.parse(JSON.stringify(data)),
-      node_key: request.nodeKey, revision: frame.revision,
-    };
-    if (jsonByteLength(payload) > limits.maxFrameBytes) return { status: 'invalid_action' };
-    // Each callback is a separate action, including repeated equal values. No in-flight coalescing.
-    try {
-      const receipt = await transport.dispatch({
-        event: event as WebUIComponentEvent, target: record.target,
-        payload,
-      });
-      if (!nodeBindings.has(request.nodeLeaseId!) || records.get(record.key)?.snapshot.localFrameId !== request.localFrameId) {
-        return { status: 'stale', receipt };
-      }
-      return { status: 'sent', receipt };
-    } catch (error) {
-      return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
-    }
+    return [...keys];
   }
 
-  function reportDisplayed(instanceKey: string, revision: number, localFrameId?: number): void {
+  /** Confirm display of the current frame; false when the frame was replaced or already failed. */
+  function reportDisplayed(instanceKey: string, revision: number, localFrameId: number): boolean {
     const record = records.get(instanceKey);
-    if (!record || record.snapshot.frame?.revision !== revision) {
-      return;
-    }
-    if (record.snapshot.localFrameId !== localFrameId || record.snapshot.renderFailure) return;
-    record.snapshot = { ...record.snapshot, displayedRevision: revision, displayedLocalFrameId: localFrameId };
+    return record?.instance.reportDisplayed(revision, localFrameId) ?? false;
   }
 
-  function reportRenderFailure(instanceKey: string, revision: number, message: string, localFrameId?: number): void {
+  function reportRenderFailure(instanceKey: string, revision: number, message: string, localFrameId: number): boolean {
     const record = records.get(instanceKey);
-    if (!record || record.snapshot.frame?.revision !== revision) {
-      return;
-    }
-    if (record.snapshot.localFrameId !== localFrameId) return;
-    invalidateBindings(instanceKey);
-    record.snapshot = { ...record.snapshot, renderFailure: { revision, message } };
-    notifyInstance(instanceKey);
+    if (!record || !record.instance.reportRenderFailure(revision, message, localFrameId)) return false;
+    // Hosts that select one instance, such as the entry dialog, re-read the scope on this change.
     if (record.target.scope === 'application') {
       notifyScope(webUISlotKey(record.target.sessionId, record.target.slotId));
     }
+    return true;
   }
 
+  /**
+   * Drop every record of one conversation, service frames and page instances alike. The app calls this
+   * for the `session_id` of a `session.deleted` notification; other conversations and the application
+   * scope keep their records.
+   */
   function clearSession(sessionId: string): void {
+    const deleted = sessionId.trim();
+    if (!deleted) return;
     const changedScopes = new Set<string>();
     for (const [key, record] of records) {
-      if (record.target.scope === 'application' || record.target.sessionId !== sessionId) {
+      if (record.target.scope === 'application' || record.target.sessionId !== deleted) {
         continue;
       }
       changedScopes.add(webUISlotKey(record.target.sessionId, record.target.slotId));
-      invalidateBindings(key);
-      records.delete(key);
-      unindexInstance(record.target);
+      removeRecord(record);
       notifyInstance(key);
     }
+    for (const key of pageRevisions.keys()) {
+      if (key.startsWith(`page:${deleted}|`)) pageRevisions.delete(key);
+    }
     for (const [ownerId, owner] of owners) {
-      if (owner.scope === 'application' || owner.sessionId !== sessionId) {
+      if (owner.scope === 'application' || owner.sessionId !== deleted) {
         continue;
       }
       changedScopes.add(webUISlotKey(owner.sessionId, owner.slotId));
@@ -755,7 +880,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       slotId,
       mounted: ownerIds.length > 0,
       connected: connectionState === 'connected',
-      instanceKeys: [...(scopeIndex.get(scopeKey) ?? [])],
+      instanceKeys: orderedScopeKeys(scopeKey),
       closed: ownerIds.some((id) => owners.get(id)?.closed === true),
     };
   }
@@ -768,8 +893,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       return;
     }
     started = true;
-    connectionState = transport.getConnectionState();
-    unsubscribeTransport = transport.subscribe(transportHandlers);
+    connectionState = transport?.getConnectionState() ?? 'idle';
+    unsubscribeTransport = transport?.subscribe(transportHandlers) ?? null;
     notifyAll();
   }
 
@@ -783,8 +908,13 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       unsubscribeTransport();
       unsubscribeTransport = null;
     }
+    for (const record of records.values()) {
+      record.instance.invalidateBindings();
+      record.page?.lifetime.abort();
+    }
     records.clear();
     clearedRevisions.clear();
+    pageRevisions.clear();
     scopeIndex.clear();
     scopeOwners.clear();
     owners.clear();
@@ -793,20 +923,23 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     instanceVersions.clear();
     scopeVersions.clear();
     globalListeners.clear();
-    nodeBindings.clear();
     appearance = null;
+    localAppearance.clear();
     appearanceListeners.clear();
     version += 1;
   }
 
+  /** A new request context replaces service frames; page instances belong to no service request. */
   function resetRequestContext(): void {
-    nodeBindings.clear();
     clearedRevisions.clear();
     entryContextChanged = true;
-    for (const record of [...records.values()]) {
-      if (record.target.slotId === 'application.entry') continue;
-      records.delete(record.key);
-      unindexInstance(record.target);
+    for (const record of records.values()) {
+      if (record.page) continue;
+      if (record.target.slotId === 'application.entry') record.instance.invalidateBindings();
+      else {
+        bumpInstance(record.key);
+        removeRecord(record);
+      }
     }
     notifyAll();
   }
@@ -814,9 +947,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   function adoptEntryContext(target: WebUINormalizedTarget): void {
     if (!entryContextChanged || target.slotId !== 'application.entry') return;
     for (const record of [...records.values()]) {
-      if (record.target.slotId !== 'application.entry') continue;
-      records.delete(record.key);
-      unindexInstance(record.target);
+      if (record.page || record.target.slotId !== 'application.entry') continue;
+      removeRecord(record);
       notifyInstance(record.key);
     }
     entryContextChanged = false;
@@ -833,7 +965,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     const tasks: Array<Promise<void>> = [];
     const targets = new Set<string>();
     for (const owner of owners.values()) {
-      if (owner.closed || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
+      if (owner.closed || owner.notifyReady === false || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
       if (owner.packageId !== undefined && owner.packageId !== packageId) continue;
       const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
       for (const instanceKey of instances) {
@@ -873,6 +1005,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   }
 
   return {
+    hasTransport: transport !== undefined,
+    pageInstanceLimit,
     start,
     dispose,
     getCatalog: () => catalog,
@@ -880,14 +1014,43 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     getVersion: () => version,
     subscribeInstance: (instanceKey, listener) => addScopedListener(instanceListeners, instanceKey, listener),
     getInstanceVersion: (instanceKey) => instanceVersions.get(instanceKey) ?? 0,
-    getInstance: (instanceKey) => records.get(instanceKey)?.snapshot,
+    getInstance: (instanceKey) => records.get(instanceKey)?.instance.getSnapshot(),
     subscribeScope: (sessionId, slotId, listener) =>
       addScopedListener(scopeListeners, webUISlotKey(sessionId, slotId), listener),
     getScopeVersion: (sessionId, slotId) => scopeVersions.get(webUISlotKey(sessionId, slotId)) ?? 0,
     getScopeSnapshot,
+    listMountedInstanceKeys,
     mountSlot,
     dispatchIntent,
     bindNode,
+    bindPageNode,
+    submitPageFrame,
+    listPageInstances(sessionId) {
+      const instances: WebUIInstanceSnapshot[] = [];
+      for (const record of records.values()) {
+        const snapshot = record.instance.getSnapshot();
+        if (record.page && !record.page.declared && record.target.sessionId === sessionId && snapshot) {
+          instances.push(snapshot);
+        }
+      }
+      return instances;
+    },
+    countOccupiedPlaces: occupiedDisplayPlaces,
+    reportPageClosed,
+    reportPageStartupFailure(target, source) {
+      if (disposed) return;
+      const key = webUIInstanceKey(target);
+      const drawn = records.get(key);
+      // The frame the view drew leaves the table first; an error-only record then stands in for the view.
+      if (drawn?.page) removePageRecord(drawn);
+      submitPageFrame({ kind: 'error', target, code: 'RENDER_FAILED', message: '' }, source);
+      records.get(key)?.instance.setActionFailed(true);
+    },
+    reportPageActionFailure(instanceKey) {
+      // A service instance reports a failed event through its own error channel, not as a frame flag.
+      const record = records.get(instanceKey);
+      if (!disposed && record?.page) record.instance.setActionFailed(true);
+    },
     reportDisplayed,
     reportRenderFailure,
     clearSession,
@@ -897,6 +1060,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     refreshPackage,
     getConnectionState: () => connectionState,
     getAppearance: () => appearance,
+    setLocalAppearance,
     holdAppearance,
     notifyClosed,
     subscribeAppearance: (listener) => {

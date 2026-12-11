@@ -1,5 +1,7 @@
+import { serviceIdPattern } from '../../services/serviceIdentity';
+
 export type ChatRoute =
-  | { kind: 'chat-new' }
+  | { kind: 'chat-new'; serviceId?: string }
   | { kind: 'group-chat'; groupId?: string }
   | { kind: 'chat-session'; sessionId: string }
   | { kind: 'design-project'; projectId: string; sessionId?: string }
@@ -23,7 +25,10 @@ export function parseChatRoute(pathname: string): ChatRoute | null {
   if (base && pathname !== base && !pathname.startsWith(`${base}/`)) return null;
   const appPath = base ? pathname.slice(base.length) || '/' : pathname;
   const path = appPath.length > 1 ? appPath.replace(/\/+$/, '') : appPath;
-  if (path === '/' || path === '/chat' || path === '/chat/new') return { kind: 'chat-new' };
+  if (path === '/chat/new') return { kind: 'chat-new', serviceId: 'local' };
+  if (path === '/' || path === '/chat') return { kind: 'chat-new' };
+  const draft = path.match(/^\/chat\/new\/([^/]+)$/);
+  if (draft && draft[1] !== 'local' && serviceIdPattern.test(draft[1])) return { kind: 'chat-new', serviceId: draft[1] };
   if (path === '/groups') return { kind: 'group-chat' };
   const groupMatch = path.match(/^\/groups\/([^/]+)$/);
   if (groupMatch) return { kind: 'group-chat', groupId: decodeURIComponent(groupMatch[1]) };
@@ -47,7 +52,7 @@ export function parseChatRoute(pathname: string): ChatRoute | null {
 }
 
 export function chatRoutePath(route: ChatRoute): string {
-  if (route.kind === 'chat-new') return withBasePath('/chat/new');
+  if (route.kind === 'chat-new') return withBasePath(route.serviceId && route.serviceId !== 'local' ? `/chat/new/${route.serviceId}` : '/chat/new');
   if (route.kind === 'chat-session') return withBasePath(`/chat/${encodeURIComponent(route.sessionId)}`);
   if (route.kind === 'group-chat') return withBasePath(route.groupId ? `/groups/${encodeURIComponent(route.groupId)}` : '/groups');
   if (route.kind === 'design-project') {

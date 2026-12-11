@@ -322,6 +322,7 @@ function appSend(state) {
   const { chat, context, calls, entry } = state;
   Object.assign(context, {
     isEnterprise: () => false, route: { kind: 'chat-new' }, NEW_CONVERSATION_ID: 'new',
+    isConversationDraft: id => id === 'new',
     sessionIdRef: { current: 'new' }, creatingSessionRef: { current: false },
     parsePersistSessionCommand: content => ({ content, persistSession: false }),
     submitDesignComposer: entry.submitDesignComposer,

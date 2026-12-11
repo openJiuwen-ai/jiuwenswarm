@@ -5,7 +5,8 @@ import { CircleAlert } from 'lucide-react';
 import { FileViewer } from '../AgentPanel/FileViewer';
 import { containsIgnoredDirectory } from '../../features/fileTreeFilters';
 import { isHistoryPreviewFile } from '../../features/historyFilePreview';
-import { webRequest } from '../../services/webClient';
+import { nativeConnections, webRequest } from '../../services/webClient';
+import { rawServiceId } from '../../services/serviceIdentity';
 import { getArchiveErrorCode, getArchiveErrorFinishingCause } from '../../features/workspace/archivedTaskClient';
 import { useChatStore } from '../../stores/chatStore';
 import { getWorkspaceModeRevision, useWorkspaceStore } from '../../stores/workspaceStore';
@@ -322,10 +323,13 @@ export function SessionsPanel({
         setSelectedFile(null);
       }
       try {
+        // The session's service serves its own files; a session of the host itself reads the host's files.
+        const fileRequest = (path: string, init?: RequestInit) => nativeConnections.fileRequest(sessionId, path, init);
+        const sessionDir = rawServiceId(sessionId);
         const fetchDirEntries = async (dir: string, depth: number): Promise<SessionFileItem[]> => {
           if (!isCurrent()) return [];
           const encodedDir = encodeURIComponent(dir);
-          const resp = await gatewayFetch(`/file-api/list-files?dir=${encodedDir}`, { cache: 'no-store' });
+          const resp = await fileRequest(`/file-api/list-files?dir=${encodedDir}`, { cache: 'no-store' });
           if (!resp.ok) {
             const text = await resp.text();
             throw new Error(`HTTP ${resp.status}: ${text.substring(0, 120)}`);
@@ -347,14 +351,14 @@ export function SessionsPanel({
           return result;
         };
 
-        const rootDir = `agent/sessions/${sessionId}`;
+        const rootDir = `agent/sessions/${sessionDir}`;
         const rows = await fetchDirEntries(rootDir, 0);
         if (!isCurrent()) return;
 
         // Check for todo.json in DeepAgent workspace todo directory
-        const todoPath = `agent/workspace/todo/${sessionId}/todo.json`;
+        const todoPath = `agent/workspace/todo/${sessionDir}/todo.json`;
         try {
-          const todoResp = await gatewayFetch(`/file-api/file-content?path=${encodeURIComponent(todoPath)}`, { cache: 'no-store' });
+          const todoResp = await fileRequest(`/file-api/file-content?path=${encodeURIComponent(todoPath)}`, { cache: 'no-store' });
           if (todoResp.ok) {
             rows.push({
               name: 'todo.json',
@@ -399,7 +403,8 @@ export function SessionsPanel({
         if (!isCurrent()) return;
         console.error('Failed to load session files:', error);
         setFiles([]);
-        setFilesError(t('sessions.errors.loadFiles'));
+        setFilesError(error instanceof Error && error.message === 'NATIVE_SERVICE_HTTP_UNDECLARED'
+          ? t('webuiExtensions.serviceFilesUnavailable') : t('sessions.errors.loadFiles'));
         setSelectedFile(null);
       } finally {
         if (isCurrent()) setLoadingFiles(false);
@@ -704,6 +709,9 @@ export function SessionsPanel({
                   filePath={selectedFile.path}
                   fileName={selectedFile.name}
                   reloadNonce={filePreviewReloadNonce}
+                  request={selectedSessionId
+                    ? (path, init) => nativeConnections.fileRequest(selectedSessionId, path, init)
+                    : gatewayFetch}
                 />
               ) : (
                 <div className="h-full flex items-center justify-center text-text-muted" data-testid="sessions-panel-file-preview-empty">

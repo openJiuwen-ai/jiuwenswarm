@@ -5,6 +5,7 @@
 
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { assertCatalogMatchesRegistry } from '../renderer/validate.ts';
+import type { PresentationCommands } from '../presentation/start.ts';
 import type { WebUIRendererRegistry } from '../renderer/types.ts';
 import type { WebUIRuntime } from '../runtime/types.ts';
 import { WebUIThemeProvider } from './WebUIThemeProvider.tsx';
@@ -12,20 +13,19 @@ import { WebUIThemeProvider } from './WebUIThemeProvider.tsx';
 export interface WebUIAppContextValue {
   runtime: WebUIRuntime;
   registry: WebUIRendererRegistry;
+  presentationCommands?: PresentationCommands;
 }
 
 const WebUIAppContext = createContext<WebUIAppContextValue | null>(null);
 
-export interface WebUIProviderProps {
-  runtime: WebUIRuntime;
-  registry: WebUIRendererRegistry;
+export interface WebUIProviderProps extends WebUIAppContextValue {
   children: ReactNode;
 }
 
-export function WebUIProvider({ runtime, registry, children }: WebUIProviderProps) {
+export function WebUIProvider({ runtime, registry, presentationCommands, children }: WebUIProviderProps) {
   // 在子树挂载前校验目录与注册表精确对应；错配直接失败，不做部分展示。
   useMemo(() => assertCatalogMatchesRegistry(runtime.getCatalog(), registry), [runtime, registry]);
-  const value = useMemo<WebUIAppContextValue>(() => ({ runtime, registry }), [runtime, registry]);
+  const value = useMemo(() => ({ runtime, registry, presentationCommands }), [runtime, registry, presentationCommands]);
   return (
     <WebUIAppContext.Provider value={value}>
       <WebUIThemeProvider>{children}</WebUIThemeProvider>

@@ -1,3 +1,6 @@
+import { entityServiceId, isConversationDraft, rawServiceId } from '../../services/serviceIdentity';
+import { useNativeSourceAppearance } from '../../features/webuiExtensionsV2/useNativeServices';
+import { ConversationSourceIcon } from '../../features/webuiExtensionsV2/ConversationSourceIcon';
 /**
  * ChatPanel 组件
  *
@@ -61,7 +64,6 @@ import ChatOverviewIcon from '../../assets/chat-overview.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
 import lineUpIcon from '../../assets/lineUp.svg';
 import homeBanner from '../../assets/home-banner.svg';
-import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import loadSendIcon from '../../assets/load-send.svg';
 import editIcon from '../../assets/edit.svg';
 import deleteIcon from '../../assets/delete.svg';
@@ -105,7 +107,7 @@ import { useOrganizationConversationKey } from '../../features/teamOrganization/
 import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
 import { requestLogin, useAuthStore } from '../../stores/authStore';
 import type { PromptSuggestionBox } from '../../hooks/usePromptSuggestionBox';
-import { webClient, webRequest } from '../../services/webClient';
+import { nativeConnections, webRequest } from '../../services/webClient';
 import {
   buildDynamicTopicStarterSlate,
   buildDirectInputEvent,
@@ -204,6 +206,9 @@ interface ChatPanelProps {
   /** 右侧面板展开状态：展开时隐藏对话框上方的活跃成员，null 表示面板隐藏 */
   teamAreaExpanded?: boolean | null;
   autoFocusKey?: string | null;
+  onCreateProject: (name: string, projectDir: string) => Promise<ProjectInfo>;
+  /** 把当前草稿改到另一服务，供草稿作用域的插件视图调用。 */
+  onSelectService?: (serviceId: string) => void | Promise<void>;
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
   /** 跳转到专家管理页，可指定“我的专家”下的资产类型 */
@@ -1189,6 +1194,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   headerActions,
   teamAreaExpanded = false,
   autoFocusKey = null,
+  onCreateProject,
+  onSelectService,
   onNavigateToSkills,
   onNavigateToAgents,
   onToggleTeamArea,
@@ -1218,6 +1225,15 @@ export const ChatPanel = React.memo(function ChatPanel({
   const workspaceQuotaEnabled = useWorkspaceQuotaEnabled();
   const workMode = useWorkspaceStore((state) => state.workMode);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const { forEntity, locale } = useNativeSourceAppearance();
+  const sourceAppearance = forEntity(activeSessionId);
+  const service = nativeConnections.serviceFor(activeSessionId);
+  const serviceId = entityServiceId(activeSessionId);
+  const isRemoteSession = serviceId !== undefined && serviceId !== 'local';
+  const inDraft = isConversationDraft(activeSessionId);
+  const localRawSessionId = activeSessionId && !inDraft && (!service || service.transport === 'local')
+    ? rawServiceId(activeSessionId) : undefined;
+
   const conversationId = useOrganizationConversationKey(activeSessionId);
   const expertIsProcessing = useChatStore((s) => s.runtimes[conversationId]?.isProcessing ?? false);
   const organizationIsProcessing = useOrganizationProcessing(activeSessionId);
@@ -1270,6 +1286,18 @@ export const ChatPanel = React.memo(function ChatPanel({
   const composeRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const inputAreaRef = useRef<InputAreaHandle>(null);
+  const draftSlot = inDraft && activeSessionId ? {
+    scope: 'draft' as const, draftId: activeSessionId,
+    setService: onSelectService,
+    setDraft: (text: string) => {
+      if (!inputAreaRef.current) throw new Error('The draft editor is unavailable');
+      inputAreaRef.current.replaceDraft(activeSessionId, text);
+    },
+  } : undefined;
+  const workContextActions = draftSlot ? (
+    <WebUIHost slotId="conversation.input.footer.actions" scope={draftSlot.scope} draftId={draftSlot.draftId}
+      layout="row" workMode={workMode} setService={draftSlot.setService} />
+  ) : undefined;
   const desktopFileDropAcceptUntilRef = useRef(0);
   const lastConsumedDesktopDropIdRef = useRef<string | null>(null);
   const historyLayoutSnapshotRef = useRef<{
@@ -1287,6 +1315,13 @@ export const ChatPanel = React.memo(function ChatPanel({
   // 还在等你点选时，不能退回首页欢迎语。提问卡片要留在普通聊天页里。
   const hasConversation = Boolean(
     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
+  );
+  const belowInputDraft = hasConversation ? undefined : draftSlot;
+  const belowInputSlot = (
+    <div className={`chat-input-webui-below ${belowInputDraft ? 'mt-6' : 'mt-1'} min-h-10 px-1`} data-testid="chat-panel-input-below">
+      <WebUIHost slotId="conversation.input.below" instanceClassName="chat-input-webui-content"
+        workMode={workMode} {...belowInputDraft} />
+    </div>
   );
   const isGroupCreateWelcome = welcomeVariant === 'group-create';
   const historyLoadedBatchSeq = historyPager?.loadedBatchSeq ?? 0;
@@ -1438,7 +1473,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     };
   }, []);
   // 新会话占位符 'new' 还没有真实 session_id，隐藏心跳入口，见接口规格说明 §16.2
-  const heartbeatAvailable = !isEnterprise() && Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
+  const heartbeatAvailable = !isEnterprise() && Boolean(activeSessionId && !isConversationDraft(activeSessionId));
   const {
     turnsByMessageId: codeTurnsByMessageId,
     turnCardAnchors: codeTurnCardAnchors,
@@ -1561,7 +1596,7 @@ export const ChatPanel = React.memo(function ChatPanel({
 
   const handleForkFromMessage = useCallback(
     (message: Message) => {
-      if (!activeSessionId || activeSessionId === NEW_CONVERSATION_ID) {
+      if (!activeSessionId || isConversationDraft(activeSessionId)) {
         return Promise.reject(new Error('A persisted session is required to fork'));
       }
       return onForkSession(activeSessionId, {
@@ -1868,7 +1903,7 @@ export const ChatPanel = React.memo(function ChatPanel({
     const requestParams = buildTopicStarterRequest(requestSessionId, topicStarterProjectId, workMode);
     let active = true;
     let receivedScopeState = false;
-    const unsubscribeReady = webClient.on<{ visit_id?: string; context_scope: string; work_mode?: string; state: string; pool_written?: boolean }>("topic_starters.ready", ({ payload }) => {
+    const unsubscribeReady = nativeConnections.on<{ visit_id?: string; context_scope: string; work_mode?: string; state: string; pool_written?: boolean }>("topic_starters.ready", ({ payload }) => {
       if (
         !active
         || (payload.visit_id && payload.visit_id !== topicStarterVisitId)
@@ -1890,8 +1925,8 @@ export const ChatPanel = React.memo(function ChatPanel({
       }
       // A round without new cards does not retire cards the pool still serves.
       if (acceptingDynamicRef.current && payload.state === "no_content" && !visibleTopicSlateRef.current) setDynamicSlate(null);
-    });
-    const unsubscribeControl = webClient.on<{ enabled: boolean }>("topic_starters.control_changed", ({ payload }) => {
+    }, entityServiceId(requestSessionId));
+    const unsubscribeControl = nativeConnections.on<{ enabled: boolean }>("topic_starters.control_changed", ({ payload }) => {
       if (hasConversation) {
         if (!payload.enabled) {
           setRecommendationState('disabled');
@@ -1905,7 +1940,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       recommendationSwitchStateRef.current = payload.enabled ? 'preparing' : 'disabled';
       setRecommendationState(recommendationSwitchStateRef.current);
       setRecommendationRefresh(value => value + 1);
-    });
+    }, entityServiceId(requestSessionId));
     const heldSwitchState = recommendationSwitchStateRef.current;
     recommendationSwitchStateRef.current = null;
     const refillSlateId = refillSlateIdRef.current;
@@ -2224,6 +2259,10 @@ export const ChatPanel = React.memo(function ChatPanel({
 
   const ingestDesktopLocalFiles = useCallback(
     (detail: DesktopLocalFilesEventDetail | null | undefined, files: LocalFilePick[]) => {
+      if (isRemoteSession) {
+        clearDesktopFileDropZone();
+        return;
+      }
       // Native drop bridge uses source=drop; context-menu paste uses source=paste.
       if (detail?.source && detail.source !== 'drop' && detail.source !== 'paste') return;
       if (!files.length) {
@@ -2257,7 +2296,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       inputAreaRef.current?.appendLocalFilePicks(files);
       clearDesktopFileDropZone();
     },
-    [clearDesktopFileDropZone],
+    [clearDesktopFileDropZone, isRemoteSession],
   );
 
   const handleDesktopFileDrop = useCallback(
@@ -2266,12 +2305,16 @@ export const ChatPanel = React.memo(function ChatPanel({
       if (!Array.from(event.dataTransfer.types).includes('Files')) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
+      if (isRemoteSession) {
+        inputAreaRef.current?.appendFiles(event.dataTransfer.files);
+        return;
+      }
       markDesktopFileDropZoneActive();
       // Files arrive via the durable ingest bridge invoked by desktop_app run_js.
       // Do NOT call pywebview APIs here: a JS->Python call racing the Python-side
       // drop handler's run_js deadlocks the UI thread (window freezes).
     },
-    [canAcceptDesktopFileDrag, markDesktopFileDropZoneActive],
+    [canAcceptDesktopFileDrag, isRemoteSession, markDesktopFileDropZoneActive],
   );
 
   useLayoutEffect(() => {
@@ -2331,6 +2374,7 @@ export const ChatPanel = React.memo(function ChatPanel({
               <div className="chat-panel-header__title" title={sessionTitle} data-testid="chat-panel-header-title">
                 {sessionTitle}
               </div>
+              {sourceAppearance && <ConversationSourceIcon appearance={sourceAppearance} locale={locale} />}
             </div>
             {sessionProjectName && (
               <div
@@ -2344,9 +2388,10 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.title.after"
-              sessionId={activeSessionId}
+              sessionId={localRawSessionId}
               layout="row"
               className="chat-panel-header__plugin-title"
+              workMode={workMode}
             />
           </div>
           <div className="chat-panel-header__actions" data-testid="chat-panel-header-actions">
@@ -2365,9 +2410,10 @@ export const ChatPanel = React.memo(function ChatPanel({
             )}
             <WebUIHost
               slotId="conversation.header.actions"
-              sessionId={activeSessionId}
+              sessionId={localRawSessionId}
               layout="row"
               className="chat-panel-header__plugin-actions"
+              workMode={workMode}
               instanceClassName="flex min-w-0 items-center gap-2"
               styles={pluginHeaderActionStyles}
             />
@@ -2603,6 +2649,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                       )}
                     </div>
                     <WelcomeMascot
+                      key={activeSessionId}
                       className="chat-welcome__banner chat-welcome__banner--bee"
                       altText={t('chat.welcomeLogoAlt')}
                       onTrigger={() => {
@@ -2613,7 +2660,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                     />
                   </>
                 )}
-                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+                <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
                 <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
                 <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
                 <InterruptResultBubble />
@@ -2630,6 +2677,8 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onInterrupt={onInterrupt}
                   onCancel={onCancel}
                   onSwitchMode={onSwitchMode}
+                  onCreateProject={onCreateProject}
+                  workContextActions={workContextActions}
                   isProcessing={isProcessing}
                   autoFocusKey={autoFocusKey}
                   onNavigateToSkills={onNavigateToSkills}
@@ -2643,7 +2692,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onRefreshGoal={onRefreshGoal}
                   onClearGoal={onClearGoal}
                 />
-                <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+                {belowInputSlot}
               </div>
               {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
                 {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
@@ -2726,7 +2775,7 @@ export const ChatPanel = React.memo(function ChatPanel({
       )}
       {hasConversation && !npcSession && (
         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
-          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+          <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" workMode={workMode} />
           <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
           <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
           <InterruptResultBubble />
@@ -2753,6 +2802,8 @@ export const ChatPanel = React.memo(function ChatPanel({
             onInterrupt={onInterrupt}
             onCancel={onCancel}
             onSwitchMode={onSwitchMode}
+            onCreateProject={onCreateProject}
+            workContextActions={workContextActions}
             isProcessing={isProcessing}
             autoFocusKey={autoFocusKey}
             onNavigateToSkills={onNavigateToSkills}
@@ -2767,7 +2818,7 @@ export const ChatPanel = React.memo(function ChatPanel({
             onClearGoal={onClearGoal}
             onDrainTaskQueueIfIdle={onDrainTaskQueueIfIdle}
           />
-          <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+          {belowInputSlot}
         </div>
       )}
       <div className="chat-ai-disclaimer" data-testid="chat-panel-ai-disclaimer">

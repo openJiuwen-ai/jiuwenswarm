@@ -25,6 +25,7 @@ from jiuwenswarm.extensions_v2.management.containers import bundle_overall_statu
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
+    DOMAIN_WEBUI,
     has_manifest,
     package_domain,
     read_manifest_document,
@@ -470,6 +471,18 @@ def project_detail(
         # The standalone index excludes member roots; a member shown under its
         # own id takes its installed facts from the container that records it.
         detail.update(member)
+    version_states = _version_states(store, entry.package_id, entry.is_bundle)
+    if entry.domain == DOMAIN_WEBUI and install_dir is not None:
+        # Core does not report these roots. Only offer versions whose managed
+        # copy has the expected package id, version, and domain on disk.
+        available = []
+        for version_state in version_states:
+            version = version_state["version"]
+            copy = _installed_entry(entry.package_id, install_dir, version)
+            if copy is not None and copy.domain == DOMAIN_WEBUI and copy.version == version:
+                available.append(version_state)
+        version_states = available
+        detail["versions"] = merge_versions([entry.version], [state["version"] for state in version_states])
     detail.update(
         {
             "details": _localized(display.get("details"), ""),
@@ -477,7 +490,7 @@ def project_detail(
             "preview": _preview_image(entry.root),
             "events": _entry_events(entry, display),
             "systemPlugins": _system_plugins(entry, store, bundle_record),
-            "versionStates": _version_states(store, entry.package_id, entry.is_bundle),
+            "versionStates": version_states,
         }
     )
     return detail
@@ -661,7 +674,7 @@ def _summary(
             # Only a loaded copy counts as enabled. A standby copy must not keep
             # the list switch on while the detail page already shows it off.
             enabled = False
-        elif entry.domain == DOMAIN_GATEWAY:
+        elif entry.domain in {DOMAIN_GATEWAY, DOMAIN_WEBUI}:
             enabled = bool(recorded.enabled)
         else:
             enabled = _enabled(entry, managed_root)

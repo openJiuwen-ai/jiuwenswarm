@@ -1,4 +1,4 @@
-import { gatewayFetch } from '../../services/gatewayFetch';
+import { fetchSessionFile } from '../../services/sessionFile';
 import { GatewayImage, GatewayVideo, GatewayFrame } from '../../features/webui/client/GatewayResources';
 import { useEffect, useState } from 'react';
 import { AlertCircle, LoaderCircle } from 'lucide-react';
@@ -40,7 +40,7 @@ function Notice({ children }: { children: string }) {
   );
 }
 
-function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: TextKind }) {
+function TextPreview({ artifact, kind, sessionKey }: { artifact: PreviewArtifact; kind: TextKind; sessionKey?: string | null }) {
   const { t } = useTranslation();
   const [state, setState] = useState<{ content: string; error: boolean; loading: boolean; oversize: boolean }>({ content: '', error: false, loading: true, oversize: false });
   useEffect(() => {
@@ -51,7 +51,8 @@ function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: Text
     }
     let cancelled = false;
     setState({ content: '', error: false, loading: true, oversize: false });
-    void gatewayFetch(url, { cache: 'no-store' })
+    const controller = new AbortController();
+    void fetchSessionFile(sessionKey, url, { cache: 'no-store', signal: controller.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         if (response.status === 413) throw new Error('file_too_large');
@@ -66,8 +67,9 @@ function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: Text
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [artifact.downloadUrl, artifact.path]);
+  }, [artifact.downloadUrl, artifact.path, sessionKey]);
   if (state.loading)
     return (
       <div className="flex min-h-[240px] items-center justify-center gap-2 text-sm text-text-muted" data-testid="artifact-text-preview-status" data-variant="loading">
@@ -97,9 +99,11 @@ function TextPreview({ artifact, kind }: { artifact: PreviewArtifact; kind: Text
 
 export function FilePreview({
   artifact,
+  sessionKey,
   onPresentationStructureInvalidChange,
 }: {
   artifact: PreviewArtifact;
+  sessionKey?: string | null;
   onPresentationStructureInvalidChange?: (artifactId: string, invalid: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -114,10 +118,11 @@ export function FilePreview({
     case 'code':
     case 'json':
     case 'jsonl':
-      return <TextPreview artifact={artifact} kind={kind} />;
+      return <TextPreview artifact={artifact} kind={kind} sessionKey={sessionKey} />;
     case 'html':
       return (
-        <iframe
+        <GatewayFrame
+          sessionKey={sessionKey}
           title={artifact.name}
           src={url}
           sandbox={HTML_PREVIEW_SANDBOX}
@@ -128,13 +133,14 @@ export function FilePreview({
     case 'image':
       return (
         <div className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden" data-testid="artifact-image-preview-frame">
-          <GatewayImage src={url} alt={artifact.name} className="h-full w-full object-contain" data-testid="artifact-image-preview" />
+          <GatewayImage sessionKey={sessionKey} src={url} alt={artifact.name} className="h-full w-full object-contain" data-testid="artifact-image-preview" />
         </div>
       );
     case 'video':
       return (
         <div className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden" data-testid="artifact-video-preview-frame">
           <GatewayVideo
+            sessionKey={sessionKey}
             src={url}
             controls
             preload="metadata"
@@ -144,14 +150,15 @@ export function FilePreview({
         </div>
       );
     case 'pdf':
-      return <GatewayFrame title={artifact.name} src={url} className="block h-full min-h-full w-full border-0 bg-transparent" data-testid="artifact-pdf-preview" />;
+      return <GatewayFrame sessionKey={sessionKey} title={artifact.name} src={url} className="block h-full min-h-full w-full border-0 bg-transparent" data-testid="artifact-pdf-preview" />;
     case 'docx':
-      return <DocxPreview url={url} title={artifact.name} />;
+      return <DocxPreview sessionKey={sessionKey} url={url} title={artifact.name} />;
     case 'spreadsheet':
-      return <SpreadsheetPreview url={url} title={artifact.name} size={artifact.size} />;
+      return <SpreadsheetPreview sessionKey={sessionKey} url={url} title={artifact.name} size={artifact.size} />;
     case 'presentation':
       return (
         <PresentationPreview
+          sessionKey={sessionKey}
           artifactId={artifact.id}
           url={url}
           title={artifact.name}

@@ -1033,6 +1033,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if self._pane_suite() == "wps" and self.office_addins is not None and not self.office_addins.registered("wps"):
             self.send_error(403, "the WPS add-in is removed")
             return
+
+        from jiuwenswarm.channels.web.service_tunnel import SERVICE_TUNNEL_PATH, serve_service_tunnel
+
+        if urlparse(self.path).path == SERVICE_TUNNEL_PATH:
+            if self._check_desktop_access():
+                return
+            serve_service_tunnel(self, _get_user_workspace_dir() / "webui", target)
+            return
+
         parsed = urlparse(target or self.ws_target)
         if parsed.scheme not in ("ws", "wss", "http", "https"):
             self.send_error(500, "ws proxy target must be ws/wss/http/https")
@@ -1574,6 +1583,53 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """Apply the desktop access policy before forwarding a Portal request."""
         return self._check_desktop_access()
 
+    def _dispatch_webui_service(self) -> bool:
+        """Register native service connections, answer the service requests an extension makes itself, and
+        forward HTTP inside their declared routes."""
+        from jiuwenswarm.channels.web import service_tunnel
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith(service_tunnel.SERVICE_TUNNEL_PATH + "/"):
+            return False
+        if self._check_desktop_access():
+            return True
+        rest = parsed.path[len(service_tunnel.SERVICE_TUNNEL_PATH):]
+        connection_id, _, tail = rest.removeprefix("/connections/").partition("/")
+        publication = _get_user_workspace_dir() / "webui"
+        error_source = "host.request"
+        try:
+            if rest == "/requests" and self.command == "POST":
+                service_tunnel.forward_request(self, publication)
+                return True
+            if rest == "/connections" and self.command == "POST":
+                status, payload = service_tunnel.register_connection(self, publication)
+            elif rest.startswith("/connections/") and tail == "models/import" and self.command == "POST":
+                from jiuwenswarm.channels.web.service_model_import import import_service_models
+
+                status, payload = import_service_models(self, publication, connection_id)
+            elif rest.startswith("/connections/") and tail == "" and self.command == "PUT":
+                status, payload = service_tunnel.update_connection(self, publication, connection_id)
+            elif rest.startswith("/connections/") and tail == "" and self.command == "DELETE":
+                status, payload = service_tunnel.revoke_connection(self, connection_id)
+            elif rest.startswith("/connections/") and tail.startswith("http/") and self.command in (
+                    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+                service_tunnel.forward_http(self, publication, connection_id, f"/{tail[len('http/'):]}",
+                                            parsed.query)
+                return True
+            else:
+                status, payload = 404, {"error": "NATIVE_SERVICE_NOT_FOUND"}
+        except service_tunnel.ServiceRequestDenied as exc:
+            status, payload = exc.status, {"error": exc.code}
+            error_source = exc.source
+        except (OSError, http.client.HTTPException):
+            self.log_error("native service http error: %s", parsed.path)
+            status, payload = 502, {"error": "NATIVE_SERVICE_UNAVAILABLE"}
+        headers = {
+            service_tunnel.SERVICE_ERROR_HEADER: payload["error"],
+            service_tunnel.SERVICE_ERROR_SOURCE_HEADER: error_source,
+        } if status != 200 else None
+        self._write_json(status, payload, headers)
+        return True
+
     def _dispatch_proxy(self) -> bool:
         from jiuwenswarm.channels.web.memory_portal_proxy import dispatch_portal_proxy
 
@@ -1894,10 +1950,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
 
-    def _write_json(self, status: int, payload: dict | None) -> None:
+    def _write_json(self, status: int, payload: dict | None, headers: dict[str, str] | None = None) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -3380,6 +3438,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
             return
@@ -3430,6 +3490,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3482,6 +3544,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
@@ -3489,12 +3553,16 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def do_PATCH(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
+        if self._dispatch_webui_service():
+            return
         if self._dispatch_proxy():
             return
         self.send_error(405, "method not allowed")
 
     def do_DELETE(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         if self._dispatch_proxy():
             return
@@ -3509,6 +3577,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
+            return
+        if self._dispatch_webui_service():
             return
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
@@ -3615,6 +3685,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def send_head(self):
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
         # 内嵌 NUL 必须在 resolve() 之前显式拦截：POSIX 上 Path.resolve() 会抛
         # ValueError，但 Windows 上各 Python 版本行为不一致（3.11 静默在 NUL 处截断、
         # 3.12 抛异常、3.13 原样返回含 NUL 的路径），靠捕获异常无法跨平台覆盖 → 400。
@@ -3624,11 +3696,21 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         # 跨盘符请求视为不在静态目录内，走 SPA 回退到 index.html（语义对齐
         # !5862）；其余畸形路径仍由 except (OSError, ValueError) 转成 400。
         parsed = urlparse(self.path)
+        deployment_path = webui_deployment_path()
+        if deployment_path and (parsed.path == deployment_path or parsed.path.startswith(deployment_path + "/")):
+            parsed = parsed._replace(path=parsed.path.removeprefix(deployment_path) or "/")
+            self.path = parsed.geturl()
         req_path = unquote(parsed.path)
         if "\x00" in req_path:
             self._static_cache_control = None
             self._write_json(400, {"error": "invalid_path"})
             return None
+        if req_path == "/webui/current.json":
+            if self._check_desktop_access():
+                return None
+            return self._webui_current_head()
+        if req_path.startswith("/webui/releases/"):
+            return self._webui_resource_head(parsed.path)
 
         try:
             rel_path = req_path.lstrip("/") or "index.html"
@@ -3714,8 +3796,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def _injected_index(self, file_path: Path):
-        body = _inject_user_web_runtime_config(
-            file_path.read_text(encoding="utf-8")
+        from jiuwenswarm.channels.web.webui_startup import inject_webui_startup, webui_deployment_path
+
+        locale = "en" if self.headers.get("Accept-Language", "").lstrip().lower().startswith("en") else "zh"
+        document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
+        body = inject_webui_startup(
+            document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3723,6 +3809,39 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self._static_cache_control = self._REVALIDATE_CACHE_CONTROL
         self.end_headers()
         return io.BytesIO(body)
+
+    def _webui_current_head(self):
+        from jiuwenswarm.channels.web.webui_startup import public_webui_startup, read_webui_startup, webui_deployment_path
+
+        try:
+            startup = public_webui_startup(read_webui_startup(_get_user_workspace_dir()), webui_deployment_path())
+            body = json.dumps(startup, ensure_ascii=False).encode("utf-8")
+        except (OSError, ValueError):
+            self.send_error(503, "WebUI release unavailable")
+            return None
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return io.BytesIO(body)
+
+    def _webui_resource_head(self, url: str):
+        from jiuwenswarm.channels.web.webui_startup import is_release_index, published_resource
+
+        resource = published_resource(_get_user_workspace_dir(), url)
+        if resource is None:
+            self._static_cache_control = "no-store"
+            self.send_error(404, "File not found")
+            return None
+        data, content_type = resource
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._static_cache_control = self._IMMUTABLE_CACHE_CONTROL if is_release_index(url) else "no-store"
+        self.end_headers()
+        return io.BytesIO(data)
 
 
 def _normalize_api_target(value: str) -> str:

@@ -10,6 +10,9 @@ export interface PanelOpenRequest {
   autoOpen?: boolean;
 }
 
+/** Roots the right panel shows as tabs. */
+const PANEL_ROOTS: readonly string[] = ['Panel', 'Iframe'];
+
 export interface HostPanelOpenTarget {
   sessionId: string;
   packageId: string;
@@ -195,10 +198,10 @@ function createNavigation() {
 
 type NavigationStore = ReturnType<typeof createNavigation>;
 
-const stores = new WeakMap<WebUIRuntime, NavigationStore>();
+const stores = new WeakMap<object, NavigationStore>();
 const liveStoreRefs = new Set<WeakRef<NavigationStore>>();
 
-export function panelNavigation(runtime: WebUIRuntime): NavigationStore {
+export function panelNavigation(runtime: object): NavigationStore {
   let store = stores.get(runtime);
   if (!store) {
     store = createNavigation();
@@ -269,34 +272,46 @@ export function requestHostPanelOpen(
 }
 
 /**
- * The caller supplies a trusted source target; the plugin can only name its own instance.
+ * The caller supplies a trusted source target; the plugin can only name an instance of its own package.
  *
- * Application-scope sources (for example `application.sidebar.footer`) do not own a chat
- * session, so the host supplies the current chat session for the same-package right panel.
+ * Application-scope sources (for example `application.sidebar.footer`) do not own a chat session, so
+ * the host supplies the current chat session for the same-package right panel. An instance a package
+ * rendered in this page is already here and is selected directly; a service frame goes through the
+ * host open request, which also applies the connection and auto-open rules.
  */
 export function requestPanelOpen(
-  runtime: WebUIRuntime,
+  runtime: WebUIRuntime | undefined,
   source: WebUINormalizedTarget,
   instanceKey: string,
   hostSessionId?: string | null,
 ): boolean {
+  if (source.scope === 'draft') return false;
   const targetSessionId = source.scope === 'application' ? hostSessionId ?? '' : source.sessionId;
-  if (!targetSessionId || !runtime.getScopeSnapshot(source.sessionId, source.slotId).mounted) {
-    return false;
-  }
+  if (!targetSessionId || !runtime) return false;
   const sourceInstance = runtime.getInstance(webUIInstanceKey(source));
-  if (!sourceInstance?.connected || !sourceInstance.frame) {
-    return false;
-  }
+  if (!sourceInstance?.frame) return false;
   try {
     if (!readInstanceVisibility(sourceInstance.frame)) return false;
   } catch {
     return false;
   }
-  return requestHostPanelOpen(runtime, {
+  const target: WebUINormalizedTarget = {
     sessionId: targetSessionId,
     slotId: 'conversation.panel.right',
     packageId: source.packageId,
     instanceKey,
-  });
+  };
+  if (source.source === 'page') {
+    const key = runtime.getScopeSnapshot(targetSessionId, target.slotId).instanceKeys.find((candidate) => {
+      const candidateTarget = runtime.getInstance(candidate)?.target;
+      return candidateTarget?.source === 'page' && candidateTarget.packageId === source.packageId
+        && candidateTarget.instanceKey === instanceKey;
+    });
+    const instance = key === undefined ? undefined : runtime.getInstance(key);
+    if (key === undefined || !instance?.frame || !PANEL_ROOTS.includes(instance.frame.tree.component)) return false;
+    panelNavigation(runtime).open(targetSessionId, key);
+    return true;
+  }
+  if (!sourceInstance.connected || !runtime.getScopeSnapshot(source.sessionId, source.slotId).mounted) return false;
+  return requestHostPanelOpen(runtime, target);
 }

@@ -14,6 +14,8 @@ interface FileViewerProps {
   filePath: string;
   fileName: string;
   reloadNonce?: number;
+  /** Reads and writes the file through the session's service instead of the host. */
+  request?: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
 interface TodoPreviewItem {
@@ -83,7 +85,7 @@ function VirtualizedTextViewer({ text }: { text: string }) {
   );
 }
 
-export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerProps) {
+export function FileViewer({ filePath, fileName, reloadNonce = 0, request = gatewayFetch }: FileViewerProps) {
   const { t } = useTranslation();
   const [content, setContent] = useState<string>('');
   const [draftContent, setDraftContent] = useState<string>('');
@@ -195,7 +197,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
       try {
         const encodedPath = encodeURIComponent(filePath);
         const url = `/file-api/file-content?path=${encodedPath}&encoding=${fileEncoding}`;
-        const response = await gatewayFetch(url, { cache: 'no-store' });
+        const response = await request(url, { cache: 'no-store' });
 
         if (!response.ok) {
           if (response.status === 413) {
@@ -221,7 +223,9 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
         // write the old file's text into the current (failed) path.
         setContent('');
         setDraftContent('');
-        setError(err instanceof Error ? err.message : t('fileViewer.unknownError'));
+        setError(err instanceof Error && err.message === 'NATIVE_SERVICE_HTTP_UNDECLARED'
+          ? t('webuiExtensions.serviceFilesUnavailable')
+          : err instanceof Error ? err.message : t('fileViewer.unknownError'));
       } finally {
         if (!stale) setLoading(false);
       }
@@ -231,7 +235,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
     return () => {
       stale = true;
     };
-  }, [filePath, fileName, isPreviewable, reloadNonce, fileEncoding]);
+  }, [filePath, fileName, isPreviewable, reloadNonce, fileEncoding, request, t]);
 
   useEffect(() => {
     if (isHistoryJson) {
@@ -256,7 +260,7 @@ export function FileViewer({ filePath, fileName, reloadNonce = 0 }: FileViewerPr
     setSaving(true);
     setSaveError(null);
     try {
-      const response = await gatewayFetch('/file-api/file-content', {
+      const response = await request('/file-api/file-content', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

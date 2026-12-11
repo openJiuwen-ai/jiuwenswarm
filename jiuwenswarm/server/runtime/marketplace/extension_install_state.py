@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
 import tempfile
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -434,9 +435,7 @@ class ExtensionInstallState:
 
     def upsert(self, record: ExtensionInstallRecord) -> None:
         def change(packages, bundles):
-            key = _key(record.package_id, record.version)
-            previous = packages.get(key)
-            packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+            _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
@@ -449,15 +448,19 @@ class ExtensionInstallState:
 
         def change(packages, bundles):
             for record in records:
-                key = _key(record.package_id, record.version)
-                previous = packages.get(key)
-                packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
+                _upsert_record(packages, record)
             return None, True
 
         self._transaction(change)
 
     def activate(self, record: ExtensionInstallRecord) -> None:
         """Record one version as the loaded copy and retire the package's other versions."""
+        self.activate_with_updates(record, ())
+
+    def activate_with_updates(
+        self, record: ExtensionInstallRecord, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Activate a version and record other changes in the same WebUI publication."""
 
         def change(packages, bundles):
             for key, existing in list(packages.items()):
@@ -483,6 +486,8 @@ class ExtensionInstallState:
                 error="",
                 digest=updated.digest or (previous.digest if previous else ""),
             )
+            for item in related_updates:
+                _upsert_record(packages, item)
             return None, True
 
         self._transaction(change)
@@ -515,14 +520,23 @@ class ExtensionInstallState:
         self._transaction(change)
 
     def remove(self, package_id: str, version: str = "") -> None:
+        self.remove_with_updates(package_id, version, ())
+
+    def remove_with_updates(
+        self, package_id: str, version: str, related_updates: Sequence[ExtensionInstallRecord],
+    ) -> None:
+        """Remove selected copies and record other changes in the same WebUI publication."""
+
         def change(packages, bundles):
             kept = {
                 key: record
                 for key, record in packages.items()
                 if record.package_id != package_id or (version and record.version != version)
             }
-            if len(kept) == len(packages):
+            if len(kept) == len(packages) and not related_updates:
                 return None, False
+            for item in related_updates:
+                _upsert_record(kept, item)
             packages.clear()
             packages.update(kept)
             return None, True
@@ -742,9 +756,10 @@ class ExtensionInstallState:
     def reconcile_claims(self) -> None:
         """Demote duplicate active instances left by a crash or manual edit."""
 
-        package_ids = {record.package_id for record in self.packages() if record.active}
-        package_ids.update(member.package_id for member in self.bundle_members() if member.active)
-        for package_id in sorted(package_ids):
+        active_counts = Counter(record.package_id for record in self.packages() if record.active)
+        active_counts.update(member.package_id for member in self.bundle_members() if member.active)
+        # Reasserting a single active claim would demote a pending upgrade.
+        for package_id in sorted(key for key, count in active_counts.items() if count > 1):
             claim = self.active_instance(package_id)
             if claim is not None:
                 self.switch_active_instance(claim)
@@ -969,10 +984,16 @@ def _retired(record: ExtensionInstallRecord) -> ExtensionInstallRecord:
         enabled=False,
         installed_at=record.installed_at,
         domain=record.domain,
-        status=record.status,
+        status="failed" if record.status == "failed" else "disabled",
         error=record.error,
         digest=record.digest,
     )
+
+
+def _upsert_record(packages: dict[str, ExtensionInstallRecord], record: ExtensionInstallRecord) -> None:
+    key = _key(record.package_id, record.version)
+    previous = packages.get(key)
+    packages[key] = _with_defaults(record) if previous is None else _updated(previous, record)
 
 
 def _updated(previous: ExtensionInstallRecord, record: ExtensionInstallRecord) -> ExtensionInstallRecord:

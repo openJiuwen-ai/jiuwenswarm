@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { SettingRow } from '../components/SettingRow';
 import { useSettingsServices } from '../services/SettingsServicesProvider';
 import type { SettingsRequest } from '../services/settingsContract';
+import { useWebUIExtensionSettings } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 import { WebUIHost } from '../../webui/react/WebUIHost';
 import { useOptionalWebUIAppContext } from '../../webui/react/WebUIProvider';
 import { useWebUISlotContext } from '../../webui/react/WebUISlotContext';
@@ -15,11 +16,14 @@ import {
   type Catalog,
   type Declaration,
 } from './pluginSettingsCatalog';
+import type { WebUIMountOptions } from '../../webui/runtime/types';
 import type { SettingsPageDefinition } from './types';
 
 export { readSettingsCatalog } from './pluginSettingsCatalog';
 
 const EMPTY_CATALOG: Catalog = { revision: '', items: [], errors: {} };
+/** A settings item of a page package needs no service ready; the item is mounted by the page itself. */
+const PAGE_ITEM_MOUNT: WebUIMountOptions = { notifyReady: false };
 const noSubscription = () => () => undefined;
 const noCatalog = () => EMPTY_CATALOG_SNAPSHOT;
 
@@ -29,20 +33,25 @@ function resourceId(value: string): string {
 
 function PluginSettingsItem({
   declaration,
+  local,
   titleKey,
   descriptionKey,
 }: {
   declaration: Declaration;
+  local: boolean;
   titleKey?: string;
   descriptionKey?: string;
 }) {
   const { t } = useTranslation();
+  // Service frames and page instances of this item share one host and one place. The host mounts the
+  // page view under the session key of the page, so an item of a remote service follows that service.
   const control = (
     <WebUIHost
       slotId="application.settings"
       scope={declaration.scope}
       packageId={declaration.package_id}
       instanceKey={declaration.instance_key}
+      mountOptions={local ? PAGE_ITEM_MOUNT : undefined}
       style={{ width: '100%' }}
     />
   );
@@ -55,10 +64,10 @@ function PluginSettingsItem({
   );
 }
 
-/** The page's catalog cache, or null outside a WebSocket WebUI (enterprise HTTP has no plugin settings). */
+/** Remote declarations need a transport. Page declarations come from the active publication. */
 function useCatalogStore() {
   const webui = useOptionalWebUIAppContext();
-  return useMemo(() => (webui ? pluginSettingsCatalogStore(webui.runtime) : null), [webui]);
+  return useMemo(() => (webui?.runtime.hasTransport ? pluginSettingsCatalogStore(webui.runtime) : null), [webui]);
 }
 
 /**
@@ -98,8 +107,8 @@ export function usePluginSettingsCatalogWarmup(
 export function usePluginSettings(base: SettingsPageDefinition) {
   const { i18n } = useTranslation();
   const { request, isConnected } = useSettingsServices();
-  const { sessionId } = useWebUISlotContext();
-  const hasSession = !!sessionId;
+  const { sessionId, sessionKey } = useWebUISlotContext();
+  const localSettings = useWebUIExtensionSettings();
   const store = useCatalogStore();
   // Back on Settings, the last valid catalog of this page shows at once; the refresh below runs behind it.
   // Whichever refresh ran last (this page's, the warmup's, a package change's), its outcome is read here.
@@ -115,56 +124,63 @@ export function usePluginSettings(base: SettingsPageDefinition) {
   }, [isConnected, request, store]);
   // S_18: a failure is always reported; the menus already shown stay next to it, native settings stay usable.
   const loadError = snapshot.failed;
+  // The items keep their identity whatever conversation the page shows, so an application item is not
+  // mounted again when the user switches conversations. Session items are selected below.
   const contributions = useMemo(() => {
-    for (const item of catalog.items) {
+    const declarations = [...catalog.items, ...localSettings];
+    for (const item of declarations) {
       const prefix = `settingsPlugins.${resourceId(item.package_id)}.${resourceId(item.id)}`;
       for (const language of ['zh', 'en'] as const) {
         if (item.title) i18n.addResource(language, 'translation', `${prefix}.title`, item.title[language]);
         if (item.description) i18n.addResource(language, 'translation', `${prefix}.description`, item.description[language]);
       }
     }
-    const values: (SettingsContribution & { scope?: 'session' | 'application' })[] = catalog.items.map(
+    const values: (SettingsContribution & { scope?: Declaration['scope']; session?: 'service' | 'page' })[] = declarations.map(
       (declaration) => {
         const id = `${declaration.package_id}::${declaration.id}`;
         const prefix = `settingsPlugins.${resourceId(declaration.package_id)}.${resourceId(declaration.id)}`;
         const titleKey = declaration.title ? `${prefix}.title` : undefined;
         const descriptionKey = declaration.description ? `${prefix}.description` : undefined;
+        // A session item is shown in a conversation: one of the local service for a service item, or
+        // any conversation of the page for an item a package of this page declares.
+        const session = localSettings.includes(declaration) ? 'page' : 'service';
         if (declaration.kind === 'menu')
           return {
             kind: 'menu',
             location: declaration.location,
+            scope: declaration.scope,
             value: { id, titleKey: titleKey!, descriptionKey, icon: () => buttonIcon(declaration.icon), sections: [] },
           };
         if (declaration.kind === 'section')
           return {
             kind: 'section',
             location: declaration.location,
+            scope: declaration.scope,
             value: { id, titleKey, descriptionKey, items: [] },
           };
         return {
           kind: 'item',
           location: declaration.location,
           scope: declaration.scope,
+          session: declaration.scope === 'session' ? session : undefined,
           value: {
             id,
             component: 'custom',
             render: () => (
-              <PluginSettingsItem declaration={declaration} titleKey={titleKey} descriptionKey={descriptionKey} />
+              <PluginSettingsItem declaration={declaration} local={localSettings.includes(declaration)}
+                titleKey={titleKey} descriptionKey={descriptionKey} />
             ),
           },
         };
       },
     );
     return values;
-  }, [catalog, i18n]);
-  const result = useMemo(
-    () =>
-      composePluginSettings(
-        base,
-        contributions.filter((entry) => entry.scope !== 'session' || hasSession),
-      ),
-    [base, contributions, hasSession],
-  );
+  }, [catalog, i18n, localSettings]);
+  const result = useMemo(() => {
+    const conversation = Boolean(sessionKey ?? sessionId);
+    return composePluginSettings(base, contributions.filter((entry) => entry.scope !== 'session'
+      || (entry.session === 'service' ? sessionId : conversation)));
+  }, [base, contributions, sessionId, sessionKey]);
   return {
     definition: result.definition,
     loadError,

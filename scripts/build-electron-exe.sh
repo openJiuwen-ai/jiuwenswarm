@@ -37,18 +37,31 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FRONTEND_DIR="$PROJECT_ROOT/jiuwenswarm/channels/web/frontend"
 DESKTOP_DIR="$PROJECT_ROOT/jiuwenswarm/channels/desktop/electron"
 DIST_DIR="$PROJECT_ROOT/dist"
+BUILD_WORK_DIR="$PROJECT_ROOT/build"
+if [ -n "${WORKSWARM_ELECTRON_BUILD_DIR:-}" ]; then
+    mkdir -p "$WORKSWARM_ELECTRON_BUILD_DIR"
+    DIST_DIR="$(cd "$WORKSWARM_ELECTRON_BUILD_DIR" && pwd)"
+    BUILD_WORK_DIR="$DIST_DIR/.pyinstaller"
+fi
+ICON_PATH="${WORKSWARM_MACOS_APP_ICON:-$FRONTEND_DIR/public/logo.icns}"
+if [ ! -f "$ICON_PATH" ]; then
+    echo "ERROR: required macOS icon is missing: $ICON_PATH" >&2
+    exit 1
+fi
 
 # Synchronize and resolve the canonical build metadata before any dependency
 # synchronization or npm/Bun installation, matching scripts/build-macos.sh.
 # FrontendOnly also needs these values for package.json and DMG names.
-BUILD_VALUES="$(uv run --no-project --python 3.11 python "$PROJECT_ROOT/scripts/build_config.py" --sync --emit-shell)"
-BUILD_DIST_DIR_NAME="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_DIST_DIR_NAME=//p')"
-BUILD_EXECUTABLE_NAME="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_EXECUTABLE_NAME=//p')"
-BUILD_VERSION="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_VERSION=//p')"
-BUILD_BUNDLE_IDENTIFIER="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_BUNDLE_IDENTIFIER=//p')"
-BUILD_DISPLAY_NAME="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_DISPLAY_NAME=//p')"
-BUILD_APP_BUNDLE_NAME="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_APP_BUNDLE_NAME=//p')"
-BUILD_DMG_FILENAME="$(printf '%s\n' "$BUILD_VALUES" | sed -n 's/^BUILD_DMG_FILENAME=//p')"
+product_args=()
+if [ "${WORKSWARM_MACOS_APP_NAME+x}" = x ]; then
+    product_args+=(--display-name="$WORKSWARM_MACOS_APP_NAME")
+fi
+if [ "${WORKSWARM_MACOS_BUNDLE_IDENTIFIER+x}" = x ]; then
+    product_args+=(--bundle-identifier="$WORKSWARM_MACOS_BUNDLE_IDENTIFIER")
+fi
+BUILD_VALUES="$(uv run --no-project --python 3.11 python "$PROJECT_ROOT/scripts/build_config.py" --sync --emit-shell \
+    ${product_args[@]+"${product_args[@]}"})"
+eval "$BUILD_VALUES"
 if [ -z "$BUILD_VERSION" ] || [ -z "$BUILD_BUNDLE_IDENTIFIER" ] \
     || [ -z "$BUILD_DISPLAY_NAME" ] || [ -z "$BUILD_APP_BUNDLE_NAME" ] \
     || [ -z "$BUILD_DMG_FILENAME" ]; then
@@ -231,7 +244,7 @@ fi
 if [ "$FRONTEND_ONLY" = false ]; then
     echo ""
     echo "[4/6] Running PyInstaller (backend)..."
-    uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
+    uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm --distpath "$DIST_DIR" --workpath "$BUILD_WORK_DIR"
 
     BACKEND_DIST="$DIST_DIR/$BUILD_DIST_DIR_NAME"
     if [ ! -f "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" ]; then
@@ -287,6 +300,10 @@ mkdir -p "$APP_DIR"
 # Copy the mature Electron desktop shell (main.cjs, preload.cjs, target_mcp_wrapper.cjs)
 echo "  Copying Electron desktop shell..."
 cp "$DESKTOP_DIR/main.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/desktop_webui_brand.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_windows.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_credentials.cjs" "$APP_DIR/"
+cp "$DESKTOP_DIR/entry_gate.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/update_shutdown.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/cdp_port.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/browser_panels.cjs" "$APP_DIR/"
@@ -306,8 +323,12 @@ cp "$DESKTOP_DIR/target_mcp_wrapper.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/macos_update.cjs" "$APP_DIR/"
 cp "$DESKTOP_DIR/install_macos_update.sh" "$APP_DIR/"
 
+if [ -n "${WORKSWARM_DESKTOP_LAUNCH_DIR:-}" ]; then
+    node "$SCRIPT_DIR/copy-desktop-brand.cjs" "$WORKSWARM_DESKTOP_LAUNCH_DIR" "$APP_DIR/webui-launch"
+fi
+
 # Copy logo.icns for window icon
-cp "$FRONTEND_DIR/public/logo.icns" "$APP_DIR/logo.icns"
+install -m 0644 "$ICON_PATH" "$APP_DIR/logo.icns"
 
 # Copy the loading-page logo used by main.cjs in packaged mode.
 if [ -f "$FRONTEND_DIR/public/logo.svg" ]; then
@@ -380,7 +401,7 @@ if [ ! -d "$APP_DIR/node_modules/@playwright/mcp" ]; then
     exit 1
 fi
 
-REQUIRED_FILES=(main.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs
+REQUIRED_FILES=(main.cjs desktop_webui_brand.cjs entry_windows.cjs entry_credentials.cjs entry_gate.cjs update_shutdown.cjs cdp_port.cjs preload.cjs application_presentation.cjs application_presentation_children.cjs application_transition.cjs presentation_preload.cjs browser_panels.cjs
     app_market_windows.cjs app_market_resources.cjs share_image_export.cjs display_media_picker.cjs target_mcp_wrapper.cjs
     media_device_permissions.cjs browser_downloads.cjs browser_download_bubble.cjs dist/bubble.html
     macos_update.cjs install_macos_update.sh package.json dist/index.html
@@ -405,13 +426,8 @@ if [ "$FRONTEND_ONLY" = true ]; then
 fi
 
 # Set app icon (replace Electron's default Info.plist icon)
-ICON_PATH="$FRONTEND_DIR/public/logo.icns"
 ICON_DST="$ELECTRON_APP_DIR/Electron.app/Contents/Resources/electron.icns"
-if [ ! -f "$ICON_PATH" ]; then
-    echo "ERROR: required macOS icon is missing: $ICON_PATH" >&2
-    exit 1
-fi
-cp "$ICON_PATH" "$ICON_DST"
+install -m 0644 "$ICON_PATH" "$ICON_DST"
 echo "  Set app icon to logo.icns"
 
 # Rename Electron.app to the canonical product bundle name from build_config.
@@ -426,11 +442,11 @@ mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/$BUILD_EXEC
 PLIST="$APP_BUNDLE/Contents/Info.plist"
 if [ -f "$PLIST" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $BUILD_EXECUTABLE_NAME" "$PLIST"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleName $BUILD_DISPLAY_NAME" "$PLIST" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $BUILD_DISPLAY_NAME" "$PLIST" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName $BUILD_DISPLAY_NAME" "$PLIST"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $BUILD_DISPLAY_NAME" "$PLIST"
     # 捆绑标识与版本号来自 build_config：默认的 Electron 标识会与其他
     # 未改名 Electron 应用冲突（同标识无法共存于 /Applications）。
-    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUILD_BUNDLE_IDENTIFIER" "$PLIST" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUILD_BUNDLE_IDENTIFIER" "$PLIST"
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $BUILD_VERSION" "$PLIST" 2>/dev/null || true
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_VERSION" "$PLIST" 2>/dev/null || true
     MICROPHONE_USAGE_DESCRIPTION="$BUILD_DISPLAY_NAME needs microphone access for real-time voice conversations."

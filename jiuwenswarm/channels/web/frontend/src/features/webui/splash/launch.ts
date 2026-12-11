@@ -27,6 +27,7 @@ export interface StartupHint {
 }
 
 export const UNKNOWN_HINT: StartupHint = { splash: 'unknown', appearance: null };
+export const NO_REMOTE_HINT: StartupHint = { splash: 'none', appearance: false };
 
 export interface SplashLaunch {
   id: string;

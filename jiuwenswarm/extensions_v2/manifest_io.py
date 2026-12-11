@@ -14,6 +14,7 @@ from openjiuwen.core.extension.manifest import MANIFEST_NAME, parse_manifest_map
 
 DOMAIN_AGENT_SERVER = "agentserver"
 DOMAIN_GATEWAY = "gateway"
+DOMAIN_WEBUI = "webui"
 
 
 def has_manifest(root: Path) -> bool:

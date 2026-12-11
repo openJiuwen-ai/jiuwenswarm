@@ -1,4 +1,5 @@
-import { webClient } from '../services/webClient';
+import { rawServiceId } from '../services/serviceIdentity';
+import { webRequest } from '../services/webClient';
 import i18n from '../i18n';
 import { isEnterprise } from '../edition';
 import { isTeamAgentMode } from './planMode/wireMode';
@@ -363,6 +364,8 @@ function extractTracerData(record: Record<string, unknown>): {
 }
 
 function collectTeamState(records: Record<string, unknown>[], sessionId: string): TeamHistoryPanelState {
+  // History records and share commands use the service's raw session ID.
+  const rawSessionId = sessionId ? rawServiceId(sessionId) : sessionId;
   const members = new Map<string, TeamMember>();
   const taskEvents = new Map<string, TeamTaskEvent>();
   const taskTimeline: TeamTaskTimelineEntry[] = [];
@@ -427,7 +430,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     const sessionRef =
       patch.sessionRef ||
       existing?.sessionRef ||
-      (teamName ? `team_${teamName}_session_${sessionId}` : '');
+      (teamName ? `team_${teamName}_session_${rawSessionId}` : '');
     humanShareCommands.set(memberName, {
       memberName,
       displayName: patch.displayName || existing?.displayName,
@@ -590,7 +593,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     }
     if (
       isTeamTeammateRecord(record) &&
-      (!recordSessionId || recordSessionId === sessionId)
+      (!recordSessionId || recordSessionId === rawSessionId)
     ) {
       const memberId = pickString(record, ['member_name', 'member_id', 'source_member']);
       if (memberId) {
@@ -703,7 +706,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     if (!event) {
       continue;
     }
-    if (getRecordSessionId(record) !== sessionId) {
+    if (recordSessionId !== rawSessionId) {
       continue;
     }
 
@@ -729,7 +732,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       }
       if (pickString(event, ['mode']) === 'human') {
         const teamName = pickString(event, ['team_id']);
-        const sessionRef = teamName ? `team_${teamName}_session_${sessionId}` : '';
+        const sessionRef = teamName ? `team_${teamName}_session_${rawSessionId}` : '';
         upsertHumanShareCommand(
           memberId,
           {
@@ -958,7 +961,7 @@ async function reconcileTasksFromSnapshot(
     const ownerId = isTeamOrganizationUiEnabled()
       ? ownerTeamId(sessionId) || useTeamSelectorStore.getState().runtimes[sessionId]?.teams.find((team) => team.is_owner)?.team_id
       : null;
-    const response = await webClient.request<TeamSnapshotResponse>(
+    const response = await webRequest<TeamSnapshotResponse>(
       'team.snapshot',
       { session_id: sessionId, ...(ownerId ? { team_name: ownerId } : {}) },
       { signal, timeoutMs: 5000 }
@@ -1000,7 +1003,7 @@ export async function loadTeamHistoryPanelState(
 
   while (hasMore && guard < 10_000) {
     guard += 1;
-    const result: TeamHistoryGetResponse = await webClient.request<TeamHistoryGetResponse>(
+    const result: TeamHistoryGetResponse = await webRequest<TeamHistoryGetResponse>(
       'team.history.get',
       {
         session_id: sessionId,

@@ -1,0 +1,8 @@
+{
+  "installationId": "com.openjiuwen.mindagent.desktop",
+  "brand": {
+    "id": "demo.brand",
+    "version": "1.0.1",
+    "sha256": "ab716cd8ec80361773ecb9bc07ab206af432a13f99cd0cd30ab8bd70095dc87c"
+  }
+}

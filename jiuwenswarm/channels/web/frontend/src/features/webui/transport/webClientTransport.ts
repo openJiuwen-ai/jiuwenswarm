@@ -56,13 +56,10 @@ export function createWebClientTransport(client: WebUIClientLike, capabilities?:
       }) : undefined;
       const offPackagesChanged = client.on('extensions.v2.installed', (event) => {
         const ids = event.payload.package_ids;
-        if (Array.isArray(ids) && ids.length <= 128 && ids.every((id) => typeof id === 'string' && id.length <= 128)) {
+        if (Array.isArray(ids) && ids.length > 0 && ids.length <= 128 && ids.every((id) => typeof id === 'string' && id.length <= 128)) {
           const sessionId = event.payload.session_id;
           // Separate messages can target different sessions or activations.
-          const unique = [...new Set(ids)];
-          if (unique.length > 0) {
-            handlers.onPackagesChanged?.(unique, typeof sessionId === 'string' ? sessionId : undefined);
-          }
+          handlers.onPackagesChanged?.([...new Set(ids)], typeof sessionId === 'string' ? sessionId : undefined);
         }
       });
       const offState = client.onStateChange((state) => {
@@ -81,6 +78,7 @@ export function createWebClientTransport(client: WebUIClientLike, capabilities?:
     },
     async dispatch(request) {
       try {
+        if (request.target.scope === 'draft') return null;
         const isApplication = request.target.scope === 'application';
         const response = await client.request<unknown>(WEBUI_DISPATCH_METHOD, {
           event: request.event,

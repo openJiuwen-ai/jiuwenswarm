@@ -15,7 +15,7 @@ export type ModelDisplayGroup = {
 
 /** Login / campaign models belong in the chat picker, not the settings catalog. */
 export function isRuntimeGrantedModel(model: ModelEntry): boolean {
-  return model.is_free === true || model.source === LOGIN_MODEL_SOURCE;
+  return model.is_free === true || model.source === LOGIN_MODEL_SOURCE || model.imported_model === true;
 }
 export function getEditableModels(models: ModelEntry[]): ModelEntry[] {
   return models.filter((model) => !isRuntimeGrantedModel(model) && model.is_agentos !== true);

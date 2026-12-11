@@ -1027,6 +1027,8 @@ async def models_list_handler(
             mcc = entry.get("model_client_config") or {}
             mco = entry.get("model_config_obj") or {}
             login_model = is_login_model(entry)
+            imported_model = entry.get("imported_model") is True
+            editable_credentials = not login_model and not imported_model
             credential_refs = raw_credentials.get(str(entry.get("model_id") or ""), {})
             is_default = entry.get("is_default", False)
             model_name = str(mcc.get("model_name", "") or "").strip()
@@ -1042,7 +1044,7 @@ async def models_list_handler(
                 # 其余形态回落解析值（与现状一致）。
                 "api_key": (
                     ""
-                    if login_model
+                    if not editable_credentials
                     else credential_refs.get("api_key", str(mcc.get("api_key") or ""))
                 ),
                 "has_api_key": bool(mcc.get("api_key")),
@@ -1063,6 +1065,7 @@ async def models_list_handler(
                 "plan": mcc.get("plan") or entry.get("plan") or "",
                 "endpoint_profile": mcc.get("endpoint_profile") or "",
                 "extensions": mcc.get("extensions") or {},
+                **({"imported_model": True} if imported_model else {}),
             }
             for key in MODEL_TIMEOUT_FIELDS:
                 if key not in mcc:
@@ -1079,7 +1082,7 @@ async def models_list_handler(
                 elif key == "supports_vision" and key in mcc and value is None:
                     # An explicit null clears the switch; an absent key stays absent.
                     result_entry[key] = None
-            if not login_model:
+            if editable_credentials:
                 headers = mcc.get("custom_headers")
                 header_refs = credential_refs.get("custom_headers", {})
                 if isinstance(headers, dict):

@@ -24,6 +24,7 @@ await esbuild.build({
       build.onResolve({ filter: /\/services\/webClient$/ }, () => ({ path: 'web', namespace: 'test-web' }));
       build.onLoad({ filter: /.*/, namespace: 'test-web' }, () => ({
         contents: `export const webClient = globalThis.__mateWebClient;
+          export const nativeConnections = globalThis.__mateNativeConnections;
           export const webRequest = globalThis.__mateWebRequest;
           export const requestAgentDetail = (...args) => webRequest('agent.detail', ...args);
           export const requestPhaseAgents = (...args) => webRequest('agents.list', ...args);
@@ -58,6 +59,17 @@ test('an older employee load cannot overwrite the model initialization refresh',
       handlers.set(event, handler);
       return () => handlers.delete(event);
     },
+  };
+  // No extension declares a service in this test: the host runs its local source only.
+  globalThis.__mateNativeConnections = {
+    on(event, handler) {
+      handlers.set(event, handler);
+      return () => handlers.delete(event);
+    },
+    subscribe: () => () => {},
+    getSnapshot: () => ({ services: [] }),
+    serviceFor: () => undefined,
+    suspendSessionEvents: () => () => {},
   };
   let generation = 0;
   let lists = 0;
@@ -102,6 +114,7 @@ test('an older employee load cannot overwrite the model initialization refresh',
     await act(async () => root.unmount());
     dom.window.close();
     delete globalThis.__mateWebClient;
+    delete globalThis.__mateNativeConnections;
     delete globalThis.__mateWebRequest;
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

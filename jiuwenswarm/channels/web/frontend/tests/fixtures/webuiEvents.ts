@@ -24,3 +24,8 @@ export function createComponentMock(options: MockTransportOptions = {}, limits: 
 
 export { componentCatalog, DEFAULT_WEBUI_LIMITS, createProtocolPipeline };
 export { findNormalizedNode } from '../../src/features/webui/contracts/normalized.ts';
+export { ExtensionEventBus } from '../../src/features/webuiExtensionsV2/extensionEventBus.ts';
+export { WebUIRegistry } from '../../src/features/webuiExtensionsV2/webuiRegistry.ts';
+export { bindEntryGate } from '../../src/features/webuiExtensionsV2/entryWindow.ts';
+export { registerWebUICapabilityProvider, WebUIOpsBuilder, WebUIOpsFactory } from '../../src/features/webuiExtensionsV2/webuiOps.ts';
+export { readCurrentWebUIStartup, readInstalledExtensions } from '../../src/features/webuiExtensionsV2/readInstalledExtensions.ts';

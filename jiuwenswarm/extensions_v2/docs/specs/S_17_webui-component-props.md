@@ -3,18 +3,28 @@
 | 项目 | 约定 |
 | --- | --- |
 | 维护范围 | 插件侧声明、AgentServer / Gateway 后端校验、Web 前端校验与渲染 |
-| 最近修订 | 2026-12-01 |
+| 最近修订 | 2026-12-09 |
 | 适用协议 | `webui-tree`，`schema_version=1`；本文件修订不等于自动升级 wire 版本 |
 | 相关设计与验证记录 | [F_01 组件目录与渲染适配](../../../channels/web/frontend/src/features/webui/docs/features/F_01_antd-components.md) |
 | 相邻行为契约 | [S_01 组件运行与交互](../../../channels/web/frontend/src/features/webui/docs/specs/S_01_components.md) |
 
 **P-01：本文件是 WebUI 组件属性的唯一权威规范。** 插件构造渲染树、后端接受渲染与交互、前端解析和显示节点，都必须遵循本文件。
 Ant Design 文档、示例插件、前后端规则表和已经安装的插件副本都不能独立定义另一套属性。
-后端负责最终拒绝非法输入，但“后端负责校验”不代表后端可以脱离本文件修改契约。
+远程树由所属服务校验并发布，WebUI 再校验和渲染。页内插件的树在 WebUI 校验与渲染。
 
 当前字段表覆盖前端组件目录（包括 Icon、Form、Form.Item、MediaSurface、FileImport、ApplicationSurface）。
-AgentServer 支持其中的 21 个组件；Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
-Box 扩展布局、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface，暂不支持独立 Icon 节点和 Dropdown.icon。
+AgentServer 支持其中的 21 个组件。Gateway 使用独立校验器，支持 Form / Form.Item、MediaSurface、FileImport、Button.form、
+Box 扩展布局、Input.autoComplete、Image.fit、Dropdown 富菜单及 ApplicationSurface。
+
+以下声明仅供 WebUI 域的浏览器插件使用。浏览器校验这些声明，并在拥有该视图的插件里执行交互。
+
+| 组件 | 页内专属声明 |
+| --- | --- |
+| Modal、Checkbox | 弹框及其 `ui.cancel` 事件、复选框及其节点的 `ui.change` |
+| Box、Text、Button | `Box.backgroundColor`、`Text.heading`、`Button.iconSrc` |
+| Input | `passwordIcons`、`autoFocus` |
+| Form | `submitOnEnter`、`ui.change` |
+
 Gateway 与 AgentServer 共同支持的属性使用相同名称和语义；宿主支持范围不同不代表可以恢复旧版 Button、Text 或 Avatar 属性。
 本文是人工维护的规范，当前没有从本文自动生成规则的能力。修改本文后，开发者或编码代理必须按第 7 章完成实现、调用方和验证同步；只改本文不代表运行行为已经改变。
 
@@ -90,14 +100,14 @@ Tabs 隐藏页签的节点也计入整树预算。更小的组件字段限制优
 
 | 组件 | 节点级 children | 限制 |
 | --- | --- | --- |
-| Box、Card | 允许 | 普通组合布局 |
+| Box、Card、Modal | 允许 | 普通子组件；Modal 在对话框内部渲染子树 |
 | Panel | 必须非空 | 只能作为树根；不能嵌套其他专用根组件 |
 | Divider | 允许 | 只能包含 Text；不能同时提供 props.children；vertical 时不能包含非空标题 |
 | Dropdown | 与 icon 二选一 | 自定义触发区恰有一个展示型子树；Gateway 只支持此方式，其他宿主提供 icon 时不得再提供子节点 |
-| Form | 必须非空 | Gateway 页面使用；仅包含 Form.Item，不允许嵌套 Form |
-| Form.Item | 必须一个 | Gateway 页面使用；必须位于 Form 内，仅包含一个不声明上行事件的 Input |
+| Form | 必须非空 | Gateway 与 WebUI 本地页面使用。仅包含 Form.Item，禁止嵌套 Form |
+| Form.Item | 必须一个 | Gateway 与 WebUI 本地页面使用。位于 Form 内，包含一个无上行事件声明的 Input |
 | MediaSurface | 不允许 | Gateway 应用背景使用；只能作为树根 |
-| ApplicationSurface | 不允许 | Gateway 应用形态使用；只能作为 application.presentation 的树根 |
+| ApplicationSurface | 不允许 | Gateway 应用形态与 WebUI 域（浏览器里运行的页内包）使用；只能作为 application.presentation 的树根 |
 | Tabs | 不允许 | 内容必须放在 items[].children |
 | 其余已实现组件 | 不允许 | 包括 Button、Text、Iframe、文件组件和媒体组件 |
 
@@ -120,6 +130,8 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 
 已隐藏的源或目标不能产生打开面板请求。存储读取失败由实例错误边界呈现，不当作关闭偏好。客户端偏好控制显示统一使用实例级 visible_when；Box 和 Iframe 均不接受 visibleWhen 属性，也不保留组件级显示偏好的别名。Box.visibleFrom 继续按响应式断点控制子树活动状态。
 
+在浏览器里运行的页内包通过 `ops.ui.render({ root, target?, visibleWhen, windowRole? })` 传入同一个 PreferenceBinding，字段名为 `visibleWhen`；校验规则与上表相同，命名空间取目标所属的包。`target` 与 `visibleWhen` 可以单独或同时给出；`clear` 请求只接受 `mode` 与可选的 `target`，携带 `visibleWhen`、`root` 或 `windowRole` 时整次请求被拒绝，已有帧保持不变。`windowRole` 只为调用入口自身的帧选择窗口，不能与 `target` 同时给出；这样的请求同样整次被拒绝，已有帧保持不变。页内实例的登记、名额与清理规则见 [WebUI 插件交互](../webui/README.md#用-opsuirender-增删实例)。
+
 ### 2.5 右侧面板的阶段唤起条件
 
 `UiRenderInput.open_when` 是可选的仅关键字参数，与 `root`、`visible_when` 同级，不属于任何组件 props。仅允许 `target.slot_id == "conversation.panel.right"` 且 `target.package_id` 非空的 `replace` 帧携带；其他槽位、`clear` 请求或 wire 传 `null` 均以 `SCHEMA_ERROR` 拒绝。缺省表示该贡献只能由用户从右侧加号添加、由同包 `Button.openPanel` 显式打开或由前端宿主编程调用打开。
@@ -140,25 +152,35 @@ MediaSurface 只能作为 Gateway 槽位 `application.background`、`application
 
 `application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件。其余槽位默认按新帧重建。非受控初始值通常在组件挂载时生效；Switch、Slider、TreeSelect 的默认值变化时重新初始化，默认值不变时保留本地编辑，新帧中的受控值会重新应用。Iframe 来源或权限变化时重新挂载文档。独立 Input 的跨帧重置条件见 [Input](#44-input)。需要由服务端决定跨帧值时，使用受控属性（例如 Tabs.activeKey）并处理对应事件。
 
+### 2.5 如何读属性表的“来源与实现”
+
+| 标记 | 插件传入的值如何生效 | 示例 |
+| --- | --- | --- |
+| AntD 原生 | 前端把值交给 AntD 的同名属性，保留原义。协议可以限制可传的值或设置默认值。 | `Button.shape="round"` 直接交给 AntD Button 的 `shape`。 |
+| 适配转发 | 最终使用 AntD 已有能力，但 WebUI 会改名、转换值、构造 React 节点，或先结合宿主状态求出实际值。 | `Button.iconSrc` 的图片地址转为 AntD `icon` 节点。按钮的 `disabled` 与 AntD 同名，实际值还受连接和关联表单状态影响。 |
+| WebUI 新增 | 该字段的含义由 WebUI 定义。表中写明由哪个宿主能力处理，例如直接设置 CSS、打开面板或控制应用窗口。 | `Button.form` 按名称关联表单并在提交时执行校验。`ApplicationSurface.mode` 选择原生窗口或应用内悬浮容器。 |
+
+归属按字段在该组件中的实际用途判断。同名字段在不同组件里可能不同。插件可以用的字段、枚举和值类型以本规约为准。连接状态属于宿主上下文，后端推送视图传入实例的实际连接状态，本地前端插件视图在该处传入 `true`。[后端推送视图](../../../channels/web/frontend/src/features/webui/react/WebUIInstanceView.tsx) · [本地插件视图](../../../channels/web/frontend/src/features/webuiExtensionsV2/WebUIExtensionView.tsx)
+
 ## 3. 嵌套数据结构
 
 以下对象同样拒绝表外字段。带“必填”的字段必须存在。
 
-| 结构 | 全部字段 | 附加约束 |
-| --- | --- | --- |
-| `ButtonLoading` | delay: number（可选） | Button.loading 可为 boolean 或此对象；当前没有要求 delay 非负或为整数 |
-| `PreferenceBinding` | key: string（必填，<=128 UTF-8 字节）；default: boolean（必填） | key 去空白后非空；包身份由宿主提供，偏好只作用于当前客户端、同包所有会话 |
-| `SelectOption` | value: OptionValue（必填）；label: LocalizedText（必填）；disabled: boolean | values 唯一，不能混合字符串和数值；tags 的 value 必须为字符串 |
-| `TreeOption` | value: string（必填）；title: string（必填）；key: string；disabled / disableCheckbox / selectable / checkable: boolean；children: TreeOption[] | value / 实际 key 非空且全树唯一；省略 key 时取 value；最多 8 层 / 512 项 |
-| `TabItem` | key: string（必填）；label: string（必填）；disabled: boolean；children: RenderNode[] | key 非空且唯一；内容节点按普通树遍历、定位和计数 |
-| `DropdownItem` | key: string（必填）；label: string / RenderNode[]（必填）；type: item；disabled / danger: boolean | key 去空白后非空且唯一；label 字符串去空白后非空，节点数组非空。type 与节点数组仅在 Gateway 支持；items 非空 |
-| `DropdownDivider` | type: divider（必填）；key: string | Gateway 分隔项；显式 key 去空白后非空且与普通项一起检查唯一性；不可选择 |
-| `DropdownAlign` | points: string[]（必填）；offset: number[] | Gateway 定位；points 恰有两个 tl/tc/tr/cl/cc/cr/bl/bc/br 锚点；offset 提供时恰有两个 -128..128px 偏移 |
+| 结构 | 全部字段 | 附加约束 | 来源与实现 |
+| --- | --- | --- | --- |
+| `ButtonLoading` | delay: number（可选） | Button.loading 可为 boolean 或此对象；当前没有要求 delay 非负或为整数 | AntD 原生，`delay` 直接用于 `Button.loading.delay`。 |
+| `PreferenceBinding` | key: string（必填，<=128 UTF-8 字节）；default: boolean（必填） | key 去空白后非空；包身份由宿主提供，偏好只作用于当前客户端、同包所有会话 | WebUI 新增，宿主按包和 `key` 读写客户端偏好，未保存时使用 `default`。 |
+| `SelectOption` | value: OptionValue（必填）；label: LocalizedText（必填）；disabled: boolean | values 唯一，不能混合字符串和数值；tags 的 value 必须为字符串 | AntD 原生字段 `value`、`disabled`。`label` 适配转发，先选当前语言再传给选项。 |
+| `TreeOption` | value: string（必填）；title: string（必填）；key: string；disabled / disableCheckbox / selectable / checkable: boolean；children: TreeOption[] | value / 实际 key 非空且全树唯一；省略 key 时取 value；最多 8 层 / 512 项 | AntD 原生字段 `value`、`title`、`disabled`、`disableCheckbox`、`selectable`、`checkable`。`key` 和 `children` 适配转发，宿主递归整理子树，未给 `key` 时取 `value`。 |
+| `TabItem` | key: string（必填）；label: string（必填）；disabled: boolean；children: RenderNode[] | key 非空且唯一；内容节点按普通树遍历、定位和计数 | AntD 原生字段 `key`。`label`、`disabled`、`children` 适配转发，分别生成标签节点、合并连接状态、渲染页签内容树。 |
+| `DropdownItem` | key: string（必填）；label: string / RenderNode[]（必填）；type: item；disabled / danger: boolean | key 去空白后非空且唯一；label 字符串去空白后非空，节点数组非空。type 与节点数组仅在 Gateway 支持；items 非空 | AntD 菜单项原生字段 `type`、`key`、`disabled`、`danger`。`label` 适配转发，文字或展示树转为菜单项的 React 节点。 |
+| `DropdownDivider` | type: divider（必填）；key: string | Gateway 分隔项；显式 key 去空白后非空且与普通项一起检查唯一性；不可选择 | AntD 菜单项原生字段 `type`、`key`，作为分隔项传入 `Dropdown.menu.items`。 |
+| `DropdownAlign` | points: string[]（必填）；offset: number[] | Gateway 定位；points 恰有两个 tl/tc/tr/cl/cc/cr/bl/bc/br 锚点；offset 提供时恰有两个 -128..128px 偏移 | AntD 原生，`points` 与 `offset` 随 `Dropdown.align` 原样传入。 |
 | `FormRule` | required: boolean；min / max: integer >= 0；pattern / message: string | 至少包含 required/min/max/pattern 之一；min <= max；pattern 为有效正则；提供 message 时去空白后非空 |
-| `FileTreeNode` | key / title / path: string（必填）；kind: file / directory（必填）；children: FileTreeNode[]；loaded / truncated: boolean | key 非空且唯一，path 唯一；目录数据最多 8 层 / 512 项；file 不接受 children / loaded / truncated；loaded=false 时不得提供 children |
-| `PreviewFile` | name / path: string（必填）；mimeType / content / downloadUrl: string；size: integer >= 0 | name 去空白后非空；至少提供 content 或 downloadUrl；downloadUrl 遵循 URL 规则 |
-| `ImagePreview` | src: string（必填） | 预览原图地址，遵循 URL 规则 |
-| `EventBinding` | id: string（必填）；args: JSON 对象 | id 去空白后非空且 <= 200 UTF-8 字节；args 省略补 {}，不可为 null，序列化后 <= 8 KiB |
+| `FileTreeNode` | key / title / path: string（必填）；kind: file / directory（必填）；children: FileTreeNode[]；loaded / truncated: boolean | key 非空且唯一，path 唯一；目录数据最多 8 层 / 512 项；file 不接受 children / loaded / truncated；loaded=false 时不得提供 children | `key` 沿用 AntD Tree 节点键。`title`、`children` 适配转发为标题节点和子树。`path`、`kind`、`loaded`、`truncated` 是 WebUI 新增的文件数据，宿主据此校验路径、区分文件和目录、处理展开与截断。 |
+| `PreviewFile` | name / path: string（必填）；mimeType / content / downloadUrl: string；size: integer >= 0 | name 去空白后非空；至少提供 content 或 downloadUrl；downloadUrl 遵循 URL 规则 | WebUI 新增的文件描述。宿主读取 `name`、`path`、`mimeType`、`content`、`downloadUrl` 选择、加载或更新预览。`size` 是可声明的文件元数据。 |
+| `ImagePreview` | src: string（必填） | 预览原图地址，遵循 URL 规则 | 适配转发，宿主解析资源地址，将结果传给 AntD `Image.preview.src`。 |
+| `EventBinding` | id: string（必填）；args: JSON 对象 | id 去空白后非空且 <= 200 UTF-8 字节；args 省略补 {}，不可为 null，序列化后 <= 8 KiB | WebUI 新增，`id` 指定插件动作，`args` 随事件送达处理函数。 |
 
 文件 path 必须是工作区相对路径：用 `/` 分隔，不能以 `/` 开头，不能含反斜杠、冒号、NUL、空段、`.` 或 `..`。
 FileTree 子项路径必须以父目录路径加 `/` 为前缀。
@@ -166,101 +188,109 @@ FileTree 子项路径必须以父目录路径加 `/` 为前缀。
 
 ## 4. 组件属性完整清单
 
-本章各表是该组件的全部顶层 props；表后列出依赖字段、交互和显示行为。
+本章各表列出该组件的全部顶层 props，并按第 2.5 节标明每个字段的来源和实现。对象和数组中各字段的处理见第 3 章及组件表。新增字段或改变转发方式时，一并更新对应行。
 “必填”不包含子节点要求，子节点另见第 2.3 节。第 5 章列出事件 data 的完整结构。
 
 ### 4.1 Box
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `direction` | `row` / `column` | 否 | `"row"` | 子节点排列方向 |
-| `gap` | `none` / `sm` / `md` / `lg` / number >= 0 | 否 | `"md"` | 子节点间距档位；数值为 Gateway 页面使用的 px 间距 |
-| `align` | `stretch` / `start` / `center` / `end` / `baseline` | 否 | `"stretch"` | 交叉轴对齐 |
-| `justify` | `start` / `center` / `end` / `between` / `around` / `evenly` | 否 | `"start"` | 主轴对齐 |
-| `wrap` | boolean | 否 | `false` | 允许换行 |
-| `flex` | number（>= 0，<= 1000） | 否 | — | 弹性伸缩权重 |
-| `width` / `height` | number / px / % / auto | 否 | — | Gateway 页面宽高 |
-| `minHeight` / `maxWidth` | number / px / % | 否 | — | Gateway 页面尺寸边界，不接受 auto |
-| `marginInline` | number / px / % / auto | 否 | — | Gateway 页面行内外边距 |
-| `padding` | none / sm / md / lg | 否 | — | Gateway 页面主题内边距 |
-| `backgroundImage` | string | 否 | — | Gateway 页面背景图片 URL |
-| `backgroundFit` | cover / contain | 否 | — | Gateway 背景适配；显示回退 cover |
-| `visibleFrom` | sm / md / lg | 否 | — | Gateway 最小显示宽度，分别为 576 / 768 / 992px |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `direction` | `row` / `column` | 否 | `"row"` | 子节点排列方向 | 适配转发，`column` 转为 `Flex.vertical=true`，`row` 为 `false` |
+| `gap` | `none` / `sm` / `md` / `lg` / number >= 0 | 否 | `"md"` | 子节点间距档位；数值为 Gateway 页面使用的 px 间距 | 适配转发，数字原样传入 `Flex.gap`，四档依次转为 `0 / small / middle / large` |
+| `align` | `stretch` / `start` / `center` / `end` / `baseline` | 否 | `"stretch"` | 交叉轴对齐 | 适配转发，`start / end` 转为 `Flex.align` 的 `flex-start / flex-end`，其余原值 |
+| `justify` | `start` / `center` / `end` / `between` / `around` / `evenly` | 否 | `"start"` | 主轴对齐 | 适配转发，映射到 `Flex.justify` 的 `flex-*`、`space-*` 或 `center` |
+| `wrap` | boolean | 否 | `false` | 允许换行 | AntD 原生 |
+| `flex` | number（>= 0，<= 1000） | 否 | — | 弹性伸缩权重 | AntD 原生 |
+| `width` / `height` | number / px / % / auto | 否 | — | Gateway 页面宽高 | WebUI 新增，宿主分别写入 `style.width / height` |
+| `minHeight` / `maxWidth` | number / px / % | 否 | — | Gateway 页面尺寸边界，不接受 auto | WebUI 新增，宿主分别写入 `style.minHeight / maxWidth` |
+| `marginInline` | number / px / % / auto | 否 | — | Gateway 页面行内外边距 | WebUI 新增，宿主写入 `style.marginInline` |
+| `padding` | none / sm / md / lg | 否 | — | Gateway 页面主题内边距 | WebUI 新增，宿主将档位转为主题间距并写入 `style.padding` |
+| `backgroundImage` | string | 否 | — | Gateway 页面背景图片 URL | WebUI 新增，宿主解析素材 URL，写入 CSS `background-image` |
+| `backgroundColor` | string | 否 | — | 6 位十六进制背景色 | WebUI 新增，宿主写入 `style.backgroundColor` |
+| `backgroundFit` | cover / contain | 否 | — | Gateway 背景适配；显示回退 cover | WebUI 新增，有背景图时由宿主设置 CSS `background-size` |
+| `visibleFrom` | sm / md / lg | 否 | — | Gateway 最小显示宽度，分别为 576 / 768 / 992px | WebUI 新增，宿主按断点控制容器显示及子树的交互 |
 
+表中 Flex 属性对应标准布局。宿主外观选择原生 `div` 时只应用容器样式，不传入 Flex 布局属性。
 允许普通子节点，不声明事件。gap 与 size 是不同枚举，不得把 medium 写入 gap。
 尺寸与 marginInline 的数值和 px 值为 0..4096，百分比为 0..100%；背景地址遵循 URL 规则。
-Box 不接受 background、style 或 className 等自定义背景与样式属性；外观使用宿主公共组件和主题样式。
+Box 的外观通过登记的颜色、背景图片和布局属性表达，主题样式由宿主提供。
 按客户端偏好隐藏整项贡献使用第 2.4 节的实例级显示条件。
 低于 visibleFrom 断点时隐藏并停用子树交互，保留已挂载内容的本地状态。
 
 ### 4.2 Text
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `value` | LocalizedText | 否 | — | 文本内容，完整中英文值跟随界面语言切换 |
-| `type` | `secondary` / `success` / `warning` / `danger` | 否 | — | 语义文字颜色；省略使用普通文字 |
-| `size` | Size | 否 | — | 组件尺寸 |
-| `strong` | boolean | 否 | — | 加粗 |
-| `italic` | boolean | 否 | — | 斜体 |
-| `underline` | boolean | 否 | — | 下划线 |
-| `delete` | boolean | 否 | — | 删除线 |
-| `code` | boolean | 否 | — | 代码样式 |
-| `mark` | boolean | 否 | — | 高亮标记 |
-| `keyboard` | boolean | 否 | — | 键盘按键样式 |
-| `disabled` | boolean | 否 | — | 禁用文字样式 |
-| `ellipsis` | boolean | 否 | — | 单行省略 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `value` | LocalizedText | 否 | — | 文本内容，完整中英文值跟随界面语言切换 | 适配转发，按界面语言选取文本，作为 `Typography.Text / Title` 的子内容 |
+| `type` | `secondary` / `success` / `warning` / `danger` | 否 | — | 语义文字颜色；省略使用普通文字 | AntD 原生 |
+| `size` | Size | 否 | — | 组件尺寸 | WebUI 新增，宿主将档位换算为主题字号，写入 `style.fontSize` |
+| `heading` | 1 / 2 / 3 / 4 / 5 | 否 | — | 标题级别，采用宿主对应的标题字号和语义 | 适配转发，改用 `Typography.Title` 并传入 `level` |
+| `strong` | boolean | 否 | — | 加粗 | AntD 原生，仅传给 `Typography.Text`，标题分支不读取此项 |
+| `italic` | boolean | 否 | — | 斜体 | AntD 原生 |
+| `underline` | boolean | 否 | — | 下划线 | AntD 原生 |
+| `delete` | boolean | 否 | — | 删除线 | AntD 原生 |
+| `code` | boolean | 否 | — | 代码样式 | AntD 原生 |
+| `mark` | boolean | 否 | — | 高亮标记 | AntD 原生 |
+| `keyboard` | boolean | 否 | — | 键盘按键样式 | AntD 原生 |
+| `disabled` | boolean | 否 | — | 禁用文字样式 | AntD 原生 |
+| `ellipsis` | boolean | 否 | — | 单行省略 | AntD 原生 |
 
 省略 value 显示空文案，字号显示回退 medium；不接受任何 children 或事件。宿主 appearance.style 在适配器中最后覆盖排版样式。
 天气等业务状态通过普通 Text.value 的本地化符号与文案、Text.type 的语义色表达；状态分级由插件负责，不新增专用组件或属性。
 
 ### 4.3 Button
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `value` | LocalizedText | 否 | — | 按钮文案，完整中英文值跟随界面语言切换 |
-| `type` | `default` / `primary` / `dashed` / `link` / `text` | 否 | — | 组件类型 |
-| `color` | ButtonColor | 否 | — | 语义颜色 |
-| `variant` | `outlined` / `dashed` / `solid` / `filled` / `text` / `link` | 否 | — | 外观样式 |
-| `shape` | `default` / `circle` / `round` / `square` | 否 | — | 形状 |
-| `size` | Size | 否 | — | 组件尺寸 |
-| `danger` | boolean | 否 | — | 危险操作样式 |
-| `ghost` | boolean | 否 | — | 幽灵按钮 |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `block` | boolean | 否 | — | 占满容器宽度 |
-| `loading` | boolean / ButtonLoading | 否 | — | 加载状态，或延迟显示加载态的对象 |
-| `href` | string | 否 | — | 链接地址，遵循 URL 规则 |
-| `target` | `_self` / `_blank` | 否 | — | 链接打开位置 |
-| `icon` | IconName | 否 | — | 白名单图标名 |
-| `iconPlacement` | `start` / `end` | 否 | — | 图标在文案前或后 |
-| `aria-label` | LocalizedText | 否 | — | 纯图标按钮必需的无障碍名称 |
-| `form` | string，最多 200 UTF-8 字节 | 否 | — | Gateway 页面中同一实例的 Form.name；去空白后非空 |
-| `openPanel` | string，最多 128 UTF-8 字节 | 否 | — | 同包右侧面板的实例 key |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `value` | LocalizedText | 否 | — | 按钮文案，完整中英文值跟随界面语言切换 | 适配转发，按界面语言选取文本，作为按钮子内容 |
+| `type` | `default` / `primary` / `dashed` / `link` / `text` | 否 | — | 组件类型 | AntD 原生 |
+| `color` | ButtonColor | 否 | — | 语义颜色 | 适配转发，显式值原样传入 `color`，只给非 `solid` 的 `variant` 时补 `default` |
+| `variant` | `outlined` / `dashed` / `solid` / `filled` / `text` / `link` | 否 | — | 外观样式 | 适配转发，显式值原样传入 `variant`，只给 `color` 时按按钮类型补值 |
+| `shape` | `default` / `circle` / `round` / `square` | 否 | — | 形状 | AntD 原生 |
+| `size` | Size | 否 | — | 组件尺寸 | 适配转发，标准档原样传入 `size`，短写先按第 2.2 节转换 |
+| `danger` | boolean | 否 | — | 危险操作样式 | AntD 原生 |
+| `ghost` | boolean | 否 | — | 幽灵按钮 | AntD 原生 |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，显式禁用、视图断连或关联表单不可提交时传入 `disabled=true` |
+| `block` | boolean | 否 | — | 占满容器宽度 | AntD 原生 |
+| `loading` | boolean / ButtonLoading | 否 | — | 加载状态，或延迟显示加载态的对象 | AntD 原生 |
+| `href` | string | 否 | — | 链接地址，遵循 URL 规则 | AntD 原生 |
+| `target` | `_self` / `_blank` | 否 | — | 链接打开位置 | AntD 原生，有 `href` 时同值传入 `Button.target` |
+| `icon` | IconName | 否 | — | 白名单图标名 | 适配转发，宿主将白名单名称转为图标节点传给 `Button.icon` |
+| `iconSrc` | string | 否 | — | 图片图标 URL，与 `icon` 二选一 | 适配转发，宿主解析图片地址，将图片节点传给 `Button.icon` |
+| `iconPlacement` | `start` / `end` | 否 | — | 图标在文案前或后 | AntD 原生 |
+| `aria-label` | LocalizedText | 否 | — | 纯图标按钮必需的无障碍名称 | 适配转发，按界面语言取文案并去除首尾空白，再设置 `aria-label` |
+| `form` | string，最多 200 UTF-8 字节 | 否 | — | 同一实例的 Form.name（Gateway 或 WebUI 本地页面），去空白后非空 | WebUI 新增，宿主按名称找到表单，校验后随 `ui.click` 发送字段值。表单开启 `submitOnEnter` 时还会关联 HTML 表单 ID |
+| `openPanel` | string，最多 128 UTF-8 字节 | 否 | — | 同包右侧面板的实例 key | WebUI 新增，宿主在点击事件被接受后打开目标面板 |
 
-字号显示回退 medium。icon 存在且 value 去空白后为空时，必须提供非空 aria-label；target 只能与 href 一起提供。loading.delay 当前只要求有限数值。支持 ui.click；加载、禁用或断连时不能派发。
+表中 AntD 属性对应标准按钮。宿主外观选择原生 HTML `button` 时，只设置按钮内容、表单关联、禁用状态、交互和无障碍等 HTML 属性。
+字号显示回退 medium。按钮有图标且 value 去空白后为空时，必须提供非空 aria-label；target 只能与 href 一起提供。图片图标以 16px 方框等比显示。loading.delay 当前只要求有限数值。支持 ui.click；加载、禁用或断连时不能派发。
 form 引用必须有效；点击时先校验表单，成功后直接发送字段值，失败时展示本地错误并且不发送事件。
 普通按钮始终发送空 data。表单能力不改变 value、type、variant 或无障碍属性的名称。
 `openPanel` 遵循 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`。用户点击且 `ui.click` 返回明确的 `accepted` 回执后，当前客户端可以打开并选中目标，此时源实例和 `conversation.panel.right` 中已渲染的目标都须保持挂载且活动。目标包取自可信源实例。会话范围源使用源实例的会话，application 范围源使用宿主当前会话。没有当前会话、收到普通渲染帧、失败回执、未知回执或交互已失效时，不切换页签。显式再次打开可恢复本客户端关闭的插件 Tab。关闭或隐藏 Tab 会释放 iframe 浏览上下文，后台观测继续运行。
 
 ### 4.4 Input
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 |
-| `size` | Size | 否 | `"medium"` | 组件尺寸 |
-| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 |
-| `status` | InputStatus | 否 | — | 组件状态 |
-| `value` | string | 否 | — | 当前输入文本 |
-| `defaultValue` | string | 否 | `""` | 初始值；value 优先 |
-| `placeholder` | string | 否 | — | 未输入或未选择时的提示 |
-| `maxLength` | integer（>= 0） | 否 | — | 最大 UTF-16 长度，含初始值与事件值 |
-| `allowClear` | boolean | 否 | — | 允许清空 |
-| `showCount` | boolean | 否 | — | 显示字符计数 |
-| `type` | `text` / `email` / `tel` / `url` / `password` | 否 | `"text"` | 输入类型 |
-| `readOnly` | boolean | 否 | — | 只读；仍允许 ui.click |
-| `autoComplete` | string | 否 | — | Gateway 原生自动填充提示；浏览器可以忽略 off |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，与当前视图的连接状态合并后传入 `disabled` |
+| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 | 适配转发，按界面语言选取文本，传入 `aria-label` |
+| `size` | Size | 否 | `"medium"` | 组件尺寸 | 适配转发，标准档原样传入 `size`，短写先按第 2.2 节转换 |
+| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 | AntD 原生 |
+| `status` | InputStatus | 否 | — | 组件状态 | AntD 原生 |
+| `value` | string | 否 | — | 当前输入文本 | 适配转发，宿主同步独立输入框的草稿或使用表单字段状态，再传给 `Input.value` |
+| `defaultValue` | string | 否 | `""` | 初始值；value 优先 | 适配转发，初始化宿主草稿或 `Form.Item.initialValue`，最终用 `Input.value` 展示 |
+| `placeholder` | string | 否 | — | 未输入或未选择时的提示 | AntD 原生 |
+| `maxLength` | integer（>= 0） | 否 | — | 最大 UTF-16 长度，含初始值与事件值 | AntD 原生 |
+| `allowClear` | boolean | 否 | — | 允许清空 | AntD 原生 |
+| `showCount` | boolean | 否 | — | 显示字符计数 | AntD 原生 |
+| `type` | `text` / `email` / `tel` / `url` / `password` | 否 | `"text"` | 输入类型 | AntD 原生，原值传入 `Input.type`，指定密码图标时使用 `Input.Password` |
+| `passwordIcons` | { visible: URL, hidden: URL } | 否 | — | 密码显隐图标，随当前显示状态切换 | 适配转发，两张图片地址转为 `Input.Password.iconRender` 回调 |
+| `readOnly` | boolean | 否 | — | 只读；仍允许 ui.click | AntD 原生 |
+| `autoComplete` | string | 否 | — | Gateway / WebUI 本地页面的自动填充提示 | AntD 原生 |
+| `autoFocus` | boolean | 否 | false | 挂载时将焦点移到此输入框 | AntD 原生 |
 
 初始化 value / defaultValue 和事件值均不得超过 maxLength，长度按 UTF-16 计算。支持 ui.click、ui.change、ui.press_enter；readOnly 仅允许 click。输入法组合期间标识 isComposing，组合提交不重复发送 Enter；未绑定 change 也允许本地编辑。
+`passwordIcons` 仅适用于密码输入框。密码显隐保留在当前视图，使用宿主提供的中英文无障碍名称。
 
 在保留组件树的槽位中，同一位置的独立 Input 在 `ariaLabel`、`type`、生效的 `defaultValue` 或事件绑定变更时重新初始化。未提供 `value` 时，仅更新 `placeholder` 等展示属性会保留草稿。绑定参数的对象字段顺序不影响判断。由 Form.Item 管理的 Input 使用表单本身的草稿规则。
 
@@ -268,39 +298,40 @@ form 引用必须有效；点击时先校验表单，成功后直接发送字段
 
 ### 4.5 Switch
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `checked` | boolean | 否 | — | 当前开关状态 |
-| `defaultChecked` | boolean | 否 | `false` | 初始开关状态；checked 优先 |
-| `loading` | boolean | 否 | — | 加载状态 |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 |
-| `size` | CompactSize | 否 | `"medium"` | 组件尺寸 |
-| `checkedChildren` | string | 否 | — | 开启状态文案 |
-| `unCheckedChildren` | string | 否 | — | 关闭状态文案 |
-| `preference` | PreferenceBinding | 否 | — | 宿主管理的客户端布尔偏好，与 checked / defaultChecked 互斥；读写成功后同步 checked，默认使用绑定的 default |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `checked` | boolean | 否 | — | 当前开关状态 | 适配转发，新帧同步宿主维护的开关值，再传入 `Switch.checked` |
+| `defaultChecked` | boolean | 否 | `false` | 初始开关状态；checked 优先 | 适配转发，初始化宿主维护的开关值，再传入 `Switch.checked` |
+| `loading` | boolean | 否 | — | 加载状态 | AntD 原生 |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，与加载、视图连接状态合并后传入 `Switch.disabled` |
+| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 | 适配转发，按界面语言选取文本，传入 `aria-label` |
+| `size` | CompactSize | 否 | `"medium"` | 组件尺寸 | 适配转发，标准档原样传入 `size`，短写先按第 2.2 节转换 |
+| `checkedChildren` | string | 否 | — | 开启状态文案 | AntD 原生 |
+| `unCheckedChildren` | string | 否 | — | 关闭状态文案 | AntD 原生 |
+| `preference` | PreferenceBinding | 否 | — | 宿主管理的客户端布尔偏好，与 checked / defaultChecked 互斥；读写成功后同步 checked，默认使用绑定的 default | WebUI 新增，宿主按包读写客户端偏好，用结果驱动 `Switch.checked` |
 
 checked 优先于 defaultChecked。支持 ui.click、ui.change，初始化不派发；加载、禁用或断连时不能操作。仅支持 CompactSize。
 客户端偏好仅用于界面显示；持久化失败保留旧值并显示本地化错误，不保存敏感配置。
 
 ### 4.6 Select
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 |
-| `size` | Size | 否 | `"medium"` | 组件尺寸 |
-| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 |
-| `status` | InputStatus | 否 | — | 组件状态 |
-| `options` | SelectOption[] | 是 | — | 可选项 |
-| `value` | Selection | 否 | — | 当前选择，结构由 mode 决定 |
-| `defaultValue` | Selection | 否 | — | 初始选择，结构由 mode 决定 |
-| `placeholder` | string | 否 | — | 未输入或未选择时的提示 |
-| `allowClear` | boolean | 否 | — | 允许清空 |
-| `mode` | `multiple` / `tags` | 否 | — | 省略为单选；multiple 多选，tags 允许新标签 |
-| `maxCount` | integer（>= 1） | 否 | — | 多选或 tags 的最大选择数 |
-| `maxTagCount` | integer（>= 0） / `responsive` | 否 | — | 显示标签数量或自适应标签数量 |
-| `showSearch` | boolean | 否 | — | 允许搜索 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，与当前视图的连接状态合并后传入 `disabled` |
+| `ariaLabel` | LocalizedText | 否 | — | 无障碍名称 | 适配转发，按界面语言选取文本，传入 `aria-label` |
+| `size` | Size | 否 | `"medium"` | 组件尺寸 | 适配转发，标准档原样传入 `size`，短写先按第 2.2 节转换 |
+| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 | AntD 原生 |
+| `status` | InputStatus | 否 | — | 组件状态 | AntD 原生 |
+| `options` | SelectOption[] | 是 | — | 可选项 | 适配转发，保留选项值和禁用位，将 `label` 换成当前语言的文本后传给 `Select.options` |
+| `value` | Selection | 否 | — | 当前选择，结构由 mode 决定 | 适配转发，宿主把新帧的选择同步到本地状态，再传入 `Select.value` |
+| `defaultValue` | Selection | 否 | — | 初始选择，结构由 mode 决定 | 适配转发，宿主用它初始化或恢复本地选择，再传入 `Select.value` |
+| `placeholder` | string | 否 | — | 未输入或未选择时的提示 | AntD 原生 |
+| `allowClear` | boolean | 否 | — | 允许清空 | AntD 原生 |
+| `mode` | `multiple` / `tags` | 否 | — | 省略为单选；multiple 多选，tags 允许新标签 | AntD 原生 |
+| `maxCount` | integer（>= 1） | 否 | — | 多选或 tags 的最大选择数 | AntD 原生 |
+| `maxTagCount` | integer（>= 0） / `responsive` | 否 | — | 显示标签数量或自适应标签数量 | AntD 原生 |
+| `popupMatchSelectWidth` | boolean / number | 否 | `true`（AntD） | 默认下拉列表与选择框等宽。设为 `false` 时列表可按选项内容展开，同时关闭虚拟滚动。数值指定列表宽度（px），选择框宽度仍是下限。 | AntD 原生 |
+| `showSearch` | boolean | 否 | — | 允许搜索 | 适配转发，开启时传入按 `label` 搜索及派发 `ui.search` 的配置，关闭时传 `false` |
 
 options 的 value 非空、唯一且同类型；tags 仅接受字符串，允许创建非空新值。单选 value / defaultValue 为标量或 null，多选 / tags 必须为无重复数组，且不超过 maxCount。未提供 showSearch 时，准备阶段按是否声明 mode 决定。支持 ui.select、ui.change、ui.search、ui.clear，门禁见第 5 章。
 
@@ -310,158 +341,158 @@ Select 默认宽度为 180px，最大宽度为容器的 100%；宿主外观样�
 
 ### 4.7 TreeSelect
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
-| `size` | Size | 否 | `"medium"` | 组件尺寸 |
-| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 |
-| `status` | InputStatus | 否 | — | 组件状态 |
-| `treeData` | TreeOption[] | 是 | — | 树数据 |
-| `value` | TreeSelection | 否 | — | 当前选择，结构由有效多选模式决定 |
-| `defaultValue` | TreeSelection | 否 | — | 初始选择，结构由有效多选模式决定 |
-| `placeholder` | string | 否 | — | 未输入或未选择时的提示 |
-| `allowClear` | boolean | 否 | — | 允许清空 |
-| `multiple` | boolean | 否 | — | 允许多选 |
-| `treeCheckable` | boolean | 否 | — | 使用复选框并启用多选 |
-| `showCheckedStrategy` | `SHOW_CHILD` / `SHOW_PARENT` / `SHOW_ALL` | 否 | `"SHOW_CHILD"` | 勾选结果展示策略 |
-| `showSearch` | boolean | 否 | — | 允许搜索 |
-| `treeDefaultExpandAll` | boolean | 否 | — | 初始展开全部节点 |
-| `treeDefaultExpandedKeys` | string[] | 否 | — | 初始展开节点 key 列表 |
-| `maxTagCount` | integer（>= 0） | 否 | — | 最多显示的标签数 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，与当前视图的连接状态合并后传入 `disabled` |
+| `ariaLabel` | string | 否 | — | 无障碍名称 | 适配转发，将字符串改名传入 `aria-label` |
+| `size` | Size | 否 | `"medium"` | 组件尺寸 | 适配转发，标准档原样传入 `size`，短写先按第 2.2 节转换 |
+| `variant` | InputVariant | 否 | `"outlined"` | 外观样式 | AntD 原生 |
+| `status` | InputStatus | 否 | — | 组件状态 | AntD 原生 |
+| `treeData` | TreeOption[] | 是 | — | 树数据 | 适配转发，宿主递归用 `value` 补齐省略的 `key` 后传入 `TreeSelect.treeData` |
+| `value` | TreeSelection | 否 | — | 当前选择，结构由有效多选模式决定 | 适配转发，宿主把新帧的选择同步到本地状态，再传入 `TreeSelect.value` |
+| `defaultValue` | TreeSelection | 否 | — | 初始选择，结构由有效多选模式决定 | 适配转发，宿主用它初始化或重设本地选择，再传入 `TreeSelect.value` |
+| `placeholder` | string | 否 | — | 未输入或未选择时的提示 | AntD 原生 |
+| `allowClear` | boolean | 否 | — | 允许清空 | AntD 原生 |
+| `multiple` | boolean | 否 | — | 允许多选 | 适配转发，按 `treeCheckable` 和 `multiple` 合成有效多选状态，传入 `TreeSelect.multiple` |
+| `treeCheckable` | boolean | 否 | — | 使用复选框并启用多选 | AntD 原生 |
+| `showCheckedStrategy` | `SHOW_CHILD` / `SHOW_PARENT` / `SHOW_ALL` | 否 | `"SHOW_CHILD"` | 勾选结果展示策略 | 适配转发，将协议枚举映射为 `TreeSelect.SHOW_CHILD / SHOW_PARENT / SHOW_ALL` |
+| `showSearch` | boolean | 否 | — | 允许搜索 | 适配转发，显式布尔值同值传给 `TreeSelect.showSearch`，省略时由宿主按有效多选状态计算 |
+| `treeDefaultExpandAll` | boolean | 否 | — | 初始展开全部节点 | AntD 原生 |
+| `treeDefaultExpandedKeys` | string[] | 否 | — | 初始展开节点 key 列表 | AntD 原生 |
+| `maxTagCount` | integer（>= 0） | 否 | — | 最多显示的标签数 | AntD 原生 |
 
 value / 实际 key 在全树非空且唯一，省略 key 时使用 value。准备阶段按 treeCheckable 或 multiple 决定有效多选；treeCheckable=true 与 multiple=false 冲突。showSearch 缺省跟随有效多选。单选值为字符串或 null，多选值为无重复字符串数组；值须存在。treeDefaultExpandedKeys 唯一且存在，不能与 treeDefaultExpandAll=true 同时提供非空展开列表。最多 8 层 / 512 项。支持 ui.select、ui.change、ui.clear。
 
 ### 4.8 Slider
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `min` | number | 否 | `0` | 下界 |
-| `max` | number | 否 | `100` | 上界 |
-| `step` | number | 否 | `1` | 步长 |
-| `value` | number | 否 | — | 当前数值 |
-| `defaultValue` | number | 否 | — | 初始值；value 优先 |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
-| `marks` | `Record<string, string>` | 否 | — | 数值位置到标签文案的映射 |
-| `dots` | boolean | 否 | `false` | 只允许边界与 marks 候选 |
-| `included` | boolean | 否 | `true` | 显示已选区间 |
-| `reverse` | boolean | 否 | `false` | 反向显示 |
-| `orientation` | `horizontal` / `vertical` | 否 | `"horizontal"` | 方向 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `min` | number | 否 | `0` | 下界 | AntD 原生 |
+| `max` | number | 否 | `100` | 上界 | AntD 原生 |
+| `step` | number | 否 | `1` | 步长 | AntD 原生 |
+| `value` | number | 否 | — | 当前数值 | 适配转发，宿主将协议值同步到本地数值状态，再传 `Slider.value` |
+| `defaultValue` | number | 否 | — | 初始值；value 优先 | 适配转发，初始化本地数值，再传 `Slider.value` |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，与渲染实例的连接状态合并，再传 `Slider.disabled` |
+| `ariaLabel` | string | 否 | — | 无障碍名称 | 适配转发，传 `Slider.ariaLabelForHandle` |
+| `marks` | `Record<string, string>` | 否 | — | 数值位置到标签文案的映射 | AntD 原生 |
+| `dots` | boolean | 否 | `false` | 只允许边界与 marks 候选 | AntD 原生，同值传 `Slider.dots`，WebUI 另校验初始值、当前值及事件的候选范围 |
+| `included` | boolean | 否 | `true` | 显示已选区间 | AntD 原生 |
+| `reverse` | boolean | 否 | `false` | 反向显示 | AntD 原生 |
+| `orientation` | `horizontal` / `vertical` | 否 | `"horizontal"` | 方向 | AntD 原生，同值传入，垂直时宿主另设最小高度 |
 
 要求 max > min、step > 0 且能整除区间（容差 1e-7）。marks 的 key 必须表示区间内的有限数值，数值意义不能重复。dots=true 时只能取 min / max / marks，否则按步长。未提供 defaultValue 时，准备阶段选择最接近 0 的合法候选，同距选较小值。value / defaultValue / ui.change 均检查合法候选。
 
 ### 4.9 Tabs
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `items` | TabItem[] | 是 | — | 页签及其内容子树 |
-| `activeKey` | string | 否 | — | 当前激活页签 key |
-| `defaultActiveKey` | string | 否 | — | 初始激活页签 key |
-| `type` | `line` / `card` | 否 | `"line"` | 页签样式 |
-| `tabPlacement` | `top` / `end` / `start` / `bottom` | 否 | `"top"` | 页签栏位置 |
-| `size` | Size | 否 | `"medium"` | 组件尺寸 |
-| `centered` | boolean | 否 | `false` | 页签栏居中 |
-| `destroyOnHidden` | boolean | 否 | `false` | 销毁隐藏页签内容 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `items` | TabItem[] | 是 | — | 页签及其内容子树 | 适配转发，标签与内容子树渲染成 React 节点，单项禁用状态结合实例连接状态后传 `Tabs.items` |
+| `activeKey` | string | 否 | — | 当前激活页签 key | AntD 原生，提供时直接控制 `Tabs.activeKey` |
+| `defaultActiveKey` | string | 否 | — | 初始激活页签 key | 适配转发，初始化宿主选中状态，再传 `Tabs.activeKey` |
+| `type` | `line` / `card` | 否 | `"line"` | 页签样式 | AntD 原生 |
+| `tabPlacement` | `top` / `end` / `start` / `bottom` | 否 | `"top"` | 页签栏位置 | AntD 原生 |
+| `size` | Size | 否 | `"medium"` | 组件尺寸 | 适配转发，尺寸别名展开后传 `Tabs.size` |
+| `centered` | boolean | 否 | `false` | 页签栏居中 | AntD 原生 |
+| `destroyOnHidden` | boolean | 否 | `false` | 销毁隐藏页签内容 | AntD 原生 |
+| `ariaLabel` | string | 否 | — | 无障碍名称 | 适配转发，改名传 `Tabs` 的 `aria-label` |
 
 items.key 非空且唯一；activeKey / defaultActiveKey 必须存在且未禁用。提供 activeKey 时，用户点击派发 ui.change，选中项随服务端帧更新。未提供 activeKey 时，适配器保留仍可用的本地选中项；初始化未指定默认项或当前项被删除、禁用时，回退到首个可用项，无可用项时不激活。应用新帧和自动回退均不派发 ui.change。内容只放 items[].children，包含隐藏内容的整树一起校验和计数。
 
 ### 4.10 Empty
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `image` | string | 否 | — | default / simple 内置图或合法 URL |
-| `description` | string | 否 | — | 空态描述 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `image` | string | 否 | — | default / simple 内置图或合法 URL | 适配转发，内置名称映射到 `Empty.PRESENTED_IMAGE_DEFAULT` 或 `Empty.PRESENTED_IMAGE_SIMPLE`，URL 原样传 `Empty.image` |
+| `description` | string | 否 | — | 空态描述 | AntD 原生 |
 
 image 只接受 default、simple 或合法 URL；不接受子节点或事件。省略文案与图片时采用适配器 / Ant Design 空态显示。
 
 ### 4.11 Image
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `src` | string | 是 | — | 资源地址，遵循 URL 规则 |
-| `alt` | string | 否 | — | 资源替代文本 |
-| `width` | number / string | 否 | — | 宽度，取值规则见表后 |
-| `height` | number / string | 否 | — | 高度，取值规则见表后 |
-| `fallback` | string | 否 | — | 加载失败时的替代图片 URL |
-| `preview` | boolean / ImagePreview | 否 | `true` | 启用预览，或指定原图地址 |
-| `fit` | contain / cover | 否 | — | Gateway 页面图片适配方式 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `src` | string | 是 | — | 资源地址，遵循 URL 规则 | 适配转发，宿主解析资源地址，受管资源加载后以对象 URL 传 `Image.src` |
+| `alt` | string | 否 | — | 资源替代文本 | AntD 原生 |
+| `width` | number / string | 否 | — | 宽度，取值规则见表后 | AntD 原生 |
+| `height` | number / string | 否 | — | 高度，取值规则见表后 | AntD 原生 |
+| `fallback` | string | 否 | — | 加载失败时的替代图片 URL | 适配转发，与主图相同的资源解析，结果传 `Image.fallback` |
+| `preview` | boolean / ImagePreview | 否 | `true` | 启用预览，或指定原图地址 | 适配转发，布尔值原样传入，对象中的 `src` 经过资源解析再传 `Image.preview` |
+| `fit` | contain / cover | 否 | — | Gateway 页面图片适配方式 | WebUI 新增，写入图片的 CSS `object-fit` |
 
 src、fallback、preview.src 均检查 URL。width / height 可为 0..4096 的数值、auto、非负数字 px（<=4096）或百分比（<=100）；数字字符串允许小数，不接受任意 CSS 表达式。无子节点或业务事件，图片预览由本地组件处理。
 
 ### 4.12 Divider
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `children` | string | 否 | — | 字符串文案；不是节点级 children |
-| `orientation` | `horizontal` / `vertical` | 否 | `"horizontal"` | 方向 |
-| `variant` | `solid` / `dashed` / `dotted` | 否 | `"solid"` | 外观样式 |
-| `titlePlacement` | `start` / `center` / `end` | 否 | `"center"` | 标题沿分隔线的位置 |
-| `plain` | boolean | 否 | `false` | 普通文字标题样式 |
-| `size` | Size | 否 | — | 组件尺寸 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `children` | string | 否 | — | 字符串文案；不是节点级 children | AntD 原生，提供时原样作为 `Divider.children` |
+| `orientation` | `horizontal` / `vertical` | 否 | `"horizontal"` | 方向 | AntD 原生 |
+| `variant` | `solid` / `dashed` / `dotted` | 否 | `"solid"` | 外观样式 | AntD 原生 |
+| `titlePlacement` | `start` / `center` / `end` | 否 | `"center"` | 标题沿分隔线的位置 | 适配转发，水平时传 `Divider.titlePlacement`，垂直时省略 |
+| `plain` | boolean | 否 | `false` | 普通文字标题样式 | AntD 原生 |
+| `size` | Size | 否 | — | 组件尺寸 | 适配转发，展开尺寸别名，水平时传 `Divider.size`，垂直时省略 |
 
 允许 Text 子节点，或 props.children 字符串标题，二者互斥。orientation=vertical 时不能提供非空字符串标题或任何标题节点。size 未补目录默认值。无事件。
 
 ### 4.13 Card
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `title` | string | 否 | — | 标题 |
-| `extra` | string | 否 | — | 卡片右上角字符串文案 |
-| `cover` | string | 否 | — | 封面图片 URL |
-| `hoverable` | boolean | 否 | `false` | 悬浮反馈 |
-| `size` | CompactSize | 否 | `"medium"` | 组件尺寸 |
-| `variant` | `outlined` / `borderless` | 否 | `"outlined"` | 外观样式 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `title` | string | 否 | — | 标题 | AntD 原生 |
+| `extra` | string | 否 | — | 卡片右上角字符串文案 | AntD 原生 |
+| `cover` | string | 否 | — | 封面图片 URL | 适配转发，URL 转成 `<img>` 节点作为 `Card.cover` |
+| `hoverable` | boolean | 否 | `false` | 悬浮反馈 | AntD 原生 |
+| `size` | CompactSize | 否 | `"medium"` | 组件尺寸 | 适配转发，展开 `sm`、`md` 后传 `Card.size` |
+| `variant` | `outlined` / `borderless` | 否 | `"outlined"` | 外观样式 | AntD 原生 |
 
 cover 必须为合法 URL。允许普通子节点，无业务事件；extra 只接受字符串，不接受任意 ReactNode。仅支持 CompactSize。
 
 ### 4.14 Tag
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `children` | string | 否 | — | 字符串文案；不是节点级 children |
-| `color` | `default` / `success` / `processing` / `warning` / `error` | 否 | — | 语义颜色 |
-| `variant` | `filled` / `solid` / `outlined` | 否 | `"filled"` | 外观样式 |
-| `disabled` | boolean | 否 | `false` | 禁用组件 |
-| `href` | string | 否 | — | 链接地址，遵循 URL 规则 |
-| `target` | `_self` / `_blank` | 否 | `"_self"` | 链接打开位置 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `children` | string | 否 | — | 字符串文案；不是节点级 children | AntD 原生 |
+| `color` | `default` / `success` / `processing` / `warning` / `error` | 否 | — | 语义颜色 | AntD 原生 |
+| `variant` | `filled` / `solid` / `outlined` | 否 | `"filled"` | 外观样式 | AntD 原生 |
+| `disabled` | boolean | 否 | `false` | 禁用组件 | AntD 原生 |
+| `href` | string | 否 | — | 链接地址，遵循 URL 规则 | AntD 原生 |
+| `target` | `_self` / `_blank` | 否 | `"_self"` | 链接打开位置 | 适配转发，有 `href` 时传 `Tag.target`，`_blank` 同时设置链接安全属性 `rel` |
 
 文案仍使用 props.children，不能改为 value。href 遵循 URL 规则；缺少 href 时 target 不映射为链接。不接受节点级子节点或业务事件。
 
 ### 4.15 Panel
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `title` | string（<= 200 UTF-8 字节） | 是 | — | 宿主页签名称，去空白后必须非空 |
-| `icon` | IconName | 否 | — | 宿主页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `title` | string（<= 200 UTF-8 字节） | 是 | — | 宿主页签名称，去空白后必须非空 | WebUI 新增，工作台读取并显示为面板页签名称 |
+| `icon` | IconName | 否 | — | 宿主页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 | WebUI 新增，工作台按白名单名称显示面板页签图标 |
 
 只允许作为具备专用根许可的树根，必须有非空节点 children；不能嵌套 Panel / Iframe。title 用于宿主页签名称，icon 只影响宿主渲染的页签图标，不改写节点内容。无事件。
 
 ### 4.16 FileTree
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `treeData` | FileTreeNode[] | 是 | — | 树数据 |
-| `selectedKey` | string / null | 否 | — | 选中文件 key；null 表示无选择 |
-| `expandedKeys` | string[]（最多 100 项） | 否 | — | 已展开的目录 key 列表 |
-| `disabled` | boolean | 否 | — | 禁用组件 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
-| `emptyText` | string | 否 | — | 空内容提示 |
-| `message` | string | 否 | — | 状态补充说明 |
-| `status` | `ready` / `unavailable` / `unsupported` / `error` | 否 | — | 组件状态 |
-| `truncated` | boolean | 否 | — | 整体目录结果被截断 |
-| `readFailed` | boolean | 否 | — | 目录读取失败标记 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `treeData` | FileTreeNode[] | 是 | — | 树数据 | 适配转发，文件记录转成带标题、图标和叶节点标记的 `Tree.treeData` |
+| `selectedKey` | string / null | 否 | — | 选中文件 key；null 表示无选择 | 适配转发，选中文件 key 或 null 转成 `Tree.selectedKeys` 数组 |
+| `expandedKeys` | string[]（最多 100 项） | 否 | — | 已展开的目录 key 列表 | 适配转发，保留当前树中的目录 key，再传 `Tree.expandedKeys` |
+| `disabled` | boolean | 否 | — | 禁用组件 | 适配转发，结合实例连接、内容活跃和请求状态传 `Tree.disabled` |
+| `ariaLabel` | string | 否 | — | 无障碍名称 | WebUI 新增，设置外层文件树区域的 `aria-label` |
+| `emptyText` | string | 否 | — | 空内容提示 | WebUI 新增，目录为空时由宿主显示 |
+| `message` | string | 否 | — | 状态补充说明 | WebUI 新增，由宿主显示状态说明，错误、读取失败或截断提示优先 |
+| `status` | `ready` / `unavailable` / `unsupported` / `error` | 否 | — | 组件状态 | WebUI 新增，控制显示树、不可用提示或错误提示 |
+| `truncated` | boolean | 否 | — | 整体目录结果被截断 | WebUI 新增，由宿主显示截断提示 |
+| `readFailed` | boolean | 否 | — | 目录读取失败标记 | WebUI 新增，由宿主显示读取失败提示 |
 
 treeData 遵循第 3 章的路径、父子目录与预算约束。selectedKey 只能指向 file 或为 null，expandedKeys 必须唯一且全部指向 directory。status 省略按 ready 处理；未提供受控展开 / 选择值时由适配器保留本地交互状态。支持 ui.select、ui.change，disabled 或非 ready 时禁止操作。
 
 ### 4.17 FilePreview
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `file` | PreviewFile / null | 是 | — | 文件信息；null 表示当前无文件 |
-| `emptyText` | string | 否 | — | 空内容提示 |
-| `status` | `ready` / `missing` / `unsupported` / `too_large` / `forbidden` / `unavailable` / `error` | 否 | — | 组件状态 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `file` | PreviewFile / null | 是 | — | 文件信息；null 表示当前无文件 | WebUI 新增，宿主按文件类型选择文本、图片或 PDF 预览 |
+| `emptyText` | string | 否 | — | 空内容提示 | WebUI 新增，无文件时由宿主显示 |
+| `status` | `ready` / `missing` / `unsupported` / `too_large` / `forbidden` / `unavailable` / `error` | 否 | — | 组件状态 | WebUI 新增，决定显示预览内容或相应的状态提示 |
 
 file=null 表示无文件；非空对象至少提供 content 或 downloadUrl，name 去空白后非空，path 遵循相对路径规则。文本、图片、PDF 通过受管资源预览，HTML 只作文本显示。内部 PDF iframe 不等于通用 Iframe。无子节点或业务事件。
 
@@ -520,14 +551,14 @@ FrontendOnly 模式通过 `file://` 加载本地前端，V2 iframe 使用基础�
 
 #### 属性与渲染
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `src` | LocalizedText | 与 srcDoc 二选一 | — | 网页或插件资源地址；每种语言分别遵循本组件的严格 URL 规则 |
-| `srcDoc` | LocalizedText | 与 src 二选一 | — | 插件生成的完整 HTML 文档，每种语言最长 16 KiB，去空白后非空 |
-| `title` | LocalizedText（每种语言 <= 200 UTF-8 字节） | 是 | — | 页面名称 / 右侧页签名称，各语言去空白后必须非空 |
-| `minWidth` | number（>= 0，<= 4096） | 否 | `0` | iframe 文档的最小宽度，单位 px；容器不足此宽度时由宿主外层提供横向滚动 |
-| `icon` | IconName | 否 | — | 右侧页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 |
-| `permissions` | string[] | 否 | — | `src` 页面申请的浏览器能力。每项为单个非空名称，只含 ASCII 字母、数字、`-`、`_`、`.`。`srcDoc` 忽略该字段 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `src` | LocalizedText | 与 srcDoc 二选一 | — | 网页或插件资源地址；每种语言分别遵循本组件的严格 URL 规则 | WebUI 新增，宿主按语言选择并解析资源地址，交给 HTML `iframe.src` |
+| `srcDoc` | LocalizedText | 与 src 二选一 | — | 插件生成的完整 HTML 文档，每种语言最长 16 KiB，去空白后非空 | WebUI 新增，宿主按语言选择 HTML，交给 `iframe.srcDoc` |
+| `title` | LocalizedText（每种语言 <= 200 UTF-8 字节） | 是 | — | 页面名称 / 右侧页签名称，各语言去空白后必须非空 | WebUI 新增，本地化后用于嵌入文档的标题和工作台页签 |
+| `minWidth` | number（>= 0，<= 4096） | 否 | `0` | iframe 文档的最小宽度，单位 px；容器不足此宽度时由宿主外层提供横向滚动 | WebUI 新增，宿主设置 HTML iframe 的 CSS `min-width` |
+| `icon` | IconName | 否 | — | 右侧页签图标；省略时使用宿主默认插件图标，未知名称按非法属性拒绝 | WebUI 新增，工作台按白名单名称显示页签图标 |
+| `permissions` | string[] | 否 | — | `src` 页面申请的浏览器能力。每项为单个非空名称，只含 ASCII 字母、数字、`-`、`_`、`.`。`srcDoc` 忽略该字段 | WebUI 新增，URL 模式下宿主去重并生成 HTML iframe 的 `allow` |
 
 URL 额外拒绝控制字符、反斜杠、三斜杠开头、凭据、无效 authority 与端口。宿主基本沙盒为 `allow-scripts allow-forms allow-popups allow-modals allow-downloads`。
 
@@ -552,17 +583,17 @@ FrontendOnly mode loads the local frontend through `file://`. V2 iframes use the
 
 ### 4.19 Avatar
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `src` | string | 否 | — | 头像 URL；不接受旧字段 url |
-| `children` | string | 否 | — | 原样显示的头像文本；不是节点级 children |
-| `alt` | string | 否 | — | 资源替代文本 |
-| `gap` | number（>= 0，<= 4096） | 否 | — | AntD 文本缩放时的左右间距，单位 px |
-| `style` | object | 否 | — | 只接受 backgroundColor、color、fontSize |
-| `style.backgroundColor` / `style.color` | string | 否 | — | 3 / 4 / 6 / 8 位十六进制 CSS 颜色 |
-| `style.fontSize` | number（>= 1，<= 4096） | 否 | — | 数值像素字号 |
-| `size` | `small` / `medium` / `large` / `sm` / `md` / `lg` / `default` / number（>= 1，<= 4096） | 否 | `"medium"` | 标准尺寸、default 别名或像素数值 |
-| `shape` | `circle` / `square` | 否 | `"circle"` | 形状 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `src` | string | 否 | — | 头像 URL；不接受旧字段 url | 适配转发，宿主解析资源地址，受管资源加载后以对象 URL 传 `Avatar.src` |
+| `children` | string | 否 | — | 原样显示的头像文本；不是节点级 children | AntD 原生 |
+| `alt` | string | 否 | — | 资源替代文本 | AntD 原生 |
+| `gap` | number（>= 0，<= 4096） | 否 | — | AntD 文本缩放时的左右间距，单位 px | AntD 原生 |
+| `style` | object | 否 | — | 只接受 backgroundColor、color、fontSize | 适配转发，合并插件允许的样式与宿主外观，再传 `Avatar.style` |
+| `style.backgroundColor` / `style.color` | string | 否 | — | 3 / 4 / 6 / 8 位十六进制 CSS 颜色 | AntD 原生，同名 CSS 值进入 `Avatar.style`，同键宿主外观优先 |
+| `style.fontSize` | number（>= 1，<= 4096） | 否 | — | 数值像素字号 | AntD 原生，数值原样进入 `Avatar.style.fontSize`，同键宿主外观优先 |
+| `size` | `small` / `medium` / `large` / `sm` / `md` / `lg` / `default` / number（>= 1，<= 4096） | 否 | `"medium"` | 标准尺寸、default 别名或像素数值 | 适配转发，尺寸别名展开后，`medium` 转成 `Avatar.size` 的 `default`，像素值原样传入 |
+| `shape` | `circle` / `square` | 否 | `"circle"` | 形状 | AntD 原生 |
 
 src 显式提供时须为非空合法 URL；允许仅有文本或空头像。图片优先，图片失败后的 children 显示、文本缩放和 gap 使用 AntD 原生行为。
 alt 只描述图片，不作为显示文本；宿主不从账号名推导首字素、配色或字号，相关展示由插件声明。
@@ -571,18 +602,18 @@ style 不接受其他键，宿主 appearance.style 最后覆盖组件样式。si
 
 ### 4.20 Dropdown
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `items` | (DropdownItem / DropdownDivider)[] | 是 | — | 菜单项；分隔项仅在 Gateway 支持 |
-| `trigger` | `click` / `hover` | 否 | `"click"` | 展开触发方式 |
-| `placement` | bottomLeft / bottomRight / topLeft / topRight；Gateway 另支持 top / bottom / left / leftTop / leftBottom / right / rightTop / rightBottom | 否 | `"topLeft"` | 菜单弹出位置 |
-| `disabled` | boolean | 否 | `false` | 禁用组件 |
-| `ariaLabel` | string | 否 | — | 图标触发区必需的无障碍名称 |
-| `icon` | IconName | 否 | — | 作为触发区的白名单图标，与非空节点 children 二选一 |
-| `align` | DropdownAlign | 否 | — | Gateway 菜单锚点与偏移 |
-| `autoFocus` | boolean | 否 | — | Gateway 菜单自动聚焦；显示回退 false |
-| `destroyOnHidden` | boolean | 否 | — | Gateway 菜单隐藏时销毁 |
-| `styles` | {root?: {width?: number}} | 否 | — | Gateway 菜单宽度，0..4096px；不接受其他样式字段 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `items` | (DropdownItem / DropdownDivider)[] | 是 | — | 菜单项；分隔项仅在 Gateway 支持 | 适配转发，转成 `Dropdown.menu.items`，普通项的文案或子树包装成 React 标签，分隔项原样保留 |
+| `trigger` | `click` / `hover` | 否 | `"click"` | 展开触发方式 | 适配转发，单个值转成 `Dropdown.trigger` 数组 |
+| `placement` | bottomLeft / bottomRight / topLeft / topRight；Gateway 另支持 top / bottom / left / leftTop / leftBottom / right / rightTop / rightBottom | 否 | `"topLeft"` | 菜单弹出位置 | AntD 原生 |
+| `disabled` | boolean | 否 | `false` | 禁用组件 | 适配转发，与实例连接状态合并后传 `Dropdown.disabled`，并控制触发区及展开状态 |
+| `ariaLabel` | string | 否 | — | 图标触发区必需的无障碍名称 | WebUI 新增，作为触发元素的 `aria-label`，图标按钮也用作文案提示 |
+| `icon` | IconName | 否 | — | 作为触发区的白名单图标，与非空节点 children 二选一 | WebUI 新增，WebUI 按白名单生成图标按钮，作为下拉菜单的触发元素 |
+| `align` | DropdownAlign | 否 | — | Gateway 菜单锚点与偏移 | AntD 原生 |
+| `autoFocus` | boolean | 否 | — | Gateway 菜单自动聚焦；显示回退 false | AntD 原生 |
+| `destroyOnHidden` | boolean | 否 | — | Gateway 菜单隐藏时销毁 | AntD 原生 |
+| `styles` | {root?: {width?: number}} | 否 | — | Gateway 菜单宽度，0..4096px；不接受其他样式字段 | AntD 原生 |
 
 items 必须非空，key 非空且唯一，label 去空白后非空。非空节点 children 与 icon 必须且只能提供一种；icon 模式要求非空 ariaLabel。支持 ui.select，仅允许选择有效未禁用项；菜单开关为本地状态。
 Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 label 节点数组只允许 Box、Text、Avatar、Image、Tag，
@@ -590,52 +621,60 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 
 ### 4.21 Icon
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `name` | IconName | 是 | — | 白名单图标名 |
-| `size` | Size | 否 | — | 组件尺寸 |
-| `aria-label` | string | 否 | — | 提供时去空白后必须非空；省略时作为装饰图标 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `name` | IconName | 是 | — | 白名单图标名 | WebUI 新增，从宿主白名单选择 Lucide 图标组件 |
+| `size` | Size | 否 | — | 组件尺寸 | WebUI 新增，按宿主主题字号计算像素值，传给 Lucide 图标 |
+| `aria-label` | string | 否 | — | 提供时去空白后必须非空；省略时作为装饰图标 | WebUI 新增，宿主用标签设置 SVG 的无障碍名称与角色，省略时标为装饰图标 |
 
 名称使用共享白名单。size 省略时显示回退 medium；提供 aria-label 时以其去空白后的值作为 img 名称，省略时 aria-hidden。无子节点或事件，不接受任意 SVG、CSS 类或样式。
 
-### 4.22 Form（Gateway）
+### 4.22 Form（Gateway / WebUI 本地页面）
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一实例内唯一 |
-| `layout` | vertical / horizontal / inline | 否 | — | 显示回退 vertical |
-| `disabled` | boolean | 否 | — | 禁用表单输入 |
-| `ariaLabel` | string | 否 | — | 无障碍名称 |
-| `requiredMark` | boolean | 否 | — | false 隐藏必填星号，不改变必填校验 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一实例内唯一 | 适配转发，宿主用原名关联按钮，传给 AntD `Form.name` 时加上实例标识 |
+| `layout` | vertical / horizontal / inline | 否 | — | 显示回退 vertical | AntD 原生 |
+| `disabled` | boolean | 否 | — | 禁用表单输入和关联的提交按钮 | 适配转发，宿主合并连接状态和内容是否处于活动状态，传给 `Form.disabled`，并据此决定关联按钮能否提交 |
+| `ariaLabel` | string | 否 | — | 无障碍名称 | 适配转发，作为 `Form` 根元素的 `aria-label` |
+| `requiredMark` | boolean | 否 | — | false 隐藏必填星号，不改变必填校验 | AntD 原生 |
+| `submitOnEnter` | boolean | 否 | false | 当前树须恰有一个引用此 Form 的 Button，绑定 ui.click 且无 href。输入框回车触发同一按钮并执行相同字段校验；输入法选词期间继续编辑 | WebUI 新增，宿主生成 HTML 表单 ID，把关联按钮绑定为该表单的提交按钮 |
 
-仅允许非空 Form.Item 子节点，不允许嵌套 Form；本身不声明事件。隐藏页签和暂时停用保留字段值；
-断连、replace、clear、实例释放或内容实际销毁时重新初始化。失焦及 Button.form 确认时本地校验。
+仅允许非空 Form.Item 子节点，不允许嵌套 Form。可绑定 `ui.change`：任一字段变化后，宿主向该动作发送当前全部字段值 `{ values }`（字段名为键、字符串为值）；这是页内插件获知表单输入的唯一通道。
+隐藏页签和暂时停用保留字段值；各域表单在断连、replace、clear、实例释放或内容实际销毁时重新初始化。
+默认在失焦及 Button.form 确认时按 Form.Item.rules 本地校验；校验不通过时展示 AntD 错误且不派发 `ui.click`，通过后字段值随 `ui.click.data` 派发。
 
-### 4.23 Form.Item（Gateway）
+### 4.23 Form.Item（Gateway / WebUI 本地页面）
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一 Form 内唯一；按字面解释，不接受 __proto__ / constructor / prototype |
-| `label` | string | 否 | — | 字段标签 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `name` | string，最多 200 UTF-8 字节 | 是 | — | 去空白后非空，同一 Form 内唯一；按字面解释，不接受 __proto__ / constructor / prototype | 适配转发，字符串包装为单段字段路径 `[name]`，传给 `Form.Item.name` |
+| `label` | string | 否 | — | 字段标签 | AntD 原生 |
 | `rules` | FormRule[] | 否 | — | 字符串校验规则，不接受函数和自定义 validator |
 
-必须位于 Form 内且恰有一个 Input 子节点，Input 不得声明上行事件。初始值取 Input.value、Input.defaultValue 或空字符串。
+必须位于 Form 内且恰有一个 Input 子节点，Input 不得声明上行事件。初始值取 Input.value、Input.defaultValue 或空字符串。规则未提供 `message` 时显示 AntD 按界面语言的默认文案；`pattern` 的默认文案会原样显示正则，声明 `pattern` 时应同时声明 `message`。
 
-### 4.24 MediaSurface（Gateway）
+#### WebUI 本地表单的编排边界
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `kind` | `image` / `video` / `html` | 是 | — | 内容类型 |
-| `src` | string | 是 | — | 内容地址，遵循表后的素材地址规则 |
-| `title` | string（<= 200 UTF-8 字节） | 是 | — | 内容名称，去空白后必须非空；用作 iframe 标题 |
-| `poster` | string | 否 | — | 封面与回退图片，遵循素材地址规则 |
-| `fit` | `cover` / `contain` | 否 | `"cover"` | 图片、视频与封面的适配方式 |
-| `position` | `center` / `top` / `bottom` / `left` / `right` | 否 | `"center"` | 图片、视频与封面的对齐位置 |
-| `loop` | boolean | 否 | `true` | 视频循环播放 |
-| `muted` | boolean | 否 | `true` | 视频静音；宿主可强制静音 |
-| `dim` | number（0..0.9） | 否 | `0` | 暗化遮罩的不透明度 |
-| `blur` | number（0..40） | 否 | `0` | 模糊半径（px） |
-| `opacity` | number（0.1..1） | 否 | `1` | 整体不透明度 |
+宿主只提供 AntD Form 能力，编排写在插件里。插件用 `Form.Item.rules` 声明规则、用 `Form` 的 `ui.change` 取得输入、用 `Button.form` 的 `ui.click` 取得通过本地校验的字段值。需要与服务交互的校验（例如账号或密码被服务端拒绝）由插件在 `ui.click` Handler 中完成，并用 Form 之外的一行 Text 展示结果。宿主不提供字段级错误回填、校验回调、`validateTrigger` 透传或提交状态跟踪；重复点击、过期结果与重试由插件处理。
+
+replace 会从新帧的值重新初始化表单，包括同名表单和未改变初值的字段。允许保留的外层视图在新帧上重新绑定按钮。一次输入法组合中的键入和选词按当前控件处理，当前帧内的宿主重渲染不会重建表单。
+
+### 4.24 MediaSurface（Gateway、WebUI）
+
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `kind` | `image` / `video` / `html` | 是 | — | 内容类型 | WebUI 新增，宿主据此选择图片、视频或沙箱页面 |
+| `src` | string | 是 | — | 内容地址，遵循表后的素材地址规则 | WebUI 新增，宿主把素材地址交给 `img`、`video` 或沙箱 `iframe`，HTML 分支会附上实例通信令牌 |
+| `title` | string（<= 200 UTF-8 字节） | 是 | — | 内容名称，去空白后必须非空；用作 iframe 标题 | WebUI 新增，HTML 分支写入 `iframe.title` |
+| `poster` | string | 否 | — | 封面与回退图片，遵循素材地址规则 | WebUI 新增，宿主用作视频 `poster` 或独立的封面图片 |
+| `fit` | `cover` / `contain` | 否 | `"cover"` | 图片、视频与封面的适配方式 | WebUI 新增，宿主设置媒体和封面的 CSS `object-fit` |
+| `position` | `center` / `top` / `bottom` / `left` / `right` | 否 | `"center"` | 图片、视频与封面的对齐位置 | WebUI 新增，宿主设置媒体和封面的 CSS `object-position` |
+| `loop` | boolean | 否 | `true` | 视频循环播放 | WebUI 新增，宿主结合当前槽位的循环播放策略设置 `video.loop` |
+| `muted` | boolean | 否 | `true` | 视频静音；宿主可强制静音 | WebUI 新增，宿主结合静音策略设置 `video.muted` |
+| `dim` | number（0..0.9） | 否 | `0` | 暗化遮罩的不透明度 | WebUI 新增，宿主用此值设置暗色遮罩的不透明度 |
+| `blur` | number（0..40） | 否 | `0` | 模糊半径（px） | WebUI 新增，宿主在媒体上方绘制 CSS 背景模糊层 |
+| `opacity` | number（0.1..1） | 否 | `1` | 整体不透明度 | WebUI 新增，宿主设置媒体容器的 CSS `opacity` |
 
 素材地址规则：只接受以 `/extension-assets/` 开头的站内路径，通常由 `ops.ui.asset_url` 生成。
 前缀后至少有包 ID、代次与文件三段；每段非空，解码后不得为 `.` / `..`，不得包含 `/`、反斜杠或控制字符。
@@ -649,32 +688,32 @@ Gateway 仅支持展示型触发子树，不接受 icon。展示子树和菜单 
 
 ### 4.25 FileImport（Gateway）
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `label` | LocalizedText | 是 | — | 按钮文字与无障碍名称；字符串或 zh/en 每项去空白后非空、1..200 UTF-8 字节，按客户端语言显示 |
-| `accept` | string[]（1..16 项） | 否 | — | 允许的文件后缀，每项形如 `.zip`：`.` 后 1..16 个字母、数字、`.`、`_`、`-`，首字符为字母或数字；不得重复（忽略大小写） |
-| `multiple` | boolean | 否 | `false` | 一次选择多个文件 |
-| `directory` | boolean | 否 | `false` | 选择一个目录并导入其中全部文件；为 true 时不得同时设置 `accept` 或 `multiple` |
-| `disabled` | boolean | 否 | `false` | 禁止选择 |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `label` | LocalizedText | 是 | — | 按钮文字与无障碍名称；字符串或 zh/en 每项去空白后非空、1..200 UTF-8 字节，按客户端语言显示 | 适配转发，按当前语言取文案，作为 AntD `Button.children` |
+| `accept` | string[]（1..16 项） | 否 | — | 允许的文件后缀，每项形如 `.zip`：`.` 后 1..16 个字母、数字、`.`、`_`、`-`，首字符为字母或数字；不得重复（忽略大小写） | WebUI 新增，宿主把后缀列表用逗号连接后写入原生文件输入框的 `accept` |
+| `multiple` | boolean | 否 | `false` | 一次选择多个文件 | WebUI 新增，宿主用它控制原生文件输入框的 `multiple`，选目录时也启用多文件选择 |
+| `directory` | boolean | 否 | `false` | 选择一个目录并导入其中全部文件；为 true 时不得同时设置 `accept` 或 `multiple` | WebUI 新增，宿主给原生文件输入框开启目录选择 |
+| `disabled` | boolean | 否 | `false` | 禁止选择 | 适配转发，插件禁用、断连、上传服务不可用或正在上传时，宿主设置 AntD `Button.disabled` |
 
 无子节点。用户点击后由宿主打开系统文件选择，把选中内容经导入凭据写入包数据目录，再派发 `ui.change`。
 文件清单的校验、传输、大小上限与插件收到的数据见
 [Gateway 应用级设置页规约 S_10](../../../gateway/extensions_v2/docs/specs/S_10_application-settings.md) 第 6 节；
 上传进度与错误提示是宿主行为，不是 props。
 
-### 4.26 ApplicationSurface（Gateway）
+### 4.26 ApplicationSurface（Gateway 应用形态与页内包）
 
-| 属性 | 类型 | 必填 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- |
-| `title` | LocalizedText | 是 | — | 形态入口及窗口无障碍名称；每种语言去空白非空、最多 200 UTF-8 字节 |
-| `src` | string | 是 | — | 当前包、当前激活代次的受管 HTML 素材地址；仅允许 `/extension-assets/` 路径 |
-| `mode` | `desktop` / `overlay` | 否 | `desktop` | desktop 使用透明原生窗口；overlay 使用应用内悬浮容器，浏览器与桌面客户端均可使用 |
-| `autoStart` | boolean | 否 | `false` | 实例挂载后按 mode 直接显示，不进入形态切换菜单；desktop 仍要求桌面客户端 |
-| `width` | integer，160..960 | 否 | 360 | 初始承载容器宽度，CSS px |
-| `height` | integer，120..960 | 否 | 440 | 初始承载容器高度，CSS px |
-| `config` | JSON 对象 | 否 | `{}` | 插件自有展示配置；只接受有限、可序列化 JSON，最多 16 KiB |
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `title` | LocalizedText | 是 | — | 形态入口及窗口无障碍名称；每种语言去空白非空、最多 200 UTF-8 字节 | WebUI 新增，宿主按当前语言取标题，供形态入口和容器使用 |
+| `src` | string | 是 | — | 当前包、当前激活代次的受管 HTML 素材地址；只允许本包发布的页面，包括服务端发布的 `/extension-assets/` 路径和随页内包发布的页面 | WebUI 新增，宿主解析包内资源地址，在形态容器的沙箱中加载该页面 |
+| `mode` | `desktop` / `overlay` | 否 | `desktop` | desktop 使用透明原生窗口；overlay 使用应用内悬浮容器，浏览器与桌面客户端均可使用 | WebUI 新增，宿主选择透明桌面窗口或应用内悬浮容器 |
+| `autoStart` | boolean | 否 | `false` | 实例挂载后按 mode 直接显示，不进入形态切换菜单；desktop 仍要求桌面客户端 | WebUI 新增，宿主管理形态挂载后自动打开或注册到切换菜单的行为 |
+| `width` | integer，160..960 | 否 | 360 | 初始承载容器宽度，CSS px | WebUI 新增，宿主创建形态容器时使用的初始宽度 |
+| `height` | integer，120..960 | 否 | 440 | 初始承载容器高度，CSS px | WebUI 新增，宿主创建形态容器时使用的初始高度 |
+| `config` | JSON 对象 | 否 | `{}` | 插件自有展示配置；只接受有限、可序列化 JSON，最多 16 KiB | WebUI 新增，宿主把配置交给形态页面，由插件解释其中的字段 |
 
-只能作为 Gateway `application.presentation` 的根，不接受 children 或上行 events。
+只能作为 `application.presentation` 的树根，Gateway 应用形态与页内包均可使用；不接受 children 或上行 events。
 页面运行在不具备同源身份的脚本沙箱中，布局、素材映射、动画及展示状态由插件负责。
 宿主提供会话数据和限定动作，协议见独立 agent-gateway 仓库的 [S_11](https://gitcode.com/openJiuwen/agent-gateway/blob/develop/agent_gateway/extensions_v2/docs/specs/S_11_application-presentation.md)。
 
@@ -690,14 +729,49 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 该能力不增加组件 props，消息、生命周期与限制统一由上述形态协议定义。
 该组件不在 AgentServer 提供；既有 Iframe、MediaSurface 的接口不变。
 
+### 4.27 Modal（WebUI 页内插件）
+
+浏览器插件声明弹框的标题、可见状态和内容。WebUI 渲染已注册的子组件，客户按钮沿用既有动作和表单契约。
+
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `open` | boolean | 是 | — | 插件发布新树控制打开或关闭 | AntD 原生 |
+| `title` | LocalizedText | 是 | — | 每种语言均须有非空标题，用作弹框的无障碍名称 | 适配转发，按当前语言取文案后传给 `Modal.title` |
+| `closable` | boolean | 否 | — | 默认允许显示关闭按钮 | 适配转发，连接可用、已绑定 `ui.cancel` 且允许关闭时，宿主传入含本地化 `aria-label` 的 `Modal.closable` 配置，否则传 `false` |
+| `keyboard` | boolean | 否 | — | 默认允许用 Esc 请求关闭 | 适配转发，宿主结合连接状态和 `ui.cancel` 绑定设置 `Modal.keyboard` |
+
+关闭图标和 Esc 触发当前 Modal 绑定的 `ui.cancel`。浏览器按当前视图所属的包和声明的动作 ID 调用本地 Handler。遮罩点击不关闭；默认底部按钮不渲染。插件可让子 Button 的 ui.click 指向同一取消动作，也可用 Button.form 提交框内表单。Modal 关闭时销毁框内控件，下次打开从插件声明的值初始化。Tab 切换沿用 Ant Design Modal 的默认行为。关闭后，Ant Design 将焦点还给仍挂载的原触发控件。入口可以保留窗口和弹框外壳。每次发布 replace 帧都会重新初始化内部表单并绑定当前帧的操作。
+
+### 4.28 Checkbox（WebUI 页内插件）
+
+| 属性 | 类型 | 必填 | 默认值 | 含义 | 来源与实现 |
+| --- | --- | --- | --- | --- | --- |
+| `label` | LocalizedText | 是 | — | 复选框文案 | 适配转发，按当前语言取文案，作为 AntD `Checkbox.children` |
+| `checked` | boolean | 否 | — | 插件控制选中状态，省略时未选中 | AntD 原生 |
+| `disabled` | boolean | 否 | — | 插件可禁用复选框，省略时按连接状态决定 | 适配转发，插件禁用或连接不可用时，宿主设置 `Checkbox.disabled` |
+
+宿主渲染 Ant Design Checkbox，键盘和辅助技术沿用原生复选框语义。改变状态时向当前节点已绑定的 `ui.change` 发送 `{checked: boolean}`。视图发布新树后采用其声明的选中值。
+
+### 4.29 WebUI 页内视图的样式和字体
+
+WebUI 域的 view / entry 在注册对象上声明 `styleSheet` 字符串（最多 65536 个字符），可同时声明最多 16 个 `fonts: [{family, src, weight}]`。每个字体的 src 必须是本包本次发行清单内的 WOFF2 路径，weight 为 1 至 1000 的整数，同一 family 允许多个不同字重。宿主在首次渲染前加载声明的字体；更换视图或卸载时释放该次挂载的样式表和字体。CSS 用 `font-family:var(--webui-font-harmony)` 引用名为 harmony 的字体。
+
+在该视图的 JSON 树中，Box、Text、Image、Icon、Form、Form.Item、Input、Button、Checkbox 和 Modal 可在与 component 同级的位置声明 `part`。part 与字体 family 均使用 `[a-z][a-z0-9-]{0,63}`。例如 `{"component":"Button","part":"submit","props":{"value":"确认"}}` 可用 `.webui-part-submit` 设置外观。宿主解析普通选择器及 `@media`、`@supports` 内的规则，将每个选择器的目标元素限制在该次挂载根或后代，并排除嵌套的独立视图。Modal portal 共用挂载标识。支持 Chromium 107。Modal 的 part 位于 portal 根，样式用 `:scope.webui-part-dialog .ant-modal-container` 一类的选择器。每次挂载拥有独立字体名。远程树沿用原协议，节点含 part 或 styleSheet 均过不了校验。
+
 ## 5. 事件、状态与错误
 
 **P-05：事件名放在节点的 events，不是 props。** 只有下表列出的组件事件可以绑定；其余组件不得声明事件。
 对象 data 的字段按下表完整校验，不接受额外字段。
 
+**P-06：宿主组件只做 AntD 透传和事件路由，编排写在插件。** 宿主不为某个插件在组件上增加专用回调、字段级结果回填或提交状态；
+插件通过组件事件（例如 `Form` 的 `ui.change`、`Button.form` 的 `ui.click`）取得输入，自行完成服务交互、错误展示与重试。
+新增组件能力前先确认 AntD 已有属性或事件是否已覆盖，保持克制。
+
 | 组件 | 事件 | data 全部字段 | 门禁 |
 | --- | --- | --- | --- |
-| Button | ui.click | 普通按钮为 {}；Gateway 表单按钮为 {字段名: string} | 节点已绑定，未 disabled / loading，连接有效；表单字段集合与引用 Form 完全一致 |
+| Modal | ui.cancel | {} | open 为 true，已绑定动作，closable 或 keyboard 启用。只分发给该节点绑定的视图和动作 |
+| Form | ui.change | values: {字段名: string}（必填） | 仅 WebUI 页内插件。节点已绑定，表单未 disabled，连接有效；每次字段变化发送当前全部字段值，挂载和提交校验不派发 |
+| Button | ui.click | 普通按钮为 {}；Gateway / WebUI 本地表单按钮为 {字段名: string} | 节点已绑定，未 disabled / loading，连接有效；表单按钮还须关联 Form 的 rules 校验通过，字段集合与引用 Form 完全一致 |
 | Input | ui.click | value: string（必填） | 当前编辑值；readOnly 仍允许 click |
 | Input | ui.change | value: string、isComposing: boolean（均必填） | readOnly 禁止；maxLength 按 UTF-16 长度检查；组合输入期间标识为 true |
 | Input | ui.press_enter | value: string（必填） | readOnly 和输入法组合期间不派发 |
@@ -748,7 +822,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | 贡献发现与页面标题 | [contributions.py](../../webui/contributions.py)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx) | title、跨会话稳定的 panelId、支持的 renderer / 根类型、实例与槽位映射 |
 | Gateway 转发 | [webui_handlers.py](../../../gateway/channel_manager/web/webui_handlers.py)、[transport.py](../../webui/transport.py)、[adapter.py](../../webui/adapter.py) | webui.dispatch、下行帧与错误转发；通常不解释组件 props，不能另加字段映射 |
 | 前端目录与默认值 | [componentCatalog.ts](../../../channels/web/frontend/src/features/webui/catalog/componentCatalog.ts)、[catalog/types.ts](../../../channels/web/frontend/src/features/webui/catalog/types.ts)、[catalog/components](../../../channels/web/frontend/src/features/webui/catalog/components) | 白名单、字段类型、required、defaults、validate、prepare、validateEvent |
-| 前端解析、规范化与不可变快照 | [protocol](../../../channels/web/frontend/src/features/webui/protocol)：checkPropValue、normalizeTree、process；[contracts](../../../channels/web/frontend/src/features/webui/contracts) | 与后端同样的类型和子节点规则、默认值、递归内容、版本和限制 |
+| 前端解析、规范化与不可变快照 | [protocol](../../../channels/web/frontend/src/features/webui/protocol)：checkPropValue、normalizeTree、process；[contracts](../../../channels/web/frontend/src/features/webui/contracts) | 共享声明与后端采用相同的类型、子节点规则和默认值；页内专属声明由浏览器校验 |
 | 渲染器与全部组件适配器 | [SchemaRenderer.tsx](../../../channels/web/frontend/src/features/webui/renderer/SchemaRenderer.tsx)、[validate.ts](../../../channels/web/frontend/src/features/webui/renderer/validate.ts)、[componentRegistry.ts](../../../channels/web/frontend/src/features/webui/renderer/adapters/componentRegistry.ts) | 登记组件与规则完全匹配、props 到 React / Ant Design 的映射 |
 | 交互、状态与显示确认 | [createWebUIRuntime.ts](../../../channels/web/frontend/src/features/webui/runtime/createWebUIRuntime.ts)、[componentState.ts](../../../channels/web/frontend/src/features/webui/renderer/componentState.ts)、[WebUIInstanceView.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIInstanceView.tsx) | 回调失效、replace / clear、连接、显示确认及状态隔离 |
 | 通信与页面 Provider | [webClientTransport.ts](../../../channels/web/frontend/src/features/webui/transport/webClientTransport.ts)、[createWebUIAppRuntime.ts](../../../channels/web/frontend/src/features/webui/assembly/createWebUIAppRuntime.ts)、[WebUIProvider.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIProvider.tsx) | 帧订阅与事件封装；不得根据组件增加另一套网络请求通道 |
@@ -774,6 +848,8 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Avatar | avatar.ts | webuiAvatar：src 图片、children 文本、受控 style、尺寸与形状 | 首次欢迎页、Workbench 和登录示例的侧栏用户菜单 |
 | Image | image.ts | webuiImage：图片、fallback 与预览 | 插件图片与大图预览 |
 | Divider | divider.ts | webuiDivider：标题和方向 | 插件内容分段 |
+| Modal | basic.ts | webuiModal：AntD 受控弹框、焦点管理、定向取消 | 插件弹框 |
+| Form / Form.Item | form.ts | webuiForm：AntD 表单、失焦与提交校验、Enter 提交、`ui.change` 字段快照 | 页内插件的登录、改密码等表单；Gateway 登录示例 |
 | Card | card.ts | webuiCard：标题、封面与内容 | 欢迎页、插件内容卡片 |
 | Tag | tag.ts | webuiTag：文案、状态色和链接 | 工作台标签、状态标识 |
 | Panel | panel.ts | webuiPanel：专用根容器；title / icon 供宿主页签使用 | ToolPanel / ExpandedPanel 的插件页签、工作区文件页签 |
@@ -784,7 +860,7 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | Icon | icon.ts | webuiIcon：白名单、尺寸与无障碍 | 独立装饰 / 语义图标 |
 | MediaSurface | mediaSurface.ts | webuiMediaSurface：图片、视频、沙箱页面、封面回退与消息协议 | 外观插件的应用背景 |
 | FileImport | fileImport.ts | webuiFileImport：系统文件选择、经导入凭据上传、进度与错误提示 | 外观插件导入主题与恢复备份 |
-| ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件 |
+| ApplicationSurface | applicationSurface.ts | webuiApplicationSurface 与 presentation：原生形态入口、受控会话桥接与沙箱 | Gateway 应用形态插件、WebUI 域页内包 |
 
 上述规则文件均位于前端 catalog/components，适配器目录均位于 renderer/adapters。
 修改专用根组件 title、生命周期或布局时，要同时核对这些入口；修改某个普通文案字段不要求重写网关和所有宿主。
@@ -800,12 +876,13 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 | 右侧页签：conversation.panel.right | [ToolPanel/index.tsx](../../../channels/web/frontend/src/components/ToolPanel/index.tsx)、[ExpandedPanel.tsx](../../../channels/web/frontend/src/components/teamArea/ExpandedPanel.tsx)、[useWebUIPanels.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPanels.tsx)、[useWebUIPluginPanelTabs.tsx](../../../channels/web/frontend/src/features/webui/react/useWebUIPluginPanelTabs.tsx)、[WebUIPluginPanelHome.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIPluginPanelHome.tsx)、[panelNavigation.ts](../../../channels/web/frontend/src/features/webui/client/panelNavigation.ts)、[hostPanelSignals.ts](../../../channels/web/frontend/src/features/webui/client/hostPanelSignals.ts) | Panel / Iframe 的 title 与 icon、实例级 visible_when 与 open_when、加号空白页签、选择后原地转插件页、宿主打开队列与同会话去重、页签关闭与相邻回退、空态、贡献消失裁剪、滚动与隐藏生命周期 |
 | 聊天标题和操作：conversation.header.title.after、conversation.header.actions | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 文案、图标、Button 与 Dropdown |
 | 聊天输入区：conversation.input.above、conversation.input.below | [ChatPanel/index.tsx](../../../channels/web/frontend/src/components/ChatPanel/index.tsx) | 输入、选择、禁用、草稿和局部布局 |
+| 输入区工作栏右端（仅草稿）：conversation.input.footer.actions | [InputArea.tsx](../../../channels/web/frontend/src/components/ChatPanel/InputArea.tsx) | Select / Button 的尺寸与禁用、42px 工作栏内的对齐、右端布局 |
 | 消息与轮次：message.assistant.meta、conversation.turn.footer.actions、conversation.session.content.after | [MessageItem.tsx](../../../channels/web/frontend/src/components/ChatPanel/MessageItem.tsx) | 消息归属、轮次操作、状态与事件参数 |
 | 设置页：application.settings | [SettingsPageLayout.tsx](../../../channels/web/frontend/src/features/settings/SettingsPageLayout.tsx) | 表单组件、共享布局与滚动 |
 | 扩展设置（Gateway 包经共享目录，S_18） | [usePluginSettings.tsx](../../../channels/web/frontend/src/features/settings/registry/usePluginSettings.tsx) | 插件菜单按 location 合成，例如排在“扩展”之后；表单组件、FileImport、共享布局与滚动 |
 | 应用背景：application.background（Gateway） | [WebUIAppRoot.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIAppRoot.tsx)、[WebUIBackgroundHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIBackgroundHost.tsx) | MediaSurface 根、全窗口底层、不接收输入、宿主策略 |
 | 启动开场：application.splash（Gateway） | [WebUISplashGate.tsx](../../../channels/web/frontend/src/features/webui/react/WebUISplashGate.tsx)、[splash/](../../../channels/web/frontend/src/features/webui/splash) | MediaSurface 根、开场层、时限与跳过、登录入口推迟 |
-| 应用形态：application.presentation（Gateway） | [presentation/](../../../channels/web/frontend/src/features/webui/presentation)、[Electron](../../../channels/desktop/electron/application_presentation.cjs) | ApplicationSurface 根、会话状态与动作、透明窗口、插件释放后恢复 |
+| 应用形态：application.presentation（Gateway 应用形态、WebUI 域页内包） | [presentation/](../../../channels/web/frontend/src/features/webui/presentation)、[Electron](../../../channels/desktop/electron/application_presentation.cjs) | ApplicationSurface 根、会话状态与动作、透明窗口、插件释放后恢复 |
 
 普通槽位通过 [WebUIHost.tsx](../../../channels/web/frontend/src/features/webui/react/WebUIHost.tsx) 挂载实例；
 右侧页签由 useWebUIPanels 管理，二者共用 WebUIInstanceView 和运行时的挂载租约。
@@ -814,6 +891,8 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 ## 7. 变更同步与验收
 
 ### 7.1 按变更类型执行
+
+以下同步项适用于支持该能力的域。WebUI 页内专属字段和事件由浏览器校验和执行。
 
 | 变更 | 必须同步 |
 | --- | --- |
@@ -830,6 +909,8 @@ desktop 页面可通过形态协议申请通用窗口过渡。宿主仅提供当
 Button 不使用旧 label，按钮样式 default 对应 type="default"，不能写 variant="default"。
 Text 的 tone / weight / monospace 分别迁移为 type / strong / code；type 不提供 neutral 或 info，普通文字省略 type。
 max_lines=1 迁移为 ellipsis=true；多行截断没有对应属性，移除该限制并保留业务已有的内容长度限制。
+页内专属的 `Input.shape`、`Input.statusForValue`、`Form.disableSubmitWhenInvalid`、`Form.validateOnChangeAfterSubmit` 与 view / entry 的 `forms` 校验回调已删除，不保留别名：
+使用这些声明的已安装插件（bird.workbench 1.0.21 及更早）整棵树被浏览器拒绝，必须与宿主一同升级到通过 `Form` 的 `ui.change` 编排校验的版本。
 不得因为 Ant Design 或其他组件也叫 children / label / src，就擅自把所有组件字段统一改名。
 
 已安装插件是独立文件副本。修改仓库 examples、重新安装 Python 依赖或仅执行 reload，都不会把新源码复制到旧安装包。
@@ -841,8 +922,9 @@ max_lines=1 迁移为 ellipsis=true；多行截断没有对应属性，移除该
 
 | 范围 | 验证入口 |
 | --- | --- |
-| 全部组件字段、类型、必填、枚举 | [webuiComponentCases.json](../../../channels/web/frontend/tests/fixtures/webuiComponentCases.json)、test:webui-contracts；Python test_webui_events.py |
-| 事件数据和门禁 | [webuiEventCases.json](../../../channels/web/frontend/tests/fixtures/webuiEventCases.json)、test:webui-events；后端事件与实例测试 |
+| 共享组件字段、类型、必填、枚举 | [webuiComponentCases.json](../../../channels/web/frontend/tests/fixtures/webuiComponentCases.json)、test:webui-contracts；Python test_webui_events.py |
+| WebUI 页内专属声明与交互 | [webuiBrowserExtensionCases.json](../../../channels/web/frontend/tests/fixtures/webuiBrowserExtensionCases.json)、test:webui-contracts、test:webui-components；Python test_webui_events.py 验证后端拒绝页内声明 |
+| 共享事件数据和门禁 | [webuiEventCases.json](../../../channels/web/frontend/tests/fixtures/webuiEventCases.json)、test:webui-events；后端事件与实例测试 |
 | 完整树、子节点与递归内容 | test:webui-components、test:webui-protocol；后端 validate_root 回归 |
 | 实际适配器、主题、显示与交互 | test:webui-components、test:webui-renderer；浏览器实际验证另行记录 |
 | 版本、断连、释放与通信 | test:webui-runtime、test:webui-transport；后端 test_webui_runtime.py / test_application_slots.py |

@@ -1,19 +1,21 @@
 /**
- * 槽位宿主：订阅所属挂载区的实例列表，每个实例交给独立的内部实例视图。
+ * 槽位宿主：订阅所属挂载区的实例表，每个实例交给独立的内部实例视图。
  * 实例增删通过范围订阅处理，内容更新由实例视图自己订阅；更新 A 不执行 B 的适配器。
+ * 服务端帧排在前面，页内实例按首次登记顺序排在其后，两者共用槽位的显示名额。
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import {
-  preferenceVersion,
-  readInstanceVisibility,
-  subscribePreferences,
-} from '../client/preferences.ts';
+import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { preferenceVersion, subscribePreferences } from '../client/preferences.ts';
 import type { WebUIRendererRegistry, WebUIStyleOverrides } from '../renderer/types.ts';
 import type { WebUIMountHandle, WebUIMountOptions, WebUIRuntime } from '../runtime/types.ts';
 import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
+import { componentCatalog } from '../catalog/componentCatalog.ts';
+import type { WebUISlotScope } from '../catalog/types.ts';
+import type { ExtensionContext } from '../../webuiExtensionsV2/extensionSdkTypes';
+import { WebUIExtensionSlot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
+import { selectSlotInstances } from './slotSelection.ts';
 import { useWebUISlotContext } from './WebUISlotContext.ts';
 
 const noopSubscribe = (): (() => void) => () => undefined;
@@ -21,8 +23,19 @@ const noopVersion = (): number => 0;
 
 export interface WebUIHostProps {
   slotId: string;
+  /**
+   * The conversation as the local service knows it, for a session slot that is not read from the page
+   * context. Omitted, the page context supplies it; null when another service owns the conversation.
+   */
   sessionId?: string | null;
-  scope?: 'session' | 'application';
+  scope?: WebUISlotScope;
+  /** The key of the new conversation a draft view belongs to. */
+  draftId?: string;
+  workMode?: ExtensionContext['workMode'];
+  setDraft?: (text: string) => void;
+  /** Starts the draft on another workspace source; offered to the view as ops.conversation.setService. */
+  setService?: (serviceId: string) => void | Promise<void>;
+  mountLocal?: boolean;
   /** 消息级槽位使用：只消费该 instanceKey 的实例，并以其身份上报 ready。 */
   instanceKey?: string;
   packageId?: string;
@@ -49,6 +62,11 @@ export function WebUIHost({
   slotId,
   sessionId: sessionOverride,
   scope: scopeOverride,
+  draftId,
+  workMode,
+  setDraft,
+  setService,
+  mountLocal = true,
   instanceKey,
   packageId,
   mountOptions,
@@ -66,23 +84,34 @@ export function WebUIHost({
   const viewContext = useWebUISlotContext();
   const runtime = runtimeOverride ?? context?.runtime;
   const registry = registryOverride ?? context?.registry;
-  const resolvedScope =
-    scopeOverride ?? mountOptions?.scope ?? runtime?.getCatalog().getSlot(slotId)?.scope ?? 'session';
+  const slotRule = (runtime?.getCatalog() ?? componentCatalog).getSlot(slotId);
+  const resolvedScope = scopeOverride ?? mountOptions?.scope
+    ?? (sessionOverride === '' && slotRule?.scopes.includes('application') ? 'application' : slotRule?.scopes[0]) ?? 'session';
   const isApplicationSlot = resolvedScope === 'application';
-  const sessionId = sessionOverride === undefined ? (isApplicationSlot ? '' : viewContext.sessionId) : sessionOverride;
-  const hasTarget = isApplicationSlot ? sessionId === '' : !!sessionId;
+  // The conversation as the local service knows it: null for a conversation that another service owns.
+  const serviceSessionId = sessionOverride === undefined ? (isApplicationSlot ? '' : viewContext.sessionId) : sessionOverride;
+  // The conversation as this page knows it: a browser session, a draft, or the application scope. The instance
+  // table and the page views of this slot follow it, whichever service owns the conversation.
+  const tableSessionId = resolvedScope === 'draft' ? draftId ?? null
+    : isApplicationSlot ? '' : viewContext.sessionKey ?? sessionOverride ?? serviceSessionId;
+  const legalScope = !!slotRule?.scopes.includes(resolvedScope) && !slotRule.declarationOnly;
+  // Only the local service is asked for frames, and only for a conversation it knows.
+  const asksService = resolvedScope !== 'draft' && legalScope
+    && (isApplicationSlot ? serviceSessionId === '' : !!serviceSessionId);
+  // A draft and a conversation of another service still show what the packages of this page register.
+  const showsTable = legalScope && tableSessionId !== null;
   const [mountHandle, setMountHandle] = useState<WebUIMountHandle | null>(null);
-  useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
+  const preference = useSyncExternalStore(subscribePreferences, preferenceVersion, preferenceVersion);
 
   const scopeStore = useMemo<WebUIHostScopeStore | null>(() => {
-    if (!runtime || !hasTarget || sessionId === null) {
+    if (!runtime || !showsTable || tableSessionId === null) {
       return null;
     }
     return {
-      subscribe: (listener: () => void) => runtime.subscribeScope(sessionId, slotId, listener),
-      getVersion: () => runtime.getScopeVersion(sessionId, slotId),
+      subscribe: (listener: () => void) => runtime.subscribeScope(tableSessionId, slotId, listener),
+      getVersion: () => runtime.getScopeVersion(tableSessionId, slotId),
     };
-  }, [runtime, sessionId, slotId, hasTarget]);
+  }, [runtime, tableSessionId, slotId, showsTable]);
 
   const version = useSyncExternalStore(
     scopeStore ? scopeStore.subscribe : noopSubscribe,
@@ -91,94 +120,91 @@ export function WebUIHost({
   );
 
   useEffect(() => {
-    if (!runtime || !hasTarget || sessionId === null) {
-      return undefined;
-    }
-    const handle = runtime.mountSlot(sessionId, slotId, {
-      ...mountOptions,
-      instanceKey,
-      packageId,
-      scope: resolvedScope,
-    });
-    setMountHandle(handle);
-    void handle.notifyReady();
-    return () => handle.release();
-  }, [runtime, sessionId, slotId, instanceKey, packageId, hasTarget, mountOptions, resolvedScope]);
+    if (!runtime) return undefined;
+    const options = { ...mountOptions, instanceKey, packageId, scope: resolvedScope };
+    const service = asksService && serviceSessionId !== null
+      ? runtime.mountSlot(serviceSessionId, slotId, options) : undefined;
+    // Only the runtime address that the page displays holds its page frames. It can differ from the
+    // local service address, or have no service address at all (a draft or a remote conversation).
+    const table = showsTable && tableSessionId !== null && (!service || service.sessionId !== tableSessionId)
+      ? runtime.mountSlot(tableSessionId, slotId, { ...options, notifyReady: false }) : service;
+    setMountHandle(table ?? null);
+    void service?.notifyReady();
+    return () => {
+      if (table !== service) table?.release();
+      service?.release();
+    };
+  }, [runtime, serviceSessionId, tableSessionId, slotId, instanceKey, packageId, asksService, showsTable,
+    mountOptions, resolvedScope]);
 
   const scope = useMemo(
-    () => (runtime && hasTarget && sessionId !== null ? runtime.getScopeSnapshot(sessionId, slotId) : null),
-    [runtime, sessionId, slotId, version, hasTarget],
+    () => (runtime && showsTable && tableSessionId !== null ? runtime.getScopeSnapshot(tableSessionId, slotId) : null),
+    [runtime, tableSessionId, slotId, version, showsTable],
   );
+  // The selection every consumer of a slot applies, the entry dialog included. A preference change
+  // re-reads the visibility of each frame.
+  const selection = useMemo(() => (runtime && showsTable && tableSessionId !== null && scope
+    ? selectSlotInstances(runtime, tableSessionId, slotId, { instanceKey, packageId }) : null),
+  [runtime, tableSessionId, slotId, instanceKey, packageId, scope, preference]);
 
-  if (!runtime || !registry || !hasTarget || !scope || !scope.mounted) {
-    return null;
+  /** Mount the page views of this slot and tell them it is ready. */
+  function mounts(): ReactNode {
+    return legalScope && mountLocal && (isApplicationSlot || tableSessionId !== null)
+      ? <WebUIExtensionSlot mountOnly slot={slotId} scope={resolvedScope} sessionKey={tableSessionId ?? undefined}
+        workMode={workMode}
+        sessionId={resolvedScope === 'session' ? serviceSessionId ?? undefined : undefined} instanceKey={instanceKey}
+        packageId={packageId} setDraft={setDraft} setService={setService} selectedTarget={selectedTarget} />
+      : null;
   }
 
-  let instanceKeys = scope.instanceKeys.filter((key) => {
-    const instance = runtime.getInstance(key);
-    const target = instance?.target;
-    if (instance?.frame) {
-      try {
-        if (!readInstanceVisibility(instance.frame)) return false;
-      } catch {
-        /* Let the instance error boundary present a storage read failure. */
-      }
-    }
-    return target && (instanceKey === undefined || target.instanceKey === instanceKey)
-      && (packageId === undefined || target.packageId === packageId);
-  });
-  const slotRule = runtime.getCatalog().getSlot(slotId);
-  if (slotRule?.display === 'single') {
-    instanceKeys = [...instanceKeys].sort((left, right) =>
-      (runtime.getInstance(right)?.localFrameId ?? 0) - (runtime.getInstance(left)?.localFrameId ?? 0),
-    ).slice(0, 1);
-  } else if (slotRule?.maxVisible !== undefined && instanceKeys.length > slotRule.maxVisible) {
-    // Error-only records do not consume capacity reserved for delivered frames.
-    const active = instanceKeys.filter((key) => runtime.getInstance(key)?.frame);
-    const errors = instanceKeys.filter((key) => !runtime.getInstance(key)?.frame);
-    instanceKeys = [...active, ...errors].slice(0, slotRule.maxVisible);
+  if (!runtime || !registry || !showsTable || tableSessionId === null || !scope?.mounted || !selection) {
+    return <>{mounts()}</>;
   }
+  const { shown } = selection;
 
-  if (instanceKeys.length === 0) {
-    return null;
+  if (shown.length === 0) {
+    return <>{mounts()}</>;
   }
 
   return (
-    <div
-      className={`webui-host flex ${layout === 'row' ? 'flex-row items-center' : 'flex-col'} gap-2 ${className ?? ''}`.trim()}
-      style={style}
-      data-testid="webui-host"
-      data-variant={slotId}
-      data-connected={scope.connected ? 'true' : 'false'}
-    >
-      {instanceKeys.map((key) => (
-        <div
-          key={key}
-          className={`webui-host-instance ${instanceClassName ?? ''}`.trim()}
-          data-testid="webui-host-instance"
-          data-variant={key}
-          onClick={onActivate ? (event) => {
-            if (event.defaultPrevented) return;
-            const control = event.target instanceof Element ? event.target.closest('button, [role="button"]') : null;
-            if (!control || control.hasAttribute('disabled') || control.getAttribute('aria-disabled') === 'true') return;
-            const target = runtime.getInstance(key)?.target;
-            if (target) onActivate(target);
-          } : undefined}
-        >
-          <WebUIInstanceView
-            key={mountHandle?.mountLeaseId}
-            runtime={runtime}
-            registry={registry}
-            instanceKey={key}
-            mountLeaseId={mountHandle?.mountLeaseId}
-            styles={styles}
-            hostSessionId={viewContext.sessionId}
-            selected={!!selectedTarget && selectedTarget.sessionId === sessionId
-              && selectedTarget.packageId === runtime.getInstance(key)?.target.packageId
-              && selectedTarget.instanceKey === runtime.getInstance(key)?.target.instanceKey}
-          />
-        </div>
-      ))}
-    </div>
+    <>
+      {mounts()}
+      <div
+        className={`webui-host flex ${layout === 'row' ? 'flex-row items-center' : 'flex-col'} gap-2 ${className ?? ''}`.trim()}
+        style={style}
+        data-testid="webui-host"
+        data-variant={slotId}
+        data-connected={scope?.connected ? 'true' : 'false'}
+      >
+        {shown.map((instance) => (
+          <div
+            key={instance.key}
+            className={`webui-host-instance ${instanceClassName ?? ''}`.trim()}
+            data-testid="webui-host-instance"
+            data-variant={instance.key}
+            onClick={onActivate ? (event) => {
+              if (event.defaultPrevented) return;
+              const control = event.target instanceof Element ? event.target.closest('button, [role="button"]') : null;
+              if (!control || control.hasAttribute('disabled') || control.getAttribute('aria-disabled') === 'true') return;
+              const target = runtime.getInstance(instance.key)?.target;
+              if (target) onActivate(target);
+            } : undefined}
+          >
+            <WebUIInstanceView
+              key={mountHandle?.mountLeaseId}
+              runtime={runtime}
+              registry={registry}
+              instanceKey={instance.key}
+              mountLeaseId={mountHandle?.mountLeaseId}
+              styles={styles}
+              hostSessionId={viewContext.sessionKey ?? viewContext.sessionId}
+              selected={!!selectedTarget && selectedTarget.sessionId === instance.target.sessionId
+                && selectedTarget.packageId === instance.target.packageId
+                && selectedTarget.instanceKey === instance.target.instanceKey}
+            />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

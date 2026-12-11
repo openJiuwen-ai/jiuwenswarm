@@ -7,3 +7,4 @@ export { useSystemPluginStore } from '../../src/stores/systemPluginStore.ts';
 export { gitWatchClient } from '../../src/features/code-mode/gitWatchClient.ts';
 
 export { isPluginResourceURL, resolvePluginResourceURL } from '../../src/features/webui/resources/urls.ts';
+export { isPublishedWebUIAsset } from '../../src/features/webuiExtensionsV2/packagePaths.ts';

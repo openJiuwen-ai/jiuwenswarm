@@ -14,9 +14,9 @@ import os
 import re
 import shlex
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Mapping, TextIO
 
 import tomllib
@@ -273,7 +273,27 @@ def _parse_args() -> argparse.Namespace:
     output.add_argument("--emit-json", action="store_true", help="Print all build values as JSON.")
     output.add_argument("--emit-shell", action="store_true", help="Print shell assignments for macOS builds.")
     output.add_argument("--emit-batch", action="store_true", help="Print set commands for Windows batch builds.")
-    return parser.parse_args()
+    parser.add_argument("--display-name", help="Override the application name in the build output.")
+    parser.add_argument("--bundle-identifier", help="Override the installation identity in --emit-shell.")
+    args = parser.parse_args()
+    if args.display_name is not None and not (args.emit_shell or args.emit_json):
+        parser.error("The application name override requires --emit-shell or --emit-json.")
+    if args.bundle_identifier is not None and not args.emit_shell:
+        parser.error("The bundle identifier override requires --emit-shell.")
+    if args.display_name is not None and (
+        not args.display_name or args.display_name != args.display_name.strip()
+        or re.search(r"[/:<>&\x00-\x1f\x7f]", args.display_name)
+    ):
+        parser.error("Display name must be a nonempty name suitable for build artifacts.")
+    if args.emit_json and args.display_name is not None and (
+        re.search(r'[\\"?|*]', args.display_name) or PureWindowsPath(f"{args.display_name}.exe").is_reserved()
+    ):
+        parser.error("Display name must be valid in Windows file names.")
+    if args.bundle_identifier is not None and not re.fullmatch(
+        r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", args.bundle_identifier
+    ):
+        parser.error("Invalid macOS bundle identifier.")
+    return args
 
 
 def main() -> None:
@@ -296,6 +316,12 @@ def main() -> None:
     except (BuildConfigError, OSError) as exc:
         raise SystemExit(f"build config error: {exc}") from exc
 
+    if args.emit_shell or args.emit_json:
+        config = replace(
+            config,
+            display_name=args.display_name or config.display_name,
+            bundle_identifier=args.bundle_identifier or config.bundle_identifier,
+        )
     output_requested = args.version or args.name or args.emit_shell or args.emit_batch or args.emit_json
     if (args.sync or args.check) and not output_requested:
         if args.check:

@@ -1,12 +1,13 @@
 import { isPluginResourceURL } from '../resources/urls.ts';
 import { isRecord } from '../protocol/utils.ts';
+import { encodeStorageValue, StorageValueError, validStorageKey } from '../host/browserStorage.ts';
+import { executeBrowserOperation } from '../host/browserOperations.ts';
 import type { ClientContextChange, ClientDeclarationSnapshot, ClientOperation, RequestBinding } from './types.ts';
 
 const PREFIX = 'workswarm.client.local_storage:';
 const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
 const HEADER_NAME = /^[!#$%&'*+.^_`|~\da-z-]+$/i;
 const CONTROL_VALUE = /[\x00-\x1f\x7f]/;
-const bytes = (value: string) => new TextEncoder().encode(value).length;
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const plain = (value: unknown): value is Record<string, unknown> => isRecord(value)
   && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -24,21 +25,11 @@ function path(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 8
     && value.every((part) => nonEmpty(part) && !FORBIDDEN.has(part));
 }
-function validateJSON(value: unknown, depth = 0, parents = new Set<object>()): void {
-  requireValue(depth <= 8);
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
-  if (typeof value === 'number') { requireValue(Number.isFinite(value)); return; }
-  requireValue(Array.isArray(value) || plain(value));
-  requireValue(!parents.has(value));
-  parents.add(value);
-  for (const item of Object.values(value)) validateJSON(item, depth + 1, parents);
-  parents.delete(value);
-}
 function validateBinding(raw: unknown): asserts raw is RequestBinding {
   requireValue(plain(raw)); keys(raw, ['type', 'source', 'target']);
   requireValue(plain(raw.source) && plain(raw.target));
   keys(raw.source, ['key', 'path']);
-  requireValue(nonEmpty(raw.source.key) && bytes(raw.source.key) <= 128);
+  requireValue(validStorageKey(raw.source.key));
   requireValue(raw.source.path === undefined || path(raw.source.path));
   requireValue(raw.target.prefix === undefined || typeof raw.target.prefix === 'string');
   if (raw.type === 'http') {
@@ -203,31 +194,22 @@ export function createClientCapabilityHost(options: ClientCapabilityHostOptions)
         requireValue(plain(input.params)); keys(input.params, []);
         requireValue(options.reloadPage, 'CAPABILITY_UNAVAILABLE');
         failureCode = 'PAGE_RELOAD_FAILED';
-        options.reloadPage();
+        executeBrowserOperation('reload', options.reloadPage);
         reportError(null);
         return true;
       }
       requireValue(input.method === 'local_storage.set' || input.method === 'local_storage.delete', 'UNKNOWN_METHOD');
       requireValue(plain(input.params)); keys(input.params, input.method === 'local_storage.set' ? ['key', 'value'] : ['key']);
-      requireValue(nonEmpty(input.params.key) && bytes(input.params.key) <= 128);
+      requireValue(validStorageKey(input.params.key));
       const key = keyFor(pkg.packageId, input.params.key);
       const storage = options.storage();
-      const previous = storage.getItem(key);
-      let next: string | null;
-      if (input.method === 'local_storage.set') {
-        validateJSON(input.params.value);
-        const encoded = JSON.stringify(input.params.value);
-        requireValue(bytes(encoded) <= 64 * 1024, 'VALUE_TOO_LARGE');
-        storage.setItem(key, encoded);
-        next = encoded;
-      } else {
-        storage.removeItem(key);
-        next = null;
-      }
+      const next = input.method === 'local_storage.set' ? encodeStorageValue(input.params.value) : null;
       invocationId = input.invocation_id;
-      if (previous !== next) changed = { package_id: pkg.packageId, key: input.params.key };
+      if (executeBrowserOperation('writeStorage', storage, key, next)) {
+        changed = { package_id: pkg.packageId, key: input.params.key };
+      }
     } catch (error) {
-      reportError(error instanceof ClientCapabilityError ? error.code
+      reportError(error instanceof ClientCapabilityError || error instanceof StorageValueError ? error.code
         : error instanceof DOMException && error.name === 'QuotaExceededError' ? 'QUOTA_EXCEEDED' : failureCode);
       return false;
     }

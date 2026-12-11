@@ -33,11 +33,21 @@
 ; 路径后可触顶 Windows MAX_PATH(260)，报"系统找不到指定的路径"；因此 dist 与
 ; 图标统一用基于 SourcePath（脚本所在目录，ISPP 预定义变量）的绝对路径引用。
 #define ProjectRoot ExtractFileDir(RemoveBackslashUnlessRoot(SourcePath))
+#define AppIconPath ProjectRoot + "\dist\" + MyAppName + "-Electron\resources\app\logo.ico"
+#ifdef BuildInstallerId
+  #define RegistryAppId BuildInstallerId
+#else
+  #define RegistryAppId "{6DC96977-C194-44FE-812D-D4F0B576BD905}"
+#endif
 
 [Setup]
 ; Keep the established desktop AppId so per-user Python desktop installs are
 ; upgraded in place instead of being uninstalled as a separate product.
-AppId={{6DC96977-C194-44FE-812D-D4F0B576BD905}
+#ifdef BuildInstallerId
+  AppId={#BuildInstallerId}
+#else
+  AppId={{6DC96977-C194-44FE-812D-D4F0B576BD905}
+#endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -56,7 +66,7 @@ OutputDir={#ProjectRoot}\dist
     OutputBaseFilename={#BuildSetupBaseName}
   #endif
 #endif
-SetupIconFile={#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\logo.ico
+SetupIconFile={#AppIconPath}
 UninstallDisplayIcon={app}\logo-{#MyAppVersion}.ico
 Compression=lzma2/normal
 SolidCompression=yes
@@ -91,7 +101,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#ProjectRoot}\scripts\preserve-windows-cli.ps1"; Flags: dontcopy
 Source: "{#ProjectRoot}\dist\{#MyAppName}-Electron\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#ProjectRoot}\jiuwenswarm\channels\web\frontend\public\logo.ico"; DestDir: "{app}"; DestName: "logo-{#MyAppVersion}.ico"; Flags: ignoreversion
+Source: "{#AppIconPath}"; DestDir: "{app}"; DestName: "logo-{#MyAppVersion}.ico"; Flags: ignoreversion
 
 [InstallDelete]
 ; Replace Electron resources as a unit and remove application-owned directories
@@ -133,8 +143,8 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Descrip
 // 安装需要 runas 调用旧卸载器；新安装随后落到当前用户目录。
 
 const
-  LegacyUninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6DC96977-C194-44FE-812D-D4F0B576BD905}_is1';
-  LegacyUninstallWowSubkey = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{6DC96977-C194-44FE-812D-D4F0B576BD905}_is1';
+  LegacyUninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#RegistryAppId}_is1';
+  LegacyUninstallWowSubkey = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{#RegistryAppId}_is1';
   LegacyAdminUninstallPollIntervalMs = 500;
   LegacyAdminUninstallWaitAttempts = 240;
 
@@ -281,8 +291,10 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+#ifndef BuildInstallerId
 var
   AdminUninstaller: String;
+#endif
 begin
   // Do not remove the installed app until the user confirms installation.
   // This also leaves it intact when a distribution's license is declined.
@@ -302,6 +314,7 @@ begin
     AbortCliProgress;
     Exit;
   end;
+  #ifndef BuildInstallerId
   // Same-AppId per-user installs update in place. Only migrate an early admin install.
   if GetLegacyAdminUninstaller(AdminUninstaller) then
     if not RunLegacyAdminUninstaller(AdminUninstaller) then
@@ -313,6 +326,7 @@ begin
       AbortCliProgress;
       Exit;
     end;
+  #endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

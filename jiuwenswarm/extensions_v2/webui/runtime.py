@@ -480,6 +480,11 @@ class WebUIRuntime:
             delivered = sent or delivered
         return delivered
 
+    async def notify_publication_changed(self) -> None:
+        """Ask each registered browser to reread the committed WebUI publication."""
+        for connection_id in dict.fromkeys(connection_id for connection_id, _ in self._ready_clients):
+            await self.transport.notify_publication_changed(connection_id)
+
     async def drop_connection(self, connection_id: str) -> None:
         """Release application views and prevent pending calls from recreating them."""
         for key in tuple(self._ready_clients):

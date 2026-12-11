@@ -9,8 +9,9 @@ export function WebUIApplicationSurface({ node, context }: WebUIAdapterProps) {
   const host = usePresentationHost();
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language ?? 'zh';
-  const declaration = useMemo(() => presentationDeclaration(context.instanceKey, node, language, context.renderRevision),
-    [context.instanceKey, node, language, context.renderRevision]);
+  const declaration = useMemo(() => ({
+    ...presentationDeclaration(context.instanceKey, node, language, context.renderRevision), onClosed: context.onPresentationClosed,
+  }), [context.instanceKey, node, language, context.renderRevision, context.onPresentationClosed]);
   useEffect(() => {
     host?.update(declaration);
   }, [host, declaration]);

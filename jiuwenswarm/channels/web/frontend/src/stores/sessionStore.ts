@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -49,7 +50,9 @@ import {
   type WorkflowPhase,
   type WorkflowRun,
 } from '../components/teamArea/workflowTypes';
-import { requestAgentDetail, requestPhaseAgents } from '../services/webClient';
+import { nativeConnections, requestAgentDetail, requestPhaseAgents } from '../services/webClient';
+import { entityServiceId, isConversationDraft, isNativeModelSelection } from '../services/serviceIdentity';
+import { resolveWorkspaceDraft } from '../multi-session/state/workspaceModelChoice';
 import type { TeamBootstrapMode, TeamDispatchMode } from '../features/teamDispatch/featureConfig';
 import { mergeTaskTimeline, type TeamTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import {
@@ -66,10 +69,14 @@ const AGENT_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_selection';
 const AGENT_GROUP_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_group_selection';
 const TRANSIENT_NEW_CONVERSATION_ID = 'new';
 
-function loadLastModelSelection(): ModelSelection | null {
+function draftPreferenceKey(key: string, draftId: string): string {
+  return workspaceStorageKey(draftId === TRANSIENT_NEW_CONVERSATION_ID ? key : `${key}:${draftId}`, draftId);
+}
+
+function loadLastModelSelection(draftId: string): ModelSelection | null {
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(MODEL_SELECTION_STORAGE_KEY);
+    const raw = localStorage.getItem(draftPreferenceKey(MODEL_SELECTION_STORAGE_KEY, draftId));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -92,24 +99,24 @@ function loadLastModelSelection(): ModelSelection | null {
   }
 }
 
-function loadLastLegacyModelName(): string | null {
+function loadLastLegacyModelName(draftId: string): string | null {
   if (typeof localStorage === 'undefined') return null;
-  try { return localStorage.getItem(LEGACY_MODEL_STORAGE_KEY)?.trim() || null; } catch { return null; }
+  try { return localStorage.getItem(draftPreferenceKey(LEGACY_MODEL_STORAGE_KEY, draftId))?.trim() || null; } catch { return null; }
 }
 
-function cacheLastLegacyModelName(name: string): void {
+function cacheLastLegacyModelName(name: string, draftId: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LEGACY_MODEL_STORAGE_KEY, name);
-    localStorage.removeItem(MODEL_SELECTION_STORAGE_KEY);
+    localStorage.setItem(draftPreferenceKey(LEGACY_MODEL_STORAGE_KEY, draftId), name);
+    localStorage.removeItem(draftPreferenceKey(MODEL_SELECTION_STORAGE_KEY, draftId));
   } catch { /* noop */ }
 }
 
-export function cacheLastModelSelection(selection: ModelSelection): void {
+export function cacheLastModelSelection(selection: ModelSelection, draftId = TRANSIENT_NEW_CONVERSATION_ID): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(MODEL_SELECTION_STORAGE_KEY, JSON.stringify(selection));
-    localStorage.removeItem(LEGACY_MODEL_STORAGE_KEY);
+    localStorage.setItem(draftPreferenceKey(MODEL_SELECTION_STORAGE_KEY, draftId), JSON.stringify(selection));
+    localStorage.removeItem(draftPreferenceKey(LEGACY_MODEL_STORAGE_KEY, draftId));
   } catch { /* noop */ }
 }
 
@@ -119,6 +126,7 @@ export function resolveNewConversationModelSelection(
   groups: ModelGroup[],
   cachedSelection: ModelSelection | null,
 ): ModelSelection | null {
+  if (isNativeModelSelection(cachedSelection)) return cachedSelection;
   if (cachedSelection?.type === 'model') {
     const cachedModel = models.find((model) => model.model_id === cachedSelection.id);
     if (cachedModel) return { type: 'model', id: cachedSelection.id };
@@ -199,11 +207,19 @@ function restoreNewConversationSelection(
   runtime: SessionRuntime,
   models: ModelEntry[],
   groups: ModelGroup[],
+  draftId = TRANSIENT_NEW_CONVERSATION_ID,
 ): SessionRuntime {
+  const sources = nativeConnections.modelMenuSources(draftId);
+  if (sources.length) {
+    const choice = resolveWorkspaceDraft(entityServiceId(draftId)!, sources);
+    if (typeof choice === 'string') return runtime;
+    return { ...runtime, ...choice };
+  }
   // Catalog refresh can briefly omit groups; keep the draft group until the user
   // changes it. Historical sessions heal via ChatModelSelector / session restore.
   if (runtime.selectedModelSelection?.type === 'model_group') return runtime;
-  const legacyName = loadLastLegacyModelName();
+  if (isNativeModelSelection(runtime.selectedModelSelection)) return runtime;
+  const legacyName = loadLastLegacyModelName(draftId);
   const legacyModel = models.find((model) => model.model_name === legacyName);
   if (legacyName && (legacyModel || models.length === 0)) {
     return {
@@ -212,7 +228,7 @@ function restoreNewConversationSelection(
       selectedModelSelection: legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null,
     };
   }
-  const cached = loadLastModelSelection();
+  const cached = loadLastModelSelection(draftId);
   const selection = isModelSelectionAvailable(cached, models, groups)
     ? cached
     : !cached && isModelSelectionAvailable(runtime.selectedModelSelection, models, groups)
@@ -224,7 +240,7 @@ function restoreNewConversationSelection(
 function clearStoredAgentSelection(sessionId: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId));
     if (!stored) return;
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
@@ -232,9 +248,9 @@ function clearStoredAgentSelection(sessionId: string): void {
     if (!Object.prototype.hasOwnProperty.call(selections, sessionId)) return;
     delete selections[sessionId];
     if (Object.keys(selections).length === 0) {
-      localStorage.removeItem(AGENT_SELECTION_STORAGE_KEY);
+      localStorage.removeItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId));
     } else {
-      localStorage.setItem(AGENT_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+      localStorage.setItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId), JSON.stringify(selections));
     }
   } catch {
     // Browser storage can be unavailable in private/restricted contexts.
@@ -250,7 +266,7 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
     return { kind: 'keep' };
   }
   try {
-    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId));
     if (!stored) return { kind: 'keep' };
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
@@ -277,7 +293,7 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
     return;
   }
   try {
-    const stored = localStorage.getItem(AGENT_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId));
     const parsed: unknown = stored ? JSON.parse(stored) : {};
     const selections = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? { ...(parsed as Record<string, unknown>) }
@@ -288,9 +304,9 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
       delete selections[sessionId];
     }
     if (Object.keys(selections).length === 0) {
-      localStorage.removeItem(AGENT_SELECTION_STORAGE_KEY);
+      localStorage.removeItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId));
     } else {
-      localStorage.setItem(AGENT_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+      localStorage.setItem(workspaceStorageKey(AGENT_SELECTION_STORAGE_KEY, sessionId), JSON.stringify(selections));
     }
   } catch {
     // Browser storage can be unavailable in private/restricted contexts.
@@ -308,15 +324,15 @@ function sameAgentSelectionIntent(
 function clearStoredAgentGroupSelection(sessionId: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const stored = localStorage.getItem(AGENT_GROUP_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId));
     if (!stored) return;
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     const selections = { ...(parsed as Record<string, unknown>) };
     if (!Object.prototype.hasOwnProperty.call(selections, sessionId)) return;
     delete selections[sessionId];
-    if (Object.keys(selections).length === 0) localStorage.removeItem(AGENT_GROUP_SELECTION_STORAGE_KEY);
-    else localStorage.setItem(AGENT_GROUP_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+    if (Object.keys(selections).length === 0) localStorage.removeItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId));
+    else localStorage.setItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId), JSON.stringify(selections));
   } catch {
     // Browser storage can be unavailable in private/restricted contexts.
   }
@@ -329,7 +345,7 @@ function loadAgentGroupSelectionIntent(sessionId: string): AgentGroupSelectionIn
     return { kind: 'keep' };
   }
   try {
-    const stored = localStorage.getItem(AGENT_GROUP_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId));
     if (!stored) return { kind: 'keep' };
     const parsed: unknown = JSON.parse(stored);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
@@ -347,15 +363,15 @@ function saveAgentGroupSelectionIntent(sessionId: string, intent: AgentGroupSele
     return;
   }
   try {
-    const stored = localStorage.getItem(AGENT_GROUP_SELECTION_STORAGE_KEY);
+    const stored = localStorage.getItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId));
     const parsed: unknown = stored ? JSON.parse(stored) : {};
     const selections = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? { ...(parsed as Record<string, unknown>) }
       : {};
     if (intent.kind === 'select' && intent.id.trim()) selections[sessionId] = intent.id;
     else delete selections[sessionId];
-    if (Object.keys(selections).length === 0) localStorage.removeItem(AGENT_GROUP_SELECTION_STORAGE_KEY);
-    else localStorage.setItem(AGENT_GROUP_SELECTION_STORAGE_KEY, JSON.stringify(selections));
+    if (Object.keys(selections).length === 0) localStorage.removeItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId));
+    else localStorage.setItem(workspaceStorageKey(AGENT_GROUP_SELECTION_STORAGE_KEY, sessionId), JSON.stringify(selections));
   } catch {
     // Browser storage can be unavailable in private/restricted contexts.
   }
@@ -768,11 +784,14 @@ function createEmptyRuntime(
   availableModels: ModelEntry[] = [],
   availableModelGroups: ModelGroup[] = [],
 ): SessionRuntime {
-  const legacyName = sessionId === TRANSIENT_NEW_CONVERSATION_ID ? loadLastLegacyModelName() : null;
+  const sources = isConversationDraft(sessionId) ? nativeConnections.modelMenuSources(sessionId) : [];
+  const workspaceChoice = sources.length ? resolveWorkspaceDraft(entityServiceId(sessionId)!, sources) : undefined;
+  const draft = isConversationDraft(sessionId) && !sources.length;
+  const legacyName = draft ? loadLastLegacyModelName(sessionId) : null;
   const legacyModel = availableModels.find((model) => model.model_name === legacyName);
   const restoreLegacyName = Boolean(legacyName && (legacyModel || availableModels.length === 0));
-  const restoredSelection = sessionId === TRANSIENT_NEW_CONVERSATION_ID
-    ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection())
+  const restoredSelection = draft
+    ? resolveNewConversationModelSelection(availableModels, availableModelGroups, loadLastModelSelection(sessionId))
     : null;
   const restoredModel = restoredSelection?.type === 'model'
     ? availableModels.find((model) => model.model_id === restoredSelection.id)
@@ -785,6 +804,7 @@ function createEmptyRuntime(
     selectedModelSelection: restoreLegacyName
       ? legacyModel?.model_id ? { type: 'model', id: legacyModel.model_id } : null
       : restoredSelection,
+    ...(typeof workspaceChoice === 'object' ? workspaceChoice : {}),
     projectDirectory: null,
     persistSession: false,
     contextUsageSnapshot: null,
@@ -913,7 +933,9 @@ interface SessionState {
   removeEnabledPlugin: (sessionId: string, pluginId: string) => void;
   /** 本会话启用插件：清空 */
   clearEnabledPlugins: (sessionId: string) => void;
-  setDraftPluginEnabled: (pluginId: string, enabled: boolean) => void;
+  setDraftPluginEnabled: (pluginId: string, enabled: boolean, sessionId?: string) => void;
+  /** Restore the last selection of a conversation draft once its own catalog is available. */
+  refreshDraftModels: (sessionId: string, models: ModelEntry[], groups: ModelGroup[]) => void;
   /** 本会话启用MCP：追加（去重） */
   addEnabledMcp: (sessionId: string, mcpName: string) => void;
   /** 本会话启用MCP：移除指定项 */
@@ -993,15 +1015,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const state = get();
     const existing = state.runtimes[sessionId];
     if (existing) return existing;
-    const runtime = createEmptyRuntime(sessionId, state.chatAvailableModels, state.availableModelGroups);
+    const service = nativeConnections.serviceFor(sessionId);
+    const local = entityServiceId(sessionId) === 'local';
+    const runtime = createEmptyRuntime(
+      sessionId,
+      service?.models ?? (local ? state.chatAvailableModels : []),
+      service?.modelGroups ?? (local ? state.availableModelGroups : []),
+    );
     set((state) => ({
       runtimes: { ...state.runtimes, [sessionId]: runtime },
     }));
     return runtime;
   },
 
+  refreshDraftModels: (sessionId, models, groups) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime || !isConversationDraft(sessionId)) return state;
+      if (!nativeConnections.modelMenuSources(sessionId).length && isModelCatalogPending(models, groups)) return state;
+      const next = restoreNewConversationSelection(runtime, models, groups, sessionId);
+      return { runtimes: { ...state.runtimes, [sessionId]: next } };
+    });
+  },
+
   initializeDefaultModel: (sessionId) => {
     const runtime = get().ensureRuntime(sessionId);
+    if (isConversationDraft(sessionId) && nativeConnections.modelMenuSources(sessionId).length) return;
     if (runtime.selectedModelSelection || runtime.selectedModelName) return;
     const defaultModelName = get().defaultModelName;
     if (defaultModelName) get().setSelectedModelName(sessionId, defaultModelName);
@@ -1015,6 +1054,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   getEffectiveModelName: (sessionId) => {
     if (!sessionId) return null;
     const state = get();
+    const service = nativeConnections.serviceFor(sessionId);
+    const models = service?.models ?? state.chatAvailableModels;
     const runtime = state.runtimes[sessionId];
     if (!runtime) return null;
     // Group selections intentionally have no model_name identity; callers that still
@@ -1023,8 +1064,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return null;
     }
     if (runtime.selectedModelSelection?.type === 'model') {
-      const byId = state.availableModels.find((model) => model.model_id === runtime.selectedModelSelection?.id)
-        ?? state.chatAvailableModels.find((model) => model.model_id === runtime.selectedModelSelection?.id);
+      if (isNativeModelSelection(runtime.selectedModelSelection)) {
+        return nativeConnections.localInferenceModel(sessionId, runtime.selectedModelSelection.id)?.model_name ?? null;
+      }
+      const byId = (service?.models ?? state.availableModels).find((model) => model.model_id === runtime.selectedModelSelection?.id)
+        ?? models.find((model) => model.model_id === runtime.selectedModelSelection?.id);
       if (byId) return byId.model_name;
     }
     // 不再原样吐出 runtime.selectedModelName（可能是模型改名后失配的陈旧字符串），
@@ -1036,9 +1080,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 注意：这里返回的是 model_name 而非 alias。后端 _model_cache 以 model_name 为
     // key 查找；alias 只是展示名，后端无法据此解析。
     const resolved = resolveEffectiveModel(
-      state.chatAvailableModels,
+      models,
       runtime.selectedModelName,
-      state.defaultModelName,
+      service ? service.defaultModel : state.defaultModelName,
     );
     return resolved ? resolved.model_name : runtime.selectedModelName;
   },
@@ -1055,13 +1099,37 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   getModelSelectionPayload: (sessionId) => {
     const state = get();
+    const service = nativeConnections.serviceFor(sessionId);
+    const models = service?.models ?? state.chatAvailableModels;
     const runtime = state.runtimes[sessionId];
+    const selection = runtime?.selectedModelSelection;
+    const sources = nativeConnections.modelMenuSources(sessionId);
+    if (sources.length && isConversationDraft(sessionId)) {
+      const choice = resolveWorkspaceDraft(entityServiceId(sessionId)!, sources);
+      if (typeof choice === 'string') throw new Error(i18n.t(`chat.modelSelector.${choice}`));
+      // Do not send a newly resolved choice before the draft reflects it.
+      if (choice.selectedModelSelection?.id !== selection?.id
+        || (!selection && choice.selectedModelName !== runtime?.selectedModelName)) {
+        throw new Error(i18n.t('chat.modelSelector.catalogPending'));
+      }
+      return buildConversationModelPayload(choice);
+    }
+    if (selection && isNativeModelSelection(selection)) {
+      if (!nativeConnections.localInferenceModel(sessionId, selection.id)) {
+        throw new Error(i18n.t('chat.modelSelector.remoteUnavailable'));
+      }
+      return { model_selection: selection };
+    }
+    if (sources.length && !selection && runtime?.selectedModelName
+      && models.some((row) => !row.model_id && row.model_name === runtime.selectedModelName)) {
+      return { model_name: runtime.selectedModelName };
+    }
     const session =
       state.currentSession?.session_id === sessionId
         ? state.currentSession
         : state.sessions.find((candidate) => candidate.session_id === sessionId);
     const effectiveModelName = state.getEffectiveModelName(sessionId);
-    const individualModel = [...state.availableModels, ...state.chatAvailableModels].find(
+    const individualModel = (service?.models ?? [...state.availableModels, ...models]).find(
       (model) => model.model_name === effectiveModelName && Boolean(model.model_id?.trim()),
     );
     const selectedModelSelection = runtime?.selectedModelSelection
@@ -1944,8 +2012,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  setDraftPluginEnabled: (pluginId, enabled) => {
-    const sessionId = TRANSIENT_NEW_CONVERSATION_ID;
+  setDraftPluginEnabled: (pluginId, enabled, sessionId = TRANSIENT_NEW_CONVERSATION_ID) => {
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
       const selected = runtime.enabledPlugins.filter((id) => id !== pluginId);
@@ -2510,9 +2577,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setSelectedModelName: (sessionId, name) => {
     const currentState = get();
     if (!currentState.runtimes[sessionId]) return;
+    const service = nativeConnections.serviceFor(sessionId);
+    const workspacePicker = nativeConnections.modelMenuSources(sessionId).length > 0;
     const model = name
-      ? currentState.availableModels.find((entry) => entry.model_name === name)
-        ?? currentState.chatAvailableModels.find((entry) => entry.model_name === name)
+      ? (workspacePicker ? service?.models.find((entry) => !entry.model_id && entry.model_name === name) : undefined)
+        ?? (service?.models ?? currentState.availableModels).find((entry) => entry.model_name === name)
+        ?? (service ? undefined : currentState.chatAvailableModels.find((entry) => entry.model_name === name))
       : null;
     const selectionFromName: ModelSelection | null =
       model?.model_id && model.model_id.trim()
@@ -2540,9 +2610,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         },
       };
     });
-    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && model && name) {
-      if (!selectionFromName) cacheLastLegacyModelName(name);
-      else if (loadLastLegacyModelName()) cacheLastModelSelection(selectionFromName);
+    if (isConversationDraft(sessionId) && model && name && !workspacePicker) {
+      if (!selectionFromName) cacheLastLegacyModelName(name, sessionId);
+      else if (loadLastLegacyModelName(sessionId)) cacheLastModelSelection(selectionFromName, sessionId);
     }
   },
 
@@ -2552,9 +2622,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       let selectedModelName = runtime.selectedModelName;
-      if (selection?.type === 'model') {
-        const model = state.availableModels.find((entry) => entry.model_id === selection.id)
-          ?? state.chatAvailableModels.find((entry) => entry.model_id === selection.id);
+      if (isNativeModelSelection(selection)) {
+        // Only the stable reference identifies this model. Its name can also exist locally.
+        selectedModelName = null;
+      } else if (selection?.type === 'model') {
+        const service = nativeConnections.serviceFor(sessionId);
+        const model = (service?.models ?? state.availableModels).find((entry) => entry.model_id === selection.id)
+          ?? (service ? undefined : state.chatAvailableModels.find((entry) => entry.model_id === selection.id));
         if (model) selectedModelName = model.model_name;
       } else if (selection?.type === 'model_group') {
         selectedModelName = null;
@@ -2570,6 +2644,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         },
       };
     });
-    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && selection) cacheLastModelSelection(selection);
+    if (isConversationDraft(sessionId) && selection && !nativeConnections.modelMenuSources(sessionId).length) {
+      cacheLastModelSelection(selection, sessionId);
+    }
   },
 }));

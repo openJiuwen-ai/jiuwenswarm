@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, screen, session, shell, Tray, WebContentsView } = require('electron');
+const { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, net, safeStorage, screen, session, shell, Tray, WebContentsView } = require('electron');
 const { spawn, execFile } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { inspect } = require('node:util');
@@ -8,6 +8,10 @@ const nodeHttp = require('node:http');
 const nodeNet = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { readDesktopBrand, waitForEntryPublication, readEntryPublication } = require('./desktop_webui_brand.cjs');
+const { createEntryWindows, entryUrlMatches } = require('./entry_windows.cjs');
+const { createEntryCredentials, supportsEntryCredentials } = require('./entry_credentials.cjs');
+const { createEntryGate, registerEntryGateIpc } = require('./entry_gate.cjs');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { reserveLoopbackPortSync, waitForOwnedCdpTarget } = require('./cdp_port.cjs');
@@ -20,6 +24,8 @@ const { createBrowserDownloadService } = require('./browser_downloads.cjs');
 const { createDownloadBubbleController } = require('./browser_download_bubble.cjs');
 const { createShutdownReceipt, completeShutdownReceipt, recordShutdownOutcome } = require('./update_shutdown.cjs');
 const { createAppMarketWindows } = require('./app_market_windows.cjs');
+
+
 const appMarketWindows = createAppMarketWindows(BaseWindow, WebContentsView, () => mainWindow, resolveIconPath, () => app.getAppMetrics(), () => app.getLocale());
 let macUpdateInProgress = false;
 let updateShutdownReceipt = null;
@@ -62,6 +68,8 @@ const CLOSE_ACTION_QUIT = 'quit';
 // 仅注入 web 静态服务子进程; 首导航 URL 携带 ?dt=<token> 换取 HttpOnly Cookie,
 // 本机浏览器直开对话页时返回 403。
 const desktopLockToken = randomBytes(32).toString('base64url');
+let launchBrand;
+let restartRequested = false;
 const browserResolverToken = randomBytes(32).toString('base64url');
 const recoverySessionId = randomUUID();
 const forceManagedBrowser = /^(1|true|yes|on)$/i.test(process.env.JIUWENSWARM_BROWSER_FORCE_MANAGED || '');
@@ -151,6 +159,9 @@ if (cdpPort > 0) {
 }
 
 let mainWindow = null;
+let entryWindows = null;
+let reopenEntryWindow;
+let entryGate = null;
 let applicationPresentation = null;
 let tray = null;
 let closePromptPromise = null;
@@ -805,7 +816,7 @@ function frontendOnlyUrl() {
 function desktopEntryUrl(baseUrl) {
   // 对齐 desktop_app.DesktopRuntime.frontend_url: 首导航带 ?dt=<token>,
   // web 静态服务据此下发 HttpOnly Cookie 并 302 到去掉 token 的干净 URL。
-  return `${baseUrl}/?dt=${encodeURIComponent(desktopLockToken)}`;
+  return new URL(`/?dt=${encodeURIComponent(desktopLockToken)}`, baseUrl).href;
 }
 
 async function startWebService(onWebReady) {
@@ -816,10 +827,7 @@ async function startWebService(onWebReady) {
   console.log('[electron] Ports:', ports);
   startBackendPageCacheWarmup();
 
-  // Aligned with the Python desktop flow: the web service only depends on
-  // static assets/proxying, so it starts first and triggers early navigation
-  // as soon as its HTTP server answers - the frontend reconnect logic covers
-  // the remaining backend bring-up, so there is no need to serialize on it.
+  // Start the static server while the launcher prepares the workspace.
   const webProcess = spawnService('web', ports, [
     '--host',
     FRONTEND_HOST,
@@ -832,7 +840,7 @@ async function startWebService(onWebReady) {
   void webReady.then(() => {
     const baseUrl = `http://${FRONTEND_HOST}:${ports.frontend}`;
     // 日志只记不含 token 的展示 URL(desktop_app.frontend_display_url 语义)。
-    console.log(`[electron] web ready, navigating early to ${baseUrl}`);
+    console.log(`[electron] web ready: ${baseUrl}`);
     const entryUrl = VITE_DEV_MODE ? baseUrl : desktopEntryUrl(baseUrl);
     if (typeof onWebReady === 'function') onWebReady(entryUrl);
   }, () => {});
@@ -1113,9 +1121,10 @@ function resolveIconPath() {
 function showAndMaximizeMainWindow() {
   if (quitRequested) return false;
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (entryWindows?.transitioning) return false;
   mainWindow.show();
   if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.maximize();
+  if (!entryWindows?.controls || entryWindows.controls.includes('toggleMaximize')) mainWindow.maximize();
   mainWindow.focus();
   return true;
 }
@@ -1205,24 +1214,45 @@ async function promptCloseAction() {
   });
 }
 
-async function handleMainWindowCloseRequest() {
+async function handleMainWindowCloseRequest(window, isCurrent) {
   let action = loadCloseAction();
   if (action === null || action === CLOSE_ACTION_ASK) {
     const choice = await promptCloseAction();
+    if (!isCurrent()) return;
     action = choice.action;
     if (choice.remember) saveCloseAction(action);
   }
-  if (quitRequested || action === null) return;
+  if (quitRequested || !isCurrent() || action === null) return;
   if (action === CLOSE_ACTION_QUIT) {
     requestShutdown(0);
     return;
   }
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (ensureTray()) mainWindow.hide();
-  else mainWindow.minimize();
+  if (ensureTray()) window.hide();
+  else window.minimize();
 }
 
 function loadingHtml() {
+  if (launchBrand?.splash) {
+    const title = escapeHtml(launchBrand.title);
+    const label = escapeHtml(launchBrand.label);
+    const image = escapeHtml(launchBrand.splash);
+    const language = launchBrand.language;
+    if (launchBrand.splashLayout === 'viewport') {
+      return `<!doctype html><html lang="${language}"><meta charset="utf-8"><title>${title}</title><style>
+        html,body,main,picture,img{display:block;margin:0;width:100%;height:100%}
+      </style><main data-testid="desktop-webui-startup" role="status"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="${image}#${language}-reduced-motion">
+        <img src="${image}#${language}" alt="${label}">
+      </picture></main></html>`;
+    }
+    return `<!doctype html><meta charset="utf-8"><title>${title}</title><style>
+      html,body{margin:0;width:100%;height:100%;background:#f6f7fa;color:#152641;
+      font:16px system-ui,sans-serif}body{display:grid;place-items:center}
+      main{display:grid;justify-items:center;gap:.75rem}img{width:min(21rem,85vw);max-height:65vh;object-fit:contain}
+      strong{font-size:22px}
+    </style><main data-testid="desktop-webui-startup" role="status">
+      <img src="${image}" alt=""><strong>${title}</strong><span>${label}</span></main>`;
+  }
   const logoSvg = resolveLogoSvg();
   const loadingHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -1294,12 +1324,44 @@ setTimeout(()=>{
 },400);
 idx=(idx+1)%tips.length;
 }
+
 showTip();
 setInterval(showTip,3500);
 </script>
 </body>
 </html>`;
   return 'data:text/html;charset=utf-8;base64,' + Buffer.from(loadingHtml, 'utf-8').toString('base64');
+}
+
+async function loadLoadingPage(window) {
+  if (!launchBrand?.splash) return window.loadURL(loadingHtml());
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workswarm-startup-'));
+  const startupPage = path.join(directory, 'index.html');
+  const contents = window.webContents;
+  let removed = false;
+  const removeStartupPage = () => {
+    if (removed) return;
+    removed = true;
+    if (!contents.isDestroyed()) contents.removeListener('did-start-navigation', releaseOnNavigation);
+    window.removeListener('closed', removeStartupPage);
+    void fs.rm(directory, { recursive: true, force: true }).catch(error => {
+      console.error('[electron] could not remove startup page', error);
+    });
+  };
+  let startupUrl = '';
+  function releaseOnNavigation(_event, url, _isInPlace, isMainFrame) {
+    if (isMainFrame && url !== startupUrl) removeStartupPage();
+  }
+  window.once('closed', removeStartupPage);
+  try {
+    await fs.writeFile(startupPage, loadingHtml(), 'utf8');
+    await window.loadFile(startupPage);
+    startupUrl = contents.getURL();
+    contents.on('did-start-navigation', releaseOnNavigation);
+  } catch (error) {
+    removeStartupPage();
+    throw error;
+  }
 }
 
 function currentBrowserState(entry) {
@@ -1419,6 +1481,7 @@ async function initializeBrowserCdp() {
   hasCdp = false;
   const window = mainWindow;
   if (!(cdpPort > 0) || !window || window.isDestroyed()) return false;
+  const contents = window.webContents;
   try {
     // A free port is only a candidate: Chromium may lose the bind race. Match
     // an ID obtained directly from our window, rather than any CDP listener.
@@ -1426,7 +1489,7 @@ async function initializeBrowserCdp() {
       port: cdpPort,
       targetId: window.webContents.getOrCreateDevToolsTargetId(),
     });
-    if (shuttingDown || mainWindow !== window || window.isDestroyed()) return false;
+    if (shuttingDown || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents !== contents) return false;
     hasCdp = true;
   } catch (error) {
     console.error('[electron] CDP verification failed; browser sideview disabled', error);
@@ -2719,11 +2782,26 @@ async function fetchImplicitAuthorizeUrl(docPage, successOrigin) {
 const LAUNCH_ID = randomUUID();
 
 function registerIpcHandlers() {
+  entryWindows?.register(ipcMain);
+  registerEntryGateIpc(ipcMain, entryGate);
+  ipcMain.handle('desktop:retry-webui-startup', event => {
+    if (isFrontendOnly || !mainWindow || event.sender !== mainWindow.webContents
+      || event.senderFrame !== event.sender.mainFrame || !entryUrlMatches(event.senderFrame.url, currentFrontendUrl)) {
+      throw new Error('Untrusted WebUI startup retry sender');
+    }
+    if (quitRequested || restartRequested) return;
+    restartRequested = true;
+    setImmediate(() => requestShutdown());
+  });
   registerHandler('desktop:open-market-app', appMarketWindows.open);
   registerHandler('desktop:close-market-app', appMarketWindows.close);
   registerHandler('desktop:set-market-app-viewport', appMarketWindows.setViewport);
   registerHandler('desktop:reload-market-app', appMarketWindows.reload);
   registerHandler('desktop:market-app-resources', appMarketWindows.getResources);
+  ipcMain.on('desktop:has-entry-windows', event => {
+    event.returnValue = Boolean(entryWindows && event.sender === mainWindow?.webContents
+      && event.senderFrame === event.sender.mainFrame);
+  });
   ipcMain.on('desktop:launch-id', event => {
     event.returnValue = LAUNCH_ID;
   });
@@ -2734,15 +2812,23 @@ function registerIpcHandlers() {
       event.returnValue = false;
     }
   });
+  const requireWorkspaceControls = () => {
+    if (entryWindows?.transitioning || entryWindows?.controls || entryGate?.closeOwner(mainWindow)) {
+      throw new Error('Workspace window controls are unavailable during entry');
+    }
+  };
   registerHandler('desktop:minimize-window', () => {
+    requireWorkspaceControls();
     mainWindow.minimize();
     return true;
   });
   registerHandler('desktop:toggle-fullscreen-window', () => {
+    requireWorkspaceControls();
     mainWindow.setFullScreen(!mainWindow.isFullScreen());
     return true;
   });
   registerHandler('desktop:close-window', () => {
+    requireWorkspaceControls();
     requestShutdown();
     return true;
   });
@@ -3252,16 +3338,80 @@ function registerIpcHandlers() {
   });
 }
 
+function bindMainWindow(window) {
+  if (mainWindow && mainWindow !== window) {
+    applicationPresentation?.close('workspace_window_changed', false);
+    downloadBubble?.hide();
+    activePaneSessionId = '';
+    for (const entry of browserViews.values()) {
+      hideBrowserView(entry);
+      mainWindow.contentView.removeChildView(entry.view);
+      window.contentView.addChildView(entry.view);
+    }
+  }
+  mainWindow = window;
+  mainWindow.on('close', event => {
+    if (mainWindow !== window) return;
+    if (!quitRequested && (entryWindows?.transitioning
+      || (entryWindows?.controls && !entryWindows.controls.includes('close')))) {
+      event.preventDefault();
+      return;
+    }
+    if (!quitRequested && entryGate?.handleWindowClose(event, window)) return;
+    if (process.platform === 'darwin') {
+      if (shuttingDown) return;
+      event.preventDefault();
+      mainWindow.hide();
+      return;
+    }
+    if (process.platform === 'win32' && !quitRequested) {
+      event.preventDefault();
+      if (closePromptPromise === null) {
+        const closeOwner = entryGate?.closeOwner(window);
+        const isCurrent = () => window === mainWindow && !window.isDestroyed() && !entryWindows?.transitioning
+          && closeOwner === entryGate?.closeOwner(window);
+        closePromptPromise = handleMainWindowCloseRequest(window, isCurrent)
+          .catch(error => console.error('[electron] close behavior failed', error))
+          .finally(() => { closePromptPromise = null; });
+      }
+    }
+  });
+  mainWindow.on('closed', () => {
+    if (mainWindow !== window) return;
+    mainWindow = null;
+    applicationPresentation?.close('workspace_closed', false);
+    downloadBubble?.destroy();
+    activePaneSessionId = '';
+    for (const { view } of browserViews.values()) {
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+    }
+    browserViews.clear();
+  });
+}
+
 async function createMainWindow() {
+  launchBrand = readDesktopBrand(path.join(__dirname, 'webui-launch'), app.getLocale());
+  const getStartup = () => {
+    const request = mainWindow.webContents.session.fetch.bind(mainWindow.webContents.session);
+    return readEntryPublication(currentFrontendUrl, request, AbortSignal.timeout(5000));
+  };
+  entryGate = isFrontendOnly ? null : createEntryGate({
+    getWindow: () => mainWindow, getStartup,
+    getFrontendUrl: () => currentFrontendUrl, quit: requestShutdown,
+    canControl: () => !quitRequested && !entryWindows?.transitioning,
+    allowsControl: (action, startup) => entryWindows.allowsControl(action, startup),
+    supportsCredentials: () => supportsEntryCredentials(safeStorage),
+    credentials: createEntryCredentials(path.join(app.getPath('userData'), 'entry-credentials.json'), safeStorage),
+  });
   const initialArea = process.platform === 'darwin' ? screen.getPrimaryDisplay().workAreaSize : { width: 1600, height: 1000 };
-  mainWindow = new BrowserWindow({
-    title: 'WorkSwarm',
+  const options = {
+    title: launchBrand.title ?? 'WorkSwarm',
     width: Math.min(1600, initialArea.width),
     height: Math.min(1000, initialArea.height),
     enableLargerThanScreen: true,
     minWidth: 1100,
     minHeight: 720,
-    backgroundColor: '#0f172a',
+    backgroundColor: launchBrand.splash ? '#f6f7fa' : '#0f172a',
     show: false,
     autoHideMenuBar: true,
     icon: resolveIconPath(),
@@ -3272,19 +3422,27 @@ async function createMainWindow() {
       sandbox: true,
       backgroundThrottling: false,
     },
-  });
-  mainWindow.once('ready-to-show', () => {
-    if (!quitRequested) mainWindow.show();
-  });
+  };
+  if (isFrontendOnly) {
+    bindMainWindow(new BrowserWindow(options));
+    mainWindow.once('ready-to-show', () => {
+      if (!quitRequested) mainWindow.show();
+    });
+  } else {
+    // A user can install an entry after opening the workspace. Keep the same
+    // renderer when that entry requests a native window or returns to the workspace.
+    entryWindows = createEntryWindows({
+      BaseWindow, WebContentsView, screen, options,
+      getStartup, getFrontendUrl: () => currentFrontendUrl, authorizeEntry: entryGate.authorize,
+      onAdopt: bindMainWindow, isQuitting: () => quitRequested,
+    });
+    entryWindows.open();
+  }
   applicationPresentation = createApplicationPresentation({
     BrowserWindow, ipcMain, screen, getMainWindow: () => mainWindow,
     preload: path.join(__dirname, 'presentation_preload.cjs'),
   });
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) applicationPresentation?.close('workspace_navigation');
-  });
-  mainWindow.webContents.on('render-process-gone', () => applicationPresentation?.close('workspace_renderer_gone'));
-  registerMediaDevicePermissions({ window: mainWindow, app, dialog, getFrontendUrl: () => currentFrontendUrl });
+  bindWorkspaceContents(mainWindow);
   registerDisplayMediaHandler({
     session: mainWindow.webContents.session,
     desktopCapturer,
@@ -3292,48 +3450,7 @@ async function createMainWindow() {
     getParentWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
     getFrontendUrl: () => currentFrontendUrl,
   });
-  mainWindow.on('close', event => {
-    if (process.platform === 'darwin') {
-      if (shuttingDown) return;
-      event.preventDefault();
-      mainWindow.hide();
-      return;
-    }
-    if (process.platform === 'win32' && !quitRequested) {
-      event.preventDefault();
-      if (closePromptPromise === null) {
-        closePromptPromise = handleMainWindowCloseRequest()
-          .catch(error => console.error('[electron] close behavior failed', error))
-          .finally(() => { closePromptPromise = null; });
-      }
-    }
-  });
-  mainWindow.webContents.on('zoom-changed', () => {
-    setTimeout(emitLayoutInvalidated, 0);
-  });
-  mainWindow.on('closed', () => {
-    applicationPresentation?.dispose();
-    applicationPresentation = null;
-    // 主窗口关闭即应用退出(单窗口):显式回收下载气泡视图,避免依赖退出兜底。
-    downloadBubble?.destroy();
-    mainWindow = null;
-  });
-  mainWindow.webContents.on('before-input-event', (event, input) => {
-    if (input.key === 'F12' && input.type === 'keyDown' && (!app.isPackaged || isTestBuild)) {
-      mainWindow?.webContents.toggleDevTools();
-      event.preventDefault();
-    }
-    if (input.key === 'r' && (input.control || input.meta) && input.type === 'keyDown') {
-      mainWindow?.webContents.reload();
-      event.preventDefault();
-    }
-  });
   registerIpcHandlers();
-
-  // TEMP-MEASURE (remove after timing test)
-  mainWindow.webContents.on('dom-ready', () => console.log('[electron][measure] dom-ready:', mainWindow.webContents.getURL()));
-  mainWindow.webContents.on('did-finish-load', () => console.log('[electron][measure] did-finish-load:', mainWindow.webContents.getURL()));
-  // END TEMP-MEASURE
 
   let navigated = false;
   const onWebReady = earlyUrl => {
@@ -3344,10 +3461,11 @@ async function createMainWindow() {
     // currentFrontendUrl 是 download-file 的相对 URL 解析基址, 保持不含 token。
     currentFrontendUrl = new URL(earlyUrl).origin;
     console.log('[electron] early loading frontend:', currentFrontendUrl);
+    if (entryWindows) configureEntryReopen(earlyUrl);
     void mainWindow
       .loadURL(earlyUrl)
       .then(() => {
-        if (quitRequested) return;
+        if (quitRequested || !mainWindow) return;
         mainWindow.show();
         mainWindow.focus();
         if (process.platform === 'darwin') app.focus({ steal: true });
@@ -3357,23 +3475,19 @@ async function createMainWindow() {
 
   let webStartup = null;
   if (isFrontendOnly) {
-    await mainWindow.loadURL(loadingHtml());
+    await loadLoadingPage(mainWindow);
     console.log('[electron] loading screen shown');
   } else {
-    // The loading page is transitional only: do not block on its first paint.
-    // The frozen web service is the longest pole of first paint and does not
-    // consume the CDP target env, so spawn it before the sideview bring-up —
-    // its multi-second Python boot then overlaps renderer/CDP initialization.
-    void mainWindow.loadURL(loadingHtml()).catch(error => {
-      console.error('[electron] loading page load failed', error);
-    });
+    await loadLoadingPage(mainWindow);
+    if (quitRequested) return;
+    mainWindow.show();
     console.log('[electron] starting web service...');
     // 对齐 desktop_app.start_services: 任何子进程 spawn 前先做 per-workspace
     // Gateway 单例预检, 冲突时完全不占用端口组(两个 Gateway = 两套
     // CronScheduler = cron 重复执行)。
     await preflightGatewaySingleton();
     if (shuttingDown) return;
-    webStartup = await startWebService(onWebReady);
+    webStartup = await startWebService(VITE_DEV_MODE ? onWebReady : undefined);
   }
 
   await initializeBrowserCdp();
@@ -3408,14 +3522,67 @@ async function createMainWindow() {
   if (shuttingDown) return;
   const frontendBase = `http://${FRONTEND_HOST}:${webStartup.ports.frontend}`;
   currentFrontendUrl = frontendBase;
+  if (!VITE_DEV_MODE && serviceProcesses.has('agent')) {
+    const deadline = AbortSignal.timeout(STARTUP_TIMEOUT_MS);
+    try {
+      await waitForEntryPublication(frontendBase, desktopLockToken, deadline);
+    } catch (error) {
+      if (!deadline.aborted || (error !== deadline.reason && error.cause !== deadline.reason)) throw error;
+      // Without a current publication, the WebUI presents the explicit restart button.
+    }
+  }
+  if (shuttingDown) return;
   if (!navigated) {
     const entryUrl = VITE_DEV_MODE ? frontendBase : desktopEntryUrl(frontendBase);
+    if (entryWindows) configureEntryReopen(entryUrl);
     console.log('[electron] loading frontend:', frontendBase);
     await mainWindow.loadURL(entryUrl);
-    if (quitRequested) return;
+    if (quitRequested || !mainWindow) return;
     mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin') app.focus({ steal: true });
+  }
+}
+
+function configureEntryReopen(entryUrl) {
+  reopenEntryWindow = async () => {
+    const window = entryWindows.open();
+    bindWorkspaceContents(window);
+    await window.loadURL(entryUrl);
+    if (!quitRequested && mainWindow === window) window.show();
+  };
+}
+
+function bindWorkspaceContents(window) {
+  const contents = window.webContents;
+  contents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) {
+      entryGate?.reset(contents);
+      applicationPresentation?.close('workspace_navigation');
+    }
+  });
+  contents.on('render-process-gone', () => {
+    entryGate?.reset(contents);
+    applicationPresentation?.close('workspace_renderer_gone');
+  });
+  contents.once('destroyed', () => entryGate?.reset(contents));
+  registerMediaDevicePermissions({ window, getWindow: () => mainWindow, app, dialog, getFrontendUrl: () => currentFrontendUrl });
+  contents.on('zoom-changed', () => setTimeout(emitLayoutInvalidated, 0));
+  contents.on('before-input-event', (event, input) => {
+    if (input.key === 'F12' && input.type === 'keyDown' && (!app.isPackaged || isTestBuild)) {
+      contents.toggleDevTools();
+      event.preventDefault();
+    }
+    if (input.key === 'r' && (input.control || input.meta) && input.type === 'keyDown') {
+      contents.reload();
+      event.preventDefault();
+    }
+  });
+}
+
+function reopenClosedMainWindow() {
+  if (process.platform === 'darwin' && reopenEntryWindow) {
+    void reopenEntryWindow().catch(error => showStartupFailure(error));
   }
 }
 
@@ -3424,7 +3591,8 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('second-instance', () => {
     if (quitRequested) return;
-    if (!mainWindow) return;
+    if (!mainWindow) return reopenClosedMainWindow();
+    if (entryWindows?.transitioning) return;
     if (applicationPresentation?.restore()) return;
     if (process.platform === 'win32') {
       showAndMaximizeMainWindow();
@@ -3488,6 +3656,7 @@ app.on('before-quit', event => {
   // 冲刷下载历史，保证重启后下载记录完整。
   saveStoredDownloads();
   finalShutdownPromise = recordShutdownOutcome(updateShutdownReceipt, () => Promise.all([abortAllBlobSaves(), stopServices()]))
+    .then(() => { if (restartRequested) app.relaunch(); })
     .catch(error => {
       requestedExitCode = Math.max(1, requestedExitCode);
       console.error('[electron] final shutdown incomplete; update is blocked', error);
@@ -3499,7 +3668,8 @@ app.on('before-quit', event => {
 });
 app.on('activate', () => {
   if (quitRequested) return;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return reopenClosedMainWindow();
+  if (entryWindows?.transitioning) return;
   if (applicationPresentation?.restore()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();

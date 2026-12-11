@@ -26,6 +26,8 @@ export type WebUIStyleOverrides = Readonly<Record<string, WebUIComponentStyle>>;
 
 /** 渲染上下文：只包含适配器真正需要的稳定信息。 */
 export interface WebUIAdapterContext {
+  /** Applies the same per-view selector to a local extension portal rendered outside its mount. */
+  styleScopeClass?: string;
   instanceKey: string;
   /** Trusted frame scope, supplied by the instance view rather than plugin props. */
   sessionId?: string;
@@ -34,6 +36,8 @@ export interface WebUIAdapterContext {
   messageBridge?: boolean;
   /** Trusted server render revision; standalone component previews have no lifecycle target. */
   renderRevision?: number;
+  /** Identity of the accepted frame, even when a reconnect restarts wire revisions. */
+  renderFrameId?: number;
   connected: boolean;
   /** Optional state port; each component owns the values it chooses to retain. */
   componentState?: WebUIComponentStateStore;
@@ -41,6 +45,7 @@ export interface WebUIAdapterContext {
   selected?: boolean;
   /** Explicit navigation to an existing right-panel instance owned by this package and session. */
   openPanel?: (instanceKey: string) => void;
+  onPresentationClosed?: (reason: string, revision: number, presentationId: number) => void;
 }
 
 export interface WebUIAdapterProps {

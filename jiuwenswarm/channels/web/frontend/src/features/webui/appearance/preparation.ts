@@ -66,7 +66,10 @@ export function createAppearancePreparation(options: AppearancePreparationOption
   let answered = false;
   let identity = currentIdentity();
   let resolveReady: (receipt: WebUIDispatchReceipt | null) => void = () => undefined;
-  const firstReady = new Promise<WebUIDispatchReceipt | null>((resolve) => { resolveReady = resolve; });
+  const firstReady = new Promise<WebUIDispatchReceipt | null>((resolve) => {
+    if (runtime.hasTransport) resolveReady = resolve;
+    else resolve(null);
+  });
 
   function currentIdentity(): WebUIIdentity | null {
     return runtime.getAppearance()?.parts.identity?.value ?? (settled ? null : record);
@@ -97,7 +100,7 @@ export function createAppearancePreparation(options: AppearancePreparationOption
   }
 
   const offAppearance = runtime.subscribeAppearance(refresh);
-  const mount = runtime.mountSlot('', APPEARANCE_SLOT_ID, {
+  const mount = runtime.hasTransport ? runtime.mountSlot('', APPEARANCE_SLOT_ID, {
     instanceKey: APPEARANCE_INSTANCE_KEY,
     onReadyStart() {
       const release = runtime.holdAppearance();
@@ -123,9 +126,9 @@ export function createAppearancePreparation(options: AppearancePreparationOption
       }
       settle();
     },
-  });
+  }) : null;
   // Sent now when connected, otherwise when the connection comes up; the runtime repeats it after reconnects.
-  void mount.notifyReady();
+  void mount?.notifyReady();
 
   return {
     ready: () => firstReady,
@@ -144,7 +147,7 @@ export function createAppearancePreparation(options: AppearancePreparationOption
       disposed = true;
       while (holds.length) releaseOldest();
       offAppearance();
-      mount.release();
+      mount?.release();
       listeners.clear();
       resolveReady(null);
     },

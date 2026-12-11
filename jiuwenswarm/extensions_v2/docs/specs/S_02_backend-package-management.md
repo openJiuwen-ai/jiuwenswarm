@@ -22,7 +22,7 @@
 | `extensions.v2.show` | `package_id: str`，可选 `version: str` | 返回一个包的详情投影；指定版本时优先返回该版本的 Hub 详情 |
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
 | `extensions.v2.install` | `package_ids: list[str]`，可选 `version: str` | 按包 ID 从本地预设或 Hub 安装；目标版本已生效时幂等，换版本时保留旧副本并切换生效；Gateway 域包等待宿主加载结果，加载失败以 FAILED Report 返回并保持原版本生效 |
-| `extensions.v2.import` | `path: str`，现有目录或归档的绝对路径 | 按 `package.domain` 分流安装（Gateway 入口） |
+| `extensions.v2.import` | `path: str`，现有 ZIP 的绝对路径，可选 `inspect: bool` | 由 AgentServer 受理并按 `package.domain` 处理。设置 `inspect: true` 只检查并返回包 ID |
 | `extensions.v2.uninstall` | `package_id: str`，可选 `version: str` | 不带 `version` 时卸载所有版本；带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
 | `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`（仅组合包） | 保留安装副本，启用或禁用系统插件；指定版本时作用于该版本（启用未生效版本会加载该副本），省略时作用于当前生效版本，无生效版本时作用于最新安装版本；独立插件携带 `version` 返回 `INVALID_PARAMS` |
@@ -37,16 +37,33 @@ Plan 或修改安装目录的参数。
 组合包由宿主容器层安装；成员的 `requires.host` 与独立包使用同一 Core 版本规则，在安装阶段拒绝不满足的成员，
 返回 `EXTENSION_HOST_VERSION_TOO_LOW` 并且不复制副本。
 
-选择已安装版本时，直接重新启用该版本目录，不重新导入文件。启停操作会改写 `manifest.json.enable`，
-不会因此拒绝切回旧版本。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
+选择已安装版本时，直接重新启用该版本目录。AgentServer 后端插件可在启停时改写受管副本的 `manifest.json.enable`，原内容摘要仍用于重复导入校验。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。
 禁用或卸载会等包内数据调用结束：仍有在途调用时返回 FAILED Report，`error.code` 为
 `EXTENSION_PACKAGE_BUSY`，包状态不变、可重试；界面按该 code 展示运行中任务的提示，不直接显示 Core 的英文模板。
 旧记录没有原内容摘要时，切换版本不会将安装副本当前内容记作原摘要；外部导入仍与现有安装副本比较，不能据此确认原始 ZIP 的内容。
 
-`extensions.v2.import` 面向未定域的上传入口，由 Gateway 读取包根 `manifest.json` 后分流：
-`package_type` 为 `extension` 的包按 `package.domain` 归属，`gateway` 在 Gateway 安装，`agentserver` 转为
-`extensions.v2.install`；其余包（如 `package_type: plugin`）转为 `plugin_packages.import_local`。
-响应附 `kind`（`extension` 或 `plugin`）供前端区分刷新目标。
+WebUI 域发布 `webui/current.json` 和各次发布的 `index.json`。资源 URL 沿用发布编号、包 ID、版本和
+`assets/` 相对路径。Web 服务在发布锁内核对请求索引与当前已提交索引的包版本、激活代次、资源路径和摘要，
+再按 `extensions.install_dir` 读取安装副本中对应的文件。只有摘要一致的字节才可返回，资源响应要求回源。
+当前仍启用且代次相同的包可继续使用旧索引中的资源 URL。停用、换版或卸载后，失效代次的资源 URL 返回 404。
+发布目录保留历史索引与已有文件，HTTP 资源读取统一使用受管安装副本。
+
+Gateway 将 V2 管理请求转发给 AgentServer，并据共享安装记录同步自己的插件运行时。独立插件支持
+`agentserver`、`gateway` 和 `webui` 三个域。组合包成员支持 `agentserver` 和 `gateway`。
+
+WebUI 独立包沿用受管安装目录和启停请求。安装记录决定选中版本和启停状态。包缺少兼容依赖时可处于
+`pending`，启动后继续检查；升级中的旧活动版本在新版本发布成功前继续生效。补齐依赖后，后台提交等待中包的发布。
+禁用一个 WebUI 包也会停用它的待升级版本，保留安装副本，需显式启用才可再次发布。
+发布失败时沿用此前已提交的索引。重载、发布声明或资源内容改变时更新受影响包及其依赖者的激活代次。
+工作台当前窗口在本地管理操作结束后检查索引，进入其他栏目时也会检查。浏览器加载索引中的页内包。
+
+等待依赖的 WebUI 域包在后台提交发布并释放锁后，AgentServer 通过已有推送通道向曾上报 `ui.ready` 的 WebSocket 连接发送
+`webui.publication.changed`，同一连接只发一次。浏览器收到事件后重新读取 `webui/current.json`，以已提交的清单决定挂载内容。
+等待依赖或发布失败时不发送该事件。HTTP 客户端在进入工作台栏目时检查清单。
+
+插件作者可从[页内 WebUI 插件入门](../../webui/README.md#编写页内-webui-插件)开始。
+
+发布器从实际发布的包中确定工作台品牌和登录入口。多个包声明品牌时，后安装并首次发布的品牌优先，升级和重启保留位置。停用当前品牌会显示前一个启用的品牌，完全卸载后忘记该包的位置。若只有一个包声明 `frontend.entryGate`，启动描述中的 `requiredEntry` 包含其包 ID、版本、入口 ID 和发布代次，并带上该包声明的 `frontend.entryWindows`。没有或有多个入口时打开普通工作台。Web 接入层只接受当前入口当前代次的原生服务声明。
 
 ### 1.1 详情与文件投影
 
@@ -57,7 +74,7 @@ Plan 或修改安装目录的参数。
 
 文件树和文件读取复用 AgentServer 的包预览能力：只列非隐藏文件和目录，`previewable` 覆盖
 `.md`、`.mdx`、`.json`、`.py`、`.pdf`，单文件上限 1 MB，拒绝绝对路径、`..`、隐藏段和符号链接。
-Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentServer，两域共用同一包源解析入口。
+Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentServer，各域共用同一包源解析入口。
 已安装副本（含 Gateway 域）优先于 Hub 预览；只有未安装的版本才回落到 Hub 资源。
 
 ### 1.2 manifest 字段
@@ -67,8 +84,9 @@ Gateway 不实现本地读取，`files` 与 `file.read` 始终转发给 AgentSer
 | `schemaVersion` | 是 | Core | 固定为 1 |
 | `package_type` | 是 | Core | 固定为 `extension` |
 | `package.id`、`package.version` | 是 | Core | 包标识与版本 |
-| `extensions[]` | 是 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内 |
-| `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer；缺失或其它值拒绝安装 |
+| `extensions[]` | 后端域 | Core | `id`、`runtime=backend`、`module`；模块文件须位于包内。WebUI 独立包省略此字段 |
+| `package.domain` | 是 | Core / 宿主 | `gateway` 归 Gateway，`agentserver` 归 AgentServer，`webui` 由 WebUI 发布器处理 |
+| `frontend` | WebUI 域 | WebUI 发布器 | `entry` 指向包内 `assets/` 下的 `.js` 或 `.mjs` |
 | `enable` | 否 | Core / 宿主 | 是否登记该包 Handler。缺失按 `true`；受管副本会补写为 `true`，`false` 时保留文件但不生效 |
 | `expose` | 否 | 宿主 | 本地预设扫描用；为 `true` 才出现在本地插件广场 |
 | `display` | 否 | 宿主 | 展示信息，字段见 1.3 |
@@ -115,12 +133,13 @@ Report 字段沿用 Core，`error` 编码为 `{code, message, params}`，不发�
 查询到当前状态不表示原操作成功，不补发 Report。查询请求失败不递归核对，取消继续传播。
 
 安装响应另含 `installed_packages` 数组，各项为
-`{package_id: str, version: str, install_path: str, generation: int}`。
-只收录本次成功 Report 对应的生效记录，包 ID 和 generation 均须匹配。
+AgentServer 的运行记录为 `{package_id: str, version: str, install_path: str, generation: int}`。
+只收录本次成功 Report 对应的生效记录，包 ID 和 generation 均须匹配。WebUI 安装成功时返回安装记录中的
+`package_id`、`version` 和 `install_path`，它的浏览器激活代次通过发布索引提供。
 `install_path` 是目标 AgentServer 上的实际安装绝对路径，来自记录的 `root`；不是最初的来源路径。
 未取得匹配记录时不伪造目录，原始 Report 仍保留。失败 Report 不产生安装成功提示。
 
-AgentServer 在包进入可重新就绪状态后，将本次 `SUCCESS` 包 ID 通知曾上报 `ui.ready` 的连接。
+AgentServer 在后端插件包进入可重新就绪状态后，将本次 `SUCCESS` 包 ID 通知曾上报 `ui.ready` 的连接。
 安装和成功启用由公共管理适配器发送；热重载由旧代际的视图清理回调在下发 `webui.render.clear` 后发送，避免异步 clear 擦掉新视图。
 网页 `/extension install`、本机 CLI 和其它调用该适配器的入口共用安装通知，CLI 不重复通知。
 前端收到 `extensions.v2.installed` 后，为仍挂载且允许 ready 的槽位重新发送 `ui.ready`，无需手动刷新页面。
@@ -132,12 +151,15 @@ Gateway 下发该事件时保留完整结构，包括 `package_ids` 和 `session
 热重载的代际释放与通知在成功 Report 返回后异步执行，因此 reload 响应不承诺该通知已经送达。
 失败包不加入通知；全部失败时不发送通知。通知送达不等于插件自身渲染或业务验收通过。
 
-查询的 `state` 另含 `installed_packages`，各项为 `{package_id, version, install_path}`。
+查询的 `state` 另含 `installed_packages`，各项为 `{package_id, version, domain, install_path}`。
+`domain` 从安装副本读取，清单不可读时为 `null`。WebUI 的 `query` 将选中副本的依赖编码到 `requires`，
+以包 ID 为键，以版本范围为值。`{}` 表示没有依赖，`null` 表示选中副本的清单无法读取，该行带有错误原因。
 ID 和版本从安装副本的 `manifest.json` 读取，路径取实际安装根，不执行包代码；因此未生效的副本也可以展示 ID。
 组合包成员位于 `<store>/<bundle_id>/<version>/plugins/<member>`，没有独立的版本段，只能按 manifest 取得身份。
 generation 保留为内部校验字段，不出现在命令结果中。目录和详情投影还提供 `enabled: bool`：
 已安装但禁用的系统插件仍出现在“我的扩展”，并显示开关；只对系统插件展示该开关。
-已安装包的 `enabled` 以受管副本 manifest 的 `enable` 为准，`active` 独立反映运行时是否激活。
+AgentServer Python 独立包的 `enabled` 以受管副本清单的 `enable` 为准，`active` 反映运行时是否激活。
+WebUI 独立包的 `enabled` 和 `active` 来自 V2 安装记录。
 安装来源记录中的历史 `enabled`、`active` 不得覆盖这两个投影字段；还原后无需依赖来源记录同步才能正确展示开关。
 
 ### 2.1 系统插件还原记录
@@ -232,6 +254,12 @@ Gateway 保留失败 payload。Web 按 Report.status 判断成功或失败；超
 4. Core 共享报告提供同主机跨进程管理保护；Web 仅提供命令入口，不提供管理页面。
 
 验证入口：`tests/unit_tests/extensions_v2/management/test_management_adapter.py`。
+
+WebUI 管理操作重新检查当前选中的安装副本。校验失败的非目标包及依赖它的页内包不进入新发布，
+保留其副本和启用意图，在 V2 状态中记录 `failed`、`active=false` 和失败原因。
+与故障无关的目标包仍能完成操作，操作回执只报告目标包的结果。
+若启用、安装或重载的目标包本身校验失败，或依赖这些故障包，返回目标失败并保留此前发布。
+目标状态与受影响包的状态在同一次安装记录写入中提交，写入失败时恢复发布指针。
 
 ## 5. 本机 CLI
 

@@ -17,7 +17,8 @@ function findSendCallback(node) {
 findSendCallback(tree);
 assert.ok(sendCallback, 'App send callback is present');
 const dependencyNames = [
-  'isEnterprise', 'route',
+  'isEnterprise', 'route', 'isConversationDraft', 'getWorkspaceContext', 'isNativeModelSelection',
+  'nativeConnections', 'requestForDraft',
   'sessionIdRef', 'creatingSessionRef', 'useSessionStore', 'useChatStore', 'useWorkspaceStore',
   'submitDesignComposer', 'navigate', 'toast', 't', 'window', 'sendMessage', 'disposeInFlightHistoryHandles',
   'generateUuidV4', 'resolvePlanWireMode', 'usePlanStore', 'createConversationTitle', 'sessionViewIdRef',
@@ -68,6 +69,13 @@ function fixture({ workMode = 'design', sessionId = 'new', mode = 'agent', cronI
   const dependencies = {
     isEnterprise: () => false,
     route: { kind: sessionId === 'new' ? 'chat-new' : 'chat-session' },
+    isConversationDraft: (id) => id === 'new',
+    getWorkspaceContext: () => undefined,
+    isNativeModelSelection: () => false,
+    nativeConnections: {
+      isCurrent: () => true, modelMenuSources: () => [], getSnapshot: () => ({ features: {} }),
+    },
+    requestForDraft: (_id, request) => request,
     sessionIdRef: { current: sessionId },
     creatingSessionRef,
     useSessionStore: { getState: () => ({

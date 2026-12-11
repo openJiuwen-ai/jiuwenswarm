@@ -41,13 +41,14 @@ export function ArtifactList({
   className?: string;
 }) {
   const { t } = useTranslation();
+  const sessionKey = useChatStore((state) => state.activeSessionId);
   const artifacts = useSessionArtifacts();
 
   const handleDownload = async (artifact: ArtifactItem) => {
     const downloadUrl = artifactDownloadUrl(artifact);
     if (!downloadUrl) return;
-    if (needsGatewayResource(downloadUrl)) {
-      try { await downloadGatewayResource(downloadUrl, artifact.name || 'download'); }
+    if (needsGatewayResource(downloadUrl, sessionKey)) {
+      try { await downloadGatewayResource(downloadUrl, artifact.name || 'download', sessionKey); }
       catch { window.alert(t('artifacts.downloadFailed', { name: artifact.name })); }
       return;
     }

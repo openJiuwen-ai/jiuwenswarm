@@ -8,8 +8,10 @@ globalThis.window.location = { protocol: 'http:', host: 'localhost:18180' };
 class FakeWebSocket {
   static OPEN = 1;
   static instance;
+  static opened = 0;
 
   constructor(url) {
+    FakeWebSocket.opened += 1;
     this.url = url;
     this.readyState = 0;
     this.listeners = new Map();
@@ -46,7 +48,7 @@ class FakeWebSocket {
 
 globalThis.WebSocket = FakeWebSocket;
 
-const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
+const { webClient, nativeConnections } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
 const { isRestoredOutputReplay } = await import('../node_modules/.cache/web-client-runtime-ack/sessionOutput.mjs');
 const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing, ProcessingRoundGuard } = await import(
@@ -56,6 +58,11 @@ const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing, ProcessingR
 const { attachTeamSession, resetTeamAttachments } = await import(
   '../node_modules/.cache/web-client-runtime-ack/teamAttach.mjs'
 );
+// The web server's connection endpoint as the browser sees it: every registration is answered with an identifier.
+const webServer = {
+  base: 'http://web', session: () => null, localFetch: async () => { throw new Error('unexpected host file request'); },
+  register: async () => new Response(JSON.stringify({ connectionId: 'c'.repeat(43), authRevision: 0 }), { status: 200 }),
+};
 
 test('HTTP Team sessions do not submit a persistent WebSocket attachment', async () => {
   window.__JIUWEN_WEB_TRANSPORT__ = 'http';
@@ -154,6 +161,10 @@ function roundLifecycleFixture(client, sessionId, full = false) {
     sendMessageRef: { current: noop },
     drainTaskQueueIfIdle: () => { effects.queue += 1; },
     console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
+    getWorkspaceContext: () => undefined,
+    getWorkspaceModeRevision: () => 0,
+    sessionContextChanged: () => false,
+    nativeConnections,
   };
   bindings.resolveEventSessionId = loadCallback('hooks/useWebSocket.ts', 'resolveEventSessionId', bindings);
   const handler = loadProcessingStatusHandler(bindings, full);
@@ -179,6 +190,162 @@ function runtimeEvent(event, requestId, payload = {}) {
     payload: { request_id: requestId, ...payload },
   });
 }
+
+test('extension delivery uses actual session WS frames without per-event chat handling or a second connection', async () => {
+  const type = 'chat.delta';
+  const frame = (content, sequence) => ({
+    type: 'event', event: type, seq: sequence, stream_id: 'stream',
+    payload: {
+      session_id: 'same', request_id: 'one-request', content,
+      ...(sequence ? { runtime_event: { worker_instance: 'worker', sequence } } : {}),
+    },
+  });
+  const sharedSocket = FakeWebSocket.instance;
+  const client = new webClient.constructor();
+  const host = new nativeConnections.constructor(client, () => { throw new Error('unexpected remote connection'); }, webServer);
+  await client.connect();
+  const source = host.extensionWs.sourceFor('same');
+  assert.ok(source);
+  const old = [];
+  const current = [];
+  const socket = FakeWebSocket.instance;
+  const before = socket.sentRequests.length;
+  const opened = FakeWebSocket.opened;
+  let off = host.extensionWs.onMessage(type, 'same', (message) => old.push(message));
+  const other = [];
+  const offOther = host.extensionWs.onMessage(type, 'other', (message) => other.push(message));
+  const first = frame('one', 1);
+  socket.receive(first);
+  socket.receive(first);
+  socket.receive(frame('two', 2));
+  client.injectEvent(frame('not-websocket'));
+  assert.deepEqual(old.map(({ frame }) => frame.payload.content), ['one', 'two']);
+  assert.equal(old[0].frame.seq, 1);
+  assert.equal(old[0].frame.stream_id, 'stream');
+  assert.equal(old[0].source, source);
+  assert.equal(socket.sentRequests.length, before);
+  assert.equal(FakeWebSocket.opened, opened);
+
+  const resume = client.suspendSessionEvents('same');
+  socket.receive(frame('old-mount'));
+  off();
+  off = host.extensionWs.onMessage(type, 'same', (message) => current.push(message));
+  resume();
+  await Promise.resolve();
+  assert.deepEqual(current, []);
+
+  const release = client.suspendSessionEvents('same');
+  socket.receive(frame('old-socket'));
+  await client.disconnect();
+  assert.equal(old[0].socketSignal.aborted, true);
+  await client.connect();
+  assert.equal(host.extensionWs.sourceFor('same'), source);
+  release();
+  await Promise.resolve();
+  assert.deepEqual(current, []);
+  FakeWebSocket.instance.receive(frame('new-socket'));
+  assert.deepEqual(current.map(({ frame }) => frame.payload.content), ['new-socket']);
+
+  await client.reconnect('Auth changed');
+  assert.equal(source.signal.aborted, true);
+  assert.notEqual(host.extensionWs.sourceFor('same'), source);
+  off();
+  FakeWebSocket.instance.receive(frame('removed'));
+  assert.equal(current.length, 1);
+  assert.deepEqual(other, []);
+  offOther();
+  await client.disconnect();
+  FakeWebSocket.instance = sharedSocket;
+});
+
+test('switching a live WS to another account or native workspace discards the old native consumer queue as well', async () => {
+  const sharedSocket = FakeWebSocket.instance;
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let login = 'a';
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true,
+    value: { getItem: key => key === 'jiuwenswarm.auth.sessionId' ? login : null } });
+  const client = new webClient.constructor();
+  const peer = { getState: () => 'idle', on: () => () => {}, onStateChange: () => () => {},
+    connect: async () => {}, disconnect: async () => {} };
+  const host = new nativeConnections.constructor(client, () => peer, webServer);
+  const name = 'chat.usage_summary';
+  const frame = round => ({ type: 'event', event: name, payload: {
+    session_id: 'same', request_id: round, usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 },
+  } });
+  const native = [];
+  const off = host.on(name, event => native.push([event.payload.request_id, event.payload.session_id]));
+  const savedFetch = globalThis.fetch;
+  let releaseWorkspace;
+  try {
+    await client.connect();
+    const a = FakeWebSocket.instance;
+    const sourceA = host.extensionWs.sourceFor('same');
+    const releaseA = client.suspendSessionEvents('same');
+    a.receive(frame('queued-a'));
+    login = 'b';
+    await client.connect();
+    const b = FakeWebSocket.instance;
+    assert.notEqual(a, b);
+    assert.equal(sourceA.signal.aborted, true);
+    a.receive(frame('stale-a'));
+    releaseA();
+    await Promise.resolve();
+    b.receive(frame('b'));
+    assert.deepEqual(native, [['b', 'same']]);
+
+    const releaseB = client.suspendSessionEvents('same');
+    b.receive(frame('queued-b'));
+    const owner = { id: 'entry', version: '1', activation: 'active',
+      nativeServices: { local: { transport: 'local' } } };
+    const next = await host.prepare(owner, { accountId: 'workspace', remote: [], visible: ['local'], defaultConnection: 'local' },
+      new AbortController().signal, () => {}, async () => {});
+    releaseWorkspace = next.activate();
+    await new Promise(resolve => setImmediate(resolve));
+    const scopedSocket = FakeWebSocket.instance;
+    assert.notEqual(scopedSocket, b);
+    if (scopedSocket.lastRequest?.method === 'models.list') {
+      scopedSocket.receive({ type: 'res', id: scopedSocket.lastRequest.id, ok: true, payload: { models: [] } });
+    }
+    b.receive(frame('stale-b'));
+    releaseB();
+    await Promise.resolve();
+    scopedSocket.receive(frame('native-local'));
+    assert.deepEqual(native, [['b', 'same'], ['native-local', 'same']]);
+    const localCount = FakeWebSocket.opened;
+    // A service without bindings holds no credentials; the web server still registers the connection.
+    globalThis.fetch = webServer.register;
+    const remote = await host.prepare({
+      ...owner, nativeServices: { cloud: { transport: 'wss' } },
+    }, {
+      accountId: 'remote-workspace',
+      remote: [{ id: 'cloud', host: 'cloud.example', accountId: 'account', auth: {} }],
+      visible: ['cloud'], defaultConnection: 'cloud',
+    }, new AbortController().signal, () => {}, async () => {});
+    releaseWorkspace = remote.activate();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.extensionWs.sourceFor('same'), undefined);
+    const management = FakeWebSocket.instance;
+    assert.equal(FakeWebSocket.opened, localCount + 1);
+    releaseWorkspace();
+    releaseWorkspace = undefined;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(host.extensionWs.sourceFor('same'));
+    assert.equal(FakeWebSocket.opened, localCount + 2);
+    management.receive(frame('stale-management'));
+    FakeWebSocket.instance.receive(frame('standalone-again'));
+    assert.deepEqual(native.at(-1), ['standalone-again', 'same']);
+    assert.equal(native.length, 3);
+
+  } finally {
+    off();
+    releaseWorkspace?.();
+    globalThis.fetch = savedFetch;
+    await client.disconnect();
+    if (saved) Object.defineProperty(globalThis, 'localStorage', saved);
+    else delete globalThis.localStorage;
+    FakeWebSocket.instance = sharedSocket;
+  }
+});
 
 test('request without a deadline accepts delayed receipts and remains abortable', async () => {
   const pending = webClient.request('video.qwen.tool', {}, { timeoutMs: 0 });
@@ -570,7 +737,11 @@ test('the page only marks a session missing when metadata reports NOT_FOUND', as
   const sessionId = 'metadata-error-session';
   const missing = [];
   let code = 'WS_DISCONNECTED';
+  let contextChanged = false;
   const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
+    getWorkspaceContext: () => undefined,
+    getWorkspaceModeRevision: () => 0,
+    nativeConnections,
     browserClientCapabilities: { getEpoch: () => 0 },
     requestWithClientContextRetry: (request, ...args) => request(...args),
     isAuthRequiredError: () => false,
@@ -578,6 +749,7 @@ test('the page only marks a session missing when metadata reports NOT_FOUND', as
     organizationOwnerStateRevision: () => 0,
     useChatStore,
     sessionIdRef: { current: sessionId },
+    sessionContextChanged: () => contextChanged,
     setMissingSessionId: (id) => missing.push(id),
     request: async () => { throw Object.assign(new Error(code), { code }); },
     console: { warn() {} },
@@ -586,6 +758,10 @@ test('the page only marks a session missing when metadata reports NOT_FOUND', as
   assert.equal(await refresh(sessionId), null);
   assert.deepEqual(missing, []);
   code = 'NOT_FOUND';
+  contextChanged = true;
+  assert.equal(await refresh(sessionId), null);
+  assert.deepEqual(missing, []);
+  contextChanged = false;
   assert.equal(await refresh(sessionId), null);
   assert.deepEqual(missing, [sessionId]);
 });
@@ -1383,3 +1559,91 @@ for (const scenario of [
     }
   });
 }
+
+test('registered WebSocket preserves RPC and event failures, and reports the tunnel cause once on close', async () => {
+  const savedSocket = FakeWebSocket.instance;
+  const failures = [];
+  const handshake = { connectionId: 'c'.repeat(43), accountId: 'owner', sessionKey: (id) => `work:${id}`,
+    onFailure: (failure) => failures.push(failure) };
+  const client = new webClient.constructor(handshake);
+  try {
+    const pending = client.connect();
+    const socket = FakeWebSocket.instance;
+    await Promise.resolve();
+    assert.deepEqual(socket.lastRequest, { type: 'webui.service.open', connectionId: handshake.connectionId });
+    socket.receive({ type: 'event', event: 'hello', payload: {} });
+    await pending;
+    const req = client.request('chat.send', { session_id: 'web_abc_123' });
+    await new Promise(resolve => setImmediate(resolve));
+    const id = socket.lastRequest.id;
+    socket.receive({ type: 'res', id, ok: false, code: 'anotherCode', rawCode: 'REMOTE_CODE',
+      error: 'upstream refused', payload: { detail: 'original' } });
+    await assert.rejects(req, { code: 'anotherCode', rawCode: 'REMOTE_CODE', payload: { detail: 'original' } });
+    const first = { type: 'webui.service.failed', origin: 'upstream', source: 'ws.response',
+      rawCode: 'REMOTE_CODE', mappedCode: 'anotherCode' };
+    socket.receive(first);
+    assert.deepEqual(failures, [first]);
+
+    const events = [];
+    client.on('chat.error', ({ payload }) => events.push(payload));
+    const payload = { session_id: 'web_abc_123', code: 'TOKEN_EXPIRED', error: 'session ended' };
+    socket.receive({ type: 'event', event: 'chat.error', payload });
+    const last = { type: 'webui.service.failed', origin: 'upstream', source: 'ws.event',
+      rawCode: 'TOKEN_EXPIRED', mappedCode: 'authRejected', authRevision: 7 };
+    socket.receive(last);
+    socket.close(1000);
+    assert.deepEqual(events, [payload]);
+    assert.deepEqual(failures, [first, last]);
+    assert.equal(client.getState(), 'closed');
+
+    const reopen = client.connect();
+    const next = FakeWebSocket.instance;
+    await Promise.resolve();
+    const denied = { type: 'webui.service.failed', origin: 'host', source: 'host.connection',
+      rawCode: 'NATIVE_SERVICE_CONNECTION_UNKNOWN' };
+    next.receive(denied);
+    next.close(1000);
+    await assert.rejects(reopen, { code: denied.rawCode, rawCode: denied.rawCode });
+    assert.equal(client.getState(), 'closed');
+    assert.deepEqual(failures, [first, last, denied]);
+  } finally {
+    await client.disconnect();
+    FakeWebSocket.instance = savedSocket;
+  }
+});
+
+test('an upstream service restart reconnects the same registered socket after the tunnel ends', async () => {
+  const savedSocket = FakeWebSocket.instance;
+  const failures = [];
+  const connectionId = 'r'.repeat(43);
+  const client = new webClient.constructor({ connectionId, accountId: 'A', sessionKey: (id) => `work:${id}`,
+    onFailure: (failure) => failures.push(failure) });
+  try {
+    const pending = client.connect();
+    const socket = FakeWebSocket.instance;
+    await Promise.resolve();
+    socket.receive({ type: 'event', event: 'hello', payload: {} });
+    await pending;
+    socket.receive({ type: 'webui.service.failed', origin: 'upstream', source: 'ws.close', rawCode: 1012 });
+    socket.close(1011);
+    assert.equal(client.getState(), 'reconnecting');
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].rawCode, 1012);
+    await new Promise(resolve => {
+      const off = client.onStateChange(state => {
+        if (state === 'reconnecting') {
+          off();
+          setImmediate(resolve);
+        }
+      });
+    });
+    const replacement = FakeWebSocket.instance;
+    assert.notEqual(replacement, socket);
+    assert.deepEqual(replacement.lastRequest, { type: 'webui.service.open', connectionId });
+    replacement.receive({ type: 'event', event: 'hello', payload: {} });
+    assert.equal(client.getState(), 'ready');
+  } finally {
+    await client.disconnect();
+    FakeWebSocket.instance = savedSocket;
+  }
+});

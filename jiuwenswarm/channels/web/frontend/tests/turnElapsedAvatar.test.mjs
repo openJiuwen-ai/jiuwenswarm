@@ -10,9 +10,18 @@ import { createRoot } from 'react-dom/client';
 
 await build({
   stdin: { contents: `export * from './src/components/ChatPanel/MessageList.tsx';
-    export { useChatStore } from './src/stores/chatStore.ts';
     export * from './src/applicationPlugins/taskProgressStore.ts';
-    export * from './src/applicationPlugins/taskTimelineClock.ts';`, resolveDir: process.cwd(), loader: 'tsx' },
+    export * from './src/applicationPlugins/taskTimelineClock.ts';
+    export { useChatStore } from './src/stores/chatStore.ts';
+    export { useTeamSelectorStore } from './src/stores/teamSelectorStore.ts';
+    export { useSessionStore } from './src/stores/sessionStore.ts';
+    export { TeamMemberAvatar, TeamLeaderAvatar } from './src/components/TeamMemberAvatar/index.tsx';
+    export { subagentAvatarState, subagentTurnAvatarState } from './src/features/subagent/subagentStatusPresentation.ts';
+    export { WebUIProvider } from './src/features/webui/react/WebUIProvider.tsx';
+    export { createWebUIRuntime } from './src/features/webui/runtime/index.ts';
+    export { createMockTransport } from './src/features/webui/transport/index.ts';
+    export { componentCatalog } from './src/features/webui/catalog/componentCatalog.ts';
+    export { componentRendererRegistry } from './src/features/webui/renderer/adapters/componentRegistry.ts';`, resolveDir: process.cwd(), loader: 'tsx' },
   bundle: true,
   packages: 'external',
   platform: 'node',
@@ -34,7 +43,8 @@ await build({
   ],
 });
 
-const { ChatTimelineList, TurnElapsed, useApplicationTaskStore, taskTimelineClock, useChatStore } = await import('../node_modules/.cache/chat-timeline-list/MessageList.mjs');
+const { ChatTimelineList, TurnElapsed, useApplicationTaskStore, taskTimelineClock,
+  useChatStore, useSessionStore, useTeamSelectorStore, TeamMemberAvatar, TeamLeaderAvatar, subagentAvatarState, subagentTurnAvatarState, WebUIProvider, createWebUIRuntime, createMockTransport, componentCatalog, componentRendererRegistry } = await import('../node_modules/.cache/chat-timeline-list/MessageList.mjs');
 
 test('a controlled work block keeps the personal grouping independent of other active sessions', async () => {
   const previous = useChatStore.getState();
@@ -256,5 +266,167 @@ test('expert group identity is preserved in bounded history and complete static 
       assert.match(markup, /history-content-199-end/);
     }
     assert.equal(markup.includes('data-virtualized="true"'), virtualized);
+  }
+});
+
+function enableBrowserStyles(t) {
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  for (const name of ['getComputedStyle', 'MutationObserver']) {
+    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'getComputedStyle'
+      ? window.getComputedStyle.bind(window) : window.MutationObserver });
+    t.after(() => originals[name] ? Object.defineProperty(globalThis, name, originals[name]) : delete globalThis[name]);
+  }
+}
+
+test('only the default single-agent turn uses the themed reply states and previous turns keep their result', async (t) => {
+  enableBrowserStyles(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  const store = useChatStore.getState();
+  const originalStore = useChatStore.getState();
+  const id = 'themed-conversation';
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const now = Date.now();
+  const message = (id, role, offset, more = {}) => ({ id, role, content: id, timestamp: new Date(now + offset).toISOString(), ...more });
+  const ask = message('request', 'user', -2000);
+  const answer = message('answer', 'assistant', -500);
+  const variants = () => Array.from(container.querySelectorAll('[data-testid="chat-panel-reply-avatar"]'),
+    img => [img.dataset.variant, img.getAttribute('src')]);
+  const states = ['generating', 'done', 'error', 'question', 'cancelled'];
+  const assets = Object.fromEntries(states.map(state => [state, '/extension-assets/theme/g1/' + state + '.webp']));
+  const expect = (...expected) => assert.deepEqual(variants(), expected.map(state => [state, assets[state]]));
+  const draw = (messages, mode = 'agent') => act(async () => root.render(createElement(A2UIProvider, null,
+    createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(ChatTimelineList, { messages, sessionId: id, mode, virtualized: false })))));
+  try {
+    store.ensureRuntime(id);
+    store.setActiveSessionId(id);
+    store.setProcessing(id, true);
+    runtime.start();
+    runtime.setLocalAppearance('theme', 'theme', 0, { replyAvatar: assets });
+    await draw([ask]);
+    expect('generating');
+    await act(async () => store.enqueuePendingQuestion(id, { request_id: 'q', questions: [] }));
+    expect('question');
+    await act(async () => store.setProcessing(id, false));
+    expect('question');
+    await act(async () => store.setProcessing(id, true));
+    await act(async () => store.clearPendingQuestions(id));
+    expect('generating');
+    await act(async () => store.setProcessing(id, false));
+    await draw([ask, answer]);
+    expect('done');
+    const failure = message('failed', 'system', -450, { turnError: 'Connection refused' });
+    await draw([ask, failure]);
+    expect('error');
+    const stop = message('stop', 'user', -200, { inputOutcome: 'stopped' });
+    await draw([ask, failure, stop]);
+    expect('error', 'cancelled');
+    await draw([ask, { ...answer, agentTemplateName: 'researcher' }]);
+    expect();
+    await draw([ask, answer], 'team');
+    expect();
+    const leader = { memberId: 'team_leader', default: assets.generating, done: assets.done };
+    await act(async () => runtime.setLocalAppearance('theme', 'theme', 0, { teamMemberAvatars: [leader] }));
+    await draw([ask, answer], 'team');
+    assert.equal(container.querySelector('[data-avatar-kind="leader"] img')?.getAttribute('src'), assets.done);
+    const previousSessions = useSessionStore.getState();
+    try {
+      await act(async () => {
+        useSessionStore.getState().ensureRuntime(id);
+        useSessionStore.getState().setTeamMembers(id, [
+          { id: 'lead-row', member_id: 'team-leader', role: 'leader', status: 'idle', timestamp: now },
+        ]);
+        runtime.setLocalAppearance('theme', 'theme', 0, { teamMemberAvatars: [
+          { memberId: 'team-leader', done: assets.done }, { memberId: 'team_leader', done: assets.error },
+        ] });
+      });
+      assert.equal(container.querySelector('[data-avatar-kind="leader"] img')?.getAttribute('src'), assets.done,
+        'the reply uses the exact ID from the team roster when the backend supplied no sender');
+    } finally {
+      await act(async () => useSessionStore.setState(previousSessions, true));
+    }
+    await act(async () => runtime.setLocalAppearance('theme', 'theme', 0, { replyAvatar: { default: assets.question } }));
+    await draw([ask, answer]);
+    assert.deepEqual(variants(), [['done', assets.question]]);
+    await draw([ask, answer]);
+    await act(async () => runtime.setLocalAppearance('theme', 'theme', 0, null));
+    expect();
+    assert.ok(container.querySelector('[data-testid="team-member-avatar-image"]'));
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    useChatStore.setState(originalStore, true);
+  }
+});
+
+test('user, team leader, pooled teammate and subagent select independent pictures in the host avatar', async (t) => {
+  enableBrowserStyles(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  runtime.start();
+  const url = (name) => '/extension-assets/theme/g1/' + name + '.webp';
+  const member = { default: url('worker'), running: url('busy') };
+  runtime.setLocalAppearance('slot', 'theme', 0, {
+    teamMemberAvatars: [{ memberId: 'user', default: url('user') }, { memberId: 'team-leader', default: url('director') }, member],
+    subagentAvatar: { default: url('subagent'), running: url('subagent-working') },
+  });
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const src = async (props) => {
+    await act(async () => root.render(createElement(WebUIProvider,
+      { runtime, registry: componentRendererRegistry }, createElement(TeamMemberAvatar, props))));
+    return el.querySelector('img')?.getAttribute('src');
+  };
+  try {
+    assert.equal(await src({ member: 'user' }), url('user'));
+    assert.equal(await src({ member: 'team-leader' }), url('director'));
+    assert.equal(await src({ member: 'industry-researcher', avatarState: 'running' }), url('busy'));
+    assert.equal(await src({ member: 'industry-researcher', avatarState: 'done' }), url('worker'));
+    assert.equal(await src({ member: 'unknown', avatarRole: 'subagent', avatarState: 'running', avatarUrl: '/old.png' }), url('subagent-working'));
+    assert.equal(await src({ member: 'unknown', avatarRole: 'subagent', avatarState: 'default' }), url('subagent'));
+    assert.notEqual(await src({ member: 'team_leader', avatarRole: 'host' }), url('director'));
+    assert.equal(subagentAvatarState({ status: 'idle', turn_outcome: 'completed' }), 'default');
+    assert.equal(subagentAvatarState({ status: 'closed', closed_reason: 'failed' }), 'error');
+    assert.equal(subagentAvatarState({ status: 'closed', closed_reason: 'cancelled' }), 'cancelled');
+  } finally { await act(async () => root.unmount()); runtime.dispose(); }
+});
+
+test('the current subagent turn uses its outcome even with output, independently of its idle roster portrait', () => {
+  const agent = { status: 'idle', turn_outcome: 'failed', closed_reason: null };
+  assert.equal(subagentAvatarState(agent), 'default');
+  assert.equal(subagentTurnAvatarState(agent, true, true), 'error');
+  assert.equal(subagentTurnAvatarState({ ...agent, turn_outcome: 'cancelled' }, true, true), 'cancelled');
+  assert.equal(subagentTurnAvatarState({ ...agent, turn_outcome: 'completed' }, true, false), 'done');
+  assert.equal(subagentTurnAvatarState({ ...agent, status: 'running', turn_outcome: null }, true, true), 'running');
+  assert.equal(subagentTurnAvatarState(agent, false, true), 'done');
+  assert.equal(subagentTurnAvatarState(agent, false, false), 'default');
+});
+
+test('role-only leader rows use the owning team ID while an explicit sender keeps its own ID', async (t) => {
+  enableBrowserStyles(t);
+  const runtime = createWebUIRuntime({ transport: createMockTransport(), catalog: componentCatalog });
+  const id = 'scoped-leaders';
+  const previous = useTeamSelectorStore.getState();
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  const url = (key) => '/extension-assets/theme/g1/' + key + '.svg';
+  try {
+    useTeamSelectorStore.setState({ runtimes: { ...previous.runtimes, [id]: { selectedTeamId: 'second', teams: [
+      { team_id: 'first', leader_id: 'team-leader', is_owner: true },
+      { team_id: 'second', leader_id: 'custom-lead', is_owner: false },
+    ] } } });
+    runtime.setLocalAppearance('slot', 'theme', 0, { teamMemberAvatars:
+      ['team-leader', 'custom-lead', 'user'].map((memberId) => ({ memberId, default: url(memberId) })) });
+    await act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+      createElement(TeamLeaderAvatar, { conversationId: id }),
+      createElement(TeamLeaderAvatar, { conversationId: id + '::second' }),
+      createElement(TeamMemberAvatar, { member: 'user', conversationId: id + '::second' }))));
+    assert.deepEqual(Array.from(el.querySelectorAll('img'), (img) => img.getAttribute('src')),
+      ['team-leader', 'custom-lead', 'user'].map(url));
+  } finally {
+    await act(async () => root.unmount());
+    useTeamSelectorStore.setState(previous, true);
+    runtime.dispose();
   }
 });

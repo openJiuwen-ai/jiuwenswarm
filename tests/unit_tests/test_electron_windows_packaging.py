@@ -1,6 +1,7 @@
 """Windows Electron frozen validation and upgrade ordering regressions."""
 
 import ast
+import json
 import logging
 from pathlib import Path
 import shutil
@@ -123,11 +124,71 @@ def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
     old = (ROOT / "scripts/installer.iss").read_text(encoding="utf-8")
     electron = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
     old_app_id = next(line for line in old.splitlines() if line.startswith("AppId="))
-    electron_app_id = next(line for line in electron.splitlines() if line.startswith("AppId="))
-    assert electron_app_id == old_app_id
+    setup = electron.split("[Setup]", 1)[1]
+    app_ids = setup.split("#ifdef BuildInstallerId", 1)[1].split("#endif", 1)[0]
+    branded, standard = app_ids.split("#else")
+    assert branded.strip() == "AppId={#BuildInstallerId}"
+    assert standard.strip() == old_app_id
     assert "DefaultDirName={localappdata}\\Programs\\{#MyAppName}" in electron
     assert "UsePreviousAppDir=yes" in electron
     assert "LegacyUserInstallDir" not in electron
+
+
+@pytest.mark.parametrize("installer_id", [None, "com.openjiuwen.mindagent.desktop"])
+def test_release_installation_id_for_each_packager(tmp_path, monkeypatch, capsys, installer_id):
+    from scripts.mindagent.prepare_release import main
+
+    release = json.loads((ROOT / "scripts/mindagent/desktop-release-plain.json").read_text(encoding="utf-8"))
+    if installer_id is not None:
+        release["installationId"] = installer_id
+    manifest = tmp_path / "release.json"
+    manifest.write_text(json.dumps(release), encoding="utf-8")
+    release_args = ["--release", str(manifest)]
+    monkeypatch.setattr(sys, "argv", ["prepare_release", str(tmp_path), str(tmp_path / "win"), *release_args])
+    main()
+    metadata = json.loads(capsys.readouterr().out)
+    if installer_id is None:
+        assert "installationId" not in metadata
+    else:
+        assert metadata["installationId"] == installer_id
+    monkeypatch.setattr(sys, "argv", [
+        "prepare_release", str(tmp_path), str(tmp_path / "mac"), *release_args, "--emit-shell",
+    ])
+    main()
+    assert f"installation_id={installer_id or 'com.workswarm.desktop'}" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.skipif(not (shutil.which("pwsh") or shutil.which("powershell")), reason="requires PowerShell")
+@pytest.mark.parametrize("overrides, expected", [
+    ({}, []),
+    ({"installationId": "com.openjiuwen.mindagent.desktop"}, ["/DBuildInstallerId=com.openjiuwen.mindagent.desktop"]),
+    ({"installationId": "invalid id"}, None),
+    ({"installationId": None}, None),
+])
+def test_windows_packager_passes_only_explicit_valid_installer_ids(tmp_path, overrides, expected):
+    source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
+    metadata_block = source[source.index("$ProductMetadata = $null"):source.index("[Console]::OutputEncoding")]
+    start = source.index("$IsccArguments = @(")
+    arguments_block = source[start:source.index("if ($DoSign)", start)]
+    metadata_file = tmp_path / "product.json"
+    metadata = {"name": "WorkSwarm", "windowsIcon": "logo.ico", **overrides}
+    metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
+    script = tmp_path / "installer-id.ps1"
+    script.write_text(
+        "param([string]$ProductMetadataFile)\n" + metadata_block + arguments_block +
+        "\n$IsccArguments -like '/DBuildInstallerId=*'\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [shutil.which("pwsh") or "powershell", "-NoProfile", "-File", str(script), str(metadata_file)],
+        capture_output=True, text=True, errors="replace", check=False,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "Invalid Windows installer ID" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == expected
 
 
 def test_electron_upgrade_replaces_stale_resources_and_matches_legacy_close_policy():

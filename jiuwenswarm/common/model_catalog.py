@@ -155,7 +155,10 @@ class ModelCatalog:
         model_config = entry.get("model_config_obj")
         if isinstance(model_config, dict) and isinstance(model_config.get("reasoning_level"), bool):
             model_config["reasoning_level"] = "on" if model_config["reasoning_level"] else "off"
-        expose_api_key = include_api_key and hit["source"] == "defaults" and not is_login_model(entry)
+        expose_api_key = (
+            include_api_key and hit["source"] == "defaults"
+            and not is_login_model(entry) and entry.get("imported_model") is not True
+        )
         client = entry.get("model_client_config") or {}
         # The edit dialog requires these strings even for an empty YAML model.
         # Normalize only the response; retain the original persisted values.
@@ -258,3 +261,41 @@ class ModelCatalog:
         # A malformed tree can contain the same selection through aliases. Keep
         # the public result deterministic and avoid duplicate delete warnings.
         return list(dict.fromkeys(refs))
+
+
+_MODEL_FIELDS = frozenset({
+    "alias", "context_window_tokens", "endpoint_profile", "imported_model", "is_agentos", "is_default", "is_free", "max_tokens",
+    "model_id", "model_name", "model_provider", "origin_index", "plan", "read_only", "reasoning_level",
+    "source", "temperature", "timeout", "vendor_key",
+})
+_GROUP_FIELDS = frozenset({
+    "model_group_id", "display_name", "enabled", "is_default", "strategy", "origin_index", "model_group_name",
+})
+_GROUP_ROUTE_FIELDS = frozenset({"route_id", "model_id", "enabled", "tpm", "rpm", "timeout"})
+
+
+def _public_scalars(row: dict, fields: frozenset[str]) -> dict:
+    return {key: value for key, value in row.items()
+            if key in fields and (value is None or isinstance(value, (str, int, float, bool)))}
+
+
+def display_models(payload: object) -> dict:
+    """Return the public fields of a catalog, excluding credentials and endpoints."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise ValueError("Invalid models.list response")
+    public = {
+        "models": [
+            _public_scalars(item, _MODEL_FIELDS)
+            for item in payload["models"] if isinstance(item, dict) and isinstance(item.get("model_name"), str)
+        ],
+        "active_model": payload.get("active_model") if isinstance(payload.get("active_model"), str) else "",
+    }
+    groups = payload.get("model_groups")
+    if isinstance(groups, list):
+        public["model_groups"] = [
+            {**_public_scalars(group, _GROUP_FIELDS), "routes": [
+                _public_scalars(route, _GROUP_ROUTE_FIELDS) for route in group["routes"] if isinstance(route, dict)
+            ]}
+            for group in groups if isinstance(group, dict) and isinstance(group.get("routes"), list)
+        ]
+    return public

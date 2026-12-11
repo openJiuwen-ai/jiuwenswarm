@@ -1,18 +1,29 @@
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
-import { useChatStore } from '../../stores/chatStore';
+import { createContext, useContext, useMemo, useState } from 'react';
+import { parseConversationKey, useChatStore } from '../../stores/chatStore';
+import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentGroupVisualIdentity } from '../../features/agentManagement/useAgentGroupAvatars';
 import { resolveAgentGroupMember } from '../../utils/agentGroupAvatars';
-import { resolveTeamMemberAvatar, type TeamMemberIdentity } from '../../utils/teamMemberAvatar';
+import { avatarForState, isTeamLeaderMember, memberAvatarProfile, resolveTeamMemberAvatar, type TeamMemberIdentity } from '../../utils/teamMemberAvatar';
+import { useAppearancePart } from '../../features/webui/react/appearanceBrand';
+import type { TeamAvatarState } from '../../features/webui/appearance/appearance';
+import { getMemberStatusKey } from '../teamArea/shared';
+
+export const TimelineLeaderAvatarState = createContext<TeamAvatarState | 'single' | null>(null);
 
 interface TeamMemberAvatarProps {
+  memberId?: string;
+  avatarRole?: 'team' | 'subagent' | 'host';
+  avatarState?: TeamAvatarState;
+  conversationId?: string;
   member?: string;
   className?: string;
   imageClassName?: string;
   alt?: string;
   avatarUrl?: string;
+  originalFace?: JSX.Element;
   /**
    * 显式指定成员身份，覆盖名册查询。给"上下文本身已经确定了身份、但成员未必在
    * 名册里"的场景用（如人类成员邀请卡——邀请指令只对 human_agent 存在），
@@ -27,19 +38,16 @@ interface TeamMemberAvatarProps {
  * 调用方手上只有 member_id，身份信息在名册里；在组件里订阅而不是让工具函数直接
  * 读 store，是为了名册更新时头像能跟着重渲染——成员刚建出来时 cli_agent 可能还没到。
  */
-function useTeamMemberIdentity(member?: string): TeamMemberIdentity | undefined {
+function useRosterMember(member?: string, conversationId?: string) {
   const activeSessionId = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
-  const teamMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamMembers);
-  const departedMembers = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDepartedMembers);
+  const teamMembers = useSessionStore((s) => s.runtimes[conversationId ?? activeSessionId ?? '']?.teamMembers);
+  const departedMembers = useSessionStore((s) => s.runtimes[conversationId ?? activeSessionId ?? '']?.teamDepartedMembers);
   return useMemo(() => {
     const id = member?.trim();
     if (!id) return undefined;
     // 离队成员做过的任务卡片仍要显示它的头像身份（CLI 品牌脸 / 专家等）。
-    const known =
-      teamMembers?.find((item) => item.member_id === id) ??
+    return teamMembers?.find((item) => item.member_id === id) ??
       departedMembers?.find((item) => item.member_id === id);
-    if (!known) return undefined;
-    return { role: known.role, mode: known.mode, cliAgent: known.cli_agent, agentTemplate: known.agent_template };
   }, [member, teamMembers, departedMembers]);
 }
 
@@ -50,11 +58,26 @@ function useTeamMemberIdentity(member?: string): TeamMemberIdentity | undefined 
 function useIsAgentGroupMember(
   member: string | undefined,
   identity: TeamMemberIdentity | undefined,
+  conversationId?: string,
 ): boolean {
   const activeSessionId = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
-  const groupId = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.agentGroupBinding ?? null);
+  const groupId = useSessionStore((s) => s.runtimes[conversationId ?? activeSessionId ?? '']?.agentGroupBinding ?? null);
   const group = useAgentGroupVisualIdentity(groupId);
   return resolveAgentGroupMember(group, { agentTemplate: identity?.agentTemplate, memberId: member?.trim() });
+}
+
+// Some reply rows carry only the leader role. Resolve its actual ID from the same team's data.
+export function TeamLeaderAvatar(props: Omit<TeamMemberAvatarProps, 'member' | 'memberId'>): JSX.Element {
+  const activeKey = useOrganizationConversationKey(useChatStore((s) => s.activeSessionId));
+  const key = props.conversationId ?? activeKey;
+  const { sessionId, teamId } = parseConversationKey(key);
+  const leaderId = useTeamSelectorStore((s) => s.runtimes[sessionId]?.teams
+    .find((team) => teamId ? team.team_id === teamId : team.is_owner)?.leader_id);
+  const rosterId = useSessionStore((s) => {
+    const members = s.runtimes[key]?.teamMembers;
+    return (members?.find((m) => m.role === 'leader') ?? members?.find((m) => isTeamLeaderMember(m.member_id)))?.member_id;
+  });
+  return <TeamMemberAvatar {...props} conversationId={key} member="team_leader" memberId={leaderId ?? rosterId} />;
 }
 
 export function TeamMemberAvatar({
@@ -63,19 +86,39 @@ export function TeamMemberAvatar({
   imageClassName,
   alt,
   avatarUrl,
+  memberId = member,
+  originalFace,
+  avatarRole = 'team',
+  avatarState,
+  conversationId,
   identity,
 }: TeamMemberAvatarProps): JSX.Element {
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string>();
-  const rosterIdentity = useTeamMemberIdentity(member);
-  const effectiveIdentity = identity ?? rosterIdentity;
-  const packageMember = useIsAgentGroupMember(member, effectiveIdentity);
+  const known = useRosterMember(memberId, conversationId);
+  const effectiveIdentity = identity ?? (known && {
+    role: known.role, mode: known.mode, cliAgent: known.cli_agent, agentTemplate: known.agent_template,
+  });
+  const packageMember = useIsAgentGroupMember(memberId, effectiveIdentity, conversationId);
   const avatar = resolveTeamMemberAvatar(
     member,
     packageMember ? { ...effectiveIdentity, packageMember: true } : effectiveIdentity,
   );
+  const leaderState = useContext(TimelineLeaderAvatarState);
+  const members = useAppearancePart('teamMemberAvatars');
+  const subagent = useAppearancePart('subagentAvatar');
+  const memberStatus = known && getMemberStatusKey(known);
+  const rosterState = memberStatus === 'running' || memberStatus === 'error' || memberStatus === 'restarting'
+    || memberStatus === 'dormant' || memberStatus === 'shutdown' ? memberStatus : 'default';
+  const inTeam = avatarRole === 'team' && leaderState !== 'single';
+  const profile = avatarRole === 'subagent' ? subagent : inTeam ? memberAvatarProfile(members, memberId, known?.role === 'leader' ? 'leader' : avatar.kind) : null;
+  const state =
+    inTeam && avatar.kind === 'leader' && leaderState ? leaderState : (avatarState ?? rosterState);
+  const themedSrc = avatarForState(profile, state);
   const defaultImageRadius = avatar.kind === 'user' ? 'rounded-xl' : 'rounded-2xl';
   const label = alt ?? `${member || 'Unknown'} avatar`;
   const customAvatar = avatarUrl && avatarUrl !== failedAvatarUrl ? avatarUrl : undefined;
+
+  if (!themedSrc && originalFace) return originalFace;
 
   const face = (
     <div
@@ -84,13 +127,13 @@ export function TeamMemberAvatar({
         'relative shrink-0 overflow-hidden rounded-xl bg-transparent',
         className
       )}
-      style={!customAvatar && avatar.backgroundColor ? { backgroundColor: avatar.backgroundColor } : undefined}
+      style={!customAvatar && !themedSrc && avatar.backgroundColor ? { backgroundColor: avatar.backgroundColor } : undefined}
       data-avatar-kind={avatar.kind}
     >
       <img
-        src={customAvatar ?? avatar.src}
+        src={themedSrc ?? customAvatar ?? avatar.src}
         alt={label}
-        onError={customAvatar ? () => setFailedAvatarUrl(customAvatar) : undefined}
+        onError={!themedSrc && customAvatar ? () => setFailedAvatarUrl(customAvatar) : undefined}
         data-testid="team-member-avatar-image"
         className={clsx(
           'h-full w-full object-cover',

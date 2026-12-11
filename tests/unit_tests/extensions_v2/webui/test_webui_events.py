@@ -391,6 +391,8 @@ async def test_valid_handler_can_replace_and_reply_and_old_revision_is_rejected(
 
 def test_component_event_catalog_excludes_deferred_features():
     assert len(COMPONENT_RULES) == 21
+    assert {"Modal", "Checkbox"}.isdisjoint(COMPONENT_RULES)
+    assert "ui.cancel" not in UPSTREAM_EVENTS
     assert {"Avatar", "FileTree", "FilePreview", "Dropdown"} <= COMPONENT_RULES.keys()
     assert {name for rule in COMPONENT_RULES.values() for name in rule.get("events", {})} <= UPSTREAM_EVENTS
 
@@ -483,7 +485,14 @@ def test_file_preview_accepts_plugin_supplied_content_and_rejects_bad_paths():
     })).ok
 
 
-_CASES = json.loads((Path(__file__).resolve().parents[4] / "jiuwenswarm/channels/web/frontend/tests/fixtures/webuiComponentCases.json").read_text(encoding="utf-8"))
+_FIXTURES = Path(__file__).resolve().parents[4] / "jiuwenswarm/channels/web/frontend/tests/fixtures"
+_CASES = json.loads((_FIXTURES / "webuiComponentCases.json").read_text(encoding="utf-8"))
+_BROWSER_EXTENSION_CASES = json.loads((_FIXTURES / "webuiBrowserExtensionCases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name,props", _BROWSER_EXTENSION_CASES["valid"])
+def test_browser_extension_only_declarations_are_rejected_by_agentserver(name, props):
+    assert not validate_root(RenderNode(name, props)).ok
 
 
 @pytest.mark.parametrize("name,props", _CASES["valid"])
@@ -496,7 +505,7 @@ def test_shared_browser_invalid_property_cases(name, props):
     assert validate_props(name, props) is not None
 
 
-_EVENT_CASES = json.loads((Path(__file__).resolve().parents[4] / "jiuwenswarm/channels/web/frontend/tests/fixtures/webuiEventCases.json").read_text(encoding="utf-8"))
+_EVENT_CASES = json.loads((_FIXTURES / "webuiEventCases.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", _EVENT_CASES)

@@ -48,7 +48,7 @@ function devicePrompt(origin, mediaTypes, locale, signal) {
   };
 }
 
-function registerMediaDevicePermissions({ window, app, dialog, getFrontendUrl }) {
+function registerMediaDevicePermissions({ window, getWindow = () => window, app, dialog, getFrontendUrl }) {
   const owner = window.webContents;
   const session = owner.session;
   const frameNames = new Map();
@@ -111,14 +111,14 @@ function registerMediaDevicePermissions({ window, app, dialog, getFrontendUrl })
         }]),
         new Promise(resolve => checkSignal.addEventListener('abort', () => resolve(false), { once: true })),
       ]);
-      const sameRequest = () => !controller.signal.aborted && !window.isDestroyed()
+      const sameRequest = () => !controller.signal.aborted && getWindow() && !getWindow().isDestroyed()
         && owner.mainFrame.frameToken === topToken
         && JSON.stringify(matchingMediaFrames(owner.mainFrame, frameNames, origin, requestingUrl))
           === JSON.stringify(frames);
       if (delegated !== true || !sameRequest()) return false;
 
       const { response } = await dialog.showMessageBox(
-        window,
+        getWindow(),
         devicePrompt(origin, mediaTypes, app.getLocale(), controller.signal),
       );
       return response === 1 && sameRequest();
@@ -147,7 +147,7 @@ function registerMediaDevicePermissions({ window, app, dialog, getFrontendUrl })
       reply(false);
       return;
     }
-    if (pending || window.isDestroyed()) {
+    if (pending || !getWindow() || getWindow().isDestroyed()) {
       reply(false);
       return;
     }

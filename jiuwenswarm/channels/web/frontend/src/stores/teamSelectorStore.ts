@@ -5,7 +5,8 @@
  */
 
 import { create } from 'zustand';
-import { webClient } from '../services/webClient';
+import { webRequest } from '../services/webClient';
+import { getWorkspaceContext } from '../services/nativeWorkspaceStorage';
 import { useChatStore } from './chatStore';
 import {
   clearOrganizationRequests, organizationProcessingRevision, reconcileOrganizationRequests,
@@ -188,6 +189,7 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
 
   fetchTeams: async (sessionId) => {
     if (!sessionId) return [];
+    const workspace = getWorkspaceContext();
     set((state) => ({
       runtimes: {
         ...state.runtimes,
@@ -197,11 +199,12 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
 
     try {
       const processingRevision = organizationProcessingRevision();
-      const response = await webClient.request<TeamListResponse>(
+      const response = await webRequest<TeamListResponse>(
         'team.list',
         { session_id: sessionId },
         { timeoutMs: 8000 }
       );
+      if (workspace !== getWorkspaceContext()) return [];
       const teams = Array.isArray(response?.teams) ? response.teams : [];
       const defaultTeamId = response?.default_team_id ?? null;
       if (isTeamOrganizationUiEnabled() && Array.isArray(response?.organization_requests)) {
@@ -230,6 +233,7 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
       });
       return teams;
     } catch (error) {
+      if (workspace !== getWorkspaceContext()) return [];
       set((state) => ({
         runtimes: {
           ...state.runtimes,
@@ -247,6 +251,7 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
 
   selectTeam: async (sessionId, teamId) => {
     if (!sessionId) return;
+    const workspace = getWorkspaceContext();
     set((state) => ({
       runtimes: {
         ...state.runtimes,
@@ -269,14 +274,15 @@ export const useTeamSelectorStore = create<TeamSelectorState>((set, get) => ({
       const {
         applyTeamSnapshotToSession,
       } = await import('./teamSliceApply');
+      if (workspace !== getWorkspaceContext() || get().runtimes[sessionId]?.selectedTeamId !== teamId) return;
       // Team projections live under separate keys; never clear the owner.
-      const snapshot = await webClient.request<TeamSnapshotPayload>(
+      const snapshot = await webRequest<TeamSnapshotPayload>(
         'team.snapshot',
         { session_id: sessionId, team_name: teamId },
         { timeoutMs: 8000 }
       );
       // A 的慢响应不能覆盖用户随后切换到的 B。
-      if (get().runtimes[sessionId]?.selectedTeamId !== teamId) return;
+      if (workspace !== getWorkspaceContext() || get().runtimes[sessionId]?.selectedTeamId !== teamId) return;
       applyTeamSnapshotToSession(sessionId, teamId, snapshot);
     } catch {
       // 拉不到快照时保留当前 Team 的空投影；不恢复上一个 Team 的数据。

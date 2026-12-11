@@ -91,6 +91,7 @@ export type RenderItem =
       workEndMs: number;
       isStarting: boolean;
       isLastTurn: boolean;
+      replyOutcome?: 'error' | 'cancelled' | 'question';
       hasWork: boolean;
       /** 时间行插在本轮内容顶部，接管了本轮顶部头像时为 true */
       showAvatar: boolean;
@@ -473,6 +474,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
   // 补数据，末项不会变化。进行中轮次仍锚定 user，避免流式追加时反复换 key。
   let summaryAnchorKey: string | null = null;
   let runningTurnAnchorKey: string | null = null;
+  let replyOutcome: 'error' | 'cancelled' | 'question' | undefined;
   // 时间行插入点：本轮首条 assistant 内容之前（视觉上位于头像下第一行）。
   let turnContentStart = 0;
   // 空窗轮（只有 user 消息、无任何活动）透传给下一轮的起点。
@@ -489,7 +491,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
     }
   };
   const flush = (isLastTurn: boolean) => {
-    const shouldShow = (isLastTurn && isProcessing) || hasActivity;
+    const shouldShow = (isLastTurn && isProcessing) || hasActivity || replyOutcome !== undefined;
     // 整段没有任何活动（goal 插队时「上一个提问」和「设目标」两条 user 消息紧挨着，中间
     // 空窗）：不出耗时条，起点先挂起，仅并入下一轮「设目标」消息开启的轮次（见 user 消息
     // 分支），否则那一轮从首次思考才开始算，耗时显示成 0s。
@@ -512,6 +514,7 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
         workEndMs: Number.isFinite(workEndMs) ? workEndMs : endMs,
         isStarting,
         isLastTurn,
+        ...(replyOutcome ? { replyOutcome } : {}),
         hasWork,
         showAvatar: false,
       };
@@ -543,12 +546,15 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
     hasWork = false;
     summaryAnchorKey = null;
     runningTurnAnchorKey = null;
+    replyOutcome = undefined;
   };
 
   for (const item of items) {
     if (item.type === 'message' && item.message.role === 'user') {
       flush(false);
       turnId += 1;
+      if (item.message.inputOutcome === 'stopped') replyOutcome = 'cancelled';
+      if (item.message.inputOutcome === 'failed') replyOutcome = 'error';
       if (!item.message.supplementalInput) executionTurnId = turnId;
       if (!item.message.supplementalInput) isStarting = item.message.isTimestampPending === true;
       // 空窗起点仅并入「设目标」消息开启的轮次：goal 插队时上一提问与设目标同属一次
@@ -589,6 +595,10 @@ function insertTurnSummaries(items: RenderItem[], isProcessing: boolean): Render
       }
     } else if (item.type === 'message') {
       hasActivity = true;
+      if (replyOutcome !== 'cancelled') {
+        if (item.message.turnError) replyOutcome = 'error';
+        else if (item.message.unansweredQuestion && !replyOutcome) replyOutcome = 'question';
+      }
       // timestamp：首包/落盘时间（排序用）；completedAt：chat.final 收尾（live 流式合并时才有）
       acc(toTimestampMs(item.message.timestamp), true);
       acc(toTimestampMs(item.message.completedAt), true);

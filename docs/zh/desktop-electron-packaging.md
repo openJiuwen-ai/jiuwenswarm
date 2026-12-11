@@ -48,6 +48,24 @@
 一个实例占用全部四个端口，实例 index 偏移 = index × 1000。
 Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整组可用才用。
 
+### 客户版应用图标与启动画面
+
+要制作品牌版，在对应平台运行产品构建入口。发布清单示例和构建机要求见 [MindAgent 打包说明](../../scripts/mindagent/README.md)。
+
+```bash
+bash scripts/mindagent/build-macos.sh /path/to/jiuwenclaw-extensions /path/to/new-delivery
+```
+
+```powershell
+.\scripts\mindagent\build-windows.ps1 -ExtensionsDirectory C:\path\jiuwenclaw-extensions -DeliveryDirectory C:\path\new-delivery
+```
+
+1. 构建器按清单验证品牌 ZIP 的版本和 SHA-256，用其中的名称和图标生成对应平台的应用，将启动画面和双语描述放入应用的 `resources/app/webui-launch/`。Plain 清单使用原版素材。
+2. macOS 将应用从 DMG 拖到「应用程序」，Windows 运行安装器。安装和首次启动都无需部署插件。
+3. 要使用插件提供的工作台外观、登录页或原生服务，在「我的扩展」里安装并启用相应 ZIP。已有工作区保留其安装记录。若工作区为空，Electron 显示打包时确定的启动画面，然后打开普通工作台。
+
+品牌版指定自己的安装标识。Plain 省略标识，Windows 安装器沿用原版 AppId。打包不改变工作区路径。两款应用共用同一数据目录时，完全退出一个再打开另一个。
+
 ## 3. Electron 打包（Windows）
 
 入口：`scripts/build-electron-exe.ps1`（macOS 对应 `build-electron-exe.sh`）。

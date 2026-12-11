@@ -1,4 +1,15 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "The workspace extensions could not be loaded.",
+    "packageInUse": "A workspace extension is in use. The change is pending on this page.",
+    "entryFailed": "The workspace entry plugin could not start. The local workspace is open.",
+    "actionFailed": "The extension could not complete this action.",
+    "retry": "Retry",
+    "sourceUnavailable": "{{source}} is unavailable. Retry",
+    "nativeService": "Service connection",
+    "serviceDisconnected": "This service is disconnected",
+    "serviceFilesUnavailable": "This service does not expose its files"
+  },
   "pluginReplacement": {
     "title": "Plugin already exists",
     "message": "Local plugin {{id}} (version {{localVersion}}) already exists. Replace it with marketplace version {{hubVersion}}? Local changes will be overwritten.",
@@ -2639,6 +2650,16 @@
     "taskFullDuplexStarting": "Starting Full-duplex conversation",
     "taskFullDuplexStop": "Stop Full-duplex conversation and screen sharing",
     "modelSelector": {
+      "localSource": "Local",
+      "remoteSource": "Remote",
+      "differentLocation": "Unavailable for this chat",
+      "offline": "Disconnected",
+      "unsupported": "Unavailable for local chats",
+      "remoteUnavailableLabel": "Remote model unavailable",
+      "catalogFailed": "Could not load models",
+      "retryCatalog": "Retry loading models for {{source}}",
+      "catalogPending": "Loading models…",
+      "remoteUnavailable": "The remote model is unavailable. Reconnect or select another model.",
       "tooltip": "Switch the model used for chat",
       "configuredGroups": "Model groups",
       "followGroupDefault": "Follow group default",

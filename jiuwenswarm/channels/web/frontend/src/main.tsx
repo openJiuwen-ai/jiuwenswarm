@@ -22,6 +22,11 @@ import './styles/themes/default/light.css'
 import './index.css'
 import './features/a2ui/a2ui.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
+import { WebUIExtensionRoot } from './features/webuiExtensionsV2/WebUIExtensionRoot';
+import { readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
+import type { PrepareEntryServices } from './features/webuiExtensionsV2/entryServices';
+import { activateNativeWorkspace, releaseNativeWorkspace } from './features/webuiExtensionsV2/releaseNativeWorkspace';
+import { nativeConnections, webClient } from './services/webClient';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -57,6 +62,10 @@ function resolveOpenSourceSettingsRequest(request: SettingsRequest): SettingsReq
   return request
 }
 
+function subscribePublicationChanged(listener: () => void): () => void {
+  return webClient.on('webui.publication.changed', listener);
+}
+
 const runnerQuery = new URLSearchParams(window.location.search)
 const presentationWindow = runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
 if (presentationWindow) {
@@ -71,9 +80,18 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
   ? runnerQuery.get('job_id')?.trim() || null
   : null
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
-
+let extensionStartup: WebUIStartup | null = null;
+try {
+  extensionStartup = readWebUIStartup(document);
+} catch (error) {
+  console.error('WebUI startup descriptor could not be read', error);
+}
 // Login and export runners have no startup gate to take over the first-paint layer.
 if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) document.getElementById('workswarm-neutral')?.remove()
+// Entries that declare native services bind their connections before the workspace is activated.
+const prepareEntryServices: PrepareEntryServices = (...args) => nativeConnections.prepare(...args, {
+  activate: activateNativeWorkspace, release: releaseNativeWorkspace,
+})
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <A2UIProvider onAction={handleA2UIAction}>
@@ -87,14 +105,17 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     ) : enterpriseLogin ? (
       <UserLoginPage />
     ) : (
-      <WebUIAppRoot>
-        <EnterpriseEntry>
-          <App
-            settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
-            resolveSettingsRequest={resolveOpenSourceSettingsRequest}
-          />
-        </EnterpriseEntry>
-      </WebUIAppRoot>
+      <WebUIExtensionRoot startup={extensionStartup} subscribePublicationChanged={subscribePublicationChanged}
+        prepareEntryServices={prepareEntryServices}>
+        <WebUIAppRoot>
+          <EnterpriseEntry>
+            <App
+              settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
+              resolveSettingsRequest={resolveOpenSourceSettingsRequest}
+            />
+          </EnterpriseEntry>
+        </WebUIAppRoot>
+      </WebUIExtensionRoot>
     )}
     <SkillPackInstallPlanHost />
   </A2UIProvider>,

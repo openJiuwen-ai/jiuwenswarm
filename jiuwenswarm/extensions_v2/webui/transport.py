@@ -77,18 +77,29 @@ class RenderTransport:
         self, connection_id: str, session_id: str, package_ids: list[str],
     ) -> bool:
         """Notify exactly the browser that previously declared ready ownership."""
+        return await self._notify(
+            connection_id, "extensions.v2.installed", session_id=session_id,
+            payload={"package_ids": package_ids, "session_id": session_id},
+        )
+
+    async def notify_publication_changed(self, connection_id: str) -> bool:
+        """Signal that the browser's shared WebUI publication has changed."""
+        return await self._notify(connection_id, "webui.publication.changed")
+
+    async def _notify(
+        self, connection_id: str, event_type: str, *, session_id: str = "", payload: dict[str, Any] | None = None,
+    ) -> bool:
         message = {
             "request_id": f"extension-changed-{uuid.uuid4().hex[:12]}",
             "channel_id": self._channel_id,
             "session_id": session_id,
             "metadata": {"ws_id": connection_id},
-            "payload": {"event_type": "extensions.v2.installed", "package_ids": package_ids,
-                        "session_id": session_id},
+            "payload": {"event_type": event_type, **(payload or {})},
         }
         try:
             return bool(await self._resolve_push().send_push(message))
         except Exception:  # noqa: BLE001 - UI notification does not undo installation
-            logger.warning("[WebUI] package installation notification failed")
+            logger.warning("[WebUI] %s notification failed", event_type)
             return False
 
     def _resolve_push(self) -> PushTransport:

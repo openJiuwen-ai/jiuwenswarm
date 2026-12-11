@@ -3,7 +3,7 @@
  * 补充目录声明的默认值并生成路径 key。返回新对象，不修改输入。
  */
 
-import type { WebUICatalog, WebUIComponentRule, WebUIPropRule } from '../catalog/types.ts';
+import type { WebUICatalog, WebUIComponentRule, WebUIPropRule, WebUISlotRule } from '../catalog/types.ts';
 import type { WebUINormalizedAction, WebUINormalizedNode } from '../contracts/normalized.ts';
 import { protocolOk, protocolReject, type WebUIProtocolResult } from '../contracts/results.ts';
 import type { WebUILimits } from './limits.ts';
@@ -13,6 +13,32 @@ import { validateFormStructure } from './formStructure.ts';
 
 /** 只能作为整棵渲染树根、不能嵌套的组件。 */
 export const ROOT_ONLY_COMPONENTS: readonly string[] = ['Panel', 'Iframe', 'MediaSurface', 'ApplicationSurface'];
+
+/** Explain why a normalized tree cannot be rendered at this slot. */
+export function slotRootError(slot: WebUISlotRule | undefined, component: string): string | undefined {
+  if (slot?.declarationOnly) return `${slot.id} does not render content`;
+  const allowed = slot?.rootComponents ?? [];
+  if (allowed.includes(component)) return;
+  if (slot?.strictRoot) return `${slot.id} requires one of: ${allowed.join(', ')}`;
+  if (ROOT_ONLY_COMPONENTS.includes(component)) {
+    return `${component} is only allowed in slots that accept it as the render root`;
+  }
+}
+
+/** Apply the same tree and slot rules to a decoded WS frame and a page render request. */
+export function normalizeSlotTree(
+  root: unknown,
+  catalog: WebUICatalog,
+  limits: WebUILimits,
+  slotId: string,
+  validateRoot?: (tree: WebUINormalizedNode) => string | undefined,
+  localViewStyles = false,
+): { result: WebUIProtocolResult<NormalizedTreeResult>; rootRejected?: true } {
+  const result = normalizeTree(root, catalog, limits, localViewStyles);
+  if (!result.ok) return { result };
+  const error = validateRoot?.(result.value.tree) ?? slotRootError(catalog.getSlot(slotId), result.value.tree.component);
+  return error ? { result: protocolReject('SCHEMA_ERROR', error), rootRejected: true } : { result };
+}
 
 const actionArgRule: WebUIPropRule = {
   kind: 'lazy',
@@ -33,14 +59,16 @@ interface WalkContext {
   catalog: WebUICatalog;
   limits: WebUILimits;
   nodes: number;
+  localViewStyles: boolean;
 }
 
 export function normalizeTree(
   root: unknown,
   catalog: WebUICatalog,
   limits: WebUILimits,
+  localViewStyles = false,
 ): WebUIProtocolResult<NormalizedTreeResult> {
-  const context: WalkContext = { catalog, limits, nodes: 0 };
+  const context: WalkContext = { catalog, limits, nodes: 0, localViewStyles };
   const result = normalizeNode(root, '0', 1, context);
   if (!result.ok) {
     return result;
@@ -67,13 +95,18 @@ function normalizeNode(
   if (!isRecord(raw)) {
     return protocolReject('SCHEMA_ERROR', 'node must be an object');
   }
-  if (Object.keys(raw).some((name) => !['component', 'props', 'children', 'events'].includes(name))) {
+  if (Object.keys(raw).some((name) => !(context.localViewStyles && name === 'part')
+    && !['component', 'props', 'children', 'events'].includes(name))) {
     return protocolReject('SCHEMA_ERROR', 'unknown node field; use events to declare actions');
   }
 
   const component = readNonEmptyString(raw.component);
   if (!component) {
     return protocolReject('SCHEMA_ERROR', 'node.component is required');
+  }
+  if (raw.part !== undefined && (typeof raw.part !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(raw.part)
+    || !['Box', 'Text', 'Image', 'Modal', 'Form', 'Form.Item', 'Input', 'Button', 'Checkbox', 'Icon'].includes(component))) {
+    return protocolReject('SCHEMA_ERROR', 'invalid local view style part');
   }
   const rule = context.catalog.getComponent(component);
   if (!rule) {
@@ -150,6 +183,7 @@ function normalizeNode(
     key,
     component,
     props: props.value,
+    ...(typeof raw.part === 'string' ? { part: raw.part } : {}),
     children: children.value,
     events,
     contentGroups,

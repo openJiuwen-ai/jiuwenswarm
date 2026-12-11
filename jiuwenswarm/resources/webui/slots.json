@@ -1,0 +1,22 @@
+[
+  { "id": "conversation.input.above", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": {} },
+  { "id": "conversation.input.below", "display": "list", "scopes": ["session", "draft"], "maxVisible": 2, "agentServer": {} },
+  { "id": "conversation.input.footer.actions", "display": "list", "scopes": ["draft"], "maxVisible": 3 },
+  { "id": "conversation.panel.right", "display": "list", "scopes": ["session"], "rootComponents": ["Panel", "Iframe"], "strictRoot": true, "rerender": "keep-mounted", "agentServer": {} },
+  { "id": "application.menu", "display": "list", "scopes": ["application"], "agentServer": {} },
+  { "id": "application.menu.main", "display": "single", "scopes": ["application"], "rootComponents": ["Iframe"], "rerender": "keep-mounted", "agentServer": {} },
+  { "id": "task.function", "display": "list", "scopes": ["application"], "agentServer": {} },
+  { "id": "task.function.main", "display": "single", "scopes": ["application"], "rootComponents": ["Iframe"], "rerender": "keep-mounted", "agentServer": {} },
+  { "id": "application.settings", "display": "list", "scopes": ["session", "application"], "agentServer": {} },
+  { "id": "application.entry", "display": "single", "scopes": ["application"], "agentServer": {} },
+  { "id": "application.sidebar.footer", "display": "list", "scopes": ["application"], "maxVisible": 3, "agentServer": { "limitToVisible": true } },
+  { "id": "application.presentation", "display": "list", "scopes": ["application"], "rootComponents": ["ApplicationSurface"], "strictRoot": true, "rerender": "keep-mounted" },
+  { "id": "application.background", "display": "single", "scopes": ["application"], "rootComponents": ["MediaSurface"], "strictRoot": true, "rerender": "keep-mounted" },
+  { "id": "application.splash", "display": "single", "scopes": ["application"], "rootComponents": ["MediaSurface"], "strictRoot": true },
+  { "id": "application.appearance", "display": "list", "scopes": ["application"], "declarationOnly": true },
+  { "id": "conversation.session.content.after", "display": "list", "scopes": ["session"], "agentServer": {} },
+  { "id": "conversation.turn.footer.actions", "display": "list", "scopes": ["session"], "agentServer": {} },
+  { "id": "conversation.header.title.after", "display": "list", "scopes": ["session"], "maxVisible": 2, "agentServer": { "limitToVisible": true } },
+  { "id": "conversation.header.actions", "display": "list", "scopes": ["session"], "maxVisible": 3, "agentServer": { "limitToVisible": true } },
+  { "id": "message.assistant.meta", "display": "list", "scopes": ["session"], "agentServer": {} }
+]

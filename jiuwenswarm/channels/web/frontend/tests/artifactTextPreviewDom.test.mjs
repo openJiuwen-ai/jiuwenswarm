@@ -6,7 +6,7 @@ import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { JSDOM } from 'jsdom';
 
-import { FilePreview } from '../node_modules/.cache/artifact-text-preview/FilePreview.js';
+import { FilePreview, getSessionFileTransport } from '../node_modules/.cache/artifact-text-preview/FilePreview.js';
 
 // "# EUR/CNY " + GBK bytes of "交易策略报告" -> what a bash heredoc produced on zh-CN Windows.
 const GBK_REPORT = Uint8Array.from([
@@ -146,6 +146,7 @@ for (const kind of ['text', 'image']) {
           I18nextProvider,
           { i18n: createI18n() },
           createElement(FilePreview, {
+            sessionKey: 'work:web_abc',
             artifact: {
               id: `signed-${kind}`,
               name: kind === 'image' ? 'report.png' : 'report.txt',
@@ -172,3 +173,44 @@ for (const kind of ['text', 'image']) {
     }
   });
 }
+
+test('the mounted artifact requests its owning session and displays the upstream result', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' });
+  const restoreGlobals = installGlobals({
+    Event: dom.window.Event, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node,
+    IS_REACT_ACT_ENVIRONMENT: true, document: dom.window.document, navigator: dom.window.navigator,
+    window: dom.window, localStorage: dom.window.localStorage,
+  });
+  const transport = await getSessionFileTransport();
+  const original = transport.fileRequest;
+  const calls = [];
+  const signedQuery = '?token=%2Fa%2Fb';
+  const container = dom.window.document.querySelector('#root');
+  let root;
+  try {
+    transport.fileRequest = async (sessionKey, path, options) => {
+      calls.push([sessionKey, path, options.cache]);
+      return sessionKey.startsWith('work:') ? new Response('work file')
+        : new Response('upstream file permission denied', { status: 403 });
+    };
+    root = createRoot(container);
+    for (const sessionKey of ['work:web_abc', 'other:web_abc']) {
+      await act(async () => root.render(createElement(I18nextProvider, { i18n: createI18n() }, createElement(FilePreview, {
+        sessionKey, artifact: { id: 'same', name: 'report.txt', downloadUrl: '/custom/files/report' + signedQuery },
+      }))));
+      await settle();
+      const target = sessionKey.startsWith('work:') ? 'artifact-text-preview' : 'artifact-preview-notice';
+      assert.equal(container.querySelector(`[data-testid="${target}"]`)?.textContent,
+        target === 'artifact-text-preview' ? 'work file' : 'Preview failed');
+    }
+    assert.deepEqual(calls, [
+      ['work:web_abc', '/custom/files/report' + signedQuery, 'no-store'],
+      ['other:web_abc', '/custom/files/report' + signedQuery, 'no-store'],
+    ]);
+  } finally {
+    transport.fileRequest = original;
+    if (root) await act(async () => root.unmount());
+    restoreGlobals();
+    dom.window.close();
+  }
+});
