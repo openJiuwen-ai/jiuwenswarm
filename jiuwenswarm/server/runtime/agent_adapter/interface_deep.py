@@ -22892,18 +22892,27 @@ class JiuWenSwarmDeepAdapter:
         """Register / unregister ExternalMemoryRail based on config.
 
         External memory is mode-independent — configured once and active in
-        the merged agent mode. `_external_memory_rail_registered` dedups
-        repeated calls from `_update_agent_rails()`.
+        every request mode. The mounting decision comes from the memory engine
+        policy (`memory.engine`), not from the request mode: gating it on
+        `supported_memory_session()` skipped registration for agent sessions,
+        so a configured external provider never saw a request there, although
+        the built-in memory plugin is installed in exactly those sessions.
+        The built-in plugin keeps its own default-mount rule
+        (`memory_plugin_selected_by_default`), so `memory.engine=external` now
+        mounts both it and this rail; making the external engine exclusive is a
+        separate change. `mode` is kept for call-site compatibility and no
+        longer takes part in the decision.
+        `_external_memory_rail_registered` dedups repeated calls from
+        `_update_agent_rails()`.
         Not part of `_get_current_agent_rails()`, so it is not torn down on
         config hot-reload (preserves prefetch cache + circuit breaker state).
         """
         from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
             is_external_memory_enabled,
         )
-        from jiuwenswarm.agents.harness.common.memory.plugin import supported_memory_session
 
         config = get_config()
-        if not supported_memory_session({"mode": mode}) and is_external_memory_enabled(config) and not getattr(
+        if is_external_memory_enabled(config) and not getattr(
             self, "_eternal_conversation_enabled", False
         ):
             if self._external_memory_rail_registered:
