@@ -5,7 +5,7 @@ import { isEnterprise } from '../../edition';
 import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
 import { Input } from '../ui/Input/Input';
 import { FormPageLayout } from './FormPageLayout';
-import { mergeHeadersForSubmit, splitEnvForEdit, splitHeadersForEdit } from './mcpFormEnvRefs';
+import { mergeHeadersForSubmit, splitEnvForEdit, splitHeadersForEdit, toEnvPlaceholder } from './mcpFormEnvRefs';
 
 type RemoteTransport = 'streamable-http' | 'sse';
 type McpConfigType = 'stdio' | RemoteTransport;
@@ -349,8 +349,11 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
     setFieldErrors({});
 
     const stdioEnv: Record<string, string> = Object.fromEntries(env.filter((r) => r.key).map((r) => [r.key, r.value]));
+    // 与标头链路口径一致（评审 NT-12229-R2-001）：传递 key 同样过 toEnvPlaceholder——
+    // 合法变量名照旧存 `NAME=${NAME}`；非法名（如 MY-VAR）不再盲目包装（后端 \w+
+    // 占位符正则匹配不上、永不替换），按字面值存储，用户可见可诊断。
     for (const row of envPassthrough) {
-      if (row.key) stdioEnv[row.key] = `\${${row.key}}`;
+      if (row.key) stdioEnv[row.key] = toEnvPlaceholder(row.key);
     }
 
     // #7062/#7342：环境变量引用必须以字面量 `${VAR}` 存储——后端 resolve_placeholders 连接时

@@ -118,6 +118,8 @@ export interface SplitEnvForEdit {
  * 回填侧：把 stdio env 拆回「环境变量」与「环境变量传递」两路输入。
  * 提交时环境变量传递存成 `NAME=${NAME}`（见 RegisterMcpPage.handleSubmit），
  * 因此仅当值恰好是 `${键名}` 时判定为传递项，避免误吞用户手填的 `${OTHER}` 引用。
+ * 非法变量名的传递 key 提交侧按字面值存储（不包装），回填时落「环境变量」直填区，
+ * 可见可编辑、往返稳定（评审 NT-12229-R2-001）。
  */
 export function splitEnvForEdit(env: Record<string, string>): SplitEnvForEdit {
   const out: SplitEnvForEdit = { direct: {}, passthrough: [] };

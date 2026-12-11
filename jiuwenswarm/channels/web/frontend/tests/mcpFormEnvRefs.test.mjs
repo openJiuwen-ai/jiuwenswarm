@@ -136,6 +136,18 @@ test('env name charset aligns with backend \\w+ (Unicode-aware)', () => {
   assert.equal(bearerEnvNameFromHeaderValue('Bearer ${MY-TOKEN}'), null);
 });
 
+test('env passthrough submit wraps only valid names (review NT-12229-R2-001)', () => {
+  // RegisterMcpPage.handleSubmit 提交侧对每个 passthrough key 应用 toEnvPlaceholder。
+  const submit = (keys) => Object.fromEntries(keys.map((key) => [key, toEnvPlaceholder(key)]));
+  const stored = submit(['TOKEN', 'MY-VAR']);
+  assert.deepEqual(stored, { TOKEN: '${TOKEN}', 'MY-VAR': 'MY-VAR' });
+  const split = splitEnvForEdit(stored);
+  assert.deepEqual(split.passthrough, ['TOKEN']);
+  // 非法名落环境变量直填区，值可见可诊断；按直填行原样再提交，往返稳定。
+  assert.deepEqual(split.direct, { 'MY-VAR': 'MY-VAR' });
+  assert.deepEqual(submit(split.passthrough), { TOKEN: '${TOKEN}' });
+});
+
 test('invalid env names store as literals and stay stable across round-trip', () => {
   const first = mergeHeadersForSubmit([], [{ key: 'X-Key', value: 'MY-VAR' }], '');
   assert.deepEqual(first, { 'X-Key': 'MY-VAR' });
