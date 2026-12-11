@@ -9837,10 +9837,132 @@ def test_workflow_updated_to_team_events_agent_completed_changes_member_status()
     assert "team.task.completed" in types
     status_changed = next(e for e in out if e["event"]["type"] == "team.member.status_changed")
     assert status_changed["event"]["member_id"] == "run-1:researcher-1"
-    assert status_changed["event"]["new_status"] == "completed"
-    assert status_changed["event"]["old_status"] == "running"
+    assert status_changed["event"]["new_status"] == "idle"
+    assert status_changed["event"]["old_status"] == "busy"
     # already spawned -> no second spawn
     assert "team.member.spawned" not in types
+
+
+def test_workflow_updated_to_team_events_paused_agent_stays_busy_then_resume_keeps_busy():
+    """A paused swarmflow agent stays busy (suspended, not idle) and resuming
+    back to running does not emit a redundant status_changed (issue #7956).
+
+    The pause state is conveyed by the task event (progress_frozen), not the
+    member status: the member remains ``busy`` throughout because its work is
+    suspended, not finished. Only a transition that changes the mapped member
+    status (e.g. completed → idle) emits a status_changed.
+    """
+    seen_phase, seen_agent, spawned = {}, {}, set()
+    # Phase running, agent running → spawn as busy, no status_changed
+    out0 = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "running",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    spawned_event = next(e for e in out0 if e["event"]["type"] == "team.member.spawned")
+    assert spawned_event["event"]["status"] == "busy"
+    assert not any(e["event"]["type"] == "team.member.status_changed" for e in out0)
+
+    # Phase paused, agent paused → no member status_changed (busy→busy),
+    # only a task.paused event with progress_frozen=True.
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "paused",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "paused"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    member_events = [e for e in out if e["event_type"] == "team.member"]
+    assert not any(
+        e["event"]["type"] == "team.member.status_changed" for e in member_events
+    ), "paused agent should not emit a member status_changed (stays busy)"
+    task_events = [e for e in out if e["event_type"] == "team.task"]
+    assert task_events, "paused phase should emit a team.task event"
+    assert task_events[0]["event"]["type"] == "team.task.paused"
+    assert task_events[0]["event"]["status"] == "in_progress"
+    assert task_events[0]["event"]["progress_frozen"] is True
+
+    # Phase running again, agent running → no member status_changed (busy→busy),
+    # task thaws (progress_frozen=False).
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "running",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    assert not any(
+        e["event"]["type"] == "team.member.status_changed" for e in out
+    ), "resumed agent should not emit a member status_changed (stays busy)"
+    resume_task_events = [e for e in out if e["event_type"] == "team.task"]
+    assert resume_task_events, "resumed phase should emit a team.task event"
+    assert resume_task_events[0]["event"]["type"] == "team.task.claimed"
+    assert resume_task_events[0]["event"]["status"] == "in_progress"
+    assert resume_task_events[0]["event"]["progress_frozen"] is False
+
+
+def test_workflow_updated_to_team_events_failed_agent_maps_to_error():
+    """A failed swarmflow agent maps to member status ``error`` so the roster
+    shows a red dot, not ``idle`` (issue #7956 review)."""
+    seen_phase, seen_agent, spawned = {}, {}, set()
+    # Spawn as running first.
+    team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "exec-1",
+                    "name": "execution",
+                    "status": "running",
+                    "agents": [{"id": "coder-1", "name": "coder", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    # Agent fails → status_changed with new_status="error".
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "exec-1",
+                    "name": "execution",
+                    "status": "failed",
+                    "agents": [{"id": "coder-1", "name": "coder", "status": "failed"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    status_changed = next(
+        e for e in out if e["event"]["type"] == "team.member.status_changed"
+    )
+    assert status_changed["event"]["new_status"] == "error"
+    assert status_changed["event"]["old_status"] == "busy"
 
 
 def test_workflow_updated_to_team_events_first_sight_terminal_spawns_then_status():
