@@ -137,3 +137,12 @@ class ChatSendParams(TypedDict, total=False):
 
     cron: NotRequired[dict]
     """定时任务信息（由 Gateway cron scheduler 注入）。"""
+
+    metadata: NotRequired[dict]
+    """客户端随 chat.send 携带的请求级元数据（web 前端 useWebSocket 的
+    chat.send 构造点按会话注入）。
+
+    当前消费面：mcp_app_contexts 单键（MCP App 状态回流，ui/update-model-context
+    快照），经读取座 turn_metadata_with_mcp_app_context 提取并入 turn metadata，
+    其余键零外溢（迁移边界，见 mcp_app_context.py 读取座 docstring）。
+    """
