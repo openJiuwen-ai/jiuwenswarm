@@ -262,6 +262,133 @@ def _resolve_model_client_authorization(
         return None
 
 
+class ModelCredentialMissingError(RuntimeError):
+    """Raised before the HTTP call when a MaaS model has no credential at all.
+
+    A Huawei MaaS model is addressed with the placeholder ``api_key``
+    ``huawei-maas-session``; the real credential must come from the request- or
+    config-level ``custom_headers`` or the request-scoped task env overlay. If
+    none of them carries an ``Authorization``, sending the request would reach
+    the gateway without a credential and come back as an unattributable
+    401/APIG.0303. The guard fails here instead, before any HTTP call.
+
+    Attributes mirror the WARN fields so callers can classify without parsing
+    the message (a structured ``chat.error`` code mapping is a follow-up).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        model: str = "",
+        host: str = "",
+        request_id: str = "",
+        session_id: str = "",
+        purpose: str = "chat",
+        overlay_bound: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.model = model
+        self.host = host
+        self.request_id = request_id
+        self.session_id = session_id
+        self.purpose = purpose
+        self.overlay_bound = overlay_bound
+        self.placeholder_key = True
+
+
+def _current_request_id() -> str:
+    """Best-effort request id from the agent-core observability context."""
+    try:
+        from openjiuwen.extensions.observability.span_context import (
+            get_current_request_id,
+        )
+
+        return str(get_current_request_id() or "")
+    except Exception:  # noqa: BLE001 - best-effort observability lookup
+        return ""
+
+
+def _header_authorization(headers: Any) -> tuple[str, str] | None:
+    return _extract_authorization_header(headers if isinstance(headers, dict) else None)
+
+
+def _guard_missing_maas_credential(
+    client: Any,
+    kwargs: dict,
+    *,
+    api_base: str,
+    model_name: str,
+) -> None:
+    """Fail before the HTTP call when a MaaS placeholder model has no auth.
+
+    Only the Huawei MaaS convention (``api_key == huawei-maas-session``) is
+    guarded: real third-party API keys are sent by the SDK as ``Bearer`` and
+    ``OpenAIAccount`` resolves an OAuth token per request, so neither should be
+    treated as missing. A config-level ``Authorization`` snapshot (the model
+    build merges tip ``default_headers``) is accepted as-is; its staleness is a
+    separate concern handled by the credential-snapshot refresh.
+    """
+    mcc = getattr(client, "model_client_config", None)
+    if mcc is None:
+        return
+    api_key = str(getattr(mcc, "api_key", "") or "").strip()
+    if api_key != _HUAWEI_MAAS_PLACEHOLDER_API_KEY:
+        return
+    if _header_authorization(kwargs.get("custom_headers")):
+        return
+    if _header_authorization(getattr(mcc, "custom_headers", None)):
+        return
+
+    from jiuwenswarm.common.local_env_config import (
+        is_task_env_overlay_bound,
+        read_default_headers,
+    )
+
+    overlay_bound = bool(is_task_env_overlay_bound())
+    overlay_auth: tuple[str, str] | None = None
+    if overlay_bound:
+        try:
+            overlay_auth = _header_authorization(read_default_headers())
+        except Exception:
+            logger.debug(
+                "[MODEL_CRED_MISSING] task env overlay inspection failed",
+                exc_info=True,
+            )
+    if overlay_auth:
+        return
+
+    request_id = _current_request_id()
+    session_id = str(kwargs.get("session_id") or "").strip()
+    purpose = _resolve_model_http_purpose(kwargs)
+    host = (urlsplit(api_base).hostname or "") if api_base else ""
+    logger.warning(
+        "[MODEL_CRED_MISSING] model=%s host=%s request_id=%s session_id=%s "
+        "overlay_bound=%s placeholder_key=%s purpose=%s; refusing to call the "
+        "model gateway without Authorization",
+        model_name or "-",
+        host or "-",
+        request_id or "-",
+        session_id or "-",
+        overlay_bound,
+        True,
+        purpose,
+    )
+    raise ModelCredentialMissingError(
+        "Huawei MaaS credential missing: api_key is the "
+        "huawei-maas-session placeholder, no Authorization in request/config "
+        "custom_headers, and the task env overlay is "
+        f"{'bound without Authorization' if overlay_bound else 'unbound'}. "
+        "Refusing to call the model gateway.",
+        model=model_name or "",
+        host=host or "",
+        request_id=request_id,
+        session_id=session_id,
+        purpose=purpose,
+        overlay_bound=overlay_bound,
+    )
+
+
 def apply_openai_auth_header_patch() -> None:
     """Keep intentional ``Authorization`` on LLM client headers (Huawei MaaS Basic).
 
@@ -966,10 +1093,18 @@ def _resolve_model_http_purpose(kwargs: dict) -> str:
 async def _trigger_before_model_http(client: Any, kwargs: dict) -> None:
     mcc = getattr(client, "model_client_config", None)
     mc = getattr(client, "model_config", None)
+    api_base = str(getattr(mcc, "api_base", "") or "")
+    model_name = str(getattr(mc, "model_name", "") or "")
     await apply_model_http_hook(
-        api_base=str(getattr(mcc, "api_base", "") or ""),
-        model_name=str(getattr(mc, "model_name", "") or ""),
+        api_base=api_base,
+        model_name=model_name,
         kwargs=kwargs,
+    )
+    _guard_missing_maas_credential(
+        client,
+        kwargs,
+        api_base=api_base,
+        model_name=model_name,
     )
 
 
