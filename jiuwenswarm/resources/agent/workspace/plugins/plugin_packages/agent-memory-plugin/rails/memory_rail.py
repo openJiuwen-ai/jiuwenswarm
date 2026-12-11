@@ -25,6 +25,16 @@ def _work_lifecycle(base: type, unified_prompt: bool = False) -> type:
         _unified_memory_prompt = unified_prompt
         _closed = False
 
+        async def prepare_provider(self) -> None:
+            # Discarding an unused slot must never run end-of-session extraction.
+            if not self._available or self._initialized or self._session_end_extract:
+                return
+            await self._provider.initialize(
+                user_id=self._user_id, scope_id=self._scope_id,
+                agent_id=self._agent_id, session_id=self._session_id,
+            )
+            self._initialized = True
+
         async def before_model_call(self, ctx: Any) -> None:
             if not unified_prompt and self._initialized and self._available:
                 builder = self.system_prompt_builder
@@ -159,6 +169,9 @@ class _DocumentMemoryClose:
 def _code_lifecycle(base: type, unified_prompt: bool = False) -> type:
     class CodePluginMemoryRail(_DocumentMemoryClose, base):
         _unified_memory_prompt = unified_prompt
+
+        async def prepare_provider(self) -> None:
+            await self._initialize()
 
     return CodePluginMemoryRail
 

@@ -97,12 +97,11 @@ async def test_persist_session_is_create_identity_but_not_warm_key() -> None:
         "project_dir": "",
         "work_mode": "work",
         "is_swarm": False,
-        "prewarm_eligible": True,
         "create_token": "stable-token",
     }
 
     first = await manager.claim_prewarmed_session(**params, persist_session=True)
-    second = await manager.claim_prewarmed_session(**params, persist_session=True)
+    second = await manager.claim_prewarmed_session(**params, persist_session=True, prewarm_eligible=False)
 
     assert first is second
     assert warm_pool.claim_calls == 1
@@ -307,6 +306,43 @@ async def test_explicit_prewarm_keeps_default_web_slot_kernel_only(monkeypatch, 
         await _wait_until(lambda: bool(pool._slots))
         agent.prepare_kernel.assert_awaited_once_with(mode="agent")
         assert agent.prepared == []
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_full_pool_claims_prepared_work_code_and_normal(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from agent_gateway.common.work_mode import DEFAULT_PROJECT_ID_CODE, DEFAULT_PROJECT_ID_WORK
+
+    monkeypatch.delenv("JIUWENSWARM_AGENT_PREWARM", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_NORMAL_PREWARM_CHANNEL", "bench")
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.get_agent_sessions_dir", lambda: tmp_path)
+    project = SimpleNamespace(project_id="evaluation", project_dir=str(tmp_path), work_mode="code", hidden=False)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.agent_warm_pool.project_store.list_projects", lambda **_: [project])
+
+    agent = _FakeRootAgent()
+    agent.prepare_kernel = pytest.fail
+    manager = _FakeManager(agent)
+    pool = AgentWarmPool(manager, default_web_work=True, full_sessions=True,
+                         max_ready_slots=3, background_cooldown_seconds=0)
+    work = pool.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_WORK, project_dir=None, work_mode="work")
+    code = pool.make_key(channel_id="web", project_id=DEFAULT_PROJECT_ID_CODE, project_dir=None, work_mode="code")
+    normal = pool.make_key(channel_id="bench", project_id=project.project_id, project_dir=project.project_dir,
+                           work_mode="code", mode="normal")
+    projectless = pool.make_key(channel_id="bench", project_id="", project_dir=None, work_mode="work", mode="normal")
+
+    try:
+        await pool.sync(["web"], config={})
+        await _wait_until(lambda: len(pool._slots) == 3)
+        claims = [await pool.claim(key) for key in (work, code, normal)]
+        assert all(claim.prewarm_hit for claim in claims)
+        assert [claim.session_id for claim in claims] == agent.prepared[:3]
+        assert [call["mode"] for call in manager.get_agent_calls[:3]] == ["agent", "code", "normal"]
+        assert [call["sub_mode"] for call in manager.get_agent_calls[:3]] == [None, "normal", None]
+        assert (await pool.claim(projectless)).prewarm_status == "bypassed"
+        await _wait_until(lambda: len(pool._slots) == 3)
+        assert pool._slots[normal].session_id != claims[-1].session_id
     finally:
         await pool.close()
 

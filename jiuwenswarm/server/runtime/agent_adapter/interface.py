@@ -2318,7 +2318,8 @@ class JiuWenSwarm:
         speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter_mode = NORMAL_MODE if is_normal_mode(mode) else "code" if mode.startswith("code") else "agent"
+        adapter = self._ensure_adapter(mode=adapter_mode)
         prepare = getattr(adapter, "prepare_session", None)
         if not callable(prepare):
             raise RuntimeError("active adapter does not support session prewarming")

@@ -2202,7 +2202,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             kwargs["code_graph_retrieval_interface"] = flags.retrieval_interface
         return kwargs
 
-    async def _sync_code_graph(self, config_base: dict[str, Any]) -> None:
+    async def _sync_code_graph(self, config_base: dict[str, Any], *, workspace: str | None = None) -> None:
         """Apply the original rail after develop's tool/skill reload, then warm it."""
         flags = self._code_graph_flags(config_base)
         if not flags.enabled:
@@ -2215,7 +2215,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         from openjiuwen.core.retrieval.code_graph.manager import get_code_graph_manager
         from openjiuwen.harness.rails.code_graph_profile_rail import CodeGraphProfileRail
 
-        root = getattr(self, "_runtime_workspace_dir", None) or self._project_dir or self._workspace_dir
+        root = workspace or getattr(self, "_runtime_workspace_dir", None) or self._project_dir or self._workspace_dir
         settings = (flags, root, deepcopy(config_base.get("code_graph")))
         changed = settings != self._code_graph_settings
         cfg = self._build_code_graph_config(config_base)
@@ -3051,6 +3051,24 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         return rails_list
 
     # ─── Runtime config ──────────────────────────
+
+    async def _prepare_speculative_rails(
+        self, session_id: str, mode: str, project_dir: str | None,
+    ) -> None:
+        await super()._prepare_speculative_rails(session_id, mode, project_dir)
+        if not project_dir:
+            return
+        for rail in (self._agent_md_prompt_rail, self._project_memory_rail):
+            if rail is not None:
+                try:
+                    await asyncio.to_thread(rail.preload_project, project_dir)
+                except (OSError, ValueError):
+                    logger.debug("Optional project Rail prewarm failed: session_id=%s", session_id, exc_info=True)
+        if not is_eval_mode():
+            try:
+                await self._sync_code_graph(self._active_code_config(), workspace=project_dir)
+            except Exception:
+                logger.debug("Optional Code Graph prewarm failed: session_id=%s", session_id, exc_info=True)
 
     async def _update_runtime_config(self, runtime_config: "JiuWenSwarmDeepAdapter._RuntimeConfig") -> None:
         """Code 模式 runtime config: ProjectMemoryRail 语言同步 + rail 模式切换."""

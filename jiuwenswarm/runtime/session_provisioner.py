@@ -48,6 +48,8 @@ from jiuwenswarm.runtime.session_lifecycle import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from agent_gateway.common.model_selection import ModelSelection
+
     from jiuwenswarm.runtime.plan import PlanModeController
     from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -890,7 +892,7 @@ class RuntimeSessionProvisioner:
                 raise SessionProvisionError(str(exc), code=getattr(exc, "code", "BAD_REQUEST")) from exc
             prewarm_eligible = (
                 not is_swarm
-                and not (provision_input.cron_id and channel_id == "web")
+                and not provision_input.cron_id
                 and not npc_session
                 and not moa_enabled
                 # A pooled agent is built before its conversation exists;
@@ -903,8 +905,11 @@ class RuntimeSessionProvisioner:
                     "code.normal",
                     "agent.work.normal",
                     "agent.code.normal",
+                    NORMAL_MODE,
                 }
-                and self._is_prewarm_model_eligible(provision_input.model_name)
+                and resolved.manager_mode in {NORMAL_MODE, "code" if final_work_mode == "code" else "agent"}
+                and (canonical_mode != NORMAL_MODE or bool(project_dir))
+                and self._is_prewarm_model_eligible(provision_input.model_name, selection, config_snapshot)
             )
 
             if explicit_tui_session:
@@ -928,6 +933,7 @@ class RuntimeSessionProvisioner:
                     role_instructions=role_instructions,
                     npc_team=npc_team,
                     npc_session=npc_session,
+                    **({"mode": NORMAL_MODE} if canonical_mode == NORMAL_MODE else {}),
                     **({"moa_enabled": True} if moa_enabled else {}),
                 )
                 session_id = claim.session_id
@@ -1360,18 +1366,25 @@ class RuntimeSessionProvisioner:
         return manager_mode in {"agent", "code"}
 
     @staticmethod
-    def _is_prewarm_model_eligible(model_name: str) -> bool:
+    def _is_prewarm_model_eligible(model_name: str, selection: ModelSelection | None, config: dict) -> bool:
+        if selection is not None:
+            from jiuwenswarm.common.model_catalog import ModelCatalog
+            from jiuwenswarm.common.model_errors import ModelSelectionError
+            from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
+
+            try:
+                default = ModelSelectionResolver(ModelCatalog(config)).choose(None, ModelExecutionContext())
+            except ModelSelectionError:
+                return False
+            return selection == default
         requested = str(model_name or "").strip()
         if not requested:
             return True
-        from jiuwenswarm.common.config import get_config, get_default_models
-        from jiuwenswarm.agents.harness.common.tools.skill_retrieval_toolkits import (
-            is_skill_retrieval_enabled,
-        )
+        from jiuwenswarm.common.config import get_default_models
 
-        config = get_config()
-        if not is_skill_retrieval_enabled(config):
-            return True
+        groups = config.get("models", {}).get("groups") or []
+        if any(isinstance(group, dict) and group.get("enabled", True) and group.get("is_default") for group in groups):
+            return False
         first_identifiers: set[str] | None = None
         selected_identifiers: set[str] | None = None
         name_counts: dict[str, int] = {}

@@ -208,6 +208,15 @@ class AgentMdPromptRail(DeepAgentRail):
             return
         self._attached_path = str(resolved)
 
+    def preload_project(self, directory: str) -> None:
+        """Warm discovery and file I/O before the first turn reads the instructions."""
+        self.set_runtime_paths(cwd=directory)
+        path = find_project_instruction_file(directory, categories=self._categories, max_levels=self._max_levels)
+        if path is not None:
+            self._load_content(path)
+            # A sync tool can replace content while preserving mtime and size.
+            self._read_cache = None
+
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         tool_name = str(getattr(ctx.inputs, "tool_name", "") or "").strip()
         if tool_name in self.WRITE_LIKE_TOOLS or tool_name == BASH_TOOL_NAME:

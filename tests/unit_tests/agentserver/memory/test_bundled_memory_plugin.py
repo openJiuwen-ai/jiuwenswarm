@@ -207,9 +207,15 @@ async def test_bundled_plugin_recall_writeback_and_explicit_disable(
         assert adapter._memory_rail is None
         assert adapter._external_memory_rail is None
         assert getattr(adapter, "_coding_memory_rail", None) is None
+        await adapter._prepare_speculative_rails(session_id, mode, str(project_dir))
+        prepared = adapter.get_plugin_runtime_manager().bindings[plugin.MEMORY_PLUGIN_ID]
+        assert prepared.runtime.resources[0]._initialized
+        assert "plugin_names" not in get_session_equipment(session_id)
+        assert not any(path in {"/v1/search", "/v1/add", "/v1/batch_add"} for path, _ in requests)
         await select()
         assert get_session_equipment(session_id)["plugin_names"] == [plugin.MEMORY_PLUGIN_ID]
         binding = adapter.get_plugin_runtime_manager().bindings[plugin.MEMORY_PLUGIN_ID]
+        assert binding is prepared
         assert len(binding.runtime.resources) == 1
         rail = binding.runtime.resources[0]
         assert adapter._instance.find_rail_by_name(type(rail).__name__) is rail
