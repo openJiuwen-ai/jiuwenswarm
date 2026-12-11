@@ -1035,6 +1035,18 @@ def _resolve_artifact_dir(path: str) -> str:
     return resolved
 
 
+def _permissions_sessions_dir_for_request(request: AgentRequest) -> Path:
+    """解析当前请求所属租户的会话根，供授权模式读取与持久化共用。"""
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
+    return resolve_tenant_sessions_dir(
+        workspace_key,
+        service_id=service_id,
+        agent_id=agent_id,
+    )
+
+
 def _is_prepare_tracked_chat(request: AgentRequest | None) -> bool:
     return (
         getattr(request, "channel_id", None) == "officeclaw"
@@ -10075,6 +10087,21 @@ class JiuWenSwarmDeepAdapter:
                     exc_info=True,
                 )
 
+    def _permission_sessions_dir(self) -> Path:
+        """按适配器所属租户解析授权根，不依赖工具协程的 ContextVar 继承。
+
+        ``_user_workspace_dir`` 是该租户 Agent 的根目录；个人版目录还含服务 /
+        Agent 命名空间，直接取该根下的会话目录，不按固定租户散列重算路径。
+        """
+        tenant_root = getattr(self, "_user_workspace_dir", None)
+        if tenant_root is not None:
+            return Path(tenant_root) / "agent" / "sessions"
+        return resolve_tenant_sessions_dir(
+            getattr(self, "_workspace_key", "default"),
+            service_id=getattr(self, "_env_service_id", "default"),
+            agent_id=getattr(self, "_env_agent_id", "default"),
+        )
+
     @staticmethod
     def _permission_rail_factory() -> Any | None:
         """Optional rail class/factory; None → default SkillAuthorization/PermissionInterrupt rail."""
@@ -10099,6 +10126,8 @@ class JiuWenSwarmDeepAdapter:
                 model_name=model_name,
                 permission_config=self._agent_permissions_body,
                 resolve_workspace_dir=self._permission_workspace_dir,
+                # 该路径仅负责授权模式，不读 ContextVar，也不保存单次 session_id。
+                resolve_sessions_dir=self._permission_sessions_dir,
                 persist_target_agent_id_provider=self._permissions_persist_target,
                 rail_factory=self._permission_rail_factory(),
                 group_id=dims.get("group_id"),
@@ -17348,7 +17377,10 @@ class JiuWenSwarmDeepAdapter:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
             token_perm = setup_permission_context(request)
-            token_perm_sid = setup_permissions_session_scope(session_id)
+            token_perm_sid = setup_permissions_session_scope(
+                session_id,
+                sessions_root=_permissions_sessions_dir_for_request(request),
+            )
             self._remember_permission_routing(request=request)
             if not is_enterprise():
                 self._refresh_standard_agent_permissions_body(request)
@@ -18749,7 +18781,10 @@ class JiuWenSwarmDeepAdapter:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
             token_perm = setup_permission_context(request)
-            token_perm_sid = setup_permissions_session_scope(session_id)
+            token_perm_sid = setup_permissions_session_scope(
+                session_id,
+                sessions_root=_permissions_sessions_dir_for_request(request),
+            )
             self._remember_permission_routing(request=request)
             if not is_enterprise():
                 self._refresh_standard_agent_permissions_body(request)

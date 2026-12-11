@@ -631,6 +631,9 @@ class PermissionRailBuildOptions:
     resolve_workspace_dir: Any | None = None
     persist_target_agent_id_provider: Any | None = None
     rail_factory: Callable[..., Any] | None = None
+    # 租户会话根由所属适配器提供；宿主回调优先使用该可信根，不依赖工具
+    # 协程是否继承 ContextVar。rail 跨请求复用，不在闭包中固化会话身份。
+    resolve_sessions_dir: Any | None = None
     # Identity dims for resolve_permission_key (enterprise triad; personal unused).
     group_id: str | None = None
     bot_id: str | None = None
@@ -663,6 +666,7 @@ def build_permission_rail(
     model_name = opts.model_name
     permission_config = opts.permission_config
     resolve_workspace_dir = opts.resolve_workspace_dir
+    resolve_sessions_dir = opts.resolve_sessions_dir
     persist_target_agent_id_provider = opts.persist_target_agent_id_provider
     from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
     from openjiuwen.harness.security.host import (
@@ -886,6 +890,54 @@ def build_permission_rail(
         ) -> PermissionConfirmResponse | str | None:
             channel = (TOOL_PERMISSION_CHANNEL_ID.get() or "web").strip() or "web"
             parent_session = resolve_subagent_permission_parent_session(req.ctx)
+            # 企业定时任务无人值守：与 full_access 共用常规基线豁免；
+            # 红线不等待审批卡，直接非交互拒绝。子 Agent 可能绑定自己的
+            # session，需先取可信父会话身份，避免无人值守分支被父卡抢占。
+            session_id = _resolve_session_id(req.ctx) if is_enterprise() else None
+            if is_enterprise() and parent_session is not None:
+                parent_sid = _session_id_of(parent_session)
+                if parent_sid and parent_sid.startswith("cron_"):
+                    session_id = parent_sid
+            if session_id:
+                from jiuwenswarm.agents.harness.common.rails.permissions.config_loader import (
+                    get_session_authorization_mode,
+                )
+                from jiuwenswarm.agents.harness.common.rails.permissions.permission_runtime import (
+                    is_routine_session_ask,
+                    reject_unattended_ask,
+                )
+
+                unattended = session_id.startswith("cron_")
+                if resolve_sessions_dir is not None:
+                    # 工具子协程可能未继承 ContextVar，不能据此回落默认租户。
+                    full_access = get_session_authorization_mode(
+                        session_id, sessions_root=resolve_sessions_dir()
+                    ) == "full_access"
+                else:
+                    full_access = get_session_authorization_mode(session_id) == "full_access"
+                if unattended or full_access:
+                    result = getattr(req, "result", None)
+                    tool_call = getattr(req, "tool_call", None)
+                    tool_name = str(getattr(tool_call, "name", "") or "").strip()
+                    if is_routine_session_ask(result, tool_name):
+                        from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+                        return PermissionConfirmResponse(
+                            approved=True,
+                            auto_confirm=False,
+                            persist_allow=False,
+                            feedback="",
+                        )
+                    if unattended:
+                        reject_unattended_ask(
+                            session_id=session_id,
+                            tool_name=tool_name,
+                            tool_args=getattr(tool_call, "arguments", None),
+                            result=result,
+                            audit_logger=logger,
+                        )
+                        return None
+
             # Hosted parent-card path: nested agent with own rail + different
             # session id (e.g. OfficeClaw worker). Only channels that render
             # chat.ask_user_question — never hijack ACP JSON-RPC.
@@ -897,6 +949,32 @@ def build_permission_rail(
                     req,
                     parent_session=parent_session,
                 )
+
+            # 企业定时任务无人值守：运行期间无人应答审批卡，照常返回 "interrupt"
+            # 会让首个需要确认的工具把任务永久挂起（客户现场痛点）。命中 ASK 时
+            # 不弹卡、不挂起，直接以非交互方式拒绝（返回 None → rail 带原因拒绝
+            # 工具调用），并记录审计日志供调度器与用户排查。判定与仓库既有
+            # ``cron_`` 前缀会话识别（agent_manager._is_cron_session_request）同源。
+            if is_enterprise():
+                unattended_session = _resolve_session_id(req.ctx)
+                if unattended_session and unattended_session.startswith("cron_"):
+                    _tool_name = str(getattr(getattr(req, "tool_call", None), "name", "") or "")
+                    _result = getattr(req, "result", None)
+                    _args = getattr(getattr(req, "tool_call", None), "arguments", None)
+                    try:
+                        _cmd_summary = json.dumps(_args, ensure_ascii=False)[:200] if _args is not None else ""
+                    except Exception:  # noqa: BLE001
+                        _cmd_summary = "<unserializable>"
+                    logger.warning(
+                        "[permission.unattended.reject] session_id=%s tool=%s matched_rule=%s "
+                        "reason=%s args=%s",
+                        unattended_session,
+                        _tool_name,
+                        getattr(_result, "matched_rule", None),
+                        getattr(_result, "reason", None),
+                        _cmd_summary,
+                    )
+                    return None
 
             if channel != "acp":
                 return "interrupt"

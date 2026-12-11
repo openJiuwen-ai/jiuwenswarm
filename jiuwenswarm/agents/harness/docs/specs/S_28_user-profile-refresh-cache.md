@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 类型 | spec |
-| 编号 / slug | S_27 / user-profile-refresh-cache |
+| 编号 / slug | S_28 / user-profile-refresh-cache |
 | 关联模块 | `common/rails/office_ace_user_profile/` |
 | 最近一次修订日期 | 2026-12-09 |
 | 关联 feature | [F_04](../features/F_04_harness-turn-overhead.md)（限时等待）；缺陷记录见 [B_18](../bugfix/B_18_user-profile-repeated-fetch.md) |
