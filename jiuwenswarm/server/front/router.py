@@ -179,6 +179,12 @@ class MethodRouter:
         request: AgentRequest,
         send_lock: Any,
     ) -> None:
+        if request.channel_id == "acp":
+            from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+            from jiuwenswarm.server.handlers.acp_session import resolve_native_acp_request
+
+            with bind_control_tenant(request):
+                request = await asyncio.to_thread(resolve_native_acp_request, request)
         route = "control" if is_control_method(request) else "execution"
         started = time.monotonic()
         outcome = "returned"

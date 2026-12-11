@@ -149,7 +149,8 @@ async def test_native_uses_session_cwd_and_forwards_gateway_usage(tmp_path, alia
 
 
 @pytest.mark.asyncio
-async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", [False, True])
+async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkeypatch, code: bool):
     from types import SimpleNamespace
 
     from jiuwenswarm.acp.session_mcp import MCP_CALL_METHOD, MCP_TOOLS_PARAM
@@ -251,7 +252,11 @@ async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkey
                 await client.communicate()
 
     async def first_client(rpc):
-        session = (await rpc("session/new", {"cwd": str(cwd), "mcpServers": servers}))["result"]
+        params = {"cwd": str(cwd), "mcpServers": servers}
+        if code:
+            params["_meta"] = {ACP_SESSION_EXTENSION: {"workMode": "code"}}
+        session = (await rpc("session/new", params))["result"]
+        assert bool(session.get("_meta")) is code
         sid = session["sessionId"]
         assert session["models"] == {
             "currentModelId": "primary#0",
@@ -292,6 +297,7 @@ async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkey
         assert missing["error"]["code"] == -32002
         result = (await rpc("session/load", {**load, "mcpServers": servers}))["result"]
         assert result["sessionId"] == session_id
+        assert bool(result.get("_meta")) is code
         assert result["models"]["currentModelId"] == "secondary#1"
         prompt = await rpc("session/prompt", {
             "sessionId": session_id,
@@ -313,6 +319,7 @@ async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkey
         session_metadata.remove_session_metadata_cache(session_id)
         stored = session_metadata.get_session_metadata(session_id, cache_bust=True)
         assert stored["persist_session"] is True
+        assert stored["work_mode"] == ("code" if code else "work")
         assert stored["model"] == "secondary#1"
         second_pid = await run_client(url, second_client)
 
@@ -333,3 +340,38 @@ async def test_native_load_in_a_second_process_and_switch_model(tmp_path, monkey
     assert response[ACP_SESSION_EXTENSION]["error"] == {
         "code": -32002, "message": "Session not found or expired",
     }
+
+
+@pytest.mark.parametrize("method", ["chat.send", "chat.interrupt"])
+def test_code_session_routes_past_gateway_alias(tmp_path, monkeypatch, method: str) -> None:
+    from dataclasses import replace
+
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.handlers import acp_session
+
+    sid = "acp_" + "a" * 32
+    stored = {
+        "user_id": "owner", "channel_id": "acp", "client_app": "jiuwenswarm-acp",
+        "work_mode": "code", "project_dir": str(tmp_path),
+    }
+
+    def load_metadata(session_id: str, *, cache_bust: bool, enable_writeback: bool) -> dict:
+        assert session_id == sid
+        return stored
+
+    monkeypatch.setattr(acp_session, "get_session_metadata", load_metadata)
+    request = AgentRequest(
+        request_id="request", channel_id="acp", user_id="owner",
+        session_id="legacy-alias", req_method=ReqMethod(method),
+        params={"cwd": "/incorrect", "mode": "agent.work.normal"},
+        metadata={"acp_original_session_id": sid},
+    )
+    routed = acp_session.resolve_native_acp_request(request)
+    assert routed.session_id == sid
+    assert routed.params["cwd"] == str(tmp_path)
+    assert routed.params["mode"] == "agent.code.normal"
+    mismatched = replace(request, user_id="someone-else")
+    assert acp_session.resolve_native_acp_request(mismatched) is mismatched
+    stored["work_mode"] = "work"
+    assert acp_session.resolve_native_acp_request(request) is request

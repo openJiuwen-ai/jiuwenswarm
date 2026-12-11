@@ -149,6 +149,8 @@ python -m jiuwenswarm.app
 
 如果 AgentServer 声明支持 `loadSession`，新的 ACP 进程可以使用原会话 ID 和工作目录继续会话。可以发送一条后续聊天消息，或在测试事项的评论中 @ 同一个智能体来验证连接。
 
+Gateway 声明支持 Code 会话时，Multica 以单智能体 Code 模式新建会话，通过工作目录中的 `AGENTS.md` 交付运行时简报。恢复会话时沿用创建时保存的模式。
+
 ## 返回导航
 
 - [返回文档首页](../README.md)
