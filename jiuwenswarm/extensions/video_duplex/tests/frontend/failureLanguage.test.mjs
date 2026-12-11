@@ -52,6 +52,19 @@ test('known device, configuration and startup causes produce actionable bilingua
   await i18n.changeLanguage('zh');
 });
 
+test('terminal connection errors show the cause and how to reconnect in both languages', async () => {
+  const state = new DuplexFailureState();
+  state.transition('connection','ready');
+  const failure = state.failure('connection','socket_closed',{status:429,message:'Private rate limit detail'});
+  for (const [language, expected] of [['zh', /断开.*重新开启语音对话/], ['en', /closed.*Start voice conversation again/]]) {
+    await i18n.changeLanguage(language);
+    const summary = formatDuplexFailure(failure,i18n.t.bind(i18n));
+    assert.match(summary,expected);
+    assert.doesNotMatch(summary,/Private rate limit detail/);
+  }
+  await i18n.changeLanguage('zh');
+});
+
 test('terminal task failure is distinguished from an ambiguous control request', async () => {
   for (const language of ['zh','en']) {
     await i18n.changeLanguage(language);

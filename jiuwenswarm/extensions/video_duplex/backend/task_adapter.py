@@ -957,8 +957,8 @@ class VideoSearchManager:
     async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if realtime_provider() not in {"qwen_omni", "doubao"}:
-                raise ValueError("Qwen Omni Realtime is not the active provider")
+            if realtime_provider() not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
+                raise ValueError("No supported realtime provider is active")
             return await execute_qwen_rpc(self, ws, params, ToolExecutionContext(owner, scope))
 
         await self._respond(ws, req_id, run, trace={

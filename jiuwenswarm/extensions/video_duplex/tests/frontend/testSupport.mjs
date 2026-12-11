@@ -77,3 +77,29 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (result.error) throw result.error;
   process.exit(result.status ?? 1);
 }
+
+/** Exercise the public connection port without reaching into transport-private fields. */
+export function connectTestProtocol(protocol, sent, callbacks = {}, options = {}) {
+  const previousWindow = globalThis.window;
+  let socket;
+  globalThis.window = { ...previousWindow, setTimeout, clearTimeout };
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+    send(raw) { sent.push(JSON.parse(raw)); }
+    close() { this.readyState = 3; }
+  };
+  try {
+    const opening = protocol.connect({ url: 'ws://example.test/realtime',
+      session: { inputRate: 16000, outputRate: 24000 }, ...options }, {
+      onReady() {}, onEvent() {}, onError() {}, onClosed() {}, onDiagnostic() {}, ...callbacks,
+    });
+    socket.onopen();
+    socket.onmessage({data: JSON.stringify({type:'session.created'})});
+    sent.length = 0;
+    return {socket, opening};
+  } finally {
+    globalThis.window = previousWindow;
+  }
+}

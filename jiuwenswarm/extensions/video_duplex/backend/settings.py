@@ -134,6 +134,9 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
             raise ValueError(f"setting {key!r} must be a string")
         normalized[key] = value.strip()
 
+    model_id = normalized.get("realtime_model_id")
+    if model_id:
+        normalized["video_live_provider"] = _selected_model(model_id)["connection"]["provider"]
     provider = normalized.get("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     if provider not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
         raise ValueError("video_live_provider must be qwen_omni, doubao or vllm_omni_ws")
@@ -150,9 +153,6 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
 
 def update_settings(values: Mapping[str, Any], *, clear_secrets: bool = False) -> None:
     normalized = _validated_values(values)
-    model_id = normalized.get("realtime_model_id")
-    if model_id:
-        _selected_model(model_id)
     provider = normalized.pop("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
     updates = {
         "VIDEO_REALTIME_PROVIDER": provider,
