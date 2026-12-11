@@ -850,16 +850,14 @@ class AgentManager:
     async def initialize(
         self, channel_id: str = "", extra_config: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """初始化 AgentManager.
-
-        对于 ACP 通道，创建 agent 并返回 capabilities。
+        """Negotiate channel capabilities and ensure the default ACP agent exists.
 
         Args:
-            channel_id: 通道 ID
-            extra_config: 额外配置（如 protocol_version, client_capabilities）
+            channel_id: Channel being initialized.
+            extra_config: Handshake metadata, including client capabilities.
 
         Returns:
-            对于 ACP 通道，返回 capabilities；对于其他通道，返回 None
+            Server capabilities for ACP, or None for another channel.
         """
         channel_key = _normalize_channel_id(channel_id)
         if channel_key == "acp":
@@ -869,18 +867,9 @@ class AgentManager:
                 if isinstance(client_capabilities, dict):
                     self._client_capabilities_by_channel["acp"] = dict(client_capabilities)
 
-            if "acp" in self.agents:
-                logger.info("[AgentManager] Resetting ACP agent")
-                for agent in self.agents.get("acp", {}).values():
-                    if hasattr(agent, "cleanup"):
-                        try:
-                            await agent.cleanup()
-                        except Exception as e:
-                            logger.warning("[AgentManager] ACP agent cleanup failed: %s", e)
-                del self.agents["acp"]
-
-            config = _build_acp_agent_config(extra_config)
-            await self._create_agent("acp", "code", config)
+            # ACP clients can initialize again to load an existing session.
+            # Session agents belong to the runtime, not to the connection.
+            await self.get_agent("acp", "code")
 
             return ACP_DEFAULT_CAPABILITIES.copy()
         return None

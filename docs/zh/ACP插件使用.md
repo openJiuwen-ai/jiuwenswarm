@@ -147,6 +147,8 @@ python -m jiuwenswarm.app
 3. 使用支持 `jiuwenswarm` Provider 的 Multica 版本。将 `jiuwenswarm-acp` 加入 daemon 的 PATH，或将 `MULTICA_JIUWENSWARM_PATH` 设为该命令的绝对路径，然后重启 daemon。
 4. 为 Multica Agent 绑定自动发现的 JiuwenSwarm 运行时，分配一个带仓库检出的测试事项，确认 Agent 能修改该仓库中的文件。
 
+如果 AgentServer 声明支持 `loadSession`，新的 ACP 进程可以使用原会话 ID 和工作目录继续会话。可以发送一条后续聊天消息，或在测试事项的评论中 @ 同一个智能体来验证连接。
+
 ## 返回导航
 
 - [返回文档首页](../README.md)
