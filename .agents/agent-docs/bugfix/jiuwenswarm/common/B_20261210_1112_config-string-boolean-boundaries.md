@@ -66,7 +66,7 @@ files:
 
 ## 回归证据与适用范围
 
-候选版本：`upstream/develop@deb47a288` 工作区上的修复。
+0.2.11 回移基线：`upstream/releases/0.2.11@9d240e4c5`。
 
 定向测试：
 
@@ -75,22 +75,17 @@ tests/unit_tests/common/test_config_string_boolean_boundaries.py
 43 passed
 
 tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
-tests/unit_tests/agentserver/mcp/test_mcp_servers_merge.py
-tests/unit_tests/common/test_mcp_config_yaml.py
-tests/unit_tests/common/test_config_string_boolean_boundaries.py
-77 passed
-
-tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
-tests/unit_tests/agentserver/mcp/test_mcp_servers_merge.py
 tests/unit_tests/agentserver/memory/test_external_memory_builder.py
 tests/unit_tests/agentserver/test_session_swarmflow_config.py
-104 passed
+97 passed
 
 tests/unit_tests/test_config.py
 tests/unit_tests/common/test_hooks_config.py
-tests/unit_tests/common/test_config_string_boolean_boundaries.py -k "coerce or subagent or sandbox_token or normalize_model_entry or hooks or string_boolean"
-93 passed, 177 deselected
+tests/unit_tests/common/test_config_string_boolean_boundaries.py
+269 passed, 1 deselected
 ```
+
+其中 `test_fresh_workspace_init_does_not_create_logs_in_working_directory` 在 Windows 非交互 pytest 环境中因初始化确认读取 stdin 得到 EOF 被排除；该用例不在本次配置布尔改动路径内。
 
 新增覆盖：
 
