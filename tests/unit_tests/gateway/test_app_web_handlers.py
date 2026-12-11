@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import json
+import logging
 import os
 import sys
 import threading
@@ -3414,7 +3415,18 @@ def test_config_panel_flatten_treats_string_false_as_disabled():
     assert flat["skill_retrieval_enabled"] == "false"
     assert flat["swarmflow_enabled"] == "false"
     assert flat["swarmflow_worktree"] == "false"
-    assert flat["team_1_enable_permissions"] == "false"
+    assert flat["team_0_enable_permissions"] == "false"
+
+
+def test_config_panel_flatten_warns_on_unrecognized_boolean(caplog):
+    raw = {"modes": {"team": {"alpha_team": {"enable_permissions": "ture"}}}}
+
+    with caplog.at_level(logging.WARNING):
+        flat = _flatten_modes_team_for_config_panel(raw)
+
+    assert flat["team_0_enable_permissions"] == "false"
+    assert "team_0_enable_permissions" in caplog.text
+    assert "'ture'" in caplog.text
 
 
 @pytest.mark.asyncio
