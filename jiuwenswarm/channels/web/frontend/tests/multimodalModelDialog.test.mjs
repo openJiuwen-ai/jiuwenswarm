@@ -782,3 +782,71 @@ test('RPC settings source shares save queue, preserves failed values and refresh
   assert.equal(source.values.selection, 'external-change');
   assert.equal(queued, 2);
 });
+
+test('RPC confirmed cache retains successful saves, not failed writes or local drafts, and stays provider-scoped', async (t)=>{
+  const fields={selection:'model_id'};
+  let source, finishRead, failWrite=false;
+  const seen=[];
+  const request=async(method)=>{
+    if(method==='settings.get')return new Promise((resolve,reject)=>{finishRead={resolve,reject};});
+    if(method==='settings.update'&&failWrite)throw new Error('write rejected');
+    return {};
+  };
+  function Harness(){source=useRpcSettingsSource('settings.get','settings.update',fields);seen.push({...source.values});return null;}
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  const render=(visible,key='same',rpc=request)=>root.render(createElement(SettingsServicesProvider,
+    {key,isConnected:true,connectionState:'connected',request:rpc},visible?createElement(Harness):null));
+  await act(async()=>render(true));
+  await act(async()=>finishRead.resolve({values:{model_id:'initial'}}));
+  await act(async()=>{source.patchLocal({draftA:'a'});source.patchLocal({draftB:'b'});});
+  assert.equal(source.values.draftA,'a');
+  assert.equal(source.values.draftB,'b');
+  await act(async()=>source.save({selection:'saved'},'selection'));
+  assert.equal(source.values.draftA,'a');
+  assert.equal(source.values.draftB,'b');
+  // Complete the refresh issued after the successful save.
+  await act(async()=>finishRead.resolve({values:{model_id:'saved'}}));
+  failWrite=true;
+  await act(async()=>{await assert.rejects(source.save({selection:'failed'},'selection'),/write rejected/);});
+  await act(async()=>source.patchLocal({selection:'draft'}));
+  await act(async()=>render(false));
+  seen.length=0;
+  await act(async()=>render(true));
+  assert.equal(seen[0].selection,'saved');
+  assert.equal(source.loading,false);
+  await act(async()=>finishRead.reject(new Error('background unavailable')));
+  assert.equal(source.values.selection,'saved');
+  assert.match(source.error,/background unavailable/);
+  // Changing the RPC identity keeps the hook mounted, but uses a new cache source.
+  await act(async()=>render(true,'same',(...args)=>request(...args)));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
+  await act(async()=>finishRead.reject(new Error('new source unavailable')));
+  assert.equal(source.loading,false);
+  assert.match(source.error,/new source unavailable/);
+  await act(async()=>render(true,'new-provider'));
+  assert.equal(source.values.selection,undefined);
+  assert.equal(source.loading,true);
+  await act(async()=>{await assert.rejects(source.save({selection:'failed-initial-write'},'selection'),/write rejected/);});
+  assert.equal(source.loading,false);
+});
+
+test('a shared reader cannot confirm an old snapshot while another consumer is saving', async(t)=>{
+  const fields={selection:'model_id'},sources={},reads=[];
+  let finishWrite;
+  const request=async(method)=>method==='settings.get'
+    ? new Promise(resolve=>reads.push(resolve)) : new Promise(resolve=>{finishWrite=resolve;});
+  function Harness({id}){sources[id]=useRpcSettingsSource('settings.get','settings.update',fields);return null;}
+  const root=createRoot(document.getElementById('root'));
+  t.after(async()=>{await act(async()=>root.unmount());});
+  await act(async()=>root.render(createElement(SettingsServicesProvider,
+    {isConnected:true,connectionState:'connected',request},
+    createElement(Harness,{id:'writer'}),createElement(Harness,{id:'reader'}))));
+  let saving;
+  await act(async()=>{saving=sources.writer.save({selection:'new'},'selection');});
+  // The reader has its own local revision: only the shared version guard rejects this reply.
+  await act(async()=>reads[1]({values:{model_id:'old'}}));
+  assert.equal(sources.reader.values.selection,undefined);
+  await act(async()=>{finishWrite({});await saving;});
+});

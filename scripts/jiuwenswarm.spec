@@ -421,6 +421,12 @@ excludes = [
     "setuptools",
     "_distutils_hack",
     "distutils",
+    # cffi 2.x 的 distutils 垫片仅在 cffi 运行时编译路径使用（冻结应用不做
+    # 运行时编译）；其顶层 `import distutils` 会触发 PyInstaller 内置
+    # hook-distutils 的别名逻辑与上面的 excludes 冲突（ValueError: Target
+    # module "distutils" already imported as "ExcludedModule"），随 setuptools
+    # 一并排除。
+    "cffi._shimmed_dist_utils",
     "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.

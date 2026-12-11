@@ -813,16 +813,21 @@ class RuntimeSessionProvisioner:
                 if provision_input.work_mode_explicit is not None
                 else binding.has_explicit_work_mode
             )
+            workspace_snapshot = None
             if not is_default_project_id(project_id):
                 project = project_store.get_project_by_id(
                     project_id,
                     cache_bust=True,
                 )
-                if project is None:
+                if project is None or project.hidden:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
                         code="NOT_FOUND",
                     )
+                if channel_id == "web" and project.project_dir:
+                    project_dir = project.project_dir
+                    workspace_snapshot = project_store.project_workspace_snapshot(project)
+
                 project_work_mode = project.work_mode or DEFAULT_WEB_WORK_MODE
                 if has_explicit_work_mode and project_work_mode != binding.work_mode:
                     raise SessionProvisionError(
@@ -1035,6 +1040,7 @@ class RuntimeSessionProvisioner:
                         mode=canonical_mode,
                         project_dir=project_dir,
                         project_id=project_id,
+                        workspace_snapshot=workspace_snapshot,
                         persist_session=persist_session,
                         work_mode=final_work_mode,
                         model=str(provision_input.model_name or "").strip(),
@@ -1068,6 +1074,7 @@ class RuntimeSessionProvisioner:
                                 mode=canonical_mode,
                                 project_dir=project_dir,
                                 project_id=project_id,
+                                workspace_snapshot=workspace_snapshot,
                                 persist_session=False,
                                 work_mode=final_work_mode,
                                 model=leader_model,

@@ -20,6 +20,7 @@ from agent_gateway.channel_manager.web.media.normalizer import (
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
     empty_task_file_query,  # noqa: F401 -- pytest fixture
     RecordingChannel,
+    receipted_agent_client, until,
     agent_client as make_agent_client,
 )
 
@@ -175,33 +176,8 @@ def test_plugin_settings_clear_secrets_removes_persisted_secret(
     assert settings.settings_payload(enabled=True)["configured_secret_lengths"] == {}
 
 
-class FakeChannel:
-    request = RecordingChannel.request
-
-    def __init__(self) -> None:
-        self.handlers = {}
-        self.local_only = set()
-        self.responses = []
-        self.events = []
-        self.registration_options = {}
-        self.manager = None
-        self.dispatched = []
-
-    def register_method(self, method, handler, **kwargs) -> None:
-        self.handlers[method] = handler
-        self.registration_options[method] = kwargs
-        if kwargs.get("local_only"):
-            self.local_only.add(method)
-
-    async def send_response(self, ws, req_id, **response) -> None:
-        self.responses.append((req_id, response))
-
-    async def send_event(self, ws, event, payload) -> None:
-        self.events.append((event, payload))
-
-
-def _video_channel(agent_client=None) -> FakeChannel:
-    channel = FakeChannel()
+def _video_channel(agent_client=None) -> RecordingChannel:
+    channel = RecordingChannel()
     channel.manager = video_live.register_video_live_handler(
         channel,
         agent_client=agent_client,
@@ -210,15 +186,9 @@ def _video_channel(agent_client=None) -> FakeChannel:
     return channel
 
 
-async def _wait_for_event(channel: FakeChannel, event_name: str) -> dict:
-    async def find_event() -> dict:
-        while True:
-            for event, payload in channel.events:
-                if event == event_name:
-                    return payload
-            await asyncio.sleep(0.01)
-
-    return await asyncio.wait_for(find_event(), timeout=1)
+async def _wait_for_event(channel: RecordingChannel, event_name: str) -> dict:
+    await until(lambda: any(event == event_name for event, _ in channel.events), timeout=1, interval=0.01)
+    return next(payload for event, payload in channel.events if event == event_name)
 
 
 @pytest.mark.asyncio
@@ -900,23 +870,10 @@ def test_jsonl_appends_are_atomic_across_threads(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_execute_core_agent_uses_unary_content_without_custom_wrapper(monkeypatch) -> None:
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "zh-CN")
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            return SimpleNamespace(
-                ok=True,
-                payload={"content": "香港今天有骤雨，外出建议带伞。"},
-            )
+    client, requests = receipted_agent_client("香港今天有骤雨，外出建议带伞。")
 
     result = await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="香港今天天气如何？",
         query="香港今日天气",
         visual_context="室内画面",
@@ -996,34 +953,19 @@ def test_present_core_agent_result_rejects_unsafe_brief(unsafe_brief: str) -> No
 
 @pytest.mark.asyncio
 async def test_execute_core_agent_extracts_generated_brief_protocol() -> None:
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            prompt = envelope.params["query"]
-            assert "[[JIUWEN_BRIEF_BEGIN]]" in prompt
-            content = (
-                "已完成完整任务。\n"
-                "[[JIUWEN_BRIEF_BEGIN]]\n"
-                "任务已完成，结果已经显示。\n"
-                "[[JIUWEN_BRIEF_END]]"
-            )
-            return SimpleNamespace(ok=True, payload={"content": content})
+    client, requests = receipted_agent_client(
+        "已完成完整任务。\n[[JIUWEN_BRIEF_BEGIN]]\n任务已完成，结果已经显示。\n[[JIUWEN_BRIEF_END]]"
+    )
 
     result = await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="执行任务",
         query="执行任务",
         visual_context="",
         search_session_id="brief-session",
     )
 
+    assert "[[JIUWEN_BRIEF_BEGIN]]" in requests[0].params["query"]
     assert result["answer"] == "已完成完整任务。"
     assert result["display_result"] == result["answer"]
     assert result["raw_answer_chars"] > len(result["answer"])
@@ -1310,17 +1252,7 @@ def test_explicit_english_tool_language_ignores_chinese_preferred(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None:
-    requests = []
-
-    class FakeAgentClient:
-        async def send_request(self, envelope):
-            from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
-
-            prepare_request(SimpleNamespace(
-                session_id=envelope.session_id, user_id=None, channel_id="video_tool", params=envelope.params,
-            ))
-            requests.append(envelope)
-            return SimpleNamespace(ok=True, payload={"content": "Hong Kong is about 30 C and cloudy."})
+    client, requests = receipted_agent_client("Hong Kong is about 30 C and cloudy.")
 
     monkeypatch.setenv("VIDEO_DUPLEX_REPLY_LANGUAGE", "en")
     monkeypatch.setattr(
@@ -1328,7 +1260,7 @@ async def test_core_agent_full_answer_follows_tool_language(monkeypatch) -> None
         lambda: {"preferred_language": "zh"},
     )
     await video_search.execute_core_agent(
-        FakeAgentClient(),
+        client,
         question="What's the weather in Hong Kong today?",
         query="Hong Kong weather today",
         visual_context="indoor",
@@ -1571,7 +1503,6 @@ TOOL_CALL = {**THINKING, "seq": 2, "kind": "tool_call", "summary": "screenshot()
 @pytest.mark.parametrize("source", ["ask_user_interrupt", "permission_interrupt", "confirm_interrupt"])
 async def test_recovered_task_card_follows_original_runtime(tmp_path, monkeypatch, source):
     from unittest.mock import AsyncMock
-    from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import until
     from jiuwenswarm.extensions.video_duplex.backend import task_adapter
     from jiuwenswarm.extensions.video_duplex.backend.tasks import service as module
     from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore

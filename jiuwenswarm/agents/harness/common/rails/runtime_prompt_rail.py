@@ -8,6 +8,7 @@ Request date/time remains in the real user message's envelope.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 import yaml
 
@@ -206,6 +208,14 @@ class RuntimePromptRail(DeepAgentRail):
     def set_language(self, language: str) -> None:
         """per-request 更新语言。"""
         self._language = language
+
+    def _prompt_runtime_language(self) -> str:
+        """Rail vocabulary is ``cn`` / ``en``. ``zh`` stays on the Chinese branch."""
+        if self._force_english:
+            return "en"
+        from jiuwenswarm.common.i18n import to_runtime_language
+
+        return "cn" if to_runtime_language(self._language) == "cn" else "en"
 
     def set_channel(self, channel: str) -> None:
         """per-request 更新频道。"""
@@ -502,7 +512,7 @@ class RuntimePromptRail(DeepAgentRail):
         if group_id not in self._model_group_names:
             self._model_group_names[group_id] = self._lookup_model_group_name(group_id)
         name = self._model_group_names[group_id]
-        if not self._force_english and self._language == "cn":
+        if self._prompt_runtime_language() == "cn":
             return f"模型组 {name}"
         return f"model group {name}"
 
@@ -618,7 +628,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._inject_runtime_sections()
 
     def _inject_runtime_sections(self) -> None:
-        chinese = not self._force_english and self._language == "cn"
+        chinese = self._prompt_runtime_language() == "cn"
         windows = sys.platform.startswith("win")
         if chinese:
             shell = (
@@ -736,6 +746,31 @@ class RuntimePromptRail(DeepAgentRail):
             "has_distinct_cwd": bool(has_project and not self._same_path(project_dir or "", runtime_cwd)),
         }
 
+    def _has_web_project_roots(self) -> bool:
+        return self._channel == "web" and bool(self._project_dir) and self._trusted_dirs is not None
+
+    def _workspace_environment(self, cwd: str) -> str:
+        primary = self._project_dir
+        roots = dict.fromkeys([primary, *(self._trusted_dirs or [])])
+        entries = "\n".join(f"    <root>{escape(path)}</root>" for path in roots if path)
+        return (
+            f"\n\n<environment_context>\n  <cwd>{escape(cwd)}</cwd>\n"
+            f"  <filesystem><workspace_roots>\n{entries}\n"
+            "  </workspace_roots></filesystem>\n</environment_context>"
+        )
+
+    def _read_web_project_instructions(self) -> str:
+        path = Path(self._project_dir) / "AGENTS.md"
+        try:
+            if not path.is_file() or path.resolve().parent != Path(self._project_dir).resolve():
+                return ""
+            from jiuwenswarm.agents.harness.common.rails.project_memory.files import MAX_MEMORY_CHARACTER_COUNT
+
+            with path.open(encoding="utf-8-sig") as handle:
+                return handle.read(MAX_MEMORY_CHARACTER_COUNT).strip()
+        except (OSError, UnicodeError):
+            return ""
+
     async def _refresh_dynamic_attachments(
         self,
         ctx: AgentCallbackContext,
@@ -802,7 +837,7 @@ class RuntimePromptRail(DeepAgentRail):
 
         channel = (runtime_state.get("channel") or self._channel or "unknown").strip()
 
-        chinese = not self._force_english and self._language == "cn"
+        chinese = self._prompt_runtime_language() == "cn"
         if chinese:
             runtime_content = (
                 "# 运行时状态\n\n"
@@ -827,6 +862,10 @@ class RuntimePromptRail(DeepAgentRail):
         runtime_content += (
             f"\n- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
         )
+        if self._has_web_project_roots():
+            instructions = await asyncio.to_thread(self._read_web_project_instructions)
+            if instructions:
+                runtime_content += f"\n\n# Project instructions (AGENTS.md)\n\n{instructions}"
         await self._upsert_prompt_attachment(
             ctx,
             section="runtime.setting",
@@ -842,7 +881,9 @@ class RuntimePromptRail(DeepAgentRail):
             installed_workspace = Path(get_agent_workspace_dir())
             internal_workspace = self._existing_dir(self._workspace_dir) or str(installed_workspace)
             path_lines = [f"- cwd: `{cwd}`"]
-            if dirs["has_project"]:
+            if self._has_web_project_roots():
+                path_lines = [self._workspace_environment(cwd).strip()]
+            elif dirs["has_project"]:
                 project_root = dirs["prompt_project_dir"]
                 if self._same_path(cwd, project_root):
                     path_lines[0] = f"- cwd / project_root: `{cwd}`"
@@ -889,7 +930,7 @@ class RuntimePromptRail(DeepAgentRail):
         if multimodal_image_files_for_context(ctx):
             await self._clear_prompt_attachment(ctx, section="runtime.current_media")
         else:
-            if self._force_english or self._language != "cn":
+            if self._prompt_runtime_language() != "cn":
                 media_content = (
                     "No current screen/camera image attached; say you cannot see it. "
                     "Do not infer the current view from old images, "
@@ -938,7 +979,7 @@ class RuntimePromptRail(DeepAgentRail):
             "request_id": execution.request_id if execution else extra.get("request_id", ""),
             "model": self._model_name,
             "channel": self._channel,
-            "language": "en" if self._force_english or self._language != "cn" else "cn",
+            "language": "en" if self._prompt_runtime_language() != "cn" else "cn",
             "injected": injected,
             "reason": reason,
             "content_chars": len(content),
@@ -989,7 +1030,7 @@ class RuntimePromptRail(DeepAgentRail):
             return
 
         actions = "、".join(f"`{name}`" for name in action_names)
-        if self._force_english or self._language != "cn":
+        if self._prompt_runtime_language() != "cn":
             actions = ", ".join(f"`{name}`" for name in action_names)
             content = (
                 "# A4P Intent Authorization\n\n"
@@ -1109,7 +1150,7 @@ class RuntimePromptRail(DeepAgentRail):
             logger.warning("Failed to resolve A4P cron authorization scope: %s", exc)
             summary = None
 
-        english = self._force_english or self._language != "cn"
+        english = self._prompt_runtime_language() != "cn"
         if summary is None:
             content = (
                 f"# A4P Cron Authorization Scope\n\n- Current cron job: `{job_id}`.\n"

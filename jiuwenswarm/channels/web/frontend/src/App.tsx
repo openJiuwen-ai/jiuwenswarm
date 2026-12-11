@@ -186,7 +186,7 @@ import {
   parseSwarmflowGate,
   resolveAvailableModelSelection,
 } from './stores/sessionStore';
-import type { ProjectInfo, WorkMode } from './features/workspace/projectTypes';
+import { findSessionProject, type ProjectInfo, type WorkMode } from './features/workspace/projectTypes';
 import { isDefaultInputProject } from './components/ChatPanel/projectSelection';
 import {
   EXTERNAL_CLI_AGENT_KINDS,
@@ -828,7 +828,6 @@ function AppContent({
   const [modelSetupGuideStep, setModelSetupGuideStep] = useState<ModelSetupGuideStep | null>(null);
   // peek 内点击“新建实验”时递增：跳转实验页后自动打开创建对话框；handleNavigate 统一归零防重挂载误触发
   const [rsiOpenCreateNonce, setRsiOpenCreateNonce] = useState(0);
-  const [modelSetupGuideAvailable, setModelSetupGuideAvailable] = useState(false);
   const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [missingSessionId, setMissingSessionId] = useState<string | null>(null);
   const startupUpdateCheckRef = useRef(false);
@@ -1184,24 +1183,14 @@ function AppContent({
     const sourceSessionId = session?.forked_from?.trim() ?? '';
     return sourceSessionId && sourceSessionId !== sessionId ? sourceSessionId : null;
   }, [currentSession, sessions, sessionId]);
-  const sessionProjectName = useMemo(() => {
-    const session = currentSession?.session_id === sessionId
-      ? currentSession
-      : sessions.find((s) => s.session_id === sessionId);
-    if (!session?.project_dir) return '';
-    const project = projects.find((item) => !item.is_default && item.project_dir === session.project_dir);
-    return project?.name?.trim() ?? '';
-  }, [currentSession, projects, sessions, sessionId]);
   const sessionProject = useMemo(() => {
     const session = currentSession?.session_id === sessionId
       ? currentSession
       : sessions.find((item) => item.session_id === sessionId);
-    if (!session) return null;
-    return projects.find((project) => (
-      (!project.is_default && project.project_id === session.project_id)
-      || Boolean(project.project_dir && project.project_dir === session.project_dir)
-    )) ?? null;
+    const project = session && findSessionProject(projects, session);
+    return project && !project.is_default ? project : null;
   }, [currentSession, projects, sessions, sessionId]);
+  const sessionProjectName = sessionProject && !sessionProject.is_default ? sessionProject.name.trim() : '';
   const topicStarterProjectId =
     sessionId === NEW_CONVERSATION_ID ? newConversationProjectId : (sessionProject?.project_id ?? null);
   const surfaceModeSupported = mode === 'agent' || mode === 'team';
@@ -2867,10 +2856,9 @@ function AppContent({
       setServerConfig(config);
       setConfigError(null);
       setConfigReady(true);
-      setModelSetupGuideAvailable(!isEnterprise() && isSetupGuideEnabled(config.setup_guide_enabled));
       if (!modelSetupGuideEvaluatedRef.current) {
         modelSetupGuideEvaluatedRef.current = true;
-        if (!isEnterprise() && shouldPreviewModelSetupGuide()) {
+        if (!isEnterprise() && (shouldPreviewModelSetupGuide() || isSetupGuideEnabled(config.setup_guide_enabled))) {
           setActiveNav('chat');
           setModelSetupGuideStep(1);
         }
@@ -5524,7 +5512,6 @@ function AppContent({
 
   const skipModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
-    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -5540,7 +5527,6 @@ function AppContent({
 
   const acknowledgeModelSetupGuide = useCallback(() => {
     setModelSetupGuideStep(null);
-    setModelSetupGuideAvailable(false);
 
     void request('config.set', { setup_guide_enabled: 'false' })
       .then(() => {
@@ -6069,19 +6055,6 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
               </Button>
             </div>
           )
-        )}
-
-        {activeNav === 'chat' && modelSetupGuideAvailable && modelSetupGuideStep === null && (
-          <Button
-            type="button"
-            variant="quiet"
-            size="sm"
-            className="mb-2 self-end mr-4"
-            data-testid="app-model-setup-entry"
-            onClick={() => { setModelSetupGuideStep(1); }}
-          >
-            {t('modelSetupGuide.open')}
-          </Button>
         )}
 
         {sidebarPeek && sidebarPeek !== 'settings' && !hasFixedSecondarySidebar && (sidebarPeek !== 'experiments' || !rsiListKnownEmpty) && (

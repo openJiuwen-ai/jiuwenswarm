@@ -28,6 +28,20 @@ logger = logging.getLogger(__name__)
 _recovery_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
+def _expert_turn_language(spec: object) -> str:
+    """Team rail language is ``cn`` / ``en``.
+
+    A missing or unrecognized spec language follows this turn (session lock,
+    then preference), not a hard ``cn``.
+    """
+    from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+    mapped = to_runtime_language(getattr(spec, "language", None))
+    if mapped is not None:
+        return mapped
+    return resolved_runtime_language()
+
+
 @dataclass(frozen=True)
 class LaunchedExpertTeam:
     """Result of launching one expert Team (duck-typed for agent-core Protocol)."""
@@ -509,7 +523,7 @@ class JiuwenExpertTeamLauncher:
             try:
                 result = await self._interact_with_expert(
                     team_id, session_id, turn_inputs,
-                    channel_id=resolved_channel_id, language=getattr(spec, "language", "cn"),
+                    channel_id=resolved_channel_id, language=_expert_turn_language(spec),
                     origin_kind=origin_kind,
                 )
             except Exception:
@@ -573,7 +587,7 @@ class JiuwenExpertTeamLauncher:
                 if source == "org_expert_direct" and action_kind is RunActionKind.REJECT_RUNNING:
                     return bool(await self._interact_with_expert(
                         team_id, session_id, turn_inputs,
-                        channel_id=resolved_channel_id, language=getattr(spec, "language", "cn"),
+                        channel_id=resolved_channel_id, language=_expert_turn_language(spec),
                         origin_kind=origin_kind,
                     ))
                 reject_reason = (

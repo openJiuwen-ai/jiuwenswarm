@@ -1714,6 +1714,10 @@
         "description": "",
         "placeholder": ""
       },
+      "vision_model_ref": {
+        "title": "辅助视觉模型",
+        "description": "整理模型不能看图时使用，每次选择都会重新校验。"
+      },
       "vision_enabled": {
         "title": "图片处理",
         "description": "启用后使用所选模型处理对应媒体；关闭后保留模型选择。"
@@ -3728,7 +3732,6 @@
     "clickSettings": "点击「设置」继续",
     "acknowledge": "我知道了",
     "skip": "跳过",
-    "open": "配置指引",
     "steps": {
       "1": {
         "title": "配置你的首个模型",
@@ -4226,6 +4229,17 @@
     }
   },
   "personalContext": {
+    "vision": {
+      "none": "未配置",
+      "unavailable": "已保存的模型（请重新选择）",
+      "checking": "正在校验，尚未生效",
+      "unconfirmed": "保存结果尚未确认，请稍后重新进入设置核对。",
+      "saved": "已保存",
+      "failed": "未能保存，原设置保持不变，请重试。",
+      "textSucceededImageFailed": "文字成功，图像失败",
+      "imagesSucceeded": "已理解 {{count}} 张图片",
+      "imagesFailed": "{{count}} 张图片处理失败"
+    },
     "intro": {
       "title": "个人上下文，让知识自动交织成网",
       "subtitle": "把零散的本地文档与网络来源，一键转化为清晰可视的结构化知识大脑。",
@@ -6421,11 +6435,24 @@
       "newConversation": "新建对话",
       "pinned": "置顶",
       "newProject": "新建项目",
-      "createBlank": "新建空白项目",
+      "createBlank": "新建项目",
       "selectExisting": "选择现有目录",
       "addNewProject": "添加新项目",
       "namePlaceholder": "请输入简短易识别的项目名称",
       "pathPlaceholder": "请输入项目目录绝对路径",
+      "editProject": "编辑项目",
+      "additionalDirs": "附加目录",
+      "makePrimary": "设为主目录",
+      "primaryDirectory": "主目录",
+      "workspaceDirectoryAccess": "项目读写范围内，操作按会话权限检查",
+      "workspaceDirectoryMissing": "找不到文件夹，请重新添加",
+      "nameField": "项目名称",
+      "newChatsOnly": "目录更改对新建聊天生效。",
+      "sourceFolders": "源文件夹",
+      "addDirectory": "添加文件夹",
+      "waitingForFolder": "请在系统窗口中选择文件夹…",
+      "browseDirectory": "选择目录",
+      "removeDirectory": "移除目录",
       "chooseProjectDirectory": "选择项目目录",
       "directoryPickerUnsupported": "当前环境无法打开系统目录选择器，请手动填写项目名和路径",
       "directoryPickerFailed": "目录选择失败，请手动填写项目名和路径",
@@ -6471,6 +6498,7 @@
       "errors": {
         "pathExists": "该项目路径已存在，请选择其他目录或直接从现有项目开始新对话",
         "nameExists": "该项目名已存在，请换个名称",
+        "editConflict": "项目已被更新。请取消并刷新项目列表，再重新编辑。",
         "pathMissing": "项目目录不存在，请选择已存在的目录",
         "projectUnavailable": "项目不可用，请刷新后重试",
         "archiveSessionBusy": "对话正在运行，无法归档。请先手动停止，再重试归档。",
@@ -8993,6 +9021,17 @@
     }
   },
   "assetPublish": {
+    "auth": {
+      "portalAccount": "企业门户账号",
+      "checking": "正在检查发布登录方式…",
+      "signInRequired": "当前门户的 Keycloak 会话已失效或不可用，无法发布。",
+      "identityMismatch": "无法验证 Keycloak 会话与当前门户账号的绑定关系，无法发布。",
+      "forbidden": "当前账号没有发布此资产的权限。",
+      "hubMisconfigured": "目标 SkillHub 地址配置无效，请联系管理员检查发布配置。",
+      "audienceMismatch": "当前门户会话的令牌不适用于目标 SkillHub，请联系管理员检查 Keycloak 客户端配置。",
+      "modeUnsupported": "当前环境不支持此发布方式或资产类型。",
+      "unavailable": "发布登录暂不可用，请重试或联系管理员。"
+    },
     "errors": {
       "desktopNotReady": "桌面浏览器功能尚未就绪，请重试。",
       "popupBlocked": "浏览器阻止了授权窗口，请允许打开新标签页。",

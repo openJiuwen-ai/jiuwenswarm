@@ -83,6 +83,7 @@ def test_stale_write_preserves_concurrent_moa_selection_pins_and_rebind(
     monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     original = _initial_metadata()
+    original["workspace_snapshot"] = {"cwd": "/old", "workspace_roots": ["/old", "/extra"]}
     session_id = original["session_id"]
     sm._write_metadata_sync(session_id, original)
     write = sm._write_metadata_sync
@@ -133,6 +134,7 @@ def test_stale_write_preserves_concurrent_moa_selection_pins_and_rebind(
     assert saved["pin_order"] == 2
     assert saved["project_id"] == "project-new"
     assert saved["project_dir"] == "/new"
+    assert "workspace_snapshot" not in saved
     assert saved["channel_metadata"] == {"cwd": "/new"}
     if mode != "queued":
         assert sm._METADATA_CACHE[session_id] == saved

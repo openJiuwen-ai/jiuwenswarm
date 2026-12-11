@@ -1618,10 +1618,18 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
         fake_encode_agent_response_for_wire,
     )
     original_project_dir = str(tmp_path / "original-project")
+    from jiuwenswarm.server.runtime.session import project_store
     from jiuwenswarm.server.runtime.session.session_metadata import (
         init_session_metadata,
     )
 
+    original_project = project_store.Project(
+        project_id="proj_original", name="original", project_dir=original_project_dir, work_mode="code",
+    )
+    monkeypatch.setattr(
+        project_store, "get_project_by_id",
+        lambda project_id, cache_bust=False: original_project if project_id == original_project.project_id else None,
+    )
     init_session_metadata(
         session_id="tui_binding_stable",
         channel_id="tui",
@@ -1633,14 +1641,6 @@ async def test_handle_tui_explicit_create_preserves_existing_project_binding(
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.project_store.find_or_create_code_project_for_tui_params",
         lambda _params: pytest.fail("existing explicit ID must not create or rebind a project"),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.resolve_session_project_binding",
-        lambda project_id, project_dir: (project_id, project_dir, None, None),
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.session.project_store.get_project_by_id",
-        lambda project_id, cache_bust=True: types.SimpleNamespace(work_mode="code"),
     )
 
     async def register(request_id: str, project_dir: str):
@@ -1777,21 +1777,11 @@ async def test_handle_session_create_injected_default_work_mode_does_not_mismatc
 
     from jiuwenswarm.server.runtime.session import project_store
 
-    code_project = types.SimpleNamespace(
+    code_project = project_store.Project(
         project_id="proj_code",
+        name="code",
         project_dir=str(tmp_path / "code_proj"),
         work_mode="code",
-        hidden=False,
-    )
-    monkeypatch.setattr(
-        project_store,
-        "resolve_session_project_binding",
-        lambda project_id, project_dir: (
-            "proj_code",
-            code_project.project_dir,
-            None,
-            None,
-        ),
     )
     monkeypatch.setattr(
         project_store,

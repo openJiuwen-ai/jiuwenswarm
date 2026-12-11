@@ -3395,7 +3395,7 @@ async def test_interactive_followup_attaches_after_headless_heartbeat(monkeypatc
 async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypatch):
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
-    interacted = asyncio.Event()
+    progress = {"event_type": "chat.processing_status", "is_processing": True}
 
     class _FakeManager(TeamManager):
         aborted: tuple[str, str] | None = None
@@ -3407,7 +3407,7 @@ async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypa
             return SimpleNamespace(team_name="unit-team")
 
         async def interact(self, session_id: str, query: str, *, run_context=None):
-            interacted.set()
+            await self.broadcast_event(session_id, progress)
             return True, None
 
         async def abort_round(self, session_id: str, request_id: str) -> bool:
@@ -3432,20 +3432,20 @@ async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypa
             SimpleNamespace(admission=object())
         )
         try:
-            async for _chunk in team_helpers.process_team_message_stream(
+            async for chunk in team_helpers.process_team_message_stream(
                 request,
                 {"query": "continue"},
                 object(),
             ):
-                pass
+                if chunk.payload == progress:
+                    # Cancel after the accepted round delivers its first event.
+                    task.cancel()
         finally:
             team_helpers.reset_team_heartbeat_service(heartbeat_token)
 
     task = asyncio.create_task(_consume())
-    await asyncio.wait_for(interacted.wait(), timeout=1.0)
-    task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.wait_for(task, timeout=30)
 
     assert manager.aborted == ("sess-team-cancel", "hb-run-cancel")
     assert manager.is_round_active("sess-team-cancel") is False

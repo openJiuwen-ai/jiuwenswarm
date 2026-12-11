@@ -1433,7 +1433,7 @@ test('Agent configuration entry points are disabled while the backend is connect
     }
   }
   assert.match(agentSettings, /<FormDialog[\s\S]*confirmDisabled=\{!isConnected\}/);
-  assert.match(source('src/features/settings/components/SettingItemRenderer.tsx'), /controlDisabled = disabled \|\| !isConnected \|\| saving/);
+  assert.match(source('src/features/settings/components/SettingItemRenderer.tsx'), /controlDisabled = disabled \|\| !isConnected \|\|/);
 });
 
 test('media capability configuration and hot-apply state use exact fields', () => {

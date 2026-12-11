@@ -1714,6 +1714,10 @@
         "description": "",
         "placeholder": ""
       },
+      "vision_model_ref": {
+        "title": "Auxiliary vision model",
+        "description": "Used when the organizing model cannot see images. Every selection validates again."
+      },
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -3728,7 +3732,6 @@
     "clickSettings": "Select Settings to continue",
     "acknowledge": "Got it",
     "skip": "Skip",
-    "open": "Setup guide",
     "steps": {
       "1": {
         "title": "Configure your first model",
@@ -4229,6 +4232,17 @@
     }
   },
   "personalContext": {
+    "vision": {
+      "none": "Not configured",
+      "unavailable": "Saved model (select again)",
+      "checking": "Validating; not yet applied",
+      "unconfirmed": "The save result is not yet confirmed. Reopen settings later to check.",
+      "saved": "Saved",
+      "failed": "Could not save. The previous setting is unchanged. Retry.",
+      "textSucceededImageFailed": "Text succeeded, images failed",
+      "imagesSucceeded": "Understood {{count}} images",
+      "imagesFailed": "{{count}} images could not be processed"
+    },
     "intro": {
       "title": "Personal Context — weaving knowledge into a network",
       "subtitle": "Turn scattered local documents and web sources into a clear, visual, structured knowledge brain in one click.",
@@ -6424,11 +6438,24 @@
       "newConversation": "New conversation",
       "pinned": "Pinned",
       "newProject": "New project",
-      "createBlank": "Create blank project",
+      "createBlank": "Create project",
       "selectExisting": "Select existing directory",
       "addNewProject": "Add new project",
       "namePlaceholder": "Enter a short, recognizable project name",
       "pathPlaceholder": "Enter an absolute project directory path",
+      "editProject": "Edit project",
+      "additionalDirs": "Additional directories",
+      "makePrimary": "Use as primary",
+      "primaryDirectory": "Primary directory",
+      "workspaceDirectoryAccess": "In project read/write scope; session permissions apply",
+      "workspaceDirectoryMissing": "Folder unavailable. Add it again.",
+      "nameField": "Project name",
+      "newChatsOnly": "Folder changes apply to new chats.",
+      "sourceFolders": "Source folders",
+      "addDirectory": "Add folder",
+      "waitingForFolder": "Choose a folder in the system window…",
+      "browseDirectory": "Browse for directory",
+      "removeDirectory": "Remove directory",
       "chooseProjectDirectory": "Choose project directory",
       "directoryPickerUnsupported": "This environment cannot open the system directory picker. Enter the project name and path manually.",
       "directoryPickerFailed": "Failed to choose directory. Enter the project name and path manually.",
@@ -6474,6 +6501,7 @@
       "errors": {
         "pathExists": "This project path already exists. Choose another directory or start a new conversation from the existing project.",
         "nameExists": "This project name already exists. Please choose another name.",
+        "editConflict": "This project changed while you were editing. Cancel, refresh the project list, and reopen the editor.",
         "pathMissing": "Project directory does not exist. Choose an existing directory.",
         "projectUnavailable": "Project unavailable. Refresh and retry.",
         "archiveSessionBusy": "This conversation is running and cannot be archived. Stop it manually, then try again.",
@@ -8994,6 +9022,17 @@
     }
   },
   "assetPublish": {
+    "auth": {
+      "portalAccount": "Portal account",
+      "checking": "Checking the publishing sign-in method…",
+      "signInRequired": "Publishing requires an active Keycloak session from the portal.",
+      "identityMismatch": "Publishing could not verify the Keycloak session for the current portal account.",
+      "forbidden": "Your account does not have permission to publish this asset.",
+      "hubMisconfigured": "The target SkillHub URL is invalid. Contact your administrator to check the publishing configuration.",
+      "audienceMismatch": "The portal session token is not intended for the target SkillHub. Contact your administrator to check the Keycloak client configuration.",
+      "modeUnsupported": "This publishing method or asset type is unavailable in the current environment.",
+      "unavailable": "Publishing sign-in is temporarily unavailable. Try again or contact your administrator."
+    },
     "errors": {
       "desktopNotReady": "Desktop browser support is not ready yet. Try again.",
       "popupBlocked": "The browser blocked the authorization window. Allow new tabs and try again.",

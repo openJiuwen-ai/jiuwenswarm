@@ -30,6 +30,7 @@ from openjiuwen.core.foundation.tool import ToolExposure, ToolInfo
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
+from openjiuwen.harness.rails.progressive_tool_rail import _NESTED_TOOL_CALL_KEY
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
@@ -57,6 +58,8 @@ logger = logging.getLogger(__name__)
 
 PTC_PROMPT_SECTION_NAME = "ptc_programmatic_tools"
 _CONFLICTING_PROMPT_SECTIONS = ("progressive_tool_rules", "tool_retrieval")
+_PTC_NESTED_TOOL_CALL_COUNT_KEY = "__ptc_progressive_nested_tool_call_count__"
+_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY = "__ptc_progressive_nested_tool_call_previous__"
 
 
 def _list_ability_tool_cards(ability_manager: Any) -> list[Any]:
@@ -272,7 +275,48 @@ class PTCRail(DeepAgentRail):
                     agent=agent,
                     session=effective_session,
                 )
-            res = await execute_fn(exec_ctx, tc, session=effective_session)
+            # PTC dispatches deferred tools from inside the run_code host
+            # callback instead of through AgentCore's tool_call wrapper.  Keep
+            # the same marker on the callback context so ProgressiveToolRail
+            # recognizes this as an authorized nested call after tool_search.
+            extra = getattr(exec_ctx, "extra", None)
+            if not isinstance(extra, dict):
+                extra = {}
+                try:
+                    exec_ctx.extra = extra
+                except Exception:  # noqa: BLE001 - lightweight test contexts may be immutable
+                    extra = None
+            if extra is not None:
+                raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 0)
+                try:
+                    count = max(0, int(raw_count))
+                except (TypeError, ValueError):
+                    count = 0
+                if count == 0:
+                    extra[_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY] = (
+                        _NESTED_TOOL_CALL_KEY in extra,
+                        extra.get(_NESTED_TOOL_CALL_KEY),
+                    )
+                extra[_PTC_NESTED_TOOL_CALL_COUNT_KEY] = count + 1
+                extra[_NESTED_TOOL_CALL_KEY] = True
+            try:
+                res = await execute_fn(exec_ctx, tc, session=effective_session)
+            finally:
+                if extra is not None:
+                    raw_count = extra.get(_PTC_NESTED_TOOL_CALL_COUNT_KEY, 1)
+                    try:
+                        count = max(0, int(raw_count)) - 1
+                    except (TypeError, ValueError):
+                        count = 0
+                    if count > 0:
+                        extra[_PTC_NESTED_TOOL_CALL_COUNT_KEY] = count
+                    else:
+                        previous = extra.pop(_PTC_NESTED_TOOL_CALL_PREVIOUS_KEY, (False, None))
+                        extra.pop(_PTC_NESTED_TOOL_CALL_COUNT_KEY, None)
+                        if previous[0]:
+                            extra[_NESTED_TOOL_CALL_KEY] = previous[1]
+                        else:
+                            extra.pop(_NESTED_TOOL_CALL_KEY, None)
             raw_result: Any = res
             if isinstance(res, list) and len(res) == 1:
                 entry = res[0]

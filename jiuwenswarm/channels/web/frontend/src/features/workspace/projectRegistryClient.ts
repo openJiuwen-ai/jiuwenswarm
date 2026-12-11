@@ -36,7 +36,7 @@ export const projectRegistryClient = {
       ...(limit !== undefined ? { limit } : {}),
       ...(offset !== undefined ? { offset } : {}),
     }),
-  create: (name: string, projectDir: string, workMode: WorkMode) =>
+  create: (name: string, projectDir: string, workMode: WorkMode, additionalDirs?: string[]) =>
     webRequest<{
       project_id: string;
       project_dir: string;
@@ -44,8 +44,12 @@ export const projectRegistryClient = {
       work_mode: WorkMode;
       git: ProjectInfo['git'];
       project: ProjectInfo;
-    }>('project.create', { name, project_dir: projectDir, work_mode: workMode }),
-  rename: (projectId: string, name: string) => webRequest<Record<string, never>>('project.rename', { project_id: projectId, name }),
+    }>('project.create', { name, project_dir: projectDir, work_mode: workMode, additional_dirs: additionalDirs }),
+  rename: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedRevision?: string) =>
+    webRequest<Pick<ProjectInfo, 'project_id' | 'name' | 'project_dir' | 'work_mode'>>('project.rename', {
+      project_id: projectId, name, additional_dirs: additionalDirs, project_dir: primary,
+      expected_revision: expectedRevision,
+    }),
   pin: (projectId: string, pinned: boolean) => webRequest<{ pinned: boolean; pin_order: number }>('project.pin', { project_id: projectId, pinned }),
   // 移除要先停用并停止该项目下全部定时任务（在途执行最长等待 10s），
   // 再统计受影响的会话数；默认 15s 在大工作区会假超时，而后端不回滚。

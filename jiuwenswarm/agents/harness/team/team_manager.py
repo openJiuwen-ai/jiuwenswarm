@@ -36,13 +36,13 @@ from openjiuwen.harness.rails import (
 from openjiuwen.harness_protocol.state import HarnessState
 
 from agent_gateway.common.cron_team_completion import (
-    _cron_solo_harness_end_pending,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
@@ -406,6 +406,12 @@ class _ActiveTeamRound:
     saw_flow_terminal: bool = False
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
+    # HITL rounds (e.g. plan approval, leader ask_user) settle via
+    # chat.ask_user_question + team.idle without emitting chat.final or team
+    # tasks; tracking this per round lets the #7303 close-up guard recognize
+    # their team.idle close-up as this round's own terminal when no team tasks
+    # are open (#7920).
+    awaiting_user_input: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
     completion_state: dict[str, Any] = field(
         default_factory=new_cron_team_round_state
@@ -1035,16 +1041,26 @@ class TeamManager:
                 # open is running, so the quiescence the frame describes
                 # cannot be its own — drop it rather than deliver an early
                 # terminal (review: the round must not be cut short while its
-                # tasks are unfinished). A deferred round (cron / heartbeat)
-                # never feeds the completion state — the observer skips
-                # deferred rounds — so its latch-based signals are unusable
-                # and its close-up is dropped too; bounded rounds own a
-                # separate completion chain (the grace finisher emits their
-                # terminal), so dropping costs a short delay instead of a
-                # truncated round. Prefer dropping over mis-attribution.
-                has_work = current_round.completion_state.get("leader_final_seen") or (
-                    current_round.completion_state.get("tasks_ever_created")
-                    and not current_round.completion_state.get("open_team_tasks")
+                # tasks are unfinished, even if a teammate raised a permission
+                # card). An interactive HITL wait (awaiting_user_input) counts
+                # as rest only when no open_team_tasks remain (#7920). A
+                # deferred round (cron / heartbeat) never feeds the completion
+                # state — the observer skips deferred rounds — so its
+                # latch-based signals are unusable and its close-up is dropped
+                # too; bounded rounds own a separate completion chain (the
+                # grace finisher emits their terminal), so dropping costs a
+                # short delay instead of a truncated round. Prefer dropping
+                # over mis-attribution.
+                no_open_tasks = not current_round.completion_state.get("open_team_tasks")
+                has_work = (
+                    current_round.completion_state.get("leader_final_seen")
+                    or (
+                        no_open_tasks
+                        and (
+                            current_round.awaiting_user_input
+                            or current_round.completion_state.get("tasks_ever_created")
+                        )
+                    )
                 )
                 if not has_work:
                     # Dropped frame note (self-healing paths): a round that
@@ -1361,8 +1377,21 @@ class TeamManager:
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         apply_cron_team_round_event(current_round.completion_state, event)
+        kind = str(event.get("event_type") or "")
+        role = str(event.get("role") or "").strip().lower()
+        if kind == "chat.ask_user_question":
+            current_round.awaiting_user_input = True
+        elif kind == "chat.ask_user_question_expired" or (
+            role != "teammate"
+            and kind in {
+                "chat.delta",
+                "chat.reasoning",
+                "chat.tool_call",
+                "chat.final",
+            }
+        ):
+            current_round.awaiting_user_input = False
         if is_enterprise():
-            kind = str(event.get("event_type") or "")
             if kind == "chat.ask_user_question" or "permission" in kind:
                 current_round.completion_state["waiting_user"] = True
             elif kind in {
@@ -1385,7 +1414,7 @@ class TeamManager:
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
             if (
-                _cron_solo_harness_end_pending(current_round.completion_state)
+                cron_solo_harness_end_pending(current_round.completion_state)
                 or is_enterprise()
             )
             else 0.0
@@ -1455,6 +1484,7 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         if current is None:
             return
+        current.awaiting_user_input = False
         current.completion_state["waiting_user"] = False
         current.completion_state["leader_final_seen"] = False
         pending_task = current.completion_task

@@ -88,7 +88,7 @@ async def test_model_window_renders_user_message_xml(route, work_image_rail, tmp
     root = ElementTree.fromstring(text)
     assert root.tag == "user_message"
     assert root.attrib["source"] == "web"
-    assert root.attrib["preferred_response_language"] == "match"
+    assert root.attrib["preferred_response_language"] == "auto"
     assert root.findtext("content") == raw
     assert root.findtext("skills_to_use/skill") == "docx"
     assert root.find("files_updated_by_user/file").attrib["filename"] == "req & notes.md"

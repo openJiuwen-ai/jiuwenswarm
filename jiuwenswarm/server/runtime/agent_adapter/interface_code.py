@@ -3159,7 +3159,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._project_memory_rail.set_language(resolved_language)
             # trusted_dirs 来自 CLI 端的 trusted_dirs / workspace-dir，
             # 包含用户项目目录（即 /init 写 JIUWENSWARM.md 的目录）
-            if runtime_config.trusted_dirs:
+            if runtime_config.trusted_dirs and runtime_config.channel_id != "web":
                 self._project_memory_rail.set_additional_directories(
                     runtime_config.trusted_dirs,
                 )

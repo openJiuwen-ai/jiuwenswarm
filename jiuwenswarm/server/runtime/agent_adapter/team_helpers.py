@@ -44,13 +44,13 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.session_message import with_cross_session_history_metadata
 from agent_gateway.common.cron_team_completion import (
-    _cron_solo_harness_end_pending,
     _drain_cron_delegation_grace_events,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
 
+from jiuwenswarm.common.cron_team_completion import cron_solo_harness_end_pending
 from jiuwenswarm.server.runtime.session.history_io import (
     run_history_io, run_stream_parser, stream_chunk_writes_history,
 )
@@ -1819,18 +1819,23 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 
 
 def _resolve_request_language(request: Any) -> str:
-    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > memo/偏好链。
+    """Lead-in language for a team send, from the single turn resolver.
 
-    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
-    （需求：会话跟随请求 query 的语言）。``resolve_preferred_language()``
-    读取本请求绑定的 memo —— adapter 入口已按 query 检测写入。
+    An existing session lock keeps the lead-in. ``with_language`` replaces
+    only that field, so the envelope set on the prepared ``UserTurn`` stays.
     """
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
-        resolve_turn_language,
+        resolve_turn_language_state,
     )
+    from jiuwenswarm.server.runtime.agent_adapter.interface import get_session_language
 
-    return resolve_turn_language(request, resolve_preferred_language())
+    stored = get_session_language(getattr(request, "session_id", None))
+    return resolve_turn_language_state(
+        request,
+        resolve_preferred_language(),
+        session_language=stored,
+    ).language
 
 
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
@@ -2053,6 +2058,164 @@ def _inject_swarmflow_context(
     lines.extend(text["rules"])
     lines.append(_ADVISORY_MARK[1])
     return turn.with_text("\n".join(lines) + "\n\n" + turn.text)
+
+
+_COLD_START_PRIOR_HISTORY_MAX_MESSAGES = 5
+_COLD_START_PRIOR_HISTORY_MAX_CHARS = 8000
+_SUBSTANTIVE_AGENT_EVENT_TYPES = frozenset({
+    "chat.final",
+    "chat.delta",
+    "chat.reasoning",
+    "chat.tool_call",
+    "chat.tool_result",
+    "chat.ask_user_question",
+    "chat.llm_call_start",
+    "chat.llm_call_end",
+    "team.task",
+})
+
+
+def _extract_unanswered_prior_user_queries(
+    records: list[dict[str, Any]],
+    *,
+    current_request_id: str,
+    current_query: str = "",
+) -> list[str]:
+    """Return trailing user prompts sent before ``current_request_id`` that never ran.
+
+    When a user cancels/pauses a brand-new Team turn during cold start before
+    the Leader ever boots or writes a checkpoint, ``history.jsonl`` already
+    contains the user prompt followed only by empty lifecycle records such as
+    ``chat.request_completed``. Any substantive assistant/leader output clears
+    the pending list so already-answered turns are never replayed.
+    """
+    cutoff = str(current_request_id or "").strip()
+    unanswered: list[str] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        rec_rid = str(record.get("request_id") or "").strip()
+        if cutoff and rec_rid == cutoff:
+            break
+        role = str(record.get("role") or "").strip().lower()
+        rec_event_type = str(record.get("event_type") or "").strip()
+        content = record.get("content")
+        text = content.strip() if isinstance(content, str) else ""
+        if role == "user":
+            if text:
+                unanswered.append(text)
+            continue
+        if rec_event_type in _SUBSTANTIVE_AGENT_EVENT_TYPES or (
+            role in {"assistant", "leader", "teammate"} and bool(text)
+        ):
+            unanswered.clear()
+    normalized_current = str(current_query or "").strip()
+    while unanswered and normalized_current and unanswered[-1] == normalized_current:
+        unanswered.pop()
+    if len(unanswered) > _COLD_START_PRIOR_HISTORY_MAX_MESSAGES:
+        unanswered = unanswered[-_COLD_START_PRIOR_HISTORY_MAX_MESSAGES:]
+    kept: list[str] = []
+    total_chars = 0
+    for item in reversed(unanswered):
+        if total_chars + len(item) > _COLD_START_PRIOR_HISTORY_MAX_CHARS:
+            if kept:
+                break
+            item = item[:_COLD_START_PRIOR_HISTORY_MAX_CHARS]
+        kept.append(item)
+        total_chars += len(item)
+    kept.reverse()
+    return kept
+
+
+async def _load_unanswered_cold_start_user_queries(
+    *,
+    team_manager: Any,
+    session_id: str,
+    team_name: str,
+    current_request_id: str,
+    current_query: str,
+) -> list[str]:
+    """Load unanswered pre-cutoff user queries only when this Team has no checkpoint yet."""
+    from jiuwenswarm.server.runtime.session.session_history import (
+        read_session_history_records,
+    )
+
+    try:
+        records = await asyncio.to_thread(read_session_history_records, session_id)
+    except Exception:
+        logger.debug(
+            "[TeamHelpers] failed reading history for cold-start prior queries: session=%s",
+            session_id,
+            exc_info=True,
+        )
+        return []
+    prior_queries = _extract_unanswered_prior_user_queries(
+        records,
+        current_request_id=current_request_id,
+        current_query=current_query,
+    )
+    if not prior_queries:
+        return []
+    find_paused = getattr(team_manager, "find_paused_runner_team_name", None)
+    if callable(find_paused):
+        try:
+            if await find_paused(session_id):
+                return []
+        except Exception:
+            return []
+    try:
+        from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+
+        checkpoint = create_agent_team_session(session_id=session_id)
+        await checkpoint.pre_run()
+        if read_team_namespace(checkpoint, team_name) is not None:
+            return []
+    except Exception:
+        logger.debug(
+            "[TeamHelpers] skipped cold-start prior query recovery (checkpoint check failed): session=%s",
+            session_id,
+            exc_info=True,
+        )
+        return []
+    return prior_queries
+
+
+def _should_recover_cold_start_prior_queries(
+    *,
+    group_input: Any,
+    is_bounded_round: bool,
+    is_heartbeat_request: bool,
+    query: Any,
+) -> bool:
+    """Return True when a fresh Team cold start is eligible for prior-query recovery."""
+    if group_input is not None or is_bounded_round or is_heartbeat_request:
+        return False
+    if not isinstance(query, str) or not query.strip():
+        return False
+    return not _is_member_addressed(query)
+
+
+def _inject_prior_cold_start_user_queries(
+    turn: UserTurn,
+    prior_queries: list[str],
+) -> UserTurn:
+    """Prepend earlier unanswered user prompts onto a fresh Team cold-start turn."""
+    if not prior_queries or not isinstance(turn.text, str):
+        return turn
+    if turn.language == "en":
+        header = (
+            "[Earlier user message(s) in this session were interrupted before "
+            "execution started; shown in chronological order for context:]"
+        )
+        current_label = "[Current user message:]"
+    else:
+        header = (
+            "[以下为本会话中用户先前已发送、但因启动阶段暂停/中断而尚未开始执行的"
+            "历史消息，按时间顺序供上下文参考：]"
+        )
+        current_label = "[当前用户消息：]"
+    numbered = "\n".join(f"{idx}. {msg}" for idx, msg in enumerate(prior_queries, 1))
+    return turn.with_text(f"{header}\n{numbered}\n\n{current_label}\n{turn.text}")
 
 
 def _request_trusted_dirs(request: Any) -> list[str]:
@@ -2559,7 +2722,7 @@ async def _wait_for_bounded_team_round_events(
             continue
         apply_cron_team_round_event(round_state, event)
         if cron_team_round_should_end(round_state):
-            if _cron_solo_harness_end_pending(round_state):
+            if cron_solo_harness_end_pending(round_state):
                 for grace_event in await _drain_cron_delegation_grace_events(
                     request_queue=request_queue,
                     round_state=round_state,
@@ -2675,7 +2838,7 @@ def _try_finish_cron_team_stream(
     if cron_team_round_should_end(completion) and not completion.get("finish_scheduled"):
         completion["finish_scheduled"] = True
         round_id = completion.get("round_id")
-        if _cron_solo_harness_end_pending(completion):
+        if cron_solo_harness_end_pending(completion):
             asyncio.create_task(
                 _finish_cron_team_stream_after_delegation_grace(
                     channel_id,
@@ -5740,7 +5903,7 @@ async def _process_team_message_stream(
             project_dir=(
                 inputs.get("project_dir") or request_metadata.get("project_dir")
             ),
-            trusted_dirs=_request_trusted_dirs(request),
+            trusted_dirs=inputs["trusted_dirs"] if "trusted_dirs" in inputs else _request_trusted_dirs(request),
             request_id=rid,
             user_id=str(getattr(request, "user_id", "") or "").strip() or None,
             channel_id=channel_id,
@@ -6505,6 +6668,33 @@ async def _process_team_message_stream(
             # where another follow-up installs a second persistent consumer.
             with team_mcp_worker(lambda: mcp_turn):
                 await _begin_team_round()
+            # Issue #7702: when an earlier user prompt in this session was
+            # paused/cancelled during cold start before the Team ever created a
+            # checkpoint, prepend it so a follow-up like "继续" retains context.
+            if _should_recover_cold_start_prior_queries(
+                group_input=group_input,
+                is_bounded_round=is_bounded_round,
+                is_heartbeat_request=is_heartbeat_request,
+                query=query,
+            ):
+                prior_unanswered = await _load_unanswered_cold_start_user_queries(
+                    team_manager=team_manager,
+                    session_id=session_id,
+                    team_name=team_name,
+                    current_request_id=rid,
+                    current_query=query,
+                )
+                if prior_unanswered:
+                    logger.info(
+                        "[TeamHelpers] cold-start recovered %d unanswered prior user query(s): session_id=%s",
+                        len(prior_unanswered),
+                        session_id,
+                    )
+                    turn = _inject_prior_cold_start_user_queries(
+                        turn.with_text(query),
+                        prior_unanswered,
+                    )
+                    query = turn.text if isinstance(turn.text, str) else query
             # 冷启动恢复裁决：可恢复 run 清单以文本前缀注入 leader 上下文——非终态
             # 都可能被恢复，故比 follow-up 更宽；同样只动路由到 leader 的纯文本。
             runs = _advisory_runs(team_manager, session_id)

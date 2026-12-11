@@ -63,6 +63,23 @@ test('download progress sizes carry into the next unit at the boundary, not 1024
   });
 });
 
+test('disabled updater localizes the backend error instead of showing English text', async () => {
+  for (const [language, label] of [['zh', '更新已禁用'], ['en', 'Updater disabled']]) {
+    await withPanel({ state: 'disabled', error: 'Updater is disabled.' }, language, async container => {
+      const banner = container.querySelector('[data-testid="update-panel-error"]');
+      assert.equal(banner.textContent, label);
+      assert.equal(
+        container.querySelector('[data-testid="update-panel-info-card-value"][data-variant="state"]').textContent,
+        label,
+      );
+      await act(async () => window.dispatchEvent(new dom.window.CustomEvent('jiuwenswarm:updater-status', {
+        detail: { state: 'disabled', error: 'Updater is disabled.' },
+      })));
+      assert.equal(container.querySelector('[data-testid="update-panel-error"]').textContent, label);
+    });
+  }
+});
+
 test('older servers and source checkouts omit the build date without extra separators', async () => {
   for (const current_build_date of [undefined, '', null, 42]) {
     await withPanel({ current_version: '0.2.8', current_build_date }, 'zh', container => {

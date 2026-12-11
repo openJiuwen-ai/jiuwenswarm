@@ -151,6 +151,10 @@ class CodeRuntimePromptInput(ConstructionInput):
         attr="project_dir",
         description="Resolved user project directory.",
     )
+    trusted_dirs: list[str] | None = context_field(
+        attr="trusted_dirs",
+        description="Additional workspace roots bound to this Web chat.",
+    )
 
 
 @harness_element(
@@ -174,6 +178,8 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
         rail.set_runtime_paths(cwd=inp.project_dir, project_dir=inp.project_dir)
+        if inp.channel == "web":
+            rail.set_trusted_dirs(inp.trusted_dirs)
         return rail
     except Exception as exc:
         logger.warning("[swarm.code_runtime_prompt] create failed: %s", exc)

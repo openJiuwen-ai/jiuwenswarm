@@ -63,7 +63,7 @@ Rules & Runtime Primitives:
 - Pure JS ONLY: top-level `await` and `return` are supported. The runtime automatically provides the async wrapper. Do not wrap the code in `(async () => { ... })()` or another async IIFE, and do not add Markdown code fences. NEVER write TypeScript annotations (`: string`, `interface`, `as Type`), `import`/`export`, `require`, or Node/browser globals (`fs`, `fetch`, `process`, `Buffer`, `setTimeout`, `window`).
 - `await tools.<name>(args)`: Invoke any high-frequency tool below (pass inline JS objects, never stringify object args). `Promise.all` / `Promise.allSettled` supported (concurrency cap: 8).
 - `ALL_TOOLS`: Read-only `{ name, category, description }[]` snapshot of all callable script tools.
-- Deferred tools: discover exact name & schema via `await tools.tool_search(...)`, then execute via `await tools.tool_call({ name, args })` in the same script.
+- Deferred tools: call `await tools.tool_search(...)` and use its return value according to the TypeScript signature below to identify the matching tool/schema, then execute it via `await tools.tool_call({ name, args })` in the same script.
 - `console.log / warn / error(...)`: Emit incremental diagnostic output returned on yield or completion; use `return <value>` to send the structured final result to the model.
 - `await yield_control()`: Flush incremental output with `run_id` while keeping the script alive; continue or stop with `wait_code`.
 - `ToolCallError`: Rejected on recoverable tool errors with `{ code, toolName, retryable, message }`.
@@ -80,7 +80,7 @@ _ZH_RUN_CODE_HEADER = """在隔离的 V8 执行环境中执行纯 JavaScript（E
 - 仅允许纯 JS：支持顶层 `await` 与 `return`。运行时会自动提供异步外壳，不要再包裹 `(async () => { ... })()` 或其他异步 IIFE，也不要添加 Markdown 代码围栏。严禁 TypeScript 类型注解（`: string`、`interface`、`as Type`）、`import`/`export`、`require` 及 Node/浏览器全局对象（`fs`、`fetch`、`process`、`Buffer`、`setTimeout`、`window`）。
 - `await tools.<name>(args)`：异步调用下方高频工具（直接传 JS 对象，勿把对象参数二次序列化为字符串）；支持 `Promise.all` / `Promise.allSettled` 并发（上限 8）。
 - `ALL_TOOLS`：只读 `{ name, category, description }[]` 数组，列出全部可在脚本内调用的工具。
-- 长尾/延迟工具：先经 `await tools.tool_search(...)` 获取准确名称与完整 Schema，再在同一脚本内经 `await tools.tool_call({ name, args })` 执行。
+- 长尾/延迟工具：调用 `await tools.tool_search(...)`，按下方 TypeScript 签名读取返回值中的匹配工具/Schema，再在同一脚本内经 `await tools.tool_call({ name, args })` 执行。
 - `console.log / warn / error(...)`：输出增量诊断日志，在交回或结束时返回；使用 `return <value>` 向模型返回结构化最终结果。
 - `await yield_control()`：主动交回增量输出与 `run_id` 并保持脚本存活，后续用 `wait_code` 续等或早停。
 - `ToolCallError`：可恢复子调用失败时 reject，含 `{ code, toolName, retryable, message }`。

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from importlib import import_module
 import threading
 import time
@@ -161,6 +162,15 @@ class TestAutoTitle:
 
         text = "请解释“【上传文档】”这个词在普通文本中的含义"
         assert _auto_title(text) == text
+
+    @staticmethod
+    def test_strips_english_upload_and_asset_headers():
+        from jiuwenswarm.server.runtime.session.session_metadata import _auto_title
+
+        assert _auto_title("summarize\n[Uploaded documents]\n@/x/a.pdf") == "summarize"
+        assert _auto_title("[Uploaded documents]\n@/uploads/todo.json") == "todo.json"
+        assert _auto_title("use the fox\n\n[Referenced assets]\n@fox = C:/a/fox.png (image)") == "use the fox"
+        assert _auto_title("用一下狐狸\n\n[引用素材]\n@fox = C:/a/fox.png (image)") == "用一下狐狸"
 
 
 @pytest.mark.parametrize("initialized", [True, False], ids=["existing-session", "implicit-create"])
@@ -2846,6 +2856,7 @@ class TestIdentityPreservation:
         }
         empties: list[str] = []
         stop = threading.Event()
+        first_read = threading.Event()
 
         def reader():
             while not stop.is_set():
@@ -2860,14 +2871,22 @@ class TestIdentityPreservation:
                     continue
                 if not raw.strip():
                     empties.append("empty")
+                first_read.set()
+                if os.name == "nt":
+                    # A pathlib reader denies rename while its handle is open.
+                    # Give the writer a turn before reopening the same file.
+                    stop.wait(0.001)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
-        for i in range(60):
-            big["message_count"] = i
-            sm._write_metadata_sync("sess_identity", big)
-        stop.set()
-        t.join(timeout=3)
+        try:
+            assert first_read.wait(timeout=3)
+            for i in range(60):
+                big["message_count"] = i
+                sm._write_metadata_sync("sess_identity", big)
+        finally:
+            stop.set()
+            t.join(timeout=3)
 
         assert empties == [], f"observed {len(empties)} empty/missing reads: write is not atomic"
 
@@ -3732,7 +3751,7 @@ def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
         bind_preferred_language_memo,
     )
     from jiuwenswarm.server.runtime.agent_adapter.interface import (
-        _resolve_session_language,
+        get_session_language,
     )
     from jiuwenswarm.server.runtime.session import session_history
     from jiuwenswarm.server.runtime.session.session_metadata import (
@@ -3755,20 +3774,20 @@ def test_session_language_is_fixed_on_first_turn(sessions_dir, monkeypatch):
 
     meta = get_session_metadata("lang-fixed", cache_bust=True)
     assert meta["session_language"] == "zh"
-    assert _resolve_session_language("lang-fixed", "en") == "zh"
+    assert get_session_language("lang-fixed") == "zh"
 
 
 def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
     """入口解析不得产生 metadata 写副作用（issue 7491 CI 回归）。"""
     from jiuwenswarm.server.runtime.agent_adapter.interface import (
-        _resolve_session_language,
+        get_session_language,
     )
     from jiuwenswarm.server.runtime.session import session_metadata as sm
 
     writes: list[dict] = []
     monkeypatch.setattr(sm, "update_session_metadata", lambda **kw: writes.append(kw))
 
-    assert _resolve_session_language("lang-readonly", "en") == "en"
+    assert get_session_language("lang-readonly") is None
     assert writes == []
     assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()
 
