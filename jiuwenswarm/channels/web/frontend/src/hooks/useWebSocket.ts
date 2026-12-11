@@ -1117,6 +1117,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const activeSessionMode = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.mode,
   );
+  const activeTeamPermission = useSessionStore(
+    (state) => state.runtimes[activeSessionId ?? '']?.teamPermissionProfile,
+  );
   const activeTeamMembers = useSessionStore(
     (state) => state.runtimes[activeSessionId ?? '']?.teamMembers,
   );
@@ -1226,6 +1229,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       changedMemberIds: Set<string>;
       activityBeforeRoster: Map<string, PendingMemberActivity>;
       afterRuntimeReady: boolean;
+      completion: Promise<boolean>;
     }>()
   );
   const teamConnectionGraceTimerRef = useRef<{
@@ -1498,8 +1502,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (webClient.getState() !== 'ready') return;
     const pending = teamMemberSnapshotRequestRef.current.get(sessionId);
     // A request sent before activation can still report the old, stopped runtime.
-    if (pending && (!afterRuntimeReady || pending.afterRuntimeReady)) return;
+    if (pending && (!afterRuntimeReady || pending.afterRuntimeReady)) return pending.completion;
+    let complete!: (retry: boolean) => void;
+    const completion = new Promise<boolean>((resolve) => { complete = resolve; });
     const requestState = {
+      completion,
       afterRuntimeReady,
       revision: 0,
       changedMemberIds: new Set<string>(),
@@ -1507,6 +1514,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       turnRevision: useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
     };
     teamMemberSnapshotRequestRef.current.set(sessionId, requestState);
+    let retry = false;
     try {
       const readRoster = (teamName: string | undefined) =>
         request<TeamRosterSnapshot & { runtime_available?: boolean | null; team_permission_profile?: Permission }>(
@@ -1514,8 +1522,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           { session_id: sessionId, ...(teamName ? { team_name: teamName } : {}) },
           { timeoutMs: 5000 },
         );
-      const isCurrent = () => teamMemberSnapshotRequestRef.current.get(sessionId) === requestState
-        && requestState.revision === 0;
+      const isCurrent = () => teamMemberSnapshotRequestRef.current.get(sessionId) === requestState;
       let owner = ownerTeamSnapshotId(sessionId);
       let response = await readRoster(owner);
       if (!isCurrent()) return;
@@ -1529,10 +1536,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }
       const profile = response?.team_permission_profile;
       const sessionStore = useSessionStore.getState();
-      if (profile && (!profileOnly || !sessionStore.getRuntime(sessionId)?.teamPermissionProfile)) {
+      const profileRuntime = sessionStore.getRuntime(sessionId);
+      if ((profile === 'default' || profile === 'automatic' || profile === 'full_access')
+        && profileRuntime?.mode === 'team' && !profileRuntime.teamPermissionProfile
+        && webClient.getState() === 'ready' && (!profileOnly || activeSessionIdRef.current === sessionId)) {
         sessionStore.setTeamPermissionProfile(sessionId, profile);
       }
-      if (profileOnly) return;
+      if (profileOnly || requestState.revision !== 0) return;
       if (response?.runtime_available === false) {
         settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
         return;
@@ -1566,23 +1576,50 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useSessionStore.getState().clearTeamConnectionPresentation(sessionId, memberId, true);
         }
       }
-    } catch {
-      // Keep the stale-connection presentation until a member event can reconcile it.
+    } catch (error) {
+      const code = (error as WebError | undefined)?.code;
+      retry = code === 'WORKER_CLOSED' || code === 'WORKER_UNSTABLE' || code === 'REQUEST_TIMEOUT';
+      return retry;
     } finally {
       if (teamMemberSnapshotRequestRef.current.get(sessionId) === requestState) {
         teamMemberSnapshotRequestRef.current.delete(sessionId);
       }
+      complete(retry);
     }
   }, [request]);
 
   useEffect(() => {
     if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
     if (activeSessionId === NEW_CONVERSATION_ID) return;
-    const runtime = useSessionStore.getState().getRuntime(activeSessionId);
-    const reconnecting = Boolean(runtime?.teamConnectionPresentation);
-    if (!reconnecting && (isEnterprise() || runtime?.teamPermissionProfile)) return;
-    void reconcileTeamMembersFromSnapshot(activeSessionId, false, !reconnecting);
+    if (useSessionStore.getState().getRuntime(activeSessionId)?.teamConnectionPresentation) {
+      void reconcileTeamMembersFromSnapshot(activeSessionId);
+    }
   }, [activeSessionId, activeSessionMode, connectionState, reconcileTeamMembersFromSnapshot]);
+
+  useEffect(() => {
+    if (connectionState !== 'ready' || !activeSessionId || activeSessionMode !== 'team') return;
+    if (activeSessionId === NEW_CONVERSATION_ID || isEnterprise() || activeTeamPermission) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let attempt = 0;
+    const backoff = [800, 3000];
+    const stillNeedsProfile = () => !cancelled
+      && activeSessionIdRef.current === activeSessionId
+      && webClient.getState() === 'ready'
+      && !useSessionStore.getState().getRuntime(activeSessionId)?.teamPermissionProfile;
+    const refresh = async () => {
+      if (!stillNeedsProfile()) return;
+      const retry = await reconcileTeamMembersFromSnapshot(activeSessionId, false, true);
+      if (retry && stillNeedsProfile() && attempt < backoff.length) {
+        timer = window.setTimeout(() => void refresh(), backoff[attempt++]);
+      }
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeSessionId, activeSessionMode, activeTeamPermission, connectionState, reconcileTeamMembersFromSnapshot]);
 
   const clearPendingAgentGroupBinding = useCallback((sessionId: string) => {
     const pending = pendingAgentGroupBindingRef.current.get(sessionId);
