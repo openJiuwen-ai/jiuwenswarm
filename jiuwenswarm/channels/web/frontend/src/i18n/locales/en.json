@@ -2498,6 +2498,10 @@
   },
   "team": {
     "delivery": {
+      "noExplicitMode": "No explicit mode recorded",
+      "loading": "Loading",
+      "refreshFailed": "Refresh failed; existing values are from the last observation",
+      "missingRecord": "Message record not found",
       "requested": "Requested mode",
       "receipt": "Receipt",
       "receiverDecision": "Receiver decision",
@@ -2505,7 +2509,7 @@
       "pending": "Pending",
       "unrecorded": "Not recorded",
       "unavailable": "Not yet available",
-      "evidenceTip": "Modes come from native message metadata. Handled means consumed, not task completion. Historical broadcasts may lack a mode.",
+      "evidenceTip": "Modes come only from message records, not the current settings switch. No explicit mode recorded means it was omitted or not retained historically; no specific mode can be inferred. Private messages are not routed by Jev. Handled means consumed, not task completion.",
       "modes": {
         "steer": "steer: notify at a tool boundary",
         "follow_up": "follow_up: process after the current task",

@@ -76,8 +76,11 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
   globalThis.clearTimeout = id => timers.delete(id);
   globalThis.document = { visibilityState: 'visible' };
   const requests = [];
+  let outcome = 'success';
   globalThis.deliveryRequest = async (_, params) => {
     requests.push(params.message_ids);
+    if (outcome === 'error') throw new Error('offline');
+    if (outcome === 'missing') return { message_deliveries: [] };
     const a = { mode: 'steer', handled: true };
     const b = { handled: false, mode: 'drop' };
     const feedback = requests.length > 3
@@ -106,6 +109,18 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     const before = notifications;
     await tick();
     assert.equal(notifications, before);
+    outcome = 'error';
+    await tick();
+    assert.ok(notifications > before);
+    const failed = notifications;
+    await tick(); // Next batch also becomes stale.
+    outcome = 'missing';
+    await tick();
+    assert.ok(notifications > failed);
+    outcome = 'success';
+    const missing = notifications;
+    await tick();
+    assert.ok(notifications > missing);
     for (const stop of stops) stop();
     assert.equal(timers.size, 0);
     const stop = subscribeDelivery('session', 'team', 'm0', () => notifications++);
@@ -120,4 +135,29 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
     globalThis.document = originalDocument;
     delete globalThis.deliveryRequest;
   }
+});
+
+
+test('missing private mode is distinct from loading and does not invent a mode', () => {
+  const loading = render(false);
+  assert.match(loading, /team.delivery.loading/);
+  assert.doesNotMatch(loading, /team.delivery.noExplicitMode/);
+  const recorded = render(false, { meta: {}, is_read: true });
+  assert.match(recorded, /team.delivery.noExplicitMode/);
+  assert.match(recorded, /team.delivery.handled/);
+  assert.doesNotMatch(recorded, /steer|follow_up|Jev/);
+});
+
+test('unknown receipt does not imply pending for either message type', () => {
+  for (const html of [render(false, { meta: {} }), render(true, { meta: { delivery_feedback: { alice: { mode: 'steer' } } } })]) {
+    assert.match(html, /team.delivery.unavailable/);
+    assert.doesNotMatch(html, /team.delivery.pending/);
+  }
+});
+
+test('failed refresh marks retained evidence as stale and missing rows remain unknown', () => {
+  const html = render(false, { observation: 'error', is_read: true, meta: { private_delivery_mode: 'follow_up' } });
+  assert.match(html, /follow_up/);
+  assert.match(html, /team.delivery.refreshFailed/);
+  assert.match(render(false, { observation: 'missing', meta: {} }), /team.delivery.missingRecord/);
 });
