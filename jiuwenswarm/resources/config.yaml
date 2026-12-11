@@ -1112,6 +1112,8 @@ heartbeat:
     execution_timeout_seconds: 300
     # 用户请求抢占心跳时，等待精确取消和清理完成的最长时间。
     user_preemption_timeout_seconds: 10
+    # 会话忙跳过一次到期 run 后的短退避重试间隔（秒）；不会晚于原本该跑的时间。
+    busy_skip_retry_seconds: 300
 
 health_check:
   # 业务探活间隔（秒），默认 3600

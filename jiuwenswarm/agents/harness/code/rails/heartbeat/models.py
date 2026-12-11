@@ -96,8 +96,9 @@ DEFAULT_MAX_RUNS: int = 12
 DEFAULT_CONCURRENCY_POLICY: str = CONCURRENCY_SKIP
 DEFAULT_SESSION_DELETED_POLICY: str = SESSION_DELETED_DISABLE
 MIN_INTERVAL_SECONDS: int = 60
-# 会话忙导致跳过一次到期 run 后的重试间隔：短退避而不是直接跳到下个整周期，
-# 避免忙 60s 就丢掉一整个 interval（长周期 job 实测一次损失 25 分钟+）。
+# Retry delay after skipping one due run because the session was busy: a short
+# backoff instead of jumping to the next full interval, so a 60s busy window no
+# longer costs a whole interval (measured 25+ minutes for long-interval jobs).
 DEFAULT_BUSY_SKIP_RETRY_SECONDS: float = 300.0
 
 # 名称最大长度,对齐 Cron 的 CRON_JOB_NAME_MAX_LENGTH。

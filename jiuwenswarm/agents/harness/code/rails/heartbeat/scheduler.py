@@ -396,11 +396,12 @@ class HeartbeatSchedulerService:
                 return
             natural_next = self.compute_next_run(job, now)
             if natural_next is None:
-                # once 型 job 已过执行点：保持原有"过期"语义。
+                # A once job is past its due point: keep the existing expired semantics.
                 next_run_at = None
             else:
-                # 会话忙只是暂态：短退避重试，但不能晚于原本该跑的时间
-                # （短周期 job 行为不变，长周期 job 不再白丢一整个 interval）。
+                # Session busy is transient: retry after a short backoff, but never
+                # later than the natural schedule (short-interval jobs unchanged;
+                # long-interval jobs no longer lose a whole interval).
                 retry_seconds = float(
                     self._limits.get(
                         "busy_skip_retry_seconds", DEFAULT_BUSY_SKIP_RETRY_SECONDS
