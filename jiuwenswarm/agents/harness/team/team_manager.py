@@ -95,6 +95,7 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     get_default_model_name,
 )
 from jiuwenswarm.common.config import (
+    coerce_config_bool,
     get_config,
     get_evolution_auto_save_enabled,
     get_skill_evolution_enabled,
@@ -2735,7 +2736,9 @@ class TeamManager:
             smart_permission_session=permission_state,
         )
         if swarmflow_config is not None:
-            spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
+            spec.enable_swarmflow = coerce_config_bool(
+                swarmflow_config.get("enable_swarmflow", False), False,
+            )
             budget = swarmflow_config.get("swarmflow_budget")
             if isinstance(budget, int) and budget > 0:
                 spec.swarmflow_budget = budget

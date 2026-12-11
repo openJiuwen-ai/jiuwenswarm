@@ -66,7 +66,12 @@ from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
-from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled, selects_login_model
+from jiuwenswarm.common.config import (
+    coerce_config_bool,
+    get_config,
+    get_skill_evolution_enabled,
+    selects_login_model,
+)
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
@@ -1345,7 +1350,9 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
     """
     existing_swarmflow = restore_session_swarmflow_config(session_id) or {}
     persist_session_swarmflow_config(session_id, {
-        "enable_swarmflow": bool(existing_swarmflow.get("enable_swarmflow", False)),
+        "enable_swarmflow": coerce_config_bool(
+            existing_swarmflow.get("enable_swarmflow", False), False
+        ),
         "swarmflow_budget": existing_swarmflow.get("swarmflow_budget"),
         "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
         "swarmflow_allowed": bool(
@@ -1353,9 +1360,11 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
         ),
         # Mirror = effective-on AND not user-expressed: a carried-over intent
         # (persisted enable=true) must not read as a default mirror.
-        "swarmflow_default_enabled": bool(
-            swarmflow_config.get("enable_swarmflow", False)
-            and not swarmflow_config.get("swarmflow_user_enable", False)
+        "swarmflow_default_enabled": (
+            coerce_config_bool(swarmflow_config.get("enable_swarmflow", False), False)
+            and not coerce_config_bool(
+                swarmflow_config.get("swarmflow_user_enable", False), False
+            )
         ),
     })
 
@@ -1430,18 +1439,18 @@ def _resolve_session_swarmflow_config(
         if agents_per_run is not None:
             agents_per_run = max(1, min(agents_per_run, max_agents_total))
 
-    config_enabled = bool(team_cfg.get("enable_swarmflow", False))
+    config_enabled = coerce_config_bool(team_cfg.get("enable_swarmflow", False), False)
     config_budget = _coerce_budget(team_cfg.get("swarmflow_budget"))
     worktree_flag = bool(str(project_dir or "").strip())
 
     if params and params.get("enable_swarmflow") is not None:
-        enable = bool(params.get("enable_swarmflow"))
+        enable = coerce_config_bool(params.get("enable_swarmflow"), False)
         budget = _coerce_budget(params.get("swarmflow_budget"))
         source = "request params"
     else:
         persisted = restore_session_swarmflow_config(session_id)
         if persisted is not None:
-            enable = bool(persisted.get("enable_swarmflow", False))
+            enable = coerce_config_bool(persisted.get("enable_swarmflow", False), False)
             budget = _coerce_budget(persisted.get("swarmflow_budget"))
             source = "metadata"
         else:
