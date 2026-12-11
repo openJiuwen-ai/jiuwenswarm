@@ -130,9 +130,13 @@ def main() -> int:
     setpath(data, "react.evolution.enabled", False)
     # 用户面组织视图保持关闭，与模板一致。
     setpath(data, "experimental.team_organization_ui_enabled", False)
-    # 沙箱可插拔：由部署工具 SANDBOX_TYPE 控制（jiuwenbox 才启用沙箱域）
-    # 非 jiuwenbox 时整个 sandbox 域不写入，业务路由走 LOCAL 直跑
-    sandbox_enabled = os.getenv("SANDBOX_TYPE", "jiuwenbox").strip().lower() == "jiuwenbox"
+    # 沙箱可插拔：由部署工具 SANDBOX_TYPE 控制（jiuwenbox / jiuwenbox-lite 启用沙箱域）
+    # 其余值（含 off）整个 sandbox 域不写入，业务路由走 LOCAL 直跑
+    # jiuwenbox-lite 是 OCP 受控验证入口：后端 sandbox.type 仍写 jiuwenbox，
+    # Lite 运行时由策略文件顶层 runtime: lite 决定；
+    # 部署包通过 JIUWENBOX_POLICY_PATH 指向 lite-policy.yaml
+    sandbox_type = os.getenv("SANDBOX_TYPE", "jiuwenbox").strip().lower()
+    sandbox_enabled = sandbox_type in ("jiuwenbox", "jiuwenbox-lite")
     if sandbox_enabled:
         setpath(data, "sandbox.enabled", True)
         setpath(data, "sandbox.startup_mode", "external")

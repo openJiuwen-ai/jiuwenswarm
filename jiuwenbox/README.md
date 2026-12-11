@@ -123,7 +123,12 @@ Run with the default policy:
 sudo ./run_docker.sh
 ```
 
-### Lite container image
+### Lite container image (local verification only)
+
+> The commands below are a single-machine manual recipe for **local verification
+> only**, not an engineering deployment. On OpenShift/OCP, set
+> `SANDBOX_TYPE=jiuwenbox-lite` in the deployment package instead; the package
+> injects the policy path and a non-privileged sidecar automatically.
 
 For `runtime: lite`, use the standard image built by `docker/Dockerfile`: it
 already includes the `bubblewrap` toolchain and installs Python dependencies
@@ -137,10 +142,8 @@ cd jiuwenswarm/jiuwenbox
 docker build -t jiuwenbox:lite .
 ```
 
-This adapter requires the enclio engine from !11101. Until !11101 is merged
-into `develop`, build the image from a working tree that also contains enclio
-(for example a local test branch that merges !11101); otherwise the image
-starts but Lite commands fail at import time.
+The Lite adapter and the enclio engine are both on `develop`; use the official
+released image directly — no local test branch is needed.
 
 Prepare a policy with `runtime: lite` at the top level (see
 [Enabling it](#enabling-it)), then run over HTTP:
@@ -403,6 +406,17 @@ not enabled.
 | `name` | `"default"` | Human-readable name shown by the policy API. |
 | `runtime` | `process` | Execution backend: `process` (default, long-lived daemon per sandbox) or `lite` (fresh one-shot process per command). See [Lite runtime](#lite-runtime). |
 | `environment` | `{}` | Environment variables injected into every process inside the sandbox. |
+
+#### Bundled Lite policy
+
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
+full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
+`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
+pod network and the Lite engine installs no egress/ingress firewall rules (see
+[Network modes](#network-policy)), so isolation relies on the container
+boundary. Keep `cgroup` empty. Deployment packages select this file with
+`SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
+bwrap still require on-site validation.
 
 #### `filesystem_policy`
 
@@ -677,7 +691,10 @@ and you prefer a smaller, shorter-lived process footprint.
 Add `runtime: lite` to the **top level of the effective policy file** — the file
 you pass via `JIUWENBOX_POLICY_PATH`, or the one resolved from
 `sandbox.policy_file` when jiuwenswarm spawns the server. There is no CLI flag or
-environment variable for this switch.
+environment variable for this switch. For package-based OCP deployment,
+`SANDBOX_TYPE=jiuwenbox-lite` selects the lite policy file indirectly via the
+deployment package; when running jiuwenbox directly, the switch
+is still the top-level `runtime: lite` in the effective policy file.
 
 ```yaml
 version: 1
