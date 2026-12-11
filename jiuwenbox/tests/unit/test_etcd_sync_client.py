@@ -4,7 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import ssl
+import subprocess
+import threading
+import warnings
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 
@@ -17,6 +25,7 @@ from jiuwenbox.server.etcd_sync.client import (
     EtcdTlsMaterial,
     FetchResult,
     PolicySyncClient,
+    etcd_ssl_context,
     etcd_tls_from_env,
     extract_section,
     parse_etcd_endpoints,
@@ -80,15 +89,125 @@ def test_etcd_tls_from_env_rejects_partial_material():
         etcd_tls_from_env({"JIUWENBOX_ETCD_TLS_CA": "/only/ca.crt"})
 
 
+def _openssl() -> str:
+    binary = shutil.which("openssl")
+    if not binary:
+        pytest.skip("openssl is required to mint test certificates")
+    return binary
+
+
+def _run_openssl(binary: str, args: list[str]) -> None:
+    completed = subprocess.run(
+        [binary, *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise RuntimeError(f"openssl {' '.join(args)} failed: {detail}")
+
+
+def _mint_mtls(directory: Path) -> tuple[EtcdTlsMaterial, Path, Path]:
+    """Return client material plus the server certificate and key."""
+    binary = _openssl()
+    ca = directory / "ca.crt"
+    ca_key = directory / "ca.key"
+    serial = directory / "ca.srl"
+    server_key = directory / "server.key"
+    server_csr = directory / "server.csr"
+    server_cert = directory / "server.crt"
+    server_ext = directory / "server.ext"
+    client_key = directory / "client.key"
+    client_csr = directory / "client.csr"
+    client_cert = directory / "client.crt"
+    client_ext = directory / "client.ext"
+    server_ext.write_text(
+        "subjectAltName=IP:127.0.0.1\n"
+        "extendedKeyUsage=serverAuth\n"
+        "basicConstraints=CA:FALSE\n",
+        encoding="utf-8",
+    )
+    client_ext.write_text(
+        "extendedKeyUsage=clientAuth\nbasicConstraints=CA:FALSE\n",
+        encoding="utf-8",
+    )
+    _run_openssl(binary, [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(ca_key), "-out", str(ca), "-days", "2",
+        "-subj", "/CN=etcd-test-ca",
+    ])
+    _run_openssl(binary, [
+        "req", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(server_key), "-out", str(server_csr),
+        "-subj", "/CN=127.0.0.1",
+    ])
+    _run_openssl(binary, [
+        "x509", "-req", "-in", str(server_csr),
+        "-CA", str(ca), "-CAkey", str(ca_key),
+        "-CAcreateserial", "-CAserial", str(serial),
+        "-out", str(server_cert), "-days", "2",
+        "-extfile", str(server_ext),
+    ])
+    _run_openssl(binary, [
+        "req", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(client_key), "-out", str(client_csr),
+        "-subj", "/CN=etcd-client",
+    ])
+    _run_openssl(binary, [
+        "x509", "-req", "-in", str(client_csr),
+        "-CA", str(ca), "-CAkey", str(ca_key),
+        "-CAserial", str(serial),
+        "-out", str(client_cert), "-days", "2",
+        "-extfile", str(client_ext),
+    ])
+    material = EtcdTlsMaterial(ca=str(ca), cert=str(client_cert), key=str(client_key))
+    return material, server_cert, server_key
+
+
+def _server_context(material: EtcdTlsMaterial, server_cert: Path, server_key: Path) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(certfile=str(server_cert), keyfile=str(server_key))
+    context.load_verify_locations(cafile=material.ca)
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _handler(peer: list) -> type[BaseHTTPRequestHandler]:
+    class _Handler(BaseHTTPRequestHandler):
+        def handle_get(self) -> None:
+            peer.append(self.connection.getpeercert())
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args) -> None:
+            return None
+
+    # BaseHTTPRequestHandler dispatches "GET" to a method named do_ plus the verb.
+    setattr(_Handler, "do_" + "GET", _Handler.handle_get)
+    return _Handler
+
+
+def _serve_once(context: ssl.SSLContext, peer: list) -> tuple[HTTPServer, int, threading.Thread]:
+    server = HTTPServer(("127.0.0.1", 0), _handler(peer))
+    server.timeout = 5
+    server.socket.settimeout(5)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    return server, port, thread
+
+
 def test_https_client_requires_readable_client_cert(tmp_path, monkeypatch):
     with pytest.raises(EtcdError):
         EtcdJsonClient(["https://etcd.test:2379"])
 
-    ca = tmp_path / "ca.crt"
-    cert = tmp_path / "client.crt"
-    key = tmp_path / "client.key"
-    for path in (ca, cert, key):
-        path.write_text("material", encoding="utf-8")
+    material, _server_cert, _server_key = _mint_mtls(tmp_path)
     captured: dict = {}
 
     class _FakeAsyncClient:
@@ -104,7 +223,7 @@ def test_https_client_requires_readable_client_cert(tmp_path, monkeypatch):
     )
     client = EtcdJsonClient(
         ["https://etcd.test:2379"],
-        tls=EtcdTlsMaterial(ca=str(ca), cert=str(cert), key=str(key)),
+        tls=material,
     )
 
     async def _open() -> None:
@@ -112,8 +231,48 @@ def test_https_client_requires_readable_client_cert(tmp_path, monkeypatch):
         await getattr(client, "_http")()
 
     asyncio.run(_open())
-    assert captured["verify"] == str(ca)
-    assert captured["cert"] == (str(cert), str(key))
+    context = captured["verify"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+    assert "cert" not in captured
+
+
+def test_etcd_ssl_context_sends_client_cert_httpx_path_verify_does_not(tmp_path):
+    material, server_cert, server_key = _mint_mtls(tmp_path)
+    server_context = _server_context(material, server_cert, server_key)
+    peer: list = []
+    server, port, thread = _serve_once(server_context, peer)
+    url = f"https://127.0.0.1:{port}/"
+    try:
+        with httpx.Client(verify=etcd_ssl_context(material), timeout=5) as client:
+            response = client.get(url)
+        assert response.status_code == 200
+        assert response.content == b"ok"
+    finally:
+        thread.join(timeout=5)
+        server.server_close()
+    assert peer and peer[0].get("subject")
+
+    broken_peer: list = []
+    broken_server, broken_port, broken_thread = _serve_once(server_context, broken_peer)
+    broken_url = f"https://127.0.0.1:{broken_port}/"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            broken = httpx.create_ssl_context(
+                verify=material.ca,
+                cert=(material.cert, material.key),
+            )
+        with pytest.raises(httpx.HTTPError) as raised:
+            with httpx.Client(verify=broken, timeout=5) as client:
+                client.get(broken_url)
+        assert "certificate required" in str(raised.value).lower()
+    finally:
+        broken_thread.join(timeout=5)
+        broken_server.server_close()
+    assert broken_peer == []
 
 
 def test_parse_etcd_endpoints_csv_and_list():
