@@ -1241,6 +1241,78 @@ async def test_policy_initialization_rejects_symlinked_skill_leaf(moa_config, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read-only", "missing-builtin-skill"])
+async def test_verifier_remains_usable_when_policy_initialization_fails(
+    moa_config, tmp_path, monkeypatch, caplog, failure,
+):
+    from openjiuwen.core.foundation.llm import AssistantMessage, Model
+    from openjiuwen.core.session.agent import Session
+    from openjiuwen.harness import Workspace, create_deep_agent
+    from openjiuwen.harness.moa import VerifierConfig, skill_mount
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    if not hasattr(VerifierConfig, "consultation_on_demand"):
+        pytest.skip("Requires Core with on-demand consultation")
+    supports_skip_initial = hasattr(VerifierConfig, "skip_initial_consultation")
+
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path / "instance")
+    moa_config["experimental"]["multi_model_collaboration"]["reference_transport"] = "invoke"
+    if failure == "read-only":
+        def initialize_read_only(_store):
+            raise PermissionError("Read-only policy store")
+
+        monkeypatch.setattr(moa_policy.ConsultationPolicyStore, "initialize", initialize_read_only)
+    else:
+        missing_skill = tmp_path / "missing" / moa_policy.SKILL_NAME
+        monkeypatch.setattr(moa_policy, "get_builtin_skill_dir", lambda _name: missing_skill)
+        monkeypatch.setattr(skill_mount, "CONSULT_SKILL_ROOT", missing_skill)
+
+    calls = []
+
+    async def invoke(self, *args, **kwargs):
+        model_name = self.model_config.model_name
+        calls.append(model_name)
+        if supports_skip_initial and model_name != "model-a":
+            await asyncio.Event().wait()
+        return AssistantMessage(content="Done")
+
+    monkeypatch.setattr(Model, "invoke", invoke)
+    settings, _, fingerprint = resolve_moa_settings(moa_config, SELECTION)
+    assert settings["verifier"]["consultation_on_demand"]
+
+    runtime = await build_moa_runtime(moa_config, SELECTION)
+    try:
+        assert runtime.config.mode == "verifier_routed"
+        assert runtime.config.consultation_skill_dir is None
+        assert runtime.config.verifier.consultation_on_demand is False
+        assert getattr(runtime.config.verifier, "skip_initial_consultation", False) is supports_skip_initial
+        assert runtime.fingerprint == fingerprint
+        assert "Continuing without the consultation Skill" in caplog.text
+
+        agent = create_deep_agent(
+            model=runtime.aggregator,
+            moa=runtime.config,
+            workspace=Workspace(root_path=tmp_path / "workspace"),
+            auto_create_workspace=False,
+            enable_read_image_multimodal=False,
+            enable_model_anomaly_detection_rail=False,
+            enable_tool_resilience_rail=False,
+        )
+        session = Session(session_id=f"moa-policy-unavailable-{failure}", card=agent.card)
+        result = await asyncio.wait_for(agent.invoke("Answer the task", session=session), timeout=10)
+        assert result["output"] == "Done"
+        if supports_skip_initial:
+            assert calls == ["model-a"]
+        else:
+            assert sorted(calls[:-1]) == ["model-b", "model-c"]
+            assert calls[-1] == "model-a"
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("problem", ["missing_key", "invalid_endpoint", "decrypt_error", "empty_decrypted_key"])
 async def test_group_uses_primary_verifier_until_jev_is_configured(
     moa_config, monkeypatch, tmp_path, problem,
