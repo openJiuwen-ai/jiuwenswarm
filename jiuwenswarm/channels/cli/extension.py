@@ -156,10 +156,12 @@ def inspect_zip(value: str) -> dict[str, str]:
 
 def read_state(payload: dict[str, Any]) -> dict[str, Any]:
     state = payload.get("state")
-    if not isinstance(state, dict) or not isinstance(state.get("active"), list):
+    if not isinstance(state, dict) or not isinstance(state.get("active"), list) or any(
+        not isinstance(item, dict) for item in state["active"]
+    ):
         raise ClientError("INVALID_RESPONSE", "查询响应缺少 active 状态，不能判断包是否生效。")
     if not isinstance(state.get("installed"), list) or any(
-        not isinstance(item, dict) for item in state["installed"]
+        not isinstance(item, str) for item in state["installed"]
     ):
         raise ClientError("INVALID_RESPONSE", "查询响应中的包状态不完整。")
     if not isinstance(state.get("installed_packages", []), list):
