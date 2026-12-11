@@ -136,10 +136,11 @@ _REQUEST_TOO_LARGE_MARKERS = (
 # ``[181001] model call failed, reason: ... AuthenticationError: Error code: 401``。
 # 没有结构化 code 时 host 只能按 stream_error/server_error 归类，最终落到前端
 # 「模型服务繁忙」等可重试兜底；401 重试无效，需要带码分流到鉴权文案并停止重试。
+# 只认模型调用包装里的强特征；裸 "unauthorized" 是通用 HTTP 原因短语，工具 / MCP /
+# 浏览器返回的 401 也会命中，不能据此把非模型失败归成鉴权失败。
 _AUTH_FAILED_401_MARKERS = (
     "authenticationerror",
     "error code: 401",
-    "unauthorized",
 )
 
 

@@ -363,10 +363,18 @@ def test_task_failed_chunk_attaches_auth_failed_401_code() -> None:
 
 
 def test_auth_failed_401_lexical_fallback_does_not_over_reach() -> None:
-    """只认 401 / AuthenticationError / unauthorized；其它 4xx 不误判。"""
+    """只认模型调用包装里的 401 / AuthenticationError；工具侧 unauthorized 不误判。"""
 
     assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
     assert "code" not in build_chat_error_event({}, "Error code: 403 - forbidden")
     assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
     assert "code" not in build_chat_error_event({}, "some other error")
+    # 工具 / MCP / 浏览器返回的 401 会以裸 unauthorized 冒泡到顶层 chat.error，
+    # 不能据此把非模型失败归成鉴权失败。
+    assert "code" not in build_chat_error_event(
+        {}, "MCP tool unauthorized: access denied"
+    )
+    assert "code" not in build_chat_error_event(
+        {}, "Unauthorized access to /tmp/report.csv"
+    )
 

@@ -463,19 +463,21 @@ def refresh_model_credential_snapshot(
     the OpenAI auth patch re-reads ``custom_headers`` on every model call, so
     the next call uses the refreshed credential.
 
-    Only Huawei MaaS placeholder-key models with a dict ``custom_headers`` are
-    touched. Explicit third-party keys and non-MaaS models are left alone. This
-    is a no-op when no overlay is bound, the tip carries no Authorization, or
-    the snapshot is already current.
+    Only models that the build path itself would give tip ``default_headers``
+    to are touched (``should_merge_tip_default_headers``) and only when a
+    config-level Authorization snapshot actually exists. Explicit third-party
+    keys on non-MaaS endpoints are left alone. This is a no-op when no overlay
+    is bound, the tip carries no Authorization, or the snapshot is already
+    current.
 
     Returns the number of model configs updated.
     """
     try:
         from jiuwenswarm.common.local_env_config import read_default_headers
         from jiuwenswarm.llm_sse_patch import (
-            _HUAWEI_MAAS_PLACEHOLDER_API_KEY,
             _extract_authorization_header,
             _restore_authorization_header,
+            should_merge_tip_default_headers,
         )
     except Exception:
         logger.warning(
@@ -505,28 +507,34 @@ def refresh_model_credential_snapshot(
         if mcc is None or id(mcc) in seen:
             continue
         seen.add(id(mcc))
-        api_key = str(getattr(mcc, "api_key", "") or "").strip()
-        if api_key != _HUAWEI_MAAS_PLACEHOLDER_API_KEY:
+        # Keep the gate identical to the build-time merge gate: a MaaS base
+        # receives the tip Authorization even when api_key is a real value
+        # (API_KEY / OPENAI_API_KEY backfill), so the placeholder check alone
+        # would silently skip those deployments.
+        if not should_merge_tip_default_headers(
+            {
+                "api_key": getattr(mcc, "api_key", ""),
+                "api_base": getattr(mcc, "api_base", ""),
+            }
+        ):
             continue
         headers = getattr(mcc, "custom_headers", None)
-        if headers is None:
-            try:
-                mcc.custom_headers = {}
-            except Exception:
-                continue
-            headers = mcc.custom_headers
         if not isinstance(headers, dict):
             continue
         current = _extract_authorization_header(headers)
-        if current is not None and current[1] == live_auth[1]:
+        if current is None or current[1] == live_auth[1]:
             continue
-        snapshot_fp = (
-            _credential_fingerprint(current[1]) if current is not None else "none"
-        )
-        _restore_authorization_header(
-            headers,
-            (current[0] if current is not None else "Authorization", live_auth[1]),
-        )
+        snapshot_fp = _credential_fingerprint(current[1])
+        _restore_authorization_header(headers, (current[0], live_auth[1]))
+        # OpenAIModelClient snapshots custom_headers into ``_base_headers`` at
+        # construction and uses that dict for request-level extra_headers,
+        # which take precedence over the per-call default_headers injected by
+        # llm_sse_patch. Refresh that layer too, otherwise the stale
+        # Authorization still wins on the wire.
+        client = getattr(model, "_client", None)
+        base_headers = getattr(client, "_base_headers", None)
+        if isinstance(base_headers, dict):
+            _restore_authorization_header(base_headers, (current[0], live_auth[1]))
         refreshed += 1
         logger.info(
             "[JiuWenSwarmDeepAdapter] model credential snapshot refreshed from "
