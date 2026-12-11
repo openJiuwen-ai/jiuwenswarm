@@ -845,7 +845,8 @@ def modelark_generation_base(api_base: str) -> str:
     host = parsed.hostname or ""
     if parsed.scheme.lower() != "https" or not host:
         raise ValueError("ModelArk API base URL must use https://")
-    if _MODELARK_HOST.fullmatch(host) and not parsed.path and not parsed.query and not parsed.fragment:
+    is_bare_endpoint = not any((parsed.path, parsed.query, parsed.fragment))
+    if _MODELARK_HOST.fullmatch(host) and is_bare_endpoint:
         return f"{base}/api/v3"
     return base
 
