@@ -307,15 +307,16 @@ const assertPlanToggleAllowed = (allowed) => {
   for (const next of [false, true]) assert.equal(evaluatePlanToggle(sessionId, next).ok, allowed);
 };
 
+const probeSkillApprovalCard = {
+  kind: 'skill_approval', schema_version: 1, skill_name: 'probe', source: 'builtin',
+  version: '1', trust: 'builtin', permissions_hash: 'hash', agent_scope_id: 'main',
+  diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+  actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
+};
+
 for (const action of ['approve_once', 'approve_session', 'continue_without_overlay']) {
   test(`Skill approval ${action}: live payload → card → existing answer transport`, async () => mounted(async ({ socket }) => {
-    const card = {
-      kind: 'skill_approval', schema_version: 1, skill_name: 'probe', source: 'builtin',
-      version: '1', trust: 'builtin', permissions_hash: 'hash', agent_scope_id: 'main',
-      diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
-      actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
-    };
-    await deliver(socket, { ...payload(), skill_approval_card: card, interrupt_id: 'intr_skill' });
+    await deliver(socket, { ...payload(), skill_approval_card: probeSkillApprovalCard, interrupt_id: 'intr_skill' });
     assert.ok(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'));
     assert.equal(prompt(), null, 'Skill gate must not render a second ordinary permission card');
     await act(async () => document.querySelector(`[data-testid="chat-panel-skill-approval-${action}"]`).click());
@@ -326,6 +327,46 @@ for (const action of ['approve_once', 'approve_session', 'continue_without_overl
     await respond(socket, request);
     assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
   }));
+}
+
+for (const [scenario, detailType, listType, hasPrebuiltBadge] of [
+  ['array detail with valid list', ['prebuilt'], 'prebuilt', true],
+  ['missing detail with object in list', undefined, { type: 'prebuilt' }, false],
+  ['numeric detail with array in list', 42, ['prebuilt'], false],
+]) {
+  test(`Enterprise skill approval handles ${scenario}`, async () => {
+    const originalEdition = window.__JIUWENSWARM_EDITION__;
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    try {
+      await mounted(async ({ socket }) => {
+        await deliver(socket, { ...payload(), skill_approval_card: probeSkillApprovalCard, interrupt_id: 'intr_skill' });
+        const detail = socket.requests.findLast(item => item.method === 'skills.get');
+        assert.equal(detail.params.name, probeSkillApprovalCard.skill_name);
+        assert.equal(detail.params.session_id, sessionId);
+        await act(async () => socket.receive({ type: 'res', id: detail.id, ok: true, payload: { source_type: detailType } }));
+
+        const list = socket.requests.findLast(item => item.method === 'skills.list');
+        assert.equal(list.params.session_id, sessionId);
+        await act(async () => socket.receive({ type: 'res', id: list.id, ok: true, payload: {
+          skills: [
+            { name: 'other-skill', source_type: 'builtin' },
+            { name: probeSkillApprovalCard.skill_name, source_type: listType },
+          ],
+        } }));
+        const badge = document.querySelector('[data-testid="chat-panel-skill-approval-trust-badge"]');
+        assert.equal(badge?.textContent, hasPrebuiltBadge ? i18n.t('chatUi.skillApproval.trustPrebuilt') : undefined);
+        assert.equal(prompt(), null);
+        await act(async () => document.querySelector('[data-testid="chat-panel-skill-approval-approve_once"]').click());
+        const answer = socket.requests.findLast(item => item.method === 'chat.send');
+        assert.equal(answer.params.answers[0].action, 'approve_once');
+        await respond(socket, answer);
+        assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+      });
+    } finally {
+      if (originalEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+      else window.__JIUWENSWARM_EDITION__ = originalEdition;
+    }
+  });
 }
 
 for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
