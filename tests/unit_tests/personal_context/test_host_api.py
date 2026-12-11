@@ -522,6 +522,63 @@ def test_constructor_does_not_read_or_write_yaml(tmp_path: Path) -> None:
     assert not home.exists()
     assert not (home / "personal_context.yaml").exists()
     assert host._config is None
+    assert host._personal_context._model_retry_factory is host_module._build_model_retry_rail
+
+
+@pytest.mark.asyncio
+async def test_personal_context_receives_request_retry_policy_and_current_settings(monkeypatch, tmp_path):
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+
+    class CompatibleCore(FakeCore):
+        def __init__(self, *, home, model_factory, model_retry_factory):
+            super().__init__()
+            assert home == tmp_path
+            assert model_factory is host_module.build_runtime_model
+            self.retry_factory = model_retry_factory
+
+    monkeypatch.setattr(host_module, "PersonalContext", CompatibleCore)
+    retry_settings = {"enabled": True, "max_retries": 1, "transient_max_retries": 0}
+    monkeypatch.setattr(host_module, "get_config", lambda: {
+        "execution_guard": {"model_anomaly_detection_rail": retry_settings},
+    })
+    host = PersonalContextHostAPI(home=tmp_path)
+    core = host._personal_context
+    assert core.retry_factory is host_module._build_model_retry_rail
+    first = core.retry_factory()
+    assert first.max_retries == 1
+    assert first.transient_max_retries == 0
+    retry_settings["transient_max_retries"] = 1
+    second = core.retry_factory()
+    assert second.transient_max_retries == 1
+    assert first.transient_max_retries == 0
+
+    context = AgentCallbackContext(agent=None, exception=RuntimeError("request timed out"))
+    await second.on_model_exception(context)
+    assert context.consume_retry_request() is not None
+    await second.on_model_exception(context)
+    assert context.consume_retry_request() is None
+    await host._restore_previous(None, None, False)
+    assert host._personal_context is not core
+    assert host._personal_context.retry_factory is core.retry_factory
+    retry_settings["enabled"] = False
+    assert host._personal_context.retry_factory() is None
+
+
+@pytest.mark.parametrize("settings,expected", [
+    ({"enabled": True}, (2, 3)),
+    ({"enabled": True, "max_retries": 4, "transient_max_retries": 5}, (4, 5)),
+    ({"enabled": False}, None),
+    ({"enabled": True, "max_retries": -1}, None),
+])
+def test_pcs_retry_configuration(settings, expected, monkeypatch):
+    monkeypatch.setattr(host_module, "get_config", lambda: {
+        "execution_guard": {"model_anomaly_detection_rail": settings},
+    })
+    rail = host_module._build_model_retry_rail()
+    if expected is None:
+        assert rail is None
+    else:
+        assert (rail.max_retries, rail.transient_max_retries) == expected
 
 
 @pytest.mark.asyncio
@@ -1981,7 +2038,7 @@ async def test_patch_runtime_configuration_rejects_unknown_field_without_writing
     assert host._config_path.read_bytes() == before
 
 
-def test_selected_model_uses_shared_request_options_and_pcs_retry_setting() -> None:
+def test_selected_model_preserves_shared_request_options_without_sdk_retry_override() -> None:
     model_entry = {
         "model_client_config": {
             "client_provider": "OpenAI",
@@ -1995,7 +2052,7 @@ def test_selected_model_uses_shared_request_options_and_pcs_retry_setting() -> N
 
     client, request = host_module._model_configs_for_entry(model_entry, {"models": {"default": model_entry}})
 
-    assert client.max_retries == 2
+    assert client.max_retries == 0
     assert request.model_name == "model-a"
     assert request.temperature == 0.2
     assert "reasoning_level" not in request.model_dump()
@@ -2058,7 +2115,7 @@ async def test_select_model_persists_index_and_stable_model_id(
     assert "model_client" not in saved
     assert "model_request" not in saved
     assert applied.model_request.model_name == "model-b"
-    assert applied.model_client.max_retries == 2
+    assert applied.model_client.max_retries == 0
     assert applied.model_client.endpoint_profile == "vllm"
     assert "max_retries" not in saved
     selected_base = "https://updated.invalid/v1"

@@ -22,8 +22,10 @@ from typing import Any, NoReturn, cast
 import httpx
 import yaml
 
+from openjiuwen.core.common.logging import logger as _CORE_LOGGER
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
+from openjiuwen.harness.rails import ModelAnomalyDetectionRail
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.multimodal_models import MultimodalError
@@ -46,7 +48,6 @@ _LOGGER = logging.getLogger(__name__)
 _CONFIG_FILENAME = "personal_context.yaml"
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 _STOP_TIMEOUT_SECONDS = 60.0
-_PERSONAL_CONTEXT_MODEL_MAX_RETRIES = 2
 _PAT_VALIDATION_TIMEOUT_SECONDS = 15.0
 _MAX_PAT_RESPONSE_BYTES = 1024 * 1024
 _REPOSITORY_PAT_FIELDS = {"github": "token", "gitcode": "pat"}
@@ -54,6 +55,37 @@ _REPOSITORY_USER_URLS = {
     "github": "https://api.github.com/user",
     "gitcode": "https://api.gitcode.com/api/v5/user",
 }
+
+
+def _build_model_retry_rail() -> ModelAnomalyDetectionRail | None:
+    """Build a request-scoped Core rail from the current host configuration."""
+    try:
+        config = get_config() or {}
+        guard_cfg = config.get("execution_guard", {}) if isinstance(config, dict) else {}
+        retry_cfg = (
+            guard_cfg.get("model_anomaly_detection_rail", {})
+            if isinstance(guard_cfg, dict)
+            else {}
+        )
+        if retry_cfg.get("enabled", False) is not True:
+            _CORE_LOGGER.info("[PersonalContextHostAPI] ModelAnomalyDetectionRail disabled by config")
+            return None
+        rail = ModelAnomalyDetectionRail(
+            max_retries=retry_cfg.get("max_retries", 2),
+            repeat_min_pattern_chars=retry_cfg.get("repeat_min_pattern_chars", 2),
+            repeat_max_pattern_chars=retry_cfg.get("repeat_max_pattern_chars", 64),
+            repeat_min_count=retry_cfg.get("repeat_min_count", 6),
+            repeat_min_total_chars=retry_cfg.get("repeat_min_total_chars", 160),
+            repeat_window_chars=retry_cfg.get("repeat_window_chars", 1024),
+            single_char_repeat_count=retry_cfg.get("single_char_repeat_count", 100),
+            tool_loop_compact=retry_cfg.get("tool_loop_compact"),
+            transient_max_retries=retry_cfg.get("transient_max_retries", 3),
+        )
+        _CORE_LOGGER.info("[PersonalContextHostAPI] ModelAnomalyDetectionRail create success")
+        return rail
+    except Exception as exc:
+        _CORE_LOGGER.warning("[PersonalContextHostAPI] ModelAnomalyDetectionRail create failed: %s", exc)
+        return None
 
 
 def _directory_capacity_defaults() -> tuple[int, int]:
@@ -449,7 +481,7 @@ def _model_configs_for_entry(
     except Exception:
         # Provider validation errors may contain credentials from the model entry.
         _raise_host_error("selected JiuwenSwarm model is invalid", reason="model_invalid")
-    return client.model_copy(update={"max_retries": _PERSONAL_CONTEXT_MODEL_MAX_RETRIES}), config
+    return client, config
 
 
 def _normalize_provider_credentials(value: object) -> dict[str, dict[str, str]]:
@@ -772,7 +804,10 @@ class PersonalContextHostAPI:
     def __init__(self, *, home: str | Path) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
-        self._personal_context = PersonalContext(home=self._home, model_factory=build_runtime_model)
+        self._personal_context = PersonalContext(
+            home=self._home, model_factory=build_runtime_model,
+            model_retry_factory=_build_model_retry_rail,
+        )
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
@@ -2164,7 +2199,10 @@ class PersonalContextHostAPI:
         )
         if previous is None:
             previous_instance = self._personal_context
-            self._personal_context = PersonalContext(home=self._home, model_factory=build_runtime_model)
+            self._personal_context = PersonalContext(
+                home=self._home, model_factory=build_runtime_model,
+                model_retry_factory=_build_model_retry_rail,
+            )
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()
