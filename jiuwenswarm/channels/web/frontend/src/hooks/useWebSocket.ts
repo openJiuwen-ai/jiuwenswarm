@@ -205,6 +205,13 @@ import {
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
 import { isTeamRosterToolName } from './teamRosterTools';
 
+import {
+  memberToolCallFields,
+  memberToolResultFields,
+  memberToolUpdateEvent,
+  resolveMemberToolOwner,
+} from '../features/teamMemberToolEvents';
+
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
 
@@ -214,6 +221,18 @@ export function applyToolUpdatePayload(
 ): void {
   const update = normalizeToolUpdatePayload(payload);
   if (!update.toolCallId) return;
+  const memberStore = useSessionStore.getState();
+  const runtime = memberStore.getRuntime(sessionId);
+  if (runtime?.mode === 'team') {
+    const memberUpdate = memberToolUpdateEvent(
+      runtime.teamMemberExecutionEvents, payload, update, eventTimestampMs(payload),
+    );
+    if (memberUpdate) {
+      memberStore.addTeamMemberExecutionEvent(sessionId, memberUpdate);
+      return;
+    }
+    if (isTeamTeammateMessagePayload(payload)) return;
+  }
   if (update.beamSearch) {
     useChatStore.getState().updateToolProgress(sessionId, update.toolCallId, {
       toolName: update.toolName,
@@ -1171,7 +1190,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   // 真正跑完（processing_status=false）才能发下一条，否则两条消息会同时打到后端。
   const pendingPlanExecuteRef = useRef<Set<string>>(new Set());
   const recentEventRef = useRef<Map<string, number>>(new Map());
-  const teamToolCallMemberRef = useRef<Map<string, string>>(new Map());
   const shutdownMemberToolCallRef = useRef<Map<string, string>>(new Map());
   const pendingSubagentQueryRef = useRef<Map<string, { sessionId: string; subagentId: string; query: string }>>(new Map());
   const pendingSubagentSpawnQueriesRef = useRef<Array<{ sessionId: string; displayName: string; query: string }>>([]);
@@ -5080,16 +5098,39 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isProactiveRecommendationPayload(payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.tool_call');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_call', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_call', payload);
         if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
+        const memberCall = isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload);
+        if (duplicate && !memberCall) return;
+        const toolCall = normalizeToolCallPayload(payload);
+        // Member rows have their own scoped upsert. The generic event key can
+        // collide when different members reuse a tool call ID.
+        if (memberCall) {
+          const memberId = getTeamPayloadMemberName(payload) || (toolCall.memberName !== 'teammate' ? toolCall.memberName : undefined);
+          if (memberId) {
+            const timestamp = memberEventTimestampMs(payload);
+            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
+              member_id: memberId,
+              kind: 'tool_call',
+              timestamp,
+              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
+              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
+              tool_name: toolCall.name,
+              tool_call_id: toolCall.id,
+              ...memberToolCallFields(payload, toolCall),
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+            });
+          }
+        }
+        if (duplicate) return;
         // 页面刷新后收到活跃事件时恢复执行状态；已暂停会话的迟到事件不得重新拉起 processing
         restoreForegroundProcessing(sessionId, payload);
-        const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         clearThinkingForVisibleOutput(sessionId);
         useChatStore.getState().closeReasoning(sessionId, {
           atMs: eventTimestampMs(payload),
         });
-        const toolCall = normalizeToolCallPayload(payload);
         if (toolCall.name) {
           emitToolCallSignal(sessionId, toolCall.name);
         }
@@ -5132,27 +5173,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shutdownMemberId) {
           shutdownMemberToolCallRef.current.set(toolCall.id, shutdownMemberId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          if (currentMode === 'team') {
-            applyTeamTaskToolCall(sessionId, toolCall);
-          }
-          const memberId = getTeamPayloadMemberName(payload) || toolCall.memberName;
-          if (memberId) {
-            teamToolCallMemberRef.current.set(toolCall.id, memberId);
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
-              member_id: memberId,
-              kind: 'tool_call',
-              timestamp,
-              title: t('team.process.execution.toolCallTitle', { tool: toolCall.name }),
-              content: toolCall.description || toolCall.formatted_args || stringifyCompact(toolCall.arguments),
-              tool_name: toolCall.name,
-              tool_call_id: toolCall.id,
-              tool_arguments: toolCall.arguments,
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberCall) {
+          applyTeamTaskToolCall(sessionId, toolCall);
           return;
         }
         // 拆分气泡前提交已收到的正文，避免待合批的尾部在流结束后被丢弃。
@@ -5189,10 +5211,38 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('chat.tool_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
-        if (shouldDropDuplicatedEvent('chat.tool_result', payload)) return;
+        const duplicate = shouldDropDuplicatedEvent('chat.tool_result', payload);
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
+        // The member lifecycle must receive later pending/final frames even
+        // when the general WebSocket deduplicator treats the call ID as repeated.
+        const memberId = currentMode === 'team'
+          ? resolveMemberToolOwner(
+              useSessionStore.getState().getRuntime(sessionId)?.teamMemberExecutionEvents ?? [],
+              payload,
+              toolResult.toolCallId,
+            )
+          : undefined;
+        if (memberId) {
+          const timestamp = memberEventTimestampMs(payload);
+          useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
+            id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
+            member_id: memberId,
+            kind: 'tool_result',
+            timestamp,
+            title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
+            content: toolResult.summary || stringifyCompact(toolResult.result),
+            tool_name: toolResult.toolName,
+            tool_call_id: toolResult.toolCallId,
+            ...memberToolResultFields(payload, toolResult),
+            ...(toolResult.toolName === 'send_message' ? {
+              tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
+            } : {}),
+            ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+          });
+        }
+        if (duplicate) return;
         if (toolResult.toolCallId && typeof toolResult.result === 'string') {
           usePtcStore.getState().applyToolResult(sessionId, toolResult.toolCallId, toolResult.result);
         }
@@ -5257,28 +5307,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolResult.success && isTeamRosterToolName(toolResult.toolName)) {
           void reconcileTeamMembersFromSnapshot(sessionId);
         }
-        if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
-          const memberId =
-            getTeamPayloadMemberName(payload) ||
-            (toolResult.toolCallId ? teamToolCallMemberRef.current.get(toolResult.toolCallId) : undefined);
-          if (memberId) {
-            const timestamp = memberEventTimestampMs(payload);
-            useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
-              id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
-              member_id: memberId,
-              kind: 'tool_result',
-              timestamp,
-              title: t('team.process.execution.toolResultTitle', { tool: toolResult.toolName }),
-              content: toolResult.summary || stringifyCompact(toolResult.result),
-              tool_name: toolResult.toolName,
-              tool_call_id: toolResult.toolCallId,
-              tool_success: toolResult.success,
-              ...(toolResult.toolName === 'send_message' ? {
-                tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
-              } : {}),
-              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
-            });
-          }
+        if (memberId || isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           if (shutdownMemberId) {
             if (toolResult.toolCallId) {
               shutdownMemberToolCallRef.current.delete(toolResult.toolCallId);

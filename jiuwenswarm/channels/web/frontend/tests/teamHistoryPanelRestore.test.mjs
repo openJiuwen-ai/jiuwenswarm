@@ -29,7 +29,7 @@ test('historical send_message retains arguments and confirmed partial multicast 
   ], 'session-1');
   assert.deepEqual(state.executionEvents.find(event => event.kind === 'tool_call').tool_arguments, args);
   const result = state.executionEvents.find(event => event.kind === 'tool_result');
-  assert.equal(result.tool_success, false);
+  assert.equal(result.tool_result?.success, false);
   assert.deepEqual(result.tool_output, output);
 });
 
@@ -49,7 +49,7 @@ test('historical tool results without an explicit verdict follow the live normal
     record('failed-status', { tool_result: { tool_name: 'bash', tool_call_id: 'failed-status', status: 'error', result: 'boom' } }),
     record('explicit', { tool_result: { tool_name: 'bash', tool_call_id: 'explicit', success: false, result: 'denied' } }),
   ], 'session-1');
-  const verdict = (id) => state.executionEvents.find((event) => event.kind === 'tool_result' && event.tool_call_id === id)?.tool_success;
+  const verdict = (id) => state.executionEvents.find((event) => event.kind === 'tool_result' && event.tool_call_id === id)?.tool_result?.success;
   assert.equal(verdict('ok'), true);
   assert.equal(verdict('failed-status'), false);
   assert.equal(verdict('explicit'), false);

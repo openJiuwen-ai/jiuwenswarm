@@ -16,17 +16,14 @@
  */
 
 import type { TeamMemberExecutionEvent } from '../stores/sessionStore';
+import { executionToolKey, mergeMemberToolEvent } from './teamMemberToolEvents';
+
+export { executionToolKey } from './teamMemberToolEvents';
 
 export const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
 
 export function normalizeExecutionContent(content?: string): string {
   return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-/** 工具调用 / 结果的逻辑身份；没有 tool_call_id 的事件返回 null。 */
-export function executionToolKey(event: TeamMemberExecutionEvent): string | null {
-  if ((event.kind !== 'tool_call' && event.kind !== 'tool_result') || !event.tool_call_id) return null;
-  return `${event.member_id}:${event.kind}:${event.tool_call_id}`;
 }
 
 export function isDuplicateFinalExecutionEvent(
@@ -91,10 +88,11 @@ export function upsertTeamMemberExecutionEvent(
     const existing = events[existingIndex];
     const updated = [...events];
     updated[existingIndex] = withoutUndefined({
-      ...existing,
-      ...patch,
+      ...(toolKey ? mergeMemberToolEvent(existing, patch) : { ...existing, ...patch }),
       id: existing.id,
-      timestamp: toolKey !== null ? earlier(existing.timestamp, patch.timestamp) : patch.timestamp ?? existing.timestamp,
+      timestamp: patch.tool_update_only ? existing.timestamp
+        : existing.tool_update_only ? patch.timestamp
+          : toolKey !== null ? earlier(existing.timestamp, patch.timestamp) : patch.timestamp ?? existing.timestamp,
       replayed: existing.replayed && patch.replayed ? true : undefined,
     });
     return updated;
@@ -112,7 +110,10 @@ export function mergeRestoredExecutionEvents(
   history: TeamMemberExecutionEvent[],
   live: TeamMemberExecutionEvent[],
 ): TeamMemberExecutionEvent[] {
-  let merged = [...history];
+  let merged: TeamMemberExecutionEvent[] = [];
+  for (const event of [...history].reverse()) {
+    merged = upsertTeamMemberExecutionEvent(merged, event, Number.MAX_SAFE_INTEGER);
+  }
   // live 新事件在前；按时间正序并入，让 upsert 的“新事件在前”语义保持一致。
   const ordered = [...live].reverse();
   for (const event of ordered) {

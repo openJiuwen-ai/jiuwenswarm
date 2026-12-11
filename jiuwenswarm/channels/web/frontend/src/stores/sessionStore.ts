@@ -6,6 +6,7 @@ import type { ApplicationFailure } from '../applicationPlugins/applicationFailur
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
 import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
@@ -693,6 +694,10 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
