@@ -392,7 +392,7 @@ interface InputAreaProps {
   onNavigateToAgents?: (target?: 'agent' | 'group') => void;
   /** Keeps the selected Expert Team identity available to the conversation surface. */
   onAgentGroupIdentityChange?: (identity: AgentGroupIdentity | null) => void;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
   boundTeamPermission?: Permission;
   pendingPermissionChange?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
@@ -5537,7 +5537,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
                 ) && (
                   <PermissionSelector
-                    key={isTeamMode ? activeSessionId : undefined}
+                    key={activeSessionId}
                     mode={mode}
                     teamStatusOnly={showTeamPermissionStatus && (
                       activeSessionId !== NEW_CONVERSATION_ID || teamDispatchScheduled || planActive
@@ -6667,13 +6667,15 @@ function PermissionSelector({
   teamStatusOnly?: boolean;
   selectedTeamPermission?: Permission | null;
   mode: AgentMode;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const permission = teamStatusOnly
     ? selectedTeamPermission
-    : effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+    : permissionProfile === null && mode === 'agent'
+      ? null
+      : effectivePermissionProfile(permissionProfile ?? 'default', mode, teamSmartSupported);
   const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
   const unavailableReason = teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
 
@@ -6747,7 +6749,9 @@ function PermissionSelector({
             <span className="chat-mode-select__icon" aria-hidden="true">
               <currentPerm.icon className="w-4 h-4" />
             </span>
-            <span className="chat-mode-select__label">{permission ? t(currentPerm.i18nKey) : t('chat.config.permission.teamProfileLabel')}</span>
+            <span className="chat-mode-select__label">
+              {permission ? t(currentPerm.i18nKey) : t(teamStatusOnly ? 'chat.config.permission.teamProfileLabel' : 'common.loading')}
+            </span>
           </span>
           <svg
             className="chat-mode-select__chevron"

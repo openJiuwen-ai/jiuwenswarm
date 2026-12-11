@@ -214,6 +214,7 @@ import {
   useTeamSelectorStore,
 } from './stores';
 import { useAuthStore } from './stores/authStore';
+import { readSessionPermissionSelection } from './stores/sessionStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
   alignDesignModelGate,
@@ -748,13 +749,16 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
-  const [permissionDrafts, setPermissionDrafts] = useState<
+  const [permissionDrafts, renderPermissionDrafts] = useState<
     Record<string, { profile: import('./types').Permission; revision: number | null }>
   >({});
-  const savedPermission = useSessionStore((state) =>
-    (state.currentSession?.session_id === sessionId ? state.currentSession
-      : state.sessions.find((session) => session.session_id === sessionId))?.permission_selection
-  );
+  const permissionDraftsRef = useRef(permissionDrafts);
+  const setPermissionDrafts = useCallback((update: (drafts: typeof permissionDrafts) => typeof permissionDrafts) => {
+    const drafts = update(permissionDraftsRef.current);
+    permissionDraftsRef.current = drafts;
+    renderPermissionDrafts(drafts);
+  }, []);
+  const savedPermission = useSessionStore((state) => state.runtimes[sessionId]?.permissionSelection);
   const boundTeamPermission = useSessionStore((state) => state.runtimes[sessionId]?.teamPermissionProfile);
   const pendingPermission = permissionDrafts[sessionId];
   const permissionDraft = pendingPermission && (
@@ -762,7 +766,9 @@ function AppContent({
     || (savedPermission?.revision ?? -1) <= (pendingPermission.revision ?? -1)
   ) ? pendingPermission : undefined;
   const composerPermissionProfile = permissionDraft?.profile ?? savedPermission?.profile
-    ?? (sessionId === NEW_CONVERSATION_ID ? resolveComposerPermissionProfile(serverConfig) : 'default');
+    ?? (sessionId === NEW_CONVERSATION_ID || (savedPermission === null && serverConfig)
+      ? resolveComposerPermissionProfile(serverConfig)
+      : null);
   useEffect(() => {
     if (!pendingPermission || permissionDraft) return;
     setPermissionDrafts((drafts) => {
@@ -770,7 +776,7 @@ function AppContent({
       const { [sessionId]: _settled, ...remaining } = drafts;
       return remaining;
     });
-  }, [pendingPermission, permissionDraft, sessionId]);
+  }, [pendingPermission, permissionDraft, sessionId, setPermissionDrafts]);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
@@ -2986,25 +2992,29 @@ function AppContent({
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
     const profile = updates.permissions_profile;
+    if (sessionIdRef.current !== sessionId) return;
     if (profile !== 'default' && profile !== 'automatic' && profile !== 'full_access') return;
-    setPermissionDrafts((current) => ({
-      ...current, [sessionId]: { profile, revision: savedPermission?.revision ?? null },
+    const saved = useSessionStore.getState().getRuntime(sessionId)?.permissionSelection;
+    setPermissionDrafts((drafts) => ({
+      ...drafts, [sessionId]: { profile, revision: saved?.revision ?? null },
     }));
-  }, [savedPermission, sessionId]);
+  }, [sessionId, setPermissionDrafts]);
 
   useEffect(() => {
-    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID || mode === 'team') return;
+    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID || mode !== 'agent') return;
     let disposed = false;
     void request<{ permission_selection?: import('./types').PermissionSelection }>(
       'mode.get', { session_id: sessionId },
     ).then(({ permission_selection }) => {
-      if (disposed || !permission_selection) return;
+      if (disposed) return;
+      const selection = readSessionPermissionSelection(permission_selection);
       const store = useSessionStore.getState();
-      const saved = (store.currentSession?.session_id === sessionId ? store.currentSession
-        : store.sessions.find((item) => item.session_id === sessionId))?.permission_selection;
-      if (!saved || permission_selection.revision > saved.revision) {
-        store.updateSession(sessionId, { permission_selection });
-        useWorkspaceStore.getState().patchSession(sessionId, { permission_selection });
+      if (selection) {
+        store.updateSession(sessionId, { permission_selection: selection });
+        const saved = store.getRuntime(sessionId)?.permissionSelection;
+        if (saved) useWorkspaceStore.getState().patchSession(sessionId, { permission_selection: saved });
+      } else if (permission_selection === undefined) {
+        store.setSessionPermissionSelection(sessionId, null);
       }
     }).catch(() => undefined);
     return () => { disposed = true; };
@@ -4334,7 +4344,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [permissionDraft, mode, navigate, request, t]);
+  }, [permissionDraft, mode, navigate, request, setPermissionDrafts, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4619,13 +4629,26 @@ function AppContent({
       }
       return;
     }
-    let selection = mode === 'agent' ? permissionDraft : undefined;
-    if (selection) {
+    const readRuntime = () => useSessionStore.getState().getRuntime(currentSessionId);
+    const runtime = readRuntime();
+    const draft = runtime?.mode === 'agent' ? permissionDraftsRef.current[currentSessionId] : undefined;
+    let selection = draft;
+    if (draft) {
       try {
         const result = await request<{ permission_selection?: import('./types').PermissionSelection }>(
           'mode.get', { session_id: currentSessionId },
         );
-        selection = { ...selection, revision: result.permission_selection?.revision ?? null };
+        const saved = readSessionPermissionSelection(result.permission_selection);
+        const current = readRuntime();
+        const latestDraft = permissionDraftsRef.current[currentSessionId];
+        const sameChoice = latestDraft === draft
+          || (!latestDraft && current?.permissionSelection?.profile === draft.profile);
+        if (sessionIdRef.current !== currentSessionId || current?.mode !== 'agent' || !sameChoice
+          || (result.permission_selection !== undefined && !saved)) {
+          restoreUnsentInput(currentSessionId, content);
+          return;
+        }
+        selection = { ...draft, revision: saved?.revision ?? null };
       } catch {
         restoreUnsentInput(currentSessionId, content);
         return;
@@ -4646,7 +4669,7 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t]);
 
   const handlePersistMedia = useCallback((content: string, mediaItems: MediaItem[]) => {
     const currentSessionId = sessionIdRef.current;

@@ -22,6 +22,7 @@ import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
   type Permission,
+  type PermissionSelection,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -406,6 +407,22 @@ export function normalizeAgentMode(mode: unknown): AgentMode {
   return 'agent';
 }
 
+export function readSessionPermissionSelection(selection?: PermissionSelection): PermissionSelection | undefined {
+  if (!selection || !Number.isSafeInteger(selection.revision) || selection.revision < 0) return;
+  if (selection.profile === 'default' || selection.profile === 'automatic' || selection.profile === 'full_access') {
+    return selection;
+  }
+}
+
+function mergeSessionPermissionSelection(
+  saved: PermissionSelection | null | undefined,
+  incoming: PermissionSelection | null | undefined,
+): PermissionSelection | null | undefined {
+  const selection = readSessionPermissionSelection(incoming ?? undefined);
+  if (selection && (!saved || selection.revision > saved.revision)) return selection;
+  return saved === undefined && incoming === null ? null : saved;
+}
+
 function normalizeSession(session: Session): Session {
   return {
     ...session,
@@ -687,6 +704,7 @@ export interface AppMarketPreview {
  */
 export interface SessionRuntime {
   teamPermissionProfile?: Permission;
+  permissionSelection?: PermissionSelection | null;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -915,6 +933,7 @@ interface SessionState {
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
   setTeamPermissionProfile: (sessionId: string, profile: Permission) => void;
+  setSessionPermissionSelection: (sessionId: string, selection: PermissionSelection | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -1102,6 +1121,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextAgentGroupBinding = sessionGroupBinding || baseRuntime.agentGroupBinding;
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
+        permissionSelection: mergeSessionPermissionSelection(
+          baseRuntime.permissionSelection, normalizedSession.permission_selection,
+        ),
         mode: normalizedSession.mode || baseRuntime.mode,
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
@@ -1137,6 +1159,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    const selection = readSessionPermissionSelection(updates.permission_selection);
+    if (selection) get().setSessionPermissionSelection(sessionId, selection);
     const normalizedUpdates =
       Object.prototype.hasOwnProperty.call(updates, 'mode')
         ? { ...updates, mode: normalizeAgentMode((updates as { mode?: unknown }).mode) }
@@ -1887,6 +1911,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...state.runtimes,
           [sessionId]: { ...runtime, agentGroupBindingPending: normalized },
         },
+      };
+    });
+  },
+
+  setSessionPermissionSelection: (sessionId, selection) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const permissionSelection = mergeSessionPermissionSelection(runtime.permissionSelection, selection);
+      if (permissionSelection === runtime.permissionSelection) return state;
+      return {
+        runtimes: { ...state.runtimes, [sessionId]: { ...runtime, permissionSelection } },
       };
     });
   },

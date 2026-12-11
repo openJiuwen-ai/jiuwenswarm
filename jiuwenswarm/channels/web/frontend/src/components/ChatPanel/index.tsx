@@ -216,7 +216,7 @@ interface ChatPanelProps {
   heartbeatPanelOpen?: boolean;
   /** 切换心跳面板展开状态 */
   onToggleHeartbeatPanel?: () => void;
-  permissionProfile: Permission;
+  permissionProfile: Permission | null;
   boundTeamPermission?: Permission;
   pendingPermissionChange?: boolean;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
