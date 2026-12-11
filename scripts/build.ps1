@@ -10,6 +10,12 @@ $PtcBuildEnabled = Get-PtcBuildEnabled
 Write-Host "[build] 项目根目录: $ProjectRoot" -ForegroundColor Cyan
 Write-Host "[build] PTC 原生扩展打包: $PtcBuildEnabled" -ForegroundColor Gray
 
+Write-Host "[build] Refreshing JiuwenMemory from release/0.2.3..." -ForegroundColor Yellow
+uv lock --upgrade-package jiuwenmemory --default-index https://repo.huaweicloud.com/repository/pypi/simple
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+uv sync --all-extras
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # 1. 编译前端
 $WebDir = Join-Path (Join-Path $ProjectRoot "jiuwenswarm\channels\web\frontend") ""
 if (-not (Test-Path $WebDir)) {

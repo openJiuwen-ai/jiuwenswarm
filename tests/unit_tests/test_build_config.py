@@ -208,6 +208,38 @@ def test_official_build_wrappers_auto_sync_before_uv(
 @pytest.mark.parametrize(
     "relative_path",
     [
+        "scripts/build.sh",
+        "scripts/build.ps1",
+        "scripts/build-macos.sh",
+        "scripts/build-exe.ps1",
+        "scripts/build-exe.bat",
+        "scripts/build-electron-exe.sh",
+        "scripts/build-electron-exe.ps1",
+    ],
+)
+def test_official_build_wrappers_refresh_jiuwenmemory_before_sync(relative_path: str) -> None:
+    lines = (PROJECT_ROOT / relative_path).read_text(encoding="utf-8").splitlines()
+    refresh_line = next(
+        index
+        for index, line in enumerate(lines)
+        if "uv lock --upgrade-package jiuwenmemory" in line
+    )
+    sync_line = next(
+        index
+        for index, line in enumerate(lines)
+        if line.strip().removeprefix("call ").startswith("uv sync")
+    )
+
+    assert refresh_line < sync_line
+    assert (
+        "https://repo.huaweicloud.com/repository/pypi/simple"
+        in "\n".join(lines[refresh_line:sync_line])
+    )
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
         "scripts/build-electron-exe.sh",
         "scripts/build-electron-exe.ps1",
     ],

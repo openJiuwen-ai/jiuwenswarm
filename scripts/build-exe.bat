@@ -14,6 +14,10 @@ if not defined BUILD_DISPLAY_NAME exit /b 1
 echo Build identity: %BUILD_DISPLAY_NAME% %BUILD_VERSION%
 echo.
 
+echo [1/3] Refreshing JiuwenMemory from release/0.2.3...
+call uv lock --upgrade-package jiuwenmemory --default-index https://repo.huaweicloud.com/repository/pypi/simple
+if errorlevel 1 exit /b 1
+
 echo [1/3] Installing Python deps (uv sync --extra dev --extra cua)...
 call uv sync --extra dev --extra cua
 if errorlevel 1 exit /b 1
