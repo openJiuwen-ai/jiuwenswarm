@@ -446,6 +446,24 @@ def _credential_fingerprint(value: str | None) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
+def _set_authorization_header(
+    headers: dict[str, Any],
+    key: str,
+    value: str,
+) -> None:
+    """Set Authorization before removing case-variant duplicates.
+
+    Deleting every variant first would leave a narrow window where a concurrent
+    model call sees no Authorization. Setting the target key first keeps the
+    first match valid throughout; stale variants are removed afterwards.
+    """
+    headers[key] = value
+    for existing in [
+        item for item in headers if item != key and str(item).lower() == "authorization"
+    ]:
+        del headers[existing]
+
+
 def refresh_model_credential_snapshot(
     models: Any,
     *,
@@ -476,7 +494,6 @@ def refresh_model_credential_snapshot(
         from jiuwenswarm.common.local_env_config import read_default_headers
         from jiuwenswarm.llm_sse_patch import (
             _extract_authorization_header,
-            _restore_authorization_header,
             should_merge_tip_default_headers,
         )
     except Exception:
@@ -525,7 +542,7 @@ def refresh_model_credential_snapshot(
         if current is None or current[1] == live_auth[1]:
             continue
         snapshot_fp = _credential_fingerprint(current[1])
-        _restore_authorization_header(headers, (current[0], live_auth[1]))
+        _set_authorization_header(headers, current[0], live_auth[1])
         # OpenAIModelClient snapshots custom_headers into ``_base_headers`` at
         # construction and uses that dict for request-level extra_headers,
         # which take precedence over the per-call default_headers injected by
@@ -534,7 +551,9 @@ def refresh_model_credential_snapshot(
         client = getattr(model, "_client", None)
         base_headers = getattr(client, "_base_headers", None)
         if isinstance(base_headers, dict):
-            _restore_authorization_header(base_headers, (current[0], live_auth[1]))
+            base_current = _extract_authorization_header(base_headers)
+            base_key = base_current[0] if base_current is not None else current[0]
+            _set_authorization_header(base_headers, base_key, live_auth[1])
         refreshed += 1
         logger.info(
             "[JiuWenSwarmDeepAdapter] model credential snapshot refreshed from "

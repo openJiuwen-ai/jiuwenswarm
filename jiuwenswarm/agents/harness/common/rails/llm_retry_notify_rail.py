@@ -36,8 +36,13 @@ _TRANSIENT_MESSAGE_MARKERS = (
     "connect timeout",
 )
 # 平台托管 MaaS 网关（账户面 / 专属面）的 api_base 特征。第三方自配 Key 的
-# 端点不命中，因此不会被平台 401 重试规则误伤。
+# 端点不命中，因此不会被平台 401 重试规则误伤。与
+# ``jiuwenswarm.llm_sse_patch._HUAWEI_MAAS_API_MARKERS`` 保持同一组标记，
+# 避免部署侧使用 modelarts-maas.com / huaweiapaas.com 时 401 有界重试不触发。
 _PLATFORM_MAAS_BASE_MARKERS = (
+    "modelarts-maas.com",
+    "modelarts-maas.cn",
+    "huaweiapaas.com",
     "huaweicloud-agentarts.com",
     "agentarts",
 )
@@ -162,7 +167,12 @@ class NotifyingLLMRetryRail(LLMRetryRail):
     def _is_platform_gateway(self) -> bool:
         """Whether this rail serves the platform-managed Huawei MaaS gateway."""
         base = self._resolve_api_base().lower()
-        return any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS)
+        if any(marker in base for marker in _PLATFORM_MAAS_BASE_MARKERS):
+            return True
+        # Same fallback as llm_sse_patch._is_huawei_maas_api_base: some
+        # deployments use a modelarts hostname that does not carry "maas" in
+        # the domain suffix.
+        return "modelarts" in base and "maas" in base
 
     @staticmethod
     def _is_auth_401(exc: BaseException | None) -> bool:

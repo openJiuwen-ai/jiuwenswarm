@@ -55,6 +55,10 @@ chat-service `task_end` 已归为 `auth_failed_401` / `stream_ended_prematurely`
    可能与工具 / MCP / 浏览器 401 混淆，不纳入。
 4. 观测：刷新日志只打 `snapshot_fp` / `live_fp`（SHA256 前 8 位），不落 Authorization 原文；
    与 !12209 的 `[MODEL_HTTP_CRED]`（每次调用凭证指纹）互补。
+5. `llm_retry_notify_rail._PLATFORM_MAAS_BASE_MARKERS` 与
+   `llm_sse_patch._HUAWEI_MAAS_API_MARKERS` 对齐（补 `modelarts-maas.com` /
+   `modelarts-maas.cn` / `huaweiapaas.com`，并保留 `modelarts` + `maas` 组合兜底），
+   避免部署侧使用非 agentarts 域名时平台 401 有界重试不触发。
 
 ## 拒绝的方案
 
@@ -89,8 +93,16 @@ chat-service `task_end` 已归为 `auth_failed_401` / `stream_ended_prematurely`
   也仍未消费 `error_code`；在客户端补映射前，界面仍可能落 unknown 兜底。参照 B_13 的
   跨仓遗留模式，服务端已带码，客户端随下版本消费。
 - 刷新只能使用「当前 tip 已经下发的凭证」；若云端 `sync_agents_configs` / 凭证服务本身
-  没有把新凭证同步到 tip，`snapshot_fp == live_fp`，401 仍会发生——此时应查云端凭证
+  没有把新凭证同步到 tip（例如 `RuntimeContextStore save() skipped: workload_access_token`、
+  `miss chat TVM Token`），`snapshot_fp == live_fp`，401 仍会发生——此时应查云端凭证
   传播链路，而不是本仓。
+- **团队绑定的定时任务不在本 PR 覆盖内**：团队模型由 `TeamConfigLoader.merge_tip_default_headers`
+  写入 `TeamAgentSpec`，再由 team runtime 构建，不经过 adapter 的 `_model_cache`。若线上
+  出现团队模式定时任务 401，需要在 team spec / team model 构建点做同样的 live tip 刷新。
+- **同一次运行内「首调成功、第二次 401」不在请求开始刷新的覆盖内**：请求期 overlay 是
+  请求开始时的快照。若云端在运行中途换凭证，需要 !12209 的 `[MODEL_HTTP_CRED] auth_fp`
+  判断「同一把 key 被网关拒」还是「中途换凭证」；后者需要按调用刷新或由平台 401 有界
+  重试覆盖。
 - `_bind_request_env_overlay` 的刷新写入共享 `_model_cache` 且不回滚：写入值是租户 tip 的
   当前凭证（非请求级临时值），按设计对同一租户后续请求继续有效；若未来出现跨租户共享
   模型对象的场景，需要重新评估作用域。
