@@ -1675,6 +1675,9 @@ async def test_halt_deep_agent_execution_bounded_wait_force_kills_stream_task(
     monkeypatch.setattr(
         JiuWenSwarmDeepAdapter, "_INSTANCE_ABORT_WAIT_TIMEOUT_S", 0.05
     )
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter, "_INSTANCE_ABORT_FORCE_DRAIN_S", 0.05
+    )
 
     async def _hung_abort() -> None:
         await asyncio.Event().wait()
@@ -1697,6 +1700,39 @@ async def test_halt_deep_agent_execution_bounded_wait_force_kills_stream_task(
     assert completed is False
     assert stream_task.cancelled(), "超时后必须强杀 stream producer task"
     assert adapter._cancel_scheduler_running_tasks.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_halt_deep_agent_execution_drains_slow_teardown(monkeypatch) -> None:
+    """A slow abort() that finishes inside the drain window must not overlap the next turn."""
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter, "_INSTANCE_ABORT_WAIT_TIMEOUT_S", 0.05
+    )
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter, "_INSTANCE_ABORT_FORCE_DRAIN_S", 1.0
+    )
+
+    async def _slow_abort() -> None:
+        # Longer than the first window, shorter than the drain window.
+        await asyncio.sleep(0.2)
+
+    instance = MagicMock()
+    instance.abort = _slow_abort
+    stream_task = asyncio.ensure_future(asyncio.Event().wait())
+    instance._stream_process_task = stream_task
+
+    adapter = _make_adapter(_instance=instance)
+    adapter._cancel_scheduler_running_tasks = MagicMock()
+
+    try:
+        completed = await asyncio.wait_for(
+            adapter._halt_deep_agent_execution("user_cancel"), timeout=3.0
+        )
+    finally:
+        await asyncio.gather(stream_task, return_exceptions=True)
+
+    assert completed is True, "teardown finished inside the drain window"
+    assert stream_task.cancelled()
 
 
 @pytest.mark.asyncio
