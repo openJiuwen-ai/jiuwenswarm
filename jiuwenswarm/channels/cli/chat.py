@@ -755,7 +755,13 @@ async def _run_interactive_loop(
                 # slot or arm the team idle timer.
                 if not is_content_final(payload):
                     continue
-                renderer.handle_final(payload)
+                # After an interrupt-resume prompt, the previous stream's
+                # trailing chat.final may still arrive while the renderer
+                # text has already been reset. Skip rendering it so the
+                # previous answer is not printed twice; the terminal-event
+                # block below consumes the stale event.
+                if not awaiting_resume:
+                    renderer.handle_final(payload)
                 # In team mode, the leader's chat.final is a turn boundary
                 # but not a terminal event.  Start the idle-watch timer so
                 # we can detect when the server's team-completion logic has
