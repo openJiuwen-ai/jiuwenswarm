@@ -26,6 +26,7 @@ import {
   generationProviderName,
   generationVendor,
   isEditableBaseVendor,
+  isValidModelarkApiBase,
   MODELARK_PROTOCOL,
   modelProtocol,
   regionalHintKey,
@@ -356,8 +357,8 @@ export function GenerationModelConfigDialog({
       if (!baseValue) next.api_base = t('config.modelList.apiBaseRequired');
       else if (baseValue.length > 512) next.api_base = t('config.modelList.apiBaseTooLong');
       else if (!/^https?:\/\//i.test(baseValue)) next.api_base = t('config.modelList.apiBaseUrlInvalid');
-      else if (values.protocol.trim().toLowerCase() === MODELARK_PROTOCOL && !/^https:\/\//i.test(baseValue)) {
-        next.api_base = t('settingsPanel.agent.modelarkHttpsRequired');
+      else if (values.protocol.trim().toLowerCase() === MODELARK_PROTOCOL && !isValidModelarkApiBase(baseValue)) {
+        next.api_base = t('settingsPanel.agent.modelarkApiBaseInvalid');
       }
     }
     const apiKey = values.api_key.trim();

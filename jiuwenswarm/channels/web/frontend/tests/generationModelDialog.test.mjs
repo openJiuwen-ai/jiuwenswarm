@@ -157,14 +157,23 @@ for (const slot of ['visual_gen', 'video_gen']) {
     }]);
   });
 
-  test(`${slot} rejects plaintext http modelark api_base before saving`, async (t) => {
-    const { saved } = await mountDialog(t, slot, 'http://my-proxy.example/api/v3', async () => remoteResult(), {
-      [`${slot}_provider`]: 'OpenAI',
+  for (const invalidBase of [
+    'http://my-proxy.example/api/v3',
+    'https://',
+    'https://my-proxy.example:abc/api/v3',
+    'https://user:pass@my-proxy.example/api/v3',
+    'https://my-proxy.example/ark?tenant=a',
+    'https://my-proxy.example/ark#group',
+  ]) {
+    test(`${slot} rejects malformed modelark api_base ${invalidBase} before saving`, async (t) => {
+      const { saved } = await mountDialog(t, slot, invalidBase, async () => remoteResult(), {
+        [`${slot}_provider`]: 'OpenAI',
+      });
+      await act(async () => get('settings-agent-config-dialog-save-btn').click());
+      assert.equal(saved.length, 0);
+      assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.modelarkApiBaseInvalid')));
     });
-    await act(async () => get('settings-agent-config-dialog-save-btn').click());
-    assert.equal(saved.length, 0);
-    assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.modelarkHttpsRequired')));
-  });
+  }
 
   for (const apiBase of [base, 'https://ark.ap-southeast.bytepluses.com/api/v3', 'https://ark.cn-beijing.volces.com']) {
     test(`${slot} restores ${apiBase} with full discovery and preserves saved credentials`, async (t) => {
