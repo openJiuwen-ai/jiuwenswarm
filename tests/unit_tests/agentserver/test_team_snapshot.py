@@ -565,3 +565,23 @@ async def test_delivery_metadata_isolated_per_row_and_old_core_does_not_scan(mon
     db.message = SimpleNamespace(get_message=mock.AsyncMock())
     assert await module.TeamMonitorHandler.get_message_delivery_states("sess-1", "team-sess-1", ["valid"]) == []
     db.message.get_message.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_cold_snapshot_includes_bound_permission_without_roster() -> None:
+    with mock.patch(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers.read_bound_team_permission_profile",
+        new=mock.AsyncMock(return_value="automatic"),
+    ) as read_profile:
+        response, *_ = await _invoke(
+            monitor=None,
+            db_snapshot=None,
+            active_team_name=None,
+            requested_team_name="team-sess-1",
+            via_ws=True,
+        )
+
+    assert response.ok
+    assert response.payload["team_permission_profile"] == "automatic"
+    assert not response.payload["members"]
+    read_profile.assert_awaited_once_with("sess-1", "web", "team-sess-1")

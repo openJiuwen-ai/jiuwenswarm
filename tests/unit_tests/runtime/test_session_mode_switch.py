@@ -1200,3 +1200,15 @@ async def test_team_plan_rechecks_at_actual_non_web_execution_before_writes(
     assert generation == 2
     assert lifecycle.raw_metadata("one-session") == original_metadata
     get_manager.assert_not_called()
+
+
+def test_permission_selection_survives_generic_metadata_writes(mode_session, session_channel):
+    sid = "one-session"
+    metadata = session_metadata.get_session_metadata(sid, cache_bust=True)
+    original = session_metadata.commit_session_permission_selection(sid, "default", None, metadata)
+    assert _get_mode(session_channel)["permission_selection"] == original
+    switched = session_metadata.commit_session_permission_selection(sid, "full_access", original, metadata)
+    session_metadata.patch_session_metadata(sid, {"title": "Later", "permission_selection": original})
+    assert _get_mode(session_channel)["permission_selection"] == switched
+    with pytest.raises(RuntimeError, match="permission_selection_conflict"):
+        session_metadata.commit_session_permission_selection(sid, "default", original, metadata)

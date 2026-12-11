@@ -220,7 +220,20 @@ async def test_team_background_task_keeps_binding_after_request_ends(
 
 
 @pytest.mark.anyio
-async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn(monkeypatch):
+async def test_team_ready_uses_live_profile_before_binding_write(monkeypatch):
+    metadata = {"permission_selection": {"profile": "automatic", "revision": 0}}
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: metadata)
+    spec = SimpleNamespace(team_name="ready-team", model_dump=lambda: {"enable_permissions": True})
+    manager = SimpleNamespace(get_team_agent=lambda _sid: SimpleNamespace(spec=spec))
+
+    assert await team_helpers.resolve_team_permission_profile("session", manager, bound_only=True) is None
+    assert await team_helpers.resolve_team_permission_profile("session", manager, "ready-team") == "default"
+    metadata["team_name"] = "other-team"
+    assert await team_helpers.resolve_team_permission_profile("session", manager, "ready-team") is None
+
+
+@pytest.mark.anyio
+async def test_instance_default_change_preserves_bound_live_smart_team(monkeypatch):
     from unittest.mock import AsyncMock
     import jiuwenswarm.common.config as config_module
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
@@ -232,6 +245,17 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
     auto = {"enabled": True, "mode": "auto"}
     default = {"enabled": True, "mode": "manual"}
     original = UserTurn("Start the project", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+
+    spec = SimpleNamespace(
+        team_name="existing-team",
+        model_dump=lambda: {"agents": {"leader": {"rails": [
+            {"type": TEAM_PERMISSION, "params": {"team_smart": True}},
+        ]}}},
+    )
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {"team_name": spec.team_name})
+    team = SimpleNamespace(spec=spec, is_agent_running=lambda: False)
+    monkeypatch.setattr(manager, "get_team_agent", lambda _sid: team)
     state = manager.accept_smart_permission_turn(sid, "start", original, permissions=auto)
     manager.notify_permissions_changed(default)
     monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": default})
@@ -257,8 +281,8 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
                 request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn},
             ):
                 pass
-        assert observed == [state, None]
-        assert not state.active
+        assert observed == [state, state]
+        assert state.active
     finally:
         reset_team_manager()
 
@@ -269,7 +293,7 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
     [
         (True, "auto", False, True, True),
         (False, "auto", False, True, False),
-        (True, "manual", False, True, False),
+        (True, "manual", False, True, True),
         (True, "auto", True, True, False),
         (True, "auto", False, False, False),
     ],
@@ -327,12 +351,12 @@ async def test_team_smart_cold_admission(
     try:
         await asyncio.gather(issue("first"), issue("second"))
         if expect_recovery:
-            restore.assert_called_once_with(session_id=sid)
-            checkpoint.pre_run.assert_awaited_once()
+            assert restore.call_count == checkpoint.pre_run.await_count == 2
+            assert all(call.kwargs == {"session_id": sid} for call in restore.call_args_list)
             state = states[0]
             assert state is states[1]
             assert state.team_name == "existing-team"
-            assert state.installed_permissions == permissions
+            assert state.installed_permissions == {**permissions, "mode": "auto"}
             assert state.context.auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
             assert [turn.text for turn in state.context.trusted_turns] == ["Continue first", "Continue second"]
             old_answer = team_helpers.InteractiveInput()
@@ -345,7 +369,7 @@ async def test_team_smart_cold_admission(
             assert responses[0].payload["error"] == "permission_card_expired"
         else:
             assert states == [None, None]
-            if attach_only or not external or current_mode == "manual":
+            if attach_only:
                 restore.assert_not_called()
     finally:
         reset_team_manager()

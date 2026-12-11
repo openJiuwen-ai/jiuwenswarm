@@ -633,3 +633,81 @@ async def test_real_capture_overlay_changes_do_not_rebuild_graph(lifecycle, monk
     assert initial == user_epoch == session_epoch
     assert capture(h.adapter)[2]["tools"]["user_tool"] == "deny"
     assert capture(h.adapter)[2]["tools"]["session_tool"] == "allow"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prewarmed, selected", [("default", "full_access"), ("full_access", "default")])
+async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected):
+    from jiuwenswarm.common.permission_mode import project_permission_profile
+
+    adapter = lifecycle.adapter
+    monkeypatch.setattr(
+        adapter, "_session_permission_selection", lambda: {"profile": selected, "revision": 0},
+    )
+
+    def capture(profile=None):
+        rules = project_permission_profile(lifecycle.desired["permissions"], profile or selected)
+        return f"epoch-{profile}", rules, compose_host_effective_permissions(
+            global_permissions=rules, user_permissions={}, session_permissions={},
+        )
+
+    monkeypatch.setattr(adapter, "_capture_permission_version", capture)
+    if prewarmed == "full_access":
+        await lifecycle.instance.unregister_rail(adapter._permission_rail)
+        adapter._permission_rail = None
+
+    request = AgentRequest(
+        request_id="first-input", session_id="lifecycle", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    async with adapter._permission_request_admission(request, {"query": "inspect"}):
+        assert adapter._installed_permission_profile() == selected
+        assert lifecycle.permissions() == ([adapter._permission_rail] if selected == "default" else [])
+
+
+@pytest.mark.asyncio
+async def test_enterprise_input_cannot_change_personal_session_permissions(lifecycle, monkeypatch):
+    from jiuwenswarm import enterprise
+
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: True)
+    adapter = lifecycle.adapter
+    installed = adapter._permission_rail
+    request = AgentRequest(
+        request_id="enterprise-input", session_id="lifecycle", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    async with adapter._permission_request_admission(request, {"query": "inspect"}) as selection:
+        assert selection is None
+    request.params["permission_selection"] = {"profile": "full_access", "revision": None}
+    with pytest.raises(ValueError, match="permission_update_requires_external_input"):
+        async with adapter._permission_request_admission(request, {"query": "inspect"}):
+            pytest.fail("an unsupported permission change was admitted")
+    assert adapter._permission_rail is installed
+
+
+@pytest.mark.asyncio
+async def test_same_profile_selection_refreshes_smart_epoch(lifecycle, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    lifecycle.change()
+    await lifecycle.reload()
+    old_rail = lifecycle.adapter._permission_rail
+    selection = {"profile": "automatic", "revision": 0}
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *_a, **_kw: {
+        "channel_id": "web", "user_id": "owner", "permission_selection": selection,
+    })
+    def commit(_sid, profile, previous, _metadata):
+        assert previous == selection
+        return {"profile": profile, "revision": previous["revision"] + 1}
+
+    monkeypatch.setattr(session_metadata, "commit_session_permission_selection", commit)
+    lifecycle.change()
+    request = AgentRequest(
+        request_id="smart-refresh", session_id="lifecycle", channel_id="web", user_id="owner",
+        req_method=ReqMethod.CHAT_SEND,
+        params={"mode": "agent", "query": "inspect", "permission_selection": selection},
+    )
+    async with lifecycle.adapter._permission_request_admission(request, {"query": "inspect"}) as committed:
+        assert committed == {"profile": "automatic", "revision": 1}
+        assert lifecycle.adapter._permission_rail is not old_rail
+        assert lifecycle.adapter._permission_state.permission_epoch == lifecycle.capture()[0]
