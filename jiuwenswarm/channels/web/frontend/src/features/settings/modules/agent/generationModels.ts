@@ -176,14 +176,6 @@ export function generationApiBase(vendorKey: string | undefined, presetBase: str
   return vendorKey === 'alibaba' ? DASHSCOPE_API_BASE : presetBase;
 }
 
-/** Ark generation and discovery share the regular official regional API, excluding Coding Plan. */
-export function isArkGenerationApiBase(apiBase: string): boolean {
-  const match = /^https:\/\/ark\.[\w-]+\.(?:volces\.com|bytepluses\.com)(\/.*)?$/i.exec(
-    apiBase.trim().replace(/\/+$/, ''),
-  );
-  return Boolean(match && (!match[1] || match[1] === '/api/v3'));
-}
-
 /** vLLM-Omni 自部署服务可以不鉴权，模型名留空时用服务实际加载的模型。 */
 export function credentialsOptional(protocol: string): boolean {
   return protocol.trim() === VLLM_OMNI_PROTOCOL;

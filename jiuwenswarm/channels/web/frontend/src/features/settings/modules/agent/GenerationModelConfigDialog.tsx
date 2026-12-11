@@ -25,7 +25,6 @@ import {
   generationModelOptions,
   generationProviderName,
   generationVendor,
-  isArkGenerationApiBase,
   isEditableBaseVendor,
   MODELARK_PROTOCOL,
   modelProtocol,
@@ -91,7 +90,7 @@ function findStoredPreset(
   const arkPreset = catalog.custom_api.find((preset) => preset.vendor_key === 'volcengine');
   if (
     arkPreset &&
-    (isArkGenerationApiBase(apiBase) || name === arkPreset.vendor_key || name === arkPreset.display_name.toLowerCase())
+    (generationVendor(undefined, apiBase) === 'modelark' || name === arkPreset.vendor_key || name === arkPreset.display_name.toLowerCase())
   ) {
     return arkPreset;
   }
@@ -357,8 +356,8 @@ export function GenerationModelConfigDialog({
       if (!baseValue) next.api_base = t('config.modelList.apiBaseRequired');
       else if (baseValue.length > 512) next.api_base = t('config.modelList.apiBaseTooLong');
       else if (!/^https?:\/\//i.test(baseValue)) next.api_base = t('config.modelList.apiBaseUrlInvalid');
-      else if (values.protocol.trim() === MODELARK_PROTOCOL && !isArkGenerationApiBase(baseValue)) {
-        next.api_base = t('settingsPanel.agent.arkGenerationBaseInvalid');
+      else if (values.protocol.trim().toLowerCase() === MODELARK_PROTOCOL && !/^https:\/\//i.test(baseValue)) {
+        next.api_base = t('settingsPanel.agent.modelarkHttpsRequired');
       }
     }
     const apiKey = values.api_key.trim();

@@ -135,11 +135,9 @@ def validate_model(model: Any) -> dict[str, Any]:
             invalid("connection.context_window_tokens")
         else:
             connection["context_window_tokens"] = tokens
-    elif connection.get("protocol") == "modelark":
+    elif str(connection.get("protocol") or "").strip().lower() == "modelark":
         api_base = connection.get("api_base")
-        match = re.fullmatch(r"https://ark\.[\w-]+\.(?:volces\.com|bytepluses\.com)(/.*)?",
-                             api_base.rstrip("/"), re.IGNORECASE) if isinstance(api_base, str) else None
-        if not match or match[1] not in (None, "/api/v3"):
+        if isinstance(api_base, str) and re.match(r"^http://", api_base, re.IGNORECASE):
             invalid("connection.api_base")
     result["connection"] = connection
     if errors:

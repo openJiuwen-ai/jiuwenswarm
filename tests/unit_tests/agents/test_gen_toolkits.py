@@ -425,15 +425,68 @@ async def test_modelark_auth_failure_stays_on_configured_region(monkeypatch, tmp
     assert len(seen) == 1 and str(seen[0].url).startswith(f"{base}/")
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("https://ark.cn-beijing.volces.com", "https://ark.cn-beijing.volces.com/api/v3"),
+        ("https://ark.cn-beijing.volces.com/", "https://ark.cn-beijing.volces.com/api/v3"),
+        ("https://ark.ap-southeast.bytepluses.com", "https://ark.ap-southeast.bytepluses.com/api/v3"),
+        ("https://ark.cn-beijing.volces.com/api/v3/", "https://ark.cn-beijing.volces.com/api/v3"),
+        ("https://ark.cn-beijing.volces.com/api/coding/v3", "https://ark.cn-beijing.volces.com/api/coding/v3"),
+        ("https://proxy.example/api/v3/", "https://proxy.example/api/v3"),
+        ("https://proxy.example", "https://proxy.example"),
+    ],
+)
+def test_modelark_generation_base_appends_v3_only_for_bare_official_hosts(raw, expected):
+    assert gt.modelark_generation_base(raw) == expected
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("base", ["https://proxy.example/api/v3", "https://ark.cn-beijing.volces.com/api/coding/v3"])
-async def test_modelark_generation_rejects_non_regular_official_api_before_sending_key(monkeypatch, tmp_path, base):
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://ark.cn-beijing.volces.com/api/v3",
+        "http://proxy.example/api/v3",
+        "ark.cn-beijing.volces.com",
+    ],
+)
+async def test_modelark_generation_rejects_non_https_before_sending_key(monkeypatch, tmp_path, base):
     seen = _patch_client(monkeypatch, lambda r: pytest.fail("unexpected request"))
     image = await _image("modelark", "k", base, "m", "p", "1:1", str(tmp_path))
     submit = await _submit("modelark", "k", base, "m", "p", "16:9", "720p", 5, False, None, str(tmp_path))
     check = await _check("modelark", "k", base, "cgt-1", str(tmp_path))
-    assert all(result.startswith("[ERROR]: Use an official regional Ark") for result in (image, submit, check))
+    assert all(result.startswith("[ERROR]: ModelArk API base URL must use https://") for result in (image, submit, check))
     assert not seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "configured, expected_base",
+    [
+        ("https://proxy.example/api/v3/", "https://proxy.example/api/v3"),
+        ("https://ark.cn-beijing.volces.com", "https://ark.cn-beijing.volces.com/api/v3"),
+        ("https://ark.cn-beijing.volces.com/api/coding/v3", "https://ark.cn-beijing.volces.com/api/coding/v3"),
+    ],
+)
+async def test_modelark_generation_uses_configured_custom_or_official_base(monkeypatch, tmp_path, configured, expected_base):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/images/generations"):
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(_PNG).decode()}]})
+        return _ark_video_handler(["succeeded"])(request)
+
+    seen = _patch_client(monkeypatch, handler)
+    image = await _image("modelark", "ak", configured, "doubao-seedream-5-0-flash-260915", "fox", "1:1", str(tmp_path))
+    submit = await _submit(
+        "modelark", "ak", configured, "doubao-seedance-2-0-260128", "fox", "16:9", "720p", 5, False, None, str(tmp_path)
+    )
+    check = await _check("modelark", "ak", configured, "cgt-1", str(tmp_path))
+    assert image.startswith("Image generated successfully!")
+    assert submit.startswith("Video generated successfully!")
+    assert check.startswith("Video generated successfully!")
+    urls = [str(req.url) for req in seen]
+    assert f"{expected_base}/images/generations" in urls
+    assert f"{expected_base}/contents/generations/tasks" in urls
+    assert urls.count(f"{expected_base}/contents/generations/tasks/cgt-1") == 2
 
 
 def _ark_video_handler(statuses: list[str], *, error: Any = None) -> Handler:
