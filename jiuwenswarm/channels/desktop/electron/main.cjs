@@ -847,7 +847,9 @@ async function startBackendServices({ ports, webProcess, webReady }) {
   if (shuttingDown) return;
   let recoveryProcess = null;
   try {
-    await prepareRuntimeWorkspace();
+    // 兼容链接与数据迁移已在启动入口（web 启动之前）独占完成，此处直接
+    // 拉起 recovery/agent/gateway；子进程经 JIUWENSWARM_RUNTIME_WORKSPACE_READY=1
+    // 跳过重复迁移。
     if (shuttingDown) return;
     recoveryRestartSignalPath = path.join(app.getPath('userData'), 'system-plugin-recovery-restart.json');
     await fs.mkdir(path.dirname(recoveryRestartSignalPath), { recursive: true });
@@ -3390,6 +3392,12 @@ async function createMainWindow() {
     // Gateway 单例预检, 冲突时完全不占用端口组(两个 Gateway = 两套
     // CronScheduler = cron 重复执行)。
     await preflightGatewaySingleton();
+    if (shuttingDown) return;
+    // 兼容链接与数据迁移必须在任何子进程启动前独占完成：web 先于迁移启动时，
+    // 其日志等句柄会落在旧布局树内，迁移的逐文件冲突处理会误杀 web 兄弟进程
+    // （表现为「加载配置中」卡死）。迁移在无兄弟进程存活时独占执行；失败时
+    // 向上抛给 showStartupFailure，不以回滚不完整状态启动。
+    await prepareRuntimeWorkspace();
     if (shuttingDown) return;
     webStartup = await startWebService(onWebReady);
   }
