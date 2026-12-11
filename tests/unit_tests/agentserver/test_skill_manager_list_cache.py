@@ -1,8 +1,9 @@
-"""skills.list 候选集的短 TTL 缓存与后台线程扫描行为.
+"""Short TTL cache and off-loop scanning for skills.list.
 
-TUI 打断/发送会并发打出大量 skills.list；_collect_listed_skills 把同步
-文件扫描挪到后台线程、以 5s TTL 缓存合并并发请求，并在 reload_state()
-等写路径主动失效。本文件锁定这些行为不回退。
+TUI interrupt/send bursts many concurrent skills.list calls.
+_collect_listed_skills moves the synchronous scans to worker threads, merges
+repeats through a 5s TTL cache, dedupes concurrent callers with a single-flight
+lock, and drops the cache on every state write. This file pins that behaviour.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ def _write_skill(skill_dir: Path, *, name: str, description: str = "desc") -> No
 
 
 def _patch_counting_scan(manager: SkillManager) -> dict:
-    """统计真实扫描次数，便于断言缓存命中/失效."""
+    """Count real scans so cache hits and invalidations can be asserted."""
     original = manager._scan_local_skills
     counter = {"scans": 0}
 
@@ -53,7 +54,7 @@ async def test_concurrent_lists_within_ttl_share_one_scan(manager: SkillManager)
 
     assert sorted(first) == ["alpha", "beta"]
     assert sorted(second) == sorted(first)
-    # TTL 内第二次请求命中缓存，不再触发文件扫描
+    # The second call within the TTL is served from cache, no rescan.
     assert counter["scans"] == 1
 
 
@@ -78,7 +79,7 @@ async def test_cache_expires_after_ttl(manager: SkillManager, monkeypatch: pytes
     await _listed_names(manager)
     assert counter["scans"] == 1
 
-    fake_time.now += 6.0  # 超过 _SKILLS_LIST_CACHE_TTL（5s）
+    fake_time.now += 6.0  # past _SKILLS_LIST_CACHE_TTL (5s)
     await _listed_names(manager)
     assert counter["scans"] == 2
 
@@ -91,7 +92,7 @@ async def test_reload_state_invalidates_list_cache(manager: SkillManager) -> Non
     await _listed_names(manager)
     assert counter["scans"] == 1
 
-    manager.reload_state()  # 安装/导入等写路径都会走这里，必须让缓存失效
+    manager.reload_state()  # install/import write paths must invalidate the cache
     await _listed_names(manager)
     assert counter["scans"] == 2
 
@@ -111,7 +112,8 @@ async def test_edition_flip_invalidates_list_cache(
         lambda: True,
     )
     await _listed_names(manager)
-    # 企业版候选集不同（跳过 builtin/marketplace），模式翻转后不得命中旧缓存
+    # Enterprise has a different candidate set (no builtin/marketplace): an
+    # edition flip must not reuse the previous edition's cache.
     assert counter["scans"] == 2
 
 
@@ -121,7 +123,7 @@ async def test_cached_list_returns_defensive_copies(manager: SkillManager) -> No
     _patch_counting_scan(manager)
 
     first = await manager._collect_listed_skills(refresh_marketplaces=False)
-    assert first, "precondition: 缓存命中路径需至少一条 skill 供污染验证"
+    assert first, "precondition: need at least one cached skill to tamper with"
     first[0]["name"] = "polluted"
     first.append({"name": "injected"})
 
@@ -146,14 +148,14 @@ async def test_refresh_marketplaces_bypasses_cache(
 
     await manager._collect_listed_skills(refresh_marketplaces=True)
     await manager._collect_listed_skills(refresh_marketplaces=True)
-    # 显式刷新语义：绕过缓存，每次都重扫
+    # Explicit refresh bypasses the cache and always rescans.
     assert counter["scans"] == 2
 
 
 @pytest.mark.asyncio
 async def test_sync_scan_runs_off_the_event_loop(manager: SkillManager) -> None:
     def slow_scan(*, language: str | None = None) -> list[dict]:
-        time.sleep(0.2)  # 模拟一次 ~200ms 的同步文件扫描
+        time.sleep(0.2)  # simulate a ~200ms synchronous directory scan
         return []
 
     manager._scan_local_skills = slow_scan  # type: ignore[method-assign]
@@ -171,6 +173,35 @@ async def test_sync_scan_runs_off_the_event_loop(manager: SkillManager) -> None:
     ticks_during_scan = ticks
     await ticker_task
 
-    # 扫描在后台线程执行：0.2s 同步扫描期间事件循环仍可调度协程
-    # （若回退为事件循环内同步扫描，此值会是 0-1）
+    # Scans run in a worker thread: coroutines stay schedulable during the
+    # 0.2s synchronous scan (would be 0-1 if it ran on the event loop).
     assert ticks_during_scan >= 3
+
+
+@pytest.mark.asyncio
+async def test_truly_concurrent_lists_share_one_scan(manager: SkillManager) -> None:
+    """Twenty simultaneous listings must trigger exactly one disk scan."""
+    _write_skill(manager._skills_dir / "alpha", name="alpha")
+    counter = _patch_counting_scan(manager)
+
+    results = await asyncio.gather(
+        *(_listed_names(manager) for _ in range(20))
+    )
+
+    assert all(sorted(names) == ["alpha"] for names in results)
+    # Single-flight: the first caller scans, the rest wait for its result.
+    assert counter["scans"] == 1
+
+
+@pytest.mark.asyncio
+async def test_save_state_invalidates_list_cache(manager: SkillManager) -> None:
+    """Any state write (install/toggle/remove) must drop the cached listing."""
+    _write_skill(manager._skills_dir / "alpha", name="alpha")
+    counter = _patch_counting_scan(manager)
+
+    await _listed_names(manager)
+    assert counter["scans"] == 1
+
+    manager._save_state()
+    await _listed_names(manager)
+    assert counter["scans"] == 2
