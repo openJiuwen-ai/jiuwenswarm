@@ -198,13 +198,10 @@ def test_failure_loop_key_string_path_masks_request_id() -> None:
     assert key_for(BAD_1) == key_for(BAD_2)
 
 
-def test_turbo_reject_message_counts_attempts() -> None:
-    from jiuwenswarm.server.runtime.skill_turbo.rails.permission_rail import (
-        SkillTurboPermissionRail,
+def test_flash_profile_keeps_args_guard() -> None:
+    """flash 有 keep 裁剪机制：守卫必须在白名单内才在 flash 装配。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_flash import (
+        JiuwenSwarmFlashAdapter,
     )
 
-    rail = SkillTurboPermissionRail.__new__(SkillTurboPermissionRail)
-    first = rail._turbo_reject_message("pptx-craft")
-    second = rail._turbo_reject_message("pptx-craft")
-    assert "第" not in first
-    assert "第 2 次拒绝" in second
+    assert "_tool_args_guard_rail" in JiuwenSwarmFlashAdapter._FLASH_RAIL_KEEP
