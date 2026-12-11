@@ -8,7 +8,7 @@
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-12-03 |
+| 最近一次修订日期 | 2026-12-12 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -52,7 +52,7 @@
 - 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具/参数或中途成功都会重置。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
-- **与 N1 的关系**：本链只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。
+- **与 N1 的关系**：本链只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。指纹口径（B_20）：canonical arguments 前剔除易变键 `requestId` / `clientRef` / `call_goal`（dict 删键、不可解析串掩值）——重试仅换这些字段时仍计为同参失败。
 
 ## 接口契约
 
