@@ -201,23 +201,18 @@ def _make_defined_agent_cache_key(
     return f"{_make_agent_cache_key(mode, sub_mode, project_dir)}:agent:{fingerprint}"
 
 
-def _build_acp_agent_config(extra_config: dict[str, Any] | None = None) -> dict[str, Any]:
+def _build_acp_agent_config() -> dict[str, Any]:
     """Return the dedicated ACP agent profile config.
 
     ACP sessions should use ACP-native filesystem/terminal tools instead of the
     default openjiuwen filesystem/bash toolchain.
     """
-    config: dict[str, Any] = {
+    return {
         "agent_name": "acp_agent",
         "channel_id": "acp",
         "tool_profile": "acp",
         "enable_filesystem_rail": True,
     }
-    if isinstance(extra_config, dict):
-        config.update(extra_config)
-    config["channel_id"] = "acp"
-    config["tool_profile"] = "acp"
-    return config
 
 
 class AgentManager:

@@ -156,7 +156,7 @@ class CodeRuntimePromptInput(ConstructionInput):
         description="Additional workspace roots bound to this Web chat.",
     )
     member_workspace_root: str | None = context_field(
-        attr="member_workspace_root",
+        resolver=_workspace_root,
         description="The member's own workspace when no project is bound.",
     )
 

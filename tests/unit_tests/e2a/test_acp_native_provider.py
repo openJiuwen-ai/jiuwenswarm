@@ -361,16 +361,27 @@ def test_code_session_routes_past_gateway_alias(tmp_path, monkeypatch, method: s
         return stored
 
     monkeypatch.setattr(acp_session, "get_session_metadata", load_metadata)
+    request_dir = tmp_path / "request-dir"
+    request_dir.mkdir()
     request = AgentRequest(
         request_id="request", channel_id="acp", user_id="owner",
         session_id="legacy-alias", req_method=ReqMethod(method),
-        params={"cwd": "/incorrect", "mode": "agent.work.normal"},
+        params={"cwd": str(request_dir), "workspace_dir": str(request_dir), "mode": "agent.work.normal"},
         metadata={"acp_original_session_id": sid},
     )
     routed = acp_session.resolve_native_acp_request(request)
     assert routed.session_id == sid
     assert routed.params["cwd"] == str(tmp_path)
     assert routed.params["mode"] == "agent.code.normal"
+    assert routed.params["project_dir"] == routed.params["workspace_dir"] == str(tmp_path)
+
+    stored.pop("project_dir")
+    for cwd in (None, "", " "):
+        if cwd is not None:
+            stored["project_dir"] = cwd
+        fallback = acp_session.resolve_native_acp_request(request)
+        assert fallback.params["cwd"] == fallback.params["workspace_dir"] == str(request_dir)
+        assert "project_dir" not in fallback.params
     mismatched = replace(request, user_id="someone-else")
     assert acp_session.resolve_native_acp_request(mismatched) is mismatched
     stored["work_mode"] = "work"

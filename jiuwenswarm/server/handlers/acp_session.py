@@ -48,10 +48,9 @@ def resolve_native_acp_request(request: AgentRequest) -> AgentRequest:
         "session_id": session_id,
         "mode": _CODE_MODE,
         "work_mode": "code",
-        "cwd": cwd,
-        "project_dir": cwd,
-        "workspace_dir": cwd,
     }
+    if isinstance(cwd, str) and cwd.strip():
+        params.update(cwd=cwd, project_dir=cwd, workspace_dir=cwd)
     return replace(request, session_id=session_id, params=params)
 
 
