@@ -815,3 +815,86 @@ test('group chat workspace enables model groups in selector and forwards model_g
   assert.match(workspaceSource, /<ChatModelSelector\s+sessionId=\{groupId\}\s+includeModelGroups=\{true\}/);
   assert.doesNotMatch(workspaceSource, /<ChatModelSelector[^>]*includeModelGroups=\{false\}/);
 });
+
+test('executionTaskAction and ExecutionCard render one card-level action button and exclude organization/uncontrollable cards', async () => {
+  const { executionTaskAction, taskCounts } = await import('../node_modules/.cache/group-chat/features/groupChat/state.js');
+  assert.equal(executionTaskAction('in_progress'), 'stop');
+  assert.equal(executionTaskAction('running'), 'stop');
+  assert.equal(executionTaskAction('pending'), 'stop');
+  assert.equal(executionTaskAction('paused'), 'resume');
+  assert.equal(executionTaskAction('stopped'), 'resume');
+  assert.equal(executionTaskAction('failed'), 'retry');
+  assert.equal(executionTaskAction('timed_out'), 'retry');
+  assert.equal(executionTaskAction('interrupted'), 'retry');
+  assert.equal(executionTaskAction('completed'), null);
+  assert.equal(executionTaskAction('cancelled'), null);
+  assert.equal(executionTaskAction('blocked'), null);
+  assert.equal(executionTaskAction('running', false), null);
+  assert.deepEqual(taskCounts({ a: 'paused', b: 'in_progress', c: 'completed' }), {
+    total: 3, running: 1, completed: 1, stopped: 1, failed: 0,
+  });
+
+  const noop = () => {};
+  // Expanded team card shows exactly one card-level button in the header, none on subtask rows.
+  const teamCard = {
+    ...execution('team-ctrl', 2, 'running'),
+    execution_kind: 'team',
+    display_name: '策划专家团',
+    tasks: { t1: 'in_progress', t2: 'completed' },
+    task_details: {
+      t1: { title: '调研', member_id: 'm1' },
+      t2: { title: '归档', member_id: 'm2' },
+    },
+  };
+  const html = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: teamCard,
+    onControlTask: noop,
+  }));
+  assert.equal((html.match(/data-testid="group-chat-task-action"/g) || []).length, 1);
+  assert.match(html, /class="group-chat-execution-heading"[\s\S]*?data-testid="group-chat-task-action" data-action="stop"[\s\S]*?class="group-chat-subtasks"/);
+
+  // Pausing team card shows disabled "stopping" button (not a premature "resume" button).
+  const pausingHtml = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: { ...teamCard, status: 'pausing', tasks: { t1: 'paused', t2: 'completed' } },
+    onControlTask: noop,
+  }));
+  assert.equal((pausingHtml.match(/data-testid="group-chat-task-action"/g) || []).length, 1);
+  assert.match(pausingHtml, /disabled=""[^>]*data-testid="group-chat-task-action" data-action="stop"/);
+  assert.match(pausingHtml, /groupChat\.taskActions\.stopping/);
+
+  // Paused team card shows disabled resuming button while resume request is in flight.
+  const pausedHtml = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: { ...teamCard, status: 'paused', tasks: { t1: 'paused', t2: 'completed' } },
+    onControlTask: noop,
+    pendingControls: new Map([['team-ctrl', 'resume']]),
+  }));
+  assert.equal((pausedHtml.match(/data-testid="group-chat-task-action"/g) || []).length, 1);
+  assert.match(pausedHtml, /disabled=""[^>]*data-testid="group-chat-task-action" data-action="resume"/);
+  assert.match(pausedHtml, /groupChat\.taskActions\.resuming/);
+
+  // Single expert card shows one action button matching its status.
+  const agentHtml = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: { ...execution('agent-ctrl', 1, 'failed'), execution_kind: 'agent', display_name: '文案专家', title: '写稿' },
+    onControlTask: noop,
+  }));
+  assert.equal((agentHtml.match(/data-testid="group-chat-task-action"/g) || []).length, 1);
+  assert.match(agentHtml, /data-testid="group-chat-task-action" data-action="retry"/);
+
+  // Organization card and uncontrollable cards render no action buttons.
+  const orgHtml = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: {
+      ...execution('org-ctrl', 1, 'running'),
+      execution_kind: 'organization',
+      tasks: { o1: 'in_progress' },
+      task_details: { o1: { title: '子任务', member_id: 'studio' } },
+    },
+    onControlTask: noop,
+  }));
+  assert.doesNotMatch(orgHtml, /data-testid="group-chat-task-action"/);
+
+  const uncontrollableHtml = renderToStaticMarkup(createElement(ExecutionCard, {
+    execution: { ...teamCard, controllable: false },
+    onControlTask: noop,
+  }));
+  assert.doesNotMatch(uncontrollableHtml, /data-testid="group-chat-task-action"/);
+});

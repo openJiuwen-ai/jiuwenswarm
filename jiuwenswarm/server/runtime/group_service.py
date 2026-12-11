@@ -661,6 +661,19 @@ class GroupService:
         )
 
     async def update(self, group_id, params, *, user_id, channel_id):
+        if "execution_control" in params:
+            extra_fields = set(params) - {"group_id", "session_id", "execution_control"}
+            if extra_fields:
+                raise GroupError(
+                    "BAD_REQUEST",
+                    "execution_control cannot be combined with group metadata fields",
+                )
+            return await self.control_execution_task(
+                group_id,
+                params["execution_control"],
+                user_id=user_id,
+                channel_id=channel_id,
+            )
         async with group_lock(group_id):
             state = self.owned(group_id, user_id, channel_id)
             if set(params) - {"group_id", "session_id", "name", "description", "avatar", "auto_reply"}:
@@ -686,6 +699,22 @@ class GroupService:
                 sync_write=True,
             )
             return _public(state)
+
+    async def control_execution_task(self, group_id, control, *, user_id, channel_id):
+        state = self.owned(group_id, user_id, channel_id)
+        if not isinstance(control, dict):
+            raise GroupError("BAD_REQUEST", "execution_control must be an object")
+        allowed = {"execution_id", "action"}
+        if set(control) - allowed:
+            raise GroupError("BAD_REQUEST", "execution_control only accepts execution_id and action")
+        from jiuwenswarm.agents.swarm.group_task_control import control_execution_task
+
+        execution = await control_execution_task(
+            state,
+            execution_id=control.get("execution_id"),
+            action=control.get("action"),
+        )
+        return {"group_id": group_id, "execution": execution}
 
     async def add_member(self, group_id, params, *, user_id, channel_id, request_id):
         manager = self.manager_factory(channel_id)

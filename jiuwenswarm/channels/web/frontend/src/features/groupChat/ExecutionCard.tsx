@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CheckCircle2, Circle, CircleAlert, CirclePause, Network, Users } from 'lucide-react';
+import { CheckCircle2, Circle, CircleAlert, CirclePause, Network, Pause, Play, RotateCcw, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { GroupExecution, GroupExpertTask, GroupMessage } from './client';
-import { shortTaskName, taskCounts } from './state';
+import type { GroupExecution, GroupExpertTask, GroupMessage, GroupTaskControlAction } from './client';
+import { executionTaskAction, shortTaskName, taskCounts } from './state';
 
 const RUNNING = ['running', 'in_progress', 'planning', 'in_review'];
 const FAILED = ['failed', 'timed_out'];
-const STOPPED = ['cancelled', 'stopped', 'interrupted'];
+const STOPPED = ['cancelled', 'stopped', 'interrupted', 'paused', 'pausing'];
 
 type RenderAvatar = (member: string) => ReactNode;
 
@@ -80,13 +80,62 @@ function ExpertTasks({ tasks, unavailable }: { tasks: GroupExpertTask[]; unavail
   </details>;
 }
 
-export function ExecutionCard({ execution, result, renderAvatar }: {
-  execution: GroupExecution; result?: GroupMessage; renderAvatar?: RenderAvatar;
+function TaskActionButton({
+  action,
+  pending,
+  labelOverride,
+  onClick,
+}: {
+  action: GroupTaskControlAction;
+  pending: boolean;
+  labelOverride?: string;
+  onClick: () => void;
+}) {
+  const { t } = useTranslation();
+  const Icon = action === 'stop' ? Pause : action === 'resume' ? Play : RotateCcw;
+  const label = labelOverride ?? t(`groupChat.taskActions.${action}`);
+  const title = t(`groupChat.taskActions.${action}Title`);
+  return <button
+    type="button"
+    className={`group-chat-task-action is-${action}`}
+    disabled={pending}
+    title={title}
+    aria-label={label}
+    data-testid="group-chat-task-action"
+    data-action={action}
+    onClick={onClick}
+  >
+    <Icon size={12} aria-hidden />
+    <span>{label}</span>
+  </button>;
+}
+
+export function ExecutionCard({ execution, result, renderAvatar, onControlTask, pendingControls }: {
+  execution: GroupExecution;
+  result?: GroupMessage;
+  renderAvatar?: RenderAvatar;
+  onControlTask?: (executionId: string, action: GroupTaskControlAction) => void;
+  pendingControls?: Map<string, GroupTaskControlAction>;
 }) {
   const { t } = useTranslation();
   const titleRef = useRef<HTMLSpanElement>(null);
   const [titleOverflow, setTitleOverflow] = useState(false);
   const singleAgent = execution.execution_kind === 'agent';
+  const cardControllable = execution.execution_kind !== 'organization' && execution.controllable !== false && Boolean(onControlTask);
+  const pendingAction = pendingControls?.get(execution.execution_id);
+  const isPausing = execution.status === 'pausing';
+  const cardAction: GroupTaskControlAction | null = isPausing
+    ? (cardControllable ? 'stop' : null)
+    : (pendingAction ?? executionTaskAction(execution.status, cardControllable));
+  const cardActionPending = isPausing || Boolean(pendingAction);
+  const pendingLabelKey = isPausing || pendingAction === 'stop'
+    ? 'stopping'
+    : pendingAction === 'resume'
+      ? 'resuming'
+      : pendingAction === 'retry'
+        ? 'retrying'
+        : undefined;
+  const cardActionLabel = pendingLabelKey ? t(`groupChat.taskActions.${pendingLabelKey}`) : undefined;
   const organizationStage = execution.execution_kind === 'organization'
     && execution.status === 'running'
     && ['starting', 'processing', 'executing', 'summarizing'].includes(execution.organization_stage ?? '')
@@ -123,6 +172,12 @@ export function ExecutionCard({ execution, result, renderAvatar }: {
           {t(`groupChat.counts.${key}`)} <b>{counts[key]}</b>
         </span>)}
       </div>}
+      {cardAction && onControlTask && <TaskActionButton
+        action={cardAction}
+        pending={cardActionPending}
+        labelOverride={cardActionLabel}
+        onClick={() => onControlTask(execution.execution_id, cardAction)}
+      />}
     </header>
     <div className={`group-chat-subtasks${execution.execution_kind === 'organization' ? ' is-organization' : ''}`} data-testid="group-chat-subtasks">
       {!compact && Object.entries(execution.tasks ?? {}).map(([id, status]) => {

@@ -18,6 +18,25 @@ from jiuwenswarm.server.runtime import group_files
 
 logger = logging.getLogger(__name__)
 TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "timed_out"})
+_IN_FLIGHT_SUBTASK_STATUSES = frozenset({"pending", "queued", "running", "planning", "in_progress", "in_review"})
+
+
+def _interrupt_active_subtasks(record: dict) -> None:
+    """Mark in-flight subtasks as interrupted when their owning worker dies."""
+    tasks = record.get("tasks")
+    if not isinstance(tasks, dict) or not tasks:
+        return
+    details = record.get("task_details")
+    updated_tasks = dict(tasks)
+    updated_details = copy.deepcopy(details) if isinstance(details, dict) else {}
+    for tid, status in tasks.items():
+        if str(status) in _IN_FLIGHT_SUBTASK_STATUSES:
+            updated_tasks[tid] = "interrupted"
+            if tid in updated_details and isinstance(updated_details[tid], dict):
+                updated_details[tid]["status"] = "interrupted"
+    record["tasks"] = updated_tasks
+    if isinstance(details, dict):
+        record["task_details"] = updated_details
 
 
 def _organization_owner_lost(record: dict) -> bool:
@@ -256,6 +275,7 @@ class GroupExecutions:
                         # Lack of process access is not proof that a worker has died.
                         continue
                 record.update(status="interrupted", phase="owner_lost", error_code="EXECUTION_OWNER_LOST")
+                _interrupt_active_subtasks(record)
                 record["revision"] += 1
                 record["updated_at"] = time.time()
                 changed.append(copy.deepcopy(record))
@@ -441,6 +461,70 @@ class GroupExecutions:
         await self.publish(result, "updated")
         return result
 
+    async def reopen(
+        self,
+        execution_id: str,
+        *,
+        status: str = "running",
+        phase: str = "executing",
+        clear_error: bool = True,
+        pause_subtasks: bool = False,
+        restore_paused_subtasks: bool = False,
+        reset_failed_subtasks: bool = False,
+    ) -> dict:
+        """Transition a non-completed execution card for card-level stop/resume/retry."""
+        async with group_lock(self.group_id):
+            records = self.read()
+            if execution_id not in records:
+                raise GroupError("NOT_FOUND", "execution not found")
+            record = records[execution_id]
+            if record.get("status") == "completed":
+                raise GroupError("CONFLICT", "completed execution cannot be modified")
+            record["status"] = status
+            record["phase"] = phase
+            if clear_error:
+                record.pop("error_code", None)
+                record.pop("cancellation_reason", None)
+            tasks = dict(record.get("tasks", {}))
+            details = copy.deepcopy(record.get("task_details", {}))
+            if tasks and pause_subtasks:
+                snapshot = dict(record.get("paused_task_statuses") or {})
+                for tid, cur_status in list(tasks.items()):
+                    if str(cur_status) in _IN_FLIGHT_SUBTASK_STATUSES:
+                        snapshot[tid] = str(cur_status)
+                        tasks[tid] = "paused"
+                        if tid in details and isinstance(details[tid], dict):
+                            details[tid]["status"] = "paused"
+                record["paused_task_statuses"] = snapshot
+            elif tasks and restore_paused_subtasks:
+                snapshot = record.pop("paused_task_statuses", None) or {}
+                for tid, cur_status in list(tasks.items()):
+                    if str(cur_status) == "paused":
+                        restored = str(snapshot.get(tid) or "in_progress")
+                        tasks[tid] = restored
+                        if tid in details and isinstance(details[tid], dict):
+                            details[tid]["status"] = restored
+            elif tasks and reset_failed_subtasks:
+                record.pop("paused_task_statuses", None)
+                for tid, cur_status in list(tasks.items()):
+                    if str(cur_status) in {"failed", "interrupted", "timed_out", "paused"}:
+                        tasks[tid] = "pending"
+                        if tid in details and isinstance(details[tid], dict):
+                            details[tid]["status"] = "pending"
+            if tasks:
+                record["tasks"] = tasks
+                if isinstance(record.get("task_details"), dict):
+                    record["task_details"] = details
+                completed = sum(value == "completed" for value in tasks.values())
+                record["progress"] = {"completed": completed, "total": len(tasks)}
+            record["control_epoch"] = int(record.get("control_epoch", 0) or 0) + 1
+            record["revision"] = int(record.get("revision", 0) or 0) + 1
+            record["updated_at"] = time.time()
+            self.save(records)
+            result = copy.deepcopy(record)
+        await self.publish(result, "updated")
+        return result
+
     async def finish(self, execution_id: str, backend, result: str, attachments: list) -> dict:
         if not isinstance(result, str) or not result.strip():
             raise GroupError("BAD_REQUEST", "result must be nonempty")
@@ -505,7 +589,7 @@ class GroupExecutions:
             record = records[execution_id]
             if record.get("execution_kind") == "organization":
                 return
-            if record["status"] in TERMINAL:
+            if record["status"] in TERMINAL or record["status"] in {"paused", "pausing"}:
                 return
             tasks = dict(record.get("tasks", {}))
             details = copy.deepcopy(record.get("task_details", {}))
@@ -583,11 +667,26 @@ def public_execution(record: dict) -> dict:
     internal_fields = {
         "request_key", "request_members", "run_key", "owner", "private_team_key",
         "participants", "build_team_called", "previous_execution_id", "team_session_id", "background", "result_source",
+        "control_epoch", "paused_task_statuses",
     }
     result = {}
     for key, value in record.items():
         if key not in internal_fields:
             result[key] = value
+    if result.get("execution_kind") != "organization" and result.get("error_code") == "EXECUTION_OWNER_LOST":
+        # Older persisted owner_lost records may still hold stale in-flight subtasks;
+        # normalize their projected status and disable controls for lost private teams.
+        if isinstance(result.get("tasks"), dict):
+            result["tasks"] = copy.deepcopy(result["tasks"])
+        if isinstance(result.get("task_details"), dict):
+            result["task_details"] = copy.deepcopy(result["task_details"])
+        _interrupt_active_subtasks(result)
+        if result.get("execution_kind") == "team":
+            result["controllable"] = False
+    if result.get("execution_kind") == "organization":
+        result["controllable"] = False
+    else:
+        result.setdefault("controllable", True)
     if "attachments" in result:
         result["attachments"] = group_files.apply_file_overrides(result["attachments"], {})
     return result
