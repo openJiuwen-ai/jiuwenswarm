@@ -189,6 +189,24 @@ def test_without_supplied_music_clips_keep_their_audio(
     assert not any("-an" in cmd for cmd in ffmpeg_calls)
 
 
+def test_unwired_uploaded_music_does_not_mix_into_film(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg_calls: list[list[str]]
+) -> None:
+    upload = _upload_audio(monkeypatch, tmp_path)
+    clip1, clip2 = _clips(tmp_path)
+    film = tmp_path / "film.mp4"
+    film.write_bytes(b"m" * 600)
+    dest = tmp_path / "film_bgm.mp4"
+
+    result = compose_mod.mix_compose_soundtrack(
+        film, dest, ctx=_ctx(_graph(), clip1, clip2)
+    )
+
+    assert Path(result).resolve() == film.resolve()
+    assert not dest.exists()
+    assert not any(str(upload.resolve()) in cmd for cmd in ffmpeg_calls)
+
+
 def test_silent_music_placeholder_is_not_supplied_music(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ffmpeg_calls: list[list[str]]
 ) -> None:

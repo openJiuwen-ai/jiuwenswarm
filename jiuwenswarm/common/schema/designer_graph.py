@@ -1300,10 +1300,10 @@ def expand_shot_nodes(
     audio_ids = set(compose_audio_source_ids(graph, COMPOSE_NODE_ID))
     for edge in graph.get("edges") or []:
         source = str(edge.get("source") or "")
+        if source not in audio_ids or source not in kept_ids:
+            continue
         if (
-            source in audio_ids
-            and source in kept_ids
-            and edge.get("target") == COMPOSE_NODE_ID
+            edge.get("target") == COMPOSE_NODE_ID
             and str(edge.get("kind") or EDGE_KIND_DATA) == EDGE_KIND_DATA
         ):
             if source not in compose_inputs:
@@ -1878,12 +1878,15 @@ def compose_required_predecessor_ids(
     All shot clips remain required. Audio dependencies come only from the
     target film's data edges; config.inputs is never a dependency authority.
     """
-    compose_ids = {
-        str(node.get("id") or "")
-        for node in graph.get("nodes") or []
-        if is_compose_sink_node(node) and str(node.get("id") or "")
-        and (target_id is None or node.get("id") == target_id)
-    }
+    compose_ids: set[str] = set()
+    for node in graph.get("nodes") or []:
+        if not is_compose_sink_node(node):
+            continue
+        if target_id is not None and node.get("id") != target_id:
+            continue
+        node_id = str(node.get("id") or "")
+        if node_id:
+            compose_ids.add(node_id)
     connected_to_compose = {
         source for compose_id in compose_ids
         for source in compose_audio_source_ids(graph, compose_id)
