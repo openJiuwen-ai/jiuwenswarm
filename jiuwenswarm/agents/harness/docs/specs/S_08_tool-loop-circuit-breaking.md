@@ -55,7 +55,7 @@
 - 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具/参数或中途成功都会重置。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
-- **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
+- **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。指纹口径（见 B_22）：canonical arguments 前剔除易变键 `requestId` / `clientRef` / `call_goal`（dict 删键、不可解析串掩值）——重试仅换这些字段时仍计为同参失败。
 
 ### 终态结果快停：`ProgressiveToolRail.terminal_result_loop`（默认开）
 
@@ -66,7 +66,6 @@
 - 达到 `threshold`（默认 2，配置下限 2）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束；`_TERMINAL_LOOP_TRIPPED_KEY` 保证幂等，只触发一次。
 - 守卫整体 try/except fail-open；非终态结果（普通成功文本、失败结果）不计数。
 - **与 `tool_failure_loop` 的关系**：按结果语义互斥（失败 vs 终态成功），不会对同一结果双重 force-finish；两条链都默认开，均不受 N1 约束。
-
 ## 接口契约
 
 ### CircuitBreakerConfig
