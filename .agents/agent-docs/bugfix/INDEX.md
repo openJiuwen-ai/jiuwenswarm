@@ -261,6 +261,7 @@ generated: true
 | [B_20261128_1501_thinking-language-match-content](jiuwenswarm/agents/harness/common/prompt/B_20261128_1501_thinking-language-match-content.md) | B | 思考过程语言不跟随 match / 输出语言规则 | whds5279 | 无独立 D：无独立 D；对既有 preferred_response_language（en/zh/match）输出语言契约的小范围补强，使可见思考叙述与最终回复同语。 |
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261209_2119_response-language-auto-single-entry](jiuwenswarm/enterprise/config/B_20261209_2119_response-language-auto-single-entry.md) | B | 回复语言单入口，信封 auto，思考语言放开 | whds5279 | 无独立 D：无独立 D。收敛既有 preferred_response_language 契约：决议入口改为 resolve_turn_language_state，模型信封使用 auto/zh/en，显式 zh/en 约束最终回复，思考语言不再要求与回复同语。 |
+| [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails"></a>
 
@@ -789,6 +790,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
+| [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 
 <a id="module-jiuwenswarm-common-schema"></a>
 
@@ -798,6 +800,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261209_2119_response-language-auto-single-entry](jiuwenswarm/enterprise/config/B_20261209_2119_response-language-auto-single-entry.md) | B | 回复语言单入口，信封 auto，思考语言放开 | whds5279 | 无独立 D：无独立 D。收敛既有 preferred_response_language 契约：决议入口改为 resolve_turn_language_state，模型信封使用 auto/zh/en，显式 zh/en 约束最终回复，思考语言不再要求与回复同语。 |
 | [B_20261210_1507_compose-audio-edges](jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
+| [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 
 <a id="module-jiuwenswarm-debug_launcher-py"></a>
 
@@ -826,6 +829,7 @@ generated: true
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
 | [B_20261209_2119_response-language-auto-single-entry](jiuwenswarm/enterprise/config/B_20261209_2119_response-language-auto-single-entry.md) | B | 回复语言单入口，信封 auto，思考语言放开 | whds5279 | 无独立 D：无独立 D。收敛既有 preferred_response_language 契约：决议入口改为 resolve_turn_language_state，模型信封使用 auto/zh/en，显式 zh/en 约束最终回复，思考语言不再要求与回复同语。 |
 | [B_20261210_2146_team-quota-notice-ui-language](jiuwenswarm/enterprise/config/B_20261210_2146_team-quota-notice-ui-language.md) | B | Team 配额 notice 跟随 UI 语言，不跟会话锁 | whds5279 | 无独立 D：无独立 D。沿用 preferred_language 偏好轨道与 chat.send ui_language；配额类 chat.notice 按操作者界面语拼句，不进入 resolve_turn_language_state。 |
+| [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 
 <a id="module-jiuwenswarm-enterprise-team"></a>
 
@@ -1138,6 +1142,7 @@ generated: true
 | [B_20261210_1554_ag-ui-synthetic-final](jiuwenswarm/server/runtime/agent_adapter/B_20261210_1554_ag-ui-synthetic-final.md) | B | AG-UI 客户端工具等待时的文本收尾冲突 | yukuanj | 无独立 D：局部修复，沿用宿主通过 execution.status 确认执行结果的契约。 |
 | [B_20261210_1112_config-string-boolean-boundaries](jiuwenswarm/common/B_20261210_1112_config-string-boolean-boundaries.md) | B | 配置读取边界的字符串 "false" 被解析为 true | liujiayu75 | 无独立 D：沿用既有 coerce_config_bool 解析契约，只把配置读取入口接到该函数，不改变配置项默认值。 |
 | [B_20261210_2146_team-quota-notice-ui-language](jiuwenswarm/enterprise/config/B_20261210_2146_team-quota-notice-ui-language.md) | B | Team 配额 notice 跟随 UI 语言，不跟会话锁 | whds5279 | 无独立 D：无独立 D。沿用 preferred_language 偏好轨道与 chat.send ui_language；配额类 chat.notice 按操作者界面语拼句，不进入 resolve_turn_language_state。 |
+| [B_20261211_1518_auto-follows-instruction-span](jiuwenswarm/enterprise/config/B_20261211_1518_auto-follows-instruction-span.md) | B | auto 跟随本轮指令段，材料不决定回复语言 | whds5279 | 无独立 D：无独立 D。接替 B_20261209_2119 中 auto 跟随 content 的现行语义；25% 检测规则仍以 B_20261201_2100 为准，本记录只改无锁调用方传入的字符串。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 

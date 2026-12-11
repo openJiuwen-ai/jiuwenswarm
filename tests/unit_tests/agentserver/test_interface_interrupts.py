@@ -722,6 +722,20 @@ async def test_deliver_control_input_binds_expert_packages_for_resume(
         "jiuwenswarm.enterprise.capabilities.experts.request_packages._candidate_ids",
         lambda kind, package_id: {package_id},
     )
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _prefer_zh(_request):
+        yield "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.bind_preferred_language",
+        _prefer_zh,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda _session_id, **_kwargs: {},
+    )
     claw = _InterruptHarness()
     _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
     seen: list[bool] = []
@@ -756,6 +770,80 @@ async def test_deliver_control_input_binds_expert_packages_for_resume(
     async for _ in claw.deliver_control_input(request):
         pass
     assert seen == [True]
+
+
+def _resume_language_request() -> AgentRequest:
+    return AgentRequest(
+        request_id="req-resume-new-456",
+        channel_id="web",
+        session_id="web-sess-1",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "source": "ask_user_interrupt",
+            "request_id": "req-original-123",
+            "interrupt_id": "int-1",
+            "answers": [{"question": "Which scope?", "selected_options": ["Macro economy"]}],
+            "mode": "agent",
+        },
+    )
+
+
+async def _deliver_and_read_session_language(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict | None,
+) -> str | None:
+    from contextlib import asynccontextmanager
+
+    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+
+    @asynccontextmanager
+    async def _prefer_zh(_request):
+        yield "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.bind_preferred_language",
+        _prefer_zh,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda _session_id, **_kwargs: metadata,
+    )
+    claw = _InterruptHarness()
+    _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
+    seen: list[str | None] = []
+
+    async def _fake_stream_impl(_self, _request, _inputs):
+        seen.append(session_turn_language())
+        yield AgentResponseChunk(
+            request_id="req-resume-new-456",
+            channel_id="web",
+            payload={"event_type": "chat.final", "content": "继续"},
+            is_complete=True,
+        )
+
+    set_fake_stream(_fake_stream_impl)
+    async for _ in claw.deliver_control_input(_resume_language_request()):
+        pass
+    assert len(seen) == 1
+    return seen[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"session_language": "en"}, "en"),
+        ({}, None),
+    ],
+)
+async def test_deliver_control_input_session_language(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict,
+    expected: str | None,
+) -> None:
+    """有 metadata 锁就恢复；没有锁时偏好回落不写成会话锁。"""
+    seen = await _deliver_and_read_session_language(monkeypatch, metadata)
+    assert seen == expected
 
 
 @pytest.mark.asyncio

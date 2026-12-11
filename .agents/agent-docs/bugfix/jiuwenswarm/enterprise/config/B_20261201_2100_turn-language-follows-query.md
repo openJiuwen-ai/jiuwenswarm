@@ -68,6 +68,8 @@ Issue #7491：英文 query 执行中文 swarmflow 流程时，同一轮对话里
    阈值取 25% 是因为英文 query 常夹带中文流程名、产品名与 `run_id`；
    覆盖范围刻意只含基本区 `U+4E00–U+9FFF` 与 ASCII 字母，假名 / 谚文 / 西里尔 /
    带音标拉丁不计入，避免硬映射。
+   本记录的 25% 规则仍然有效。其中对整段 content 检测只描述当时的调用方式。
+   现行无锁调用见 `B_20261211_1518_auto-follows-instruction-span`。
 3. **系统类回合独立**：`UserTurn` 新增 `system_language`，系统通道信封用它，
    取 `configured_preferred_language()`（独立 ContextVar，不被回合语言覆盖）。
    否则 cron 这类无用户原文的回合会被当成「跟随本轮检测值」。

@@ -363,3 +363,26 @@ def test_turn_language_state_locks_language_for_omitted_and_auto():
     assert (fresh.language, fresh.session, fresh.envelope, fresh.source) == (
         "zh", "zh", "auto", "detected",
     )
+
+
+@pytest.mark.parametrize(
+    ("content", "session"),
+    [
+        ("analysis this text" + ("雨" * 116), "en"),
+        ("帮我翻译 agent", "zh"),
+    ],
+)
+def test_unlocked_omitted_language_locks_session_to_instruction_span(content, session):
+    """无锁且省略 preferred_response_language：会话锁跟指令段，信封仍是 auto。"""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    request = SimpleNamespace(params={"content": content})
+    preferred = "zh" if session == "en" else "en"
+    state = resolve_turn_language_state(request, preferred)
+    assert state.session == session
+    assert state.language == session
+    assert state.envelope == "auto"
+    assert state.source == "detected"
+    assert "preferred_response_language" not in request.params

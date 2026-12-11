@@ -10,15 +10,18 @@ from jiuwenswarm.agents.harness.common.prompt.prompt_builder import _input_promp
     [
         (
             "cn",
-            "显式指定语种时，最终回复使用该语种",
-            "该字段缺省或值为 `auto`、`match` 时，跟随用户正文的语言",
+            "非 `auto` 时用该语种，不要跟随 `content`",
+            ("本轮用户指令的语言", "材料不决定回复语言"),
             "思考与推理不必与最终回复使用同一语言",
             "可见推理与回复同语",
         ),
         (
             "en",
-            "Use the language explicitly set in `preferred_response_language` for the final reply",
-            "When the field is absent, `auto`, or `match`, follow the language of the user's message",
+            "When it is not `auto`, use that language and do not follow `content`",
+            (
+                "language of the user's instruction on this turn",
+                "does not set the reply language",
+            ),
             "Reasoning need not use the same language as the final reply",
             "Match visible reasoning",
         ),
@@ -29,9 +32,15 @@ def test_response_language_is_an_envelope_hard_constraint(
 ):
     body = _output_prompt(language).render(language)
     assert hard in body
-    assert follow in body
+    assert all(piece in body for piece in follow)
     assert thinking in body
     assert forbidden not in body
+    retired = (
+        "为 `auto` 时跟随 `content`"
+        if language == "cn"
+        else "When it is `auto`, follow `content`"
+    )
+    assert retired not in body
 
 
 @pytest.mark.parametrize("language", ["cn", "en"])

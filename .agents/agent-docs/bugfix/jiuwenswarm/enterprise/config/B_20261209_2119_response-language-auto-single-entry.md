@@ -44,6 +44,8 @@ files:
 
 `auto` 与旧信封值在最终回复上是同一条规则。全双工 `reply_language=match` 是另一套设置，不在本契约内。
 
+「跟随本轮用户原文」以及文中「auto 跟随 content」不再是现行语义。现行语义见 `B_20261211_1518_auto-follows-instruction-span`。
+
 ## 根因与修复决策
 
 根因：输出语言规则把「未指定则跟随 content」写得盖过显式信封，思考同语又写进同一小节；兼容包装 `resolve_turn_language()` 不传会话锁。

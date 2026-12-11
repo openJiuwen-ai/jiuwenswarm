@@ -262,10 +262,14 @@ def resolve_turn_language_state(
     显式 ``zh`` / ``en`` 只写入 ``envelope``（最终回复）；已有会话锁时
     ``language`` 与 ``session`` 保持原锁，中途改语言不重建团队、不混排
     lead-in / catalog。省略和显式 ``auto`` 在已有会话锁时保持 lead-in 与
-    会话锁，信封为 ``auto``，让模型跟随本轮 content。没有会话锁时检测 query。
+    会话锁，信封为 ``auto``。信封为 ``auto`` 时，最终回复跟本轮指令语言；
+    没有会话锁时的检测输入是指令段，对象材料不参与这次检测。
     界面语言不参与。
     """
-    from jiuwenswarm.common.i18n import detect_query_language
+    from jiuwenswarm.common.i18n import (
+        detect_query_language,
+        instruction_span_for_detection,
+    )
 
     params = _request_params(request)
     requested = try_normalize_response_language(
@@ -289,7 +293,9 @@ def resolve_turn_language_state(
             source="session" if requested is None else "explicit_auto",
         )
 
-    detected = detect_query_language(_request_content(params))
+    detected = detect_query_language(
+        instruction_span_for_detection(_request_content(params))
+    )
     language = detected or preferred_lang
     if requested == "auto":
         source = "explicit_auto"
