@@ -21747,9 +21747,14 @@ class JiuWenSwarmDeepAdapter:
             # a model chat.final. Synthesize a real final so the frontend can
             # stopStreaming; do not demote or suppress this stream-end control
             # when accepted steering remains unconsumed.
-            if run_failure is None and self._should_emit_stream_end_chat_final(
-                had_assistant_output=had_assistant_output,
-                emitted_terminal_chat_final=emitted_terminal_chat_final,
+            # AG-UI already ends the run with an explicit execution.status.
+            if (
+                cid != "ag-ui"
+                and run_failure is None
+                and self._should_emit_stream_end_chat_final(
+                    had_assistant_output=had_assistant_output,
+                    emitted_terminal_chat_final=emitted_terminal_chat_final,
+                )
             ):
                 self._stream_content_run_kind = None
                 synthetic_payload = await note_chat_payload({

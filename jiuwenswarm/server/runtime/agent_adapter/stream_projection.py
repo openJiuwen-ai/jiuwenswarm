@@ -231,6 +231,8 @@ class StreamResponsePipeline:
                     payload = chunk.payload or {}
                     if (self.cid == "ag-ui" and payload.get("event_type") == "execution.status"
                             and payload.get("state") != "accepted"):
+                        if payload.get("state") in {"completed", "waiting_client_tools"}:
+                            await self.history_committer.persist_pending_final_text()
                         application_terminal = chunk
                         continue
                     yield chunk
