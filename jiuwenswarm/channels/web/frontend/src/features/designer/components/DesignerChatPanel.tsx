@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import SendPlaneIcon from '../../../assets/send_plane.svg?react';
+import { ConversationHeaderPluginActions } from '../../../components/ChatPanel/ConversationHeaderPluginActions';
 import { MessageList } from '../../../components/ChatPanel/MessageList';
 import { InlineQuestionCard } from '../../../components/ChatPanel/InlineQuestionCard';
 import { InteractionSlot } from '../../../components/InteractionSlot';
@@ -537,6 +538,7 @@ export function DesignerChatPanel() {
         <h2 className="designer-chat-panel__title" data-testid="designer-chat-panel-title">
           {t('designer.sidebar.conversation')}
         </h2>
+        <ConversationHeaderPluginActions sessionId={isDesignerPreviewGraph(domainGraph) ? null : sessionId} />
         <button
           type="button"
           className="designer-chat-panel__collapse"

@@ -64,7 +64,8 @@ import {
 import { ContextCompressionLines } from './MessageItem';
 import { activeMoaPhase, MoaProgress } from './MoaProgress';
 import { InputArea, type InputAreaHandle } from './InputArea';
-import { WebUIHost, type WebUIStyleOverrides } from '../../features/webui';
+import { WebUIHost } from '../../features/webui';
+import { ConversationHeaderPluginActions } from './ConversationHeaderPluginActions';
 import { WelcomeHeading, WelcomeMascot } from './WelcomeBrand';
 import ChatOverviewIcon from '../../assets/chat-overview.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
@@ -131,11 +132,6 @@ import {
   type TopicStarterTopic,
   type TopicStarterVisibleSlate,
 } from '../../features/topicStarterVisibility';
-
-const pluginHeaderActionStyles: WebUIStyleOverrides = {
-  Button: { className: 'chat-panel-header__plugin-action shrink-0' },
-  Box: { unstyled: true, className: 'flex min-w-0 items-center gap-2' },
-};
 
 export interface ChatHistoryPagerProps {
   loadedBatchSeq: number;
@@ -2417,14 +2413,7 @@ export const ChatPanel = React.memo(function ChatPanel({
                 <ClipboardList size={16} strokeWidth={2} aria-hidden />
               </button>
             )}
-            <WebUIHost
-              slotId="conversation.header.actions"
-              sessionId={activeSessionId}
-              layout="row"
-              className="chat-panel-header__plugin-actions"
-              instanceClassName="flex min-w-0 items-center gap-2"
-              styles={pluginHeaderActionStyles}
-            />
+            <ConversationHeaderPluginActions sessionId={activeSessionId} />
             {composerDockVisible && onToggleComposerCollapsed && (
               <button
                 type="button"
