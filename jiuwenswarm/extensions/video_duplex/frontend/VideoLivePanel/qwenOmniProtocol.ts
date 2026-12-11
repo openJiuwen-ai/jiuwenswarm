@@ -1,30 +1,14 @@
-import { realtimeInstructions } from './realtimeInstructions.js';
-export { realtimeInstructions } from './realtimeInstructions.js';
 import { OmniMediaSequencer as QwenOmniMediaSequencer } from './omniMediaSequencer.js';
 export { OmniMediaSequencer as QwenOmniMediaSequencer } from './omniMediaSequencer.js';
-import { OmniModelProtocol, type OmniSessionOptions as QwenOmniSessionOptions } from './omniModelProtocol.js';
-export type { OmniSessionOptions as QwenOmniSessionOptions, OmniMediaBatch as QwenOmniMediaBatch } from './omniModelProtocol.js';
-import {
-  createQwenOmniBriefOutputEvent,
-  createQwenOmniResponseEvent,
-  createQwenOmniToolFollowupEvent,
-  createQwenOmniOperationResponseEvent,
-  createQwenOmniToolOutputEvent,
-  parseQwenOmniFunctionCall,
-} from './realtimeTools.js';
-import type { RealtimeBrief } from './types.js';
-import type { QwenOmniToolResultContext } from './realtimeTools.js';
-
-export type { QwenOmniFunctionCall } from './realtimeTools.js';
-export { parseQwenOmniFunctionCall };
-
+import { OmniModelProtocol, type ModelSessionOptions as QwenOmniSessionOptions } from './omniModelProtocol.js';
+export type { ModelSessionOptions as QwenOmniSessionOptions, OmniMediaBatch as QwenOmniMediaBatch } from './omniModelProtocol.js';
 export function createQwenOmniSessionUpdate(options: QwenOmniSessionOptions): Record<string, unknown> {
   return {
     type: 'session.update',
     session: {
       modalities: ['audio', 'text'],
       voice: options.voice || 'Tina',
-      instructions: realtimeInstructions(options, true),
+      instructions: options.instructions,
       audio: {
         input: { format: { type: 'pcm', sample_rate: options.inputRate } },
         output: { format: { type: 'pcm', sample_rate: options.outputRate } },
@@ -51,20 +35,7 @@ export function createQwenOmniTextTurnEvents(text: string): Array<Record<string,
         content: [{ type: 'input_text', text }],
       },
     },
-    createQwenOmniResponseEvent(),
-  ];
-}
-
-export function createQwenOmniToolResultEvents(
-  callId: string,
-  brief: RealtimeBrief,
-  context?: QwenOmniToolResultContext,
-  replyLanguage?: string,
-): Array<Record<string, unknown>> {
-  return [
-    createQwenOmniBriefOutputEvent(callId, brief, context),
-    createQwenOmniToolFollowupEvent(brief, context, replyLanguage),
-    createQwenOmniResponseEvent(),
+    { type: 'response.create' },
   ];
 }
 
@@ -75,39 +46,39 @@ export class QwenOmniProtocol extends OmniModelProtocol {
     immediateAudio: false, tickMs: 200, frameIntervalMs: 1_000,
   };
 
-  constructor(private readonly media: QwenOmniMediaSequencer) { super(); }
+  protected readonly supportsClientEventIds = true;
 
-  session(options: QwenOmniSessionOptions, _model: string | undefined, _ready: boolean) {
+  constructor(private readonly media = new QwenOmniMediaSequencer()) { super(); }
+
+  protected session(options: QwenOmniSessionOptions, _model: string | undefined, _ready: boolean) {
     return createQwenOmniSessionUpdate(options);
   }
   waitForReady(restore: boolean): boolean { return restore; }
-  readyAck(type: string, restore: boolean): boolean {
+  protected readyAck(type: string, restore: boolean): boolean {
     return restore ? type === 'session.updated' : type === 'session.created' || type === 'session.updated';
   }
-  audio(audio: string, video: boolean, frame: string | null) {
+  protected audio(audio: string, video: boolean, frame: string | null) {
     return this.media.createBatch(audio, video, frame);
   }
-  text(text: string) { return createQwenOmniTextTurnEvents(text); }
-  context(text: string) {
+  protected resetMedia(): void { super.resetMedia(); this.media.reset(); }
+  protected pauseVideo(): void { super.pauseVideo(); this.media.pauseVideo(); }
+  protected resumeVideo(): void { super.resumeVideo(); this.media.resumeVideo(); }
+  protected mediaSnapshot() { return this.media.snapshot(); }
+  protected textInput(text: string) { return [this.context(text)]; }
+  protected text(text: string) { return createQwenOmniTextTurnEvents(text); }
+  protected context(text: string) {
     return { type: 'conversation.item.create', item: {
       type: 'message', role: 'user', content: [{type: 'input_text', text}],
     } };
   }
-  toolOutput(callId: string, output: string) { return createQwenOmniToolOutputEvent(callId, output); }
-  response(operation = false, _speech?: string) {
-    return operation ? createQwenOmniOperationResponseEvent() : createQwenOmniResponseEvent();
+  protected toolOutput(callId: string, output: string) {
+    return { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output } };
   }
-  toolResult(callId: string, brief: RealtimeBrief, context: QwenOmniToolResultContext,
-    language: string | undefined, includeOutput: boolean) {
-    const events = createQwenOmniToolResultEvents(callId, brief, context, language);
-    return includeOutput ? events : events.slice(1);
+  protected response(_operation = false, _speech?: string, instructions?: string) {
+    return { type: 'response.create', ...(instructions ? { response: { instructions } } : {}) };
   }
-  close(socket: WebSocket | null): void {
-    if (!socket) return;
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type: 'session.finish'}));
-    socket.close(1000, 'client stop');
-  }
+  protected shutdown() { return {event:{type:'session.finish'}}; }
 }
 
 export const providerId = 'qwen_omni';
-export const createProtocol = (media: QwenOmniMediaSequencer) => new QwenOmniProtocol(media);
+export const createProtocol = () => new QwenOmniProtocol();

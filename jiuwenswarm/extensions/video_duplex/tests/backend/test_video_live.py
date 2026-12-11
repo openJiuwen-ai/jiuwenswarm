@@ -1645,8 +1645,11 @@ def test_catalogue_selection_uses_latest_connection_without_copying_secrets(monk
     monkeypatch.setattr(MultimodalStore, "read", lambda self, model_id: {"model": model})
     env_file = tmp_path / ".env"
     monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "gemini")
     settings.update_settings({"realtime_model_id": "mm_test"})
-    assert "catalogue-secret" not in env_file.read_text(encoding="utf-8")
+    persisted = env_file.read_text(encoding="utf-8")
+    assert "catalogue-secret" not in persisted
+    assert f'VIDEO_REALTIME_PROVIDER="{provider}"' in persisted
     assert settings.realtime_provider() == provider
     model["connection"]["model_name"] = "model-v2"
     payload = settings.settings_payload(enabled=True)
@@ -1759,7 +1762,7 @@ async def test_vllm_config_returns_single_use_media_ticket_without_upstream_cred
     payload = channel.responses[-1][1]["payload"]
     assert payload["url"].startswith("/ws/video/vllm-omni?ticket=")
     assert payload["model"] == "served-model" and payload["provider"] == "vllm_omni_ws"
-    assert payload["tools"] == []
+    assert {tool["function"]["name"] for tool in payload["tools"]} >= {"jiuwen_form_answer", "jiuwen_delegate"}
     assert "private-service" not in json.dumps(payload) and "test-key" not in json.dumps(payload)
 
 
@@ -1778,10 +1781,6 @@ async def test_browser_tool_rpc_uses_only_the_selected_transport(monkeypatch, pr
         "question": "measure temperature", "search_session_id": "recording", "turn_id": "turn",
     }, "web-session")
     receipt = channel.responses[-1][1]
-    if provider == "vllm_omni_ws":
-        assert not receipt["ok"]
-        channel.manager.start.assert_not_awaited()
-    else:
-        assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
-        assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
-        assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"
+    assert receipt["payload"] == {"call_id": "source-call", "search_job": {"id": "job", "status": "queued"}}
+    assert channel.manager.start.await_args.kwargs["tool_call_id"] == "source-call"
+    assert channel.manager.start.await_args.kwargs["turn_id"] == "turn"
