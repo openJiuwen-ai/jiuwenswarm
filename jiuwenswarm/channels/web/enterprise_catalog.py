@@ -13,7 +13,6 @@ from typing import Any
 from sqlalchemy import (
     JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, inspect, or_, select,
 )
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from e2a.match_expressions import matches
@@ -144,22 +143,21 @@ class Catalog:
         )
 
     async def _agent_has_publish_column(self, db: AsyncConnection) -> bool:
-        """Detect the newer flag so an old Manager view keeps working."""
+        """Detect the newer flag so an old Manager view keeps working.
+
+        Missing column is a normal legacy-schema result, not an exception.
+        Introspection/connection errors are allowed to surface to the caller.
+        """
         if self._has_publish_column is not None:
             return self._has_publish_column
-        try:
-            columns = await db.run_sync(
-                lambda sync_conn: inspect(sync_conn).get_columns(
-                    self.agents.name, schema=self.agents.schema,
-                ),
-            )
-            self._has_publish_column = any(
-                column.get("name") == "allow_skill_publish" for column in columns
-            )
-        except SQLAlchemyError:
-            # An unreadable/older view must degrade to the legacy projection
-            # rather than fail the whole agent-context request.
-            self._has_publish_column = False
+        columns = await db.run_sync(
+            lambda sync_conn: inspect(sync_conn).get_columns(
+                self.agents.name, schema=self.agents.schema,
+            ),
+        )
+        self._has_publish_column = any(
+            column.get("name") == "allow_skill_publish" for column in columns
+        )
         return self._has_publish_column
 
     async def _admitted(
