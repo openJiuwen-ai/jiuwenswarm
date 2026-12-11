@@ -13,6 +13,10 @@ No separate memory service, Portal API key configuration, or iframe origin list 
 the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
 The Web service and managed Memory listener must run on the same machine. If the listener is unavailable, the Portal does not fall back to a separate SDK store.
 The page shows personal memories permitted by Memory; it does not bypass project or team access rules.
+For a Personal Edition Local connection, WorkSwarm issues the local Operator session so the Portal can scan
+and connect local Agents. Like other Personal Edition connections, the page uses the Swarm Web same-origin
+proxy and initially shows the memory overview. This session is limited to the browser Portal and grants no
+local management access to chat Agents.
 
 The following configuration explicitly enables the management page:
 
