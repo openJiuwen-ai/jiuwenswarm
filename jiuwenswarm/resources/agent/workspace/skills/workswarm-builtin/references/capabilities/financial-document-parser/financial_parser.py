@@ -421,7 +421,9 @@ class FinancialParser:
     @staticmethod
     def _sanitize_csv_cell(value: object) -> object:
         """Neutralize leading spreadsheet formula characters (CWE-1236)."""
-        if isinstance(value, str) and value and value.lstrip()[0:1] in ("=", "+", "-", "@", "\t", "\r"):
+        if isinstance(value, str) and value and (
+            value[0:1] in ("\t", "\r") or value.lstrip()[0:1] in ("=", "+", "-", "@")
+        ):
             return f"'{value}"
         return value
 
