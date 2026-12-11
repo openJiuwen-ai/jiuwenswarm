@@ -30,6 +30,17 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
       throw error;
     }
   };
+  const openEntry = async (entry, target) => {
+    const loaded = loadEntry(entry, target);
+    const opening = { navigation: entry.navigation, loaded };
+    entry.opening = opening;
+    try {
+      if (await loaded) show(entry);
+      return true;
+    } finally {
+      if (entry.opening === opening) entry.opening = null;
+    }
+  };
   const resizeWindow = entry => {
     if (entry.embedded || entry.window.isDestroyed()) return;
     const { width, height } = entry.window.getContentBounds();
@@ -57,7 +68,11 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
     const existing = windows.get(appId);
     if (existing && !existing.window.isDestroyed()) {
       present(existing, embedded === true);
-      if ((existing.loadingUrl || existing.entryUrl) !== url.href && !await loadEntry(existing, url.href)) return true;
+      const opening = existing.opening;
+      if (existing.loadingUrl === url.href && opening?.navigation === existing.navigation) {
+        return opening.loaded;
+      }
+      if ((existing.loadingUrl || existing.entryUrl) !== url.href) return openEntry(existing, url.href);
       show(existing);
       return true;
     }
@@ -81,7 +96,7 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
     } });
     const contents = view.webContents;
     win.contentView.addChildView(view);
-    const entry = { window: win, view, title: title ? `${String(title)} · WorkSwarm` : 'WorkSwarm', embedded: false, entryUrl: null, loadingUrl: null, navigation: 0, hidden: false };
+    const entry = { window: win, view, title: title ? `${String(title)} · WorkSwarm` : 'WorkSwarm', embedded: false, entryUrl: null, loadingUrl: null, opening: null, navigation: 0, hidden: false };
     windows.set(appId, entry);
     resources.start();
     win.setMenuBarVisibility(false);
@@ -140,8 +155,7 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
       }
       return { action: 'deny' };
     });
-    if (await loadEntry(entry, url.href)) show(entry);
-    return true;
+    return openEntry(entry, url.href);
   };
   const close = appId => {
     if (typeof appId !== 'string' || !appId) throw new Error('Invalid application ID');

@@ -18,6 +18,7 @@ generated: true
 | [agent-gateway/extensions/runtime_management_extension](#module-agent-gateway-extensions-runtime_management_extension) |
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
+| [desktop](#module-desktop) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenbox](#module-jiuwenbox) |
 | [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
@@ -160,6 +161,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261028_1445_xiaoyi-team-join-delivery](gateway/channel_manager/im_platforms/xiaoyi/B_20261028_1445_xiaoyi-team-join-delivery.md) | B | 小艺成员加入团队后仅在通知栏收到 Team Leader 消息 | zhongxiaotian | 无独立 D：当前团队席位和 fan-out 契约未变化，本次仅修复小艺平台任务生命周期。 |
+
+<a id="module-desktop"></a>
+
+## desktop
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261211_1511_app-market-pending-open](jiuwenswarm/channels/desktop/B_20261211_1511_app-market-pending-open.md) | B | 应用市场重复打开等待原生窗口实际加载结果 | taozhenyu | 无独立 D：局部修复桌面窗口打开结果，沿用应用市场窗口和导航所有权规约。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
