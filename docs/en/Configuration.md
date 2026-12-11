@@ -22,6 +22,10 @@ The configuration panel is organized into three tabs:
 
 > 💡 **Tip**: Model configuration (`api_base`, `api_key`, `model`, `model_provider`) is required; all other configurations are optional.
 
+### Project instructions
+
+Place `AGENTS.md` in the project directory or in the working directory assigned to the agent. JiuwenSwarm's native runtimes load the closest file within the bound workspace. After the first load, an edit produces a short prompt telling the agent to read the new version. Existing Code instruction and project-memory files retain their own behavior.
+
 ---
 
 ## 2. Model Configuration
