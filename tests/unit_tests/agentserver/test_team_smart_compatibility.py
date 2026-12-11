@@ -20,13 +20,14 @@ from jiuwenswarm.server.runtime.agent_adapter import team_permission_recovery
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents"])
+@pytest.mark.parametrize("shape", ["external_leader", "scheduled", "empty_group", "saved_group", "group_input"])
 @pytest.mark.parametrize("bound", [False, True])
-async def test_manager_falls_back_only_for_uninstalled_candidate(monkeypatch, capability, bound):
+async def test_manager_falls_back_only_for_uninstalled_candidate(monkeypatch, shape, bound):
     import jiuwenswarm.agents.harness.team.team_manager as module
 
     config = {"permissions": {"enabled": True, "mode": "auto"}}
-    monkeypatch.setattr(module, "get_session_metadata", lambda *_args, **_kw: {})
+    session_metadata = {"type": "group_chat"} if shape == "saved_group" else {}
+    monkeypatch.setattr(module, "get_session_metadata", lambda *_args, **_kw: session_metadata)
     manager = TeamManager()
     manager.bind_generation("compat", 1)
     manager.begin_request("compat", "first", generation=1)
@@ -38,27 +39,98 @@ async def test_manager_falls_back_only_for_uninstalled_candidate(monkeypatch, ca
                            enable_hitt=False, enable_bridge=False, external_cli_agents=[],
                            predefined_members=[], metadata={}, bootstrap_mode="leader",
                            build_context=SimpleNamespace(extras={}))
-    setattr(spec, capability, [{"cli_agent": "codex"}] if capability == "external_cli_agents" else True)
-    original = getattr(spec, capability)
+    request_metadata = {"type": "group_chat"} if shape == "group_input" else None
+    if shape == "external_leader":
+        spec.leader.cli_agent = "codex"
+    if shape == "scheduled":
+        spec.dispatch_mode = "scheduled"
+    if shape == "empty_group":
+        spec.metadata["group_members"] = []
+
+    def enrich(spec, *, request_metadata, **_kwargs):
+        spec.build_context.request_metadata = request_metadata
+
     monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
     monkeypatch.setattr(manager, "_load_session_team_spec", lambda *_a, **_kw: (spec, bound))
     monkeypatch.setattr(manager, "_apply_session_scoped_team_name", lambda *_a, **_kw: None)
-    monkeypatch.setattr("jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm", lambda *_a, **_kw: None)
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm", enrich)
     monkeypatch.setattr("jiuwenswarm.agents.harness.common.memory.team_memory_members.prepare_team_memory", AsyncMock())
     monkeypatch.setattr(module, "_runner_team_runtime_manager",
                         lambda _: SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None))))
     async with manager.get_startup_lock("compat"):
         if bound:
             with pytest.raises(ValueError, match="execution_shape_unsupported"):
-                await manager.get_swarm_enriched_team_spec("compat", mode="team", config_base=config)
+                await manager.get_swarm_enriched_team_spec(
+                    "compat", mode="team", config_base=config, request_metadata=request_metadata,
+                )
             assert manager.get_smart_permission_session("compat") is state
         else:
-            result = await manager.get_swarm_enriched_team_spec("compat", mode="team", config_base=config)
+            result = await manager.get_swarm_enriched_team_spec(
+                    "compat", mode="team", config_base=config, request_metadata=request_metadata,
+                )
             assert result is spec
             assert result.metadata["team_smart_permission_fallback"] is True
             assert manager.get_smart_permission_session("compat") is None
-    assert getattr(spec, capability) == original
     assert config["permissions"]["mode"] == "auto"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_class, tool_args", [
+    ("SpawnHumanAgentTool", {}),
+    ("SpawnPassiveHumanTool", {}),
+    ("SpawnBridgeAgentTool", {}),
+    ("SpawnTeammateTool", {"cli_agent": " codex "}),
+])
+async def test_final_smart_rail_stops_non_native_member_registration(tool_class, tool_args):
+    from unittest.mock import Mock
+
+    from openjiuwen.agent_teams.tools import tool_member
+    from openjiuwen.core.runner.callback import AbortError
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+    from jiuwenswarm.agents.harness.team.rails import team_smart_permission_rail as rail
+
+    tool = object.__new__(getattr(tool_member, tool_class))
+    agent = object()
+    scope = SimpleNamespace(agent=SimpleNamespace(react_agent=agent), operation=None,
+                            check_binding=Mock(), freeze=Mock())
+    name = "spawn"
+    call = SimpleNamespace(name=name, arguments=tool_args)
+    inputs = ToolCallInputs(tool_call=call, tool_name=name, tool_args=tool_args)
+    ctx = SimpleNamespace(agent=agent, extra={}, inputs=inputs)
+    setattr(ctx, rail._BINDING, {"action": object(), "target": (object(), tool)})
+
+    with pytest.raises(AbortError, match="non_native_member_unsupported"):
+        await rail._TeamPermissionFinalRail(scope).before_tool_call(ctx)
+    scope.check_binding.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_smart_expert_filters_the_resolved_template_without_changing_other_executors(monkeypatch):
+    from openjiuwen.agent_teams.tools.tool_expert import ExpertTemplateResolver, ExpertUnavailable, SpawnExpertTool
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _TeamPermissionFinalRail
+
+    native = SimpleNamespace(external_cli=None)
+    external = SimpleNamespace(external_cli=object())
+    resolver = ExpertTemplateResolver(catalog=object(), language="en")
+    resolve = AsyncMock(side_effect=lambda expert, _: native if expert == "native" else external)
+    monkeypatch.setattr(resolver, "resolve", resolve)
+    backend = object()
+    smart, ordinary = object.__new__(SpawnExpertTool), object.__new__(SpawnExpertTool)
+    for tool in (smart, ordinary):
+        tool.team = backend
+        tool._resolver = resolver
+    rail = _TeamPermissionFinalRail(SimpleNamespace(backend=backend))
+    rail._guard_member_spawn(smart, {})
+    guarded = smart._resolver
+    rail._guard_member_spawn(smart, {})
+    assert smart._resolver is guarded
+    results = await asyncio.gather(guarded.resolve("native", None), guarded.resolve("external", None),
+                                   return_exceptions=True)
+    assert results[0] is native
+    assert isinstance(results[1], ExpertUnavailable)
+    assert resolve.await_count == 2
+    assert ordinary._resolver is resolver
+    assert await ordinary._resolver.resolve("external", None) is external
 
 
 def _install_pause_runner(monkeypatch, manager, entry, finish, *, check, get_entry=None):

@@ -4838,6 +4838,7 @@ async def _process_team_message_stream(
                         query_text = query
         request_metadata = dict(request.metadata or {})
         if group_input is not None:
+            request_metadata["type"] = "group_chat"
             from jiuwenswarm.agents.swarm.group_chat import resolve_group_members
 
             roster = resolve_group_members(

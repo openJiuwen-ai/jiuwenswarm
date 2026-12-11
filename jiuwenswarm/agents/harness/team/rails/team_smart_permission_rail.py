@@ -23,8 +23,12 @@ from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
 from openjiuwen.agent_teams.team_workspace.models import WorkspaceMode
 from openjiuwen.agent_teams.team_workspace.tools import WorkspaceMetaTool
 from openjiuwen.agent_teams.tools.tool_async import AsyncTaskCancelTool, AsyncTaskOutputTool, AsyncTasksListTool
-from openjiuwen.agent_teams.tools.tool_expert import SpawnExpertTool, ViewExpertGroupsTool, ViewExpertsTool
-from openjiuwen.agent_teams.tools.tool_member import ShutdownMemberTool, SpawnTeammateTool
+from openjiuwen.agent_teams.tools.tool_expert import (
+    ExpertTemplate, ExpertTemplateResolver, ExpertUnavailable, SpawnExpertTool, ViewExpertGroupsTool, ViewExpertsTool,
+)
+from openjiuwen.agent_teams.tools.tool_member import (
+    ShutdownMemberTool, SpawnBridgeAgentTool, SpawnHumanAgentTool, SpawnPassiveHumanTool, SpawnTeammateTool,
+)
 from openjiuwen.agent_teams.tools.tool_message import SendMessageTool, _targets_repeat_to
 from openjiuwen.agent_teams.tools.tool_task import (
     ClaimTaskTool, TaskCreateTool, UpdateTaskTool, VerifyTaskTool, ViewTaskToolV2,
@@ -598,6 +602,25 @@ class _MemberScope:
         binding["action"] = signature
 
 
+class _NativeExpertResolver:
+    """Filter the template consumed by this Smart member's expert executor."""
+
+    def __init__(self, resolver: ExpertTemplateResolver) -> None:
+        self.resolver = resolver
+        self.unique_display_name = resolver.unique_display_name
+
+    async def resolve(self, expert: str, group: str | None) -> ExpertTemplate:
+        template = await self.resolver.resolve(expert, group)
+        if template.external_cli is not None:
+            raise ExpertUnavailable("Team Smart approval supports only native experts")
+        return template
+
+
+def _selects_external_teammate(args: dict[str, Any]) -> bool:
+    cli_agent = args.get("cli_agent")
+    return isinstance(cli_agent, str) and bool(cli_agent.strip())
+
+
 class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
     def __init__(self, base_rail: Any, workspace_root: Any, *, scope: _MemberScope) -> None:
         super().__init__(base_rail, workspace_root=workspace_root)
@@ -649,15 +672,22 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
             if not exact_catalog:
                 return False
             if expected is SpawnExpertTool:
-                # pylint: disable-next=protected-access
-                same_catalog = tool.team is backend and tool._resolver._catalog is catalog
-                return same_catalog and not backend.external_cli_kinds()
+                resolver = tool._resolver  # pylint: disable=protected-access
+                if isinstance(resolver, _NativeExpertResolver):
+                    resolver = resolver.resolver
+                return (
+                    tool.team is backend
+                    and type(resolver) is ExpertTemplateResolver  # pylint: disable=huawei-unidiomatic-typecheck
+                    and resolver._catalog is catalog  # pylint: disable=protected-access
+                )
             return tool._catalog is catalog  # pylint: disable=protected-access
         if expected is WorkspaceMetaTool:
             return tool._ws is backend._workspace_manager  # pylint: disable=protected-access
         return tool.team is backend
 
     def _fast_coordination_action(self, expected: type, args: dict[str, Any]) -> bool:
+        if expected is SpawnTeammateTool and _selects_external_teammate(args):
+            return False
         if expected is UpdateTaskTool:
             task_id = args.get("task_id")
             if not isinstance(task_id, str) or task_id.strip() in ("", "*"):
@@ -919,6 +949,26 @@ class _TeamPermissionFinalRail(DeepAgentRail):
                           JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call))
         if self.sys_operation is not self.scope.operation:
             _stop("execution_provider_changed")
+        self._guard_member_spawn(binding["target"][1], extract_call_goal(args)[1])
+
+    def _guard_member_spawn(self, tool: Any, args: dict[str, Any]) -> None:
+        if isinstance(tool, (SpawnHumanAgentTool, SpawnPassiveHumanTool, SpawnBridgeAgentTool)):
+            _stop("non_native_member_unsupported")
+        if isinstance(tool, SpawnTeammateTool) and _selects_external_teammate(args):
+            _stop("non_native_member_unsupported")
+        if not isinstance(tool, SpawnExpertTool):
+            return
+        exact_tool = type(tool) is SpawnExpertTool  # pylint: disable=huawei-unidiomatic-typecheck
+        if not exact_tool or tool.team is not self.scope.backend:
+            _stop("expert_spawn_binding_unverified")
+        # Core constructs one executor per member. Replace only its resolver slot,
+        # leaving the underlying resolver available to any other executor.
+        resolver = tool._resolver  # pylint: disable=protected-access
+        if isinstance(resolver, _NativeExpertResolver):
+            return
+        if type(resolver) is not ExpertTemplateResolver:  # pylint: disable=huawei-unidiomatic-typecheck
+            _stop("expert_spawn_binding_unverified")
+        tool._resolver = _NativeExpertResolver(resolver)  # pylint: disable=protected-access
 
 
 def build_team_smart_permission_rails(context: Any, config: dict, backend: Any,
