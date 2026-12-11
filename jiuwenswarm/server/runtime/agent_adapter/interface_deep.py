@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import uuid
+import weakref
 from collections import Counter
 from contextlib import AbstractContextManager, aclosing, nullcontext
 from contextvars import ContextVar, Token
@@ -228,6 +229,8 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _restore_omitted_reload_fields,
     _run_cleanup_steps,
     _select_registered_runtime_tool_names,
+    _loop_running_elsewhere,
+    _is_cross_loop_error,
     _session_adapter_key,
     _session_adapter_lock_has_waiters,
     _session_has_live_subagent_runtime,
@@ -264,6 +267,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
     _stable_reload_fingerprint,
     _system_prompt_reload_fingerprint,
     parse_int,
+    refresh_model_credential_snapshot,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
     _apply_hitl_suppress_clear,
@@ -886,7 +890,9 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import (
     build_filesystem_policy,
     create_local_sysop_card,
     create_sandbox_sysop_card,
+    resolve_plugin_backend,
 )
+from jiuwenswarm.server.sandbox_lifecycle import SandboxBackendConfigError
 from jiuwenswarm.server.runtime.context_read_patch import apply_context_read_patch
 from jiuwenswarm.server.runtime.memory_init_patch import apply_memory_init_patch
 from jiuwenswarm.agents.harness.common.auto_harness.service import _HARNESS_PACKAGES_FILE
@@ -962,6 +968,7 @@ from jiuwenswarm.common.utils import (
     get_agent_skills_dir,
     get_agent_workspace_dir,
     collapse_nested_agent_workspace_dir,
+    get_builtin_skills_dir,
     get_checkpoint_dir,
     get_default_project_session_workspace_dir,
     get_env_file,
@@ -1139,6 +1146,7 @@ class JiuWenSwarmDeepAdapter:
     SESSION_ADAPTER_IDLE_TTL_SEC = _session_adapter_idle_ttl_default()
     SESSION_ADAPTER_EVICT_BATCH_SIZE = 3
     SESSION_ADAPTER_RELOAD_RETRY_INTERVAL_SEC = 30.0
+    SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC = 5.0
     # session.prepare 建好后一直没等到对话的实例，到点按空闲淘汰同款守卫回收。
     PREPARED_SESSION_UNUSED_TTL_SEC = 600.0
     PREPARED_SESSION_RECLAIM_RETRY_SEC = 60.0
@@ -1249,8 +1257,11 @@ class JiuWenSwarmDeepAdapter:
         # 或字符串嗅探 agent_name 反推。
         self._is_code_agent: bool = False
         self._sandbox_active_workspace_root: str | None = None
-        # 插件载体：当前 sandbox policy 对应的会话工作区。policy 在创建沙箱时
-        # 下发，插件路径不支持运行时热更，工作区变化必须重建 sysop
+        # 已经成功补过沙箱策略的宿主工作区。只在 ``_reconcile_sandbox`` 成功后推进：
+        # 重建失败时下一轮还要再试，否则宿主挂载的插件载体一直停在旧的项目目录上。
+        self._sandbox_reconciled_workspace: str | None = None
+        # 宿主挂载的插件载体：当前 sandbox policy 对应的会话工作区。policy 在创建
+        # 沙箱时下发，插件路径不支持运行时热更，工作区变化必须重建 sysop
         # （见 _sync_sandbox_workspace）。
         self._sandbox_bound_workspace: str | None = None
         self._vision_tools_registered: bool = False
@@ -1394,6 +1405,9 @@ class JiuWenSwarmDeepAdapter:
         self._ttse_cleanup_tasks: set[asyncio.Task] = set()
         self._sys_operation = None
         self._sys_operation_card: SysOperationCard | None = None
+        # 沙箱后端声明的工作区缓存：后端声明及其配置不随请求变化，只解析一次。
+        self._remote_workspace_resolved: bool = False
+        self._remote_workspace_value: str | None = None
         # 专供 rail 使用的本地 sysop（忽略沙箱配置；与 self._sys_operation 可不同）
         self._local_sys_operation: SysOperation | None = None
         # Ids of the sys operations this adapter currently holds a reference on,
@@ -1410,6 +1424,13 @@ class JiuWenSwarmDeepAdapter:
         self._instance_overrides: dict[str, Any] = {}
         self._is_session_scoped_adapter: bool = False
         self._session_parent_adapter: "JiuWenSwarmDeepAdapter | None" = None
+        # Session child only: the loop its DeepAgent interaction was started on.
+        # The DeepAgent's output queue, locks and background tasks bind to that
+        # loop; a request on any other loop must rebuild the child (issue13).
+        self.owner_event_loop: asyncio.AbstractEventLoop | None = None
+        # Session child only: a request hit a cross-loop RuntimeError, so the
+        # next request must rebuild this child instead of failing again.
+        self._event_loop_poisoned: bool = False
         # Parent-only: cron/tool pause pins so eviction and session lookup keep the owner.
         self._sessions_awaiting_tool_permission: set[str] = set()
         self._steering_control: SteeringSession | None = None
@@ -1446,6 +1467,14 @@ class JiuWenSwarmDeepAdapter:
         self._root_instance_lock: asyncio.Lock | None = None
         self._session_adapters: dict[str, JiuWenSwarmDeepAdapter] = {}
         self._session_adapter_locks: dict[str, asyncio.Lock] = {}
+        # The loop each session lock belongs to, and locks of loops that have
+        # handed the session to another loop but still run (issue13).
+        self._session_adapter_lock_loops: weakref.WeakKeyDictionary[
+            asyncio.Lock, asyncio.AbstractEventLoop
+        ] = weakref.WeakKeyDictionary()
+        self._session_adapter_parked_locks: dict[
+            tuple[str, asyncio.AbstractEventLoop], asyncio.Lock
+        ] = {}
         self._session_adapter_last_used: dict[str, float] = {}
         self._session_adapter_config_version: int = 0
         self._session_adapter_versions: dict[str, int] = {}
@@ -1620,6 +1649,22 @@ class JiuWenSwarmDeepAdapter:
         """企业预置 Skill 目录快照（workspace/skills/<name>），供 trust 判定。"""
         base = Path(self._workspace_dir) / "skills"
         return [str(base / name) for name in sorted(self._prebuilt_skills) if name]
+
+    def _trusted_skill_dirs(self) -> list[str]:
+        """可信技能目录：内置技能目录 + 沙箱后端声明的技能根。
+
+        脑手分离下技能的 SKILL.md 与权限声明只在载体内，目录是
+        ``<后端声明的工作区>/skills/<name>``，永远落不进宿主的内置/预置目录，
+        trust 判定会一律落到「外部」，沙箱技能因此拿不到「会话内允许」与批准
+        复用。这些技能由插件/镜像预置（开箱即用，非用户安装），与内置技能同等
+        可信，所以把技能根一并交给 trust 判定。宿主挂载的载体没有远端工作区，
+        ``_remote_skills_root()`` 返回 ``None``，这里保持只有内置目录。
+        """
+        dirs = [str(get_builtin_skills_dir())]
+        sandbox_root = self._remote_skills_root()
+        if sandbox_root:
+            dirs.append(sandbox_root)
+        return dirs
 
     def _skill_installation_snapshot(self) -> list[dict[str, Any]]:
         """读取当前 workspace 安装账本；动态授权不再依赖旧 Gateway DB。"""
@@ -1841,7 +1886,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
     async def _reload_prepared_session(self, sid: str) -> None:
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             async with lock:
                 adapter = self._session_adapters.get(sid)
@@ -1975,6 +2020,110 @@ class JiuWenSwarmDeepAdapter:
             return
         self._session_adapter_versions[session_id] = current_version
         self._session_adapter_reload_failures.pop(session_id, None)
+
+    @staticmethod
+    def _session_adapter_loop_mismatch(adapter: Any) -> str | None:
+        """Return why a cached session child cannot serve the running loop, or None."""
+        if getattr(adapter, "_event_loop_poisoned", False):
+            return "cross_loop_error"
+        owner = getattr(adapter, "owner_event_loop", None)
+        if owner is not None and owner is not asyncio.get_running_loop():
+            return "event_loop_changed"
+        return None
+
+    def _session_adapter_lock_owner_loops(
+        self,
+    ) -> weakref.WeakKeyDictionary[asyncio.Lock, asyncio.AbstractEventLoop]:
+        owners = getattr(self, "_session_adapter_lock_loops", None)
+        if owners is None:
+            owners = self._session_adapter_lock_loops = weakref.WeakKeyDictionary()
+        return owners
+
+    def _parked_session_adapter_locks(
+        self,
+    ) -> dict[tuple[str, asyncio.AbstractEventLoop], asyncio.Lock]:
+        parked = getattr(self, "_session_adapter_parked_locks", None)
+        if parked is None:
+            parked = self._session_adapter_parked_locks = {}
+        return parked
+
+    def _session_adapter_lock(self, sid: str) -> asyncio.Lock:
+        """Lock serializing work on one session, for the running event loop.
+
+        An asyncio.Lock only excludes coroutines of one loop, and a waiter from
+        another loop makes it raise. So each loop gets its own lock per session
+        and keeps getting that same one: when another loop takes over the
+        session, the previous loop's lock is parked while that loop still runs,
+        and handed back to it if it asks again. Every lookup of a session lock
+        goes through here, so one loop never ends up with two locks for a sid.
+        """
+        loop = asyncio.get_running_loop()
+        owners = self._session_adapter_lock_owner_loops()
+        parked = self._parked_session_adapter_locks()
+        lock = self._session_adapter_locks.get(sid)
+        if lock is not None:
+            # A lock made elsewhere belongs to the loop it is bound to, else to this one.
+            owner = owners.setdefault(lock, getattr(lock, "_loop", None) or loop)
+            if owner is loop:
+                return lock
+            if owner.is_running():
+                parked[(sid, owner)] = lock
+        for key in [key for key in parked if not key[1].is_running()]:
+            del parked[key]
+        lock = parked.pop((sid, loop), None) or asyncio.Lock()
+        owners[lock] = loop
+        self._session_adapter_locks[sid] = lock
+        return lock
+
+    async def _discard_session_adapter_for_loop(
+        self,
+        sid: str,
+        adapter: Any,
+        reason: str,
+    ) -> None:
+        """Drop a session child bound to another event loop; keep its on-disk history."""
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] rebuilding session adapter bound to another "
+            "event loop: session_id=%s reason=%s",
+            sid,
+            reason,
+        )
+        # Its tasks and futures belong to the owner loop. While that loop still
+        # runs (another thread), clean up there so its background tasks really
+        # stop; once it is closed, only a partial cleanup here is possible.
+        # The timeout keeps a stuck owner loop from stalling this request. Any
+        # failure, scheduling included (the owner loop may close in between),
+        # only ends the cleanup: the cache entry is dropped either way.
+        owner = getattr(adapter, "owner_event_loop", None)
+        cleanup = None
+        scheduled = False
+        try:
+            cleanup = adapter.cleanup()
+            waitable = cleanup
+            if _loop_running_elsewhere(owner):
+                waitable = asyncio.wrap_future(
+                    asyncio.run_coroutine_threadsafe(cleanup, owner)
+                )
+            scheduled = True
+            await asyncio.wait_for(
+                waitable,
+                timeout=self.SESSION_ADAPTER_LOOP_REBUILD_CLEANUP_TIMEOUT_SEC,
+            )
+        except Exception as exc:  # noqa: BLE001 - best effort; the child is dropped either way
+            if not scheduled and asyncio.iscoroutine(cleanup):
+                cleanup.close()
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] cleanup of cross-loop session adapter "
+                "incomplete: session_id=%s error=%r",
+                sid,
+                exc,
+            )
+        finally:
+            self._drop_session_adapter_cache_entry(
+                sid,
+                remove_lock=False,
+                remove_runtime_state=False,
+            )
 
     def bump_skill_enabled_version(self) -> int | None:
         """Mark session SkillUseRail allow-lists stale after workspace skill changes.
@@ -2132,7 +2281,7 @@ class JiuWenSwarmDeepAdapter:
             # Synthetic facade sessions (bff-*) never create a session adapter
             # on this root; keep the lazy next-turn behavior for them.
             return
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         try:
             adapter = None
             async with lock:
@@ -2210,7 +2359,11 @@ class JiuWenSwarmDeepAdapter:
             await self.cleanup()
             return True
 
-        lock = self._session_adapter_locks.get(sid)
+        lock = (
+            self._session_adapter_lock(sid)
+            if sid in self._session_adapter_locks
+            else None
+        )
         if lock is not None and (
             lock.locked() or _session_adapter_lock_has_waiters(lock)
         ):
@@ -2219,7 +2372,7 @@ class JiuWenSwarmDeepAdapter:
             # A request that was creating/reloading this child may be about to mark it active.
             return False
 
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         cleaned = False
         remove_lock_after_release = False
         async with lock:
@@ -2314,11 +2467,18 @@ class JiuWenSwarmDeepAdapter:
             return self
 
         sid = _session_adapter_key(session_id)
-        lock = self._session_adapter_locks.setdefault(sid, asyncio.Lock())
+        lock = self._session_adapter_lock(sid)
         lock_requested_at = time.monotonic()
         background_reloading = sid in self._prepared_reloading_sessions()
         async with lock:
             existing = self._session_adapters.get(sid)
+            if existing is not None:
+                loop_mismatch = self._session_adapter_loop_mismatch(existing)
+                if loop_mismatch is not None:
+                    await self._discard_session_adapter_for_loop(
+                        sid, existing, loop_mismatch
+                    )
+                    existing = None
             requested_resource_id = _enterprise_resource_id_from_request(request)
             existing_resource_id = str(
                 getattr(existing, "_enterprise_config_resource_id", None) or ""
@@ -2407,6 +2567,7 @@ class JiuWenSwarmDeepAdapter:
                 raise
             interaction_ready_at = time.monotonic()
 
+            adapter.owner_event_loop = asyncio.get_running_loop()
             self._session_adapters[sid] = adapter
             # A brand-new session adapter is created from ``_session_instance_config``
             # (which may predate the latest global reload). If a global reload left a
@@ -2583,6 +2744,20 @@ class JiuWenSwarmDeepAdapter:
             self._chat_browser_runtime_pin = None
             logger.exception(
                 "[JiuWenSwarmDeepAdapter] pin browser runtime generation failed"
+            )
+        # Model objects are cached per adapter and outlive cloud credential
+        # rotation; re-point their MaaS Authorization snapshot at the live
+        # tenant tip before this request runs. No-op for non-MaaS models.
+        try:
+            refresh_model_credential_snapshot(
+                getattr(self, "_model_cache", {}).values(),
+                service_id=service_id,
+                agent_id=agent_id,
+            )
+        except Exception:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] model credential snapshot refresh failed",
+                exc_info=True,
             )
         return ns_token, overlay_token, wk_token
 
@@ -5727,16 +5902,10 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.tools.subagent_executor.authorization import (
                 install_subagent_authorization_wiring,
             )
-            from jiuwenswarm.server.runtime.skill.remote_skills import (
-                build_remote_skill_detector,
-            )
 
-            # 远端（沙箱）技能的探测器在装配层构造（依赖方向保持 server → harness）；
-            # agent-core 不支持时它返回 None，子代理闸门按原有方式裁决。
             install_subagent_authorization_wiring(
                 self._instance,
                 config_provider=self._resolve_skill_authorization_base_config,
-                remote_skill_detector_builder=build_remote_skill_detector,
             )
         except Exception:
             logger.warning(
@@ -6192,52 +6361,63 @@ class JiuWenSwarmDeepAdapter:
                 return str(value)
         return str(get_agent_root_dir())
 
-    def _remote_sandbox_workspace(self) -> str | None:
-        """插件载体配置了 sandbox_workspace 且沙箱开关开启时的远端工作区根。
+    def _remote_workspace(self) -> str | None:
+        """当前沙箱后端在载体内的工作区；数据留在宿主上的后端返回 None。
 
-        从配置直接读，不依赖 ``self._sys_operation_card.mode``（agent 主 sysop 是
-        LOCAL，只有 sandbox-bound rail 走沙箱；但 agent cwd 必须是沙箱内部路径，
-        否则沙箱工具会拿 Windows 路径当 workdir 传给 Linux 载体）。返回 None 表示
-        维持宿主语义。
+        来自后端的声明（launcher 类上的 ``remote_workspace`` 等类属性，由
+        ``jiuwenswarm.server.sandbox_lifecycle.resolve_sandbox_backend`` 解析，经
+        ``resolve_plugin_backend`` 这一个入口读取），只解析一次并缓存：后端声明和它的
+        配置都不随请求变化。``sandbox.enabled`` 是运行时开关，不进这份缓存，由各调用方
+        按需判定。配置读取失败时不缓存（下次重试）；配置不符合后端的配置模型时按后端
+        默认值解析，与组卡保持一致。
 
-        判定含 ``sandbox.enabled``（与 ``use_sandbox_sysop`` 同口径，评审
-        #205588087）：``enabled=false`` 时本地工具会拿沙箱路径在宿主上执行，必须
-        立即回到宿主语义；``enabled`` 是运行时开关，**不进实例缓存**。静态部分
-        （``launcher_type`` / ``sandbox_workspace``，不支持热更）按实例缓存——本
-        方法一次请求内被调用多次（platform 字段、identity prompt、seed_cwd、
-        update_runtime_config）；缓存的是静态路径而非动态 ``base_url``（后者由
-        SandboxGateway 按 isolation_key 缓存，与本方法无关）。
+        不依赖 ``self._sys_operation_card.mode``：agent 主 sysop 是 LOCAL，只有
+        sandbox-bound rail 走沙箱，但 agent cwd / prompt 身份仍需按沙箱内部路径。
         """
-        cache_key = "_remote_sandbox_workspace_cached"
-        if cache_key not in self.__dict__:
-            try:
-                endpoint = get_sandbox_endpoint()
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[remote_ws] get_sandbox_endpoint failed: %s", exc)
-                self.__dict__[cache_key] = None
-            else:
-                launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
-                params = (
-                    get_sandbox_launcher_params(launcher_type) if launcher_type else None
-                )
-                sandbox_ws = (
-                    str((params or {}).get("sandbox_workspace") or "").strip() or None
-                )
-                logger.info(
-                    "[remote_ws] launcher_type=%r sandbox_workspace=%r",
-                    launcher_type,
-                    sandbox_ws,
-                )
-                if not launcher_type or launcher_type == "pre_deploy":
-                    sandbox_ws = None
-                self.__dict__[cache_key] = sandbox_ws
-        sandbox_ws = self.__dict__[cache_key]
-        if sandbox_ws is None:
+        # 测试会绕过 __init__ 直接创建对象，所以缓存标记用带默认值的读取方式。
+        if getattr(self, "_remote_workspace_resolved", False):
+            return self._remote_workspace_value
+        try:
+            endpoint = get_sandbox_endpoint()
+            launcher_type = str(endpoint.get("launcher_type") or "").strip().lower()
+            params = (
+                get_sandbox_launcher_params(launcher_type) if launcher_type else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[remote_ws] read sandbox backend config failed: %s", exc)
+            return None
+        backend = resolve_plugin_backend(launcher_type, params)
+        workspace = backend.workspace if backend is not None else None
+        logger.info(
+            "[remote_ws] launcher_type=%r remote_workspace=%r workspace=%r",
+            launcher_type,
+            backend.remote_workspace if backend is not None else None,
+            workspace,
+        )
+        self._remote_workspace_resolved = True
+        self._remote_workspace_value = workspace
+        return workspace
+
+    def _remote_sandbox_workspace(self) -> str | None:
+        """远端工作区根：后端声明数据在载体内且沙箱开启时返回载体内路径，否则宿主语义。"""
+        workspace = self._remote_workspace()
+        if workspace is None:
             return None
         if not get_sandbox_runtime().get("enabled"):
-            # 关闭时维持宿主语义；开关可运行时切换，故不写缓存。
+            # 关闭时维持宿主语义；开关可运行时切换，故不进缓存。
             return None
-        return sandbox_ws
+        return workspace
+
+    def _remote_skills_root(self) -> str | None:
+        """沙箱技能的根目录：远端工作区下是工作区里的 ``skills``，其余载体返回 None。
+
+        宿主挂载的载体里技能目录随宿主一起挂进去，路径与脑侧相同，由调用方沿用
+        脑侧技能目录。
+        """
+        workspace = self._remote_workspace()
+        if workspace is None:
+            return None
+        return f"{workspace}/skills"
 
     def _remote_sandbox_os_type(self) -> str | None:
         """远端沙箱工作区激活时返回 ``"linux"``，否则 ``None``（保持宿主平台）。
@@ -6274,7 +6454,7 @@ class JiuWenSwarmDeepAdapter:
             local_keep_id = str(self._local_sys_operation.id)
 
         sys_operation = self._resolve_sys_operation(
-            project_dir_override=project_dir_override
+            project_dir_override=project_dir_override,
         )
         if sys_operation is not None:
             self._retain_sys_operation(str(sys_operation.id))
@@ -6533,6 +6713,11 @@ class JiuWenSwarmDeepAdapter:
                     DSTIP=resolve_peer_ip(sandbox_url),
                 )
             return Runner.resource_mgr.get_sys_operation(sysop_card.id)
+        except SandboxBackendConfigError:
+            # 插件后端的配置有误且没有默认值可用：不在这里处理，让调用方看到具体是哪项
+            # 配置写错了。下面的兜底会把它吞掉并返回 None，调用方只会看到
+            # "sys_operation is not available"，排查时看不出是配置问题。
+            raise
         except Exception as exc:
             # 插件载体路径的建卡失败不能只留一句泛化 warning（N15）：明确带上
             # launcher_type，便于区分"本地链路失败"与"插件配置/注册错误"。
@@ -6927,6 +7112,52 @@ class JiuWenSwarmDeepAdapter:
             )
 
 
+    async def _reconcile_sandbox(self, runtime: dict[str, Any]) -> bool:
+        """首轮解析出真实工作区后的统一补丁入口，按载体的声明分流。
+
+        ``runtime`` 是调用方拿到的当前沙箱运行时配置（deep 与 code 适配器各自取）。
+
+        - 远端工作区的载体（脑手分离）：工作区在载体内，分槽不依赖宿主目录，策略由
+          launcher 在 launch() 时决定，宿主工作区不参与，无需补丁。
+        - 其余载体：热更策略（``apply_sandbox_runtime_patch`` 对本地 pre_deploy 生效）。
+          其中宿主挂载的插件载体不支持运行时热更，还要按解析后的会话工作区重建
+          沙箱实例（见 ``_sync_sandbox_workspace``）。
+
+        返回是否已经「处理到位」：没有要做的事、或重建成功时为 ``True``；重建失败返回
+        ``False``，调用方据此不推进完成标记，下一轮重试。
+        """
+        if self._remote_workspace() is not None:
+            return True
+        await self.apply_sandbox_runtime_patch(runtime, files_changed=True)
+        return await self._sync_sandbox_workspace(self._sandbox_active_workspace_root)
+
+    async def _reconcile_sandbox_for_workspace(self, host_workspace_root: str) -> None:
+        """宿主工作区解析出来后补一次沙箱策略，成功后才推进完成标记。
+
+        ``_sandbox_active_workspace_root`` 每轮都跟着本轮解析结果走（它表示会话当前
+        的宿主工作区），但「补过了」这件事单独记在 ``_sandbox_reconciled_workspace``：
+        重建失败（``_create_sys_operation`` 返回 None，或热更抛异常）时标记不推进，
+        下一轮还会再试；否则宿主挂载的插件载体一直停在旧的项目目录上，工具 cwd 落在
+        policy 之外且不再重试。
+        """
+        self._sandbox_active_workspace_root = host_workspace_root
+        if host_workspace_root == getattr(self, "_sandbox_reconciled_workspace", None):
+            # 这个工作区已经补过：不再重复打补丁。
+            return
+        if not get_sandbox_runtime().get("enabled"):
+            # 沙箱关着：无需补丁；开启后由运行时配置变更路径装配。
+            self._sandbox_reconciled_workspace = host_workspace_root
+            return
+        try:
+            settled = await self._reconcile_sandbox(get_sandbox_runtime())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[%s] reconcile sandbox failed: %s", type(self).__name__, exc
+            )
+            return
+        if settled:
+            self._sandbox_reconciled_workspace = host_workspace_root
+
     def _rebind_sysop_on_rails(self, sysop: SysOperation) -> None:
         """把 sandbox-bound rails 的 sys_operation 引用切到新的 sysop。"""
         rails: list[Any] = []
@@ -6976,30 +7207,36 @@ class JiuWenSwarmDeepAdapter:
             rebound,
         )
 
-    async def _sync_sandbox_workspace(self, workspace: str | None) -> None:
-        """插件载体：会话工作区变化时重建 sandbox sysop。
+    async def _sync_sandbox_workspace(self, workspace: str | None) -> bool:
+        """宿主挂载的插件载体：会话工作区变化时重建 sandbox sysop。
 
         policy 在创建沙箱时下发给载体，插件路径又不支持运行时热更
         （``apply_sandbox_runtime_patch`` 直接跳过）；如果组卡时还没拿到
         会话工作区（回退成 agent 根），工具 cwd 会落在 policy 之外，被
         provider 判越界。这里在首轮 ``_update_runtime_config`` 解析出
         ``task_workspace`` 后重建一次，并释放旧 isolation key 的沙箱。
+        远端工作区的载体不在这里处理：它的 workspace 不参与分槽或挂载。
+
+        返回是否已经处理到位：没有要做的事、重建成功时为 ``True``；重建失败
+        （``_create_sys_operation`` 返回 None）返回 ``False``，调用方据此下一轮重试。
         """
         if not workspace:
-            return
+            return True
         card = self._sys_operation_card
         if card is None or card.mode != OperationMode.SANDBOX:
-            return
+            return True
         launcher = card.gateway_config.launcher_config if card.gateway_config else None
         if launcher is None:
-            return
+            return True
         launcher_type = str(
             getattr(launcher, "launcher_type", "") or ""
         ).strip().lower()
         if not launcher_type or launcher_type == "pre_deploy":
-            return
+            return True
+        if self._remote_workspace() is not None:
+            return True
         if self._sandbox_bound_workspace == workspace:
-            return
+            return True
 
         lock = self.__dict__.get("_sandbox_workspace_lock")
         if lock is None:
@@ -7007,7 +7244,7 @@ class JiuWenSwarmDeepAdapter:
             self.__dict__["_sandbox_workspace_lock"] = lock
         async with lock:
             if self._sandbox_bound_workspace == workspace:
-                return
+                return True
             old_sysop = self._sys_operation
             # 释放旧沙箱必须用"解析后的 isolation key"（SESSION 作用域的模板含
             # {session_id} 占位符，直接传模板会查不到 store 记录而漏释放）。
@@ -7031,7 +7268,7 @@ class JiuWenSwarmDeepAdapter:
                     "keep old workspace=%r",
                     self._sandbox_bound_workspace,
                 )
-                return
+                return False
             self._sys_operation = new_sysop
             self._sandbox_bound_workspace = str(workspace)
             self._rebind_sysop_on_rails(new_sysop)
@@ -7061,6 +7298,7 @@ class JiuWenSwarmDeepAdapter:
                         old_key,
                         exc,
                     )
+        return True
 
     async def apply_sandbox_runtime_patch(
         self, runtime: dict[str, Any], *, files_changed: bool
@@ -7410,19 +7648,27 @@ class JiuWenSwarmDeepAdapter:
             )
             if enabled_skills is not None:
                 skill_rail_kwargs["enabled_skills"] = enabled_skills
-            # 远端（沙箱）技能：扩展注册的元数据经 provider 进入同一份技能列表（F_07）。
-            # agent-core 不支持或没有注册元数据时不传该参数，保持纯本地扫盘。
+            # 沙箱技能：扩展注册的元数据（name+description）经 provider 进入同一份技能
+            # 列表（F_08）。远端工作区下技能目录是载体内工作区里的 skills（后端声明，
+            # 即 <workspace>/skills），目录按「技能根目录 + 名称」推导；其余载体的技能
+            # 目录在宿主上，沿用脑侧技能目录。
             try:
                 from jiuwenswarm.server.runtime.skill.remote_skills import (
                     build_skill_meta_provider,
                 )
 
-                skill_meta_provider = (
-                    build_skill_meta_provider()
-                    if self._remote_skill_provider_enabled
-                    else None
-                )
-            except Exception:  # noqa: BLE001 — 远端技能装配失败不得影响本地技能
+                if self._remote_skill_provider_enabled:
+                    skills_root = self._remote_skills_root() or (
+                        skills_dirs[0] if skills_dirs else None
+                    )
+                    skill_meta_provider = (
+                        build_skill_meta_provider(skills_root)
+                        if skills_root
+                        else None
+                    )
+                else:
+                    skill_meta_provider = None
+            except Exception:  # noqa: BLE001 — 沙箱技能装配失败不得影响本地技能
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] skill meta provider build failed",
                     exc_info=True,
@@ -7461,7 +7707,6 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.rails.skill_authorization_rail import (
                 SkillAuthorizationRail,
             )
-            from jiuwenswarm.common.utils import get_builtin_skills_dir
 
             permission_rail = getattr(self, "_permission_rail", None)
             registry_resolver = build_skill_registry_resolver(
@@ -7517,7 +7762,11 @@ class JiuWenSwarmDeepAdapter:
                 permission_key=getattr(permission_rail, "permission_key", None),
                 skill_resolver=resolve_skill,
                 prebuilt_dirs_provider=self._prebuilt_skill_dirs_snapshot,
-                builtin_dirs_provider=lambda: [get_builtin_skills_dir()],
+                # 脑手分离下沙箱技能由后端声明的技能根提供（插件/镜像预置），与
+                # 内置技能同等可信：判 BUILTIN，可复用会话内批准。沙箱技能目录在
+                # 载体内，永远落不进 builtin/prebuilt 的宿主路径，因此把技能根一并
+                # 作为可信目录交给 trust 判定。
+                builtin_dirs_provider=self._trusted_skill_dirs,
                 skill_identity_refresher=self._refresh_skill_identity,
                 config_provider=self._resolve_skill_authorization_base_config,
                 session_config_merger=lambda config, session_id: (
@@ -7531,28 +7780,7 @@ class JiuWenSwarmDeepAdapter:
                     and TOOL_PERMISSION_CONTEXT.get().scene == "group_digital_avatar"
                 ),
             )
-            # 远端（沙箱）技能不携带权限声明：闸门识别后按"无声明"显式放行（F_07）。
-            # agent-core 不支持该参数时不传，闸门行为与现状一致。
-            try:
-                from jiuwenswarm.server.runtime.skill.remote_skills import (
-                    build_remote_skill_detector,
-                )
-
-                remote_skill_detector = build_remote_skill_detector(
-                    lambda: (
-                        self._skill_rail.skills_meta
-                        if self._skill_rail is not None
-                        else []
-                    ),
-                )
-            except Exception:  # noqa: BLE001 — 探测器装配失败不得影响授权闸门
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] remote skill detector build failed",
-                    exc_info=True,
-                )
-                remote_skill_detector = None
-            if remote_skill_detector is not None:
-                rail_kwargs["remote_skill_detector"] = remote_skill_detector
+            # 沙箱技能不携带权限声明：闸门读不到清单时按"无声明"放行（F_08）。
             rail = SkillAuthorizationRail(**rail_kwargs)
             self._bind_skill_permission_scope_resolver(permission_rail, rail)
             logger.info("[JiuWenSwarmDeepAdapter] SkillAuthorizationRail create success")
@@ -12216,10 +12444,9 @@ class JiuWenSwarmDeepAdapter:
         )
         host_workspace_root = task_workspace
         host_cwd = runtime_config.cwd or host_workspace_root
-        # 远端工作区（E2B）：agent 的 cwd / workspace 是沙箱机器上的远端路径
-        # （sandbox_workspace，如 /workspace）。policy 不写 bind_mounts——host_path 由
-        # 插件 launch 时确定；_sync_sandbox_workspace 只负责维护 isolation key 分槽
-        # （用本地 session 工作区），不生成远端目录。
+        # 远端工作区（脑手分离）：agent 的 cwd / workspace 是沙箱机器上的远端路径
+        # （后端声明的工作区，如 /workspace）。policy 不写 bind_mounts——
+        # host_path 由后端创建载体时确定，不生成远端目录。
         remote_ws = self._remote_sandbox_workspace()
         if remote_ws:
             agent_cwd = remote_ws
@@ -12227,19 +12454,8 @@ class JiuWenSwarmDeepAdapter:
         else:
             agent_cwd = host_cwd
             agent_workspace = host_workspace_root
-            if host_workspace_root != getattr(self, "_sandbox_active_workspace_root", None):
-                self._sandbox_active_workspace_root = host_workspace_root
-                if get_sandbox_runtime().get("enabled"):
-                    await self.apply_sandbox_runtime_patch(
-                        get_sandbox_runtime(), files_changed=True
-                    )
+            await self._reconcile_sandbox_for_workspace(host_workspace_root)
         self._seed_runtime_cwd(agent_cwd, workspace=agent_workspace)
-        try:
-            await self._sync_sandbox_workspace(host_workspace_root)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] sync sandbox workspace failed: %s", exc
-            )
         # Persist paths on StreamEventRail so the interaction round task can
         # rebind openjiuwen CwdState (request-task init_cwd does not propagate).
         if self._stream_event_rail is not None:
@@ -13572,6 +13788,7 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_session_timers().clear()
             self._session_adapters.clear()
             self._session_adapter_locks.clear()
+            self._parked_session_adapter_locks().clear()
             self._session_adapter_last_used.clear()
             self._session_adapter_versions.clear()
             self._session_adapter_reload_failures.clear()
@@ -19791,6 +20008,16 @@ class JiuWenSwarmDeepAdapter:
         except Exception as exc:
             perf_summary_status = "error"
             logger.exception("[JiuWenSwarmDeepAdapter] 流式任务异常: %s", exc)
+            if _is_cross_loop_error(exc):
+                # Every retry on this DeepAgent would hit the same bound object;
+                # let the parent rebuild this session child on the next request.
+                self._event_loop_poisoned = True
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] session adapter marked for rebuild after "
+                    "cross-loop error: session_id=%s request_id=%s",
+                    session_id,
+                    rid,
+                )
             if _debug_logger is not None:
                 _debug_logger.end_run(status="error", error=exc)
             self._revoke_main_skill_authorization(

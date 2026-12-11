@@ -44,6 +44,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from contextvars import ContextVar, Token
@@ -325,14 +326,45 @@ def record_turn_artifacts(ctx: AgentCallbackContext, tool_name: str, paths: list
         registry[key] = TurnArtifact(path=path, tool_name=tool_name, index=index)
 
 
+def _workspace_root() -> str:
+    """用户数据根：其本身及祖先可能是隐藏目录（如 ``~/.jiuwenswarm``）。"""
+    try:
+        from jiuwenswarm.common.utils import get_user_workspace_dir
+
+        return str(get_user_workspace_dir() or "")
+    except Exception:  # noqa: BLE001 - 取不到根时退回全路径判定
+        return ""
+
+
+def _artifact_parts(path: str) -> list[str]:
+    """工作区内的路径按相对于数据根的部分判定，避免把隐藏根目录当过程目录。"""
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    root = _workspace_root()
+    if not root:
+        return parts
+    try:
+        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:  # Windows 跨盘符
+        return parts
+    relative_parts = [
+        part for part in relative.replace("\\", "/").split("/") if part and part != "."
+    ]
+    if not relative_parts or relative_parts[0] == "..":
+        return parts
+    return relative_parts
+
+
 def _is_process_artifact(path: str) -> bool:
     """是否为可确认的中间过程文件（副本快照 / 运行时清单 / 临时文件）。
 
     只按明确特征排除：路径含隐藏目录或依赖/缓存目录、文件名命中已知运行时
     清单、或后缀为临时/副本标记。普通数据文件（.json / .csv 等）不在此列，
     仍进入候选集交给核对模型判断。
+
+    隐藏目录只检查数据根之下的相对路径：默认工作区位于 ``~/.jiuwenswarm``
+    等隐藏根下，其祖先目录不能视为过程目录标记。
     """
-    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    parts = _artifact_parts(path)
     if not parts:
         return False
     if any(part.startswith(".") or part in _PROCESS_ARTIFACT_DIRS for part in parts[:-1]):
@@ -379,6 +411,44 @@ _ARTIFACT_TYPE_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".docx", ".doc"), ("word", "docx")),
     ((".pdf",), ("pdf",)),
 )
+
+
+def _has_semantic_text(text: Any) -> bool:
+    """正文是否有可读内容：中文 / 字母 / 数字任一即真，纯标点、空白、符号为假。"""
+    return any(ch.isalnum() for ch in str(text or ""))
+
+
+def _type_keyword_hit(keyword: str, text: str) -> bool:
+    """类型关键词是否命中文本：中文按子串匹配，英文按词边界匹配。
+
+    英文关键词做无边界子串匹配会把 password / keywords / excellent 误判为
+    word / excel 类型，造成错误的类型兜底或证据判定。
+    """
+    if not keyword.isascii():
+        return keyword in text
+    return re.search(rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])", text) is not None
+
+
+def _typed_fallback_delivery(candidates: list[str], user_text: Any) -> list[str]:
+    """正文无效时的保守兜底：用户请求类型命中的唯一 Office / PDF 产物。
+
+    仅在正文没有可读内容（如只剩「:」）时启用：此时核对模型的空清单不可信，
+    改按用户请求里的类型关键词兜底，避免「文件已生成但没交付」。命中多个则放弃，
+    避免把中间版本一并发出。
+    """
+    text = str(user_text or "").lower()
+    if not text:
+        return []
+    selected: list[str] = []
+    for path in candidates:
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in _FALLBACK_DELIVERY_EXTENSIONS:
+            continue
+        for extensions, keywords in _ARTIFACT_TYPE_KEYWORDS:
+            if ext in extensions and any(_type_keyword_hit(k, text) for k in keywords):
+                selected.append(path)
+                break
+    return selected if len(selected) == 1 else []
 
 
 def _clip_text(value: Any, limit: int) -> str:
@@ -587,7 +657,7 @@ def _evidence_reason(
     matched_exts: list[str] = []
     matched_paths: list[str] = []
     for exts, keywords in _ARTIFACT_TYPE_KEYWORDS:
-        if any(keyword in text for keyword in keywords):
+        if any(_type_keyword_hit(keyword, text) for keyword in keywords):
             matched_types += 1
             matched_exts.extend(exts)
             matched_paths.extend(
@@ -740,6 +810,61 @@ def _is_read_only_todo_call(tool_args: Any) -> bool:
     return str(tool_args.get("action") or "").strip().lower() in ("list", "get")
 
 
+def _is_create_todo_call(tool_name: str, tool_args: Any) -> bool:
+    if tool_name == "todo_create":
+        return True
+    if isinstance(tool_args, str):
+        try:
+            tool_args = json.loads(tool_args)
+        except ValueError:
+            return False
+    return (
+        isinstance(tool_args, dict)
+        and str(tool_args.get("action") or "").strip().lower() == "create"
+    )
+
+
+_CREATED_ID_RE = re.compile(r"task_id:\s*([^\s,，]+)")
+
+
+def _collect_created_ids(
+    tool_name: str,
+    tool_args: Any,
+    tool_result: Any,
+    out: set[str],
+) -> None:
+    """create 省略 id 时，从工具返回里补出 SDK 生成的待办 id。
+
+    返回消息逐条带 ``task_id: <id>``；取不到时退回 create 后的权威快照
+    （create 整表重建，快照即本轮新建项）。
+    """
+    if not _is_create_todo_call(tool_name, tool_args):
+        return
+    ids: set[str] = set()
+    text = ""
+    if isinstance(tool_result, str):
+        text = tool_result
+    elif isinstance(tool_result, dict):
+        for key in ("message", "content", "output", "result"):
+            value = tool_result.get(key)
+            if isinstance(value, str):
+                text = value
+                break
+    ids.update(_CREATED_ID_RE.findall(text))
+    if not ids:
+        try:
+            from openjiuwen.harness.tools.todo_store import snapshot_from_result
+
+            snapshot = snapshot_from_result(tool_result)
+        except Exception:  # noqa: BLE001 - 取不到快照时只依赖消息解析
+            snapshot = None
+        for row in getattr(snapshot, "todos", None) or []:
+            todo_id = row.get("id") if isinstance(row, dict) else getattr(row, "id", None)
+            if todo_id is not None:
+                ids.add(str(todo_id))
+    out.update(ids)
+
+
 def _summary(rows: list[Any]) -> dict[str, int]:
     counts = {"total": len(rows), "completed": 0, "in_progress": 0, "pending": 0, "cancelled": 0}
     for row in rows:
@@ -830,6 +955,12 @@ class TurnFinalizerRail(AgentRail):
         touched: set[str] = turn_extra(ctx).setdefault(_EXTRA_TOUCHED_IDS, set())
         _collect_ids(getattr(inputs, "tool_args", None), touched)
         _collect_ids(getattr(inputs, "tool_result", None), touched)
+        _collect_created_ids(
+            tool_name,
+            getattr(inputs, "tool_args", None),
+            getattr(inputs, "tool_result", None),
+            touched,
+        )
         # 记下待办转 in_progress 的时点（本次调用在轨迹里的下标），供时序归因。
         started: set[str] = set()
         _ids_with_status(getattr(inputs, "tool_args", None), "in_progress", started)
@@ -1000,17 +1131,29 @@ class TurnFinalizerRail(AgentRail):
         记 ``model``；模型给出的空清单同样是结论，不再兜底。模型核对失败才走保守
         兜底：只补发 Office / PDF / 压缩包，且路径在本轮正文出现过（``fallback``）。
         失败回合在调用前已返回，不补发。
+
+        正文只剩标点/空白（如模型异常只输出「:」）时，核对模型看不到可读依据，
+        其空清单不可信：改按用户请求类型匹配唯一 Office / PDF 产物兜底。
         """
         candidates = closing.candidates
         if not candidates:
             return [], "none"
+        body_text = turn_extra(ctx).get(_EXTRA_BODY_TEXT, "")
+        body_invalid = not _has_semantic_text(body_text)
         source = "model"
         if closing.check is not None:
             candidate_set = set(candidates)
-            selected = list(dict.fromkeys(path for path, _ in closing.check.deliver if path in candidate_set))
+            selected = list(dict.fromkeys(
+                path for path, _ in closing.check.deliver if path in candidate_set
+            ))
+            if not selected and body_invalid:
+                source = "fallback"
+                selected = _typed_fallback_delivery(candidates, _user_query_text(ctx))
         else:
             source = "fallback"
-            selected = _fallback_delivery(candidates, turn_extra(ctx).get(_EXTRA_BODY_TEXT, ""))
+            selected = _fallback_delivery(candidates, body_text)
+            if not selected and body_invalid:
+                selected = _typed_fallback_delivery(candidates, _user_query_text(ctx))
         if not selected:
             return [], "none"
         try:
@@ -1112,19 +1255,20 @@ class TurnFinalizerRail(AgentRail):
                 judged[todo_id] = ("completed", "model", model_verdict[1])
                 to_write.append(todo_id)
                 continue
+            if model_verdict is not None:
+                # 模型明确判未完成时保留其结论；证据只兜底「模型失败/未覆盖」。
+                judged[todo_id] = ("unconfirmed", "model", model_verdict[1])
+                continue
             reason = _evidence_reason(row, unfinished_rows, trace, artifacts, in_progress_at)
             if reason:
                 judged[todo_id] = ("completed", "evidence", reason)
                 to_write.append(todo_id)
                 continue
-            if model_verdict is not None:
-                judged[todo_id] = ("unconfirmed", "model", model_verdict[1])
-            else:
-                judged[todo_id] = (
-                    "unconfirmed",
-                    "evidence",
-                    f"{closing.check_error or '模型核对未覆盖该待办'}，证据判定未命中",
-                )
+            judged[todo_id] = (
+                "unconfirmed",
+                "evidence",
+                f"{closing.check_error or '模型核对未覆盖该待办'}，证据判定未命中",
+            )
         rejected = await self._complete_todos(ctx, to_write)
 
         unfinished: list[str] = []

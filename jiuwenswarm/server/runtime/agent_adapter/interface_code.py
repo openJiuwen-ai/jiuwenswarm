@@ -1576,18 +1576,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
         task_cwd = runtime_config.cwd or project_workspace
+        await self._reconcile_sandbox_for_workspace(project_workspace)
+        deep_config = getattr(self._instance, "deep_config", None)
+        if deep_config is not None:
+            deep_config.cwd = task_cwd
+            deep_config.project_root = str(project_workspace)
         self._seed_runtime_cwd(task_cwd, workspace=project_workspace)
-        # 插件载体：会话工作区变化时重建 sandbox sysop（deep 侧同构调用点，S_04
-        # N20 / 评审 #205832477）。code 模式组卡同样拿不到会话工作区（回退
-        # agent 根），不重建则 isolation key 停在回退值（projectless 会话共享
-        # 同一沙箱）、旧 key 沙箱泄漏到 idle TTL、工具 cwd 落 policy 之外；
-        # pre_deploy / local / 未变化时内部幂等跳过，不影响既有路径。
-        try:
-            await self._sync_sandbox_workspace(project_workspace)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[JiuwenSwarmCodeAdapter] sync sandbox workspace failed: %s", exc
-            )
         # _seed_runtime_cwd 继承自 deep：远端工作区激活时 CwdState 已切到沙箱
         # 路径并带 remote 标记。重绑通道（轮任务不继承请求任务的 init_cwd）
         # 必须存同一套远端路径与标记，否则轮任务会把宿主路径盖回去、remote

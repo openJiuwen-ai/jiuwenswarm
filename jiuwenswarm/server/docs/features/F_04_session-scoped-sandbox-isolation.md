@@ -5,11 +5,11 @@
 | 项 | 值 |
 |---|---|
 | 日期 | 2026-11-30 |
-| 状态 | 已确认（per-launcher 方案）；D-01/D-05 已实现，D-02/D-03 待续；isolation key 解析时机缺陷已修复（12.4） |
-| 范围 | `server/runtime/agent_adapter/sysop_builder.py`、`resources/config.yaml`、`server/docs/specs/S_04_sandbox-lifecycle.md`、单测；插件侧配合（数据目录派生） |
-| 测试基线 | isolation_scope（5 例）与 launcher 通道回归曾随开发全绿（为控制 MR 体量随本 MR 精简移出）+ gateway 生命周期 per-session key 3 例（agent-core） |
-| 关联 spec | S_04_sandbox-lifecycle.md（N23） |
-| 确认 | 待确认 |
+| 状态 | 已定案：脑手分离的插件载体每会话一台微虚机、本地 pre_deploy 项目级（SE 2026-12-08）。沙箱后端直接实现 agent-core 的 `SandboxLauncher`，用两个布尔开关和一个配置模型（类属性）声明自己（是否数据在载体内、是否每会话一台、配置），不要求继承基类，平台只经一个入口按属性名读取，不再按 launcher_type 写死（§12.6，用户 2026-12-08 确认）；`isolation_scope` 配置与 `session_id` 透传已删除；D-03 待续；isolation key 解析时机缺陷已修复（12.4） |
+| 范围 | `server/sandbox_lifecycle.py`、`server/runtime/agent_adapter/sysop_builder.py`、`server/runtime/agent_adapter/interface_deep.py`、`server/runtime/agent_adapter/interface_code.py`、`resources/config.yaml`、`examples/extensions/sandbox_local_launcher/`、`server/docs/specs/S_04_sandbox-lifecycle.md`、单测；插件侧配合（数据目录派生） |
+| 测试基线 | `test_sandbox_backend_resolution.py`（平台对声明的读取与消费）、`test_sandbox_isolation_scope.py`（声明 SESSION、租户 prefix）新增；`test_sandbox_workspace_sync_code.py`、`test_sandbox_remote_workspace.py` / `test_sandbox_isolation_key.py` / `test_sandbox_workspace_isolation.py` 回归通过；gateway 生命周期 per-session key 3 例（agent-core）。`test_projectless_agent_workspace.py` 曾在早期基线上回归，后随 projectless 工作区解析的回滚（!12157 revert !7905）从上游删除，本 PR 的重试语义改由 `test_sandbox_backend_resolution.py` 的 reconcile 用例覆盖 |
+| 关联 spec | S_04_sandbox-lifecycle.md（N20–N23、N26） |
+| 确认 | SE 2026-12-08 已对齐：插件=会话级 SESSION、本地=项目级 CUSTOM；用户 2026-12-08 确认改为由沙箱后端用类属性声明（§12.6） |
 
 ## 1. 设计定位与阅读说明
 
@@ -212,7 +212,7 @@ hash、key 模板 = `session_e2b_jiuwenbox_{session_id}`；缺省 / 非法值 �
 
 ### 12.3 待续（不阻塞本轮 scope 能力）
 
-- **D-02 重建触发**：`_sync_sandbox_workspace` 仍按"workspace 变化"重建；session 级下需按"session 变化"重估，本轮未改。
+- **D-02 重建触发（已解决）**：远端工作区的载体（脑手分离）workspace 不参与分槽/挂载，无需运行时重建；其余插件载体仍按 workspace 变化重建（见 §12.5、§12.6）。
 - **D-03 回收**：session 结束的显式释放钩子未落（Q-02 待定触发点）；当前靠 idle TTL 兜底。
 - **D-04 文件副本**：插件侧按 session 派生数据目录，不在框架范围内。
 
@@ -250,3 +250,81 @@ SysOperation 实例"的假设下成立，Swarm 的 adapter 复用模型打破该
 随会话变化且实例不重建）；Swarm 侧释放用 resolved key 的 2 例曾在
 `test_sandbox_workspace_rebind.py` 运行通过（该文件为控制 MR 体量随本 MR 精简移出，
 释放语义记录于 S_04 N20）。
+
+### 12.5 定案：隔离粒度按载体分流（SE 2026-12-08）
+
+脑手分离（云端 E2B）每会话一台微虚机，本地 `pre_deploy` 保持项目级。原 D-05 的「`isolation_scope`
+可配」改为按载体固定：插件载体用 `ContainerScope.SESSION`，本地 `pre_deploy` / `yuanrong` 用
+`ContainerScope.CUSTOM`。`session_id` 透传因会话身份已含在 `isolation_key` 中而删除；示例的
+`check_status` 由「恒 RUNNING」改为真实健康探测（真死返回 `KILLED` 触发重建，抖动抛异常沿用缓存）。
+其中「插件载体固定 SESSION」的写法已由 §12.6 取代。
+
+### 12.6 修订：沙箱后端用类属性声明自己（用户 2026-12-08 确认）
+
+§12.5 的写法靠 launcher 类型猜载体的性质，插件参数没有类型，挂载靠插件直接改平台的保留键 `policy`。
+现改为插件 launcher 直接实现 agent-core 的 `SandboxLauncher`，用三个类属性声明自己的工作方式。
+平台不要求插件继承基类，只经 `resolve_sandbox_backend`（`jiuwenswarm/server/sandbox_lifecycle.py`）
+读取声明，agent-core 无需改动。
+
+| 后端声明 | 含义 | 平台据此做什么 |
+|---|---|---|
+| `remote_workspace` | 用户数据在载体内（脑手分离），缺省否 | 不写宿主挂载；agent 的工作目录取配置里的 `sandbox_workspace` |
+| `session_isolated` | 每个会话一台载体，缺省否 | 组卡时使用会话级隔离 |
+| `config` | 后端自己的 pydantic 配置模型，对应 `sandbox.<launcher_type>.*` | 按它构造配置对象，只读取 `sandbox_workspace` |
+
+完整的平台行为见 S_04 N26，下面记录取舍。
+
+- **隔离粒度由后端声明**，用户无需配置；是否远端工作区与是否会话级隔离相互独立。企业版的会话级键
+  用 `SandboxIsolationConfig.prefix` 带上租户命名空间；项目级键的 `custom_id` 已含租户工作区，不重复加。
+- **首轮工作区补丁**（`_reconcile_sandbox(runtime)`）按声明分流：远端工作区的后端不打补丁；其余载体
+  热更策略，其中宿主挂载的插件后端按解析后的会话工作区重建沙箱实例。补丁是否做成单独记在
+  `_sandbox_reconciled_workspace`：只有成功（含「无需处理」）才推进，重建失败或热更抛异常时下一轮
+  重试——否则插件载体首轮重建失败后会一直停在旧的项目目录上（合并请求评审意见 CR-007）。
+- **配置归后端**（用户确认）：字段、默认值和校验都由后端的 `config` 模型负责，平台不代为检查，
+  `sandbox_workspace` 因此成为可配置的部署信息。配置不符合模型时平台按默认值解析；没有默认值可回退
+  （必填字段缺失，或 `sandbox_workspace` 不是沙箱内的绝对路径）时抛 `SandboxBackendConfigError`，组卡
+  与适配器两处原样抛出（合并请求评审意见：此前被吞掉后，会话在没有沙箱的情况下继续）。
+- **技能目录固定是工作区下的 `skills`**（F_08 D-07）。注入沙箱技能前只检查 agent-core 的 `SkillUseRail`
+  是否接受技能元数据 provider，不支持时不注入并告警一次。不以 `Skill` 模型是否还有 `remote` 字段作为
+  门控（合并请求评审意见 CR-2）：agent-core dev-stable 仍保留该字段，由 `SkillUseRail` 把 provider 条目
+  复制为 `remote=True`；按该字段门控会让注入在目标依赖上整体失效。
+- **挂载由后端处理**（用户确认）：只有创建载体的一方知道载体何时就绪、挂载的源目录该建在哪里，所以
+  后端在 `launch` 里建好源目录，再把挂载写进 agent-core 的 `policy`，每次用本会话的挂载覆盖整个列表。
+  启动器配置在会话之间共享，由此带来的限制见下面的已知遗留。
+- **过渡**：没有 `remote_workspace` 属性的 launcher 保持原行为（宿主挂载、项目级），其参数块里的
+  `sandbox_workspace` 仍被识别并告警一次；下游迁移后删除 `resolve_sandbox_backend` 的过渡分支。
+- **示例**：`E2BConfig` 加 `E2BLauncher`。数据按会话隔离，每个会话挂载 `<host_workspace>/<隔离键>`；
+  去掉了与沙箱网关重复的 `_VM_REGISTRY`，它不随 `delete` 清理，会让网关在载体死亡后重建时拿到已销毁的地址。
+
+**拒绝的方案**
+
+- 恢复 `isolation_scope` 配置项（12.5 之前的 D-05）：把部署形态的判断交给使用者，SE 已否决。
+- 保留 12.5 的写法并删除宿主挂载的插件形态：`test_sandbox_remote_workspace.py` 仍把它作为受支持的契约。
+- 让 `launch()` 直接接收后端自己的配置类型：要改 agent-core 的接口，属于跨仓改动；后端在 `launch` 开头
+  按自己的配置模型构造一次即可达到同样效果。
+- 同日试过并放弃的做法：用三个类属性加鸭子类型读取（只解决「靠猜」，配置仍无类型）；按 `extension.yaml`
+  的 `config_schema` 校验参数块（与配置模型重复）；平台侧检查配置（应由插件负责）；扩展 SDK 的后端基类
+  `SandboxBackend`（SDK 过重）；「`id` + 枚举 + `provision()` 返回载体对象」的多层契约（层次与嵌套过多）。
+
+**已知遗留**
+
+- cron、主动触发等不经过请求流水线的入口是否绑定了会话身份尚未核实，未绑定时隔离键落到
+  `default_trace_id`。Team 成员是否共用 leader 的微虚机尚未决定，可能各一台。会话结束不释放微虚机
+  （D-03），靠 idle TTL 兜底。
+- 一个进程同一时间只能使用一种后端（`sandbox.launcher_type` 是全局单值）。
+- **会话之间共用同一份启动器配置**（2026-12-08 本机模拟实测；合并请求评审意见）：agent-core 的 gateway
+  在每次 `launch` 后只记录载体地址，jiuwenbox 提供方在创建沙箱时才从这份共享配置读取沙箱编号和 `policy`
+  （`jiuwenbox.py` 的 `_sandbox_id_from_launcher_extra_params` 与
+  `_sandbox_create_options_from_launcher_extra_params`）。后果有两个：同一载体内会话之间共用同一个 bwrap
+  沙箱（4 个会话各调用一次 `launch`，jiuwenbox 里只有一个沙箱）；后调用 `launch` 的会话会覆盖先前会话的
+  挂载，先前的会话随后创建沙箱时可能挂上别人的目录。修复点在 agent-core：`launch` 返回时按隔离键快照
+  策略，或由 gateway 按隔离键深拷贝启动器配置。在此之前，后端按会话挂载不构成文件隔离。
+  真实 E2B 下各会话的载体不同，尚未实测。
+- **挂载的源目录必须由后端事先建好**：jiuwenbox 把挂载原样交给 bwrap，不检查也不创建；缺失时沙箱
+  启动失败，命令只报 `HTTP 409 … state is error`。示例的建目录步骤是占位实现。
+- **远端工作区下 `send_file_to_user` 不可用**（已知缺陷）：它只在运行 AgentServer 的宿主机上查找文件，
+  而用户文件只在沙箱里。修复方向是先经沙箱的 `download_file` 取回文件再投递。
+
+**验证**：`test_sandbox_backend_resolution.py`（平台对声明的读取与消费）与
+`test_sandbox_isolation_scope.py`（会话级隔离、租户 prefix）；示例后端不带单测，
+未做真实沙箱的端到端验证。

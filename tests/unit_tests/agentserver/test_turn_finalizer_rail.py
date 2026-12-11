@@ -376,14 +376,15 @@ def send_state():
     module.reset_send_file_request_context(token)
 
 
-async def _turn_with_artifact(tmp_path, name: str, *, mention: bool = True):
+async def _turn_with_artifact(tmp_path, name: str, *, mention: bool = True, body: str | None = None):
     """登记一个产物并把本轮正文写进 ctx，返回 (path, rail, ctx, session)。"""
     path = str(tmp_path / name)
     Path(path).write_bytes(b"artifact")
     rail, ctx, session, _ = _ctx(rows=[])
     await rail.before_invoke(ctx)
     record_turn_artifacts(ctx, "bash", [path])
-    body = f"已生成报告：{path}" if mention else "任务已完成。"
+    if body is None:
+        body = f"已生成报告：{path}" if mention else "任务已完成。"
     ctx.inputs = SimpleNamespace(response=SimpleNamespace(content=body))
     await rail.after_model_call(ctx)
     return path, rail, ctx, session
@@ -635,6 +636,121 @@ async def test_model_empty_delivery_list_is_authoritative(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_punctuation_body_with_empty_check_delivers_typed_artifact(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    path, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "随机姓名_20个.xlsx", body=":\n"
+    )
+    ctx.inputs.query = "做一个表格，内容是20个随机名字"
+    prompts: list[str] = []
+    _fake_model(monkeypatch, prompts, json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    # 正文只有冒号时核对模型的空清单不可信，按用户请求类型兜底补发
+    assert sent == [[path]]
+    assert session.frames[-1][1]["delivery_source"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_punctuation_body_with_check_failure_delivers_typed_artifact(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    path, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "随机姓名_20个.xlsx", body=":\n"
+    )
+    ctx.inputs.query = "做一个表格，内容是20个随机名字"
+    _fake_model(monkeypatch, [], None, error=RuntimeError("timeout"))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    assert sent == [[path]]
+    assert session.frames[-1][1]["delivery_source"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_punctuation_body_without_type_keyword_does_not_deliver(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    _, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "随机姓名_20个.xlsx", body=":\n"
+    )
+    ctx.inputs.query = "帮我看看这个"
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    assert sent == []
+    assert session.frames[-1][1]["delivery_source"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_punctuation_body_with_keyword_inside_other_word_does_not_deliver(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    _, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "账号安全说明.docx", body=":\n"
+    )
+    ctx.inputs.query = "帮我看看 password 是不是泄露了"
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    # password 不是 word 类型请求，不能按词内子串误命中兜底直发
+    assert sent == []
+    assert session.frames[-1][1]["delivery_source"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_punctuation_body_with_english_type_keyword_delivers(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    path, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "年度报告.docx", body=":\n"
+    )
+    ctx.inputs.query = "Please generate a Word document for the annual report"
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    assert sent == [[path]]
+    assert session.frames[-1][1]["delivery_source"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_punctuation_body_with_ambiguous_artifacts_does_not_deliver(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    _, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "随机姓名_20个.xlsx", body=":\n"
+    )
+    second = str(tmp_path / "随机姓名_20个_备份.xlsx")
+    Path(second).write_bytes(b"artifact")
+    record_turn_artifacts(ctx, "bash", [second])
+    ctx.inputs.query = "做一个表格，内容是20个随机名字"
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    # 同类型产物多于一个时保守放弃，避免把中间版本一并发出
+    assert sent == []
+    assert session.frames[-1][1]["delivery_source"] == "none"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reply, error", [("不是 JSON", None), (None, RuntimeError("timeout"))])
 async def test_model_failure_falls_back_to_conservative_delivery(
     tmp_path, monkeypatch, send_state, reply, error
@@ -743,6 +859,65 @@ async def test_model_unconfirmed_verdict_is_kept_when_evidence_misses(monkeypatc
     assert session.frames[-1][1]["todo_verdicts"] == [
         {"todo_id": "t1", "verdict": "unconfirmed", "source": "model", "reason": "第二部分未写"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_model_unconfirmed_verdict_wins_over_read_file_evidence(monkeypatch) -> None:
+    # 模型明确判未完成时，普通工具成功（如 read_file）不能把待办改判 completed。
+    rail, ctx, session, _ = _ctx(rows=[_row("t1", TodoStatus.IN_PROGRESS)])
+    await rail.before_invoke(ctx)
+    await _touch(rail, ctx, {"action": "modify", "todos": [{"id": "t1", "status": "in_progress"}]})
+    await _call_tool(rail, ctx, "read_file", {"path": "main.py"}, {"success": True})
+    _fake_model(monkeypatch, [], json.dumps({
+        "todo_verdicts": [
+            {"todo_id": "t1", "verdict": "unconfirmed", "reason": "尚未修改代码、尚未运行测试"}
+        ],
+        "deliver": [],
+    }))
+    writes: list[list[str]] = []
+    rail.todo_completer = _fake_completer(writes)
+
+    await rail.after_invoke(ctx)
+
+    payload = session.frames[-1][1]
+    assert writes == []
+    assert payload["todo_verdicts"] == [
+        {"todo_id": "t1", "verdict": "unconfirmed", "source": "model", "reason": "尚未修改代码、尚未运行测试"}
+    ]
+    assert payload["outcome"] == "closed_unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_sdk_generated_todo_id_is_tracked_on_create(monkeypatch) -> None:
+    from openjiuwen.harness.tools.todo_store import TodoResult
+
+    rail, ctx, session, loader = _ctx(rows=[_row("old", TodoStatus.COMPLETED)])
+    await rail.before_invoke(ctx)
+    result = TodoResult({
+        "message": "Successfully created 1 task(s):\n  [ ] task_id: sdk-1 , content: 新任务"
+    })
+    await _touch(rail, ctx, {"action": "create", "todos": [{"content": "新任务"}]}, result=result)
+    # create 整表重建：落盘只剩本轮新建项。
+    loader.rows = [_row("sdk-1", TodoStatus.IN_PROGRESS)]
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+
+    await rail.after_invoke(ctx)
+
+    payload = session.frames[-1][1]
+    assert payload["outcome"] == "closed_unconfirmed"
+    assert payload["unfinished_todo_ids"] == ["sdk-1"]
+
+
+def test_process_artifact_treats_hidden_data_root_as_trusted(tmp_path, monkeypatch) -> None:
+    root = tmp_path / ".jiuwenswarm"
+    monkeypatch.setattr(turn_finalizer_rail, "_workspace_root", lambda: str(root))
+    deliverable = str(root / "workspace_default" / "agent" / "jiuwenclaw_workspace" / "report.pptx")
+    nested = str(root / "workspace_default" / "agent" / ".tmp" / "report.pptx")
+    outside = str(tmp_path / ".cache" / "report.pptx")
+
+    assert not turn_finalizer_rail._is_process_artifact(deliverable)
+    assert turn_finalizer_rail._is_process_artifact(nested)
+    assert turn_finalizer_rail._is_process_artifact(outside)
 
 
 @pytest.mark.asyncio

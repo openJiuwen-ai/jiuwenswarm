@@ -50,10 +50,11 @@ sandbox:
   policy_file: windows-policy.yaml
   # 载体选择（sandbox 后端插件，见 docs/features/F_01_sandbox-backend-plugin.md）：
   # 空串 / pre_deploy = 现状：只用上面的 url；其它值 = 由已注册的插件 launcher 提供载体。
-  # 插件参数放在 sandbox.<launcher_type> 子块（键名由插件定义，框架只透传）。
-  # 例外：sandbox.<launcher_type>.isolation_scope 由框架解释——"session" 时隔离键
-  # 按会话(session_id)分槽，"custom"/缺省按项目目录分槽（见 F_04_session-scoped-sandbox-isolation.md）。
-  # 该字段必须留在模板里：override 清理/合并会剔除模板不存在的键。
+  # 插件参数放在 sandbox.<launcher_type> 子块：字段由沙箱后端自己的配置模型定义，校验也由
+  # 后端自己负责；框架只透传，不解释，只从中读取 sandbox_workspace（沙箱内的工作区）。
+  # 工作区模式与隔离粒度同样由后端用类属性声明（remote_workspace / session_isolated，见
+  # F_04_session-scoped-sandbox-isolation.md §12.6），无需配置：本地 pre_deploy 固定项目级；
+  # 脑手分离的后端声明每会话一台微虚机。
   launcher_type: ""
   # 空闲 reaper 周期(秒):稳态沙箱数 ≈ 创建速率 × TTL,须与 Box 内存容量匹配
   # (≈14.4MB/个)。两个键必须留在模板里——_deep_merge 会剔除 override 独有键,

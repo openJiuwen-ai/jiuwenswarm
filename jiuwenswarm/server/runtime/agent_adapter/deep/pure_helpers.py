@@ -120,6 +120,27 @@ def _session_adapter_lock_has_waiters(lock: asyncio.Lock) -> bool:
     return any(not waiter.cancelled() for waiter in list(waiters or ()))
 
 
+def _loop_running_elsewhere(loop: asyncio.AbstractEventLoop | None) -> bool:
+    """Whether ``loop`` is still running but is not the running loop (another thread drives it)."""
+    if loop is None or loop is asyncio.get_running_loop():
+        return False
+    return loop.is_running()
+
+
+_CROSS_LOOP_ERROR_MARKERS = (
+    "is bound to a different event loop",
+    "attached to a different loop",
+)
+
+
+def _is_cross_loop_error(exc: BaseException) -> bool:
+    """Whether *exc* is asyncio refusing an object created or bound on another event loop."""
+    if not isinstance(exc, RuntimeError):
+        return False
+    message = str(exc)
+    return any(marker in message for marker in _CROSS_LOOP_ERROR_MARKERS)
+
+
 def _get_a2x_config(config_base: dict[str, Any]) -> dict[str, Any]:
     """Resolve A2X config from ``react.a2x_registry`` with safe defaults."""
     return resolve_a2x_config(config_base)
