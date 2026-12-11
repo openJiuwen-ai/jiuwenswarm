@@ -7,10 +7,14 @@ multi-agent, skill-library and ask_user stay out of the initial assembly.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from jiuwenswarm.common import eval_mode as eval_mode_module
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.enterprise.config.preferred_language import bind_preferred_language_memo
+from jiuwenswarm.server.runtime.agent_adapter import interface
 from jiuwenswarm.server.runtime.agent_adapter import interface_code as code_module
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep as deep_module
 from jiuwenswarm.server.runtime.agent_adapter import interface_minimal as minimal_module
@@ -45,6 +49,56 @@ def test_is_eval_mode_requires_exact_switch(monkeypatch):
     assert eval_mode_module.is_eval_mode() is True
     monkeypatch.setenv(EVAL_ENV, "true")
     assert eval_mode_module.is_eval_mode() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checkpoint_enabled", [False, True])
+async def test_model_step_checkpoints_can_be_disabled_without_losing_stream_events(monkeypatch, checkpoint_enabled):
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    rail = JiuSwarmStreamEventRail(checkpoint_model_steps=checkpoint_enabled)
+    save = AsyncMock(return_value=None)
+    signal = AsyncMock()
+    monkeypatch.setattr(rail, "_save_effective_context", save)
+    monkeypatch.setattr(rail, "_resolve_sid", lambda *_: "normal-test")
+    monkeypatch.setattr(rail, "_wait_for_resume", AsyncMock())
+    monkeypatch.setattr(rail, "_emit_llm_call_signal", signal)
+    ctx = SimpleNamespace(session=None, context=None, inputs=SimpleNamespace(), extra={})
+
+    await rail.before_model_call(ctx)
+    await rail.after_react_iteration(ctx)
+
+    signal.assert_awaited_once_with(ctx, "llm_call_start")
+    assert [call.kwargs["source"] for call in save.await_args_list] == (
+        ["before_model_call", "after_react_iteration"] if checkpoint_enabled else []
+    )
+
+
+@pytest.mark.parametrize("eval_enabled", [False, True])
+def test_normal_turn_reuses_language_without_changing_user_input(monkeypatch, eval_enabled):
+    monkeypatch.setenv(EVAL_ENV, "1" if eval_enabled else "0")
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    config_reads = []
+
+    def get_config():
+        config_reads.append(True)
+        return {"preferred_language": "zh", "memory": {"mode": "cloud"}}
+
+    monkeypatch.setattr(interface, "get_config", get_config)
+    request = AgentRequest(
+        request_id="normal-input", channel_id="default",
+        params={"mode": "normal", "query": "Reply as requested.", "skills": ["example"]},
+    )
+    facade = object.__new__(interface.JiuWenSwarm)
+    with bind_preferred_language_memo(user_id=None, language="zh"):
+        inputs, memory_mode, turn = facade._build_inputs(request, render_prompt=False)
+
+    assert len(config_reads) == (0 if eval_enabled else 1)
+    assert inputs["query"] == turn.text == "Reply as requested."
+    assert inputs["language"] == "zh"
+    assert inputs["enable_memory"] is False
+    assert memory_mode == "off"
+    assert inputs["run"]["context"]["extra"]["skills"] == ["example"]
 
 
 def _capture_work_rail_names(adapter, monkeypatch):

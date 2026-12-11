@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,10 +14,19 @@ from openjiuwen.core.foundation.llm.schema.message import (
 
 
 @pytest.fixture(autouse=True)
-def semantic_history_reader(monkeypatch):
+def semantic_history_reader(monkeypatch, tmp_path):
     """These tests isolate message conversion; bounded disk I/O has its own suite."""
     from jiuwenswarm.agents.harness.common import session_ops_service as service
 
+    def materialize_history(sid):
+        path = tmp_path / "history.jsonl"
+        path.write_text(
+            "".join(json.dumps(row) + "\n" for row in service.load_history_records(sid)),
+            encoding="utf-8",
+        )
+        return path
+
+    monkeypatch.setattr(service, "get_read_history_path", materialize_history)
     monkeypatch.setattr(service, "read_history_replay", lambda sid, **_kwargs: SimpleNamespace(
         records=service.load_history_records(sid), prefix_cursor=None))
 
@@ -197,6 +207,33 @@ async def test_warmup_does_not_restore_first_current_user_message(monkeypatch):
 
     assert restored is False
     context_engine.create_context.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("written", "pending", "has_prefix"), [
+    (b"", ["current"], False),
+    (b'{"role":"user","request_id":"current"}\n', ["current"], False),
+    (b'{"role":"user","request_id":"current"}\n', ["previous", "current"], True),
+    (b'{"role":"user","request_id":"previous"}\n', ["current"], True),
+    (b'\n{"role":"user","request_id":"current"}\n', [], True),
+    (b'{"role":\n"user","request_id":"current"}\n', [], True),
+])
+def test_recovery_prefix_fast_check_includes_pending_records(tmp_path, monkeypatch, written, pending, has_prefix):
+    from contextlib import nullcontext
+
+    from jiuwenswarm.agents.harness.common import session_ops_service as service
+    from jiuwenswarm.server.runtime.session import session_history
+
+    path = tmp_path / "history.jsonl"
+    if written:
+        path.write_bytes(written)
+    monkeypatch.setattr(service, "get_read_history_path", lambda _sid: path)
+    monkeypatch.setattr(service.lc, "resource_lock", lambda *_args, **_kwargs: nullcontext())
+    monkeypatch.setattr(service.lc, "guard", lambda _sid: None)
+    monkeypatch.setattr(session_history, "pending_history_records", lambda _sid: [
+        {"role": "user", "request_id": rid} for rid in pending
+    ])
+
+    assert service._has_recovery_prefix("session-1", "current") is has_prefix
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,8 @@ files:
 
 `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 独立控制裁剪。开启时，`normal` 暴露 `bash` 和 `read_file`，保留原有图片读取、显式 Skill 附件、上下文压缩与流式事件。权限审批在创建会话和切换模型时均跳过。开关关闭时额外提供 `skill_tool`，并按配置装配权限审批。
 
+评测态 Normal 在模型调用前和工具轮次之间跳过显式上下文检查点。整轮完成、原生中断的检查点继续保存。执行中强杀 Worker 时，中间模型窗口不保证按原状态续跑。无工作区覆盖和交互回答的首轮流式输入可与历史提交并行准备，历史拒绝仍阻止模型调用。
+
 `MinimalAdapter` 提供 create_instance、process_message_impl、process_message_stream_impl、process_interrupt、handle_user_answer、pending_interactions、reload_agent_config、get_context_usage，以及 has_session_runtime、cancel_session_tasks、cleanup_session_adapter、cleanup。暂不支持的心跳和 SwarmFlow 请求返回 NOT_SUPPORTED。
 
 会话保持 Agent、目录绑定、系统操作、模型身份、权限队列和当前任务。Skill 正文进入既有模型历史；上下文压缩仍可处理它。新建 Agent 使用既有 warmup_session_context，在当前请求边界之前恢复历史，避免重复本轮输入。

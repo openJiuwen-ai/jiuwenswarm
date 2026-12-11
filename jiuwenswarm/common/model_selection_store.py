@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import stat
 import time
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 
 from agent_gateway.common.model_selection import ModelSelection
 from agent_gateway.common.protocol_ids import is_valid_session_id
@@ -15,6 +18,9 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir
 # violations up to this budget; a reader landing in that window gets Errno 13
 # on a healthy file.
 _SHARING_RETRY_ATTEMPTS = 100
+_SELECTION_CACHE_LIMIT = 256
+_SELECTION_CACHE_LOCK = Lock()
+_SELECTION_CACHE: OrderedDict[Path, tuple[tuple[int, ...], ModelSelection | None]] = OrderedDict()
 
 
 def _metadata_path(session_id: str) -> Path:
@@ -40,15 +46,43 @@ def _read_text_ride_out_sharing(path: Path) -> str:
             time.sleep(min(0.001 * attempt, 0.01))
 
 
-def get_session_model_selection(session_id: str) -> ModelSelection | None:
-    path = _metadata_path(session_id)
-    if not path.is_file():
+def _model_metadata_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def get_session_model_selection(session_id: str) -> ModelSelection | None:
+    """Reuse a validated selection while its backing metadata is unchanged."""
+    path = _metadata_path(session_id)
+    stamp = _model_metadata_stamp(path)
+    if stamp is None:
+        return None
+    with _SELECTION_CACHE_LOCK:
+        cached = _SELECTION_CACHE.get(path)
+        if cached is not None and cached[0] == stamp:
+            _SELECTION_CACHE.move_to_end(path)
+            return cached[1].model_copy() if cached[1] is not None else None
     try:
         raw = json.loads(_read_text_ride_out_sharing(path)).get("model_selection")
-        return ModelSelection.model_validate(raw) if isinstance(raw, dict) else None
+        selection = ModelSelection.model_validate(raw) if isinstance(raw, dict) else None
     except (OSError, ValueError) as exc:
         raise ModelSelectionError(MODEL_GROUP_INVALID, "cannot read the session's model selection") from exc
+    try:
+        stable = _model_metadata_stamp(path) == stamp
+    except OSError:
+        stable = False
+    if stable:
+        with _SELECTION_CACHE_LOCK:
+            _SELECTION_CACHE[path] = (stamp, selection)
+            _SELECTION_CACHE.move_to_end(path)
+            if len(_SELECTION_CACHE) > _SELECTION_CACHE_LIMIT:
+                _SELECTION_CACHE.popitem(last=False)
+    return selection.model_copy() if selection is not None else None
 
 
 def validate_model_mode(model_mode: object, selection_type: str | None) -> None:

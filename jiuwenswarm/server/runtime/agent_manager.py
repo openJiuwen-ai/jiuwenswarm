@@ -90,12 +90,10 @@ def _auto_permission_request_workspace(request: Any) -> str | None:
 
     params = getattr(request, "params", {})
     params = params if isinstance(params, dict) else {}
+    if not supports_phase_auto_root(params):
+        return None
     permission_config = get_config().get("permissions", {})
-    if (
-        not isinstance(permission_config, dict)
-        or not is_auto_permission_enabled(permission_config)
-        or not supports_phase_auto_root(params)
-    ):
+    if not isinstance(permission_config, dict) or not is_auto_permission_enabled(permission_config):
         return None
     metadata = getattr(request, "metadata", {})
     metadata = metadata if isinstance(metadata, dict) else {}

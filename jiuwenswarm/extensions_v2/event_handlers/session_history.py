@@ -12,7 +12,6 @@ from jiuwenswarm.extensions_v2.event_types.session_history import (
     SessionAppendResult,
     valid_append_input,
 )
-from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.history_events import current_append_invocation
 from jiuwenswarm.server.runtime.session.history_message import apply_message, message_from_record
 from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError, commit_session_message
@@ -33,8 +32,8 @@ async def session_append_core(
     if state.receipt is not None:
         return copy.deepcopy(state.receipt)
     prepared = apply_message(state.prepared, event.event_input.message, state.original.message)
-    record, duplicate = await run_history_io(
-        commit_session_message, prepared, state.append_key, state.fingerprint, state.update_metadata,
+    record, duplicate = await commit_session_message(
+        prepared, state.append_key, state.fingerprint, state.update_metadata,
     )
     state.receipt = SessionAppendResult(
         "duplicate" if duplicate else "persisted", prepared.session_id, state.message_id,
