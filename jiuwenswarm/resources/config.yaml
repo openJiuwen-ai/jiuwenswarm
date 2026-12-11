@@ -1230,6 +1230,14 @@ execution_guard:
   tool_failure_loop:
     enabled: true
     threshold: 3
+  # 工具参数 JSON 守卫，契约见 B_20：分发前校验 tool_call.arguments——可修复的经
+  # fix_json_arguments 改写；不可修复的首笔放行保留下游工具自身的误差指引，
+  # 同形态第 threshold 次起拒绝（TOOL_ARGS_INVALID_JSON）。非 object 合法 JSON 放行。
+  tool_args_guard:
+    # 总开关。关闭后 rail 仍装配但 no-op
+    enabled: true
+    # 同形态参数第几次调用起拒绝（<2 按 2 处理）
+    threshold: 2
   # develop 防死循环 rail：重复调用 / ping-pong / 未知工具打断（force-finish）。
   # 默认关闭，避免和 dest-stable 已开启的 agent_ras.repeat_tool 双挂。
   # 不是 issue 级 OPEN/HALF_OPEN 恢复型熔断；

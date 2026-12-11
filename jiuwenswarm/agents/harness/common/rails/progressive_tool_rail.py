@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -101,6 +102,26 @@ _OFFICE_CLAW_SCHEDULE_THREAD_PIN_TOOLS = frozenset(
 _FAILURE_LOOP_EXTRA_KEY = "__progressive_tool_failure_loop__"
 _FAILURE_LOOP_TRIPPED_KEY = "__progressive_tool_failure_loop_tripped__"
 _DEFAULT_FAILURE_LOOP_THRESHOLD = 3
+
+# 指纹剔除的易变键：重试时模型通常只换这些字段（requestId/clientRef），
+# 保留会让"同参数"判定失效（换 id 重试即换指纹，零拦截）。
+_FAILURE_LOOP_VOLATILE_KEYS = frozenset({"requestId", "clientRef", "call_goal"})
+_FAILURE_LOOP_VOLATILE_VALUE_RE = re.compile(
+    r'("(?:requestId|clientRef|call_goal)"\s*:\s*")[^"]*(")'
+)
+
+
+def _strip_volatile_arguments(arguments: Any) -> Any:
+    """剔除指纹中的易变键：dict 删键，串掩值；其余类型原样。"""
+    if isinstance(arguments, dict):
+        return {
+            key: value
+            for key, value in arguments.items()
+            if key not in _FAILURE_LOOP_VOLATILE_KEYS
+        }
+    if isinstance(arguments, str):
+        return _FAILURE_LOOP_VOLATILE_VALUE_RE.sub(r"\1<V>\2", arguments)
+    return arguments
 _FAILURE_LOOP_ERROR_MAX_CHARS = 300
 
 
@@ -1103,13 +1124,15 @@ class ProgressiveToolRail(DeepAgentRail):
         arguments: Any = getattr(tool_call, "arguments", None)
         if isinstance(arguments, str):
             parsed = _try_parse_json_dict(arguments)
-            if parsed is not None:
-                arguments = parsed
+            # 解析失败时对原串掩值：json.dumps(str) 不会抛错，只能在此处剔除。
+            arguments = _strip_volatile_arguments(parsed if parsed is not None else arguments)
+        elif isinstance(arguments, dict):
+            arguments = _strip_volatile_arguments(arguments)
         target_name = tool_name
         target_arguments = arguments
         if tool_name == "invoke_tool" and isinstance(arguments, dict):
             target_name = str(arguments.get("tool_name") or tool_name).strip()
-            target_arguments = arguments.get("arguments") or {}
+            target_arguments = _strip_volatile_arguments(arguments.get("arguments") or {})
         try:
             digest = json.dumps(
                 target_arguments,

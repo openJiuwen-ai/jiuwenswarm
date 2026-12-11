@@ -339,6 +339,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         "_heartbeat_rail",
         "_request_summary_rail",
         "_stalled_access_circuit_rail",
+        # 分发前工具参数守卫（见 B_20）：flash 是 officeclaw/relay-claw 默认路径，
+        # 与 deep 对等保留，否则畸形参数快停在事故 profile 静默失效。
+        "_tool_args_guard_rail",
         "_last_iteration_finalize_rail",
         "_subagent_rail",
         "_permission_rail",

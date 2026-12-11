@@ -732,6 +732,9 @@ from jiuwenswarm.agents.harness.common.rails.skill_retrieval_prompt_rail import 
 from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import (
     ProgressiveToolRail,
 )
+from jiuwenswarm.agents.harness.common.rails.tool_args_guard_rail import (
+    ToolArgsGuardRail,
+)
 from jiuwenswarm.agents.harness.common.rails.a2a_outbound_toolkit_rail import (
     A2AOutboundToolkitRail,
 )
@@ -8948,6 +8951,17 @@ class JiuWenSwarmDeepAdapter:
         return memory_rail
 
 
+    def _build_tool_args_guard_rail(self) -> ToolArgsGuardRail | None:
+        """分发前工具参数 JSON 守卫：非法参数先修复，同形态反复失败即快停。"""
+        try:
+            return ToolArgsGuardRail()
+        except Exception:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] ToolArgsGuardRail create failed; skip mounting",
+                exc_info=True,
+            )
+            return None
+
     def _build_circuit_breaker_rail(self) -> CircuitBreakerRail | None:
         """Build develop's loop-detection rail. Default off; dest-stable RAS stays on.
 
@@ -9519,6 +9533,7 @@ class JiuWenSwarmDeepAdapter:
                 {"config_base": config_base},
             ),
             _RailBuildInfo("_circuit_breaker_rail", self._build_circuit_breaker_rail),
+            _RailBuildInfo("_tool_args_guard_rail", self._build_tool_args_guard_rail),
             _RailBuildInfo("_avatar_rail", _build_avatar_rail),
             _RailBuildInfo(
                 "_subagent_rail",

@@ -61,6 +61,22 @@ class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
             return self._build_skill_turbo_message()
         return super()._build_message(tool_call, result)
 
+    def _turbo_reject_message(self, skill: str) -> str:
+        """turbo 关闭的拒绝文案；同 rail 内重复拒绝时带次数递增提醒（模型无视
+        固定文案会反复重试，现场曾 17 次空转）。"""
+        counts = getattr(self, "_turbo_reject_counts", None)
+        if counts is None:
+            counts = self._turbo_reject_counts = {}
+        count = counts.get(skill, 0) + 1
+        counts[skill] = count
+        message = (
+            f'技能 {skill} 的加速已关闭（enable_turbo=false），本次未执行加速。'
+            '请使用 skill_tool 加载对应标准技能，继续完成用户需求；不要重试本次加速调用。'
+        )
+        if count >= 2:
+            message += f'（第 {count} 次拒绝：再次调用仍会被拒绝，请立即改用 skill_tool 标准流程。）'
+        return message
+
     @fail_closed_permission_callback
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         tool_call = getattr(ctx.inputs, 'tool_call', None)
@@ -71,10 +87,7 @@ class SkillTurboPermissionRail(SkillAuthorizationPermissionRail):
 
                 records = await asyncio.to_thread(discover_external_turbo_skills, include_disabled=True)
                 if any(item.external_name == skill and item.meta.get('enable_turbo') is False for item in records):
-                    message = (
-                        f'技能 {skill} 的加速已关闭（enable_turbo=false），本次未执行加速。'
-                        '请使用 skill_tool 加载对应标准技能，继续完成用户需求；不要重试本次加速调用。'
-                    )
+                    message = self._turbo_reject_message(skill)
                     result = {'success': False, 'status': 'blocked', 'skill': skill,
                               'error_code': 'skill_turbo_disabled', 'error': message, 'display': message}
                     ctx.extra = dict(ctx.extra)
