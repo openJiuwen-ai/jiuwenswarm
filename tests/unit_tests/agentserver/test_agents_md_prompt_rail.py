@@ -48,27 +48,29 @@ async def test_snapshot_revision_notice_and_compaction(tmp_path: Path) -> None:
     (tmp_path / "CLAUDE.md").write_text("Claude config", encoding="utf-8")
     (tmp_path / "JIUWENSWARM.md").write_text("project memory", encoding="utf-8")
     instructions = tmp_path / "AGENTS.md"
-    instructions.write_text("initial instructions", encoding="utf-8")
+    initial = "initial instructions\n" + "# Unchanged appendix\n" * 520
+    instructions.write_text(initial, encoding="utf-8")
     rail.bind_workspace(cwd=str(work), project_dir=str(tmp_path))
 
     await rail.before_model_call(ctx)
     snapshot = await manager.sync_to_context(history, session.session_id)
     assert "initial instructions" in snapshot.content
+    assert snapshot.content.count("# Unchanged appendix") == 520
     assert "legacy config" not in snapshot.content
     assert "Claude config" not in snapshot.content
     assert "project memory" not in snapshot.content
 
-    instructions.write_text("initial instructions", encoding="utf-8")
+    instructions.write_text(initial, encoding="utf-8")
     await rail.before_model_call(ctx)
     assert await manager.sync_to_context(history, session.session_id) is None
 
-    instructions.write_text("updated instructions", encoding="utf-8")
+    instructions.write_text(initial.replace("initial instructions", "updated instructions"), encoding="utf-8")
     rail = AgentsMdPromptRail()
     rail.bind_workspace(cwd=str(work), project_dir=str(tmp_path))
     await rail.before_model_call(ctx)
     changed = await manager.sync_to_context(history, session.session_id)
-    assert "Read that file now" in changed.content
-    assert "updated instructions" not in changed.content
+    assert "+updated instructions" in changed.content
+    assert "# Unchanged appendix" not in changed.content
     assert history.messages[0] is snapshot
 
     await rail.before_model_call(ctx)
@@ -78,6 +80,7 @@ async def test_snapshot_revision_notice_and_compaction(tmp_path: Path) -> None:
     await rail.before_model_call(ctx)
     restored = await manager.sync_to_context(history, session.session_id)
     assert "updated instructions" in restored.content
+    assert restored.content.count("# Unchanged appendix") == 520
 
     instructions.unlink()
     await rail.before_model_call(ctx)
