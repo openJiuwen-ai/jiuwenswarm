@@ -2,6 +2,7 @@
 
 """Unit tests for config module."""
 
+import logging
 import math
 import os
 import subprocess
@@ -788,6 +789,32 @@ def test_get_sandbox_token_config_coerces_string_false(
 
     assert token == ""
     assert use_random is False
+
+
+def test_coerce_config_bool_warns_on_unrecognized_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert coerce_config_bool("enable", True, key="demo.flag") is True
+
+    assert "demo.flag" in caplog.text
+    assert "'enable'" in caplog.text
+
+
+def test_get_sandbox_runtime_warns_on_unrecognized_boolean(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sandbox = {"fallback_on_failure": "ture"}
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config", lambda: {"sandbox": sandbox}
+    )
+
+    with caplog.at_level(logging.WARNING):
+        runtime = get_sandbox_runtime()
+
+    assert runtime["fallback_on_failure"] is False
+    assert "sandbox.runtime.fallback_on_failure" in caplog.text
+    assert "'ture'" in caplog.text
 
 
 def test_get_sandbox_runtime_derives_enabled_without_persisting(
