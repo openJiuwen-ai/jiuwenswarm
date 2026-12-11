@@ -101,3 +101,25 @@ test('non-new runtimes never mirror the enterprise default on creation', () => {
   useSessionStore.getState().ensureRuntime('session-1');
   assert.equal(useSessionStore.getState().getRuntime('session-1')?.enableSwarmflow, false);
 });
+
+test('setMode mirror is scoped to the welcome draft runtime', () => {
+  // 非欢迎页 runtime 初值恒为 'agent'（createEmptyRuntime 写死 DEFAULT_MODE）：
+  // 恢复时序 setMode('team') 会形成虚假的 agent→team 转换，不得凭空点亮已有
+  // 会话的开关——尤其用户显式关闭过的 team 会话（快照 enable=false 且镜像
+  // 键不成立时，恢复分支不会把它复位，被点亮就再也收不回去）。
+  resetStore({ defaultEnabled: true });
+  useSessionStore.getState().ensureRuntime('session-1');
+  useSessionStore.getState().setSwarmflowActive('session-1', false, undefined, true);
+  useSessionStore.getState().setMode('session-1', 'team');
+  let runtime = useSessionStore.getState().getRuntime('session-1');
+  assert.equal(runtime?.enableSwarmflow, false);
+  assert.equal(runtime?.swarmflowTouched, true);
+
+  // 未表态的非欢迎页会话同样不镜像（其启用态由恢复链路快照分支权威恢复）。
+  resetStore({ defaultEnabled: true });
+  useSessionStore.getState().ensureRuntime('session-2');
+  useSessionStore.getState().setMode('session-2', 'team');
+  runtime = useSessionStore.getState().getRuntime('session-2');
+  assert.equal(runtime?.enableSwarmflow, false);
+  assert.ok(runtime?.swarmflowTouched !== true);
+});

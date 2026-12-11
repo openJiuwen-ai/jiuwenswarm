@@ -2650,9 +2650,13 @@ function AppContent({
           // swarmflow 是团队能力（开关入口 isTeamMode 门卫、后端执行在 team 侧），
           // 快照恢复/镜像只在 team 会话生效：agent 会话恢复时不点亮开关、不置
           // 表态，避免「动态工作流」标签出现在单 agent 会话并压制计划模式。
-          // 恢复链路 setMode 已先落 runtime.mode；runtime 缺失时回退 metadata.mode。
-          const restoredSessionMode = useSessionStore.getState().getRuntime(targetSessionId)?.mode
-            ?? (session as { mode?: string } | null)?.mode;
+          // mode 以 metadata 为准（后端权威，且与 swarmflow 快照出自同一份后端
+          // 状态，判定互洽）：非欢迎页 runtime 的暂存初值恒为 'agent'
+          // （createEmptyRuntime 对非欢迎页会话写死 DEFAULT_MODE），ws 事件/
+          // 路由恢复等入口会先于 setMode 建 runtime——此时读 runtime.mode 会把
+          // team 会话误判成 agent，丢掉快照恢复；仅 metadata 缺 mode 时回退。
+          const restoredSessionMode = (session as { mode?: string } | null)?.mode
+            ?? useSessionStore.getState().getRuntime(targetSessionId)?.mode;
           const swarmflowTeamEligible = isTeamAgentMode(
             typeof restoredSessionMode === 'string' ? restoredSessionMode : undefined,
           );

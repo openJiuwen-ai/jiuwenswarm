@@ -1320,10 +1320,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 进入 team 模式时按企业 default_enabled 镜像为开（未表态且门禁放行）：
       // 镜像只在 team 模式生效（swarmflow 是团队能力，agent 模式不点亮），
       // 与 ensureRuntime / fetchConfig 兜底同一契约——不置 touched，chat.send
-      // 省略字段走后端 default_enabled 档。欢迎页草稿从 agent 切到 team 时
-      // 由此补上镜像，保证开关展示与后端生效缺省一致。
+      // 省略字段走后端 default_enabled 档。仅限欢迎页草稿：非欢迎页 runtime
+      // 初值恒为 'agent'（createEmptyRuntime），恢复时序 setMode('team') 会
+      // 形成虚假的 agent→team 转换，凭空点亮已有会话的开关；其启用态由
+      // App.tsx 恢复链路的快照分支（带 team 守卫）权威恢复，显式关闭态
+      // 不会被这里的镜像翻转。企业版已有历史会话本就锁模式，此限定不损失
+      // 合法场景。
       const mirroringSwarmflow =
-        runtime.mode !== 'team' && normalizedMode === 'team'
+        sessionId === TRANSIENT_NEW_CONVERSATION_ID
+        && runtime.mode !== 'team' && normalizedMode === 'team'
         && runtime.swarmflowTouched !== true
         && runtime.swarmflowAllowed !== false
         && state.swarmflowDefaultEnabled;
