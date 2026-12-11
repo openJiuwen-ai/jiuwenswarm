@@ -1026,6 +1026,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         selection = self._build_flash_skill_selection_rail(config_base)
         if selection is not None:
             rails.extend((selection.load_rail, selection))
+        from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import AttachmentWriteRail
+
+        rails.append(AttachmentWriteRail())
         return rails
 
     @staticmethod
@@ -1071,9 +1074,17 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                 session=session,
             )
 
+        async def _allow_attachment_send(ctx: Any, paths: list[str], channel_id: str) -> bool:
+            permission_rail = self._permission_rail
+            if permission_rail is None:
+                return True
+            return await permission_rail.permits_attachment_delivery(ctx, paths, channel_id)
+
         return TurnFinalizerRail(
             todo_loader=TurnTodoLoader(load=_load_todo_rows),
             todo_completer=TurnTodoCompleter(complete=_complete_todo_rows),
+            verify_named_attachments=True,
+            attachment_send_allowed=_allow_attachment_send,
         )
 
     def _flash_config(self, key: str, default: Any = None) -> Any:

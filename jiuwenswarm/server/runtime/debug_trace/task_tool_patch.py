@@ -48,26 +48,34 @@ def _wrap_invoke_subagent(original_dispatch: Any):
         from jiuwenswarm.server.runtime.debug_trace.context import (
             get_debug_trace_logger_for_session,
         )
+        from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import (
+            accept_delegated_attachment_writes,
+            collect_delegated_attachment_writes,
+        )
 
         debug_logger = get_debug_trace_logger()
         if debug_logger is None:
             debug_logger = get_debug_trace_logger_for_session(parent_session_id)
-        if debug_logger is None or not debug_logger.captures_subagent_flow():
-            return await run_subagent_with_timeout(
-                subagent,
-                session_id=str(subagent_inputs.get("conversation_id") or parent_session_id),
-                call=lambda: original_dispatch(
-                    self, subagent, subagent_inputs,
-                    parent_session_id=parent_session_id, session=session,
-                ),
-            )
-        return await invoke_subagent_with_trace(
-            subagent,
-            inputs=subagent_inputs,
-            session=session,
-            session_id=parent_session_id,
-            source_label=_subagent_source_label(subagent),
-        )
+        with collect_delegated_attachment_writes(parent_session_id) as (parent_writes, child_writes):
+            if debug_logger is None or not debug_logger.captures_subagent_flow():
+                result = await run_subagent_with_timeout(
+                    subagent,
+                    session_id=str(subagent_inputs.get("conversation_id") or parent_session_id),
+                    call=lambda: original_dispatch(
+                        self, subagent, subagent_inputs,
+                        parent_session_id=parent_session_id, session=session,
+                    ),
+                )
+            else:
+                result = await invoke_subagent_with_trace(
+                    subagent,
+                    inputs=subagent_inputs,
+                    session=session,
+                    session_id=parent_session_id,
+                    source_label=_subagent_source_label(subagent),
+                )
+        accept_delegated_attachment_writes(parent_session_id, parent_writes, child_writes, result)
+        return result
 
     return _invoke_subagent_with_trace
 

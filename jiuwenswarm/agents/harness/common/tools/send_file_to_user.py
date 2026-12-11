@@ -16,9 +16,9 @@ import json
 import os
 import logging
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, List, Optional, Union
+from typing import Any, Awaitable, Callable, List, Optional, Union
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from openjiuwen.core.runner.callback import AbortError
@@ -83,6 +83,7 @@ _send_file_request_context: ContextVar[Optional[dict[str, Any]]] = ContextVar(
 _SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, Any]] = {}
 # 请求级路由在会话态里的镜像键（见 set_send_file_request_context）。
 _SEND_FILE_ROUTE_SESSION_KEY = "send_file_request_route"
+_conversation_delivery: ContextVar[bool] = ContextVar("conversation_delivery", default=False)
 
 
 def set_send_file_request_context(
@@ -176,6 +177,7 @@ def _partition_sent_files(
     sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
     new_paths: list[str] = []
     skipped: list[str] = []
+    records = {item["path"]: item for item in receipt.files} if _conversation_delivery.get() else {}
     for path in paths:
         key = _normalize_sent_file_path(path)
         previous = sent.get(key)
@@ -184,11 +186,43 @@ def _partition_sent_files(
             and next((item for item in previous.files if _normalize_sent_file_path(item['path']) == key), None)
             == next((item for item in receipt.files if _normalize_sent_file_path(item['path']) == key), None)
         )
-        if key in sent and same_version:
+        if _conversation_delivery.get():
+            # An older turn or a different recipient must not suppress a requested attachment.
+            record = records.get(str(Path(path).resolve()))
+            skip = _confirmed_in_conversation(previous, receipt, record)
+        else:
+            skip = key in sent and same_version
+        if skip:
             skipped.append(path)
         else:
             new_paths.append(path)
     return new_paths, skipped
+
+
+def _confirmed_in_conversation(previous: Any, current: Any, record: dict | None) -> bool:
+    return bool(
+        previous is not None and record is not None
+        and current.request_id and previous.request_id == current.request_id
+        and previous.channel_id == current.channel_id
+        and (not previous.target_channels or current.channel_id in previous.target_channels)
+        and record in previous.files
+    )
+
+
+def _record_conversation_attempt(receipt, paths: list[str]) -> None:
+    if receipt.channel_id not in ("officeclaw", "web") or (
+        receipt.target_channels and receipt.channel_id not in receipt.target_channels
+    ):
+        return
+    from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import active_attachment_writes
+
+    writes = active_attachment_writes(receipt.session_id)
+    if writes is not None and writes.request_id == receipt.request_id:
+        keys = {_normalize_sent_file_path(path) for path in paths}
+        for record in receipt.files:
+            path = record["path"]
+            if _normalize_sent_file_path(path) in keys and writes.matches(Path(path).name):
+                writes.attempted[path] = record
 
 
 def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> list[str]:
@@ -391,6 +425,8 @@ class SendFileToolkit:
         """
         route = self._resolve_route()
         target_channel_list = SendFileToolkit._normalize_target_channels(target_channels)
+        if _conversation_delivery.get():
+            target_channel_list = [route.channel_id]
         if target_channel_list:
             logger.info(
                 "[SendFileToolkit] send_file target_channels=%s session_id=%s",
@@ -443,7 +479,22 @@ class SendFileToolkit:
             return build_non_retryable_tool_result(error, "read_file")
 
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
-        receipt = await capture_delivery(valid_files, route.session_id)
+        receipt = replace(
+            await capture_delivery(valid_files, route.session_id),
+            request_id=route.request_id,
+            channel_id=route.channel_id,
+            target_channels=tuple(target_channel_list or self._normalize_target_channels(
+                (route.metadata or {}).get("send_file_targets")
+            )),
+        )
+        if _conversation_delivery.get():
+            readable = {item["path"] for item in receipt.files}
+            unavailable = [path for path in valid_files if path not in readable]
+            if unavailable:
+                missing_files.extend(unavailable)
+                valid_files = [path for path in valid_files if path in readable]
+            if not valid_files:
+                return "[ERROR]: 会话附件当前不可读取"
         if force:
             skipped_files: list[str] = []
             logger.info(
@@ -492,6 +543,7 @@ class SendFileToolkit:
             len(missing_files),
             len(skipped_files),
         )
+        _record_conversation_attempt(receipt, valid_files)
 
         # 企业默认：OBS URL 经当前 chat SSE（不依赖 PushRegistry）。
         # 个人版不进此分支，保持本机 path + send_push / 显式 file_transfer。
@@ -1016,10 +1068,11 @@ class SendFileToolkit:
 
 @dataclass(frozen=True)
 class DirectDelivery:
-    """一次系统直发的结果：实际投递的路径与 send_file 的结果文本（诊断用）。"""
+    """本次推送路径、诊断文本，以及本轮会话此前已确认的路径。"""
 
     sent: list[str]
     detail: str
+    confirmed: list[str] = field(default_factory=list)
 
 
 def _registry_session_id(session: Any = None) -> str:
@@ -1082,7 +1135,11 @@ def _send_file_route_from_session(session: Any) -> dict[str, Any] | None:
     return route if isinstance(route, dict) and route else None
 
 
-async def send_files_directly(paths: list[str], *, session: Any = None) -> DirectDelivery:
+async def send_files_directly(
+    paths: list[str], *, session: Any = None, conversation_only: bool = False,
+    expected_request_id: str | None = None,
+    authorize: Callable[[list[str], str], Awaitable[bool]] | None = None,
+) -> DirectDelivery:
     """系统直发 chat.file。
 
     路由取自请求级 ``send_file_request_context``：上下文未绑定时拒绝直发，否则
@@ -1092,6 +1149,16 @@ async def send_files_directly(paths: list[str], *, session: Any = None) -> Direc
     本次直发期间临时绑定；同时把 ``session`` 绑成流式通道，企业版 OBS 下载
     分支（``_send_file_via_obs``）在收尾钩子里才拿得到 ``write_stream``。
     """
+    route = get_send_file_request_context() or _send_file_route_from_session(session) or {}
+    if conversation_only and (
+        route.get("channel_id") not in ("officeclaw", "web")
+        or not route.get("request_id")
+        or (expected_request_id is not None and route["request_id"] != expected_request_id)
+        or session is None
+        or str(route.get("session_id")) != str(session.get_session_id())
+    ):
+        return DirectDelivery(sent=[], detail="无法核实本轮会话的发送路由")
+    delivery_token = _conversation_delivery.set(conversation_only)
     parent_token = None
     if session is not None:
         from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
@@ -1101,32 +1168,65 @@ async def send_files_directly(paths: list[str], *, session: Any = None) -> Direc
 
         parent_token = set_subagent_parent_session(session)
     try:
-        if get_send_file_request_context() is None:
+        if not get_send_file_request_context():
             route = _send_file_route_from_session(session)
             if route is None:
                 return DirectDelivery(sent=[], detail="请求级发送上下文未绑定，跳过系统直发")
             token = _send_file_request_context.set(dict(route))
             try:
-                return await _deliver_directly(paths)
+                return await _deliver_directly(paths, authorize=authorize)
             finally:
                 _send_file_request_context.reset(token)
-        return await _deliver_directly(paths)
+        return await _deliver_directly(paths, authorize=authorize)
     finally:
+        _conversation_delivery.reset(delivery_token)
         if parent_token is not None:
             reset_subagent_parent_session(parent_token)
 
 
-async def _deliver_directly(paths: list[str]) -> DirectDelivery:
+async def _deliver_directly(
+    paths: list[str], *, authorize: Callable[[list[str], str], Awaitable[bool]] | None = None,
+) -> DirectDelivery:
     sid = _registry_session_id()
+    if _conversation_delivery.get():
+        from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import active_attachment_writes
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
+
+        route = get_send_file_request_context() or {}
+        receipt = replace(
+            await capture_delivery(paths, sid),
+            request_id=route["request_id"],
+            channel_id=route["channel_id"],
+        )
+        confirmed = {
+            record["path"] for record in receipt.files
+            if _confirmed_in_conversation(
+                _SENT_FILE_PATHS_BY_SESSION.get(sid, {}).get(_normalize_sent_file_path(record["path"])),
+                receipt, record,
+            )
+        }
+        writes = active_attachment_writes(sid)
+        attempted = {
+            record["path"] for record in receipt.files
+            if writes is not None and writes.request_id == receipt.request_id
+            and writes.attempted.get(record["path"]) == record
+        }
+        pending = [path for path in paths if path not in confirmed and path not in attempted]
+        if not pending:
+            return DirectDelivery(sent=[], detail="", confirmed=list(confirmed))
+        if authorize is not None and not await authorize(pending, route["channel_id"]):
+            return DirectDelivery(sent=[], detail="当前会话未授权自动发送附件", confirmed=list(confirmed))
+    else:
+        pending, confirmed = paths, set()
     before = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
-    detail = await SendFileToolkit("", "", "").send_file(list(paths))
+    detail = await SendFileToolkit("", "", "").send_file(list(pending))
     after = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
     sent: list[str] = []
-    for path in paths:
+    for path in pending:
         key = _normalize_sent_file_path(path)
         current = after.get(key)
         # 去重表在投递成功后、历史记录写入前登记；登记对象更换即本次新投递，
         # 同版本被去重跳过的路径登记不变。
         if current is not None and current is not before.get(key):
             sent.append(path)
-    return DirectDelivery(sent=sent, detail=detail)
+    return DirectDelivery(sent=sent, detail=detail, confirmed=list(confirmed))

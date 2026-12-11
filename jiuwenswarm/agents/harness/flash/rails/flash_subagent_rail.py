@@ -35,6 +35,7 @@ from openjiuwen.core.common.logging import logger
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.subagent.subagent_rail import SubagentRail
 
+from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import AttachmentWriteRail
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import (
     FLASH_AVAILABLE_AGENTS,
     FLASH_AVAILABLE_AGENTS_CN,
@@ -124,6 +125,9 @@ class FlashSubagentRail(SubagentRail):
         cfg_rails = getattr(cfg, "rails", None)
         if not cfg_rails:
             cfg_rails = self._build_subagent_rails()
+        cfg_rails = list(cfg_rails or [])
+        if not any(isinstance(rail, AttachmentWriteRail) for rail in cfg_rails):
+            cfg_rails.append(AttachmentWriteRail())
 
         from jiuwenswarm.agents.harness.common.tools.subagent_executor.excluded_spawn_tools import (
             filter_excluded_spawn_tools,

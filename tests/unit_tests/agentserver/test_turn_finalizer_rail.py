@@ -16,6 +16,11 @@ from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.schema.task import TodoStatus
 
 from jiuwenswarm.agents.harness.common.rails import turn_finalizer_rail
+from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import (
+    AttachmentWriteRail,
+    accept_delegated_attachment_writes,
+    collect_delegated_attachment_writes,
+)
 from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import (
     TODO_TOOL_NAMES,
     TURN_COMPLETE_STREAM_TYPE,
@@ -396,6 +401,86 @@ def _fake_sender(monkeypatch, calls: list, *, sent: list[str] | None = None) -> 
         return DirectDelivery(sent=list(paths) if sent is None else list(sent), detail="ok")
 
     monkeypatch.setattr(turn_finalizer_rail, "send_files_directly", _send)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_flash_named_text_attachment_is_delivered_without_reply_path(tmp_path, monkeypatch, delegated) -> None:
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    path = tmp_path / "delivery.txt"
+    path.write_text("report", encoding="utf-8")
+    rail, ctx, session, loader = _ctx(query="请生成 delivery.txt 并作为附件发到当前会话。", rows=[])
+    rail = TurnFinalizerRail(todo_loader=loader.as_loader(), verify_named_attachments=True)
+    ctx.agent = SimpleNamespace(ability_manager=SimpleNamespace(get=lambda name: object()))
+    token = bind_turn_request(request_id="req-test", project_dir=str(tmp_path))
+    calls = []
+    _fake_sender(monkeypatch, calls)
+    try:
+        await rail.before_invoke(ctx)
+        inputs = ToolCallInputs(tool_name="write_file")
+        inputs.tool_result = SimpleNamespace(success=True, data={"file_path": str(path)})
+        if delegated:
+            child = SimpleNamespace(
+                inputs=inputs, exception=None, session=SimpleNamespace(get_session_id=lambda: "child"),
+            )
+            with collect_delegated_attachment_writes("sess-turn") as (parent, writes):
+                await AttachmentWriteRail().after_tool_call(child)
+            accept_delegated_attachment_writes("sess-turn", parent, writes, {"result_type": "answer"})
+        else:
+            ctx.inputs = inputs
+            await AttachmentWriteRail().after_tool_call(ctx)
+        await rail.after_invoke(ctx)
+    finally:
+        reset_turn_request(token)
+    assert calls == [[str(path)]]
+    assert session.frames[-1][1]["auto_delivered_artifacts"] == [str(path)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "ambiguous", "saved_only", "other_target", "disabled", "send_failed", "already_sent", "outside", "cancelled",
+])
+async def test_flash_named_attachment_safety_and_receipt(tmp_path, monkeypatch, mode) -> None:
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    query = "请生成 delivery.txt 并作为附件发送。" if mode != "saved_only" else "仅保存 delivery.txt，不要发送附件。"
+    if mode == "other_target":
+        query = "请生成 delivery.txt 并作为附件发到飞书。"
+    path = tmp_path / "delivery.txt"
+    path.write_text("report", encoding="utf-8")
+    workspace = tmp_path
+    second = tmp_path / "nested"
+    second.mkdir()
+    (second / path.name).write_text("other", encoding="utf-8")
+    if mode == "outside":
+        workspace = second
+    _, ctx, session, loader = _ctx(query=query, rows=[])
+    rail = TurnFinalizerRail(todo_loader=loader.as_loader(), verify_named_attachments=True)
+    ctx.agent = SimpleNamespace(ability_manager=SimpleNamespace(get=lambda name: None if mode == "disabled" else object()))
+    token = bind_turn_request(request_id="req-test", project_dir=str(workspace))
+    calls = []
+
+    async def sender(paths, **kwargs):
+        assert kwargs["conversation_only"] is True
+        calls.append(paths)
+        return DirectDelivery(sent=[], detail="", confirmed=paths if mode == "already_sent" else [])
+
+    monkeypatch.setattr(turn_finalizer_rail, "send_files_directly", sender)
+    if mode == "cancelled":
+        monkeypatch.setattr(turn_finalizer_rail, "_turn_cancelled", lambda: True)
+    try:
+        await rail.before_invoke(ctx)
+        for item in [path, second / path.name] if mode == "ambiguous" else [path]:
+            ctx.inputs = ToolCallInputs(tool_name="write_file")
+            ctx.inputs.tool_result = SimpleNamespace(success=True, data={"file_path": str(item)})
+            await AttachmentWriteRail().after_tool_call(ctx)
+        await rail.after_invoke(ctx)
+    finally:
+        reset_turn_request(token)
+    assert calls == ([[str(path)]] if mode in ("already_sent", "send_failed") else [])
+    notices = [payload["content"] for kind, payload in session.frames if kind == "llm_output"]
+    assert bool(notices) == (mode in ("disabled", "send_failed", "ambiguous"))
 
 
 @pytest.mark.asyncio

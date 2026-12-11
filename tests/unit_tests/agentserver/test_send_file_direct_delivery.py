@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -52,6 +53,100 @@ async def test_direct_send_refuses_without_request_context(monkeypatch) -> None:
     assert result.sent == []
     assert calls == []
     assert "未绑定" in result.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_id", "targets", "expected_confirmed"),
+    [
+        ("req-direct", (), True),
+        ("req-direct", ("web",), True),
+        ("req-direct", ("feishu",), False),
+        ("old-request", (), False),
+    ],
+)
+async def test_conversation_only_requires_current_target_receipt(
+    send_state, tmp_path, monkeypatch, request_id, targets, expected_confirmed,
+) -> None:
+    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import _partition_sent_files
+
+    file = tmp_path / "delivery.txt"
+    file.write_text("content", encoding="utf-8")
+    path = str(file)
+    receipt = await capture_delivery([path], send_state)
+    current = replace(receipt, request_id="req-direct", channel_id="web")
+    previous = replace(current, request_id=request_id, target_channels=targets)
+    _mark_files_sent(send_state, [path], previous)
+    session = SimpleNamespace(get_session_id=lambda: send_state)
+    calls = []
+
+    async def fake_send(self, paths):
+        calls.extend(paths)
+        fresh, duplicate = _partition_sent_files(send_state, paths, current)
+        assert fresh == [path] and duplicate == []
+        _mark_files_sent(send_state, fresh, current)
+        return "sent"
+
+    monkeypatch.setattr(SendFileToolkit, "send_file", fake_send)
+    result = await send_files_directly([path], session=session, conversation_only=True)
+    assert result.confirmed == ([path] if expected_confirmed else [])
+    assert result.sent == calls == ([] if expected_confirmed else [path])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overwritten", [False, True])
+async def test_conversation_only_skips_an_unconfirmed_attempt_for_the_same_version(
+    send_state, tmp_path, monkeypatch, overwritten,
+) -> None:
+    from jiuwenswarm.agents.harness.common.rails import turn_finalizer_rail
+
+    file = tmp_path / "delivery.txt"
+    file.write_text("original version", encoding="utf-8")
+    path = str(file)
+    receipt = await capture_delivery([path], send_state)
+    writes = SimpleNamespace(request_id="req-direct", attempted={path: receipt.files[0]})
+    monkeypatch.setattr(turn_finalizer_rail, "active_attachment_writes", lambda _: writes)
+    if overwritten:
+        file.write_text("new version", encoding="utf-8")
+    session = SimpleNamespace(get_session_id=lambda: send_state)
+    calls = []
+
+    async def fake_send(self, paths):
+        calls.extend(paths)
+        return "[ERROR]: no delivery"
+
+    monkeypatch.setattr(SendFileToolkit, "send_file", fake_send)
+    result = await send_files_directly([path], session=session, conversation_only=True)
+
+    assert calls == ([path] if overwritten else [])
+    assert result.sent == result.confirmed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected_request_id", ["req-direct", "old-request"])
+async def test_conversation_only_does_not_push_without_current_route_and_permission(
+    send_state, tmp_path, monkeypatch, expected_request_id,
+) -> None:
+    file = tmp_path / "delivery.txt"
+    file.write_text("original version", encoding="utf-8")
+    session = SimpleNamespace(get_session_id=lambda: send_state)
+    checks = []
+
+    async def deny(paths, channel_id):
+        checks.append((paths, channel_id))
+        return False
+
+    async def unexpected_send(self, paths):
+        pytest.fail("Unapproved attachment was sent")
+
+    monkeypatch.setattr(SendFileToolkit, "send_file", unexpected_send)
+    result = await send_files_directly(
+        [str(file)], session=session, conversation_only=True,
+        expected_request_id=expected_request_id, authorize=deny,
+    )
+
+    assert result.sent == result.confirmed == []
+    assert checks == ([([str(file)], "web")] if expected_request_id == "req-direct" else [])
 
 
 @pytest.mark.asyncio

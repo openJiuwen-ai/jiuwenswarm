@@ -82,6 +82,8 @@
 | `AgentTool`（/agents） | **直接 `create_deep_agent`**（N7 偏离） | 恒 `invoke_subagent_with_trace` | 有（@59 外层） | 有（含 observability 安全网） |
 | `SessionsSpawnTool`（async 模式） | `create_subagent` 汇聚点（[[S_11]]） | **裸 `subagent.invoke`**（session_spawn_executor.py @117） | **无**——不挂 `run_subagent_with_timeout`，边界由子代理自身 `completion_timeout` 与 task scheduler 承担 | 无（不进 debug 捕获） |
 
+Flash 的同步 `task_tool` 分发沿同一父会话边界收集通用子代理的成功写入结果。子任务成功返回后，只有仍活动的原父回合可以接收这批记录，文件真实路径须处于该回合工作区。附件接收判定使用结构化工具结果，最终附件由父回合收尾发送。见 [[S_03]] 和 [B_20](../bugfix/B_20_flash-named-attachment-delivery.md)。
+
 runtime 通道（`subagent_spawn` / `subagent_wait`）的执行语义归 [[S_12]]（turn 超时 / 熔断 shield），不属本表。
 
 ### `SessionsSpawnTool` 输入（agent-core session_tools.py）

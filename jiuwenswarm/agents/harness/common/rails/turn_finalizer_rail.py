@@ -54,9 +54,14 @@ from typing import Any, Awaitable, Callable
 
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.stream import OutputSchema
+from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRail
 
+from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import (
+    ExplicitAttachmentWrites,
+    write_attachment_notice,
+)
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     resolve_delivery_candidates,
     send_files_directly,
@@ -84,6 +89,8 @@ _EXTRA_TOUCHED_IDS = "_turn_finalizer_touched_ids"
 _EXTRA_EMITTED = "_turn_finalizer_emitted"
 _EXTRA_BODY_TEXT = "_turn_finalizer_body_text"
 _EXTRA_ARTIFACTS = "_turn_finalizer_artifacts"
+_EXTRA_ATTACHMENT_WRITES = "_turn_finalizer_attachment_writes"
+_ATTACHMENT_SEND_TIMEOUT_SECONDS = 10.0
 _EXTRA_CONTINUED = "_turn_finalizer_continued"
 
 # 保守兜底只补发 Office / PDF / 压缩包。Office 场景的过程产物大量是图片（逐页
@@ -125,6 +132,7 @@ def bind_turn_request(
     *,
     request_id: str | None,
     is_supplement: bool | None = None,
+    project_dir: str = "",
     session: Any = None,
 ) -> Token:
     """Bind request-level facts for the current request (adapter request entry).
@@ -138,6 +146,8 @@ def bind_turn_request(
     请求事实同时写进会话态，回合内的钩子经 :func:`get_turn_request` 回读。
     """
     facts: dict[str, Any] = {"request_id": request_id or None, "is_supplement": is_supplement}
+    if project_dir:
+        facts["project_dir"] = project_dir
     updater = getattr(session, "update_state", None)
     if callable(updater):
         try:
@@ -174,6 +184,11 @@ def get_turn_request(ctx: Any = None) -> dict[str, Any] | None:
 _INVOKE_EXTRAS: dict[str, dict[str, Any]] = {}
 # 登记项的活性标记：after_invoke 收尾时摘除，未正常收尾的残留不被下一回合误用。
 _EXTRA_ACTIVE = "_turn_finalizer_invoke_active"
+
+
+def active_attachment_writes(session_id: str) -> ExplicitAttachmentWrites | None:
+    extra = _INVOKE_EXTRAS.get(session_id, {})
+    return extra.get(_EXTRA_ATTACHMENT_WRITES) if extra.get(_EXTRA_ACTIVE) else None
 
 
 def _session_key(ctx: Any) -> str | None:
@@ -890,10 +905,14 @@ class TurnFinalizerRail(AgentRail):
         self,
         todo_loader: TurnTodoLoader | None = None,
         todo_completer: TurnTodoCompleter | None = None,
+        verify_named_attachments: bool = False,
+        attachment_send_allowed: Callable[[AgentCallbackContext, list[str], str], Awaitable[bool]] | None = None,
     ) -> None:
         super().__init__()
         self._todo_loader = todo_loader
         self._todo_completer = todo_completer
+        self._verify_named_attachments = verify_named_attachments
+        self._attachment_send_allowed = attachment_send_allowed
 
     # -- request-level binding -------------------------------------------------
 
@@ -921,6 +940,15 @@ class TurnFinalizerRail(AgentRail):
         extra.pop(_EXTRA_EMITTED, None)
         extra.pop(_EXTRA_BODY_TEXT, None)
         extra.pop(_EXTRA_ARTIFACTS, None)
+        extra.pop(_EXTRA_ATTACHMENT_WRITES, None)
+        if self._verify_named_attachments:
+            request = get_turn_request(ctx) or {}
+            writes = ExplicitAttachmentWrites.from_request(
+                _user_query_text(ctx), str(request.get("project_dir") or ""),
+                str(request.get("request_id") or ""),
+            )
+            if writes is not None:
+                extra[_EXTRA_ATTACHMENT_WRITES] = writes
         extra.pop(_EXTRA_TOOL_TRACE, None)
         extra.pop(_EXTRA_IN_PROGRESS_AT, None)
         extra.pop(_EXTRA_CONTINUED, None)
@@ -1058,9 +1086,15 @@ class TurnFinalizerRail(AgentRail):
         rows = await self._load_rows(ctx)
         turn_rows = self._turn_rows(ctx, rows) if rows is not None else []
         # 同回合至多一次模型核对：待办判定与交付选择合并产出。
-        closing = await self._prepare_closing(ctx, turn_rows)
+        writes = extra.get(_EXTRA_ATTACHMENT_WRITES)
+        explicit = bool(writes and writes.paths and not _is_contract_governed())
+        closing = await self._prepare_closing(ctx, turn_rows, collect_delivery=not explicit)
         # 交付兜底独立于待办读盘：读盘失败只是不发终态帧，已生成的文件照补。
-        delivered, delivery_source = await self._close_delivery(ctx, closing)
+        if explicit:
+            delivered = await self._close_named_attachments(ctx, writes)
+            delivery_source = "fallback" if delivered else "none"
+        else:
+            delivered, delivery_source = await self._close_delivery(ctx, closing)
         if rows is None:
             # 读盘失败：不编造判定，不发终态帧（fail-open，前端沿用现有收尾语义）。
             logger.warning(
@@ -1074,10 +1108,10 @@ class TurnFinalizerRail(AgentRail):
         await self._emit(ctx, payload)
 
     async def _prepare_closing(
-        self, ctx: AgentCallbackContext, turn_rows: list[Any]
+        self, ctx: AgentCallbackContext, turn_rows: list[Any], *, collect_delivery: bool = True,
     ) -> _ClosingContext:
         """交付候选集 + 一次模型核对；两项都不需要时不调用模型。"""
-        candidates = await self._delivery_candidates(ctx)
+        candidates = await self._delivery_candidates(ctx) if collect_delivery else []
         unfinished = [row for row in turn_rows if _todo_status(row) in ("in_progress", "pending")]
         if not unfinished and not candidates:
             return _ClosingContext(candidates=candidates, check=None)
@@ -1100,6 +1134,50 @@ class TurnFinalizerRail(AgentRail):
                 candidates=candidates, check=None, check_error="模型核对输出无法解析"
             )
         return _ClosingContext(candidates=candidates, check=check)
+
+    async def _close_named_attachments(
+        self, ctx: AgentCallbackContext, writes: ExplicitAttachmentWrites,
+    ) -> list[str]:
+        sent: list[str] = []
+        confirmed: set[str] = set()
+
+        async def authorize(paths: list[str], channel_id: str) -> bool:
+            return self._attachment_send_allowed is None or await self._attachment_send_allowed(
+                ctx, paths, channel_id,
+            )
+
+        try:
+            allowed = ExplicitAttachmentWrites(writes.query, writes.workspace)
+            selected = writes.selected()
+            for path in selected:
+                allowed.add(path)
+            eligible = [path for path in selected if path in allowed.paths]
+            manager = getattr(getattr(ctx, "agent", None), "ability_manager", None)
+            if eligible and manager is not None and manager.get("send_file_to_user") is not None:
+                if _turn_cancelled() or _is_interrupted(ctx):
+                    return []
+                delivery = await asyncio.wait_for(
+                    send_files_directly(
+                        eligible, session=ctx.session, conversation_only=True,
+                        expected_request_id=writes.request_id, authorize=authorize,
+                    ),
+                    timeout=_ATTACHMENT_SEND_TIMEOUT_SECONDS,
+                )
+                sent = delivery.sent
+                confirmed.update(delivery.confirmed)
+                confirmed.update(sent)
+        except AbortError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - report an unconfirmed send, never retry at closeout
+            logger.warning("[TurnFinalizerRail] named attachment not confirmed: %s", type(exc).__name__)
+        if not _turn_cancelled() and not _is_interrupted(ctx) and ctx.session is not None:
+            try:
+                await write_attachment_notice(ctx.session, writes.paths - confirmed)
+            except AbortError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep the existing terminal event on stream failure
+                logger.warning("[TurnFinalizerRail] attachment notice write failed: %s", type(exc).__name__)
+        return sent
 
     @staticmethod
     async def _delivery_candidates(ctx: AgentCallbackContext) -> list[str]:

@@ -11663,6 +11663,7 @@ class JiuWenSwarmDeepAdapter:
                 is_supplement=coerce_config_bool(raw_supplement, default=False)
                 if raw_supplement is not None
                 else None,
+                project_dir=str(project_dir or normalized_metadata.get("project_dir") or workspace_dir or ""),
                 # 同 send_file 路由：请求事实写进运行时 session，回合内才读得到。
                 session=getattr(getattr(self, "_instance", None), "_interaction_session", None),
             )

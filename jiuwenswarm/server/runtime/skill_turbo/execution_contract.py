@@ -41,6 +41,10 @@ class DeliveryReceipt:
     task_id: str
     files: tuple[dict, ...]
     turn: TurnExecution | None = field(repr=False, compare=False)
+    # Transport facts are separate from the skill's path/version receipt.
+    request_id: str = ""
+    channel_id: str = ""
+    target_channels: tuple[str, ...] = ()
 
 
 _turn: ContextVar[TurnExecution | None] = ContextVar('skill_execution_turn', default=None)

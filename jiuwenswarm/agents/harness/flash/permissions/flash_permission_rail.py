@@ -131,6 +131,15 @@ class FlashPermissionRail(SkillTurboPermissionRail):
             results.append(result)
         return merge_permission_results(results)
 
+    async def permits_attachment_delivery(self, ctx, paths: list[str], channel_id: str) -> bool:
+        """Closeout may send only when the existing tool policy permits it outright."""
+        result = await self._check_tool_permission(
+            "send_file_to_user",
+            {"abs_file_path_list": paths, "target_channels": [channel_id]},
+            ctx,
+        )
+        return result.permission == PermissionLevel.ALLOW
+
     async def before_tool_call(self, ctx):
         tool_call = getattr(getattr(ctx, "inputs", None), "tool_call", None)
         if getattr(tool_call, "name", None) == "todo" and is_todo_close_nudge(tool_call):
