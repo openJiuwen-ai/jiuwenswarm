@@ -1,6 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
 import ts from 'typescript';
 import { loadCallback } from './loadProductionCallback.mjs';
 import { JSDOM } from 'jsdom';
@@ -15,6 +16,28 @@ after(() => {
   globalThis.window = previousWindow;
   globalThis.document = previousDocument;
   bootstrapDom.window.close();
+});
+
+await build({
+  entryPoints: ['tests/fixtures/teamOrganizationExports.ts'],
+  bundle: true,
+  packages: 'external',
+  platform: 'node',
+  format: 'esm',
+  jsx: 'automatic',
+  define: { 'import.meta.env': '{}' },
+  loader: { '.svg': 'dataurl', '.png': 'dataurl', '.css': 'empty' },
+  outfile: 'node_modules/.cache/team-organization/organization.mjs',
+  plugins: [{
+    name: 'svg-test',
+    setup(builder) {
+      builder.onResolve({ filter: /\.svg\?react$/ }, ({ path }) => ({ path, namespace: 'svg-test' }));
+      builder.onLoad({ filter: /.*/, namespace: 'svg-test' }, () => ({
+        contents: "export default 'svg';",
+        loader: 'js',
+      }));
+    },
+  }],
 });
 
 const {
