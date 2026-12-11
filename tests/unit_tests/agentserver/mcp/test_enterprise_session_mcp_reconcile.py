@@ -1,4 +1,4 @@
-"""Enterprise sessions: default-on template MCPs; explicit chat.send mcp wins."""
+"""Enterprise sessions register only the chat.send mcp list; omission does not add presets."""
 
 from __future__ import annotations
 
@@ -74,6 +74,7 @@ def enterprise(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("picker", [None, []])
 async def test_enterprise_policy_loads_when_picker_empty_and_is_idempotent(enterprise, picker):
+    """An omitted mcp list loads the policy cache and does not register presets."""
     child = _child([{"name": "policy-mcp", "enabled": True}, {"name": "disabled", "enabled": False}])
     original_base = child._config_base_cache
     baseline = copy.deepcopy(original_base)
@@ -81,24 +82,20 @@ async def test_enterprise_policy_loads_when_picker_empty_and_is_idempotent(enter
     adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
     request = SimpleNamespace(channel_id="web", session_id="session-a")
 
-    async def register(name: str) -> None:
-        assert name == "policy-mcp"
-        assert child._config_base_cache["mcp"]["servers"][0]["name"] == name
-
-    child.register_mcp_by_name.side_effect = register
     await adapter.reconcile_session_mcp("session-a", picker, execution_request=request)
     await adapter.reconcile_session_mcp("session-a", picker, execution_request=request)
 
-    assert child._session_selected_mcp == {"policy-mcp"}
-    child.register_mcp_by_name.assert_awaited_once_with("policy-mcp")
+    assert child._session_selected_mcp == set()
+    child.register_mcp_by_name.assert_not_awaited()
     child.unregister_mcp_by_name.assert_not_awaited()
+    assert child._config_base_cache["mcp"]["servers"][0]["name"] == "policy-mcp"
     assert child._load_enterprise_config.await_args.args == (request,)
     assert original_base == baseline
 
 
 @pytest.mark.asyncio
-async def test_enterprise_unions_marketplace_picker_with_template(enterprise):
-    """Omit chat.send ``mcp`` key → keep default-on union with template MCPs."""
+async def test_enterprise_omitted_mcp_does_not_add_template_presets(enterprise):
+    """Omit chat.send ``mcp`` → keep the caller list and do not add template presets."""
     child = _child([{"name": "policy-mcp", "enabled": True}])
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
     adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
@@ -109,11 +106,8 @@ async def test_enterprise_unions_marketplace_picker_with_template(enterprise):
         execution_request=SimpleNamespace(channel_id="web"),
     )
 
-    assert child._session_selected_mcp == {"policy-mcp", "harmonyos-mcp"}
-    assert {call.args[0] for call in child.register_mcp_by_name.await_args_list} == {
-        "policy-mcp",
-        "harmonyos-mcp",
-    }
+    assert child._session_selected_mcp == {"harmonyos-mcp"}
+    child.register_mcp_by_name.assert_awaited_once_with("harmonyos-mcp")
 
 
 @pytest.mark.asyncio
@@ -299,9 +293,11 @@ async def test_enterprise_keeps_marketplace_mcp_when_not_in_template(enterprise)
         execution_request=SimpleNamespace(channel_id="web"),
     )
 
-    assert child._session_selected_mcp == {"harmonyos-mcp", "other-policy"}
+    assert child._session_selected_mcp == {"harmonyos-mcp"}
     child.unregister_mcp_by_name.assert_not_awaited()
-    child.register_mcp_by_name.assert_awaited_once_with("other-policy")
+    child.register_mcp_by_name.assert_not_awaited()
+    child._load_enterprise_config.assert_awaited()
+    assert child._config_base_cache["mcp"]["servers"][0]["name"] == "other-policy"
 
 
 @pytest.mark.asyncio
@@ -320,10 +316,13 @@ async def test_enterprise_agent_sessions_keep_distinct_policies(enterprise):
         "b", ["picked-on-b"], execution_request=SimpleNamespace(channel_id="web"),
     )
 
-    assert children["a"]._session_selected_mcp == {"only-a"}
+    assert children["a"]._session_selected_mcp == set()
     assert children["b"]._session_selected_mcp == {"picked-on-b"}
-    children["a"].register_mcp_by_name.assert_awaited_once_with("only-a")
+    children["a"].register_mcp_by_name.assert_not_awaited()
     children["b"].register_mcp_by_name.assert_awaited_once_with("picked-on-b")
+    assert children["a"]._config_base_cache["mcp"]["servers"] == [{"name": "only-a"}]
+    assert children["b"]._config_base_cache["mcp"]["servers"] == []
+    assert children["a"]._config_base_cache is not children["b"]._config_base_cache
 
 
 @pytest.mark.asyncio
@@ -388,7 +387,7 @@ async def test_enterprise_load_failure_returns_none():
 
 
 @pytest.mark.asyncio
-async def test_enterprise_load_retries_and_applies_recovered_policy(enterprise):
+async def test_enterprise_load_retries_without_auto_register(enterprise):
     child = _child([])
     child._session_selected_mcp.add("old-mcp")
     child._load_enterprise_config.side_effect = [
@@ -409,8 +408,9 @@ async def test_enterprise_load_retries_and_applies_recovered_policy(enterprise):
     await adapter.reconcile_session_mcp("session-a", None, execution_request=request)
 
     assert child._load_enterprise_config.await_count == 2
-    assert child._session_selected_mcp == {"new-mcp"}
-    child.register_mcp_by_name.assert_awaited_once_with("new-mcp")
+    assert child._config_base_cache["mcp"]["servers"][0]["name"] == "new-mcp"
+    assert child._session_selected_mcp == set()
+    child.register_mcp_by_name.assert_not_awaited()
     child.unregister_mcp_by_name.assert_awaited_once_with("picked-mcp")
 
 
@@ -454,8 +454,10 @@ async def test_local_config_keeps_per_message_selection(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_omitted_mcp_is_persisted_as_enterprise_presets(monkeypatch: pytest.MonkeyPatch):
-    """A first turn that omits mcp records the default-on presets, not []."""
+async def test_omitted_mcp_keeps_stored_list(monkeypatch: pytest.MonkeyPatch):
+    """Omitting mcp does not write the template presets into the session snapshot."""
+    from jiuwenswarm.server.runtime.session.session_metadata import _KEEP_SESSION_MCP
+
     monkeypatch.setattr(
         config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
     )
@@ -465,8 +467,9 @@ async def test_omitted_mcp_is_persisted_as_enterprise_presets(monkeypatch: pytes
 
     mcp, extra = await adapter._persisted_mcp_selection(request)
 
-    assert mcp == ["mcp-demo", "preset-mcp-demo"]
-    assert extra["preset_mcp_applied"] == ["mcp-demo", "preset-mcp-demo"]
+    assert mcp is _KEEP_SESSION_MCP
+    assert extra == {}
+    adapter.load_enterprise_mcp_names.assert_not_awaited()
 
 
 @pytest.mark.asyncio

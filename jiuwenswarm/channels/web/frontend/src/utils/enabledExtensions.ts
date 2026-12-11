@@ -1,6 +1,6 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
-import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
+import { useConnectorStore } from '../stores/connectorStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
 
@@ -86,7 +86,6 @@ export function restoreSessionEquipment(
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
-  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
@@ -103,7 +102,7 @@ type DraftMcpChoice = {
 /**
  * Move the welcome-page connector choice onto the real session.
  *
- * Call `before-restore` first so a create-time snapshot cannot default-on a
+ * Call `before-restore` first so a create-time snapshot cannot replace a
  * preset the draft already decided. Call `after-restore` so an explicit
  * decision, including turning every preset off, is what chat.send sends.
  * A draft that was never toggled still copies its current names. A draft
@@ -133,7 +132,6 @@ export function carryDraftMcpChoice(
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
-  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);

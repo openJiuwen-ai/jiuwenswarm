@@ -6682,10 +6682,11 @@ class JiuWenSwarmDeepAdapter:
         boundary into context warmup.
 
         In enterprise mode, template MCP names from the routed Agent policy are
-        still loaded into the session adapter cache (for register_by_name). When
-        ``chat.send`` omits ``mcp``, those names are unioned with ``needed``
-        (default-on). When ``mcp`` is present (including ``[]``), the explicit
-        list wins so the session ``+`` panel can disable presets.
+        still loaded into the session adapter cache (for register_by_name).
+        They are not registered unless this turn's ``mcp`` list includes them.
+        Omitting ``mcp`` does not turn preset connectors on. An explicit list,
+        including ``[]``, is the session selection. Personal edition never
+        enters that branch.
         """
         self._drop_skipped_mcp_notice(getattr(execution_request, "request_id", None), session_id)
         if (
@@ -6714,11 +6715,13 @@ class JiuWenSwarmDeepAdapter:
             **({"moa_can_access": moa_can_access} if moa_can_access is not None else {}),
             **({"retain_moa_snapshot": True} if retain_moa_snapshot else {}),
         )
-        # Enterprise: refresh the routed Agent policy cache. Union template MCPs
-        # only when chat.send omitted ``mcp`` (default-on / non-web clients).
-        # An explicit ``mcp`` list (session + panel) is authoritative — including
-        # empty — so users can turn presets off for the session. Never write
-        # template entries into shared YAML or marketplace state.
+        # Enterprise: refresh the routed Agent policy cache so a preset the
+        # user turns on can register_by_name. Do not union template names into
+        # ``needed`` when chat.send omits ``mcp`` — that omission keeps the
+        # caller's list, and a preset registers only when that list includes
+        # it. An explicit ``mcp`` list, including empty, stays authoritative.
+        # Never write template entries into shared YAML or marketplace state.
+        # Personal edition does not enter this branch.
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
@@ -6732,21 +6735,13 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(getattr(execution_request, "params", None), dict)
                 else {}
             )
-            explicit_mcp = "mcp" in exec_params
-            if enterprise_names is not None and not explicit_mcp:
-                needed_set = needed_set | enterprise_names
+            if enterprise_names is not None:
                 logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s total=%s mode=union",
+                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=%s",
                     session_id,
                     len(enterprise_names),
                     len(needed_set),
-                )
-            elif enterprise_names is not None:
-                logger.info(
-                    "[EnterpriseMCPReconcile] session=%s template=%s selected=%s mode=explicit",
-                    session_id,
-                    len(enterprise_names),
-                    len(needed_set),
+                    "explicit" if "mcp" in exec_params else "omit",
                 )
         if child._instance is None:  # pylint: disable=protected-access
             pending_holder = getattr(
@@ -24663,10 +24658,10 @@ class JiuWenSwarmDeepAdapter:
 
         ``mcp`` on chat.send is tri-state. An explicit list, including ``[]``,
         is the user's choice and is stored as given. Omission keeps the stored
-        list. Enterprise omission means the routed preset connectors are still
-        on, so the first turn records those names. Writing ``[]`` for that
-        omission makes the extension panel look turned off and the next turn
-        sends an explicit empty list.
+        list on both the personal edition and enterprise. Enterprise preset
+        connectors are not filled in on omission; a name is stored only when
+        the session sends it. Writing ``[]`` for an omission would record an
+        explicit all-off choice and the next turn would send that empty list.
         """
         from jiuwenswarm.server.runtime.session.session_metadata import (
             _KEEP_SESSION_MCP,
@@ -24678,17 +24673,7 @@ class JiuWenSwarmDeepAdapter:
             extra["preset_mcp_applied"] = params.get("preset_mcp_applied")
         if "mcp" in params:
             return params.get("mcp"), extra
-        from jiuwenswarm.enterprise.config.config_provider import (
-            ConfigSource, resolve_config_source,
-        )
-        if resolve_config_source() != ConfigSource.ENTERPRISE:
-            return _KEEP_SESSION_MCP, extra
-        names = await self.load_enterprise_mcp_names(request)
-        if not names:
-            return _KEEP_SESSION_MCP, extra
-        ordered = sorted(names)
-        extra.setdefault("preset_mcp_applied", ordered)
-        return ordered, extra
+        return _KEEP_SESSION_MCP, extra
 
     async def load_enterprise_mcp_names(self, request: AgentRequest) -> set[str] | None:
         """Refresh this adapter's policy cache and return enabled MCP names.
