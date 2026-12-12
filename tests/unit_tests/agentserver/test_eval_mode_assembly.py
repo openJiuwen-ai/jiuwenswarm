@@ -159,6 +159,60 @@ def test_code_rails_leave_out_eval_capabilities(monkeypatch):
     assert trimmed == _CODE_KEPT
 
 
+def test_code_graph_profile_rail_follows_the_eval_switch(monkeypatch):
+    """The on-root profile rail must match the eval-forced "off" prompt profile."""
+    adapter = code_module.JiuwenSwarmCodeAdapter()
+    adapter._config_base_cache = {"models": {}, "permissions": {"enabled": False}}
+    adapter._instance_overrides = {}
+    adapter._session_instance_agent_definition = None
+
+    flags = SimpleNamespace(on_root=True)
+    monkeypatch.setattr(adapter, "_code_graph_flags", lambda _config_base: flags)
+    sentinel = object()
+    monkeypatch.setattr(adapter, "_build_code_graph_profile_rail", lambda _config_base: sentinel)
+
+    def _build():
+        captured: list[str] = []
+        monkeypatch.setattr(
+            adapter,
+            "_instantiate_rails",
+            lambda infos, config_base: captured.extend(info.attr_name for info in infos) or [],
+        )
+        rails = adapter._build_agent_rails(
+            {}, {"models": {}, "permissions": {"enabled": False}}, mode="code",
+        )
+        return set(captured), rails
+
+    monkeypatch.delenv(EVAL_ENV, raising=False)
+    _, full_rails = _build()
+    monkeypatch.setenv(EVAL_ENV, "1")
+    _, eval_rails = _build()
+
+    assert sentinel in full_rails
+    assert eval_rails == []
+
+
+def test_eval_tool_cards_keep_only_local_document_readers(monkeypatch):
+    """Eval tool discovery returns the shared readers and skips every discovery toolset."""
+    monkeypatch.setenv(EVAL_ENV, "1")
+    adapter = deep_module.JiuWenSwarmDeepAdapter()
+    shared_cards = [object(), object()]
+    calls: list[str] = []
+    monkeypatch.setattr(
+        adapter,
+        "_prepare_work_shared_tool_cards",
+        lambda: calls.append("shared") or shared_cards,
+    )
+    # Would build WebPaidSearchTool if the eval early return regressed.
+    monkeypatch.setattr(deep_module, "is_paid_search_enabled", lambda: True)
+
+    cards = adapter._get_tool_cards_sync("eval-owner")
+
+    assert calls == ["shared"]
+    assert cards is shared_cards
+    assert not getattr(adapter, "_paid_search_registered", False)
+
+
 @pytest.mark.parametrize("adapter_type", [deep_module.JiuWenSwarmDeepAdapter, code_module.JiuwenSwarmCodeAdapter])
 def test_eval_todo_writes_are_available_within_the_agent_tool_policy(monkeypatch, adapter_type):
     monkeypatch.setenv(EVAL_ENV, "1")
@@ -222,3 +276,22 @@ def test_history_io_switch_follows_eval_mode(monkeypatch, enabled):
     finally:
         monkeypatch.delenv(EVAL_ENV, raising=False)
         importlib.reload(history_io)
+
+
+@pytest.mark.asyncio
+async def test_eval_reuses_only_matching_shared_tools(monkeypatch):
+    monkeypatch.setenv(EVAL_ENV, "1")
+    adapter = deep_module.JiuWenSwarmDeepAdapter()
+    tool = SimpleNamespace(card=SimpleNamespace(id="reader", stateless=True))
+    registry = {"reader": tool}
+    manager = SimpleNamespace(get_tool=registry.get)
+    monkeypatch.setattr(deep_module, "Runner", SimpleNamespace(resource_mgr=manager))
+    monkeypatch.setattr(deep_module, "_WORK_SHARED_TOOLS", (tool,))
+    repair = AsyncMock(return_value=["repaired"])
+    monkeypatch.setattr(deep_module, "run_history_io", repair)
+
+    assert await adapter._get_tool_cards("first") == [tool.card]
+    repair.assert_not_awaited()
+    registry.clear()
+    assert await adapter._get_tool_cards("second") == ["repaired"]
+    repair.assert_awaited_once_with(adapter._get_tool_cards_sync, "second")

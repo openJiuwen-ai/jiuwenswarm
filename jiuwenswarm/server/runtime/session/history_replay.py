@@ -59,6 +59,7 @@ class HistoryReplayBatch:
 class _HistoryHead:
     identity: tuple[int, int, int, int, int]
     voice_end: int
+    only_user_request: str = ""
 
 
 _READ_SLOTS = threading.BoundedSemaphore(2)
@@ -113,7 +114,16 @@ def invalidate_history_head(path: Path) -> None:
         _HEADS.pop(path, None)
 
 
-def note_history_append(path: Path, record: dict[str, Any], before: os.stat_result | None) -> None:
+def is_only_user_turn(path: Path, stat: os.stat_result, boundary: str) -> bool:
+    """Recognize a single writer-owned turn while the caller holds the Session fence."""
+    with _HEAD_LOCK:
+        head = _HEADS.get(path)
+    return bool(boundary and head and head.only_user_request == boundary and head.identity == _identity(stat))
+
+
+def note_history_append(
+    path: Path, record: dict[str, Any], before: os.stat_result | None, *, written_bytes: int = 0,
+) -> None:
     """Update only a completely known prefix, after the writer closed its file."""
     after = _identity(path.stat())
     with _HEAD_LOCK:
@@ -125,7 +135,18 @@ def note_history_append(path: Path, record: dict[str, Any], before: os.stat_resu
     else:
         invalidate_history_head(path)
         return
-    _remember(path, _HistoryHead(after, after[2] if _is_voice(record) else voice_end))
+    # Keep large records and unusual field sets on the strict metadata
+    # scanner path. A subsequent append or replacement invalidates this hint.
+    only_user = ""
+    if (
+        (before is None or before.st_size == 0)
+        and 0 < written_bytes == after[2] <= 65536
+        and len(record) <= 256
+        and all(isinstance(key, str) and len(key) <= 80 for key in record)
+        and record.get("role") in ("user", "human")
+    ):
+        only_user = str(record.get("request_id") or "").strip()
+    _remember(path, _HistoryHead(after, after[2] if _is_voice(record) else voice_end, only_user))
 
 
 def _check_cursor(cursor: HistoryReplayCursor, path: Path, generation: int,

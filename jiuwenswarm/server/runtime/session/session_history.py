@@ -1050,12 +1050,12 @@ def _append_record_unfenced(path: Path, record: dict[str, Any]) -> None:
 
         record = externalize_history_record(sid, record)
     before = path.stat() if path.exists() else None
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False))
-        fh.write("\n")
+    payload = (json.dumps(record, ensure_ascii=False) + os.linesep).encode("utf-8")
+    with path.open("ab") as fh:
+        fh.write(payload)
     from jiuwenswarm.server.runtime.session.history_replay import note_history_append
 
-    note_history_append(path, record, before)
+    note_history_append(path, record, before, written_bytes=len(payload))
 
 
 def _ensure_jsonl_bootstrap(session_id: str) -> Path:

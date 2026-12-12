@@ -23,7 +23,7 @@ def _make_runner(calls: list[list[str]], *, is_repo: bool = True) -> callable:
     def _run(args: list[str]) -> str:
         calls.append(args)
         if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
-            return "true" if is_repo else ""
+            return "true\n/repo/.git" if is_repo else "false"
         if args[:2] == ["config", "user.name"]:
             return "alan"
         if args[0] == "rev-parse" and "--verify" in args:
@@ -50,8 +50,8 @@ def test_stable_facts_are_resolved_once_per_project() -> None:
     assert first.main_branch == "origin/master"
     # Resolved via git, so it is right for a subdirectory, worktree or submodule.
     assert first.head_file.endswith("HEAD")
-    # is-inside-work-tree + user.name + two probes + git-dir, then nothing.
-    assert len(calls) == 5
+    # One combined checkout probe, user.name and two branch probes.
+    assert len(calls) == 4
 
 
 def test_non_repo_skips_the_remaining_probes() -> None:
@@ -63,7 +63,7 @@ def test_non_repo_skips_the_remaining_probes() -> None:
     assert facts.is_repo is False
     assert facts.user_name == ""
     assert facts.main_branch == ""
-    assert calls == [["rev-parse", "--is-inside-work-tree"]]
+    assert calls == [["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"]]
 
 
 def test_distinct_projects_are_cached_separately() -> None:

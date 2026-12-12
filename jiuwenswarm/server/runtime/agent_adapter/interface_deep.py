@@ -22,6 +22,7 @@ import time
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
@@ -1612,7 +1613,10 @@ def _resolve_stable_git_facts(
     if cached is not None:
         return cached
 
-    is_repo = run_git(["rev-parse", "--is-inside-work-tree"]) == "true"
+    # Both answers refer to the same checkout, including linked worktrees.
+    probe = run_git(["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"])
+    inside, _, git_dir = probe.partition("\n")
+    is_repo = inside == "true"
     user_name = ""
     main_branch = ""
     head_file = ""
@@ -1622,7 +1626,8 @@ def _resolve_stable_git_facts(
             if run_git(["rev-parse", "--verify", "--quiet", candidate]):
                 main_branch = candidate
                 break
-        git_dir = run_git(["rev-parse", "--absolute-git-dir"])
+        if not git_dir:
+            git_dir = run_git(["rev-parse", "--absolute-git-dir"])
         if git_dir:
             head_file = str(Path(git_dir) / "HEAD")
 
@@ -1671,6 +1676,10 @@ _EVAL_WORK_RAILS = frozenset({
 _EVAL_TOOLS = frozenset({
     "bash", "powershell", "read_file", "write_file", "edit_file", "glob", "grep", "list_files",
     "todo_write", "tool_search", "tool_call",
+    # Local document readers restored for evaluation (see _get_tool_cards_sync):
+    # stateless, no network, and diff_files doubles as a self-check aid.
+    "read_pdf", "read_docx", "read_spreadsheet", "read_pptx",
+    "inspect_archive", "extract_archive", "diff_files",
 })
 _WORK_SHARED_TOOLS = (read_pdf, read_docx, read_spreadsheet, read_pptx, inspect_archive, extract_archive, diff_files)
 _AGENT_BUILD_SLOTS: weakref.WeakKeyDictionary[
@@ -1678,15 +1687,28 @@ _AGENT_BUILD_SLOTS: weakref.WeakKeyDictionary[
 ] = weakref.WeakKeyDictionary()
 
 
-def _agent_build_slots() -> asyncio.Semaphore:
-    """Return the per-event-loop slot protecting shared agent registries."""
+_RUNTIME_WRITE_SLOTS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]
+] = weakref.WeakKeyDictionary()
+
+
+def _loop_slots(
+    registry: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]],
+    capacity: int,
+) -> asyncio.Semaphore:
+    """Keep loop-bound waiters out of other event loops and completed workers."""
     loop = asyncio.get_running_loop()
-    reference = _AGENT_BUILD_SLOTS.get(loop)
+    reference = registry.get(loop)
     slots = reference() if reference is not None else None
     if slots is None:
-        slots = asyncio.Semaphore(_AGENT_BUILD_CONCURRENCY)
-        _AGENT_BUILD_SLOTS[loop] = weakref.ref(slots)
+        slots = asyncio.Semaphore(capacity)
+        registry[loop] = weakref.ref(slots)
     return slots
+
+
+def _agent_build_slots() -> asyncio.Semaphore:
+    """Return the per-event-loop slot protecting shared agent registries."""
+    return _loop_slots(_AGENT_BUILD_SLOTS, _AGENT_BUILD_CONCURRENCY)
 
 
 @asynccontextmanager
@@ -2656,7 +2678,8 @@ class JiuWenSwarmDeepAdapter:
     _subagent_runtime_supported: bool = True
     _subagent_progress_batches: dict[str, list[str]] = {}
     _subagent_progress_batches_lock = threading.Lock()
-    _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
+    _RUNTIME_STATE_CONCURRENCY = 2
+    _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(_RUNTIME_STATE_CONCURRENCY)
     _PLUGIN_RUNTIME_PROFILE = "work"
     _TTSE_BANK_PROFILE = "work"
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
@@ -3232,21 +3255,11 @@ class JiuWenSwarmDeepAdapter:
         if current is not None and not current.done():
             return
 
-        async def _write() -> None:
-            def _write_bounded() -> None:
-                with self._RUNTIME_STATE_WRITE_LIMIT:
-                    self._write_runtime_state(
-                        mode=mode,
-                        language=language,
-                        channel=channel,
-                        session_id=session_id,
-                        project_dir=project_dir,
-                    )
-
-            await asyncio.to_thread(_write_bounded)
-
         task = asyncio.create_task(
-            _write(),
+            self._publish_runtime_state(
+                mode=mode, language=language, channel=channel,
+                session_id=session_id, project_dir=project_dir,
+            ),
             name=f"runtime-state-{session_id or 'default'}",
         )
         self._runtime_state_write_task = task
@@ -6485,15 +6498,37 @@ class JiuWenSwarmDeepAdapter:
         if cached is not None and cached.head == head:
             return cached
 
-        status_lines = run_git(["status", "--short"]).splitlines()
+        # Only cold snapshots issue subprocesses. Drain both probes even on
+        # failure so a cancelled turn cannot leave Git processes behind.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="git-snapshot") as probes:
+            branch = probes.submit(run_git, ["rev-parse", "--abbrev-ref", "HEAD"])
+            commits = probes.submit(run_git, ["log", "--oneline", "-5"])
+            status_lines = run_git(["status", "--short"]).splitlines()
         snapshot = _GitSnapshot(
             head=head,
-            branch=run_git(["rev-parse", "--abbrev-ref", "HEAD"]) or "HEAD",
+            branch=branch.result() or "HEAD",
             status="\n".join(status_lines[:50]),
-            recent_commits=run_git(["log", "--oneline", "-5"]),
+            recent_commits=commits.result(),
         )
         self._session_git_snapshots[cache_key] = snapshot
         return snapshot
+
+    async def _publish_runtime_state(
+        self, *, mode: str, language: str, channel: str,
+        session_id: str | None, project_dir: str | None,
+    ) -> None:
+        """Finish prompt-visible state before the turn, without blocking the loop."""
+        def publish() -> None:
+            with self._RUNTIME_STATE_WRITE_LIMIT:
+                self._write_runtime_state(
+                    mode=mode, language=language, channel=channel,
+                    session_id=session_id, project_dir=project_dir,
+                )
+
+        # Queue bursts on the loop rather than occupying default executor
+        # threads needed by history reads. Retain the process-wide limit too.
+        async with _loop_slots(_RUNTIME_WRITE_SLOTS, self._RUNTIME_STATE_CONCURRENCY):
+            await run_history_io(publish)
 
     def _write_runtime_state(
         self,
@@ -14399,10 +14434,12 @@ class JiuWenSwarmDeepAdapter:
             return
         if self._permission_state.permission_isolated:
             raise RuntimeError("permission_session_isolated")
-        current_config = get_config()
         if (
             not self._permission_state.permission_update_in_progress
-            and not self._uses_smart_permission_lifecycle(current_config)
+            and (
+                (is_eval_mode() and not self._enable_auto_permission)
+                or not self._uses_smart_permission_lifecycle(get_config())
+            )
         ):
             yield
             return
@@ -14414,7 +14451,8 @@ class JiuWenSwarmDeepAdapter:
             async with lock:
                 if self._permission_state.permission_isolated:
                     raise RuntimeError("permission_session_isolated")
-                smart_lifecycle = self._uses_smart_permission_lifecycle(get_config())
+                admission_config = get_config()
+                smart_lifecycle = self._uses_smart_permission_lifecycle(admission_config)
                 if smart_lifecycle:
                     if self._session_adapter_key(request.session_id) != sid:
                         raise RootPermissionQueueError("auto_permission_session_owner_mismatch")
@@ -14429,7 +14467,7 @@ class JiuWenSwarmDeepAdapter:
                     validate_manual_resume(loop_session, query)
                 if smart_lifecycle and not resume:
                     preparing_smart = (
-                        is_auto_permission_enabled(get_config().get("permissions", {}))
+                        is_auto_permission_enabled(admission_config.get("permissions", {}))
                         and not self._enable_auto_permission
                         and self._permission_state.permission_epoch is None
                     )
@@ -14721,6 +14759,13 @@ class JiuWenSwarmDeepAdapter:
     async def _get_tool_cards(self, agent_id: str):
         """Build tool cards outside the event loop."""
         async with _agent_build_registry_guard():
+            # A warm eval router only needs a read of the registered singletons.
+            # Keep the guard for restart/repair ordering, but avoid holding it
+            # across a worker round trip when no discovery or mutation is due.
+            if is_eval_mode():
+                cards = self._registered_work_cards()
+                if cards is not None:
+                    return cards
             return await run_history_io(self._get_tool_cards_sync, agent_id)
 
     async def _load_instance_config(self) -> dict[str, Any]:
@@ -14748,18 +14793,25 @@ class JiuWenSwarmDeepAdapter:
         if instance is None:
             raise RuntimeError("DeepAgent instance is not available")
 
+        # Starting the adapter-owned loop does not access shared registries.
+        # Publish it to normal adapter cleanup before the cancellable lock wait.
+        initialization_loop = getattr(self, "_agent_initialization_loop", None)
+        if initialization_loop is None or initialization_loop.is_closed():
+            initialization_loop = _PersistentAgentEventLoop()
+            self._agent_initialization_loop = initialization_loop
         async with _agent_build_registry_guard():
-            initialization_loop = getattr(self, "_agent_initialization_loop", None)
-            if initialization_loop is None or initialization_loop.is_closed():
-                initialization_loop = _PersistentAgentEventLoop()
-                self._agent_initialization_loop = initialization_loop
             await initialization_loop.run(instance.ensure_initialized())
 
     def _get_tool_cards_sync(self, agent_id: str):
         """Synchronous tool discovery and registration implementation."""
-        if is_eval_mode():
-            return []
         tool_cards = self._prepare_work_shared_tool_cards()
+        if is_eval_mode():
+            # Evaluation keeps the local document readers and diff_files: they
+            # are process-global stateless registrations already mounted by the
+            # root router, so collecting their cards costs nothing here. Every
+            # discovery-backed toolset (web/paid search, skills, symphony,
+            # tool_search) stays off.
+            return tool_cards
 
         # 付费搜索工具：有任意一个付费 key 就注册
         if is_paid_search_enabled():
@@ -14946,13 +14998,34 @@ class JiuWenSwarmDeepAdapter:
 
         return tool_cards
 
+    @staticmethod
+    def _registered_work_cards() -> list[Any] | None:
+        """Reuse only the exact stateless tools registered on this Runner."""
+        manager = Runner.resource_mgr
+        cards = []
+        for tool in _WORK_SHARED_TOOLS:
+            card = tool.card
+            if not getattr(card, "stateless", False) or manager.get_tool(card.id) is not tool:
+                return None
+            cards.append(card)
+        return cards
+
     def _prepare_work_shared_tool_cards(self) -> list[Any]:
         """Prepare global tool schemas and repair missing registrations after a Runner restart."""
         resource_mgr = Runner.resource_mgr
         cards = []
         for tool in _WORK_SHARED_TOOLS:
             card = tool.card
-            if not getattr(card, "stateless", False) or resource_mgr.get_tool(card.id) is not tool:
+            registered = resource_mgr.get_tool(card.id)
+            if registered is not None and registered is not tool and is_eval_mode():
+                # Only the fixed eval readers require exact singleton identity.
+                # Ordinary shared tools retain first-registration semantics.
+                apply_discovery_metadata(card)
+                mark_stateless([tool])
+                resource_mgr.add_tool(tool, refresh=True)
+                if resource_mgr.get_tool(card.id) is not tool:
+                    raise RuntimeError(f"Failed to restore evaluation tool {card.id}")
+            elif not getattr(card, "stateless", False) or registered is not tool:
                 self._register_shared_tool(tool)
             cards.append(card)
         return cards
@@ -15443,9 +15516,12 @@ class JiuWenSwarmDeepAdapter:
                 for language in ("en", "cn"):
                     build_agent_identity_prompt(language)
                     build_agent_identity_prompt(language, localize_progress=True)
-                if not eval_mode:
-                    async with _agent_build_registry_guard():
-                        await run_history_io(self._prepare_work_shared_tool_cards)
+                # Both modes register the shared document readers here: they
+                # are stateless process-global registrations, so the root
+                # router mounts them once at startup instead of paying it per
+                # session (evaluation prewarm).
+                async with _agent_build_registry_guard():
+                    await run_history_io(self._prepare_work_shared_tool_cards)
             # Root adapter 只做 router/template holder，不建 DeepAgent instance。
             # web channel 在此后台预热 connected MCP 的进程级连接缓存——首轮对话
             # reconcile 在 session child 注册时命中缓存不重 spawn。不阻塞 create
@@ -15475,7 +15551,10 @@ class JiuWenSwarmDeepAdapter:
             else AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         )
 
-        tool_cards = [] if eval_mode else await self._get_tool_cards(self._tool_owner_id())
+        # Evaluation keeps the shared document readers: _get_tool_cards returns
+        # only those cards in eval mode and self-heals missing registrations
+        # after a Runner restart.
+        tool_cards = await self._get_tool_cards(self._tool_owner_id())
         self._tool_cards = tool_cards
         await asyncio.sleep(0)
 
@@ -15552,6 +15631,9 @@ class JiuWenSwarmDeepAdapter:
         kv_cache_affinity_config = _deep_agent_kv_cache_affinity_config(config_base, model)
         self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
 
+        # Resolve immutable build policy before taking the shared registry lock.
+        enable_images = self._resolve_enable_read_image_multimodal(config)
+        completion_timeout = resolve_task_loop_completion_timeout(config)
         build_loop = asyncio.get_running_loop()
         async with _agent_build_registry_guard():
             rails_list = await run_history_io(
@@ -15601,13 +15683,13 @@ class JiuWenSwarmDeepAdapter:
                 kv_cache_affinity_config=kv_cache_affinity_config,
                 vision_model_config=self._vision_model_config,
                 audio_model_config=self._audio_model_config,
-                enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config),
+                enable_read_image_multimodal=enable_images,
                 **({"enable_security_rail": False, "enable_tool_resilience_rail": False} if eval_mode else {}),
                 enable_model_anomaly_detection_rail=not eval_mode and (
                     (config_base.get("execution_guard") or {})
                     .get("model_anomaly_detection_rail") or {}
                 ).get("enabled", False),
-                completion_timeout=resolve_task_loop_completion_timeout(config),
+                completion_timeout=completion_timeout,
                 on_result=lambda instance: setattr(self, "_instance", instance),
             )
 
@@ -17246,7 +17328,8 @@ class JiuWenSwarmDeepAdapter:
                         "auto_permission_workspace_changed:new_session_required"
                     ) from exc
             else:
-                runtime_paths = resolve_runtime_workspace_paths(
+                runtime_paths = await run_history_io(
+                    resolve_runtime_workspace_paths,
                     internal_workspace_dir=(
                         self._workspace_dir or str(get_agent_workspace_dir())
                     ),
@@ -17618,7 +17701,9 @@ class JiuWenSwarmDeepAdapter:
         speculative_prewarm: bool = False,
     ) -> None:
         """Create a session child and apply stable runtime state without input."""
-        smart_preparation = self._coordinates_smart_permission_lifecycle(get_config(), session_id)
+        smart_preparation = not is_eval_mode() and self._coordinates_smart_permission_lifecycle(
+            get_config(), session_id,
+        )
         adapter = await self._get_or_create_session_adapter(
             session_id,
             speculative_prewarm=speculative_prewarm,
@@ -22736,7 +22821,7 @@ class JiuWenSwarmDeepAdapter:
                     authorization_context.is_interactive_web
                 )
                 self._runtime_prompt_rail.set_request_metadata(request.metadata)
-            self._write_runtime_state(
+            await self._publish_runtime_state(
                 mode=mode,
                 language=resolved_language,
                 channel=resolved_channel,

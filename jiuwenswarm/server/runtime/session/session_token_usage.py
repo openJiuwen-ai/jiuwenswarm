@@ -94,8 +94,11 @@ class SessionTokenUsageLedger:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with _write_lock(self._path):
             with closing(self._connect()) as connection:
-                connection.execute("PRAGMA busy_timeout = 10000")
-                connection.execute(f"PRAGMA journal_mode = {self._journal_mode}")
+                if self._journal_mode != "DELETE":
+                    connection.execute(f"PRAGMA journal_mode = {self._journal_mode}")
+                # Schema bootstrap, event deduplication and revision advance
+                # share a single durable transaction, including the first call.
+                connection.execute("BEGIN IMMEDIATE")
                 connection.execute(
                     """
                     CREATE TABLE IF NOT EXISTS usage_events (
@@ -115,7 +118,6 @@ class SessionTokenUsageLedger:
                     """
                 )
                 connection.execute("INSERT OR IGNORE INTO usage_state VALUES (1, 0)")
-                connection.execute("BEGIN IMMEDIATE")
                 cursor = connection.execute(
                     """
                     INSERT OR IGNORE INTO usage_events
