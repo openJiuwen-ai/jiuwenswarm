@@ -218,10 +218,21 @@ class WebUIRuntime:
         """Reuse a delivered frame from the other render path of this action."""
 
         action, automatic = self._current_render_action(frame.target.key)
-        if action is None or action.delivery is None:
-            return False
-        previous_instance, revision, previous_automatic = action.delivery
-        if previous_instance is not instance or revision != instance.revision or automatic == previous_automatic:
+        paired = False
+        if action is not None and action.delivery is not None:
+            previous_instance, revision, previous_automatic = action.delivery
+            paired = (
+                previous_instance is instance
+                and revision == instance.revision
+                and automatic != previous_automatic
+            )
+        dependencies = self._state_dependencies
+        render_id = dependencies.current_build if dependencies is not None else None
+        same_reads = False
+        if automatic and dependencies is not None and render_id is not None:
+            reads = dict(dependencies.reads(render_id))
+            same_reads = bool(reads) and reads == dependencies.target_reads().get(frame.target.key)
+        if not paired and not same_reads:
             return False
         delivered = replace(
             frame,
@@ -232,7 +243,8 @@ class WebUIRuntime:
         )
         if not _same_json(frame.to_payload(), delivered.to_payload()):
             return False
-        action.delivery = None
+        if paired and action is not None:
+            action.delivery = None
         try:
             await self._commit_state_reads(frame.target, ops)
         except Exception:  # noqa: BLE001 - the equivalent frame was already delivered
