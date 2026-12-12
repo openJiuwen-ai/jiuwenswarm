@@ -144,6 +144,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# 补充输入等待 agent 晚注册的上限（秒）。适配器冷启动实测 2~10s，故留一倍余量；
+# 调用方（网关补充输入）自身的超时预算更短时由其取消本协程，此处的等待即随之
+# 结束——预算不叠加、只需保证不无限等待（review #205401705）。
+_AGENT_LATE_REG_WAIT_SECONDS = 20.0
+
 _SessionProvisionResultT = TypeVar(
     "_SessionProvisionResultT",
     bound=SessionProvisionResult,
@@ -3347,7 +3352,33 @@ class AgentRuntime:
 
         manager = await self._get_request_manager(request)
         lookup = getattr(manager, "get_agent_for_session_nowait", None)
-        agent = lookup(owner_channel, request.session_id) if callable(lookup) else None
+        if not callable(lookup):
+            # A manager that cannot answer "who owns this session" will never make
+            # the wait below succeed: reject deterministically, as before the late
+            # registration window was introduced, instead of spinning silently for
+            # the whole budget (review #205401688).
+            raise SessionInputRejectedError(f"session has no active agent: {request.session_id}")
+        agent = lookup(owner_channel, request.session_id)
+        if agent is None:
+            # 竞态窗口：首轮请求在受理时已登记 coordinator 轮次快照（否则不会进入
+            # 本补充输入分支），而 agent 适配器要等 session_assembler 装配完成后
+            # 才注册（冷启动实测 2~10s）。第二条补充输入落在该窗口内时不得按
+            # 「无 active agent」误杀——有界等待其上线（#6860 同族窗口）。
+            # 预算与两处日志（进入/超时）见 review #205401705：等待期不得完全静默。
+            budget = _AGENT_LATE_REG_WAIT_SECONDS
+            deadline = time.monotonic() + budget
+            logger.info(
+                "[session-input] waiting for agent late registration: session=%s budget=%.1fs",
+                request.session_id, budget,
+            )
+            while agent is None and time.monotonic() < deadline:
+                await asyncio.sleep(0.2)
+                agent = lookup(owner_channel, request.session_id)
+            if agent is None:
+                logger.warning(
+                    "[session-input] agent did not register within %.1fs: session=%s",
+                    budget, request.session_id,
+                )
         if agent is None:
             raise SessionInputRejectedError(f"session has no active agent: {request.session_id}")
         deliver = getattr(agent, "deliver_session_input", None)
