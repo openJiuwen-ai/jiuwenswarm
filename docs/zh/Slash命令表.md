@@ -494,7 +494,7 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
 | `/memory open` | 打开页签控制台并选中 open 页签 |
 
 - 编辑安全边界：
-  - 目标文件必须已经存在并位于允许的记忆目录中；`/memory edit` 不负责新建文件。
+  - 页签中列出但磁盘上不存在的文件，执行时会先创建空文件再打开；手动输入、不在页签列表中的路径必须已存在并位于允许的记忆目录中。
   - 运行时 auto/coding memory 文件为只读，禁止手动编辑。
   - 项目目录或其祖先目录中的 `JIUWENSWARM.md` / `JIUWENSWARM.local.md` 只有在文件已存在且通过路径校验时才能打开。
 
@@ -521,7 +521,7 @@ SwarmFlow 专用命令；完整流程见 **[TUI 使用 SwarmFlow 指南](TUI使�
     memory_forbidden_enabled  ✗ off  过滤敏感信息
   ```
 
-  - agent mode：`memory_enabled`（记忆功能总开关）、`memory_proactive`（对话中自动搜索和记录）、`memory_forbidden_enabled`（过滤敏感信息）；
+  - agent mode：`memory_enabled`（记忆功能总开关）、`memory_forbidden_enabled`（过滤敏感信息）；
   - code mode：`memory_enabled`（记忆功能总开关）、`auto_coding_memory`（每轮对话后自动提取记忆（需总开关开启））、`memory_forbidden_enabled`（过滤敏感信息）。
   - 切换后若需要重启会话生效，会给出提示。
 - Tab 补全：
