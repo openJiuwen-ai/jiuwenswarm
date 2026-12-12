@@ -890,10 +890,19 @@ async def _team_preflight_failure_chunks(
         exc,
     )
     if not isinstance(exc, HistoryReplayError):
+        error_payload: dict[str, Any] = {
+            "event_type": "chat.error",
+            "error": mask_sensitive(str(exc)),
+        }
+        wire_fields = getattr(exc, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                error_payload.update(extra)
         yield AgentResponseChunk(
             request_id=request_id,
             channel_id=channel_id,
-            payload={"event_type": "chat.error", "error": mask_sensitive(str(exc))},
+            payload=error_payload,
             is_complete=False,
         )
     if not team_session_has_active_work(session_id):

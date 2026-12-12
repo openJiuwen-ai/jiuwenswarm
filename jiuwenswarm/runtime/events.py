@@ -102,8 +102,13 @@ class RuntimeEvent:
         metadata: dict[str, Any] | None = None,
     ) -> RuntimeEvent:
         payload = {"event_type": "runtime.error", "error": str(error)}
+        wire_fields = getattr(error, "wire_fields", None)
+        if callable(wire_fields):
+            extra = wire_fields()
+            if isinstance(extra, dict):
+                payload.update(extra)
         code = getattr(error, "code", None)
-        if isinstance(code, str) and code:
+        if isinstance(code, str) and code and "code" not in payload:
             payload["code"] = code
         return cls(
             request_id=request_id,

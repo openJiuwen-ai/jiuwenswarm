@@ -152,10 +152,10 @@ async def test_enterprise_explicit_empty_mcp_disables_presets(enterprise):
 
 
 @pytest.mark.asyncio
-async def test_enabled_enterprise_preset_failure_notifies_and_continues(
+async def test_enabled_enterprise_preset_failure_stops_the_turn(
     enterprise, monkeypatch: pytest.MonkeyPatch,
 ):
-    """An enabled enterprise preset that cannot register is skipped; the turn continues."""
+    """An enabled enterprise preset that cannot register stops the turn."""
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_mcp_server_config",
         lambda name: None,
@@ -175,26 +175,25 @@ async def test_enabled_enterprise_preset_failure_notifies_and_continues(
 
     child.register_mcp_by_name.side_effect = register
 
-    await adapter.reconcile_session_mcp(
-        "session-a",
-        ["preset-mcp-demo", "harmonyos-mcp"],
-        execution_request=request,
-    )
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo") as raised:
+        await adapter.reconcile_session_mcp(
+            "session-a",
+            ["preset-mcp-demo", "harmonyos-mcp"],
+            execution_request=request,
+        )
 
-    assert child._session_selected_mcp == {"harmonyos-mcp"}
+    assert raised.value.wire_fields() == {
+        "code": "enterprise_preset_mcp_unavailable",
+        "mcp_names": ["preset-mcp-demo"],
+    }
+    assert "harmonyos-mcp" in child._session_selected_mcp
+    assert "preset-mcp-demo" not in child._session_selected_mcp
     assert {call.args[0] for call in child.register_mcp_by_name.await_args_list} == {
         "preset-mcp-demo",
         "harmonyos-mcp",
     }
     child.discard_transient_skill_retrieval_session_profile.assert_called_once_with()
     child.unregister_mcp_by_name.assert_not_awaited()
-    assert adapter.pop_skipped_mcp_notice("other-request") is None
-    notice = adapter.pop_skipped_mcp_notice("req-preset")
-    assert notice["notice_type"] == "enterprise_mcp_skipped"
-    assert notice["event_type"] == "chat.notice"
-    assert "preset-mcp-demo" in notice["content"]
-    assert "暂不可用" in notice["content"]
-    assert adapter.pop_skipped_mcp_notice("req-preset") is None
 
 
 @pytest.mark.asyncio
@@ -214,7 +213,7 @@ async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytes
     )
     child.register_mcp_by_name.side_effect = RuntimeError("connection refused")
 
-    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo"):
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo") as raised:
         await adapter.reconcile_session_mcp(
             "session-a",
             ["preset-mcp-demo"],
@@ -222,7 +221,7 @@ async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytes
         )
 
     assert child._session_selected_mcp == set()
-    assert adapter.pop_skipped_mcp_notice("req-local") is None
+    assert raised.value.wire_fields() == {}
 
 
 @pytest.mark.asyncio
