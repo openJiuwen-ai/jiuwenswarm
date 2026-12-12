@@ -14481,17 +14481,17 @@ class JiuWenSwarmDeepAdapter:
 
     def session_permission_status(self, session_id: str) -> dict[str, Any] | None:
         """Expose only existing session installation and work state to Host controls."""
-        adapter = self if self._is_session_scoped_adapter else self._get_cached_session_adapter(session_id)
-        if adapter is None:
-            return None
-        state = adapter._permission_state
+        if not self._is_session_scoped_adapter:
+            adapter = self._get_cached_session_adapter(session_id)
+            return adapter.session_permission_status(session_id) if adapter is not None else None
+        state = self._permission_state
         if state.permission_isolated and state.permission_cleanup_complete:
             return None
-        if adapter._instance is None and not state.permission_isolated:
+        if self._instance is None and not state.permission_isolated:
             return None
-        return {"profile": adapter._installed_permission_profile(),
-                "busy": adapter._permission_work_pending(session_id),
-                "isolated": adapter._permission_state.permission_isolated}
+        return {"profile": self._installed_permission_profile(),
+                "busy": self._permission_work_pending(session_id),
+                "isolated": state.permission_isolated}
 
     @asynccontextmanager
     async def _permission_request_admission(self, request: AgentRequest, inputs: dict[str, Any]):

@@ -470,6 +470,7 @@ async def test_control_get_then_parent_retry_preserves_selection_and_old_isolati
         calls = _script_model(monkeypatch)
         await old.create()
         parent = _parent(old)
+        assert parent.session_permission_status("missing-session") is None
         parent._session_instance_config = {"channel_id": "web", "project_dir": str(old.root)}
         sid = previous._parent_session_id
         saved = {"profile": "automatic", "revision": 7}
