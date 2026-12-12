@@ -152,6 +152,7 @@ ERROR_SKILL_BUILTIN_READ_ONLY = "SKILL_BUILTIN_READ_ONLY"
 ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
 ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
+ERROR_SKILL_STATE_SAVE_FAILED = "SKILL_STATE_SAVE_FAILED"
 BATCH_UNINSTALL_LIMIT = 50
 # 开源未纳管技能统一写 origin=local，项目技能写 project。它们不是唯一安装身份。
 _NAME_ONLY_BATCH_ORIGINS = frozenset({"local", "project"})
@@ -326,6 +327,15 @@ def compare_sync_status(
 
 class SkillNameConflictError(ValueError):
     """同名但不同来源的 Skill 安装冲突。"""
+
+
+class SkillEntityRemoveError(OSError):
+    """A skill entity directory could not be removed from disk.
+
+    Raised by ``remove_skill_installation_entity`` so callers record a real
+    failure instead of treating ``False`` as "the ledger entry was already
+    gone" and continuing on the success path.
+    """
 
 
 class SkillRpcError(Exception):
@@ -2372,7 +2382,15 @@ class SkillManager:
         origin = str(params.get("origin") or "").strip() or None
         result = self._toggle_skill_body(params)
         if result.get("success") and isinstance(params.get("enabled"), bool):
-            self._set_plugin_enabled(str(result.get("name") or name), params["enabled"], origin=origin)
+            plugin_name = str(result.get("name") or name)
+            if not self._set_plugin_enabled(
+                plugin_name, params["enabled"], origin=origin
+            ):
+                # The record may legitimately be absent (plain skill without an
+                # install ledger entry), so only surface a failure when one exists
+                # yet the write did not persist.
+                if self._find_skill_installation(name=plugin_name, origin=origin):
+                    return self._skill_state_save_failed_result(plugin_name)
         return result
 
     def _toggle_skill_body(self, params: dict) -> dict:
@@ -2414,7 +2432,8 @@ class SkillManager:
             )
             if blocked_detail:
                 return {"success": False, "detail": blocked_detail}
-        self.set_skill_enabled(name, enabled)
+        if not self.set_skill_enabled(name, enabled):
+            return self._skill_state_save_failed_result(name)
         result: dict[str, Any] = {
             "success": True,
             "name": name,
@@ -6182,6 +6201,18 @@ class SkillManager:
             "detail": detail,
         }
 
+    @staticmethod
+    def _skill_state_save_failed_result(skill_name: str) -> dict[str, Any]:
+        """Result for a write whose in-memory change could not be persisted."""
+        detail = "技能状态保存失败，文件可能正在被占用或权限不足。请稍后重试。"
+        return {
+            "success": False,
+            "name": skill_name,
+            "error_code": ERROR_SKILL_STATE_SAVE_FAILED,
+            "error_message": detail,
+            "detail": detail,
+        }
+
     def _uninstall_skill_body(self, params: dict) -> dict:
         raw_name = params.get("name", "")
         # 先类型后判空：name=[] 等假值非字符串不得落成「缺少参数」。
@@ -7829,7 +7860,8 @@ class SkillManager:
                 return {"success": False, "detail": f"marketplace 已存在: {name}"}
 
         # 新增源默认禁用，避免未经确认就触发远程同步。
-        self._add_marketplace({"name": name, "url": url, "enabled": False})
+        if not self._add_marketplace({"name": name, "url": url, "enabled": False}):
+            return self._skill_state_save_failed_result(name)
         return {"success": True}
 
     async def handle_skills_marketplace_remove(self, params: dict) -> dict:
@@ -7849,19 +7881,40 @@ class SkillManager:
             _log_rejected_name("skills.marketplace.remove", "marketplace", name, exc)
             return {"success": False, "detail": str(exc)}
 
-        removed = self._remove_marketplace(name)
-        if not removed:
+        # 未登记的源不触碰磁盘，避免删除同名但不受该接口管理的目录。
+        if not any(m.get("name") == name for m in self._get_marketplaces()):
             return {"success": False, "detail": f"marketplace 不存在: {name}"}
 
+        # 先删缓存，成功后再清账本：否则缓存删不掉时记录已被清，用户
+        # 没有任何入口重试清理。缓存目录不存在时不算失败。
         cache_removed = False
         if bool(remove_cache):
             repo_dir = _safe_child_path(self._marketplace_dir, name, "marketplace")
             if _exists_long(repo_dir) and _is_dir_long(repo_dir):
-                try:
-                    _safe_rmtree(repo_dir)
-                    cache_removed = True
-                except Exception as exc:
-                    logger.warning("删除 marketplace 缓存失败: %s", exc)
+                cache_removed = _safe_rmtree(repo_dir)
+                if not cache_removed:
+                    logger.warning(
+                        "[SkillManager] 删除 marketplace 缓存失败: %s", repo_dir
+                    )
+                    return {
+                        "success": False,
+                        "name": name,
+                        "cache_removed": False,
+                        "error_code": ERROR_SKILL_REMOVE_FAILED,
+                        "error_message": "marketplace 缓存目录删除失败，文件可能正在被占用或权限不足。",
+                        "detail": "marketplace 源未移除，请在关闭占用该缓存目录的程序后重试。",
+                    }
+
+        removed = self._remove_marketplace(name)
+        if removed is False:
+            result = self._skill_state_save_failed_result(name)
+            result["cache_removed"] = cache_removed
+            result["detail"] = (
+                "marketplace 缓存已删除，但源记录保存失败，重启后可能重新出现。请稍后重试。"
+                if cache_removed
+                else result["detail"]
+            )
+            return result
 
         return {
             "success": True,
@@ -7913,7 +7966,11 @@ class SkillManager:
                     return {"success": False, "name": name, "enabled": False, "detail": "git clone 失败"}
                 detail = "已启用并执行 git clone"
 
-            self._set_marketplace_enabled(name, True)
+            saved = self._set_marketplace_enabled(name, True)
+            if saved is False:
+                return self._skill_state_save_failed_result(name)
+            if saved is None:
+                return {"success": False, "detail": f"marketplace 不存在: {name}"}
             self._set_marketplace_last_updated(name)
             return {"success": True, "name": name, "enabled": True, "detail": detail}
 
@@ -7925,7 +7982,11 @@ class SkillManager:
             if not cache_removed:
                 return {"success": False, "name": name, "enabled": True, "detail": "删除本地缓存失败"}
 
-        self._set_marketplace_enabled(name, False)
+        saved = self._set_marketplace_enabled(name, False)
+        if saved is False:
+            return self._skill_state_save_failed_result(name)
+        if saved is None:
+            return {"success": False, "detail": f"marketplace 不存在: {name}"}
         self._set_marketplace_last_updated(name)
         return {
             "success": True,
@@ -10731,6 +10792,8 @@ class SkillManager:
             return {"success": False, "detail": "缺少参数: name"}
         ok = self._set_plugin_enabled(name, True)
         if not ok:
+            if self._find_skill_installation(name=name):
+                return self._skill_state_save_failed_result(name)
             return {"success": False, "detail": f"未找到插件: {name}"}
         return {"success": True, "detail": f"插件 {name} 已启用，请执行 /reload-plugins 使其生效"}
 
@@ -10741,6 +10804,8 @@ class SkillManager:
             return {"success": False, "detail": "缺少参数: name"}
         ok = self._set_plugin_enabled(name, False)
         if not ok:
+            if self._find_skill_installation(name=name):
+                return self._skill_state_save_failed_result(name)
             return {"success": False, "detail": f"未找到插件: {name}"}
         return {"success": True, "detail": f"插件 {name} 已禁用，请执行 /reload-plugins 使其生效"}
 
@@ -10831,15 +10896,18 @@ class SkillManager:
         self._normalize_state(default_state)
         return default_state
 
-    def _save_state(self) -> None:
+    def _save_state(self) -> bool:
         """持久化状态到 skills_state.json（唯一临时名 + ``os.replace`` 原子写）.
 
         直接 ``write_text`` 会留下半写状态且并发写互相截断；原子替换保证
         任一时刻磁盘上是完整版本。临时名带随机后缀避免并发写碰撞，失败时
         清理残留。
+
+        返回写入是否成功：用户可见的写操作（启停、marketplace 增删、装安装
+        记录）应检查此返回值，避免“提示成功但重启后状态回退”。
         """
         if not getattr(self, "_persist_skills_state", True):
-            return
+            return True
         tmp: Path | None = None
         try:
             with _get_local_state_lock(self._state_file):
@@ -10854,13 +10922,15 @@ class SkillManager:
                 os.replace(tmp, self._state_file)
                 tmp = None
         except Exception:
-            logger.error("保存 skills_state.json 失败")
+            logger.error("保存 skills_state.json 失败", exc_info=True)
+            return False
         finally:
             if tmp is not None:
                 try:
                     tmp.unlink(missing_ok=True)
                 except OSError:
                     pass
+        return True
 
     def _get_marketplaces(self) -> list[dict]:
         with _get_local_state_lock(self._state_file):
@@ -10872,35 +10942,62 @@ class SkillManager:
                 self._save_state()
             return normalized
 
-    def _add_marketplace(self, marketplace: dict) -> None:
+    def _add_marketplace(self, marketplace: dict) -> bool:
+        """Append one marketplace source; ``False`` means the write failed."""
         with _get_local_state_lock(self._state_file):
-            self._state.setdefault("marketplaces", []).append(marketplace)
-            self._state["marketplaces"] = self.normalize_marketplaces(self._state.get("marketplaces", []))
-            self._save_state()
+            current = self._state.get("marketplaces", [])
+            before = list(current) if isinstance(current, list) else []
+            self._state["marketplaces"] = self.normalize_marketplaces(
+                [*before, marketplace]
+            )
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
+            return True
 
-    def _remove_marketplace(self, name: str) -> bool:
+    def _remove_marketplace(self, name: str) -> bool | None:
+        """Remove one marketplace source.
+
+        Returns ``None`` when no record matches, ``False`` when the record was
+        removed in memory but could not be persisted (memory is rolled back),
+        and ``True`` on success.
+        """
         with _get_local_state_lock(self._state_file):
             marketplaces = self._state.get("marketplaces", [])
             kept = [m for m in marketplaces if m.get("name") != name]
             if len(kept) == len(marketplaces):
-                return False
+                return None
+            before = list(marketplaces) if isinstance(marketplaces, list) else []
             self._state["marketplaces"] = self.normalize_marketplaces(kept)
-            self._save_state()
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
             return True
 
-    def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool:
+    def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool | None:
+        """Set one marketplace's enabled flag.
+
+        Returns ``None`` when no record matches, ``False`` when the flag was
+        changed in memory but could not be persisted (memory is rolled back),
+        and ``True`` on success.
+        """
         with _get_local_state_lock(self._state_file):
-            marketplaces = self.normalize_marketplaces(self._state.get("marketplaces", []))
+            raw = self._state.get("marketplaces", [])
+            before = list(raw) if isinstance(raw, list) else []
+            marketplaces = self.normalize_marketplaces(raw)
             updated = False
             for marketplace in marketplaces:
                 if marketplace.get("name") == name:
                     marketplace["enabled"] = bool(enabled)
                     updated = True
                     break
-            if updated:
-                self._state["marketplaces"] = marketplaces
-                self._save_state()
-            return updated
+            if not updated:
+                return None
+            self._state["marketplaces"] = marketplaces
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
+            return True
 
     def _set_marketplace_last_updated(self, name: str) -> bool:
         with _get_local_state_lock(self._state_file):
@@ -11179,10 +11276,22 @@ class SkillManager:
     def get_skill_enabled(self, skill_name: str) -> bool:
         return get_skill_enabled(self._state, skill_name)
 
-    def set_skill_enabled(self, skill_name: str, enabled: bool) -> None:
+    def set_skill_enabled(self, skill_name: str, enabled: bool) -> bool:
+        """Persist one skill's enabled flag; ``False`` means the write failed."""
         with _get_local_state_lock(self._state_file):
+            configs = self._state.get("skill_configs")
+            had_config = isinstance(configs, dict) and skill_name in configs
+            previous = configs.get(skill_name) if isinstance(configs, dict) else None
             set_skill_enabled(self._state, skill_name, enabled)
-            self._save_state()
+            if not self._save_state():
+                configs = self._state.get("skill_configs")
+                if isinstance(configs, dict):
+                    if had_config:
+                        configs[skill_name] = previous
+                    else:
+                        configs.pop(skill_name, None)
+                return False
+            return True
 
     def remove_skill_config(self, skill_name: str) -> None:
         with _get_local_state_lock(self._state_file):
@@ -11291,21 +11400,27 @@ class SkillManager:
         """设置插件的启用/禁用状态。传入 origin 时按来源精确匹配。"""
         with _get_local_state_lock(self._state_file):
             plugins = self._state.get("installed_plugins", [])
-            updated = False
+            target: dict[str, Any] | None = None
             for p in plugins:
                 if origin is not None:
                     rec_origin = str(p.get("origin") or "").strip()
                     if rec_origin and rec_origin == origin and p.get("name") == name:
-                        p["enabled"] = bool(enabled)
-                        updated = True
+                        target = p
                         break
                 elif p.get("name") == name:
-                    p["enabled"] = bool(enabled)
-                    updated = True
+                    target = p
                     break
-            if not updated:
+            if target is None:
                 return False
-            self._save_state()
+            had_enabled = "enabled" in target
+            previous = target.get("enabled")
+            target["enabled"] = bool(enabled)
+            if not self._save_state():
+                if had_enabled:
+                    target["enabled"] = previous
+                else:
+                    target.pop("enabled", None)
+                return False
             return True
 
     @staticmethod
@@ -14011,7 +14126,9 @@ class SkillManager:
         self._state["installed_plugins"] = [
             item for item in records if item is not record
         ]
-        self._save_state()
+        if not self._save_state():
+            self._state["installed_plugins"] = records
+            return False
         return True
 
     @_state_transactional
@@ -14040,18 +14157,22 @@ class SkillManager:
             "skill",
         )
         entity_path = _safe_child_path(self._skills_dir, entity_dir, "skill")
-        if _is_dir_long(entity_path):
-            _safe_rmtree(entity_path)
-        for mirror_root in self._get_mirror_skills_dirs():
-            mirror_path = _safe_child_path(mirror_root, entity_dir, "skill")
-            if _is_dir_long(mirror_path):
-                _safe_rmtree(mirror_path)
+        if not self._remove_skill_copies(entity_path):
+            # Raise so the caller records a failure instead of silently
+            # dropping the ledger entry while the directory survives.
+            raise SkillEntityRemoveError(
+                f"failed to remove skill directory: {entity_dir}"
+            )
 
-        return self.remove_skill_installation(
+        if not self.remove_skill_installation(
             name=name,
             origin=origin,
             expected_source_type=expected,
-        )
+        ):
+            raise SkillEntityRemoveError(
+                f"failed to persist installation ledger: {entity_dir}"
+            )
+        return True
 
     @_state_transactional
     def _commit_skill_update_statuses(
