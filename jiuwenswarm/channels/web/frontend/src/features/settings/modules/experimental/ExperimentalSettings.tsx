@@ -36,7 +36,13 @@ async function uploadCustomAgent(wheel: File, cli: File | null): Promise<Externa
   if (cli) form.append('cli', cli);
   const response = await gatewayFetch(CUSTOM_AGENT_UPLOAD_URL, { method: 'POST', body: form });
   const payload = (await response.json().catch(() => ({}))) as { agent?: ExternalCliCustomAgent; error?: string };
-  if (!response.ok || !payload.agent) throw new Error(payload.error || `HTTP ${response.status}`);
+  if (!response.ok || !payload.agent) {
+    // Carry an i18n detailKey so AddCustomAgentPanel renders localized errors
+    // instead of the raw backend string ("upload too large").
+    throw Object.assign(new Error(payload.error || `HTTP ${response.status}`), {
+      detailKey: response.status === 413 ? 'config.externalCli.customAgentFileTooLarge' : undefined,
+    });
+  }
   return payload.agent;
 }
 

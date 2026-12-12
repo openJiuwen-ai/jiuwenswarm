@@ -3333,6 +3333,7 @@
       "upload": "上传并安装",
       "uploading": "正在安装",
       "uploadFailed": "安装失败",
+      "customAgentFileTooLarge": "文件过大：Provider 包与 CLI 合计不能超过 512MB。",
       "removeCustomAgent": "删除此 Agent",
       "removeCustomAgentConfirm": "确认删除",
       "claude": "Claude",
