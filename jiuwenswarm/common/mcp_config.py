@@ -1093,9 +1093,24 @@ async def prewarm_connected_mcps(
                         "(will lazy-connect on first chat)", name, reason,
                     )
                 if mcp_registry is not None and name in connecting_set:
-                    await asyncio.to_thread(
-                        mcp_registry.settle_connecting_mcp, name, probe_ok=ok
-                    )
+                    # Settling is best-effort (same contract as acquiring the
+                    # registry provider above): a settle failure must not abort
+                    # the gather and flip every connected MCP's readiness. One
+                    # bounded retry keeps a transient registry hiccup from
+                    # stranding the record on "connecting"; a persistent
+                    # failure is logged with its stack for triage and left to
+                    # the next startup's settle pass.
+                    for attempt in (1, 2):
+                        try:
+                            await asyncio.to_thread(
+                                mcp_registry.settle_connecting_mcp, name, probe_ok=ok
+                            )
+                            break
+                        except Exception as exc:  # noqa: BLE001 - settling is best-effort
+                            logger.warning(
+                                "[mcp-prewarm] settling '%s' failed (attempt %d/2): %s",
+                                name, attempt, exc, exc_info=True,
+                            )
                 return ok
 
         # Concurrent probes bounded by semaphore — all MCPs start in parallel
