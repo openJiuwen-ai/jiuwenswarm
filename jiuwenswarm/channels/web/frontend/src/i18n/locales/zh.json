@@ -1527,6 +1527,13 @@
           "high": "高",
           "xhigh": "极高",
           "max": "最高"
+        },
+        "customPlaceholder": "例如 high",
+        "customHint": "可填写 off / on / minimal / low / medium / high / xhigh / max，留空使用默认值；网关不支持时该参数可能被忽略",
+        "customAdvice": {
+          "family": "按模型名识别的常用档位：{{options}}（以保存时校验为准）",
+          "fixed": "该模型族通常不支持调节推理等级，填写后保存可能被拒绝",
+          "unknown": "未识别该模型的推理能力，保存时按协议默认档位（{{options}}）校验"
         }
       },
       "openaiAccount": "OpenAI 账号",

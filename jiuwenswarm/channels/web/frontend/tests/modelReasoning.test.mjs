@@ -12,6 +12,7 @@ import {
   isReasoningLevelSupported,
   parseReasoningCapability,
   parseReasoningRules,
+  resolveCustomReasoningAdvice,
   resolveModelReasoning,
 } from '../node_modules/.cache/model-reasoning/modelReasoning.js';
 import {
@@ -19,6 +20,7 @@ import {
   reconcileModelReasoning,
   createModelDraft,
   modelDraftToEntry,
+  applyVendorSelection,
 } from '../node_modules/.cache/model-reasoning/modelAdapters.js';
 
 const capability = (options, recommended = null) => ({ options, recommended });
@@ -198,7 +200,25 @@ test('catalog star patterns match full strings, literal punctuation and internal
   }
 });
 
-test('custom drafts clear historical reasoning for both protocols and never persist it', () => {
+test('custom reasoning advice follows the model name and stays advisory', () => {
+  assert.deepEqual(resolveCustomReasoningAdvice(catalog, 'vendor/glm-5.2', 'openai'), {
+    kind: 'family',
+    options: ['off', 'high', 'max'],
+  });
+  assert.deepEqual(resolveCustomReasoningAdvice(catalog, 'codegeex-4', 'openai'), { kind: 'fixed' });
+  assert.deepEqual(resolveCustomReasoningAdvice(catalog, 'deepseek-v4.1-flash', 'openai'), {
+    kind: 'unknown',
+    options: ['off', 'low', 'medium', 'high'],
+  });
+  assert.deepEqual(resolveCustomReasoningAdvice(catalog, 'unknown', 'anthropic'), {
+    kind: 'unknown',
+    options: ['off', 'low', 'medium', 'high', 'max'],
+  });
+  assert.equal(resolveCustomReasoningAdvice(catalog, ' ', 'openai'), null);
+  assert.equal(resolveCustomReasoningAdvice({ ...catalog, reasoning: null }, 'glm-5.2', 'openai'), null);
+});
+
+test('custom drafts keep a historical reasoning level and persist it for both protocols', () => {
   for (const protocol of ['openai', 'anthropic']) {
     const saved = {
       model_name: 'glm-5.2',
@@ -209,11 +229,17 @@ test('custom drafts clear historical reasoning for both protocols and never pers
     };
     const draft = createModelDraft(saved, catalog);
     assert.equal(draft.vendor_selection, 'custom');
-    assert.equal(draft.reasoning_level, '');
+    assert.equal(draft.reasoning_level, 'high');
 
-    const historicalDraft = { ...draft, reasoning_level: 'high' };
-    assert.equal(reconcileModelReasoning(historicalDraft, catalog).reasoning_level, '');
-    assert.equal(modelDraftToEntry(historicalDraft, saved, catalog, true).reasoning_level, '');
+    assert.equal(reconcileModelReasoning(draft, catalog).reasoning_level, 'high');
+    assert.equal(modelDraftToEntry(draft, saved, catalog, true).reasoning_level, 'high');
+    // Surrounding spaces are dropped on save; the backend normalizes the value itself.
+    const padded = { ...draft, reasoning_level: ' high ' };
+    assert.equal(modelDraftToEntry(padded, saved, catalog, true).reasoning_level, 'high');
+    // Switching to a custom endpoint keeps the level visible instead of clearing it.
+    const switched = applyVendorSelection({ ...draft, reasoning_level: 'max' }, 'custom', catalog);
+    assert.equal(switched.vendor_selection, 'custom');
+    assert.equal(switched.reasoning_level, 'max');
   }
 });
 
@@ -581,4 +607,45 @@ test('account refresh preserves a supported selection and uses the same draft no
   assert.equal(await selectCurrentValue(reasoningSelect()), 'max');
   await click(dialogButton('common.confirm'));
   assert.equal(ui.saved[0].reasoning_level, 'max');
+});
+
+function reasoningField() {
+  return document.querySelector('[data-testid="settings-model-dialog-field"][data-variant="reasoning_level"]');
+}
+
+async function typeInto(input, value) {
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  await act(async () => {
+    setValue.call(input, value);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+}
+
+test('custom models type the reasoning level by hand and save it unchanged', async (t) => {
+  const ui = await mountDialog(t, {
+    model_name: 'deepseek-v4.1-flash',
+    model_provider: 'OpenAI',
+    api_base: 'https://gateway.example/v1',
+    vendor_key: undefined,
+    plan: undefined,
+    reasoning_level: 'high',
+  });
+  const field = reasoningField();
+  assert.ok(field, 'custom reasoning field not found');
+  const input = field.querySelector('input');
+  assert.ok(input, 'custom reasoning uses a text input instead of a select');
+  assert.equal(input.value, 'high');
+  assert.equal(
+    field.querySelector('.form-item__description').textContent,
+    i18n.t('settingsPanel.models.reasoning.customAdvice.unknown', { options: 'off / low / medium / high' }),
+  );
+
+  await click(dialogButton('common.confirm'));
+  assert.equal(ui.requests.find(({ method }) => method === 'config.validate_model').params.reasoning_level, 'high');
+  assert.equal(ui.saved[0].reasoning_level, 'high');
+  assert.equal(ui.model.reasoning_level, 'high');
+
+  await typeInto(reasoningField().querySelector('input'), ' max ');
+  await click(dialogButton('common.confirm'));
+  assert.equal(ui.saved[1].reasoning_level, 'max');
 });
