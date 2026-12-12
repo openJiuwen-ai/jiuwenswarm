@@ -8,13 +8,14 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     build_jiuwen_memory_provider,
     get_jiuwen_builtin_config,
     get_jiuwen_builtin_mode,
     is_jiuwen_builtin_memory,
+    local_memory_install_id,
     memory_portal_configuration,
     memory_provider_identity,
 )
@@ -25,6 +26,7 @@ from jiuwenswarm.agents.harness.common.memory.portal_registry import (
 )
 
 from jiuwenswarm.common.memory_config import is_memory_portal_enabled
+from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
@@ -57,11 +59,22 @@ class MemoryPortalService:
         self._lock = asyncio.Lock()
         self._binding: ProviderRecord | None = None
         self._owned: Any = None
+        self._portal_endpoint: PortalEndpoint | None = None
         self._configuration = ""
 
     async def _release_owned(self) -> None:
         provider = self._owned
         self._binding = None
+        endpoint = self._portal_endpoint
+        self._portal_endpoint = None
+        if endpoint is not None:
+            try:
+                await asyncio.to_thread(endpoint.remove)
+            except OSError as exc:
+                logger.warning(
+                    "Memory Portal endpoint withdrawal failed (%s)",
+                    type(exc).__name__,
+                )
         if provider is not None:
             await provider.shutdown()
             self._owned = None
@@ -122,7 +135,24 @@ class MemoryPortalService:
                     await self._configure(config)
                     if not portal_enabled(config):
                         return {**result, "status": "disabled", "code": "not_enabled"}
-                    if managed_open is not None:
+                    local_operator = (
+                        get_jiuwen_builtin_mode(config) == "local" and not is_enterprise()
+                    )
+                    if local_operator:
+                        from jiuwen_memory_entry.local.home import resolve_home
+                        from jiuwen_memory_entry.local.portal_agents import operator_url
+
+                        agent_id = memory_provider_identity(config)["agent_id"]
+                        install_id = local_memory_install_id(get_jiuwen_builtin_config(config))
+                        if not install_id:
+                            return {**result, "status": "unavailable", "code": "portal_unavailable"}
+                        result["agent"] = agent_id
+                        url = await asyncio.to_thread(
+                            operator_url, resolve_home(),
+                            target_install_id=install_id,
+                            agent=agent_id,
+                        )
+                    elif managed_open is not None:
                         result["agent"], url = await managed_open(config)
                     else:
                         record = await self._select(config)
@@ -134,7 +164,26 @@ class MemoryPortalService:
                     has_credentials = bool(parsed.username or parsed.password)
                     if parsed.scheme not in ("http", "https") or not parsed.hostname or has_credentials:
                         raise ValueError("invalid portal URL")
-                    if managed_open is not None:
+                    if local_operator:
+                        local_origin = (
+                            parsed.scheme == "http"
+                            and parsed.hostname in {"127.0.0.1", "localhost"}
+                            and parsed.port is not None
+                        )
+                        if not local_origin or parsed.path != "/portal/":
+                            raise ValueError("invalid local Portal URL")
+                        if self._portal_endpoint is not None:
+                            await asyncio.to_thread(self._portal_endpoint.remove)
+                        self._portal_endpoint = await asyncio.to_thread(
+                            publish_portal_endpoint, parsed.port,
+                        )
+                        query = urlencode([
+                            (key, value)
+                            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                            if key != "tab"
+                        ])
+                        url = parsed._replace(scheme="", netloc="", query=query).geturl()
+                    elif managed_open is not None:
                         if parsed.path != "/portal/" or parsed.query:
                             raise ValueError("invalid managed Portal path")
                         # The Web process resolves the current loopback listener privately.

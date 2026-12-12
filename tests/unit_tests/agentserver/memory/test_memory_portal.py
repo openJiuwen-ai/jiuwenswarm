@@ -6,7 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import memory_portal_configuration
+from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+    memory_portal_configuration,
+    memory_provider_identity,
+)
 from jiuwenswarm.agents.harness.common.memory.portal_registry import ProviderRegistry
 from jiuwenswarm.common.config_panel.memory_config import flatten_memory_config, parse_memory_updates
 from jiuwenswarm.server.runtime.memory_portal import MemoryPortalService
@@ -74,6 +77,129 @@ async def test_explicit_external_http_portal_keeps_existing_provider(config):
         assert (await service.open(config))['status'] == 'ready'
         assert provider.links == 1
         launch.assert_not_awaited()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_personal_local_portal_uses_operator_session(config, monkeypatch):
+    from unittest.mock import Mock
+
+    config['memory']['builtin']['jiuwen'].update(connection='local', install_id='jiuwenswarm-test')
+    launch = Mock(
+        return_value='http://127.0.0.1:12345/portal/?tab=agents&source=swarm#access=operator-once'
+    )
+    endpoint = Mock()
+    publish = Mock(return_value=endpoint)
+    monkeypatch.setattr('jiuwen_memory_entry.local.portal_agents.operator_url', launch)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.publish_portal_endpoint', publish)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.is_enterprise', lambda: False)
+    provider = Provider()
+    service = MemoryPortalService(ProviderRegistry(), lambda *_: provider)
+    try:
+        result = await service.open(config)
+        agent_id = memory_provider_identity(config)['agent_id']
+        assert result == {
+            'mode': 'local',
+            'status': 'ready',
+            'agent': agent_id,
+            'url': '/portal/?source=swarm#access=operator-once',
+        }
+        assert provider.links == 0
+        launch.assert_called_once()
+        assert launch.call_args.kwargs == {
+            'target_install_id': 'jiuwenswarm-test',
+            'agent': agent_id,
+        }
+        publish.assert_called_once_with(12345)
+    finally:
+        await service.close()
+    endpoint.remove.assert_called_once_with()
+
+
+@pytest.mark.parametrize('error_type', [OSError, TimeoutError])
+@pytest.mark.asyncio
+async def test_personal_local_portal_endpoint_failure_does_not_skip_provider_shutdown(
+    error_type,
+):
+    from unittest.mock import Mock
+
+    endpoint = Mock()
+    endpoint.remove.side_effect = error_type('temporary withdrawal failure')
+    provider = Provider()
+    service = MemoryPortalService()
+    service._owned = provider
+    service._portal_endpoint = endpoint
+
+    await service.close()
+    await service.close()
+
+    endpoint.remove.assert_called_once_with()
+    assert provider.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_personal_local_portal_does_not_fallback_without_install_id(config, monkeypatch):
+    from unittest.mock import Mock
+
+    config['memory']['builtin']['jiuwen']['connection'] = 'local'
+    launch = Mock(side_effect=AssertionError('launch requires a target installation'))
+    publish = Mock(side_effect=AssertionError('missing install must not publish a proxy target'))
+    monkeypatch.setattr('jiuwen_memory_entry.local.portal_agents.operator_url', launch)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.publish_portal_endpoint', publish)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.is_enterprise', lambda: False)
+    provider = Provider()
+    service = MemoryPortalService(ProviderRegistry(), lambda *_: provider)
+    try:
+        result = await service.open(config)
+        assert result == {'mode': 'local', 'status': 'unavailable', 'code': 'portal_unavailable'}
+        assert provider.links == 0
+        launch.assert_not_called()
+        publish.assert_not_called()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_personal_local_portal_does_not_fallback_when_proxy_registration_fails(
+    config, monkeypatch,
+):
+    from unittest.mock import Mock
+
+    config['memory']['builtin']['jiuwen'].update(connection='local', install_id='jiuwenswarm-test')
+    launch = Mock(return_value='http://127.0.0.1:12345/portal/#access=operator-once')
+    publish = Mock(side_effect=OSError('private run directory unavailable'))
+    monkeypatch.setattr('jiuwen_memory_entry.local.portal_agents.operator_url', launch)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.publish_portal_endpoint', publish)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.is_enterprise', lambda: False)
+    service = MemoryPortalService(ProviderRegistry(), lambda *_: pytest.fail('must not create provider'))
+    try:
+        assert await service.open(config) == {
+            'mode': 'local',
+            'agent': memory_provider_identity(config)['agent_id'],
+            'status': 'unavailable',
+            'code': 'portal_unavailable',
+        }
+        publish.assert_called_once_with(12345)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_enterprise_local_portal_keeps_ordinary_provider(config, monkeypatch):
+    from unittest.mock import Mock
+
+    config['memory']['builtin']['jiuwen'].update(connection='local', install_id='jiuwenswarm-test')
+    launch = Mock(side_effect=AssertionError('enterprise must not use the local operator session'))
+    monkeypatch.setattr('jiuwen_memory_entry.local.portal_agents.operator_url', launch)
+    monkeypatch.setattr('jiuwenswarm.server.runtime.memory_portal.is_enterprise', lambda: True)
+    provider = Provider()
+    service = MemoryPortalService(ProviderRegistry(), lambda *_: provider)
+    try:
+        result = await service.open(config)
+        assert result['status'] == 'ready'
+        assert provider.links == 1
+        launch.assert_not_called()
     finally:
         await service.close()
 

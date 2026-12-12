@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Private, per-instance discovery for the managed Memory HTTP listener."""
+"""Private, per-instance discovery for the Memory Portal listener."""
 
 import json
 import os
@@ -55,7 +55,7 @@ class PortalEndpoint:
 def publish_portal_endpoint(port: int) -> PortalEndpoint:
     """Publish only a loopback port and owner lifetime; no service credentials."""
     if type(port) is not int or not 0 < port < 65536:
-        raise ValueError("Invalid managed Memory port")
+        raise ValueError("Invalid Memory Portal port")
     path = _endpoint_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     endpoint = PortalEndpoint(path, uuid4().hex)
