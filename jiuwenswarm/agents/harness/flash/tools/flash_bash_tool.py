@@ -42,6 +42,16 @@ from jiuwenswarm.agents.harness.flash.tools.flash_file_history import (
 class FlashBashTool(BashTool):
     """Stock BashTool plus Windows PATH hardening and command-not-found hints."""
 
+    def supports_background_execution(self) -> bool:
+        from jiuwenswarm.common.config import is_dll_sandbox_enabled
+        return getattr(self._operation, "mode", None) == OperationMode.LOCAL and not is_dll_sandbox_enabled()
+
+    def _background_unavailable(self, parsed) -> ToolOutput | None:
+        unsupported = getattr(self, "background_unsupported", None)
+        if parsed.run_in_background and unsupported and unsupported():
+            return ToolOutput(success=False, error="Managed background execution requires a compatible Flash SDK.")
+        return None
+
     def _build_history_path(self, session: Any) -> str | None:
         """Disable stock's single-ledger history hook.
 
@@ -161,6 +171,9 @@ class FlashBashTool(BashTool):
     async def invoke(self, inputs: Dict[str, Any], **kwargs: Any) -> ToolOutput:
         hardened = self._hardened_inputs(inputs)
         parsed = self._parse_inputs(hardened)
+        error = self._background_unavailable(parsed)
+        if error is not None:
+            return error
         record_history = self._history_recording_enabled(parsed)
         if record_history:
             await self._record_rm_targets(parsed.command)
@@ -175,6 +188,10 @@ class FlashBashTool(BashTool):
         """Stream variant that also hardens PATH and annotates the final chunk."""
         hardened = self._hardened_inputs(inputs)
         parsed = self._parse_inputs(hardened)
+        error = self._background_unavailable(parsed)
+        if error is not None:
+            yield error
+            return
         record_history = self._history_recording_enabled(parsed)
         if record_history:
             await self._record_rm_targets(parsed.command)

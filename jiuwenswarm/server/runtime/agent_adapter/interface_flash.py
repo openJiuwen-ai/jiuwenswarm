@@ -130,6 +130,7 @@ from jiuwenswarm.agents.harness.flash import (
     SlimSkillToolkit,
     SlimSysOperationRail,
 )
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.config import (
     coerce_config_bool,
     get_evolution_review_trigger_enabled,
@@ -438,6 +439,51 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         self._flash_context_rail_lock = asyncio.Lock()
         self._flash_evolution_rail_lock = asyncio.Lock()
         self._flash_context_agent_sysop = None
+        self.background_host = None
+
+    @property
+    def background_sdk(self):
+        return self._instance
+
+    def has_pending_interaction(self) -> bool:
+        return bool(self._read_session_interrupt_state())
+
+    def has_background_work(self):
+        if self._is_session_scoped_adapter:
+            return self.background_host is not None and self.background_host.pinned
+        return any(child.has_background_work() for child in self._session_adapters.values())
+
+    async def process_interrupt(self, request):
+        host = self.background_host
+        stopping = (request.params or {}).get("intent", "cancel") in ("cancel", "supplement")
+        turn = host.attached_id if host and stopping else None
+        response = await super().process_interrupt(request)
+        if turn and response.ok:
+            host.interrupted(turn)
+        return response
+
+    async def stop_background_sessions(self):
+        children = [self] if self._is_session_scoped_adapter else list(self._session_adapters.values())
+        for child in children:
+            host = getattr(child, "background_host", None)
+            if host is not None:
+                try:
+                    await child.stop_interaction()
+                except Exception:
+                    logger.exception("Failed to stop Flash background session %s", host.session_id)
+
+    def background_host_for_session(self, session_id):
+        child = self if self._is_session_scoped_adapter else self._get_cached_session_adapter(session_id)
+        host = getattr(child, "background_host", None)
+        return host if host is not None and host.session_id == session_id else None
+
+    async def stop_interaction(self):
+        host = getattr(self, "background_host", None)
+        # Relay treats the closed signal as confirmation that the tasks have stopped.
+        await super().stop_interaction()
+        if host is not None:
+            await host.close()
+            self.background_host = None
 
     @contextmanager
     def _prepare_flash_startup(self, request=None):
@@ -463,9 +509,30 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     async def process_message_stream_impl(self, request, inputs):
         with self._prepare_flash_startup(request):
+            if self._is_session_scoped_adapter:
+                from jiuwenswarm.server.runtime.agent_adapter.background_tools import FlashBackgroundHost
+                await FlashBackgroundHost.bind(self, request)
+            host = getattr(self, "background_host", None)
+            if host and request.req_method != ReqMethod.BACKGROUND_TURN_ATTACH:
+                inputs = dict(inputs)
+                admitted = host.admits_request(request)
+                inputs["_background_tools_admitted"] = admitted
+                inputs.pop("_background_resume_sources", None)
+                inputs.pop("_background_origin_invocation", None)
+                if admitted:
+                    inputs["_background_origin_invocation"] = (request.params or {}).get("invocation_id")
+                    if request.background_turn_id:
+                        inputs["_background_resume_sources"] = host.resume_sources()
             stream = super().process_message_stream_impl(request, inputs)
             try:
                 async for chunk in stream:
+                    payload = chunk.payload or {}
+                    if host and payload.get("event_type") == "chat.background_tool_notification":
+                        if request.background_turn_id:
+                            host.record_notices(request.request_id, payload)
+                        elif host.matches(request):
+                            invocation = (request.params or {}).get("invocation_id")
+                            host.remember_in_turn(request.request_id, payload, invocation)
                     yield chunk
             finally:
                 await stream.aclose()

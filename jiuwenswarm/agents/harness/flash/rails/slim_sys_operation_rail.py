@@ -64,6 +64,11 @@ class SlimSysOperationRail(SysOperationRail):
                 enable_image_multimodal=_image_multimodal_resolver(),
             ),
         )
+
+        def background_host():
+            return getattr(agent, "flash_background_host", None)
+
+        read_tool.background_host = background_host
         write_tool = WriteFileTool(self.sys_operation, lang, agent_id)
         edit_tool = FlashEditFileTool(self.sys_operation, lang, agent_id)
         glob_tool = FlashGlobTool(self.sys_operation, lang, agent_id)
@@ -74,6 +79,17 @@ class SlimSysOperationRail(SysOperationRail):
             agent_id=agent_id,
             deny_patterns=self._bash_deny_patterns,
         )
+        policy = getattr(bash_tool.card, "background", None)
+
+        def background_unsupported():
+            return getattr(agent, "flash_background_unsupported", False) is True
+
+        bash_tool.background_unsupported = background_unsupported
+        if policy is not None:
+            from jiuwenswarm.common.config import get_config
+            threshold = (get_config().get("flash") or {}).get("auto_background_after_ms")
+            if isinstance(threshold, int) and not isinstance(threshold, bool) and threshold > 0:
+                policy.auto_background_after_ms = threshold
 
         if self._read_only:
             self.tools = [read_tool, glob_tool, grep_tool, bash_tool]

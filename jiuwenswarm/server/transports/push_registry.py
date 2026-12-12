@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -194,6 +195,22 @@ class PushRegistry:
 
     def subscriber_count(self) -> int:
         return len(self._subscribers)
+
+    def sender_for_connection(self, connection_id: str):
+        """Return a sender bound to this WS subscription, including its lifetime."""
+        key = f"{WS_PUSH_SUBSCRIBER_ID_PREFIX}:{connection_id}"
+        subscriber = self._subscribers.get(key)
+        if subscriber is None:
+            return None
+        target = weakref.ref(subscriber)
+
+        async def send(wire: dict[str, Any]) -> bool:
+            current = target()
+            if current is None or self._subscribers.get(key) is not current or not current.matches(wire):
+                return False
+            return await current.sink.send_wire(wire)
+
+        return send
 
     def reverse_rpc_ready(self) -> bool:
         owner_id = self._reverse_rpc_owner_id

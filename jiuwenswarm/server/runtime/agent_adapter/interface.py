@@ -1376,7 +1376,13 @@ class JiuWenSwarm:
             return {"sessions_root": self._sessions_dir}
         return {}
 
+    def append_session_history_record(self, **kwargs: Any) -> None:
+        self._append_history_record(**kwargs)
+
     def _append_history_record(self, *, request: Any | None = None, **kwargs: Any) -> None:
+        turn_id = getattr(request, "background_turn_id", None)
+        if turn_id and kwargs.get("role") == "assistant":
+            kwargs["extra"] = {**(kwargs.get("extra") or {}), "background_turn_id": turn_id}
         if kwargs.get("sessions_root") is None:
             enterprise_root = self._history_kwargs().get("sessions_root")
             if enterprise_root is not None:
@@ -1904,6 +1910,9 @@ class JiuWenSwarm:
 
         Session managers that predate task tracking simply report idle.
         """
+        pinned = getattr(getattr(self, "_adapter", None), "has_background_work", None)
+        if callable(pinned) and pinned() is True:
+            return True
         checker = getattr(self._session_manager, "has_active_tasks", None)
         if not callable(checker):
             return False
@@ -2971,6 +2980,15 @@ class JiuWenSwarm:
         plan_language = str(params.get("plan_language") or "").strip().lower()
         return plan_language in {"cn", "en"}
 
+    def background_host_for_session(self, session_id: str):
+        lookup = getattr(self._adapter, "background_host_for_session", None)
+        return lookup(session_id) if callable(lookup) else None
+
+    async def stop_background_sessions(self) -> None:
+        stop = getattr(self._adapter, "stop_background_sessions", None)
+        if callable(stop):
+            await stop()
+
     def owns_steering_request(self, request: AgentRequest) -> bool:
         check = getattr(self._adapter, "owns_steering_request", None)
         return callable(check) and check(request)
@@ -3450,7 +3468,27 @@ class JiuWenSwarm:
         finally:
             self._reset_tenant_request_context(tenant_tokens, mem_token)
 
-    async def process_message_stream(
+    def process_message_stream(self, request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        stream = self._process_message_stream(request)
+        if (request.params or {}).get("background_tool_host") and request.channel_id == "officeclaw":
+            from jiuwenswarm.server.runtime.agent_adapter.background_tools import is_background_answer
+            if is_background_answer(request):
+                host = self.background_host_for_session(request.session_id)
+                if host is None or not host.owns_resume(request):
+                    return self._stale_background_answer(request)
+                request.background_turn_id = host.candidate
+                return host.observe_resume(request, stream)
+        return stream
+
+    @staticmethod
+    async def _stale_background_answer(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        yield AgentResponseChunk(
+            request_id=request.request_id, channel_id=request.channel_id,
+            payload={"event_type": "chat.error", "error": "Background question is no longer pending"},
+            is_complete=True,
+        )
+
+    async def _process_message_stream(
             self, request: AgentRequest
     ) -> AsyncIterator[AgentResponseChunk]:
         """处理流式请求.
@@ -3650,7 +3688,7 @@ class JiuWenSwarm:
                 type(hook_adapter).__name__,
                 "None" if _adapter_instance is None else "bound",
             )
-            if stream_permission_key is None:
+            if stream_permission_key is None and request.req_method != ReqMethod.BACKGROUND_TURN_ATTACH:
                 # ask_user/HITL 应答（P2 协议化）：进 prepare hooks 前先过状态机
                 # 终态守卫（与 unary 路径对称）——会话已 cancel/supplement 或死卡
                 # 应答直接拒绝，不触发 runtime 重放。

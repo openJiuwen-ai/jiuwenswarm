@@ -28,6 +28,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from openjiuwen.core.common.exception.codes import StatusCode
+from openjiuwen.core.session import get_current_session
 from openjiuwen.harness.tools.base_tool import ToolOutput
 from openjiuwen.harness.tools.filesystem import (
     ReadFileTool,
@@ -511,6 +512,19 @@ class FlashReadFileTool(ReadFileTool):
     # ------------------------------------------------------------------
 
     async def invoke(self, inputs: Dict[str, Any], **kwargs) -> ToolOutput:
+        resolver = getattr(self, "background_host", None)
+        host = resolver() if resolver else None
+        if host is not None:
+            session = kwargs.get("session") or get_current_session()
+            sid = session.get_session_id() if session is not None else ""
+            try:
+                inputs = dict(inputs)
+                if isinstance(inputs.get("file_path"), str):
+                    inputs["file_path"] = host.resolve_read(inputs["file_path"], sid)
+                if isinstance(inputs.get("file_paths"), list):
+                    inputs["file_paths"] = [host.resolve_read(str(p), sid) for p in inputs["file_paths"]]
+            except (OSError, ValueError) as exc:
+                return ToolOutput(success=False, error=str(exc))
         file_paths = inputs.get("file_paths")
 
         if file_paths and isinstance(file_paths, list):

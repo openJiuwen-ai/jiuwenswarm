@@ -2106,6 +2106,8 @@ modes:
 #   enabled: false（默认）— 普通对话走 DeepAdapter（全量 rail + task loop）。
 #   enabled: true        — 普通对话注入 flash，走 FlashAdapter facade。
 flash:
+  # 毫秒。null 仅响应显式后台请求，正整数允许慢命令自动转后台。
+  auto_background_after_ms: null
   # 沙箱启动时注入；缺省关闭，配置加载后为布尔值。
   enabled: ${JIUWENSWARM_FLASH_ENABLED:-false}
   # 必须在模板声明：启动清理及配置合并会删除模板中不存在的字段。
