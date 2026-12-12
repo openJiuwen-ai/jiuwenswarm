@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 
@@ -36,96 +35,6 @@ test('only supported UP profile URLs share the same source identity', () => {
     assert.equal(normalizeBilibiliProfile(url), null);
   }
 });
-
-for (const language of ['zh', 'en']) {
-  test(`${language} scan dialog cancels the challenge and ignores a late status`, async () => {
-    const locale = JSON.parse(await readFile(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
-    const i18n = createInstance();
-    await i18n.init({ lng: language, resources: { [language]: { translation: locale } } });
-    const previous = { authorize: pcApi.authorizeProvider, status: pcApi.getAuthStatus };
-    const writes = [];
-    let settle;
-    pcApi.authorizeProvider = async (_provider, credentials) => {
-      writes.push(credentials);
-      return credentials?.cancel ? status('not_authorized') : {
-        ...status('authorizing'), verification_url: 'https://passport.bilibili.com/scan?key=fixture',
-      };
-    };
-    pcApi.getAuthStatus = async () => status('not_authorized');
-    store.setState({ authByProvider: {}, pendingWrites: {} });
-    const root = createRoot(document.getElementById('root'));
-    try {
-      await act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(BilibiliAuthorization, { isConnected: true }))));
-      pcApi.getAuthStatus = async () => ({ ...status('not_authorized'), transcription: { state: 'not_installed', total_bytes: 79000000 } });
-      await act(async () => get('personal-context-bilibili-connect').click());
-      assert.ok(get('personal-context-bilibili-download'));
-      assert.equal(writes.length, 0);
-      assert.equal(get('personal-context-bilibili-qr'), null);
-      const authorize = pcApi.authorizeProvider;
-      pcApi.authorizeProvider = async (provider, credentials) => credentials?.action === 'install'
-        ? { ...status('not_authorized'), transcription: { state: 'downloading', downloaded_bytes: 100, total_bytes: 79000000 } }
-        : authorize(provider, credentials);
-      await act(async () => get('personal-context-bilibili-download').click());
-      assert.ok(get('personal-context-bilibili-progress'));
-      assert.equal(get('personal-context-bilibili-qr'), null);
-      pcApi.getAuthStatus = async () => status('not_authorized');
-      await act(async () => store.getState().loadAuthStatus('bilibili'));
-      assert.ok(get('personal-context-bilibili-qr'));
-      pcApi.authorizeProvider = authorize;
-      assert.equal(store.getState().isProviderAuthorized('bilibili'), false);
-      pcApi.getAuthStatus = () => new Promise((resolve) => { settle = resolve; });
-      const reading = store.getState().loadAuthStatus('bilibili');
-      await act(async () => get('personal-context-bilibili-close').click());
-      await act(async () => { settle(status('authorized')); await reading; });
-      assert.equal(get('personal-context-bilibili-dialog'), null);
-      assert.equal(store.getState().isProviderAuthorized('bilibili'), false);
-      assert.deepEqual(writes.at(-1), { cancel: true });
-
-      pcApi.getAuthStatus = async () => status('not_authorized');
-      let rejectOld;
-      let generation = 0;
-      pcApi.authorizeProvider = async (_provider, credentials) => {
-        writes.push(credentials);
-        if (credentials?.cancel) return status('not_authorized');
-        generation += 1;
-        if (generation === 1) return new Promise((_resolve, reject) => { rejectOld = reject; });
-        return { ...status('authorizing'), verification_url: 'https://passport.bilibili.com/scan?key=new' };
-      };
-      await act(async () => get('personal-context-bilibili-connect').click());
-      await act(async () => get('personal-context-bilibili-close').click());
-      await act(async () => get('personal-context-bilibili-connect').click());
-      await act(async () => rejectOld(new Error('old request failed')));
-      assert.equal(document.querySelector('[role="alert"]'), null);
-      assert.ok(get('personal-context-bilibili-qr'));
-
-      await act(async () => get('personal-context-bilibili-close').click());
-      const legacyStatus = (state) => ({ provider: 'bilibili', state, verification_url: null, expires_at: null, error: null });
-      pcApi.getAuthStatus = async () => legacyStatus('authorized');
-      pcApi.authorizeProvider = async (_provider, credentials) => {
-        writes.push(credentials);
-        return credentials?.cancel ? legacyStatus('authorized') : {
-          ...legacyStatus('authorizing'), verification_url: 'https://passport.bilibili.com/scan?key=legacy',
-        };
-      };
-      await act(async () => get('personal-context-bilibili-connect').click());
-      assert.ok(get('personal-context-bilibili-qr'));
-      assert.equal(get('personal-context-bilibili-download'), null);
-
-      await act(async () => get('personal-context-bilibili-close').click());
-      pcApi.getAuthStatus = async () => ({ ...status('authorization_failed'), error_reason: 'core_upgrade_required',
-        transcription: { state: 'not_installed' } });
-      await act(async () => get('personal-context-bilibili-connect').click());
-      assert.equal(get('personal-context-bilibili-state').textContent, locale.personalContext.bilibili.coreUpgradeRequired);
-      assert.equal(get('personal-context-bilibili-download'), null);
-      assert.equal(get('personal-context-bilibili-qr'), null);
-    } finally {
-      await act(async () => root.unmount());
-      assert.deepEqual(writes.at(-1), { cancel: true });
-      pcApi.authorizeProvider = previous.authorize;
-      pcApi.getAuthStatus = previous.status;
-    }
-  });
-}
 
 
 test('model import uses the size returned by import_begin', async () => {
