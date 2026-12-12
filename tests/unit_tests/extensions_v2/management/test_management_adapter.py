@@ -21,6 +21,7 @@ from openjiuwen.core.extension import (
     Manifest,
     PackageInstallState,
 )
+from openjiuwen.core.extension.manifest import PackageDependency
 from openjiuwen.core.extension.management import QueryResult, context_for
 
 from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
@@ -2065,6 +2066,37 @@ async def test_reconcile_drops_an_agentserver_report_row_without_a_copy(
     assert response.ok
     state = (await service.read_packages(package_id)).get(package_id)
     assert state is not None and state.active_version == "1.2.1"
+
+
+async def test_prune_missing_report_rows_with_requires_does_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """prune_missing_report_rows 构造 Manifest（requires 非空）不抛 NameError。
+
+    回归：registry.py:599 的 PackageDependency 曾未导入——requires 非空时该
+    路径必抛 NameError；既有用例的 requires 为空 tuple，无法触达该行。
+    """
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    dep = write_package(tmp_path / "dep", package_id="test.dep", version="1.0.0")
+    app = write_package(
+        tmp_path / "app",
+        package_id="webui.requires-demo",
+        version="1.2.1",
+        requires=(("test.dep", ">=1.0.0"),),
+    )
+    reports = await manager.install([dep, app])
+    assert [r.status for r in reports] == ["SUCCESS", "SUCCESS"]
+    service = context_for(manager._bus).install_report
+    assert (await service.read_packages("webui.requires-demo"))[
+        "webui.requires-demo"
+    ].active_version == "1.2.1"
+    # 手工删除 app 的安装目录（保留依赖包），使其 report 行成为 missing copy
+    rmtree(manager.install_dir / "webui.requires-demo")
+
+    await manager.prune_missing_report_rows()
+
+    assert await service.read_packages("webui.requires-demo") == {}
 
 
 async def test_reconcile_failure_does_not_block_the_install(
