@@ -3,6 +3,7 @@
 
 from jiuwenswarm.common.i18n.translate import (
     detect_query_language,
+    instruction_span_for_detection,
     normalize_preferred_language,
     register_runtime_language_provider,
     resolved_runtime_language,
@@ -14,6 +15,7 @@ from jiuwenswarm.common.i18n.translate import (
 
 __all__ = (
     "detect_query_language",
+    "instruction_span_for_detection",
     "normalize_preferred_language",
     "register_runtime_language_provider",
     "resolved_runtime_language",

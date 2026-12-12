@@ -1,8 +1,9 @@
 """Regression tests for the Output Language rules.
 
 Pins that reply language follows ``preferred_response_language`` when it is
-not ``auto``, and matches this turn's ``content`` when the field is ``auto``
-or omitted — not the UI ``preferred_language``.
+``zh`` / ``en``, and uses this turn's user instruction language when the field
+is ``auto`` or omitted — not the UI ``preferred_language``, and not quoted /
+analyzed material.
 
 Also pins that reasoning need not match the final reply language, and the
 normalization behaviour of the section builders so that raw settings such as
@@ -24,10 +25,16 @@ OLD_CN_MATCH = (
 OLD_EN_MATCH = (
     "`match` or a missing field for the same language as this turn's `content`"
 )
-NEW_CN_HARD = "非 `auto` 时用该语种，不要跟随 `content`"
-NEW_CN_FOLLOW = "为 `auto` 或未提供该字段时跟随 `content`"
-NEW_EN_HARD = "when it is not `auto`, use that language and do not follow `content`"
-NEW_EN_FOLLOW = "when it is `auto` or a missing field, follow `content`"
+OLD_CN_FOLLOW_CONTENT = "为 `auto` 或未提供该字段时跟随 `content`"
+OLD_EN_FOLLOW_CONTENT = "when it is `auto` or a missing field, follow `content`"
+NEW_CN_HARD = "为 `zh` / `en` 时用该语种，不要跟随 `content`"
+NEW_CN_ABSENT = "字段缺省等同于 `auto`"
+NEW_CN_FOLLOW = "本轮用户指令的语言"
+NEW_CN_MATERIAL = "材料不决定回复语言"
+NEW_EN_HARD = "For `zh` / `en`, use that language and do not follow `content`"
+NEW_EN_ABSENT = "an absent field means `auto`"
+NEW_EN_FOLLOW = "language of the user's instruction on this turn"
+NEW_EN_MATERIAL = "does not set the reply language"
 CN_THINKING_RULE = "思考与推理不必与最终回复使用同一语言。"
 EN_THINKING_RULE = "Reasoning need not use the same language as the final reply."
 OLD_CN_THINKING = (
@@ -51,9 +58,12 @@ def test_zh_output_rules_follow_envelope_auto():
     assert "`en` 用英文" in text
     assert "`zh` 用简体中文" in text
     assert NEW_CN_HARD in text
+    assert NEW_CN_ABSENT in text
     assert NEW_CN_FOLLOW in text
+    assert NEW_CN_MATERIAL in text
     assert OLD_CN_MATCH not in text
     assert OLD_CN_FALLBACK not in text
+    assert OLD_CN_FOLLOW_CONTENT not in text
     assert CN_THINKING_RULE in text
     assert OLD_CN_THINKING not in text
     assert "## 思考 / 推理语言" not in text
@@ -69,9 +79,12 @@ def test_en_output_rules_follow_envelope_auto():
     assert "`en` for English" in text
     assert "`zh` for Simplified Chinese" in text
     assert NEW_EN_HARD in text
+    assert NEW_EN_ABSENT in text
     assert NEW_EN_FOLLOW in text
+    assert NEW_EN_MATERIAL in text
     assert OLD_EN_MATCH not in text
     assert OLD_EN_FALLBACK not in text
+    assert OLD_EN_FOLLOW_CONTENT not in text
     assert EN_THINKING_RULE in text
     assert OLD_EN_THINKING not in text
     assert "## Reasoning / Thinking Language" not in text
