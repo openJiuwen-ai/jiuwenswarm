@@ -262,6 +262,9 @@ class RuntimeSupervisor:
         self._automatic_recovery_task: asyncio.Task[None] | None = None
         self._closing = False
         self._retryable_failure = False
+        # 上一轮自动恢复是否卡在"旧 Worker 退出未确认"：这是清理栅栏，
+        # 不是一次重启尝试，不能消耗重启预算
+        self._recovery_retirement_pending = False
         self._restart_count = 0
         self._recovery_attempts = 0
         self._post_ready_crashes: deque[float] = deque()
@@ -587,6 +590,7 @@ class RuntimeSupervisor:
         runtime stuck behind the sticky FAILED gate. Those automatic attempts
         are bounded per FAILED episode; the operator reload path is not.
         """
+        self._recovery_retirement_pending = False
         if self._stopping or self._closing:
             return False
         state = self._readiness.state
@@ -627,6 +631,9 @@ class RuntimeSupervisor:
             # supervise loop cannot reattach to the dying Worker socket.
             async with self._session_lock:
                 if not await self._terminate_failed_worker():
+                    # 旧 Worker 仍可能存活：替换会把 IPC 让给两个进程，
+                    # 只能保留栅栏继续重试退出观察，不能算作一次重启
+                    self._recovery_retirement_pending = True
                     return False
                 if self._stopping or self._closing or self._readiness.state is ReadinessState.DRAINING:
                     return False
@@ -2345,10 +2352,18 @@ class RuntimeSupervisor:
                 self._readiness.mark_runtime_warming()
             self._readiness.note_warmup_retry(reason or "runtime warming")
         elif state == ReadinessState.FAILED.value:
-            self._fatal = True
-            self._fatal_reason = reason or "runtime worker failed"
+            # A Worker-reported FAILED differs from a spawn/startup failure:
+            # the Worker process stays resident on its IPC socket and never
+            # retries on its own, so leaving the state sticky would keep the
+            # IPC endpoint occupied until a full Front restart. Route it
+            # through the retryable-failure path — automatic recovery shuts
+            # down the failed resident before restarting (the same semantics
+            # recover_from_failed applies to reload-triggered retries). Pure
+            # config failures still recover on a user-triggered reload.
             self._registry.mark_ready("primary", ready=False)
-            self._readiness.mark_failed(self._fatal_reason)
+            # Record the failed worker generation once for trace consumers; the
+            # generation is terminal even though automatic recovery will start
+            # a replacement below.
             key = (
                 self._worker_pid,
                 self._worker_instance,
@@ -2363,6 +2378,7 @@ class RuntimeSupervisor:
                     outcome="error",
                     reason_code="worker_reported_failed",
                 )
+            self._mark_retryable_failure(reason or "runtime worker failed")
         self._readiness.note_runtime_progress(
             runtime_phase=message.get("runtime_phase"),
             capability_readiness=message.get("capability_readiness"),
@@ -2409,24 +2425,51 @@ class RuntimeSupervisor:
         if self._max_restarts <= 0 or self._stopping or self._closing:
             return
         if task is None or task.done():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                # Sync callers (unit tests, pre-loop bootstrap) have no loop to
+                # schedule on; the failure state above is already published.
+                return
             self._automatic_recovery_task = asyncio.create_task(
                 self._recover_after_backoff(), name="runtime-automatic-recovery"
             )
 
     async def _recover_after_backoff(self) -> None:
         delay = _RECOVERY_BACKOFF_INITIAL
+        attempts = 0
         while not self._stopping and not self._closing:
             delay = max(delay, self._crash_retry_at - time.monotonic())
             logger.warning("[Supervisor] runtime recovery pending; retrying in %.1fs", delay)
             await asyncio.sleep(delay)
             if self._stopping or self._closing or self._readiness.state is not ReadinessState.FAILED:
                 return
+            self._recovery_retirement_pending = False
             try:
                 if await self.recover_from_failed():
                     return
             except Exception:  # noqa: BLE001
                 logger.exception("[Supervisor] automatic runtime recovery failed")
             if not self._retryable_failure:
+                return
+            if self._recovery_retirement_pending:
+                # 旧 Worker 退出未确认：继续按退避重试清理，不替换、不消耗
+                # 重启预算。仍在运行的 Worker 不能被新进程顶替。
+                delay = min(_RECOVERY_BACKOFF_MAX, delay * 2)
+                continue
+            # recover_from_failed() resets _restart_count for the replacement
+            # Worker, so the bounded restart budget would never stop this loop.
+            # Keep a local attempt count: a permanent failure (bad config,
+            # missing model files) must stop churning and stay FAILED until an
+            # operator-triggered reload.
+            attempts += 1
+            if attempts >= self._max_restarts:
+                logger.warning(
+                    "[Supervisor] automatic recovery budget exhausted after %s attempt(s); "
+                    "leaving runtime FAILED: %s",
+                    attempts,
+                    self._fatal_reason or "unknown failure",
+                )
                 return
             delay = min(_RECOVERY_BACKOFF_MAX, delay * 2)
 
