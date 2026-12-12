@@ -29,7 +29,7 @@ import os
 import stat
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Final
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -202,6 +202,66 @@ def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
             return None
         return candidate_resolved
     return (base / candidate).resolve(strict=False)
+
+
+#: Windows 文件系统不允许的字符：与 ``hub_install._WINDOWS_INVALID_CHARS`` 同一套，
+#: ``agent_gateway`` 的 ``_UNSAFE_FILENAME_CHARS`` 额外把 ``\\x7f``（DEL）也视为不安全。
+#: 其中 ``:`` 不只是"非法字符"，它在 Win32 里会改变解析目标：``report.txt:evil`` 写到
+#: ``report.txt`` 的备用数据流（ADS）上，资源管理器看不见但内容确实落到了别的对象上。
+_WINDOWS_INVALID_CHARS: Final[frozenset[str]] = frozenset('<>:"|?*')
+
+
+#: Windows 保留设备名：Win32 打开 ``NUL``/``CON``/``COM1`` 这类名字会指向设备而非文件。
+#: 名单取仓内既有三处的并集（``app_market.hub_install`` 与 ``agent_gateway`` 不含
+#: ``CLOCK$``，``common.projectless_workspace`` 含）。判定与 ``hub_install._windows_unsafe_segment``
+#: 一致：只取**第一个点之前**的整段比对，因为 Win32 就是这么解析的，``NUL.tar.gz`` 同样
+#: 落在 NUL 设备上；``agent_gateway.attachment_safety._sanitize_name`` 只取
+#: ``Path(name).stem``（仅去掉最后一个扩展点），属该处的漏判，此处不跟随（单向收紧）。
+_WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
+    {"con", "prn", "aux", "nul", "clock$"}
+    | {f"com{index}" for index in range(1, 10)}
+    | {f"lpt{index}" for index in range(1, 10)}
+)
+
+
+def _is_plain_basename(name: str) -> bool:
+    """判断 *name* 是否只能表示某个目录内的单个文件（不含任何目录段）。
+
+    ``im.file_persist`` 的 filename 直接来自外部 IM 平台，而 ``atomic_write_unique``
+    会 ``mkdir(parents=True)`` 把缺失的父目录补出来，因此带目录段的名字
+    （``../../x``、``/etc/x``、``C:\\x``）会稳定写到下载目录之外。
+    这里选择拒绝而不是静默取 ``Path(name).name``：Gateway 侧仍按原始 filename
+    记账，改写会让返回元数据与真实落盘名不一致。
+
+    Windows 语义用 ``PureWindowsPath`` 与 Windows 非法字符表判定，使 Linux 部署也拒掉在
+    Windows 部署上会出错的名字：``C:x`` 相对 C 盘当前目录解析，UNC 名自带 server 段，
+    ``report.txt:evil`` 写到 ``report.txt`` 的备用数据流上。控制字符与 ``:`` 一并拒掉，
+    NUL 还顺带避开 ``os.open`` 抛的、未被 ``except OSError`` 覆盖的 ``ValueError``。
+    保留设备名与尾部点/空格同样按 Windows 真实语义拒绝：前者落盘时解析到设备（按
+    第一个扩展点之前的整段判定，``NUL.tar.gz`` 也算），后者被 Win32 剥掉后会让
+    ``name`` 与磁盘上的真实文件名不一致。
+    """
+    if not name or any(char in name for char in ("/", "\\")):
+        return False
+    # Windows 不允许的字符（控制字符、DEL 与 <>:"|?*）。``:`` 不只是非法字符，它会让
+    # Win32 改判解析目标：单字母前缀是盘符，其余形式（report.txt:evil）指向备用数据流。
+    if any(char in _WINDOWS_INVALID_CHARS or ord(char) < 32 or char == "\x7f" for char in name):
+        return False
+    if name in {os.curdir, os.pardir}:
+        return False
+    # 纵深防御：字符规则已覆盖盘符与 UNC 的写法，这里仍按 PureWindowsPath 显式判一次，
+    # 避免日后放宽字符表时静默丢掉这层保护。
+    windows_name = PureWindowsPath(name)
+    if windows_name.drive or windows_name.is_absolute():
+        return False
+    # Win32 只用第一个扩展点之前的整段比对设备名，且会剥掉该段尾部的点与空格，
+    # 所以 NUL.tar.gz 与 "NUL .txt" 都落在 NUL 设备上；不能用 Path().stem（只去掉
+    # 最后一个扩展点），否则多段扩展名直接绕过。
+    if name.split(".", 1)[0].rstrip(". ").casefold() in _WINDOWS_RESERVED_NAMES:
+        return False
+    # 名字尾部不能是点或空格：Win32 会静默剥掉它们，导致返回 name 与磁盘名不一致。
+    # 调用方已 strip() 过首尾空格，这里一并判是让谓词自身完整，便于别处复用。
+    return name == name.rstrip(" .")
 
 
 class WorkspaceFileAdapter(GatewayAdapter):
@@ -597,6 +657,12 @@ class WorkspaceFileAdapter(GatewayAdapter):
         filename = str(params.get("filename") or "").strip()
         if not filename:
             return build_error_response(request, "filename is required", code="BAD_REQUEST")
+        if not _is_plain_basename(filename):
+            # 外部可控文件名的目录段会让下载目录被穿越（issue #7615），与
+            # file.upload_chunk 对 target_rel_path 的口径一致：直接 BAD_REQUEST。
+            return build_error_response(
+                request, "invalid filename: must be a single path component", code="BAD_REQUEST"
+            )
         raw_data = params.get("data")
         if not isinstance(raw_data, str) or not raw_data:
             return build_error_response(request, "data (base64) is required", code="BAD_REQUEST")
