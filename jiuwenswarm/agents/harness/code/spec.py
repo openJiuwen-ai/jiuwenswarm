@@ -42,6 +42,7 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
     is_subagent_runtime_enabled,
 )
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
 from jiuwenswarm.common.tool_ownership import register_tool
 from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
@@ -275,6 +276,10 @@ def convert_code_config_to_deep_agent_spec(
     channel_id: str | None = None,
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
     """Convert one resolved ``config.yaml`` snapshot into a standard spec."""
+    # 本函数构造的 DeepAgentSpec 固定 restrict_to_sandbox=True，SDK 随后创建
+    # LOCAL SysOperation；加固版 shell 绑定在构造入口安装，不依赖模块导入
+    # 顺序（检视意见：加固不得依赖导入副作用）。
+    install_local_shell_sandbox_guard()
     register_code_spec_providers()
     config_snapshot = deepcopy(config_base)
     react_snapshot = deepcopy(react_config)
