@@ -38,6 +38,7 @@ import {
   SKILLS_FETCH_TIMEOUT_REFRESH_MS,
   SKILLS_FETCH_TIMEOUT_NORMAL_MS,
   canUploadLocalSkill,
+  canPublishSkill,
   coerceStringList,
   getSourceLabel,
   isAdminManagedSkill,
@@ -244,6 +245,10 @@ export function SkillPanel({
   const canUploadSkill = canUploadLocalSkill(
     enterpriseEdition,
     enterpriseContext?.selected?.allow_local_skill_upload,
+  );
+  const allowSkillPublish = canPublishSkill(
+    enterpriseEdition,
+    enterpriseContext?.selected?.allow_skill_publish,
   );
   const [activeTab, setActiveTab] = useState<'my' | 'marketplace' | 'graph'>('marketplace');
   const [marketplaceSubView, setMarketplaceSubView] = useState<MarketplaceSubView>('list');
@@ -2224,6 +2229,7 @@ export function SkillPanel({
       {selectedSkill ? (
         <SkillDetailView
           mode="installed"
+          allowSkillPublish={allowSkillPublish}
           selectedSkill={selectedSkill}
           detailState={detailState}
           detailContent={detailContent}

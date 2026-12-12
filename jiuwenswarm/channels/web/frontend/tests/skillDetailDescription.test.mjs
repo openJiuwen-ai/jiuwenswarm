@@ -105,5 +105,73 @@ test('installed skill basic info keeps description line breaks', async () => {
   const basicInfo = document.querySelector('[data-testid="skill-panel-my-detail-basic-info"]');
   const description = basicInfo?.querySelector('.whitespace-pre-line');
   assert.equal(description?.textContent, '第一段说明\n第二段说明');
-  root.unmount();
+  await act(async () => root.unmount());
+});
+
+function detailProps(overrides = {}) {
+  return {
+    mode: 'installed',
+    detailState: 'success',
+    installedSkillMap: new Map(),
+    selectedSkill: skill,
+    detailContent: '',
+    detailTab: 'content',
+    setDetailTab: noop,
+    detailMenuOpen: false,
+    setDetailMenuOpen: noop,
+    actionTarget: null,
+    skillVersions: [],
+    skillVersionsDefault: null,
+    versionsLoadState: 'success',
+    onFetchSkillDetail: noop,
+    filesLoadState: 'idle',
+    filePreviewPath: null,
+    filePreviewStatus: 'idle',
+    previewTreeNodes: [],
+    filePreview: null,
+    onSelectSkillFile: noop,
+    onFetchSkillFiles: noop,
+    evolutionMessage: null,
+    evolutionMessageType: null,
+    evolutionFormatError: null,
+    evolutionListState: 'idle',
+    sortedEvolutionEntries: [],
+    onEvolutionContentChange: noop,
+    onEvolutionDeleteEntry: noop,
+    rebuildLoading: false,
+    onRebuild: noop,
+    setSynthesizeTooltip: noop,
+    onBack: noop,
+    onEditSkill: noop,
+    onUninstall: noop,
+    onToggleSkillDisabled: noop,
+    onGoToChat: noop,
+    onOpenPackMember: noop,
+    ...overrides,
+  };
+}
+
+async function renderDetail(overrides) {
+  const root = createRoot(document.getElementById('root'));
+  await act(async () => {
+    root.render(React.createElement(SkillDetailView, detailProps(overrides)));
+  });
+  return root;
+}
+
+test('enterprise publish button follows the selected Agent template flag', async () => {
+  dom.window.__JIUWENSWARM_EDITION__ = 'enterprise';
+
+  const disabledRoot = await renderDetail({ allowSkillPublish: false });
+  assert.equal(document.querySelector('[data-testid="skill-panel-my-detail-publish-btn"]'), null);
+  await act(async () => disabledRoot.unmount());
+
+  const enabledRoot = await renderDetail({ allowSkillPublish: true });
+  assert.notEqual(document.querySelector('[data-testid="skill-panel-my-detail-publish-btn"]'), null);
+  await act(async () => enabledRoot.unmount());
+
+  dom.window.__JIUWENSWARM_EDITION__ = 'personal';
+  const personalRoot = await renderDetail({});
+  assert.notEqual(document.querySelector('[data-testid="skill-panel-my-detail-publish-btn"]'), null);
+  await act(async () => personalRoot.unmount());
 });
