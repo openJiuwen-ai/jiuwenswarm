@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ToolActionIcon } from '../ChatPanel/ToolActionIcon';
+import { AutoReviewerDetails } from '../ChatPanel/AutoReviewerStatus';
+import { formatToolArguments } from '../../utils';
+import { memberToolReview } from '../../features/teamMemberToolEvents';
+import { resolveExecutionStatus } from '../../stores/toolResultLifecycle';
 import { getToolIconKey } from '../ChatPanel/toolCategory';
 import {
   Chevron,
@@ -41,17 +45,21 @@ function buildProcessDetailRows(item: ProcessItem, t: Translate): ProcessDetailR
       [t('team.process.fields.tool'), item.execution?.tool_name || '-'],
     ];
 
-    // 如果有配对的结果，显示调用参数和结果
+    const args = item.execution?.tool_arguments;
+    const hasArgs = item.kind === 'tool_call' && args && typeof args === 'object' && Object.keys(args).length > 0;
+    if (hasArgs) {
+      rows.push([t('chatUi.toolResult.arguments'), formatToolArguments(args as Record<string, unknown>)]);
+    }
+    const content = item.execution?.content;
+    if (content && !hasArgs) {
+      rows.push([t(item.linkedResult ? 'team.process.fields.call' : 'team.process.fields.content'), content]);
+    }
     if (item.linkedResult) {
-      if (item.execution?.content) {
-        rows.push([t('team.process.fields.call'), item.execution.content]);
-      }
-      rows.push([t('team.process.fields.result'), item.linkedResult.content || '-']);
-    } else {
-      // 没有配对结果，正常显示内容
-      if (item.execution?.content) {
-        rows.push([t('team.process.fields.content'), item.execution.content]);
-      }
+      const result = item.linkedResult.tool_result;
+      const labels = { pending: 'pending', error: 'failed', timeout: 'timeout', completed: 'success' };
+      const status = result ? t(`chatUi.toolResult.${labels[resolveExecutionStatus(result)]}`) : '';
+      const output = [status, item.linkedResult.content].filter(Boolean).join('\n');
+      rows.push([t('team.process.fields.result'), output || '-']);
     }
 
     return rows;
@@ -187,6 +195,7 @@ function ProcessDetail({ item }: { item: ProcessItem }) {
       className="border-t border-border bg-secondary px-12 py-3 text-xs text-text"
       data-testid="team-area-process-detail"
     >
+      <AutoReviewerDetails reviewer={memberToolReview(item.execution, item.linkedResult)} />
       <div className="space-y-2">
         {rows.map(([label, value]) => (
           <div key={label} className="grid grid-cols-[72px_minmax(0,1fr)] gap-3">
