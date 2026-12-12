@@ -1587,8 +1587,8 @@ def _wipe_stored_credentials(n: str) -> None:
     ran). Mirrors ``delete_custom_mcp``'s credential wipe.
     """
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] wipe credentials '%s' failed: %s", n, exc)
 
@@ -1777,8 +1777,8 @@ def delete_custom_mcp(name: str) -> dict[str, Any]:
     remove_mcp_record(n)  # definition's only home (custom MCPs never write config.yaml)
     # Best-effort: a cred/perms error here must not strand the deletion.
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:
@@ -1807,8 +1807,8 @@ def delete_local_mcp_package(name: str) -> dict[str, Any]:
     rec = get_mcp_record(n)
     was_connected = bool(rec and rec.get("state") == "connected")
     try:
-        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
-        CredentialStore().delete_mcp(n)
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import disconnect_oauth
+        disconnect_oauth(n)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[mcp.registry] delete credentials '%s' failed: %s", n, exc)
     try:

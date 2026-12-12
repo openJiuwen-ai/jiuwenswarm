@@ -23,7 +23,7 @@ def _no_packages_dir() -> Path:
     return Path("C:/nonexistent/mcp_builtins")
 
 
-def test_delete_wipes_state_credentials_and_skills() -> None:
+def test_delete_wipes_state_credentials_and_skills(tmp_path) -> None:
     """Connected custom MCP: state record, credentials, skills all deleted;
     was_connected=True so the handler knows to tear down the live server."""
     calls: list[str] = []
@@ -35,6 +35,12 @@ def test_delete_wipes_state_credentials_and_skills() -> None:
     class _FakeCredStore:
         def __init__(self, *a, **kw):
             pass
+
+        def _path(self, name):
+            return tmp_path / name
+
+        def get_all(self, name):
+            return {}
 
         def delete_mcp(self, name):
             calls.append(f"delete_mcp:{name}")
@@ -52,7 +58,7 @@ def test_delete_wipes_state_credentials_and_skills() -> None:
              side_effect=_capture_remove,
          ), \
          patch(
-             "jiuwenswarm.server.runtime.mcp.credential.CredentialStore",
+             "jiuwenswarm.server.runtime.mcp.oauth_flow.CredentialStore",
              _FakeCredStore,
          ), \
          patch(
@@ -70,7 +76,7 @@ def test_delete_wipes_state_credentials_and_skills() -> None:
     assert "uninstall_mcp_skills:my-mcp" in calls
 
 
-def test_delete_registered_returns_was_connected_false() -> None:
+def test_delete_registered_returns_was_connected_false(tmp_path) -> None:
     """Registered (not connected) -> was_connected=False, so the handler
     skips live-server teardown."""
     with patch("jiuwenswarm.server.runtime.mcp.registry._packages_dir", _no_packages_dir), \
@@ -83,12 +89,16 @@ def test_delete_registered_returns_was_connected_false() -> None:
              return_value={"name": "draft-mcp"},
          ), \
          patch(
-             "jiuwenswarm.server.runtime.mcp.credential.CredentialStore",
+             "jiuwenswarm.server.runtime.mcp.oauth_flow.CredentialStore",
          ), \
          patch(
              "jiuwenswarm.server.runtime.mcp.skill_installer.uninstall_mcp_skills",
          ):
+        from jiuwenswarm.server.runtime.mcp.oauth_flow import CredentialStore
+        CredentialStore.return_value._path.return_value = tmp_path / "draft-mcp"
+        CredentialStore.return_value.get_all.return_value = {}
         result = registry.delete_custom_mcp("draft-mcp")
+        CredentialStore.return_value.delete_mcp.assert_called_once_with("draft-mcp")
 
     assert result["was_connected"] is False
     assert result["removed"] is True
@@ -165,13 +175,19 @@ def test_delete_empty_name_raises_value_error() -> None:
         registry.delete_custom_mcp("")
 
 
-def test_delete_credential_failure_is_non_fatal() -> None:
+def test_delete_credential_failure_is_non_fatal(tmp_path) -> None:
     """A CredentialStore.delete_mcp failure is swallowed — best-effort cleanup
     that must not strand the deletion."""
 
     class _BrokenCredStore:
         def __init__(self, *a, **kw):
             pass
+
+        def _path(self, name):
+            return tmp_path / name
+
+        def get_all(self, name):
+            return {}
 
         def delete_mcp(self, name):
             raise OSError("permission denied")
@@ -186,7 +202,7 @@ def test_delete_credential_failure_is_non_fatal() -> None:
              return_value={"name": "my-mcp"},
          ), \
          patch(
-             "jiuwenswarm.server.runtime.mcp.credential.CredentialStore",
+             "jiuwenswarm.server.runtime.mcp.oauth_flow.CredentialStore",
              _BrokenCredStore,
          ), \
          patch(

@@ -414,6 +414,10 @@ class _ClientRoute:
     name: str
     url: str = field(repr=False)
     gateway: TeamGateway | None = None
+    host_oauth: dict[str, str] | None = None
+
+
+_HOST_OAUTH_BINDING = contextvars.ContextVar("mcp_host_oauth_binding", default=None)
 
 
 _CLIENT_ROUTES: weakref.WeakKeyDictionary[Any, _ClientRoute] = weakref.WeakKeyDictionary()
@@ -620,7 +624,7 @@ def _patch_sdk_session_tagging() -> None:
         def init_client(client: McpClient, config: McpServerConfig) -> None:
             client_init(client, config)
             if isinstance(client, (SseClient, StreamableHttpClient)):
-                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path)
+                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path, host_oauth=(config.params or {}).get("host_oauth_binding"))
 
         setattr(init_client, _TURN_TOKEN_TAGGED_ATTR, True)
         McpClient.__init__ = init_client
@@ -642,9 +646,12 @@ def _patch_sdk_session_tagging() -> None:
     def _make_connect_wrapper(original: Any, resolve_token: Any) -> Any:
         async def _tagged(self: Any, *args: Any, **kwargs: Any) -> Any:
             pending = _CONNECT_USER_TOKEN.set(resolve_token(self))
+            route = _CLIENT_ROUTES.get(self)
+            oauth_context = _HOST_OAUTH_BINDING.set(route.host_oauth if route else None)
             try:
                 ok = await original(self, *args, **kwargs)
             finally:
+                _HOST_OAUTH_BINDING.reset(oauth_context)
                 _CONNECT_USER_TOKEN.reset(pending)
             if ok:
                 provider = _consume_pending_tag_provider()
@@ -705,10 +712,13 @@ def _patch_sdk_session_tagging() -> None:
                 pending = _CONNECT_USER_TOKEN.set(captured)
                 actor_token = _DISPATCHED_CREDENTIALS.set(actor)
                 gateway_token = _CONNECT_TEAM_GATEWAY.set(gateway)
+                oauth_route = _CLIENT_ROUTES.get(self)
+                oauth_context = _HOST_OAUTH_BINDING.set(oauth_route.host_oauth if oauth_route else None)
                 try:
                     with team_mcp_worker(source):
                         return await cmd()
                 finally:
+                    _HOST_OAUTH_BINDING.reset(oauth_context)
                     _CONNECT_TEAM_GATEWAY.reset(gateway_token)
                     _DISPATCHED_CREDENTIALS.reset(actor_token)
                     _CONNECT_USER_TOKEN.reset(pending)
@@ -1270,6 +1280,13 @@ class DynamicTokenAuthStrategy:
             # 静态网关：清掉可能残留的陈旧归属标记，防止同任务里先前一次
             # 失败 connect 的标记把无关会话错挂到别的网关名下。
             _PENDING_TAG_SERVER.set(None)
+            binding = _HOST_OAUTH_BINDING.get()
+            if binding is not None:
+                from jiuwenswarm.common.external_providers import provider
+                from jiuwenswarm.common.mcp_host_oauth_transport import install_host_oauth_transport
+                install_host_oauth_transport()
+                auth = provider("mcp_credential").host_oauth_auth(binding, auth_config.config.get("auth_headers"))
+                return ToolAuthResult(success=True, auth_data={"auth_provider": auth})
             return await original().authenticate(auth_config, **kwargs)
         # 每次连接（含自愈重连）新建 provider：登记表按连接内聚——同一网关
         # 被多个会话各自建连时，各连接的请求 id 空间 / 通知 FIFO / last-known
