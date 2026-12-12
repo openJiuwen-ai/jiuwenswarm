@@ -10408,6 +10408,26 @@ class JiuWenSwarmDeepAdapter:
                 type(rail).__name__,
             )
 
+    def _bound_package_skill_roots(self) -> list[str]:
+        """Skill roots for hot-bound plugin / agent-template packages.
+
+        ``extension_binder._bind_skill`` records each package's mount root on
+        ``deep_config.skills`` after a successful bind. Those roots are not in
+        ``get_agent_skills_dir()``, so every discovery surface that wants to
+        see package-provided Skills must merge them in.
+        """
+        instance = getattr(self, "_instance", None)
+        bound = getattr(getattr(instance, "deep_config", None), "skills", None)
+        if not bound:
+            return []
+        raw_roots = [bound] if isinstance(bound, str) else list(bound)
+        roots: list[str] = []
+        for raw in raw_roots:
+            text = str(raw or "").strip()
+            if text:
+                roots.append(text)
+        return roots
+
     def _skill_scan_dirs(self) -> list[str]:
         """Skill scan roots: agent skills dir + project-level skill dirs + this
         session's selected MCP skill dirs. A client app that leaves out the
@@ -10415,7 +10435,10 @@ class JiuWenSwarmDeepAdapter:
         dirs; its template binds its own skills.
 
         Centralized so _build_skill_rail (init) and refresh_skill_rails
-        (reload) compute the same roots. Only a session-scoped child scans MCP
+        (reload) compute the same roots. Package Skill roots (plugins / agent
+        templates bound through ``deep_config.skills``) are included so the
+        retrieval surface (``SkillRetrievalToolkit.skill_directories``)
+        discovers them too, not just ``SkillUseRail``. Only a session-scoped child scans MCP
         skill dirs, filtered to its ``_session_selected_mcp`` set (populated by
         reconcile_session_mcp from chat.send's ``mcp`` field). During a cold
         first chat, the construction-only pending set is included as well so
@@ -10438,6 +10461,20 @@ class JiuWenSwarmDeepAdapter:
             for project_root in get_project_skills_dirs(getattr(self, "_project_dir", None)):
                 if project_root not in roots:
                     roots.append(project_root)
+        # Hot-bound plugin / agent-template Skill roots live on
+        # deep_config.skills after extension_binder._bind_skill. Include them so
+        # package-provided Skills are discoverable, not only the workspace
+        # library. Package roots come first so they win over same-named
+        # workspace Skills.
+        seen = {str(Path(item).expanduser().resolve()) for item in roots}
+        package_roots: list[str] = []
+        for text in self._bound_package_skill_roots():
+            resolved = str(Path(text).expanduser().resolve())
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            package_roots.append(text)
+        roots = [*package_roots, *roots]
         if not getattr(self, "_is_session_scoped_adapter", False):
             return roots
         try:
@@ -11635,10 +11672,11 @@ class JiuWenSwarmDeepAdapter:
         # the roots reflect the live connection state — disconnected MCPs drop
         # out — and stays in sync with _build_skill_rail's init-time roots.
         skills_dirs = self._skill_scan_dirs()
-        # Keep hot-bound plugin/template skill roots. _skill_scan_dirs() only
-        # knows workspace + session MCP; package dirs live on deep_config.skills
-        # after _bind_skill. Prepend them so MCP refresh does not drop them and
-        # package skills retain precedence over same-named workspace skills.
+        # Keep hot-bound plugin/template skill roots. _skill_scan_dirs() already
+        # includes them, so this is a no-op safeguard: package dirs live on
+        # deep_config.skills after _bind_skill and must never be dropped by an
+        # MCP refresh. Package skills retain precedence over same-named
+        # workspace skills.
         instance = getattr(self, "_instance", None)
         bound = getattr(getattr(instance, "deep_config", None), "skills", None)
         if bound:
