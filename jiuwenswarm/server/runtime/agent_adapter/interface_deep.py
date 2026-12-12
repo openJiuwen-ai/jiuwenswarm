@@ -2520,6 +2520,17 @@ class JiuWenSwarmDeepAdapter:
     _subagent_progress_batches: dict[str, list[str]] = {}
     _subagent_progress_batches_lock = threading.Lock()
     _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
+    # instance.abort() 协作式取消的有界等待上限：在途 LLM HTTP 请求若不响应取消，
+    # 超时后强杀 _stream_process_task 放行 interrupt（见 _halt_deep_agent_execution）。
+    # interrupt 场景输出已注定丢弃，等待只为收尾，正常路径亚秒返回——阈值压到 1s，
+    # 误触发时 shield 下 abort() 后台自愈，不阻塞下一轮交互。
+    _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 1.0
+    # After force-killing the stream producer, abort()'s teardown still has to
+    # finish — it unmounts the shared DeepAgent's stream task / active round.
+    # The next turn starts on that same instance, so a teardown overlapping it
+    # could terminate the new producer. Drain the old abort() for a bounded
+    # window before releasing the interrupt.
+    _INSTANCE_ABORT_FORCE_DRAIN_S: float = 2.0
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -5246,38 +5257,97 @@ class JiuWenSwarmDeepAdapter:
         #   → _stream_process_task stuck in LLM request
         #   → LLM request cancelled by _cancel_scheduler_running_tasks()
         #   → but _cancel_scheduler_running_tasks() was AFTER abort() → deadlock.
+        # 须先 cancel scheduler tasks 才能让 abort() 尽快返回；之后 abort 本身
+        # 再等一个有界窗口。若在途 LLM HTTP 请求仍不肯退出（网关不响应取消），
+        # 直接强杀 _stream_process_task 并放行 interrupt，绝不让 Enter 排队
+        # 无界等待 —— 修复"追加输入卡 2-37s"（现象二）的服务器侧上限。
         self._cancel_scheduler_running_tasks()
+        abort_task = asyncio.ensure_future(self._instance.abort())
         try:
-            try:
-                # asyncio.shield protects abort() from re-injected CancelledError
-                # when called from a CancelledError handler — a second task.cancel()
-                # would otherwise interrupt abort() mid-execution, leaving the
-                # DeepAgent in a partially-aborted state.  shield() ensures abort()
-                # runs to completion even if the outer task is re-cancelled.
-                await asyncio.shield(self._instance.abort())
+            await asyncio.wait_for(
+                asyncio.shield(abort_task),
+                timeout=self._INSTANCE_ABORT_WAIT_TIMEOUT_S,
+            )
+            completed = True
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): 已终止 DeepAgent 任务循环",
+                reason,
+            )
+        except asyncio.TimeoutError:
+            stream_task = getattr(self._instance, "_stream_process_task", None)
+            stream_task_ref = None
+            if stream_task is not None and not stream_task.done():
+                stream_task.cancel()
+                stream_task_ref = stream_task
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 等待 %.0fs 超时，"
+                "强杀 stream producer task（in-flight LLM HTTP 未及时退出）stream_task=%s",
+                reason,
+                self._INSTANCE_ABORT_WAIT_TIMEOUT_S,
+                stream_task_ref,
+            )
+            # The task is awaited below, but a still-running abort() keeps any
+            # eventual exception unretrieved; the callback keeps logs quiet.
+            abort_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            # abort() is still unwinding the shared instance. The queued new
+            # input starts on that same DeepAgent, so draining the old teardown
+            # here keeps it from cancelling the new turn's stream task or
+            # clearing its active round.
+            drained = await self._drain_abort_task(abort_task, reason)
+            if drained:
                 completed = True
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): 已终止 DeepAgent 任务循环",
+            else:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): 旧 abort teardown 在 %.0fs 内"
+                    "未收尾，将与下一轮流并发共享实例（stream_task=%s）",
                     reason,
+                    self._INSTANCE_ABORT_FORCE_DRAIN_S,
+                    stream_task_ref,
                 )
-            except asyncio.CancelledError:
-                # shield() absorbed the re-cancellation; abort() completed.
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 在 shield 下完成"
-                    "（外层 task 被二次 cancel）",
-                    reason,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 失败: %s",
-                    reason,
-                    exc,
-                )
+        except asyncio.CancelledError:
+            # shield() absorbed the re-cancellation; abort() completed.
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 在 shield 下完成"
+                "（外层 task 被二次 cancel）",
+                reason,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 失败: %s",
+                reason,
+                exc,
+            )
         finally:
             # Safety net: cancel again in case new scheduler tasks were spawned
             # between the first cancel and abort().
             self._cancel_scheduler_running_tasks()
         return completed
+
+    async def _drain_abort_task(self, abort_task: "asyncio.Future[Any]", reason: str) -> bool:
+        """Wait, bounded, for a force-killed abort() to finish its teardown.
+
+        Returns True when the task finished (or failed) within the drain window.
+        The task is never cancelled here: its cleanup is exactly what the next
+        turn must not overlap.
+        """
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(abort_task),
+                timeout=self._INSTANCE_ABORT_FORCE_DRAIN_S,
+            )
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): 旧 abort teardown 已在 %.0fs 内收尾",
+                reason,
+                self._INSTANCE_ABORT_FORCE_DRAIN_S,
+            )
+            return True
+        except asyncio.TimeoutError:
+            return False
+        except asyncio.CancelledError:
+            return abort_task.done()
+        except Exception:
+            # abort() failed; there is no teardown left to overlap.
+            return True
 
     def register_session_agent_task(self, session_id: str) -> None:
         """Track the current task as the session's active agent task.
