@@ -1920,7 +1920,15 @@ def test_component_inventory_detects_managed_tools_without_env(
 
     jadx = workspace / "rea" / "tools" / "jadx" / "0.7.1" / "jadx-headless-mcp-0.7.1-all.jar"
     jadx.parent.mkdir(parents=True)
-    jadx.write_text("", encoding="utf-8")
+    jadx.write_bytes(b"jar")
+    components = dict(rea_setup._manifest_components())
+    jadx_component = dict(components["jadx"])
+    jadx_artifact = dict(jadx_component["artifact"])
+    jadx_artifact["size_bytes"] = len(b"jar")
+    jadx_artifact["sha256"] = hashlib.sha256(b"jar").hexdigest()
+    jadx_component["artifact"] = jadx_artifact
+    components["jadx"] = jadx_component
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: components)
 
     apktool = workspace / "rea" / "tools" / "apktool" / "3.0.3" / "apktool.cmd"
     apktool.parent.mkdir(parents=True)
@@ -4754,3 +4762,112 @@ def test_managed_python_component_writes_rea_pwntools_python(
             workspace / "rea" / "tools" / "python" / "pwntools" / "Scripts" / "python.exe"
         )
     }
+
+
+def test_reuse_jadx_jar_requires_manifest_hash(tmp_path: Path, monkeypatch) -> None:
+    payload = b"corrupted-not-a-jar"
+    jar = tmp_path / "Downloads" / "jadx-headless-mcp-0.6.0-all.jar"
+    jar.parent.mkdir(parents=True)
+    jar.write_bytes(payload)
+    component = {
+        "id": "jadx",
+        "artifact": {
+            "version": "9.9.9",
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    }
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+    workspace = tmp_path / "workspace"
+
+    reused = rea_setup._reuse_existing_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)}, workspace,
+    )
+
+    assert reused == ({"REA_JADX_MCP_JAR": str(jar.resolve())}, "9.9.9")
+
+    # Same size but different bytes: the manifest hash no longer matches.
+    jar.write_bytes(b"x" * len(payload))
+    assert rea_setup._reuse_existing_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)}, workspace,
+    ) is None
+
+    # A zero-byte / truncated download is never reusable.
+    jar.write_bytes(b"")
+    assert rea_setup._reuse_existing_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)}, workspace,
+    ) is None
+
+
+def test_reuse_jadx_jar_without_manifest_hash_is_rejected(tmp_path: Path, monkeypatch) -> None:
+    jar = tmp_path / "jadx-headless-mcp-0.7.1-all.jar"
+    jar.write_bytes(b"jar")
+    component = {"id": "jadx", "artifact": {"version": "0.7.1", "size_bytes": 3}}
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+
+    assert rea_setup._reuse_existing_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)}, tmp_path / "workspace",
+    ) is None
+
+
+
+def test_reuse_jadx_scans_all_candidates(tmp_path: Path, monkeypatch) -> None:
+    """A newer stale jar must not stop the scan: the pinned build is found next."""
+    payload = b"pinned-jadx-jar"
+    component = {
+        "id": "jadx",
+        "artifact": {
+            "version": "0.7.1",
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    }
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+    tools = tmp_path / "workspace" / "rea" / "tools" / "jadx"
+    tools.mkdir(parents=True)
+    (tools / "jadx-headless-mcp-9.9.9-all.jar").write_bytes(b"unrelated-jar")
+    pinned = tools / "jadx-headless-mcp-0.6.0-all.jar"
+    pinned.write_bytes(payload)
+
+    reused = rea_setup._reuse_existing_component("jadx", {}, tmp_path / "workspace")
+
+    assert reused == ({"REA_JADX_MCP_JAR": str(pinned.resolve())}, "0.7.1")
+
+
+def test_configured_component_requires_manifest_for_jadx(tmp_path: Path, monkeypatch) -> None:
+    """A persisted broken jar must not be reported as a configured component."""
+    payload = b"pinned-jadx-jar"
+    component = {
+        "id": "jadx",
+        "env_keys": ["REA_JADX_MCP_JAR"],
+        "artifact": {
+            "version": "0.7.1",
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    }
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+    jar = tmp_path / "jadx-headless-mcp-0.7.1-all.jar"
+    jar.write_bytes(b"truncated")
+
+    configured, _values, value = rea_setup._configured_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)},
+    )
+    assert configured is False
+    assert value == str(jar)
+
+    jar.write_bytes(payload)
+    configured, values, value = rea_setup._configured_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)},
+    )
+    assert configured is True
+    assert values == {"REA_JADX_MCP_JAR": str(jar)}
+
+
+def test_real_manifest_records_jadx_artifact_identity() -> None:
+    """The reuse gate is only as good as the manifest identity it compares against."""
+    artifact = rea_setup._manifest_components()["jadx"]["artifact"]
+
+    assert str(artifact.get("version") or "").strip()
+    assert isinstance(artifact.get("size_bytes"), int) and artifact["size_bytes"] > 0
+    assert len(str(artifact.get("sha256") or "")) == 64
