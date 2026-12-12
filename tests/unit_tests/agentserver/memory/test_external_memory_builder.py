@@ -588,6 +588,75 @@ def test_plugin_unavailable_returns_none():
     assert emb.build_external_memory_rail(cfg) is None
 
 
+def test_plugin_provider_receives_its_own_config_section(monkeypatch):
+    """插件的两处参数节都到工厂：厂商子块 memory.external.<name> 与显式
+    memory.external.plugins.<name>（后者优先）；兄弟厂商字段不下发。"""
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured.update({"name": name, "config": config, "allowed": allowed_plugins})
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {
+        "provider": "hs1probe",
+        "allowed_plugins": ["hs1probe"],
+        "user_id": "u-1",
+        "hs1probe": {"endpoint": "http://nested", "bank_id": "nb"},
+        "mem0": {"api_key": "sibling-secret"},
+        "plugins": {"hs1probe": {"timeout": 5}},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["name"] == "hs1probe"
+    assert captured["allowed"] == ["hs1probe"]
+    # 厂商子块以 provider 名为键（memory.external.<name>），与显式节合并
+    assert captured["config"]["endpoint"] == "http://nested"
+    assert captured["config"]["bank_id"] == "nb"
+    assert captured["config"]["timeout"] == 5
+    assert captured["config"]["user_id"] == "u-1"
+    # 兄弟厂商的凭据不得进入第三方插件进程
+    assert "mem0" not in captured["config"]
+    assert "api_key" not in captured["config"]
+
+
+def test_plugin_explicit_empty_allowlist_reaches_loader(monkeypatch):
+    # `allowed_plugins: []` must stay [] at the loader (reject all), never be
+    # folded to None (accept all).
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured["allowed"] = allowed_plugins
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {"provider": "hs1probe",
+                                   "allowed_plugins": []}}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["allowed"] == []
+
+
+def test_plugin_unset_allowlist_is_none_at_loader(monkeypatch):
+    captured = {}
+
+    def _fake_load(name, config=None, allowed_plugins=None, plugin_root=None):
+        captured["allowed"] = allowed_plugins
+        return object()
+
+    pd_name = "jiuwenswarm.agents.harness.common.memory.plugin_discovery"
+    stub = ModuleType(pd_name)
+    stub.load_memory_plugin = _fake_load
+    monkeypatch.setitem(sys.modules, pd_name, stub)
+    cfg = {"memory": {"external": {"provider": "hs1probe"}}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert captured["allowed"] is None
+
+
 # ---------------------------------------------------------------------------
 # Failure handling — graceful degradation
 # ---------------------------------------------------------------------------
