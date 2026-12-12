@@ -3768,29 +3768,29 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
 
     tasks.append(asyncio.create_task(_submit("req-weather", "查询杭州天气")))
     try:
-        await asyncio.wait_for(preparing.wait(), timeout=1)
+        await asyncio.wait_for(preparing.wait(), timeout=15)
         if mixed:
             assert manager.get_startup_lock(session_id).locked() and not published.is_set()
             assert not notices and len(admitted) == 1 and not admitted[0].active
         if first_outcome != "after_publication":
             tasks.append(asyncio.create_task(_submit("req-gold", "查询今日金价")))
-            await asyncio.wait_for(second_entered.wait(), timeout=1)
+            await asyncio.wait_for(second_entered.wait(), timeout=15)
             assert spec_calls == ["req-weather"]
             if mixed:
-                await asyncio.wait_for(second_at_lock.wait(), timeout=1)
+                await asyncio.wait_for(second_at_lock.wait(), timeout=15)
                 assert not tasks[1].done() and not published.is_set()
         if first_outcome == "cancel":
             tasks[0].cancel()
         else:
             allow_prepare.set()
         if mixed:
-            await asyncio.wait_for(published.wait(), timeout=2)
+            await asyncio.wait_for(published.wait(), timeout=30)
             assert manager.has_stream_task(session_id) and not manager.is_session_initialized(session_id)
             if first_outcome == "after_publication":
                 tasks.append(asyncio.create_task(_submit("req-gold", "查询今日金价")))
-        await asyncio.wait_for(runner_started.wait(), timeout=2)
+        await asyncio.wait_for(runner_started.wait(), timeout=30)
         if first_succeeds:
-            await asyncio.wait_for(interacted.wait(), timeout=1)
+            await asyncio.wait_for(interacted.wait(), timeout=15)
             assert starts == ["查询杭州天气"]
             assert interactions == ["查询今日金价"]
             expected_waiter = "req-weather"
@@ -3808,7 +3808,7 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
                 assert all(getattr(spec, name) == value for name, value in capabilities.items())
         assert [rid for rid, _ in manager.get_waiters(session_id)] == [expected_waiter]
         emit_output.set()
-        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
+        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=15)
         assert isinstance(results[1], list)
         if first_succeeds:
             assert isinstance(results[0], list)

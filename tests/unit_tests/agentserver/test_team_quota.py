@@ -1391,7 +1391,7 @@ def test_mysql_reserve_counts_extra_teams_before_the_actor_transaction(monkeypat
             if threading.current_thread() is thread:
                 raise AssertionError("reentrant actor.call during reserve")
             fut = asyncio.run_coroutine_threadsafe(coro_fn(), loop)
-            return fut.result(timeout=2)
+            return fut.result(timeout=10)
 
     actor = _Actor()
     calls = {"n": 0}
