@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from jiuwenswarm.common.paths import get_gateway_config_dir
 from jiuwenswarm.common.utils import get_user_workspace_dir
@@ -146,7 +147,11 @@ def apply_deploy_owned(
 def is_agentos_gateway_config(path: Path) -> bool:
     try:
         data = load_yaml(path)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, YAMLError):
+        # YAMLError must be listed explicitly: ruamel's ScannerError /
+        # ParserError inherit YAMLError -> Exception, not ValueError, so a
+        # corrupt config-gateway.yaml would otherwise crash migrate() /
+        # refresh_deploy_owned() instead of falling through to re-migration.
         return False
     gateway = data.get("gateway")
     if not isinstance(gateway, Mapping):
