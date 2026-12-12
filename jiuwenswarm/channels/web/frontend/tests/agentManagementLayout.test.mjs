@@ -874,23 +874,24 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
     panelSource,
     /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
   );
-  // Manual create announces success with the user-facing display name; the
-  // edit path must not replay the create toast. The install outcome is captured
-  // and the toast is gated on a non-failed/non-uncertain install, so a failed
-  // or uncertain install never shows the create-success toast alongside the
-  // error feedback. Anchors tightened to the setView('mine') trailing fragment
-  // instead of a greedy span across the whole try block.
+  // Both paths announce success with the user-facing display name: the edit
+  // path surfaces the update toast, while the create path is gated on a
+  // non-failed/non-uncertain install so a failed or uncertain install never
+  // shows the create-success toast alongside the error feedback. Anchors
+  // start at the setView('mine') trailing fragment instead of a greedy span
+  // across the whole try block.
   assert.match(
     panelSource,
     /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
   );
   assert.match(
     panelSource,
-    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
+    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(isEdit\) \{\s*showActionSuccess\(t\('agentManagement\.states\.updateSuccess', \{ name: draft\.name\.trim\(\) \}\)\);\s*\} else if \(installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
   );
   for (const locale of ['zh', 'en']) {
     const messages = locale === 'zh' ? zhLocale : enLocale;
     assert.match(messages.agentManagement.states.createSuccess, /\{\{name\}\}/);
+    assert.match(messages.agentManagement.states.updateSuccess, /\{\{name\}\}/);
   }
 });
 
@@ -985,7 +986,7 @@ test('primary management tabs retain tab semantics and chat picker enforces mode
   assert.match(inputAreaSource, /const agentSelectionDisabled = isTeamMode;/);
   assert.match(
     inputAreaSource,
-    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| agentGroupPickerLocked \|\| teamSkillSelectionActive;/,
+    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| \(!organizationUiEnabled && agentGroupPickerLocked\) \|\| teamSkillSelectionActive;/,
   );
   assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
   assert.match(

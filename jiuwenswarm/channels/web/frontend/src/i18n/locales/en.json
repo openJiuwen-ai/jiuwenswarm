@@ -5534,6 +5534,7 @@
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
       "deleteSuccess": "Expert \"{{name}}\" was deleted.",
       "createSuccess": "Expert \"{{name}}\" was created.",
+      "updateSuccess": "Expert \"{{name}}\" was updated.",
       "installSuccess": "Expert \"{{name}}\" was installed.",
       "uninstallSuccess": "Expert \"{{name}}\" was uninstalled.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
