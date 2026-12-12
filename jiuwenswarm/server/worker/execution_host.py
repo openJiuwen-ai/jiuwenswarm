@@ -1085,6 +1085,18 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
 
     async def _stop_main_services(self) -> None:
         """Stop AgentServer-owned services before optional host cleanup."""
+        # Restarts used to drop in-flight turns: the websocket server's close()
+        # tears down established connections too, so the gateway reported
+        # "AgentServer WebSocket connection closed" mid-request. Close the
+        # listener first thing here, while the services an open turn still
+        # needs are alive, and drain below before those services go down.
+        from jiuwenswarm.server.worker.websocket_drain import (
+            close_for_drain,
+            drain_server,
+            wait_closed,
+        )
+
+        draining = self._server is not None and close_for_drain(self._server)
         # Runtime startup owns the preparation registry and heartbeat services.
         # Join it before releasing those resources, including a completed task
         # whose exception still needs to be retrieved.
@@ -1110,6 +1122,14 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
+        if draining:
+            # The listener is already closed, so nothing new arrives; wait for
+            # the accepted turns before any of the services they still need is
+            # torn down below (client attachments, memory portal, background
+            # spawn, forks, session messages, scheduler).  Waiting later would
+            # only lengthen the stop path while the in-flight turn fails on a
+            # half-closed dependency.
+            await drain_server(self._server)
         close_client_attachments()
         recovery = getattr(self, "_team_recovery_service", None)
         if recovery is not None:
@@ -1240,8 +1260,11 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         had_server = self._server is not None
         runtime_only = self._runtime_services_started and not had_server
         if had_server:
+            # Idempotent when close_for_drain already created the close task;
+            # needed as-is for the legacy bare close(), which only marks the
+            # server closed on this call.
             self._server.close()
-            await self._server.wait_closed()
+            await wait_closed(self._server)
             self._server = None
     
         closing_runtime = self._runtime
