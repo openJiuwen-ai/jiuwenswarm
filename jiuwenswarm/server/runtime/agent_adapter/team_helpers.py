@@ -5173,11 +5173,10 @@ async def _process_team_message_stream(
 
         if channel_id == "web" and not is_enterprise():
             from jiuwenswarm.common.permission_mode import read_permission_selection
+            from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
             from jiuwenswarm.server.runtime.session.session_metadata import (
                 commit_session_permission_selection,
             )
-
-            from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
 
             selection_metadata = raw_metadata(session_id)
             if selection_metadata.get("channel_id") == "web":
