@@ -301,6 +301,117 @@ async def test_history_committer_preserves_reasoning_on_aborted_non_goal_stream(
     assert committer.pending_final_chunks == ["unfinished answer"]
 
 
+@pytest.mark.asyncio
+async def test_history_committer_partial_final_marks_extra():
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("shown body", {})
+    await committer.persist_pending_final_text(partial=True)
+    assert len(writes) == 1 and writes[0]["event_type"] == "chat.final"
+    assert writes[0]["content"] == "shown body"
+    assert writes[0]["extra"].get("partial") is True
+    assert not committer.pending_final_chunks
+
+
+@pytest.mark.asyncio
+async def test_cancelled_non_goal_stream_persists_partial_final():
+    """Stop / disconnect cancel: keep already-shown body for history restore (#7693)."""
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    async def produce():
+        yield SimpleNamespace(payload={"event_type": "chat.delta", "content": "12"})
+        await asyncio.Future()
+
+    driver = ExecutionDriver(produce, capacity=4)
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("12", {})
+    committer.note_durable_pending_final_delta("34", {})
+    committer.note_durable_reasoning_delta({})
+    committer.pending_reasoning_chunks.append("think")
+
+    async def consume():
+        kind, chunk = await driver.queue.get()
+        assert kind == "chunk"
+        yield chunk
+        await asyncio.Future()
+
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None, status="success"),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    await stream.aclose()
+
+    assert driver.cancellation is not None
+    finals = [r for r in writes if r.get("event_type") == "chat.final"]
+    assert len(finals) == 1
+    assert finals[0]["content"] == "1234"
+    assert finals[0]["extra"].get("partial") is True
+    # Pending reasoning attaches onto the partial final (same as normal final path).
+    assert finals[0]["extra"].get("reasoning_content") == "think"
+    assert not committer.pending_final_chunks
+    assert pipeline.completion.status == "success"
+
+
+@pytest.mark.asyncio
+async def test_non_goal_stream_without_cancellation_skips_body_final():
+    """Error / clean end without producer cancel: do not treat half body as final."""
+    writes = []
+
+    async def write(**record):
+        writes.append(record)
+
+    async def produce():
+        yield SimpleNamespace(payload={"event_type": "chat.delta", "content": "x"})
+        return
+
+    driver = ExecutionDriver(produce, capacity=4)
+    committer = make_committer(write)
+    committer.note_durable_pending_final_delta("orphan half", {})
+    committer.note_durable_reasoning_delta({})
+    committer.pending_reasoning_chunks.append("reason only")
+
+    async def consume():
+        kind, chunk = await driver.queue.get()
+        assert kind == "chunk"
+        yield chunk
+        await driver.done.wait()
+
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    # Producer finished normally; close must not set cancellation.
+    await stream.aclose()
+
+    assert driver.cancellation is None
+    assert not any(r.get("event_type") == "chat.final" for r in writes)
+    assert any(r.get("event_type") == "chat.reasoning" for r in writes)
+    assert committer.pending_final_chunks == ["orphan half"]
+
+
 class BlockBuffer:
     def __init__(self, decision=None):
         self.decision = decision
