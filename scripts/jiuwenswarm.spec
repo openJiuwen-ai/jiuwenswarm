@@ -411,6 +411,20 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
 ] + openjiuwen_submodules + symphony_submodules + gateway_adapter_submodules + runtime_worker_submodules + cli_channel_submodules
 hiddenimports += gateway_submodules
 
+if sys.platform == "win32":
+    # portalocker 的 Windows 计时锁（LockFileEx 路径）在运行期延迟导入
+    # pywin32 的纯 Python 引导模块；pywintypes/winerror/win32con 经
+    # pywin32 的 .pth 路径（win32\lib\）挂载，PyInstaller 的模块图可能
+    # 无法自动发现（DLL 已由二进制收集，模块缺进 PYZ 会在迁移文件锁处
+    # 抛 ModuleNotFoundError 并导致迁移 300s 超时），显式声明兜底。
+    hiddenimports += [
+        "pywintypes",
+        "winerror",
+        "win32con",
+        "win32api",
+        "win32file",
+    ]
+
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）
 excludes = [
     "tkinter",
