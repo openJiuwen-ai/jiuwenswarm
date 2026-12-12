@@ -82,6 +82,10 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
   const [peaks, setPeaks] = useState<number[]>(emptyPeaks);
 
   useEffect(() => {
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+
     const audio = audioRef.current;
     if (!audio) return undefined;
 
@@ -99,9 +103,7 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       setCurrentTime(0);
     };
 
-    setPlaying(!audio.paused);
-    setCurrentTime(audio.currentTime || 0);
-    syncDuration();
+    if (audio.readyState >= 1) syncDuration();
 
     audio.addEventListener('loadedmetadata', syncDuration);
     audio.addEventListener('durationchange', syncDuration);
@@ -117,12 +119,6 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
     };
-  }, [src]);
-
-  useEffect(() => {
-    setPlaying(false);
-    setCurrentTime(0);
-    setDuration(0);
   }, [src]);
 
   useEffect(() => {
@@ -160,6 +156,7 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       data-testid="designer-node-audio-preview"
     >
       <audio
+        key={src}
         ref={audioRef}
         className="designer-node__audio-element"
         src={src}
