@@ -708,9 +708,9 @@ export function MarketplacePage({
               value={topTab}
               onChange={onTopTabChange}
               items={[
-                // Enterprise hides plugin plaza and connector plaza; personal keeps both.
+                // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
                 ...(enterpriseEdition
-                  ? (['my'] as const)
+                  ? (['mcp', 'my'] as const)
                   : (['plugin', 'mcp', 'my'] as const)
                 ).map((tab) => ({
                   value: tab,
