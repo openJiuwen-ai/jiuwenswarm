@@ -33,6 +33,8 @@ files:
 
 ## 关联设计与当前契约
 
+方案：`dev-local/i18n-analysis/20261208225600-回复语言决议-单入口auto与思考自由.md`。
+
 本记录替代 `B_20261128_1501_thinking-language-match-content` 的「思考与回复同语」，并更新 `B_20261201_2100_turn-language-follows-query` 的入口约定。两份旧记录保留。
 
 契约：
@@ -43,8 +45,6 @@ files:
 - 会话中途显式改语言时，`session` 保持首轮锁，不重建团队。界面语言不参与决议。
 
 `auto` 与旧信封值在最终回复上是同一条规则。全双工 `reply_language=match` 是另一套设置，不在本契约内。
-
-「跟随本轮用户原文」以及文中「auto 跟随 content」不再是现行语义。现行语义见 `B_20261211_1518_auto-follows-instruction-span`。
 
 ## 根因与修复决策
 

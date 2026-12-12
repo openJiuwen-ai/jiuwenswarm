@@ -43,6 +43,8 @@ files:
 - 判定顺序：段数不是恰好 2，整段检测。恰好两段时记较长边 `L`、较短边 `S`。`L >= 40` 且 `L >= S * 5` 时短边是指令，否则前边是指令。选出的拉丁段字母数 `< 4`，或汉字段字数 `< 2`，放弃切分，整段检测。
 - 四条实测的无锁路径：`analysis this text` 加长中文（16 / 116，短边）锁 `en`；`translate 国际化`（9 / 3，前边）锁 `en`；`please transfer this：国际化时代`（18 / 5，前边）锁 `en`；`帮我翻译 agent`（4 / 5，前边）锁 `zh`。信封仍是 `auto`。
 - `auto` 的模型可见语义是本轮用户指令的语言。材料不决定回复语言。指令里明确要求某种语言时，由模型服从该要求。字符检测不解析「用英文」「in Chinese」。
+- 模型窗口投影可省略默认 `auto` / 历史 `match`；输出规则把字段缺省按 `auto` 解释。
+- 作答续跑（`deliver_control_input`）只恢复已存会话锁（`get_session_language`）；无锁时不因偏好 / 检测 / 显式 `zh`|`en` 新造锁。普通用户轮仍按 `resolved.session` 落锁，与续跑分轨。
 - 已有会话锁不重检、不重建团队。显式 `zh` / `en` 仍只约束 `envelope`。界面语言不参与。有锁之后的新一轮，最终回复仍可以跟这一轮指令，因此可以和锁不同。
 
 ## 根因与修复决策
@@ -52,8 +54,9 @@ files:
 修复决策：
 
 1. `instruction_span_for_detection` 按上面的常量和顺序选出指令段。`resolve_turn_language_state` 只在无锁分支把该段交给 `detect_query_language`。切分不放进 `detect_query_language` 内部。
-2. `_output_prompt` 的中英两段改为：`auto` 时最终回复使用本轮用户指令的语言；明确语言要求服从该要求；被分析、被翻译、被引用的材料不决定回复语言。非 `auto` 仍用该语种、不要跟随 content。思考不必与最终回复同语。
-3. `user_turn.py`、`resolve_turn_language_state` 和 `chat_send.py` 里把 `auto` 写成跟随整段 content 的说明，改为最终回复跟本轮指令。信封结构不动，字段继续必带。
+2. `_output_prompt` 的中英两段改为：字段缺省等同于 `auto`；`zh` / `en` 用该语种、不要跟随 content；`auto` 时最终回复使用本轮用户指令的语言；明确语言要求服从该要求；被分析、被翻译、被引用的材料不决定回复语言。思考不必与最终回复同语。不把 `match` 写成现行信封值。
+3. `user_turn.py`、`resolve_turn_language_state` 和 `chat_send.py` 里把 `auto` 写成跟随整段 content 的说明，改为最终回复跟本轮指令。宿主信封结构不动、字段继续必带；模型窗口投影可省略默认 `auto` / 历史 `match`（`S_01_multimodal-tool-loading`），输出规则把字段缺省按 `auto` 解释。
+4. 作答续跑只恢复已存会话锁；普通用户轮按 `resolved.session` 落锁，与续跑分轨。
 
 ## 回归证据与适用范围
 

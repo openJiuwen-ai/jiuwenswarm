@@ -51,7 +51,7 @@ files:
 
 ## 模型请求中的用户消息
 
-内置 Work、Code 主 Agent 在最终模型上下文窗口中将普通用户消息的 `type` 和 `origin_kind` 放到问题后的 `runtime.user_origin` 附件 section。首次出现发送当前值，其后仅在 section 新增、内容变化或移除时由 Core 生成增量。模型窗口中存在可核对的来源附件时，纯文本请求直接发送原文。缺少该附件时，在 `<request_context>` 保留这两个字段。模型侧普通查询省略 `source`、时间戳和默认回复语言值 `auto` 或 `match`。显式指定的回复语言在请求元信息中保留。回复语言字段缺省时，模型跟随用户正文的语言。定时任务和跨会话消息继续使用各自的信封。请求时间由 `runtime.setting` 附件携带。上传文件、图片引用和用户指定的 Skill 在请求元信息中分别保留为 `files_updated_by_user`、`images` 和 `skills_to_use`。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
+内置 Work、Code 主 Agent 在最终模型上下文窗口中将普通用户消息的 `type` 和 `origin_kind` 放到问题后的 `runtime.user_origin` 附件 section。首次出现发送当前值，其后仅在 section 新增、内容变化或移除时由 Core 生成增量。模型窗口中存在可核对的来源附件时，纯文本请求直接发送原文。缺少该附件时，在 `<request_context>` 保留这两个字段。模型侧普通查询省略 `source`、时间戳和默认回复语言值 `auto` 或 `match`。显式指定的回复语言在请求元信息中保留。回复语言字段缺省或为 `auto` 时跟随本轮用户指令；材料不决定回复语言。定时任务和跨会话消息继续使用各自的信封。请求时间由 `runtime.setting` 附件携带。上传文件、图片引用和用户指定的 Skill 在请求元信息中分别保留为 `files_updated_by_user`、`images` 和 `skills_to_use`。会话历史继续保存原 JSON 信封供权限和记忆逻辑读取。
 
 原生图片块和用户文本在同一条用户消息中按顺序发送。本轮输入无法识别为普通用户信封时，沿用旧版多模态格式发送该消息及其原生图片块。视觉工具回退时，图片路径和现有工具指引用于该消息的请求元信息中的 `images` 和 `image_tool_context`。系统动态附件的顺序见[渐进式工具发现规约](../../../agents/harness/common/tools/S_01_tool-discovery-language.md)。
 
