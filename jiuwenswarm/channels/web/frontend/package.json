@@ -31,6 +31,7 @@
     "test:skill-net-url": "esbuild src/utils/skillNetUrl.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-net-url/skillNetUrl.mjs && node --test tests/skillNetUrl.test.mjs",
   "test:skill-install-toast": "esbuild src/components/SkillPanel/SkillToasts.tsx --bundle --packages=external --platform=node --format=esm --jsx=automatic --loader:.css=empty --outfile=node_modules/.cache/skill-install-toast/SkillToasts.mjs && node --test tests/skillInstallToast.test.mjs",
     "test:skill-detail-description": "node --test tests/skillDetailDescription.test.mjs",
+    "test:skill-evolution-delete": "node --test tests/skillEvolutionDelete.test.mjs",
     "test:skill-search-races": "node scripts/test-skill-search-races.mjs",
     "test:skillpack-install": "esbuild src/components/SkillPanel/skillPackInstall.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skillpack-install/skillPackInstall.mjs && node --test tests/skillPackInstall.test.mjs",
     "test:skill-upload-errors": "esbuild src/components/SkillPanel/skillUploadErrors.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-upload-errors/skillUploadErrors.mjs && node --test tests/skillUploadErrors.test.mjs",
