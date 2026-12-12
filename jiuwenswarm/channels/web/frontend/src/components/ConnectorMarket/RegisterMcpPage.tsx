@@ -463,6 +463,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
           </Field>
           <KeyValueField
             label={t('connectorMarket.registerMcp.args')}
+            optional
             single
             rows={args}
             onChange={setArgs}
@@ -471,6 +472,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
           />
           <KeyValueField
             label={t('connectorMarket.registerMcp.env')}
+            optional
             rows={env}
             onChange={setEnv}
             placeholderKey={t('connectorMarket.registerMcp.key')}
@@ -480,6 +482,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
           />
           <KeyValueField
             label={t('connectorMarket.registerMcp.envPassthrough')}
+            optional
             single
             rows={envPassthrough}
             onChange={setEnvPassthrough}
@@ -516,7 +519,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
             />
           ) : (
             <>
-              <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
+              <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')} optional>
                 <Input
                   value={bearerEnvKey}
                   onChange={setBearerEnvKey}
@@ -526,6 +529,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
               </Field>
               <KeyValueField
                 label={t('connectorMarket.registerMcp.headers')}
+                optional
                 rows={httpHeaders}
                 onChange={setHttpHeaders}
                 placeholderKey={t('connectorMarket.registerMcp.key')}
@@ -535,6 +539,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
               />
               <KeyValueField
                 label={t('connectorMarket.registerMcp.headersFromEnv')}
+                optional
                 rows={httpHeadersFromEnv}
                 onChange={setHttpHeadersFromEnv}
                 placeholderKey={t('connectorMarket.registerMcp.key')}
@@ -597,6 +602,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       <div className="mb-6">
         <label className="mb-1 block text-[13px] font-medium text-text">
           {t('connectorMarket.registerMcp.addJson')}
+          <OptionalSuffix />
         </label>
         <p className="mb-2 text-[12px] leading-[18px] text-text-muted">
           {t(
@@ -618,10 +624,31 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   );
 }
 
-function Field({ label, error, children }: { label: string; error?: string; children: React.ReactNode }) {
+// #7062：非必填字段在 label 后追加统一的"（可选）"标识（企业版 hint 已带"可选。"前缀的字段
+// 不重复挂，见各调用点）。样式继承 label 本身——与专家管理等表单把"（可选）"直接写进
+// label 文案的既有观感保持一致，不做减淡处理。
+function OptionalSuffix() {
+  const { t } = useTranslation();
+  return <span className="ml-0.5">{t('connectorMarket.registerMcp.optional')}</span>;
+}
+
+function Field({
+  label,
+  optional,
+  error,
+  children,
+}: {
+  label: string;
+  optional?: boolean;
+  error?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="mb-4">
-      <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
+      <label className="mb-1.5 block text-[13px] font-medium text-text">
+        {label}
+        {optional ? <OptionalSuffix /> : null}
+      </label>
       {children}
       {error && <p className="mt-1 text-[11px] leading-4 text-danger">{error}</p>}
     </div>
@@ -631,6 +658,7 @@ function Field({ label, error, children }: { label: string; error?: string; chil
 function KeyValueField({
   label,
   hint,
+  optional,
   rows,
   onChange,
   single,
@@ -641,6 +669,7 @@ function KeyValueField({
 }: {
   label: string;
   hint?: string;
+  optional?: boolean;
   rows: KeyValueRow[];
   onChange: (rows: KeyValueRow[]) => void;
   single?: boolean;
@@ -652,7 +681,10 @@ function KeyValueField({
   const { t } = useTranslation();
   return (
     <div className="mb-4">
-      <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
+      <label className="mb-1.5 block text-[13px] font-medium text-text">
+        {label}
+        {optional ? <OptionalSuffix /> : null}
+      </label>
       {hint ? <p className="mb-2 text-[12px] leading-[18px] text-text-muted">{hint}</p> : null}
       <div className="flex flex-col gap-2">
         {rows.map((row) => (
