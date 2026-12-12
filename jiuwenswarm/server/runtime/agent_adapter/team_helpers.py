@@ -62,6 +62,7 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITED_EVENT_TYPE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
+from jiuwenswarm.common.permission_mode import read_permission_selection
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
 from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
@@ -71,8 +72,10 @@ from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
 )
 from jiuwenswarm.agents.harness.team.handlers.workflow_monitor_handler import WorkflowMonitorHandler
 from jiuwenswarm.agents.harness.team.handlers.workflow_state import WorkflowRunState
+from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
 from jiuwenswarm.server.runtime.session.session_metadata import (
     build_server_push_message,
+    commit_session_permission_selection,
     get_session_metadata,
     increment_session_round_count,
     update_session_metadata,
@@ -3714,7 +3717,6 @@ async def _start_team_stream_round(
         "round_id": round_id,
         "envs": stream_envs or None,
     }
-    from jiuwenswarm.common.permission_mode import read_permission_selection
 
     metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
     selection = read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
@@ -3913,16 +3915,11 @@ def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     return "default"
 
 
-async def resolve_team_permission_profile(
+async def resolve_team_permission_selection(
     session_id: str, manager: Any, team_name: str | None = None, *, bound_only: bool = False,
-) -> str | None:
-    """Read confirmed state; normalize an old Team from its original spec only once."""
-    from jiuwenswarm.common.permission_mode import read_permission_selection
+) -> dict[str, Any] | None:
+    """Read confirmed selection; normalize an old Team from its original spec only once."""
     from jiuwenswarm.enterprise.edition import is_enterprise
-    from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
-    from jiuwenswarm.server.runtime.session.session_metadata import (
-        commit_session_permission_selection,
-    )
 
     if not session_id or is_enterprise():
         return None
@@ -3933,12 +3930,12 @@ async def resolve_team_permission_profile(
     selected = read_permission_selection(metadata)
     if team_name and bound_name and team_name != bound_name:
         raise RuntimeError("team_permission_binding_mismatch")
-    if not bound_name:
-        return None if bound_only else selected["profile"] if selected else None
     if selected and "bound_team_name" in selected:
         if selected["bound_team_name"] != bound_name:
             raise RuntimeError("team_permission_binding_mismatch")
-        return selected["profile"]
+        return selected
+    if not bound_name:
+        return None if bound_only else selected
     agent = manager.get_team_agent(session_id) if manager is not None else None
     spec = getattr(agent, "spec", None)
     if spec is not None and spec.team_name == bound_name:
@@ -3964,8 +3961,7 @@ async def resolve_team_permission_profile(
     if data.get("team_name") not in (None, bound_name):
         raise RuntimeError("team_permission_binding_mismatch")
     profile = _bound_spec_permission_profile(data)
-    commit_session_permission_selection(session_id, profile, selected, metadata, bound_team_name=bound_name)
-    return profile
+    return commit_session_permission_selection(session_id, profile, selected, metadata, bound_team_name=bound_name)
 
 
 def _obsolete_team_permission_answer(request: Any) -> AgentResponseChunk:
@@ -4005,9 +4001,10 @@ async def process_team_message_stream(
     from jiuwenswarm.common.permission_mode import project_permission_profile
 
     permissions = swarm_config.get_config().get("permissions", {})
-    profile = (await resolve_team_permission_profile(session_id, manager)
-               if not attach_only and request.channel_id == "web" else None)
-    inputs["_host_permission_profile"] = profile
+    selection = (await resolve_team_permission_selection(session_id, manager)
+                 if not attach_only and getattr(request, "channel_id", None) == "web" else None)
+    inputs["_host_permission_selection"] = selection
+    profile = selection["profile"] if selection else None
     permissions = project_permission_profile(permissions, profile)
     original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
     fresh = (isinstance(original_user_turn, UserTurn)
@@ -5039,7 +5036,8 @@ async def _process_team_message_stream(
         team_runtime_config = (
             await resolve_agent_config(get_config(), request=request)
         ).config
-        profile = inputs.get("_host_permission_profile")
+        selection = inputs.get("_host_permission_selection")
+        profile = selection["profile"] if selection else None
         if profile is not None:
             team_runtime_config = {
                 **team_runtime_config,
@@ -5172,21 +5170,20 @@ async def _process_team_message_stream(
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         if channel_id == "web" and not is_enterprise():
-            from jiuwenswarm.common.permission_mode import read_permission_selection
-            from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
-            from jiuwenswarm.server.runtime.session.session_metadata import (
-                commit_session_permission_selection,
-            )
-
-            selection_metadata = raw_metadata(session_id)
-            if selection_metadata.get("channel_id") == "web":
-                selection = read_permission_selection(selection_metadata)
-                if not selection or selection.get("bound_team_name") != team_spec.team_name:
-                    effective_profile = _bound_spec_permission_profile(team_spec.model_dump())
-                    commit_session_permission_selection(
-                        session_id, effective_profile, selection, selection_metadata,
-                        bound_team_name=team_spec.team_name,
-                    )
+            selection_metadata = None
+            if not selection or not selection.get("bound_team_name"):
+                selection_metadata = raw_metadata(session_id)
+                selection = (read_permission_selection(selection_metadata)
+                             if selection_metadata.get("channel_id") == "web" else None)
+            if selection and selection.get("bound_team_name"):
+                if selection["bound_team_name"] != team_spec.team_name:
+                    raise RuntimeError("team_permission_binding_mismatch")
+            elif selection_metadata and selection_metadata.get("channel_id") == "web":
+                effective_profile = _bound_spec_permission_profile(team_spec.model_dump())
+                inputs["_host_permission_selection"] = commit_session_permission_selection(
+                    session_id, effective_profile, selection, selection_metadata,
+                    bound_team_name=team_spec.team_name,
+                )
         _persist_team_file_monitor_roots(session_id, team_spec)
         # Drop unreachable MCPs before the team runtime starts so one bad MCP
         # can't cancel the whole stream via openjiuwen's fail-fast raise.

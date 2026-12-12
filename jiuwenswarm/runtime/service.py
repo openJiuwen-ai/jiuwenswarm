@@ -3749,11 +3749,11 @@ class AgentRuntime:
                 get_existing_team_manager,
             )
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
-                resolve_team_permission_profile,
+                resolve_team_permission_selection,
             )
 
             try:
-                await resolve_team_permission_profile(sid, get_existing_team_manager())
+                await resolve_team_permission_selection(sid, get_existing_team_manager())
             except (TypeError, ValueError, RuntimeError) as exc:
                 return {"permission_selection": read_permission_selection(metadata), "ready": False,
                         "read_only": True, "reason": str(exc)}

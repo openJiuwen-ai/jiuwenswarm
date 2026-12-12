@@ -2304,15 +2304,22 @@ async def test_handle_team_slash_command_allows_evolve_rollback(monkeypatch, tmp
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
+@pytest.mark.parametrize("bound_name", ["unit-team", "different-team"])
+@pytest.mark.parametrize("cold", [False, True])
 async def test_process_team_message_stream_forwards_project_dir_and_handles_team_evolve_list(
-    monkeypatch,
-    tmp_path,
+    monkeypatch, tmp_path, mode, bound_name, cold,
 ):
     _write_team_skill(
         tmp_path,
         "demo-skill",
         records=[_evolution_record("First summary line")],
     )
+    confirmed = {"channel_id": "web", "team_name": bound_name,
+                 "permission_selection": {"profile": "default", "revision": 1, "bound_team_name": bound_name}}
+    intent = {"channel_id": "web", "permission_selection": {"profile": "default", "revision": 0}}
+    permission_reads = Mock(side_effect=[intent, confirmed] if cold else [confirmed])
+    monkeypatch.setattr(team_helpers, "raw_metadata", permission_reads)
     captured_spec: list[object] = []
     captured_build_kwargs: list[dict[str, Any]] = []
     project_dir = tmp_path / "project"
@@ -2342,7 +2349,7 @@ async def test_process_team_message_stream_forwards_project_dir_and_handles_team
         request_id="req-team-stream",
         channel_id="web",
         metadata=None,
-        params={"mode": "team", "project_dir": str(project_dir)},
+        params={"mode": mode, "project_dir": str(project_dir)},
     )
     inputs = {
         "query": "/evolve_list demo-skill",
@@ -2357,6 +2364,10 @@ async def test_process_team_message_stream_forwards_project_dir_and_handles_team
     ):
         chunks.append(chunk)
 
+    assert permission_reads.call_count == (2 if cold else 1)
+    if bound_name != "unit-team":
+        assert chunks[0].payload["error"] == "team_permission_binding_mismatch"
+        return
     assert len(chunks) == 3
     assert chunks[0].payload is not None
     assert chunks[0].payload["event_type"] == "chat.final"
