@@ -126,7 +126,7 @@ skill_turbo 模块与外层体系之间的**全部接缝**：
 | 3 | workspace | `set_effective_request_workspace_dir`（经 `extract_effective_project_dir`，复用权威实现单一词源） | request_metadata | executor `_setup_execution_context` 设 cwd、`get_workspace_base_path` 产物检测基线 |
 | 4 | interactive_ask | `set_interactive_ask` | request_metadata | SkillTurboAskUserRail 非引导模式跳过 preview 卡（[[S_06]]） |
 | 5 | subagent_parent | 解包 `._parent` 绑 DeepAgent 主会话本体 | parent_session | 子代理上下文中回主会话路由 |
-| 6 | resume_answers | `set_skill_turbo_resume_answers` | harness resume 重放（RESUME_USER_INPUT_KEY）经 StreamEventRail bind | 工具体 resume 分支（[[S_06]] P3） |
+| 6 | resume_answers | `set_skill_turbo_resume_answers` | StreamEventRail 按当前调用 ID 提取技能回答。外层权限回执留在 RESUME_USER_INPUT_KEY 供权限链消费，不绑定为技能回答 | 工具体 resume 分支（[[S_06]] P3） |
 | 7 | outer_todo | `set_skill_turbo_outer_todo_active`（仅 bool） | TaskExecutionRail before_tool_call 导出（extra） | 工具体内部 task 事件抑制判定 |
 | 8 | outer_todo_pending | `set_skill_turbo_outer_todo_pending`（仅 dict） | TaskExecutionRail `_pending_items_after` 导出（extra：`{count, next_summary}` 或缺失） | `_wrap_skill_turbo_result` 停止提示 CONTINUE/POST 拆分（[[S_07]] P12） |
 | 9 | outer_todo_completed_before | `set_skill_turbo_outer_todo_completed_before`（仅 int；**0 是有效信号**，None 不绑） | TaskExecutionRail `_completed_items_before` 导出（extra：int 或缺失，[[B_04]]） | `_fresh_call_artifacts_guard` 后续交付物放行（≥1 且绑定项相较上次放行切换才放行、同项盲目重跑仍拦；0/None 仍拦，[[S_06]] P5 / [[B_05]]） |
