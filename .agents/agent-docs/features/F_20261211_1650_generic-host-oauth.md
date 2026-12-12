@@ -41,3 +41,11 @@ design_note: 维护者要求以原生 OAuth 为基础补齐通用能力；契约
 - common：test_mcp_dynamic_token_patch.py、test_mcp_config_yaml.py。
 
 以上均位于 tests/unit_tests 下；真实 SDK 测试使用本机模拟 HTTP/SSE 服务，跨进程测试使用 spawn，不是生产 OAuth 证明。按仓库约束未运行格式化或静态检查工具。
+
+## 2026-12-12 检视修订
+
+上游当前 head 的 UT 报告生成于 2026-12-11 17:38:23，确认两项失败：删除测试替身未提供锁路径/凭据读取接口且补丁落点已改变；未知 state 回调测试把新建 flow 的 generation 标记误判为已发放凭据。分别补齐替身、验证删除调用，以及验证未知 state 不改变原有标记且不产生 access/refresh token。
+
+补齐 Gateway 与 management 配置探活的 credential resolver；OAuth 强制 TLS 校验时记录忽略 server_tls_verify=false 的诊断。当前锁定 SDK 在连接方法内导入 SSE 工厂，并在 Streamable HTTP 连接方法内读取 transport 模块，因此无需按模块顶层别名重复补丁。新增真实 SDK、回环 HTTP 服务的同源/跨源 307 测试，覆盖两种传输，不替换 transport 工厂，验证重定向目标收不到请求/凭据。
+
+13 个文件 320 项通过：上述 11 文件加 test_delete_custom_mcp.py、gateway/test_mcp_oauth_http.py。初次本地回环测试受沙箱端口限制，获准回环网络后完整重跑通过。上游静态检查失败明细尚未确认；新提交仍需上游 CI。真实生产授权、安装包及自然过期验收仍未完成。

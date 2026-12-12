@@ -122,13 +122,17 @@ async def _pre_check_mcp_http_auth(
     rationale.
     """
     from jiuwenswarm.common.mcp_config import (
+        build_mcp_credential_resolver,
         build_mcp_server_config,
         preflight_mcp_server_reachable,
     )
 
     name = str(server_payload.get("name", "") or "").strip()
     transport = str(server_payload.get("transport", "") or "").strip().lower()
-    cfg = build_mcp_server_config(server_payload, server_id_scope="jiuwenswarm")
+    cfg = build_mcp_server_config(
+        server_payload, server_id_scope="jiuwenswarm",
+        credential_resolver=build_mcp_credential_resolver(name),
+    )
     if cfg is None:
         return False, f"{name} ({transport}) pre-check failed: invalid config entry"
     ok, reason = await preflight_mcp_server_reachable(cfg)

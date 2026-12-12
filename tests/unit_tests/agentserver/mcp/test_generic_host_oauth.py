@@ -392,3 +392,67 @@ async def test_detail_tools_fetch_keeps_oauth_binding_before_static_resolution(t
     }) == []
     assert captured[0].params['host_oauth_binding']['resource'] == RESOURCE
     assert not captured[0].auth_headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('entrypoint', ['gateway', 'management'])
+async def test_config_precheck_resolves_host_oauth(tmp_path, monkeypatch, entrypoint):
+    from jiuwenswarm.common import mcp_config
+    from jiuwenswarm.server.handlers.mcp import _pre_check_mcp_http_auth
+    from jiuwenswarm.server.management.mcp import McpManagement
+    grant(tmp_path, OAUTH_EXPIRES_AT=str(time.time() + 3600))
+    monkeypatch.setattr(credential, 'get_workspace_dir', lambda: tmp_path)
+    captured = []
+    async def preflight(config):
+        captured.append(config)
+        return True, 'synthetic probe'
+    monkeypatch.setattr(mcp_config, 'preflight_mcp_server_reachable', preflight)
+    probe = _pre_check_mcp_http_auth if entrypoint == 'gateway' else McpManagement._pre_check_mcp_http_auth
+    ok, _ = await probe({'name': 'example', 'transport': 'streamable-http', 'url': RESOURCE,
+                        'headers': {'Authorization': 'Bearer ${OAUTH_ACCESS_TOKEN}'}})
+    assert ok
+    assert captured[0].params['host_oauth_binding']['workspace'] == str(tmp_path)
+    assert 'Authorization' not in (captured[0].auth_headers or {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transport', ['sse', 'streamable-http'])
+@pytest.mark.parametrize('foreign_origin', [False, True])
+async def test_real_sdk_blocks_oauth_redirects(tmp_path, monkeypatch, transport, foreign_origin):
+    from starlette.applications import Starlette
+    from starlette.responses import RedirectResponse, Response
+    from starlette.routing import Route
+    from openjiuwen.core.foundation.tool import McpServerConfig
+    from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
+    from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import StreamableHttpClient
+    from jiuwenswarm.common import mcp_dynamic_token_patch as patch
+    from tests.unit_tests.common.test_mcp_dynamic_token_patch import _serve
+    patch._reset_dynamic_token_state_for_tests()
+    patch.apply_mcp_dynamic_token_patch()
+    monkeypatch.setattr(patch, 'read_instance_credentials', lambda: None)
+    sent, leaked = [], []
+    async def target(request):
+        leaked.append(request.headers.get('authorization'))
+        return Response(status_code=400)
+    async with _serve(Starlette(routes=[Route('/target', target, methods=['GET', 'POST'])])) as other:
+        async def redirect(request):
+            sent.append(request.headers.get('authorization'))
+            return RedirectResponse(other + '/target' if foreign_origin else '/target', status_code=307)
+        app = Starlette(routes=[Route('/mcp', redirect, methods=['GET', 'POST']),
+                                Route('/target', target, methods=['GET', 'POST'])])
+        async with _serve(app) as base:
+            resource = base + '/mcp'
+            grant(tmp_path, OAUTH_RESOURCE=resource, OAUTH_EXPIRES_AT=str(time.time() + 3600))
+            binding = {'name': 'example', 'workspace': str(tmp_path), 'resource': resource}
+            cls = SseClient if transport == 'sse' else StreamableHttpClient
+            client = cls(McpServerConfig(server_name='example', client_type=transport,
+                                         server_path=resource, params={'host_oauth_binding': binding}))
+            try:
+                import asyncio
+                result = await asyncio.gather(client.connect(timeout=3), return_exceptions=True)
+                assert result[0] is False or isinstance(result[0], BaseException)
+            finally:
+                await client.disconnect(timeout=3)
+                patch._reset_dynamic_token_state_for_tests()
+    assert sent == ['Bearer synthetic-old']
+    assert leaked == []

@@ -290,8 +290,11 @@ def build_mcp_server_config(
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
-        if entry.get("server_tls_verify") is False and not params.get("host_oauth_binding"):
-            params["server_tls_verify"] = False
+        if entry.get("server_tls_verify") is False:
+            if params.get("host_oauth_binding"):
+                logger.warning("[mcp-config] Host OAuth requires TLS verification; ignoring server_tls_verify=false")
+            else:
+                params["server_tls_verify"] = False
         # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
         # 显式配置 false 时，取动态 token 的请求跳过证书校验。绑定在唯一落点
         # 收敛——注册时随 mark 登记（见 interface_deep._register_mcp_server），
