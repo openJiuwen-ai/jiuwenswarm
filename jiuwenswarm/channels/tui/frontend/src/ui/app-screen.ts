@@ -3711,7 +3711,7 @@ export class AppScreen implements Component, Focusable {
       // /memory（无参）及 /memory <edit|status|toggle|open>（无后续参数）
       // 打开 MemoryView 页签控制台；带参数的形式（/memory edit <path>、/memory toggle <key>）
       // 不匹配，继续走命令分发器（保留 completion）。
-      const memMatch = text.match(/^\/memory(?:\s+(edit|status|toggle|open))?$/);
+      const memMatch = text.match(/^\/(?:memory|mem)(?:\s+(edit|status|toggle|open))?$/);
       if (memMatch) {
         this.editor.addToHistory(text);
         this.editor.setText("");
