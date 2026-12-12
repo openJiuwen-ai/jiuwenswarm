@@ -4043,7 +4043,12 @@
       },
       "wakeOffset": "提前唤醒",
       "wakeOffsetUnit": "分钟",
-      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行"
+      "wakeOffsetHelp": "在计划推送时间前启动 Agent 准备结果；0 表示到点执行",
+      "timeout": "超时时长（秒）",
+      "timeoutPlaceholder": "默认 3600",
+      "timeoutHelp": "范围60-259200秒；留空用默认3600秒",
+      "timeoutRangeError": "取值须在 {{min}}-{{max}} 秒之间（或留空用默认值）",
+      "timeoutPasteNotice": "已忽略非数字字符（仅保留数字）"
     },
     "timePicker": {
       "hour": "时",
