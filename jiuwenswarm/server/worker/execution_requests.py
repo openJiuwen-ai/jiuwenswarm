@@ -751,7 +751,12 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.ORG_SNAPSHOT:
                 await self._handle_org_snapshot(ws, request, send_lock)
                 return
-            if request.req_method == ReqMethod.ORG_EXPERT_TEAMS_ADD:
+            if request.req_method in (
+                ReqMethod.ORG_EXPERT_TEAMS_ADD,
+                ReqMethod.RNS_LIST,
+                ReqMethod.RNS_RESTORE,
+                ReqMethod.RNS_STATUS,
+            ):
                 from jiuwenswarm.server.context import build_ws_request_context
                 from jiuwenswarm.server.dispatch import try_dispatch
 
