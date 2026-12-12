@@ -534,6 +534,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_0806_xlsx-preview-timezone](jiuwenswarm/channels/web/frontend/B_20261202_0806_xlsx-preview-timezone.md) | B | XLSX 产物预览保留工作簿中的日期时间 | taozhenyu | 无独立 D：XLSX 预览中日期序列的局部格式化修复，沿用现有预览入口和工作簿格式。 |
+| [B_20261212_1123_json-artifact-media-type](jiuwenswarm/channels/web/frontend/B_20261212_1123_json-artifact-media-type.md) | B | 带字符集参数的聊天文件可以打开 JSON 预览 | xiaoxd16 | 无独立 D：沿用产物面板已有的 JSON 与 JSON Lines 预览和复制行为。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel"></a>
 
