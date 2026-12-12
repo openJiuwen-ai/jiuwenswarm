@@ -130,38 +130,47 @@ class ExecutionAdmission:
         try:
             logger.info("[Front] request_queued request_id=%s session_id=%s queue_depth=%s wait_seconds=%s",
                         request.request_id, request.session_id, self._waiting, self._wait_seconds)
-            await self._emit_warming(ws, request, send_lock)
-            ready = await self._wait_ready_or_cancel(tracked)
-        finally:
-            async with self._lock:
-                self._waiting -= 1
-        if tracked.cancelled.is_set():
-            await self._reject(
-                ws, request, send_lock, "REQUEST_CANCELLED", "request cancelled while runtime warming"
-            )
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            return
-        state = self._readiness.state
-        if state is ReadinessState.DRAINING:
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
-            return
-        if state is ReadinessState.FAILED or not ready or self._backend is None:
-            await self._registry.complete(tracked.request_id, tracked=tracked)
-            code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
-            message = (
-                "AgentServer runtime failed"
-                if code == "RUNTIME_FAILED"
-                else "AgentServer runtime is still warming"
-            )
-            await self._reject(ws, request, send_lock, code, message)
-            return
-        await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
-        try:
+            try:
+                await self._emit_warming(ws, request, send_lock)
+                ready = await self._wait_ready_or_cancel(tracked)
+            finally:
+                # _waiting is the queue-admission budget checked against
+                # queue_limit above: release it the moment the request
+                # graduates from the queue — a streaming dispatch can run for
+                # minutes, and holding the slot that long would reject new
+                # requests as RUNTIME_QUEUE_FULL even though they are
+                # admittable.
+                async with self._lock:
+                    self._waiting -= 1
+            if tracked.cancelled.is_set():
+                await self._reject(
+                    ws, request, send_lock, "REQUEST_CANCELLED", "request cancelled while runtime warming"
+                )
+                return
+            state = self._readiness.state
+            if state is ReadinessState.DRAINING:
+                await self._reject(ws, request, send_lock, "RUNTIME_DRAINING", "AgentServer is shutting down")
+                return
+            if state is ReadinessState.FAILED or not ready or self._backend is None:
+                code = "RUNTIME_FAILED" if state is ReadinessState.FAILED else "RUNTIME_WARMING"
+                message = (
+                    "AgentServer runtime failed"
+                    if code == "RUNTIME_FAILED"
+                    else "AgentServer runtime is still warming"
+                )
+                await self._reject(ws, request, send_lock, code, message)
+                return
+            await self._registry.mark_dispatched(tracked.request_id, tracked=tracked)
             logger.info("[Front] request_forwarding request_id=%s session_id=%s target=supervisor queued=True",
                         request.request_id, request.session_id)
             await self._backend.dispatch_parsed_request(ws, request, send_lock)
         finally:
+            # The queued entry must be released on EVERY exit. Cancellation
+            # (connection teardown cancels this task while the request waits
+            # out the warming window) or a failing rejection send used to
+            # leave the entry in the registry forever: the snapshot grew
+            # without bound and a client retry with the same stable
+            # request_id was rejected as a duplicate.
             await self._registry.complete(tracked.request_id, tracked=tracked)
 
     async def _dispatch_cancel(
@@ -242,14 +251,21 @@ class ExecutionAdmission:
     async def _wait_ready_or_cancel(self, tracked: TrackedRequest) -> bool:
         ready_wait = asyncio.create_task(self._readiness.wait_agent_ready(self._wait_seconds))
         cancel_wait = asyncio.create_task(tracked.cancelled.wait())
-        done, pending = await asyncio.wait(
-            {ready_wait, cancel_wait},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        try:
+            done, pending = await asyncio.wait(
+                {ready_wait, cancel_wait},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            # The parent task can be cancelled here (connection teardown
+            # cancels the dispatch task while it waits out the warming
+            # window): reclaim both waiters, or cancel_wait — whose event is
+            # never set once the entry is completed — stays pending forever
+            # and ready_wait lingers up to the full warming timeout.
+            for waiter in (ready_wait, cancel_wait):
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(ready_wait, cancel_wait, return_exceptions=True)
         if tracked.cancelled.is_set():
             return False
         ready_task = next((task for task in done if task is ready_wait), None)
