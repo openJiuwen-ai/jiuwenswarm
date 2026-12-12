@@ -56,7 +56,10 @@ from e2a.logging_config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_exception import format_log_exception
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
-from jiuwenswarm.common.windows_upgrade_config import is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    is_windows_installer_restore,
+    is_windows_uninstall_helper,
+)
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.paths import (
     logger,
@@ -3737,7 +3740,9 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
 
 # Setup reports restore failures itself. Application logs may live behind
 # a Windows junction that the installer process is not permitted to traverse.
-if not is_windows_installer_restore():
+# Uninstaller helper steps (external-CLI reset / Office add-in removal) must
+# not migrate either: see windows_upgrade_config.is_windows_uninstall_helper.
+if not (is_windows_installer_restore() or is_windows_uninstall_helper()):
     # Migrate the legacy layout before logging creates any new directories.
     #
     # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置

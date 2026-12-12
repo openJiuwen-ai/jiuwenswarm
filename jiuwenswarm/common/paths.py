@@ -1588,6 +1588,14 @@ def migrate_profile_data_root_layout() -> None:
         # 企业版：容器弹性伸缩、无就地升级，数据卷由部署工具/运维迁移，
         # 代码不自迁移也不建兼容软链；个人版本机升级场景正常执行。
         return
+
+    from jiuwenswarm.common.windows_upgrade_config import is_windows_uninstall_helper
+
+    if is_windows_uninstall_helper():
+        # 卸载助手（外部 CLI 配置重置/Office 加载项注销）不迁移数据根：卸载
+        # 上下文迁移无意义，且可能因兼容链接遍历失败阻断卸载（Win11 24H2
+        # 对不受信任装入点的防护，WinError 448）。
+        return
     global _partition_migration_done
     if _partition_migration_done:
         return
