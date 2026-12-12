@@ -12,6 +12,10 @@ from typing import Generator
 
 import pytest
 
+# UT 进程运行在非提升令牌下：禁用 Junction 提升辅助（否则建链类测试会收集
+# 待建清单并弹出 UAC），改走直接创建路径（测试只断言链接存在与类型）。
+os.environ.setdefault("JIUWENSWARM_COMPAT_JUNCTION_NO_ELEVATION", "1")
+
 
 # Both Swarm and the extracted Gateway resolve configuration at import time.
 # Collection happens before fixtures, so install a private home before importing either.
