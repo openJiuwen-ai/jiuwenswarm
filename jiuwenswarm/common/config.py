@@ -1,5 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
+import functools
 import json
 import logging
 import os
@@ -816,6 +817,29 @@ def update_ttse_enabled_in_config(enabled: bool) -> None:
     update_config(mutator)
 
 
+def _atomic_config_write(fn):
+    """Run a direct read-modify-write helper inside the global write boundary.
+
+    The writers below bypass :func:`update_config` with their own
+    ``load_yaml_round_trip → mutate → dump_yaml_round_trip`` sequence. Without
+    the boundary, two concurrent writers (Gateway + AgentServer, or two threads
+    in one process) interleave their loads and the last dump wins, silently
+    dropping every change the other writer made. The whole body runs inside
+    ``config_write_lock()`` so the read-modify-write is a critical section;
+    the body itself is untouched.
+
+    不可重入（与 update_config/config_write_lock 同一约束）：被装饰函数体内
+    不得调用 update_config、config_write_lock 或其他被本装饰器标记的函数。
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with config_write_lock():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_atomic_config_write
 def set_auto_memory_enabled(enabled: bool) -> None:
     """Set auto-memory enabled status in config.
 
@@ -890,6 +914,10 @@ def _atomic_replace(src: Path, dst: Path, max_attempts: int = 10) -> None:
 # （如 ensure_defaults_list_in_config / update_default_models_in_config），
 # 否则同进程二次获取锁会死锁。展示用数据请在事务外、另起独立事务读取。
 _CONFIG_WRITE_LOCK = threading.Lock()
+# 持锁线程标识：同线程嵌套获取时立即快速失败，而不是静默阻塞到
+# lock_timeout 才以 TimeoutError 失败（那会表现为一次莫名其妙的配置写超时，
+# 很难定位到真正的嵌套调用点）。
+_CONFIG_WRITE_LOCK_OWNER: int | None = None
 
 
 def _config_lock_path(config_path: Path) -> Path:
@@ -899,9 +927,22 @@ def _config_lock_path(config_path: Path) -> Path:
 
 @contextmanager
 def config_write_lock(*, lock_timeout: float = 10.0, config_path: Path | None = None):
-    """Share the Global write boundary with layered permission transactions."""
+    """Share the Global write boundary with layered permission transactions.
+
+    非重入：同线程嵌套获取（被 ``_atomic_config_write`` 标记的函数体内调用
+    ``update_config``、或 ``update_config`` 的 mutator 里再进写边界等）会当
+    场抛 ``RuntimeError``。
+    """
+    global _CONFIG_WRITE_LOCK_OWNER
+    ident = threading.get_ident()
+    if _CONFIG_WRITE_LOCK_OWNER == ident:
+        raise RuntimeError(
+            f"config write lock is not reentrant: thread {ident} already holds it "
+            "(a wrapped writer or mutator nested another config write call)"
+        )
     if not _CONFIG_WRITE_LOCK.acquire(timeout=lock_timeout):
         raise TimeoutError("config write lock timed out")
+    _CONFIG_WRITE_LOCK_OWNER = ident
     try:
         with portalocker.Lock(
             str(_config_lock_path(config_path or CONFIG_YAML_PATH)), timeout=lock_timeout
@@ -911,6 +952,7 @@ def config_write_lock(*, lock_timeout: float = 10.0, config_path: Path | None = 
             recover_multimodal_transaction(config_path or CONFIG_YAML_PATH)
             yield
     finally:
+        _CONFIG_WRITE_LOCK_OWNER = None
         _CONFIG_WRITE_LOCK.release()
 
 
@@ -986,6 +1028,7 @@ def migrate_legacy_heartbeat_probe_config() -> bool:
     return changed
 
 
+@_atomic_config_write
 def update_channel_in_config(channel_id: str, conf: dict[str, Any]) -> None:
     """只更新 channels[channel_id] 并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1071,6 +1114,7 @@ def _as_plain_yaml_str(value: Any) -> Any:
     return value
 
 
+@_atomic_config_write
 def update_xiaoyi_runtime_in_config(
     conf: dict[str, Any],
     *,
@@ -1125,6 +1169,7 @@ def update_xiaoyi_runtime_in_config(
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_channel_subsection_in_config(
     channel_id: str,
     subsection_id: str,
@@ -1155,6 +1200,7 @@ def update_channel_subsection_in_config(
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def replace_channel_subsection_with_cleanup(
     channel_id: str,
     subsection_id: str,
@@ -1183,6 +1229,7 @@ def replace_channel_subsection_with_cleanup(
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_channel_app_field(
     channel_id: str,
     app_identifier: str,
@@ -1216,6 +1263,7 @@ def update_channel_app_field(
     return False
 
 
+@_atomic_config_write
 def update_preferred_language_in_config(lang: str) -> None:
     """只更新顶层 preferred_language 并写回。仅接受已归一的 ``zh`` / ``en``。"""
     normalized = str(lang or "").strip().lower()
@@ -1240,6 +1288,7 @@ def set_preferred_language_in_config_file(config_path: Path, lang: str) -> None:
     dump_yaml_round_trip(config_path, data)
 
 
+@_atomic_config_write
 def update_browser_in_config(updates: dict[str, Any]) -> None:
     """只更新 browser 段（如 chrome_path）并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1251,6 +1300,7 @@ def update_browser_in_config(updates: dict[str, Any]) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_browser_decision_in_config(updates: dict[str, Any]) -> None:
     """只更新 browser.decision 中给定的字段，保留阈值等其余字段。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1263,6 +1313,7 @@ def update_browser_decision_in_config(updates: dict[str, Any]) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_context_engine_enabled_in_config(value: bool) -> None:
     """更新 react.context_engine_config.enabled（上下文压缩开关）并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1306,6 +1357,7 @@ def _merge_config_dict(target: dict[str, Any], patch: dict[str, Any]) -> None:
             target[key] = value
 
 
+@_atomic_config_write
 def update_symphony_in_config(updates: dict[str, Any]) -> None:
     """更新 symphony 配置段并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1318,6 +1370,7 @@ def update_symphony_in_config(updates: dict[str, Any]) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_skill_retrieval_in_config(updates: dict[str, Any]) -> None:
     """更新 symphony.retrieval 配置段并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1363,6 +1416,7 @@ def update_permissions_profile_in_config(profile: str) -> None:
     update_config(_mutate)
 
 
+@_atomic_config_write
 def update_a4p_in_config(updates: dict[str, Any]) -> None:
     """更新 a4p 配置段并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1372,6 +1426,7 @@ def update_a4p_in_config(updates: dict[str, Any]) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_auto_recap_enabled_in_config(value: bool) -> None:
     """更新 auto_recap.enabled（自动回顾开关）并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1462,6 +1517,7 @@ def update_proactive_recommendation_in_config(updates: dict[str, Any]) -> None:
     _ = updates
 
 
+@_atomic_config_write
 def update_trajectory_ui_in_config(enabled: bool) -> None:
     """Update the trajectory UI feature switch and persist config.yaml."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1471,6 +1527,7 @@ def update_trajectory_ui_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     """Update the trajectory diagnosis feature switch and persist config.yaml.
 
@@ -1488,6 +1545,7 @@ def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_team_message_delivery_in_config(enabled: bool) -> None:
     """Persist the opt-in team message delivery switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1497,6 +1555,7 @@ def update_team_message_delivery_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_team_organization_ui_in_config(enabled: bool) -> None:
     """Persist the experimental Organization UI switch without changing runtime capabilities."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1506,6 +1565,7 @@ def update_team_organization_ui_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     """Persist the experimental ComfyUI workflow import switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1515,6 +1575,7 @@ def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_task_full_duplex_in_config(enabled: bool) -> None:
     """Update the Task-chat Full-duplex entry switch in config.yaml."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1524,6 +1585,7 @@ def update_task_full_duplex_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_task_asr_in_config(enabled: bool) -> None:
     """Update the task-chat speech transcription switch in config.yaml."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1533,6 +1595,7 @@ def update_task_asr_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_updater_in_config(updates: dict[str, Any]) -> None:
     """只更新 updater 段并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1554,6 +1617,7 @@ def update_proactive_memory_in_config(mode: str, value: bool) -> None:
     _update_memory_in_modes_config(mode, "is_proactive", value)
 
 
+@_atomic_config_write
 def _update_memory_in_modes_config(mode: str, item: str, value: bool) -> None:
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "modes" not in data:
@@ -2935,6 +2999,7 @@ def update_login_model_settings_in_config(context_windows: dict[str, int | None]
     update_config(_mutate)
 
 
+@_atomic_config_write
 def update_default_model_provider_in_config(provider: str) -> bool:
     """Update only the default model provider in config.yaml.
 
@@ -3536,6 +3601,7 @@ def _ensure_config_object(parent: dict[str, Any], key: str, path: str) -> dict[s
     return value
 
 
+@_atomic_config_write
 def update_swarmflow_enabled_in_config(enabled: bool) -> None:
     """Update ``modes.team.jiuwen_team.enable_swarmflow`` in config.yaml."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -3548,6 +3614,7 @@ def update_swarmflow_enabled_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def _set_config_path(path: tuple[str, ...], value: Any) -> None:
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     current = data
@@ -3659,6 +3726,7 @@ def _carry_over_builtin_models(agents: list[dict[str, Any]], existing: Any) -> N
             entry["builtin_models"] = carried
 
 
+@_atomic_config_write
 def update_external_cli_agents_in_config(agents: list[str | dict[str, Any]], publish_url: str | None = None) -> None:
     """Update the external CLI agent switches for the default team."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -3704,6 +3772,7 @@ def update_external_cli_agents_in_config(agents: list[str | dict[str, Any]], pub
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_external_cli_path_histories_in_config(histories: dict[str, list[str]]) -> None:
     """Persist per-kind external CLI path histories for the default team.
 
@@ -3740,6 +3809,7 @@ def update_external_cli_path_histories_in_config(histories: dict[str, list[str]]
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_external_cli_disabled_modes_in_config(modes: dict[str, bool]) -> None:
     """Persist the builtin-mode intent of currently disabled external CLI agents.
 
@@ -3767,6 +3837,7 @@ def update_external_cli_disabled_modes_in_config(modes: dict[str, bool]) -> None
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_external_cli_builtin_models_in_config(catalogs: dict[str, list[dict[str, Any]]]) -> None:
     """Replace the built-in model catalog of the named CLI kinds.
 
@@ -3820,6 +3891,7 @@ def reset_external_cli_agents_in_config() -> None:
     update_config(_mutate)
 
 
+@_atomic_config_write
 def update_swarmflow_budget_in_config(budget: str) -> None:
     """Update ``modes.team.jiuwen_team.swarmflow_budget`` in config.yaml.
 
@@ -4181,6 +4253,7 @@ def remove_subagent_from_config(name: str) -> bool:
     return True
 
 
+@_atomic_config_write
 def update_memory_forbidden_enabled_in_config(value: bool) -> None:
     """更新 memory.forbidden_memory_definition.enabled（记忆系统敏感信息过滤开关）并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -4192,6 +4265,7 @@ def update_memory_forbidden_enabled_in_config(value: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_memory_forbidden_description_in_config(description: dict[str, str]) -> None:
     """更新 memory.forbidden_memory_definition.description（禁止记忆内容描述）并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -4210,6 +4284,7 @@ def update_memory_forbidden_description_in_config(description: dict[str, str]) -
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_memory_forbidden_in_config(updates: dict[str, Any]) -> None:
     """更新 memory.forbidden_memory_definition 并写回。"""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -4226,6 +4301,7 @@ def update_memory_forbidden_in_config(updates: dict[str, Any]) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+@_atomic_config_write
 def update_a2ui_in_config(updates: dict[str, Any]) -> None:
     """更新 a2ui 配置段并写回 config.yaml。"""
     data = _load_yaml_round_trip(_CONFIG_YAML_PATH)
