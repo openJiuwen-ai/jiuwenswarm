@@ -442,6 +442,8 @@ class WebClient {
         if (
           metadata &&
           (runtime?.recovery_pending === true ||
+            (Array.isArray(runtime?.dispatches) && runtime.dispatches.some(dispatch =>
+              Array.isArray(dispatch?.pending_interactions) && dispatch.pending_interactions.length > 0)) ||
             (runtime?.is_processing === true && typeof runtime.worker_instance === 'string') ||
             (this.resumeRetryTimers.has(params.session_id) &&
               runtime?.is_processing === false && runtime.history_required === true))
@@ -812,17 +814,15 @@ class WebClient {
             },
           });
         }
-        if (runtime.history_required === true) {
-          for (const dispatch of dispatches) {
-            const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
-            for (const interaction of interactions) {
-              if (typeof interaction.event_type === 'string') {
-                this.dispatchEvent({
-                  type: 'event',
-                  event: interaction.event_type,
-                  payload: { ...interaction, session_id: query.session_id },
-                });
-              }
+        for (const dispatch of dispatches) {
+          const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
+          for (const interaction of interactions) {
+            if (typeof interaction.event_type === 'string') {
+              this.dispatchEvent({
+                type: 'event',
+                event: interaction.event_type,
+                payload: { ...interaction, session_id: query.session_id },
+              });
             }
           }
         }
