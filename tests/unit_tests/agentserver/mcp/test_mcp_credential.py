@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 import json
 import re
+import threading
 from unittest.mock import patch
 
 
@@ -202,6 +203,71 @@ def test_store_save_preserves_old_on_overwrite_failure(tmp_path: Path) -> None:
     cred_files = list((tmp_path / "mcp" / "credentials").iterdir())
     assert not any(".tmp" in p.name for p in cred_files), \
         f"temp file leaked on failure: {cred_files}"
+
+
+# --- CredentialStore: concurrency (read-modify-write serialization) ---
+
+def test_store_concurrent_save_tokens_all_survive(tmp_path: Path) -> None:
+    """并发 save_token 不得丢 key（回归：load-modify-save 必须被串行化）.
+
+    Real callers construct a fresh CredentialStore per call (oauth_flow,
+    registry), so each thread uses its own instance — an instance-level
+    lock would NOT serialize them; the serialization must be module-level
+    (see credential._STORE_LOCK).
+    """
+    n = 8
+    barrier = threading.Barrier(n)
+
+    def _worker(i: int) -> None:
+        barrier.wait()
+        cred.CredentialStore(workspace_dir=tmp_path).save_token(
+            "tyc-mcp", f"KEY_{i}", f"value-{i}"
+        )
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    data = cred.CredentialStore(workspace_dir=tmp_path).get_all("tyc-mcp")
+    missing = [i for i in range(n) if data.get(f"KEY_{i}") != f"value-{i}"]
+    assert not missing, f"lost keys after concurrent save_token: {missing}"
+
+
+def test_store_concurrent_delete_and_save_no_resurrect(tmp_path: Path) -> None:
+    """并发 delete_mcp + save_token：删除与写入互斥，文件不会复活为半旧状态."""
+    store = cred.CredentialStore(workspace_dir=tmp_path)
+    store.save_token("tyc-mcp", "K", "v")
+
+    started = threading.Event()
+    proceed = threading.Event()
+    results: dict[str, object] = {}
+
+    def _saver() -> None:
+        started.set()
+        proceed.wait(5)
+        cred.CredentialStore(workspace_dir=tmp_path).save_token("tyc-mcp", "K2", "v2")
+
+    def _deleter() -> None:
+        started.wait(5)
+        cred.CredentialStore(workspace_dir=tmp_path).delete_mcp("tyc-mcp")
+        results["deleted"] = True
+        proceed.set()
+
+    saver = threading.Thread(target=_saver)
+    deleter = threading.Thread(target=_deleter)
+    saver.start()
+    deleter.start()
+    saver.join(10)
+    deleter.join(10)
+
+    assert results.get("deleted") is True
+    after = cred.CredentialStore(workspace_dir=tmp_path).get_all("tyc-mcp")
+    # serialized: either the save landed after the delete (K2 present) or
+    # the delete landed after the save (both gone). A resurrected pre-delete
+    # file ({"K": "v"} only) or a half-applied state must not exist.
+    assert after in ({"K2": "v2"}, {}), after
 
 
 # --- CredentialStore: at-rest encryption (AES-256-GCM + HKDF) ---
