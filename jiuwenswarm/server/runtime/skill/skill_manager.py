@@ -8034,7 +8034,14 @@ class SkillManager:
         if "display_name" in meta:
             meta["display_name"] = SkillManager._coerce_scalar(meta.get("display_name"))
         meta["tags"] = SkillManager._coerce_str_list(meta.get("tags"))
-        meta["allowed_tools"] = SkillManager._coerce_str_list(meta.get("allowed_tools"))
+        # ``allowed-tools`` is the canonical skill frontmatter key accepted by
+        # skilldev/quick_validate. Keep the underscore form for compatibility
+        # with older bundled skills.
+        allowed_tools = meta.get(
+            "allowed-tools",
+            meta.get("allowed_tools"),
+        )
+        meta["allowed_tools"] = SkillManager._coerce_str_list(allowed_tools)
 
         meta["body"] = body
         meta["path"] = str(path)
