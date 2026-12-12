@@ -679,6 +679,11 @@ network:
 - 网络：`network.mode` 原样透传。`isolated` 使用 policy 的出网允许列表；
   `host` 与宿主机共享网络命名空间，此时不再在沙箱内安装出入站规则（与默认
   运行时一致）。需要出网限制时应使用 `isolated`。
+- `isolated` 下的出网 `allowed_ips`：只接受公网单主机 IP（IPv4 `/32` 或不带
+  前缀的地址，IPv6 `/128` 或不带前缀的地址）。包含多个地址的 CIDR 网段会在
+  创建沙箱时被拒绝；已有 Lite 沙箱的已存 policy 含此类条目时，start 或
+  restart 同样会失败，需要改为逐个列出主机后重建。`0.0.0.0/0`、`::/0` 和
+  非公网 IPv6 条目会被忽略。
 - capability 与 LSM：`lite` 运行时不申请额外 Linux capability。在容器部署
   中可能需要放宽 seccomp、AppArmor 和系统路径限制，嵌套隔离才能启动；
   容器侧配置见 [Lite 容器镜像](#lite-容器镜像)。
