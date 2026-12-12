@@ -3714,6 +3714,12 @@ async def _start_team_stream_round(
         "round_id": round_id,
         "envs": stream_envs or None,
     }
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+
+    metadata = get_session_metadata(session_id, cache_bust=True, enable_writeback=False)
+    selection = read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
+    if selection is not None:
+        stream_kwargs["permission_selection"] = selection
     if team_leader_identity is not None:
         stream_kwargs["team_leader_identity"] = team_leader_identity
     # The round identity lets the producer's unattended history writer
@@ -3793,6 +3799,7 @@ def _project_team_smart_permission(parsed: dict, manager: Any, session_id: str,
             parsed.update(
                 request_id=key.invocation_id, interaction_id=key.invocation_id,
                 control_id=key.invocation_id, questions=[question],
+                role=scope.role, member_name=scope.member_name,
             )
             parsed[_TEAM_PERMISSION_CARD] = (state.generation, scope.member_id, key)
             return True
@@ -3892,20 +3899,73 @@ async def _resume_team_smart_permission(request: Any, incoming: Any, manager: An
         raise
 
 
-async def _has_persisted_team_smart_rail(session_id: str, team_name: str) -> bool:
-    """Read the same per-Team spec that the SDK will restore for this session."""
-    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+def _bound_spec_permission_profile(spec: dict[str, Any]) -> str:
     from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
 
-    checkpoint = create_agent_team_session(session_id=session_id)
-    await checkpoint.pre_run()
-    bucket = read_team_namespace(checkpoint, team_name) or {}
-    spec = bucket.get("spec") or {}
+    if spec.get("enable_permissions") is False:
+        return "full_access"
     leader_spec = (spec.get("agents") or {}).get("leader") or {}
-    return any(
+    if any(
         rail.get("type") == TEAM_PERMISSION and (rail.get("params") or {}).get("team_smart") is True
         for rail in leader_spec.get("rails") or ()
+    ):
+        return "automatic"
+    return "default"
+
+
+async def resolve_team_permission_profile(
+    session_id: str, manager: Any, team_name: str | None = None, *, bound_only: bool = False,
+) -> str | None:
+    """Read confirmed state; normalize an old Team from its original spec only once."""
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+    from jiuwenswarm.enterprise.edition import is_enterprise
+    from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        commit_session_permission_selection,
     )
+
+    if not session_id or is_enterprise():
+        return None
+    metadata = raw_metadata(session_id)
+    if metadata.get("channel_id") != "web":
+        return None
+    bound_name = metadata.get("team_name")
+    selected = read_permission_selection(metadata)
+    if team_name and bound_name and team_name != bound_name:
+        raise RuntimeError("team_permission_binding_mismatch")
+    if not bound_name:
+        return None if bound_only else selected["profile"] if selected else None
+    if selected and "bound_team_name" in selected:
+        if selected["bound_team_name"] != bound_name:
+            raise RuntimeError("team_permission_binding_mismatch")
+        return selected["profile"]
+    agent = manager.get_team_agent(session_id) if manager is not None else None
+    spec = getattr(agent, "spec", None)
+    if spec is not None and spec.team_name == bound_name:
+        data = spec.model_dump()
+    else:
+        from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+        from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+        if not await CheckpointerFactory.get_checkpointer().session_exists(session_id):
+            raise RuntimeError("team_permission_checkpoint_missing")
+        checkpoint = create_agent_team_session(session_id=session_id)
+        await checkpoint.pre_run()
+        bucket = read_team_namespace(checkpoint, bound_name) or {}
+        from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+        try:
+            restored_spec = TeamAgentSpec.model_validate(bucket.get("spec"))
+        except ValueError as exc:
+            raise RuntimeError("team_permission_spec_invalid") from exc
+        data = restored_spec.model_dump()
+    if not isinstance(data, dict) or not data:
+        raise RuntimeError("team_permission_spec_missing")
+    if data.get("team_name") not in (None, bound_name):
+        raise RuntimeError("team_permission_binding_mismatch")
+    profile = _bound_spec_permission_profile(data)
+    commit_session_permission_selection(session_id, profile, selected, metadata, bound_team_name=bound_name)
+    return profile
 
 
 def _obsolete_team_permission_answer(request: Any) -> AgentResponseChunk:
@@ -3942,7 +4002,13 @@ async def process_team_message_stream(
     state = manager.get_smart_permission_session(session_id) if manager is not None else None
     query = None if attach_only else inputs.get("query")
     permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
+    from jiuwenswarm.common.permission_mode import project_permission_profile
+
     permissions = swarm_config.get_config().get("permissions", {})
+    profile = (await resolve_team_permission_profile(session_id, manager)
+               if not attach_only and request.channel_id == "web" else None)
+    inputs["_host_permission_profile"] = profile
+    permissions = project_permission_profile(permissions, profile)
     original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
     fresh = (isinstance(original_user_turn, UserTurn)
              and original_user_turn.origin_kind == HOST_USER_ORIGIN_EXTERNAL)
@@ -3993,7 +4059,7 @@ async def process_team_message_stream(
                     and not manager.is_runtime_pending(session_id)
                     and not manager.is_runtime_active(session_id)):
                 team_name = get_session_metadata(session_id, cache_bust=True, enable_writeback=False).get("team_name")
-                if not team_name or await _has_persisted_team_smart_rail(session_id, team_name):
+                if not team_name or profile == "automatic":
                     if isinstance(execution, TeamExecutionContext):
                         manager.bind_generation(session_id, execution.session.generation)
                     state = manager.accept_smart_permission_turn(
@@ -4797,6 +4863,7 @@ async def _process_team_message_stream(
                         query_text = query
         request_metadata = dict(request.metadata or {})
         if group_input is not None:
+            request_metadata["type"] = "group_chat"
             from jiuwenswarm.agents.swarm.group_chat import resolve_group_members
 
             roster = resolve_group_members(
@@ -4966,11 +5033,18 @@ async def _process_team_message_stream(
         # 与单 agent 使用同一份已解析配置。企业版模型在 Gateway 模板里，
         # AgentServer 的 config.yaml 只有 ${MODEL_PROVIDER} 占位；不套用模板时
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
+        from jiuwenswarm.common.permission_mode import project_permission_profile
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
         team_runtime_config = (
             await resolve_agent_config(get_config(), request=request)
         ).config
+        profile = inputs.get("_host_permission_profile")
+        if profile is not None:
+            team_runtime_config = {
+                **team_runtime_config,
+                "permissions": project_permission_profile(team_runtime_config.get("permissions", {}), profile),
+            }
         swarmflow_config = _resolve_session_swarmflow_config(
             params_obj if isinstance(params_obj, dict) else None,
             team_runtime_config,
@@ -5095,6 +5169,25 @@ async def _process_team_message_stream(
             if team_group_identity is not None:
                 metadata_kwargs["team_group_identity"] = team_group_identity
             update_session_metadata(**metadata_kwargs)
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if channel_id == "web" and not is_enterprise():
+            from jiuwenswarm.common.permission_mode import read_permission_selection
+            from jiuwenswarm.server.runtime.session.session_metadata import (
+                commit_session_permission_selection,
+            )
+
+            from jiuwenswarm.server.runtime.session.lifecycle import raw_metadata
+
+            selection_metadata = raw_metadata(session_id)
+            if selection_metadata.get("channel_id") == "web":
+                selection = read_permission_selection(selection_metadata)
+                if not selection or selection.get("bound_team_name") != team_spec.team_name:
+                    effective_profile = _bound_spec_permission_profile(team_spec.model_dump())
+                    commit_session_permission_selection(
+                        session_id, effective_profile, selection, selection_metadata,
+                        bound_team_name=team_spec.team_name,
+                    )
         _persist_team_file_monitor_roots(session_id, team_spec)
         # Drop unreachable MCPs before the team runtime starts so one bad MCP
         # can't cancel the whole stream via openjiuwen's fail-fast raise.
@@ -6205,6 +6298,7 @@ async def _consume_stream_with_query(
     round_request_id: str | None = None,
     cross_session_marker: dict[str, Any] | None = None,
     interrupt_input: Any | None = None,
+    permission_selection: dict[str, Any] | None = None,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
@@ -6725,6 +6819,9 @@ async def _consume_stream_with_query(
                         session_id=session_id,
                         channel_id=channel_id,
                     )
+                    if (channel_id == "web" and permission_selection is not None
+                            and permission_selection.get("bound_team_name") == ready_team_name):
+                        parsed["permission_selection"] = dict(permission_selection)
                     await ensure_monitor_handlers_for_active_runtime(
                         channel_id,
                         session_id,
