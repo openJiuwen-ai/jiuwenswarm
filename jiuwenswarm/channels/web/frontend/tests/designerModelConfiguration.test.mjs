@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  designGenerationProtocolSupported,
   readGenerationSelection,
   selectionAfterPick,
   selectionForReload,
   slotsToKeepOnReload,
+  supportedModelsForSlot,
 } from '../node_modules/.cache/designer-model-configuration/designerModelConfiguration.mjs';
 
 function model(overrides = {}) {
@@ -68,6 +70,53 @@ test('a config reload keeps an in-flight pick instead of restoring the stale sav
     selectionForReload(saved, current, [], models),
     { visual_gen: 'visual-a', video_gen: 'video-a' },
   );
+});
+
+test('an OpenRouter-routed model is Design-selectable even though its protocol is a vendor label, not a native backend name', () => {
+  // google/gemini-3.1-flash-image, bytedance/seedance-2.0-fast: OpenRouter rows
+  // keep the underlying vendor's own protocol label for display, so the
+  // protocol alone cannot distinguish them from a truly unsupported endpoint -
+  // the openrouter.ai host is what makes Design able to call them.
+  assert.equal(designGenerationProtocolSupported('google', 'https://openrouter.ai/api/v1'), true);
+  assert.equal(designGenerationProtocolSupported('bytedance', 'https://openrouter.ai/api/v1'), true);
+  assert.equal(designGenerationProtocolSupported('openrouter', 'https://example.com/v1'), true);
+
+  const openRouterImageModel = model({
+    model_id: 'visual-openrouter',
+    display_name: 'google/gemini-3.1-flash-image',
+    protocol: 'google',
+    provider: 'OpenRouter',
+    api_base: 'https://openrouter.ai/api/v1',
+  });
+  const supported = supportedModelsForSlot([...models, openRouterImageModel], 'visual_gen');
+  assert.ok(supported.some((item) => item.model_id === 'visual-openrouter'));
+});
+
+test('a non-native, non-OpenRouter endpoint stays unsupported', () => {
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.openai.com/v1'), false);
+  assert.equal(designGenerationProtocolSupported('', ''), false);
+});
+
+test('a native host is detected even when the saved protocol label is missing or wrong', () => {
+  // connection.protocol is free text (no enum constraint), so a row can be
+  // saved with a mismatched label (e.g. "openai") while api_base is a real
+  // MiniMax/ModelArk/DashScope host; the picker must match gen_toolkits.py's
+  // backend_from_protocol host fallback or it disagrees with what a call
+  // actually supports (the same class of bug as the OpenRouter case above).
+  assert.equal(designGenerationProtocolSupported('openai', 'https://api.minimax.io/v1'), true);
+  assert.equal(designGenerationProtocolSupported('', 'https://api.minimaxi.com/v1'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://ark.cn-beijing.volces.com/api/v3'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://dashscope.aliyuncs.com/api/v1'), true);
+  assert.equal(designGenerationProtocolSupported('openai', 'https://dashscope-intl.aliyuncs.com/api/v1'), true);
+});
+
+test('host detection tolerates a missing scheme, matching gen_toolkits.py\'s _host_of', () => {
+  assert.equal(designGenerationProtocolSupported('openai', 'api.minimax.io/v1'), true);
+  assert.equal(designGenerationProtocolSupported('google', 'openrouter.ai/api/v1'), true);
+});
+
+test('a saved "openrouter" protocol with no api_base is not a choice, matching effective_backend', () => {
+  assert.equal(designGenerationProtocolSupported('openrouter', ''), false);
 });
 
 test('a reload that started before a pick keeps that slot after the write is no longer pending', () => {
