@@ -392,6 +392,7 @@
     "dagre": "^0.8.5",
     "diff": "^9.0.0",
     "docx-preview": "0.3.7",
+    "echarts": "^6.1.0",
     "exceljs": "4.4.0",
     "fflate": "0.8.3",
     "html-to-image": "1.11.13",
