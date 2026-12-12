@@ -4809,3 +4809,65 @@ def test_reuse_jadx_jar_without_manifest_hash_is_rejected(tmp_path: Path, monkey
         "jadx", {"REA_JADX_MCP_JAR": str(jar)}, tmp_path / "workspace",
     ) is None
 
+
+
+def test_reuse_jadx_scans_all_candidates(tmp_path: Path, monkeypatch) -> None:
+    """A newer stale jar must not stop the scan: the pinned build is found next."""
+    payload = b"pinned-jadx-jar"
+    component = {
+        "id": "jadx",
+        "artifact": {
+            "version": "0.7.1",
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    }
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+    tools = tmp_path / "workspace" / "rea" / "tools" / "jadx"
+    tools.mkdir(parents=True)
+    (tools / "jadx-headless-mcp-9.9.9-all.jar").write_bytes(b"unrelated-jar")
+    pinned = tools / "jadx-headless-mcp-0.6.0-all.jar"
+    pinned.write_bytes(payload)
+
+    reused = rea_setup._reuse_existing_component("jadx", {}, tmp_path / "workspace")
+
+    assert reused == ({"REA_JADX_MCP_JAR": str(pinned.resolve())}, "0.7.1")
+
+
+def test_configured_component_requires_manifest_for_jadx(tmp_path: Path, monkeypatch) -> None:
+    """A persisted broken jar must not be reported as a configured component."""
+    payload = b"pinned-jadx-jar"
+    component = {
+        "id": "jadx",
+        "env_keys": ["REA_JADX_MCP_JAR"],
+        "artifact": {
+            "version": "0.7.1",
+            "size_bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    }
+    monkeypatch.setattr(rea_setup, "_manifest_components", lambda: {"jadx": component})
+    jar = tmp_path / "jadx-headless-mcp-0.7.1-all.jar"
+    jar.write_bytes(b"truncated")
+
+    configured, _values, value = rea_setup._configured_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)},
+    )
+    assert configured is False
+    assert value == str(jar)
+
+    jar.write_bytes(payload)
+    configured, values, value = rea_setup._configured_component(
+        "jadx", {"REA_JADX_MCP_JAR": str(jar)},
+    )
+    assert configured is True
+    assert values == {"REA_JADX_MCP_JAR": str(jar)}
+
+
+def test_real_manifest_records_jadx_artifact_identity() -> None:
+    """The reuse gate is only as good as the manifest identity it compares against."""
+    artifact = rea_setup._manifest_components()["jadx"]["artifact"]
+
+    assert str(artifact.get("version") or "").strip()
+    assert isinstance(artifact.get("size_bytes"), int) and artifact["size_bytes"] > 0
+    assert len(str(artifact.get("sha256") or "")) == 64
