@@ -144,6 +144,13 @@ test('converts spreadsheet coordinates without truncating the Excel range', () =
   assert.equal(MAX_SPREADSHEET_PREVIEW_BYTES, 50 * 1024 * 1024);
 });
 
+test('accepts single-cell ranges but rejects incomplete or reversed references', () => {
+  assert.deepEqual(parseCellRange('$B$2'), { top: 2, left: 2, bottom: 2, right: 2 });
+  for (const ref of ['B0', 'B2:', ':B2', 'B2:A2', 'B2:B1']) {
+    assert.throws(() => parseCellRange(ref), /Invalid spreadsheet range/);
+  }
+});
+
 test('maps signed chart values from the zero baseline on either axis', () => {
   const horizontalBaseline = linearPosition(0, -40, 100, 0, 140);
   assert.deepEqual(spanFromBaseline(linearPosition(100, -40, 100, 0, 140), horizontalBaseline), { start: 40, size: 100 });
@@ -371,6 +378,28 @@ test('applies common conditional-formatting rules without recalculating formulas
   const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
   const highCell = parsed.sheets[0].rows.flatMap(row => row.cells).find(cell => cell.row === 2 && cell.column === 1);
   assert.equal(parsed.styles[highCell.styleId].backgroundColor, '#F4CCCC');
+});
+
+test('applies conditional formatting to a single cell alongside a rectangular range', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Inventory');
+  for (const address of ['B2', 'B3', 'B4', 'B5']) sheet.getCell(address).value = 9;
+  sheet.addConditionalFormatting({
+    ref: 'B2 B4:B5',
+    rules: [
+      {
+        type: 'cellIs',
+        operator: 'greaterThan',
+        formulae: ['5'],
+        style: { fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4CCCC' } } },
+      },
+    ],
+  });
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows.flatMap(row => row.cells);
+  const backgrounds = cells.map(cell => parsed.styles[cell.styleId].backgroundColor);
+  assert.deepEqual(backgrounds, ['#F4CCCC', undefined, '#F4CCCC', '#F4CCCC']);
 });
 
 test('preserves opaque OOXML colours and embedded images', async () => {
