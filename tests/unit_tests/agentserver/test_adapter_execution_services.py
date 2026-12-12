@@ -121,6 +121,88 @@ async def test_failed_producer_keeps_prior_output_and_structured_exception():
     await driver.close()
 
 
+@pytest.mark.asyncio
+async def test_producer_timeout_without_deadline_stays_a_reported_error():
+    error = asyncio.TimeoutError("producer dependency timed out")
+    seen = []
+
+    async def produce():
+        yield "accepted output"
+        raise error
+
+    driver = ExecutionDriver(produce, capacity=2, on_producer_error=seen.append)
+    driver.start()
+    await asyncio.wait_for(driver.done.wait(), 1)
+    assert driver.queue.get_nowait() == ("chunk", "accepted output")
+    assert driver.queue.get_nowait() == ("error", error)
+    assert seen == [error]
+    assert driver.cancellation is None
+    await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_hard_deadline_queues_the_guard_exception_type():
+    class CronDeadlineExceeded(Exception):
+        pass
+
+    error = CronDeadlineExceeded("cron run run-1 exceeded its hard deadline (1s base)")
+    seen = []
+
+    async def produce():
+        yield "accepted output"
+        await asyncio.sleep(5)
+
+    loop = asyncio.get_running_loop()
+    driver = ExecutionDriver(
+        produce,
+        capacity=2,
+        hard_deadline=loop.time() + 0.05,
+        on_deadline=lambda: error,
+        on_producer_error=seen.append,
+    )
+    driver.start()
+    await asyncio.wait_for(driver.done.wait(), 1)
+    assert driver.queue.get_nowait() == ("chunk", "accepted output")
+    assert driver.queue.get_nowait() == ("error", error)
+    assert type(error).__name__ == "CronDeadlineExceeded"
+    # A deadline is a guard trip, not a producer crash.
+    assert seen == []
+    assert driver.cancellation is None
+    await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_producer_timeout_with_deadline_armed_is_not_a_guard_trip():
+    class CronDeadlineExceeded(Exception):
+        pass
+
+    dependency_timeout = TimeoutError("upstream dependency timed out")
+    deadline_trips = []
+    seen = []
+
+    async def produce():
+        yield "accepted output"
+        raise dependency_timeout
+
+    loop = asyncio.get_running_loop()
+    driver = ExecutionDriver(
+        produce,
+        capacity=2,
+        hard_deadline=loop.time() + 30,
+        on_deadline=lambda: deadline_trips.append(True) or CronDeadlineExceeded("trip"),
+        on_producer_error=seen.append,
+    )
+    driver.start()
+    await asyncio.wait_for(driver.done.wait(), 1)
+    assert driver.queue.get_nowait() == ("chunk", "accepted output")
+    assert driver.queue.get_nowait() == ("error", dependency_timeout)
+    # The scope never expired, so the guard must not claim the run.
+    assert deadline_trips == []
+    assert seen == [dependency_timeout]
+    assert driver.cancellation is None
+    await driver.close()
+
+
 def test_failed_model_recipe_is_retryable_and_publishes_alias_only_on_success():
     attempts, cache = [], {}
     model = object()

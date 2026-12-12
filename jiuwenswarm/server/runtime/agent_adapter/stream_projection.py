@@ -40,6 +40,9 @@ class StreamResponsePipeline:
         queue_capacity,
         retry_call,
         completion,
+        hard_deadline=None,
+        on_producer_error=None,
+        on_deadline=None,
     ) -> None:
         self.request = request
         self.completion = completion
@@ -54,7 +57,13 @@ class StreamResponsePipeline:
         self.is_team_mode = is_team_mode
         self.ports = ports
         self.hooks = hooks
-        self.driver = ExecutionDriver(self._owned_adapter_stream, capacity=queue_capacity)
+        self.driver = ExecutionDriver(
+            self._owned_adapter_stream,
+            capacity=queue_capacity,
+            hard_deadline=hard_deadline,
+            on_producer_error=on_producer_error,
+            on_deadline=on_deadline,
+        )
         self.stream_queue = self.driver.queue
         self.stream_done = self.driver.done
         from jiuwenswarm.server.runtime.agent_adapter.history_committer import (
