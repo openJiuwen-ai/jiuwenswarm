@@ -36,6 +36,14 @@ def isolated_env(monkeypatch, tmp_path):
             monkeypatch.delenv(key)
     monkeypatch.delenv(sideview.FORCE_MANAGED_ENV, raising=False)
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("JIUWENSWARM_HOME", str(tmp_path))
+    from jiuwenswarm.common import paths as _paths
+
+    monkeypatch.setattr(_paths, "_workspace_base_dir", tmp_path / ".jiuwenswarm")
+    monkeypatch.setattr(_paths, "_initialized", False)
+    monkeypatch.setattr(_paths, "_config_dir", None)
+    monkeypatch.setattr(_paths, "_workspace_dir", None)
+    monkeypatch.setattr(_paths, "_root_dir", None)
     monkeypatch.setattr(sideview, "_discovery_original", {})
     monkeypatch.setattr(sideview, "_discovery_applied", {})
     monkeypatch.setattr(sideview, "_pid_alive", lambda _pid: True)

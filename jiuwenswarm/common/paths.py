@@ -50,7 +50,7 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   │           └── {built_in,local}/   内置/本地两个来源桶
     │   ├── .agent_teams/               【个人版专属】 团队名册/任务/工作区
     │   ├── .agent_history/             【个人版专属】 工具历史
-    │   ├── runtime_state/              【个人版专属】 每会话运行态快照
+    │   ├── runtime_state/              【通用】每会话运行态快照（<sid>.yaml）+ 【个人版专属】 Electron 壳心跳
     │   ├── profile_{tk}/               【企业版专属】 企业版租户工作空间（租户隔离，内含各自的：）
     │   │   ├── agent/                          agent 根（结构与个人版 profile/agent/ 相同）
     │   │   ├── .agent_teams/                   该租户的团队名册/任务/工作区
@@ -150,6 +150,7 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
     .jiuwenswarm/
     ├── config/
     │   └── runtime_state -> ../profile/runtime_state
+    ├── runtime_state -> profile/runtime_state  Electron 壳心跳兼容写入（0.2.10 壳）
     ├── workspace -> profile
     ├── agent -> profile/agent
     │   ├── .logs -> ../../logs/agent          （agent 链落点内，物理位置 profile/agent/.logs）
@@ -170,7 +171,16 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
     └── logs/
         └── logs -> core
 
-日志统一收敛到数据根 ``logs/`` 桶
+回滚兼容（_LEGACY_COMPAT_LINKS 出链，幂等）：
+   - runtime_state 出链：workswarm 0.2.11 曾造成写读分离——壳（main.cjs）写
+     "数据根/runtime_state"（心跳文件目录）、backend 读"数据根/profile/runtime_state"
+     （每会话运行态快照目录），统一读写后者。统一到这里的原因：回滚场景下
+     0.2.10 配套的 gateway 0.1.1（已发布，代码无法修改）会检查"数据根/runtime_state"
+     与"数据根/profile/runtime_state"是否指向同一个文件对象——这个检查是错误的、
+     不应该出现的，但已经发布了没有办法改。所以 0.2.11 做出让步：将心跳目录与
+     每会话运行态快照目录变成同一个目录，并把"数据根/runtime_state"建为软链接，
+     以通过回滚场景下 0.2.10 的那个检查；
+   - 日志统一收敛到数据根 ``logs/`` 桶。
 """
 
 
@@ -184,6 +194,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
@@ -1108,6 +1119,7 @@ _RM_SCAN_FILE_LIMIT = 20000
 # 外部工具绝对路径（G.EDV.05：不依赖 PATH 解析；仅 Windows 分支使用）
 _WIN32_SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 _TASKKILL_EXE = str(_WIN32_SYSTEM32 / "taskkill.exe")
+_POWERSHELL_EXE = str(_WIN32_SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
 
 
 def _is_windows_lock_error(exc: BaseException) -> bool:
@@ -1874,6 +1886,11 @@ _LEGACY_COMPAT_LINKS = (
     ("tasks", Path(_PROFILE_DIR_NAME) / "tasks"),
     ("jiuwenmate", Path(_PROFILE_DIR_NAME) / "jiuwenmate"),
     (".personal_context", Path(_PROFILE_DIR_NAME) / ".personal_context"),
+    # runtime_state 出链：Electron 壳心跳兼容写入（0.2.10 壳每 10s 心跳写）。0.2.11
+    # 曾写读分离（壳写顶层、backend 读 profile/runtime_state），统一读写
+    # profile/runtime_state 后，回滚 0.2.10 时 gateway 0.1.1 会校验顶层与本路径
+    # 是否指向同一文件对象（已发布无法修改），出链使两者 samefile 合法通过。
+    ("runtime_state", Path(_PROFILE_DIR_NAME) / "runtime_state"),
 )
 
 
@@ -1888,30 +1905,57 @@ def _ensure_legacy_compat_dir_links(workspace_dir: Path, *, require_target: bool
     读写新数据不丢不断。规则：
     - 老位置存在真实目录/文件 → 不动（迁移未完成，链接会遮蔽数据）；
     - 老位置已是链接 → 仅在指向不一致时替换；
-    - Windows Junction 创建无需 SeCreateSymbolicLinkPrivilege，标准用户
-      零提权；建链失败按数据零丢失原则报错中止，不静默降级；
+    - Windows Junction 创建不需要 SeCreateSymbolicLinkPrivilege，但标准
+      用户令牌创建的挂载点会被 Win11 24H2+ “不受信任挂载点”防护标记为
+      不可信（回滚官方历史包遍历触发 448）。因此标准用户（未提升）的
+      建链经一次 UAC 提升辅助进程完成（提升令牌创建的挂载点受信任），
+      辅助进程同时 best-effort 写入 SeCreateSymbolicLinkPrivilege 兜底；
+      建链失败按数据零丢失原则报错中止，不静默降级；
     - ``require_target=False``（prepare_workspace 新初始化路径）：目标目录尚
       未创建也建链（必要时先建空目录），悬挂链接由老版本首次写入时填实。
     config/runtime_state 的兼容链单独处理（config 本体保持真实目录，
     仅 runtime_state 子目录出链），见 ensure_config_runtime_state_compat_link。
     """
-
+    global _JUNCTION_COLLECTION, _ELEVATION_ATTEMPTED
     profile = workspace_dir / _PROFILE_DIR_NAME
     if not profile.is_dir():
         if require_target:
             return
         profile.mkdir(parents=True, exist_ok=True)
-    for old_name, target in _LEGACY_COMPAT_LINKS:
-        tgt = workspace_dir / target
-        if not tgt.is_dir():
-            if require_target:
-                continue
-            tgt.mkdir(parents=True, exist_ok=True)
-        _ensure_compat_dir_link(workspace_dir / old_name, target)
-    ensure_config_runtime_state_compat_link(workspace_dir, require_target=require_target)
-    _ensure_log_compat_dir_links(workspace_dir, require_target=require_target)
-
-
+    # 吸收壳心跳复活的顶层 runtime_state 残留后出链（背景见模块 docstring
+    # "runtime_state 出链与 Electron 壳心跳收敛"）——否则回滚 0.2.10 时
+    # gateway 0.1.1 布局校验冲突（Conflicting personal layout）。
+    rs_legacy = workspace_dir / "runtime_state"
+    if rs_legacy.exists() and not _is_migration_link(rs_legacy):
+        _absorb_tree(rs_legacy, profile / "runtime_state")
+        _prune_empty_tree(rs_legacy)
+    collect_mode = (
+        sys.platform == "win32"
+        and not _win32_token_elevated()
+        and not _ELEVATION_ATTEMPTED
+        and not os.getenv("JIUWENSWARM_COMPAT_JUNCTION_NO_ELEVATION")
+    )
+    if collect_mode:
+        _JUNCTION_COLLECTION = []
+    try:
+        for old_name, target in _LEGACY_COMPAT_LINKS:
+            tgt = workspace_dir / target
+            if not tgt.is_dir():
+                if require_target:
+                    continue
+                tgt.mkdir(parents=True, exist_ok=True)
+            _ensure_compat_dir_link(workspace_dir / old_name, target)
+        ensure_config_runtime_state_compat_link(workspace_dir, require_target=require_target)
+        _ensure_log_compat_dir_links(workspace_dir, require_target=require_target)
+    finally:
+        pending = _JUNCTION_COLLECTION
+        _JUNCTION_COLLECTION = None
+    if collect_mode and pending:
+        sid = _win32_current_user_sid()
+        _ELEVATION_ATTEMPTED = True
+        _win32_run_elevated_junction_helper(pending, sid)
+        # 提升建链完成：以正常模式重跑一遍，执行全部幂等校正与最终校验
+        _ensure_legacy_compat_dir_links(workspace_dir, require_target=require_target)
 _LOG_COMPAT_LINKS = (
     # (link 相对 workspace_dir, 挂载桶名)：
     # 老版本（回滚后）的日志写入点 → 新收敛的 logs/ 桶，保证日志查询连续
@@ -1946,6 +1990,227 @@ def _ensure_log_compat_dir_links(workspace_dir: Path, *, require_target: bool = 
     core_dir = logs_root / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
     _ensure_compat_dir_link(logs_root / "logs", Path("core"))
+
+
+# --- Junction 提升辅助（标准用户回滚兼容） ---
+# Windows 11 24H2+ 的“不受信任挂载点”防护：标准用户令牌创建的挂载点被其他
+# 登录上下文（如回滚后的官方历史包内置模块）遍历时触发 WinError 448；提升
+# 令牌创建的挂载点标记可信，任意上下文遍历不拦（本机实测）。因此标准用户
+# 迁移时，兼容链接的最后创建步骤经一次 UAC 提升辅助进程完成；辅助进程同时
+# 为当前用户写入 SeCreateSymbolicLinkPrivilege 作为 symlink 兜底（失败不
+# 影响主交付）。
+
+_JUNCTION_COLLECTION: list[tuple[Path, Path]] | None = None
+_ELEVATION_ATTEMPTED = False
+
+_ELEVATION_HELPER_PS1 = r"""
+param(
+    [Parameter(Mandatory = $true)][string]$ManifestPath,
+    [Parameter(Mandatory = $true)][string]$ResultPath,
+    [Parameter(Mandatory = $true)][string]$TargetSid
+)
+$ErrorActionPreference = 'Continue'
+$results = @()
+$allOk = $true
+foreach ($entry in (Get-Content -LiteralPath $ManifestPath -Encoding UTF8)) {
+    if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+    $sep = $entry.IndexOf('|')
+    if ($sep -lt 1) { continue }
+    $link = $entry.Substring(0, $sep)
+    $target = $entry.Substring($sep + 1)
+    try {
+        New-Item -ItemType Junction -Path $link -Value $target -ErrorAction Stop | Out-Null
+        $results += "OK|$link"
+    } catch {
+        $results += "FAIL|$link|$($_.Exception.Message)"
+        $allOk = $false
+    }
+}
+# Best-effort LSA grant: keep SeCreateSymbolicLinkPrivilege for the target
+# user as a symlink fallback for other flows. Failure here must not affect
+# the junction delivery above.
+try {
+    $ErrorActionPreference = 'Stop'
+    $source = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class JiuwenSymLinkGrant
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_UNICODE_STRING
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LSA_OBJECT_ATTRIBUTES
+    {
+        public int Length;
+        public IntPtr RootDirectory;
+        public IntPtr ObjectName;
+        public int Attributes;
+        public IntPtr SecurityDescriptor;
+        public IntPtr SecurityQualityOfService;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LsaOpenPolicy(
+        ref LSA_UNICODE_STRING systemName,
+        ref LSA_OBJECT_ATTRIBUTES attributes,
+        int access,
+        out IntPtr policyHandle);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LsaAddAccountRights(
+        IntPtr policyHandle,
+        IntPtr accountSid,
+        LSA_UNICODE_STRING[] userRights,
+        int countOfRights);
+
+    [DllImport("advapi32.dll")]
+    private static extern int LsaClose(IntPtr objectHandle);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSidToSid(string stringSid, out IntPtr ptrSid);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr handle);
+
+    private const int POLICY_ALL_ACCESS = 0x000F0FFF;
+
+    public static bool Grant(string sid, string rightName)
+    {
+        IntPtr policyHandle;
+        LSA_UNICODE_STRING systemName = new LSA_UNICODE_STRING();
+        LSA_OBJECT_ATTRIBUTES attributes = new LSA_OBJECT_ATTRIBUTES();
+        attributes.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
+        if (LsaOpenPolicy(ref systemName, ref attributes, POLICY_ALL_ACCESS, out policyHandle) != 0)
+        {
+            return false;
+        }
+        IntPtr sidPtr = IntPtr.Zero;
+        try
+        {
+            if (!ConvertStringSidToSid(sid, out sidPtr) || sidPtr == IntPtr.Zero)
+            {
+                return false;
+            }
+            LSA_UNICODE_STRING right = new LSA_UNICODE_STRING();
+            right.Buffer = Marshal.StringToHGlobalUni(rightName);
+            right.Length = (ushort)(rightName.Length * 2);
+            right.MaximumLength = (ushort)((rightName.Length + 1) * 2);
+            try
+            {
+                return LsaAddAccountRights(policyHandle, sidPtr, new LSA_UNICODE_STRING[] { right }, 1) == 0;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(right.Buffer);
+            }
+        }
+        finally
+        {
+            LsaClose(policyHandle);
+            if (sidPtr != IntPtr.Zero)
+            {
+                LocalFree(sidPtr);
+            }
+        }
+    }
+}
+'@
+    Add-Type -TypeDefinition $source
+    if ([JiuwenSymLinkGrant]::Grant($TargetSid, 'SeCreateSymbolicLinkPrivilege')) {
+        $results += "LSA|OK"
+    } else {
+        $results += "LSA|FAIL|lsa write rejected"
+    }
+} catch {
+    $results += "LSA|FAIL|$($_.Exception.Message)"
+}
+Set-Content -LiteralPath $ResultPath -Value $results -Encoding UTF8
+exit $(if ($allOk) { 0 } else { 1 })
+"""
+
+
+def _win32_token_elevated() -> bool:
+    """Return whether the current process token is elevated (IsUserAdmin).
+
+    管理员组的 UAC 过滤令牌返回 False（其创建的挂载点不受信任），提升令牌
+    返回 True。
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        return bool(ctypes.windll.shell32.IsUserAdmin())
+    except Exception:
+        return False
+
+
+def _win32_current_user_sid() -> str | None:
+    """Resolve the current user's SID via ``whoami /user`` (no elevation needed)."""
+    try:
+        result = subprocess.run(
+            ["whoami", "/user"], capture_output=True, text=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"S-1-\d+(?:-\d+)+", result.stdout or "")
+    return match.group(0) if match else None
+
+
+def _win32_run_elevated_junction_helper(entries: list[tuple[Path, Path]], target_sid: str | None) -> None:
+    """Create compat junctions via one UAC-elevated helper process.
+
+    entries: [(link_absolute, target_absolute)]，链接位置与已校验存在的目标
+    目录。提升令牌创建的挂载点携带受信任标记，回滚官方历史包遍历不受 24H2+
+    防护拦截；辅助进程同时 best-effort 为目标用户写入
+    SeCreateSymbolicLinkPrivilege（symlink 兜底，失败不影响主交付）。
+    """
+    tmp_dir = Path(tempfile.mkdtemp(prefix="jiuwenswarm-junction-helper-"))
+    manifest = tmp_dir / "manifest.txt"
+    result = tmp_dir / "result.txt"
+    helper = tmp_dir / "create_compat_junctions.ps1"
+    try:
+        manifest.write_text(
+            "\n".join(f"{link}|{target}" for link, target in entries),
+            encoding="utf-8",
+        )
+        helper.write_text(_ELEVATION_HELPER_PS1, encoding="utf-8")
+        sid = target_sid or ""
+        wrapper = (
+            f"$p = Start-Process -FilePath '{_POWERSHELL_EXE}' -Verb RunAs -Wait -PassThru "
+            f"-WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass',"
+            f"'-File','{helper}','{manifest}','{result}','{sid}'); exit $p.ExitCode"
+        )
+        proc = subprocess.run(
+            [_POWERSHELL_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
+            capture_output=True, text=True, timeout=600, check=False,
+        )
+        if not result.exists():
+            raise WorkspaceMigrationError(
+                "兼容链接创建需要一次管理员确认（UAC），但提升辅助未完成"
+                f"（rc={proc.returncode}）。本次启动未搬迁任何数据，请重试并"
+                "在 UAC 弹窗中选择“是”。"
+            )
+        lines = [
+            line for line in result.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if line.strip()
+        ]
+        failures = [line for line in lines if line.startswith("FAIL|")]
+        if failures or proc.returncode != 0:
+            detail = "; ".join(failures[:3]) or f"helper rc={proc.returncode}"
+            raise WorkspaceMigrationError(
+                f"提升辅助创建兼容链接失败：{detail}。本次启动未搬迁任何数据，请重试。"
+            )
+        logger.info(
+            "[Migration] elevated helper created %d compat junction(s)", len(entries)
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _is_win32_junction(path: Path) -> bool:
@@ -2006,6 +2271,17 @@ def _ensure_compat_dir_link(link: Path, target: Path) -> None:
         return
 
     if sys.platform == "win32":
+        if _ELEVATION_ATTEMPTED and not _win32_token_elevated():
+            # 防御：提升辅助已尝试过仍缺链接时，不允许降级为不受信任创建
+            raise WorkspaceMigrationError(
+                "compat junction creation requires an elevated token "
+                "(elevation helper already attempted)"
+            )
+        if _JUNCTION_COLLECTION is not None:
+            # 收集模式（标准用户未提升）：零提权记录待建清单，由提升辅助
+            # 批量创建（提升令牌建链不受 24H2 防护拦截）
+            _JUNCTION_COLLECTION.append((link, target_abs))
+            return
         if _is_win32_junction(link) or link.is_symlink():
             # 悬挂/错链的旧链接：删除链接本身（不动目标数据）后原位重建；
             # 老版本创建的符号链接也因此平滑升级为 Junction
