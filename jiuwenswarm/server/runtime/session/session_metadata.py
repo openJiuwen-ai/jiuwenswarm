@@ -61,6 +61,9 @@ class _MetadataWriteOptions:
     owns_moa_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
+    permission_selection_initialize: bool = False
+    permission_selection_write: bool = False
+    expected_permission_route: tuple[Any, Any, Any] | None = None
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
@@ -1022,10 +1025,23 @@ def _write_metadata_unfenced(
                     ) from exc
                 logger.warning("failed to read metadata.json: %s", exc)
 
+        route = options.expected_permission_route
+        if route is not None and (
+            current is None or (
+                normalize_switchable_session_mode(current.get("mode")) or current.get("mode"),
+                current.get("mode_revision"), current.get("team_name"),
+            ) != (normalize_switchable_session_mode(route[0]) or route[0], *route[1:])
+        ):
+            raise RuntimeError("permission_selection_route_changed")
+
         if options.expected_fields is not None and current is None:
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
+        if (options.permission_selection_write and options.expected_fields is not None
+                and any(expected != (key in current, current.get(key))
+                        for key, expected in options.expected_fields.items())):
+            raise RuntimeError("permission_selection_conflict")
         # 读路径的惰性迁移只拥有少数字段的更新权。若直接替换整份快照,
         # 异步 worker 可能把较新的 message_count 等字段回滚到读取时的旧值。
         if options.merge_fields is not None and current is not None:
@@ -1054,6 +1070,16 @@ def _write_metadata_unfenced(
                 "has no session_id, restored %d field(s) from disk: %s",
                 session_id, len(recovered), sorted(recovered),
             )
+
+        preserve_selection = not options.permission_selection_write
+        if options.permission_selection_initialize and current and "permission_selection" in current:
+            preserve_selection = True
+        if preserve_selection:
+            to_write = to_write.copy()
+            if current and "permission_selection" in current:
+                to_write["permission_selection"] = current["permission_selection"]
+            else:
+                to_write.pop("permission_selection", None)
 
         # The display snapshot is frozen at first binding. Queued metadata
         # captured before uninstall must not remove the persisted identity.
@@ -1200,6 +1226,39 @@ def _write_metadata_unfenced(
             tmp.unlink(missing_ok=True)
             raise
     return to_write
+
+
+def commit_session_permission_selection(
+    session_id: str, profile: str, previous: dict[str, Any] | None, metadata: dict[str, Any],
+    *, bound_team_name: str | None = None,
+) -> dict[str, Any]:
+    """CAS one selection, optionally publishing its first Team binding together."""
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    field = "permission_selection"
+    selection = {"profile": profile, "revision": previous["revision"] + 1 if previous else 1}
+    fields = {field: selection, "project_id": lc.project_id_for(metadata)}
+    expected = {field: (previous is not None, previous)}
+    for identity in ("channel_id", "user_id", "project_id", "project_dir", "work_mode"):
+        expected[identity] = (identity in metadata, metadata.get(identity))
+    if bound_team_name is not None:
+        selection["bound_team_name"] = bound_team_name
+        fields["team_name"] = bound_team_name
+        expected["team_name"] = ("team_name" in metadata, metadata.get("team_name"))
+    read_permission_selection({field: selection})
+    current = _write_metadata_sync(
+        session_id, fields,
+        _MetadataWriteOptions(
+            merge_fields=frozenset({field, "team_name"} if bound_team_name is not None else {field}),
+            expected_fields=expected, permission_selection_write=True,
+            expected_permission_route=(metadata.get("mode"), metadata.get("mode_revision"), metadata.get("team_name")),
+        ),
+    )
+    remove_session_metadata_cache(session_id)
+    if current.get(field) != selection:
+        raise RuntimeError("permission_selection_conflict")
+    return selection
 
 
 def update_session_model_selection(
@@ -1527,6 +1586,7 @@ def init_session_metadata(
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
+    permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
@@ -1625,14 +1685,24 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
+    if permission_selection is not None:
+        metadata["permission_selection"] = permission_selection
     if model_mode is None:
-        _write_metadata_sync(session_id, metadata)
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(permission_selection_initialize=True,
+                                  permission_selection_write=permission_selection is not None),
+        )
     else:
         # Publish the full metadata on first write. If another writer has already
         # initialized it, merge only the explicitly supplied model policy.
         _write_metadata_sync(
             session_id, metadata,
-            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+            _MetadataWriteOptions(
+                merge_fields=frozenset({"model_mode", "model_selection", "permission_selection"}),
+                permission_selection_initialize=True,
+                permission_selection_write=permission_selection is not None,
+            ),
         )
 
 

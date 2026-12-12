@@ -214,6 +214,7 @@ import {
   useTeamSelectorStore,
 } from './stores';
 import { useAuthStore } from './stores/authStore';
+import { readSessionPermissionSelection } from './stores/sessionStore';
 import { useChatRoute } from './multi-session/routing/useChatRoute';
 import {
   alignDesignModelGate,
@@ -748,7 +749,34 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
-  const composerPermissionProfile = resolveComposerPermissionProfile(serverConfig);
+  const [permissionDrafts, renderPermissionDrafts] = useState<
+    Record<string, { profile: import('./types').Permission; revision: number | null }>
+  >({});
+  const permissionDraftsRef = useRef(permissionDrafts);
+  const setPermissionDrafts = useCallback((update: (drafts: typeof permissionDrafts) => typeof permissionDrafts) => {
+    const drafts = update(permissionDraftsRef.current);
+    permissionDraftsRef.current = drafts;
+    renderPermissionDrafts(drafts);
+  }, []);
+  const savedPermission = useSessionStore((state) => state.runtimes[sessionId]?.permissionSelection);
+  const boundTeamPermission = savedPermission?.bound_team_name ? savedPermission.profile : undefined;
+  const pendingPermission = permissionDrafts[sessionId];
+  const permissionDraft = pendingPermission && (
+    savedPermission?.profile !== pendingPermission.profile
+    || (savedPermission?.revision ?? -1) <= (pendingPermission.revision ?? -1)
+  ) ? pendingPermission : undefined;
+  const composerPermissionProfile = permissionDraft?.profile ?? savedPermission?.profile
+    ?? (sessionId === NEW_CONVERSATION_ID || (savedPermission === null && serverConfig)
+      ? resolveComposerPermissionProfile(serverConfig)
+      : null);
+  useEffect(() => {
+    if (!pendingPermission || permissionDraft) return;
+    setPermissionDrafts((drafts) => {
+      if (drafts[sessionId] !== pendingPermission) return drafts;
+      const { [sessionId]: _settled, ...remaining } = drafts;
+      return remaining;
+    });
+  }, [pendingPermission, permissionDraft, sessionId, setPermissionDrafts]);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [initialDataLoaded, setInitialDataLoaded] = useState(false);
@@ -2962,22 +2990,100 @@ function AppContent({
     [],
   );
 
-  const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
-    try {
-      const payload = await request<{ canonical_config?: Record<string, string> }>('config.set', updates);
-      setServerConfig((prev) => {
-        const canonical = payload?.canonical_config ?? {};
-        if (!prev) return { ...updates, ...canonical };
-        return { ...prev, ...updates, ...canonical };
+  const permissionRequestsRef = useRef(new Map<string, Promise<boolean>>());
+  const [permissionControlsPending, setPermissionControlsPending] = useState<ReadonlySet<string>>(new Set());
+  const commitPermissionDraft = useCallback((targetId: string) => {
+    const previous = permissionRequestsRef.current.get(targetId);
+    if (previous) return previous;
+    setPermissionControlsPending((current) => new Set(current).add(targetId));
+    const pending = (async () => {
+      await previous;
+      const draft = permissionDraftsRef.current[targetId];
+      if (!draft) return true;
+      try {
+        const state = await request<{ permission_selection: import('./types').PermissionSelection; read_only: boolean }>(
+          'session.permission.get', { session_id: targetId },
+        );
+        if (state.read_only || useSessionStore.getState().getRuntime(targetId)?.mode !== 'agent') {
+          throw new Error(t('chat.sessionModeSwitch.busy'));
+        }
+        const confirmed = readSessionPermissionSelection(state.permission_selection);
+        if (confirmed) useSessionStore.getState().updateSession(targetId, { permission_selection: confirmed });
+        if (permissionDraftsRef.current[targetId] !== draft) return false;
+        if (draft.revision !== null && draft.revision !== state.permission_selection?.revision) {
+          throw new Error(t('chat.sessionModeSwitch.conflict'));
+        }
+        const result = await request<{ permission_selection: import('./types').PermissionSelection }>(
+          'session.permission.set', {
+            session_id: targetId, profile: draft.profile, revision: state.permission_selection?.revision ?? null,
+          },
+        ).catch(async (error) => {
+          const recovered = await request<{ permission_selection: import('./types').PermissionSelection }>(
+            'session.permission.get', { session_id: targetId },
+          );
+          if (recovered.permission_selection?.profile !== draft.profile
+            || recovered.permission_selection.revision <= (state.permission_selection?.revision ?? -1)) throw error;
+          return recovered;
+        });
+        const selection = readSessionPermissionSelection(result.permission_selection);
+        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        useSessionStore.getState().updateSession(targetId, { permission_selection: selection });
+        useWorkspaceStore.getState().patchSession(targetId, { permission_selection: selection });
+        setPermissionDrafts((drafts) => {
+          if (drafts[targetId] !== draft) return drafts;
+          const { [targetId]: _confirmed, ...remaining } = drafts;
+          return remaining;
+        });
+        return true;
+      } catch (error) {
+        toast.open({ content: t('chat.sessionModeSwitch.failed', {
+          error: error instanceof Error ? error.message : String(error),
+        }), variant: 'error' });
+        return false;
+      }
+    })();
+    permissionRequestsRef.current.set(targetId, pending);
+    void pending.finally(() => {
+      if (permissionRequestsRef.current.get(targetId) === pending) permissionRequestsRef.current.delete(targetId);
+      setPermissionControlsPending((current) => {
+        const remaining = new Set(current);
+        remaining.delete(targetId);
+        return remaining;
       });
-    } catch (error) {
-      console.error('Failed to save permission:', error);
-      setRestartModalOpen(true);
-      setRestartSuccess(false);
-      setRestartSeenDisconnect(false);
-      setAppliedWithoutRestart(false);
+    });
+    return pending;
+  }, [request, setPermissionDrafts, t]);
+
+  const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
+    const profile = updates.permissions_profile;
+    if (sessionIdRef.current !== sessionId) return;
+    if (permissionRequestsRef.current.has(sessionId)) {
+      toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
+      return;
     }
-  }, [request]);
+    if (profile !== 'default' && profile !== 'automatic' && profile !== 'full_access') return;
+    const saved = useSessionStore.getState().getRuntime(sessionId)?.permissionSelection;
+    setPermissionDrafts((drafts) => ({
+      ...drafts, [sessionId]: { profile, revision: saved?.revision ?? null },
+    }));
+    if (sessionId !== NEW_CONVERSATION_ID) await commitPermissionDraft(sessionId);
+  }, [commitPermissionDraft, sessionId, setPermissionDrafts, t]);
+
+  useEffect(() => {
+    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
+    let disposed = false;
+    void request<{ permission_selection?: import('./types').PermissionSelection }>(
+      'session.permission.get', { session_id: sessionId },
+    ).then(({ permission_selection }) => {
+      if (disposed) return;
+      const selection = readSessionPermissionSelection(permission_selection);
+      if (selection) {
+        useSessionStore.getState().updateSession(sessionId, { permission_selection: selection });
+        useWorkspaceStore.getState().patchSession(sessionId, { permission_selection: selection });
+      }
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [isConnected, isProcessing, mode, request, sessionId]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -4191,6 +4297,7 @@ function AppContent({
           workContext.work_mode,
         ),
         is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
         title: createConversationTitle(initialTitle).slice(0, 100),
         work_mode: workContext.work_mode,
         view_id: sessionViewIdRef.current,
@@ -4208,9 +4315,10 @@ function AppContent({
 
       const created = await createConversationSession(request, createParams);
       const newSid = created.session_id;
+      setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
       const createdSession = registerCreatedConversation(
         newSid,
-        { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
+        { ...runtimeSettings, persistSession: created.persist_session },
         Date.now(),
         initialTitle,
         {
@@ -4218,6 +4326,7 @@ function AppContent({
           project_dir: created.project_dir || workContext.project_dir,
           work_mode: created.work_mode || workContext.work_mode,
           persist_session: created.persist_session,
+          permission_selection: created.permission_selection,
         },
       );
       moveConversationDraft(NEW_CONVERSATION_ID, newSid);
@@ -4300,7 +4409,7 @@ function AppContent({
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [composerPermissionProfile, mode, navigate, request, t]);
+  }, [permissionDraft, mode, navigate, request, setPermissionDrafts, t]);
 
   const handleUseAgentGroup = useCallback((groupId: string) => {
     enterNewConversation('team', { forceMode: 'team' });
@@ -4323,10 +4432,10 @@ function AppContent({
     const current = useSessionStore.getState().currentSession;
     if (current?.session_id === currentSessionId && current.npc_session) return;
     if (options && 'queuedTaskId' in options) {
-      await sendMessage(content, currentSessionId, mediaItems, options);
-      return;
+      const sent = await sendMessage(content, currentSessionId, mediaItems, options);
+      return sent ? currentSessionId : undefined;
     }
-    const provenance = options && !('queuedTaskId' in options) ? options : undefined;
+    const provenance = options && 'input_origin' in options ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
     if (currentSessionId === NEW_CONVERSATION_ID) {
@@ -4360,6 +4469,7 @@ function AppContent({
           }
           await store.loadProjects();
           await store.loadProjectSessions(created.projectId);
+          return created.sessionId;
         } catch (error) {
           const code = error instanceof Error ? error.message : '';
           const referenceError = code === 'image_limit'
@@ -4413,6 +4523,7 @@ function AppContent({
             workContext.work_mode,
           ),
           is_swarm: runtimeSettings.mode === 'team',
+        ...(permissionDraft ? { permissions_profile: permissionDraft.profile } : {}),
           title: createConversationTitle(messageContent).slice(0, 100),
           work_mode: workContext.work_mode,
           view_id: sessionViewIdRef.current,
@@ -4436,9 +4547,10 @@ function AppContent({
         }
         const created = await createConversationSession(request, createParams);
         const newSid = created.session_id;
+        setPermissionDrafts(({ [NEW_CONVERSATION_ID]: _used, ...other }) => other);
         const createdSession = registerCreatedConversation(
           created.session_id,
-          { ...runtimeSettings, persistSession: created.persist_session, selectedPermissionProfile: composerPermissionProfile },
+          { ...runtimeSettings, persistSession: created.persist_session },
           Date.now(),
           messageContent,
           {
@@ -4446,6 +4558,7 @@ function AppContent({
             project_dir: created.project_dir || workContext.project_dir,
             work_mode: created.work_mode || workContext.work_mode,
             persist_session: created.persist_session,
+            permission_selection: created.permission_selection,
           },
         );
         // 迁移 'new' 会话的已选技能到新会话
@@ -4582,6 +4695,33 @@ function AppContent({
       }
       return;
     }
+    const permissionMode = useSessionStore.getState().getRuntime(currentSessionId)?.mode;
+    if (!isEnterprise() && (permissionMode === 'agent' || permissionMode === 'team')) {
+      const pending = permissionRequestsRef.current.get(currentSessionId);
+      if (pending && !(await pending)) {
+        return;
+      }
+      if (permissionDraftsRef.current[currentSessionId] && !(await commitPermissionDraft(currentSessionId))) {
+        return;
+      }
+      try {
+        const state = await request<{ permission_selection: import('./types').PermissionSelection; ready: boolean; read_only: boolean; reason?: string }>(
+          'session.permission.get', { session_id: currentSessionId },
+        );
+        if ((!state.ready && state.reason !== 'team_not_bound')
+          || sessionIdRef.current !== currentSessionId || permissionDraftsRef.current[currentSessionId]) {
+          throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        }
+        const selection = readSessionPermissionSelection(state.permission_selection);
+        if (!selection) throw new Error(t('chat.sessionModeSwitch.uncertain'));
+        useSessionStore.getState().updateSession(currentSessionId, { permission_selection: selection });
+      } catch (error) {
+        toast.open({ content: t('chat.sessionModeSwitch.failed', {
+          error: error instanceof Error ? error.message : String(error),
+        }), variant: 'error' });
+        return;
+      }
+    }
     disposeInFlightHistoryHandles(currentSessionId);
     const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
     if (sent === true) {
@@ -4595,7 +4735,7 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
+  }, [commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t]);
 
   const handlePersistMedia = useCallback((content: string, mediaItems: MediaItem[]) => {
     const currentSessionId = sessionIdRef.current;
@@ -5998,6 +6138,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
                         permissionProfile={composerPermissionProfile}
+                        boundTeamPermission={boundTeamPermission}
+                        pendingPermissionChange={mode === 'agent' && !!permissionDraft}
+                        permissionControlPending={permissionControlsPending.has(sessionId)}
                         heartbeatPanelOpen={heartbeatPanelOpen}
                         onToggleHeartbeatPanel={handleToggleHeartbeatPanel}
                         onSavePermission={savePermissionSilent}

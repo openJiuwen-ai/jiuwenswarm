@@ -1,3 +1,4 @@
+import { executionToolKey, mergeMemberToolEvent } from '../../features/teamMemberToolEvents';
 /**
  * ToolPanel 组件
  *
@@ -134,6 +135,29 @@ function mergeById<T>(historyItems: T[], currentItems: T[], getId: (item: T) => 
     }
   });
   return Array.from(itemsById.values());
+}
+
+function mergeMemberExecutionHistory(
+  history: TeamMemberExecutionEvent[], current: TeamMemberExecutionEvent[],
+): TeamMemberExecutionEvent[] {
+  const rows = new Map<string, TeamMemberExecutionEvent>();
+  for (const event of [...history].reverse().concat([...current].reverse())) {
+    if (!executionToolKey(event)) continue;
+    const toolKey = executionToolKey(event);
+    const key = toolKey ?? event.id;
+    const existing = rows.get(key);
+    rows.set(key, existing && toolKey ? {
+      ...mergeMemberToolEvent(existing, event),
+      id: existing.id,
+      timestamp: existing.tool_update_only ? event.timestamp : existing.timestamp,
+    } : event);
+  }
+  const nonToolEvents = mergeById(
+    history.filter((event) => !executionToolKey(event)),
+    current.filter((event) => !executionToolKey(event)),
+    (event) => event.id,
+  );
+  return [...rows.values(), ...nonToolEvents].sort((a, b) => b.timestamp - a.timestamp);
 }
 
 export function ToolPanel({
@@ -474,9 +498,7 @@ export function ToolPanel({
         // 同一次调用在两条路径下的 id 不同（实时 stableEventId vs 历史恢复
         // hist-*），按 id 合并会留下两张卡片；调用/结果改按 (member, kind,
         // tool_call_id) 逻辑键合并，final/file 等无调用 id 的保持按 id。
-        const executionEventKey = (event: TeamMemberExecutionEvent) =>
-          event.tool_call_id ? `${event.member_id}:${event.kind}:${event.tool_call_id}` : event.id;
-        const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], executionEventKey);
+        const mergedExecutionEvents = mergeMemberExecutionHistory(historyState.executionEvents, current?.teamMemberExecutionEvents ?? []);
         if (mergedExecutionEvents.length > 0) {
           setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
         }
@@ -485,7 +507,7 @@ export function ToolPanel({
           const store = useSessionStore.getState();
           store.ensureRuntime(key);
           const live = useSessionStore.getState().runtimes[key]?.teamMemberExecutionEvents ?? [];
-          setTeamMemberExecutionEvents(key, mergeById(events, live, executionEventKey));
+          setTeamMemberExecutionEvents(key, mergeMemberExecutionHistory(events, live));
         }
 
         const mergedHumanShareCommands = mergeById(

@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import asyncio
+from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -23,15 +23,28 @@ from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
 from openjiuwen.agent_teams.team_workspace.models import WorkspaceMode
 from openjiuwen.agent_teams.team_workspace.tools import WorkspaceMetaTool
 from openjiuwen.agent_teams.tools.tool_async import AsyncTaskCancelTool, AsyncTaskOutputTool, AsyncTasksListTool
-from openjiuwen.agent_teams.tools.tool_expert import SpawnExpertTool, ViewExpertGroupsTool, ViewExpertsTool
-from openjiuwen.agent_teams.tools.tool_member import ShutdownMemberTool, SpawnTeammateTool
+from openjiuwen.agent_teams.tools.tool_expert import (
+    ExpertTemplate,
+    ExpertTemplateResolver,
+    ExpertUnavailable,
+    SpawnExpertTool,
+    ViewExpertGroupsTool,
+    ViewExpertsTool,
+)
+from openjiuwen.agent_teams.tools.tool_member import (
+    ShutdownMemberTool,
+    SpawnBridgeAgentTool,
+    SpawnHumanAgentTool,
+    SpawnPassiveHumanTool,
+    SpawnTeammateTool,
+)
 from openjiuwen.agent_teams.tools.tool_message import SendMessageTool, _targets_repeat_to
 from openjiuwen.agent_teams.tools.tool_task import (
     ClaimTaskTool, TaskCreateTool, UpdateTaskTool, VerifyTaskTool, ViewTaskToolV2,
 )
 from openjiuwen.agent_teams.tools.tool_team import BuildTeamTool
-from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.common.run_context import RunContext
+from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 from openjiuwen.core.sys_operation import OperationMode
 from openjiuwen.harness.rails.base import DeepAgentRail
@@ -41,23 +54,30 @@ from jiuwenswarm.agents.harness.common.rails.permissions.artifact_path_provenanc
     SessionArtifactPaths, artifact_workspace_host_visible,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import normalize_auto_permission_options
-from jiuwenswarm.agents.harness.common.workspace_paths import normalize_workspace_root
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
     JiuwenSwarmPermissionInterruptRail, approval_arguments_digest,
 )
-from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import OpenJiuwenPolicyEvaluator
-from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import SessionTrustedSearchUrls
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL, ROOT_CONTEXT_KEY, ROOT_INTENT_MAX_TURNS,
     RootDecisionContext, RootIntentProjection, RootIntentTurnKind, append_root_user_intent,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import RootPermissionQueue
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
-    ROOT_PERMISSION_WRAPPERS_KEY, _UNBOUND, _resume_input, bind_root_permission_request,
-    reset_root_permission_request, root_permission_resume_from_context, tool_invocation_key_from_context,
-    root_nonpermission_resume_from_context, RootNonPermissionResume, ROOT_NON_PERMISSION_RESUME_DTO_KEY,
+    _UNBOUND,
+    ROOT_NON_PERMISSION_RESUME_DTO_KEY,
+    ROOT_PERMISSION_WRAPPERS_KEY,
+    RootNonPermissionResume,
+    _resume_input,
+    bind_root_permission_request,
+    reset_root_permission_request,
+    root_nonpermission_resume_from_context,
+    root_permission_resume_from_context,
+    tool_invocation_key_from_context,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
+from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls import SessionTrustedSearchUrls
+from jiuwenswarm.agents.harness.common.workspace_paths import normalize_workspace_root
 from jiuwenswarm.agents.harness.team.experts.catalog import JiuwenExpertCatalog
 from jiuwenswarm.common.permission_tools import normalize_permission_tool_name, stricter_permission_level
 from jiuwenswarm.common.tool_display import extract_call_goal
@@ -598,6 +618,25 @@ class _MemberScope:
         binding["action"] = signature
 
 
+class _NativeExpertResolver:
+    """Filter the template consumed by this Smart member's expert executor."""
+
+    def __init__(self, resolver: ExpertTemplateResolver) -> None:
+        self.resolver = resolver
+        self.unique_display_name = resolver.unique_display_name
+
+    async def resolve(self, expert: str, group: str | None) -> ExpertTemplate:
+        template = await self.resolver.resolve(expert, group)
+        if template.external_cli is not None:
+            raise ExpertUnavailable("Team Smart approval supports only native experts")
+        return template
+
+
+def _selects_external_teammate(args: dict[str, Any]) -> bool:
+    cli_agent = args.get("cli_agent")
+    return isinstance(cli_agent, str) and bool(cli_agent.strip())
+
+
 class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
     def __init__(self, base_rail: Any, workspace_root: Any, *, scope: _MemberScope) -> None:
         super().__init__(base_rail, workspace_root=workspace_root)
@@ -649,15 +688,22 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
             if not exact_catalog:
                 return False
             if expected is SpawnExpertTool:
-                # pylint: disable-next=protected-access
-                same_catalog = tool.team is backend and tool._resolver._catalog is catalog
-                return same_catalog and not backend.external_cli_kinds()
+                resolver = tool._resolver  # pylint: disable=protected-access
+                if isinstance(resolver, _NativeExpertResolver):
+                    resolver = resolver.resolver
+                return (
+                    tool.team is backend
+                    and type(resolver) is ExpertTemplateResolver  # pylint: disable=huawei-unidiomatic-typecheck
+                    and resolver._catalog is catalog  # pylint: disable=protected-access
+                )
             return tool._catalog is catalog  # pylint: disable=protected-access
         if expected is WorkspaceMetaTool:
             return tool._ws is backend._workspace_manager  # pylint: disable=protected-access
         return tool.team is backend
 
     def _fast_coordination_action(self, expected: type, args: dict[str, Any]) -> bool:
+        if expected is SpawnTeammateTool and _selects_external_teammate(args):
+            return False
         if expected is UpdateTaskTool:
             task_id = args.get("task_id")
             if not isinstance(task_id, str) or task_id.strip() in ("", "*"):
@@ -919,6 +965,26 @@ class _TeamPermissionFinalRail(DeepAgentRail):
                           JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call))
         if self.sys_operation is not self.scope.operation:
             _stop("execution_provider_changed")
+        self._guard_member_spawn(binding["target"][1], extract_call_goal(args)[1])
+
+    def _guard_member_spawn(self, tool: Any, args: dict[str, Any]) -> None:
+        if isinstance(tool, (SpawnHumanAgentTool, SpawnPassiveHumanTool, SpawnBridgeAgentTool)):
+            _stop("non_native_member_unsupported")
+        if isinstance(tool, SpawnTeammateTool) and _selects_external_teammate(args):
+            _stop("non_native_member_unsupported")
+        if not isinstance(tool, SpawnExpertTool):
+            return
+        exact_tool = type(tool) is SpawnExpertTool  # pylint: disable=huawei-unidiomatic-typecheck
+        if not exact_tool or tool.team is not self.scope.backend:
+            _stop("expert_spawn_binding_unverified")
+        # Core constructs one executor per member. Replace only its resolver slot,
+        # leaving the underlying resolver available to any other executor.
+        resolver = tool._resolver  # pylint: disable=protected-access
+        if isinstance(resolver, _NativeExpertResolver):
+            return
+        if type(resolver) is not ExpertTemplateResolver:  # pylint: disable=huawei-unidiomatic-typecheck
+            _stop("expert_spawn_binding_unverified")
+        tool._resolver = _NativeExpertResolver(resolver)  # pylint: disable=protected-access
 
 
 def build_team_smart_permission_rails(context: Any, config: dict, backend: Any,
