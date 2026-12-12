@@ -42,14 +42,15 @@ export type TrajectoryComposerPolicy = 'available' | 'locked' | 'hidden';
  * Whether the docked composer may stay open on the trajectory analysis page.
  *
  * Choosing a range ("诊断轨迹") closes it and keeps the toggle inert. The
- * diagnosis sub-page does not show it at all. Browsing the trajectory leaves
- * the toggle usable.
+ * diagnosis sub-page and read-only imported archive replays do not show it at
+ * all. Browsing the live session trajectory leaves the toggle usable.
  */
 export function trajectoryComposerPolicy(
   subpage: 'trajectory' | 'diagnosis',
   selecting: boolean,
+  replayActive = false,
 ): TrajectoryComposerPolicy {
-  if (subpage === 'diagnosis') return 'hidden';
+  if (subpage === 'diagnosis' || replayActive) return 'hidden';
   if (selecting) return 'locked';
   return 'available';
 }
