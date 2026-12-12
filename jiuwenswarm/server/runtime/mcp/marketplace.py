@@ -585,17 +585,26 @@ async def _all_remote(
     seen_asset_ids: set[str] = set()
     hub_total = 0
     for page in range(1, 101):
-        result = await port.search_assets(
-            HubSearchRequest(
-                kind="mcp",
-                query=query,
-                page=page,
-                page_size=100,
-                category_id=category_id,
-                order_by=order_by,
-                desc=desc,
+        try:
+            result = await port.search_assets(
+                HubSearchRequest(
+                    kind="mcp",
+                    query=query,
+                    page=page,
+                    page_size=100,
+                    category_id=category_id,
+                    order_by=order_by,
+                    desc=desc,
+                )
             )
-        )
+        except Exception:
+            # Pagination-defence ValueErrors below are data-source signals;
+            # transport/auth failures come from search_assets. Either way the
+            # caller decides how to surface them — log here only for diagnosis.
+            logger.warning(
+                "[mcp-market] hub catalogue page %s fetch failed", page, exc_info=True
+            )
+            raise
         hub_total = max(hub_total, int(result.total or 0))
         new_items: list[Any] = []
         for item in result.items:
@@ -604,6 +613,9 @@ async def _all_remote(
             seen_asset_ids.add(item.asset_id)
             new_items.append(item)
         if result.items and not new_items:
+            logger.warning(
+                "[mcp-market] hub MCP pagination page %s made no progress", page
+            )
             raise ValueError(f"Hub MCP pagination page {page} made no progress")
         items.extend(new_items)
         if len(items) >= int(result.total or 0) or not result.items:
@@ -908,11 +920,15 @@ async def list_mcps_with_hub(
                 desc=desc,
             )
         except Exception:
+            # Do not mask catalogue failures as an empty success — mcp.list
+            # handlers surface raised errors as ok=False for the client
+            # (aligned with list_mcps_from_enterprise above). 堆栈已由
+            # _all_remote 的分页级 warning(exc_info=True) 记录，这里只补
+            # 查询上下文，不重复打印同一异常的堆栈。
             logger.warning(
-                "[mcp] hub catalogue unavailable; serving builtin cards only",
-                exc_info=True,
+                "[mcp-market] hub catalogue fetch failed: query=%r", normalized_query
             )
-            return CatalogResult(cards.values(), degraded=True)
+            raise
     fetched_remote = len(remote_items)
     if normalized_query:
         remote_items = [

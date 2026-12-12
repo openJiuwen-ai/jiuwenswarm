@@ -121,6 +121,8 @@ export interface ConnectorListOptions {
   reuseParams?: boolean;
   /** Append the next server page instead of replacing the bucket. */
   append?: boolean;
+  /** Called instead of writing the shared `error` state (search owns its own toast). */
+  onError?: (message: string) => void;
 }
 
 function listBucket(filter: McpListFilter): ConnectorListBucket {
@@ -578,10 +580,13 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
     } catch (error) {
       if (listRequestSeq[bucket] !== mySeq) return true;
       if (!silent) {
-        set({
-          isLoading: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const message = error instanceof Error ? error.message : String(error);
+        if (options?.onError) {
+          set({ isLoading: false });
+          options.onError(message);
+        } else {
+          set({ isLoading: false, error: message });
+        }
       }
       return false;
     }

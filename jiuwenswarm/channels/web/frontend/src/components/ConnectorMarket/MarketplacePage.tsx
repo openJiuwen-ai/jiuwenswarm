@@ -59,6 +59,11 @@ export type TopTab = MarketKind | 'my';
 // “我的扩展”二级菜单：插件拆成 Agent 插件、系统插件，与连接器并列。
 type MyExtensionTab = PluginKind | 'mcp';
 
+// Hub 搜索失败 toast 用独立 id，不与 CONNECTOR_ERROR_TOAST_ID 共用：
+// 搜索失败是随查询瞬态出现的信号，不应顶掉页壳/抽屉的系统级错误提示
+// （那几处保持共享 id 的"同类收敛"设计不变）。
+const HUB_SEARCH_ERROR_TOAST_ID = 'connector-market-hub-search-error';
+
 type MyPluginEntry =
   | { kind: 'agent'; pkg: PluginPackageSummary }
   | { kind: 'system'; pkg: SystemPluginSummary };
@@ -643,6 +648,25 @@ export function MarketplacePage({
     && connectorSources.length > 0
     && !selectedConnectorSourceId;
 
+  // Hub 搜索失败不能静默吞成空结果（与"真的没搜到"无法区分）。搜索请求由
+  // loadList 的 onError 交回这里弹独立 toast：不复用页壳的 CONNECTOR_ERROR_TOAST_ID，
+  // 避免随查询瞬态出现的提示顶掉系统级错误。
+  const handleMarketSearchError = useCallback((message: string) => {
+    toast.open({
+      id: HUB_SEARCH_ERROR_TOAST_ID,
+      content: message
+        ? `${t('connectorMarket.errors.hubSearchFailed')}: ${message}`
+        : t('connectorMarket.errors.hubSearchFailed'),
+      variant: 'error',
+      duration: 5,
+      testId: 'connector-market-toast',
+      dataVariant: 'error',
+    });
+  }, [t]);
+  const marketSearchOnError = topTab === 'mcp' && appliedQuery
+    ? handleMarketSearchError
+    : undefined;
+
   useEffect(() => {
     // A request sent while the socket is down or the declaration is pending can
     // only fail; the effect re-runs once `canLoad` turns true.
@@ -661,7 +685,12 @@ export function MarketplacePage({
       ? selectedConnectorSourceId || undefined
       : undefined;
     if (isMcpList) {
-      void loadConnectorList?.(mcpListFilter, { params: listParams, sourceId, refresh });
+      void loadConnectorList?.(mcpListFilter, {
+        params: listParams,
+        sourceId,
+        refresh,
+        ...(marketSearchOnError ? { onError: marketSearchOnError } : {}),
+      });
     } else if (isAgentPluginList) {
       void loadPluginList?.(pluginListFilter, { params: listParams, refresh });
     } else if (topTab === 'my') {
@@ -682,6 +711,7 @@ export function MarketplacePage({
     enterpriseEdition,
     topTab,
     selectedConnectorSourceId,
+    marketSearchOnError,
     loadConnectorList,
     loadPluginList,
     loadSystemCatalog,
