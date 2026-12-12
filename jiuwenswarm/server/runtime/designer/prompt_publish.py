@@ -30,6 +30,8 @@ _PROMPT_KEYS = (
     "director_image_prompt_approved",
     "prompt_char_limit",
     "clip_prompt_preview",
+    "reference_binding",
+    "clip_audio_clause",
 )
 
 

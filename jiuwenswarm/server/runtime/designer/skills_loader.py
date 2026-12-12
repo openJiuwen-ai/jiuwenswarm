@@ -122,9 +122,9 @@ def detect_subjects(prompt: str) -> list[str]:
 def detect_audio_intent(prompt: str) -> dict[str, Any]:
     """Split the audio the user asked for into speech, diegetic sound, and music.
 
-    Music is opt-in. A score is only recorded when the user asked for one,
-    because clips never render a score and no music node is created — a default
-    BGM lock only ever produced music inside clip prompts.
+    Music is opt-in. A film-wide score lock is only recorded when the user
+    asked for music, and is consumed exclusively by the session / music node
+    (never by clip prompts).
     """
     from jiuwenswarm.server.runtime.designer.audio_locks import (
         detect_music_request,
