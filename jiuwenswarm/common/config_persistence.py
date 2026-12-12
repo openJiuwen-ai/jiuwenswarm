@@ -99,7 +99,12 @@ def commit_multimodal(config_path: Path, yaml_bytes: bytes, updates: dict[str, s
     journal_path = config_path.with_name(".multimodal-transaction.json")
     old_yaml = config_path.read_bytes()
     # Text-mode reads normalize CRLF, but recovery compares the original bytes.
-    old_env = env_path.read_bytes().decode("utf-8") if env_path.exists() else ""
+    # A hand-edited non-UTF-8 .env must fail like the loader does instead of
+    # letting the raw UnicodeDecodeError escape the OSError-only rollback guard.
+    try:
+        old_env = env_path.read_bytes().decode("utf-8") if env_path.exists() else ""
+    except UnicodeDecodeError:
+        raise MultimodalError("MM_CONFIG_READ_FAILED") from None
     new_env = env_content(old_env, updates)
     if old_yaml == yaml_bytes and old_env == new_env:
         return
