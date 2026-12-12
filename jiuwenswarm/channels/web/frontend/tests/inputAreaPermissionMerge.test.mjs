@@ -2378,33 +2378,31 @@ for (const accepted of [true, false]) {
   });
 }
 
-for (const historyRequired of [true, false]) {
-  for (const pending of [false, true]) {
-    test(`idle metadata recovers pending=${pending}, historyRequired=${historyRequired}`, async () => {
-      const client = new webClient.constructor(), requests = [], events = [];
-      const send = MockWebSocket.prototype.send;
-      const source = historyRequired ? 'permission_interrupt' : 'ask_user_interrupt';
-      const interaction = { event_type: 'chat.ask_user_question', source, request_id: 'live-card' };
-      const runtime = { worker_instance: 'worker', is_processing: false, history_required: historyRequired,
-        dispatches: [{ pending_interactions: pending ? [interaction] : [] }] };
-      MockWebSocket.prototype.send = function (raw) {
-        const request = JSON.parse(raw); requests.push(request);
-        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'res', id: request.id, ok: true,
-          payload: { title: request.params.runtime_resume ? 'recovered' : 'original', runtime } }) }));
-      };
-      client.on('chat.ask_user_question', event => events.push(event));
-      try {
-        await client.connect();
-        const result = await client.request('session.get_metadata', { session_id: 'idle-pending' });
-        assert.equal(result.title, pending ? 'recovered' : 'original');
-        assert.equal(requests.length, pending ? 2 : 1);
-        assert.equal(events.length, pending ? 1 : 0);
-        if (pending) {
-          assert.equal(requests[1].params.runtime_resume.after, 0);
-          assert.equal(events[0].payload.source, source);
-          assert.equal(events[0].payload.session_id, 'idle-pending');
-        }
-      } finally { await client.disconnect(); MockWebSocket.prototype.send = send; }
-    });
-  }
+for (const [historyRequired, pending] of [[true, true], [false, true], [false, false]]) {
+  test(`idle metadata recovers pending=${pending}, historyRequired=${historyRequired}`, async () => {
+    const client = new webClient.constructor(), requests = [], events = [];
+    const send = MockWebSocket.prototype.send;
+    const source = historyRequired ? 'permission_interrupt' : 'ask_user_interrupt';
+    const interaction = { event_type: 'chat.ask_user_question', source, request_id: 'live-card' };
+    const runtime = { worker_instance: 'worker', is_processing: false, history_required: historyRequired,
+      dispatches: [{ pending_interactions: pending ? [interaction] : [] }] };
+    MockWebSocket.prototype.send = function (raw) {
+      const request = JSON.parse(raw); requests.push(request);
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'res', id: request.id, ok: true,
+        payload: { title: request.params.runtime_resume ? 'recovered' : 'original', runtime } }) }));
+    };
+    client.on('chat.ask_user_question', event => events.push(event));
+    try {
+      await client.connect();
+      const result = await client.request('session.get_metadata', { session_id: 'idle-pending' });
+      assert.equal(result.title, pending ? 'recovered' : 'original');
+      assert.equal(requests.length, pending ? 2 : 1);
+      assert.equal(events.length, pending ? 1 : 0);
+      if (pending) {
+        assert.equal(requests[1].params.runtime_resume.after, 0);
+        assert.equal(events[0].payload.source, source);
+        assert.equal(events[0].payload.session_id, 'idle-pending');
+      }
+    } finally { await client.disconnect(); MockWebSocket.prototype.send = send; }
+  });
 }

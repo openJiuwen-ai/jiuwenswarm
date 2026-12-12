@@ -643,8 +643,6 @@ async def test_real_capture_overlay_changes_do_not_rebuild_graph(lifecycle, monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prewarmed, selected", [("default", "full_access"), ("full_access", "default")])
 async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monkeypatch, prewarmed, selected):
-    from jiuwenswarm.common.permission_mode import project_permission_profile
-
     adapter = lifecycle.adapter
     monkeypatch.setattr(
         session_lifecycle, "raw_metadata", lambda _sid: {
@@ -652,13 +650,6 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
         },
     )
 
-    def capture(profile=None):
-        rules = project_permission_profile(lifecycle.desired["permissions"], profile or selected)
-        return f"epoch-{profile}", rules, compose_host_effective_permissions(
-            global_permissions=rules, user_permissions={}, session_permissions={},
-        )
-
-    monkeypatch.setattr(adapter, "_capture_permission_version", capture)
     if prewarmed == "full_access":
         await lifecycle.instance.unregister_rail(adapter._permission_rail)
         adapter._permission_rail = None

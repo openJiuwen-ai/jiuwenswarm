@@ -3098,11 +3098,7 @@ test('untagged Leader tool updates cannot inherit a teammate from a bare call id
   assert.equal(resolveMemberToolOwner(rows, { request_id: 'child-request' }, 'shared'), 'worker');
   assert.equal(resolveMemberToolOwner(rows, { role: 'teammate', member_name: 'worker' }, 'shared'), 'worker');
   assert.equal(resolveMemberToolOwner(rows, { role: 'leader', member_name: 'worker' }, 'shared'), undefined);
-});
-
-test('shared round ids never prove ownership of a tagless Leader tool event', () => {
-  const rows = [{ member_id: 'worker', kind: 'tool_call', tool_call_id: 'shared', tool_request_id: 'round-shared' }];
-  assert.equal(resolveMemberToolOwner(rows, { rid: 'round-shared' }, 'shared'), undefined);
-  assert.equal(resolveMemberToolOwner(rows, { execution_id: 'round-shared' }, 'shared'), undefined);
-  assert.equal(resolveMemberToolOwner(rows, { role: 'teammate', member_name: 'worker', rid: 'round-shared' }, 'shared'), 'worker');
+  assert.equal(resolveMemberToolOwner(rows, { rid: 'child-request' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { execution_id: 'child-request' }, 'shared'), undefined);
+  assert.equal(resolveMemberToolOwner(rows, { role: 'teammate', member_name: 'worker', rid: 'child-request' }, 'shared'), 'worker');
 });
