@@ -11393,6 +11393,7 @@ def saved_team_session(monkeypatch, tmp_path):
         json.dumps({
             "session_id": session_id, "channel_id": "web", "mode": "team", "title": "t",
             "team_name": "research", "model": "glm-5", "model_selection": selection,
+            "permission_selection": {"profile": "default", "revision": 1, "bound_team_name": "research"},
         }),
         encoding="utf-8",
     )

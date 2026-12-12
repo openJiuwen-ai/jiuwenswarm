@@ -1340,13 +1340,10 @@ def update_permissions_enabled_in_config(value: bool) -> None:
 
 def update_permissions_profile_in_config(profile: str) -> None:
     """Atomically persist permissions and the derived evolution auto-save value."""
-    runtime_values = {
-        "default": (True, "manual"),
-        "automatic": (True, "auto"),
-        "full_access": (False, "manual"),
-    }
+    from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+
     try:
-        enabled, mode = runtime_values[profile]
+        enabled, mode = PERMISSION_PROFILES[profile]
     except KeyError as exc:
         raise ValueError(f"invalid permissions_profile: {profile}") from exc
 

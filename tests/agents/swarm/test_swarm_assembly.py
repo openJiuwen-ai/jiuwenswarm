@@ -4199,30 +4199,58 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert not caplog.records, "disabled Team memory must not warn about coordinates"
 
 
-@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents", "native"])
-def test_final_capability_ceiling_selects_smart_without_changing_features(capability):
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal"])
+@pytest.mark.parametrize("hitt", [True, False])
+@pytest.mark.parametrize("bridge", [True, False])
+@pytest.mark.parametrize("declare_cli", [True, False])
+def test_native_team_smart_preserves_capability_declarations(mode, hitt, bridge, declare_cli):
     from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
     from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
 
     spec = _make_team_spec()
     spec.dispatch_mode = "autonomous"
     spec.spawn_mode = "inprocess"
-    spec.enable_hitt = capability == "enable_hitt"
-    spec.enable_bridge = capability == "enable_bridge"
-    if capability == "external_cli_agents":
-        spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
-    original = (spec.enable_hitt, spec.enable_bridge, list(spec.external_cli_agents))
+    spec.enable_hitt = hitt
+    spec.enable_bridge = bridge
+    declared = [ExternalCliAgentSpec(cli_agent="codex")] if declare_cli else []
+    spec.external_cli_agents = declared
     session = object()
-    enrich_team_spec_for_swarm(spec, session_id="compat", mode="team", channel_id="web",
+    enrich_team_spec_for_swarm(spec, session_id="compat", mode=mode, channel_id="web",
                                smart_permission_session=session)
-    supported = capability == "native"
-    assert supports_native_smart_team(spec) is supported
-    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == original
-    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) is supported
+
+    assert supports_native_smart_team(spec)
+    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == (hitt, bridge, declared)
+    assert spec.build_context.extras["swarm.team_smart_permission_session"] is session
     for member in spec.agents.values():
         assert any(rail.params.get("team_smart") for rail in member.rails
-                   if rail.type == registry.TEAM_PERMISSION) is supported
+                   if rail.type == registry.TEAM_PERMISSION)
     assert not any(rail.params.get("team_smart") for rail in spec.reviewer_agent.rails)
+
+
+@pytest.mark.parametrize("selected", ["jiuwen", "codex"])
+def test_smart_uses_effective_leader_harness(monkeypatch, selected):
+    from openjiuwen.agent_teams.external.cli_agent import backends
+    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+
+    from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+    monkeypatch.setattr(backends, "missing_sdk_requirement", lambda _: None)
+    spec = _make_team_spec()
+    spec.dispatch_mode = "autonomous"
+    spec.spawn_mode = "inprocess"
+    spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
+    spec.leader.cli_agent = "codex" if selected == "jiuwen" else None
+    apply_leader_harness(spec, selected)
+    session = object()
+    enrich_team_spec_for_swarm(
+        spec, session_id="override", mode="team", channel_id="web",
+        smart_permission_session=session,
+    )
+
+    assert spec.leader.cli_agent == (None if selected == "jiuwen" else "codex")
+    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) == (
+        selected == "jiuwen"
+    )
 
 
 def test_final_native_agent_group_installs_smart_on_templates_and_named_members(monkeypatch, tmp_path):

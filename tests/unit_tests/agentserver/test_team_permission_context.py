@@ -30,6 +30,12 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
+from jiuwenswarm.server.runtime.session import lifecycle as session_lifecycle
+
+
+def _mock_permission_metadata(monkeypatch, reader):
+    monkeypatch.setattr(team_helpers, "get_session_metadata", reader)
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", reader)
 
 
 @pytest.fixture
@@ -220,7 +226,22 @@ async def test_team_background_task_keeps_binding_after_request_ends(
 
 
 @pytest.mark.anyio
-async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn(monkeypatch):
+async def test_team_unbound_selection_remains_intent_until_binding_confirmation(monkeypatch):
+    metadata = {"channel_id": "web", "permission_selection": {"profile": "automatic", "revision": 0}}
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_kw: metadata)
+    spec = SimpleNamespace(team_name="ready-team", model_dump=Mock(return_value={"enable_permissions": True}))
+    manager = SimpleNamespace(get_team_agent=lambda _sid: SimpleNamespace(spec=spec))
+
+    assert await team_helpers.resolve_team_permission_profile("session", manager, bound_only=True) is None
+    assert await team_helpers.resolve_team_permission_profile("session", manager, "ready-team") == "automatic"
+    spec.model_dump.assert_not_called()
+    metadata["team_name"] = "other-team"
+    with pytest.raises(RuntimeError, match="team_permission_binding_mismatch"):
+        await team_helpers.resolve_team_permission_profile("session", manager, "ready-team")
+
+
+@pytest.mark.anyio
+async def test_instance_default_change_preserves_bound_live_smart_team(monkeypatch):
     from unittest.mock import AsyncMock
     import jiuwenswarm.common.config as config_module
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
@@ -232,6 +253,21 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
     auto = {"enabled": True, "mode": "auto"}
     default = {"enabled": True, "mode": "manual"}
     original = UserTurn("Start the project", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+
+    spec = SimpleNamespace(
+        team_name="existing-team",
+        model_dump=lambda: {"agents": {"leader": {"rails": [
+            {"type": TEAM_PERMISSION, "params": {"team_smart": True}},
+        ]}}},
+    )
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_kw: {
+        "channel_id": "web", "team_name": spec.team_name, "permission_selection": {
+            "profile": "automatic", "revision": 1, "bound_team_name": spec.team_name,
+        },
+    })
+    team = SimpleNamespace(spec=spec, is_agent_running=lambda: False)
+    monkeypatch.setattr(manager, "get_team_agent", lambda _sid: team)
     state = manager.accept_smart_permission_turn(sid, "start", original, permissions=auto)
     manager.notify_permissions_changed(default)
     monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": default})
@@ -257,8 +293,8 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
                 request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn},
             ):
                 pass
-        assert observed == [state, None]
-        assert not state.active
+        assert observed == [state, state]
+        assert state.active
     finally:
         reset_team_manager()
 
@@ -269,7 +305,7 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
     [
         (True, "auto", False, True, True),
         (False, "auto", False, True, False),
-        (True, "manual", False, True, False),
+        (True, "manual", False, True, True),
         (True, "auto", True, True, False),
         (True, "auto", False, False, False),
     ],
@@ -277,14 +313,12 @@ async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn
 async def test_team_smart_cold_admission(
     monkeypatch, persisted_smart, current_mode, attach_only, external, expect_recovery,
 ):
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import Mock
 
-    from openjiuwen.agent_teams.runtime.metadata import write_team_namespace
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
         AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL, HOST_USER_ORIGIN_INTERNAL,
     )
     from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
-    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
     from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
     import jiuwenswarm.common.config as config_module
 
@@ -293,17 +327,12 @@ async def test_team_smart_cold_admission(
     sid = "cold-team"
     permissions = {"enabled": True, "mode": current_mode}
     monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": permissions})
-    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **kw: {"team_name": "existing-team"})
-    checkpoint = team_helpers.create_agent_team_session(session_id=sid)
-    checkpoint.pre_run = AsyncMock()
-
-    def persist(name, smart):
-        rail = {"type": TEAM_PERMISSION, "params": {"team_smart": smart}}
-        write_team_namespace(checkpoint, name, {"spec": {"agents": {"leader": {"rails": [rail]}}}})
-
-    persist("existing-team", persisted_smart)
-    persist("different-team", True)
-    restore = Mock(return_value=checkpoint)
+    metadata = {"channel_id": "web", "team_name": "existing-team", "permission_selection": {
+        "profile": "automatic" if persisted_smart else "default", "revision": 1,
+        "bound_team_name": "existing-team",
+    }}
+    _mock_permission_metadata(monkeypatch, lambda *a, **kw: metadata)
+    restore = Mock(side_effect=AssertionError("confirmed profile must not read checkpoint"))
     monkeypatch.setattr(team_helpers, "create_agent_team_session", restore)
     states = []
 
@@ -327,12 +356,11 @@ async def test_team_smart_cold_admission(
     try:
         await asyncio.gather(issue("first"), issue("second"))
         if expect_recovery:
-            restore.assert_called_once_with(session_id=sid)
-            checkpoint.pre_run.assert_awaited_once()
+            restore.assert_not_called()
             state = states[0]
             assert state is states[1]
             assert state.team_name == "existing-team"
-            assert state.installed_permissions == permissions
+            assert state.installed_permissions == {**permissions, "mode": "auto"}
             assert state.context.auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
             assert [turn.text for turn in state.context.trusted_turns] == ["Continue first", "Continue second"]
             old_answer = team_helpers.InteractiveInput()
@@ -345,7 +373,7 @@ async def test_team_smart_cold_admission(
             assert responses[0].payload["error"] == "permission_card_expired"
         else:
             assert states == [None, None]
-            if attach_only or not external or current_mode == "manual":
+            if attach_only:
                 restore.assert_not_called()
     finally:
         reset_team_manager()
@@ -620,9 +648,9 @@ async def test_team_recovery_retains_or_commits_native_checkpoint(monkeypatch, c
 async def test_only_normal_persistent_teams_arm_automatic_recovery(
     monkeypatch, lifetime, application, smart, expected,
 ):
+    from jiuwenswarm.agents.harness.team import team_manager
     from jiuwenswarm.server.runtime import team_recovery as recovery
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers as helpers
-    from jiuwenswarm.agents.harness.team import team_manager
 
     monkeypatch.setattr(team_manager, "sync_team_observability", lambda: None)
     monkeypatch.setattr(helpers, "get_session_metadata", lambda *a, **k: {"mode": "team.code.normal"})
@@ -647,3 +675,107 @@ async def test_only_normal_persistent_teams_arm_automatic_recovery(
     )
     await asyncio.gather(*tasks)
     assert begin.call_count == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("legacy_selection", [None, {"profile": "automatic", "revision": 4}])
+async def test_old_team_effective_selection_is_confirmed_only_once(monkeypatch, legacy_selection):
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    metadata = {"channel_id": "web", "team_name": "old-team", "mode": "team.work.normal"}
+    if legacy_selection is not None:
+        metadata["permission_selection"] = dict(legacy_selection)
+    dump = Mock(return_value={"team_name": "old-team", "enable_permissions": True, "agents": {}})
+    manager = SimpleNamespace(get_team_agent=lambda _sid: SimpleNamespace(
+        spec=SimpleNamespace(team_name="old-team", model_dump=dump),
+    ))
+    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: dict(metadata))
+    def commit(_sid, profile, previous, _metadata, *, bound_team_name):
+        assert previous == legacy_selection
+        metadata["permission_selection"] = {
+            "profile": profile, "revision": previous["revision"] + 1 if previous else 1,
+            "bound_team_name": bound_team_name,
+        }
+        return metadata["permission_selection"]
+    monkeypatch.setattr(session_metadata, "commit_session_permission_selection", commit)
+    assert await team_helpers.resolve_team_permission_profile("old-session", manager) == "default"
+    assert await team_helpers.resolve_team_permission_profile("old-session", manager) == "default"
+    dump.assert_called_once()
+    assert metadata["permission_selection"]["bound_team_name"] == "old-team"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("spec_data", [None, {}, {"team_name": "old-team"}, {"enable_permissions": False}])
+async def test_old_team_partial_checkpoint_is_not_confirmed(monkeypatch, spec_data):
+    from openjiuwen.agent_teams.runtime import metadata as core_metadata
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+    from jiuwenswarm.enterprise import edition
+
+    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: {
+        "channel_id": "web", "team_name": "old-team", "permission_selection": {"profile": "automatic", "revision": 0},
+    })
+    checkpoint = SimpleNamespace(pre_run=AsyncMock())
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", lambda **_k: checkpoint)
+    monkeypatch.setattr(core_metadata, "read_team_namespace", lambda *_a: {"spec": spec_data})
+    monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: SimpleNamespace(
+        session_exists=AsyncMock(return_value=True),
+    ))
+    with pytest.raises(RuntimeError, match="team_permission_spec_invalid"):
+        await team_helpers.resolve_team_permission_profile("legacy", None)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("profile", ["automatic", "default", "full_access"])
+async def test_old_team_checkpoint_uses_pinned_schema_and_effective_profile(monkeypatch, profile):
+    from openjiuwen.agent_teams.runtime import metadata as core_metadata
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec, RailSpec
+
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    rails = [RailSpec(type=TEAM_PERMISSION, params={"team_smart": True})] if profile == "automatic" else []
+    spec = TeamAgentSpec(
+        team_name="old-team", enable_permissions=profile != "full_access",
+        agents={"leader": DeepAgentSpec(rails=rails), "teammate": DeepAgentSpec()},
+    )
+    metadata = {"channel_id": "web", "team_name": "old-team", "permission_selection": {"profile": "automatic", "revision": 0}}
+    checkpoint = SimpleNamespace(pre_run=AsyncMock())
+    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: dict(metadata))
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", lambda **_k: checkpoint)
+    reader = Mock(return_value={"spec": spec.model_dump()})
+    monkeypatch.setattr(core_metadata, "read_team_namespace", reader)
+    monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: SimpleNamespace(
+        session_exists=AsyncMock(return_value=True),
+    ))
+    def commit(_sid, effective, previous, _metadata, *, bound_team_name):
+        metadata["permission_selection"] = {
+            "profile": effective, "revision": previous["revision"] + 1, "bound_team_name": bound_team_name,
+        }
+        return metadata["permission_selection"]
+    monkeypatch.setattr(session_metadata, "commit_session_permission_selection", commit)
+    assert await team_helpers.resolve_team_permission_profile("legacy", None) == profile
+    assert await team_helpers.resolve_team_permission_profile("legacy", None) == profile
+    checkpoint.pre_run.assert_awaited_once()
+    reader.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("channel", ["tui", "acp"])
+async def test_non_web_team_does_not_migrate_or_project_web_selection(monkeypatch, channel):
+    metadata = {"channel_id": channel, "team_name": "old-team",
+                "permission_selection": {"profile": "full_access", "revision": 1}}
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: metadata)
+    manager = SimpleNamespace(get_team_agent=Mock(side_effect=AssertionError("no non-Web spec reads")))
+    checkpoint = Mock(side_effect=AssertionError("no non-Web checkpoint reads"))
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", checkpoint)
+    assert await team_helpers.resolve_team_permission_profile("non-web", manager) is None
+    manager.get_team_agent.assert_not_called()
+    checkpoint.assert_not_called()
