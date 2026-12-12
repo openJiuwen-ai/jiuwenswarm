@@ -61,6 +61,20 @@ test('detail_key is localized even when the raw message is English', () => {
   );
 });
 
+test('only model output truncation gets the output limit guidance', () => {
+  for (const reason of ['length', 'max_tokens']) {
+    const raw = `[181001] model call failed, reason: model hit its output limit (finish_reason=${reason}, output_tokens=256) before completing the response`;
+    assert.equal(describeChatError({}, raw, t), '<chat.modelOutputLimit>');
+  }
+  for (const raw of [
+    '[181001] model call failed, reason: connection timed out',
+    '[181001] model call failed, reason: invalid max_tokens parameter',
+    '[181001] model call failed, reason: model hit its output limit (finish_reason=error, output_tokens=256)',
+  ]) {
+    assert.equal(describeChatError({}, raw, t), raw);
+  }
+});
+
 test('errors without a known code are shown as-is', () => {
   assert.equal(describeChatError({}, RAW, t), RAW);
   assert.equal(describeChatError({ code: 'something_else', upstream: true }, RAW, t), RAW);
