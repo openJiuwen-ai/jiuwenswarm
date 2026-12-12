@@ -66,6 +66,8 @@ class ReqMethod(Enum):
     CONFIG_GET = "config.get"
     MODE_SET = "mode.set"
     MODE_GET = "mode.get"
+    SESSION_PERMISSION_SET = "session.permission.set"
+    SESSION_PERMISSION_GET = "session.permission.get"
     CONFIG_MOA_STATUS = "config.moa_status"
     CONFIG_SET = "config.set"
     CONFIG_SAVE_ALL = "config.save_all"

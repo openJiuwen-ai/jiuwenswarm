@@ -3667,6 +3667,9 @@ class AgentWebSocketServer:
             if request.req_method == ReqMethod.SESSION_SWITCH:
                 await self._handle_session_switch(ws, request, send_lock)
                 return
+            if request.req_method in {ReqMethod.SESSION_PERMISSION_SET, ReqMethod.SESSION_PERMISSION_GET}:
+                await self._handle_session_permission(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.MODE_SET:
                 await self._handle_mode_set(ws, request, send_lock)
                 return
@@ -6339,6 +6342,33 @@ class AgentWebSocketServer:
                             abort_exc,
                         )
 
+    async def _handle_session_permission(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
+        """Use the existing per-session control lock and wire response path."""
+        from jiuwenswarm.runtime.service import SessionModeSwitchError
+        from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+
+        try:
+            params = request.params or {}
+            if not request.session_id or params.get("session_id") != request.session_id:
+                raise SessionModeSwitchError("session_id is required", code="BAD_REQUEST")
+            async with self._mode_request_lock(request.session_id):
+                runtime = self._execution_runtime()
+                await runtime.start()
+                payload = await runtime.control_session_permission(
+                    request, commit=request.req_method == ReqMethod.SESSION_PERMISSION_SET,
+                )
+            ok = True
+        except (SessionModeSwitchError, LifecycleError) as exc:
+            ok, payload = False, {"error": str(exc), "code": exc.code}
+        except (TypeError, ValueError, RuntimeError) as exc:
+            ok, payload = False, {"error": str(exc), "code": "PERMISSION_CONFLICT"}
+        response = AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=ok, payload=payload, metadata=request.metadata,
+        )
+        async with send_lock:
+            await send_wire_payload(ws, encode_agent_response_for_wire(response, response_id=request.request_id))
+
     async def _handle_mode_set(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
     ) -> None:
@@ -8416,6 +8446,7 @@ class AgentWebSocketServer:
             "runtime_available": runtime_available,
             "recovery_required": recovery_required,
         }
+
         members = payload.get("members") if isinstance(payload, dict) else []
         tasks = _snapshot_tasks(payload if isinstance(payload, dict) else None)
         logger.info(
@@ -14547,6 +14578,7 @@ class AgentWebSocketServer:
                         params.get("previous_session_id") or ""
                     ).strip(),
                     create_token=str(params.get("create_token") or "").strip(),
+                    permissions_profile=params.get("permissions_profile"),
                     persist_session=raw_persist_session,
                     persist_session_supplied=persist_session_supplied,
                     mode=params.get("mode", "agent"),
@@ -14601,6 +14633,8 @@ class AgentWebSocketServer:
                 "prewarm_hit": result.prewarm_hit,
                 "prewarm_status": result.prewarm_status,
             }
+            if result.permission_selection is not None:
+                payload["permission_selection"] = result.permission_selection
             if result.session_equipment is not None:
                 payload["session_equipment"] = result.session_equipment
             if result.execution_profile != "default":
