@@ -38,6 +38,12 @@ def bind_agentarts_tracer_provider(config: Any) -> bool:
     provider = trace.get_tracer_provider()
     if not isinstance(provider, TracerProvider):
         return False
+    # Trace-reflux identity: the APM backend drops custom Resource attributes,
+    # so claw_version / os.* / probe distro must ride on every span (reflux
+    # quality issues 1/4/9). Idempotent — this bind runs before every agent run.
+    from jiuwenswarm.telemetry.span_identity import install_identity_span_processor
+
+    install_identity_span_processor(provider)
     # The wheel owns export and shutdown. SDK demand registration below still
     # installs the agent/team callbacks and trajectory processors as usual.
     # Let the SDK check identity/ownership under its initialization lock instead

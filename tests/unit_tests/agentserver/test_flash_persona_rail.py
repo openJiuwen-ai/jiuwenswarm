@@ -26,6 +26,7 @@ from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
     _IDENTITY_BLOCKS_CN,
     _PATH_PERMISSION_CN,
     _WRITE_LOCATION_CN,
+    _WRITE_LOCATION_EN,
     _split_identity,
 )
 from jiuwenswarm.agents.harness.flash.rails.flash_persona_rail import (
@@ -249,3 +250,14 @@ def test_exec_principles_include_time_anchor_alignment() -> None:
     """
     assert "时间锚点对齐" in _EXEC_PRINCIPLES_CN
     assert "Time-anchor alignment" in _EXEC_PRINCIPLES_EN
+
+
+def test_write_location_sections_have_no_raw_backslash_escapes() -> None:
+    """回流防回归：APM 探针把 system prompt 原文放进 gen_ai.system_instructions，
+    云端 Jackson 解析属性 JSON 时，任何字面反斜杠转义（如 Windows 路径 ``C:`` 反斜杠
+    ``Users``、或 ``backslash-u`` 说明文本）都会让整条 chat span 的属性被丢弃
+    （2026-12 回流 35/35 失败）。目录示例统一用正斜杠，保持提示词 JSON 安全。
+    """
+    for text in (_WRITE_LOCATION_CN, _WRITE_LOCATION_EN):
+        assert "\\" not in text
+        assert "C:/Users/Public" in text

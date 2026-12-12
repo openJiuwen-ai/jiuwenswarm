@@ -348,6 +348,8 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.observability_helpers import 
     _extract_iteration_from_chunk,
     _extract_iteration_from_obj,
     _resolve_observability_mode,
+    _resolve_parent_session_id,
+    _run_span_parent_session_kwargs,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.agent_config_helpers import (
     _SESSION_ADAPTER_IDLE_TTL_ENV,
@@ -17588,11 +17590,19 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 sync_agent_observability,
             )
-            sync_agent_observability()
-            _run_span = open_agent_run_span(
-                session_id=session_id,
-                request_id=request.request_id,
-                mode=_resolve_observability_mode(request.params),
+            _observability_enabled = sync_agent_observability()
+            # 仅 team 观测时远程成员会临时持有引擎 tracing 开关；这里以本次
+            # 请求自己的 sync 判定门控根 span，避免成员运行期间明确关闭观测
+            # 的普通会话意外建根 span。
+            _run_span = (
+                open_agent_run_span(
+                    session_id=session_id,
+                    request_id=request.request_id,
+                    mode=_resolve_observability_mode(request.params),
+                    **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
+                )
+                if _observability_enabled
+                else None
             )
             attach_goal = _wants_attach_goal(request.params)
             dispatch_mode = _resolve_input_dispatch_mode(request.params)
@@ -19054,11 +19064,18 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.agent_observability import (
                 sync_agent_observability,
             )
-            sync_agent_observability(force=_dbg_settings.otel_enabled)
-            _run_span = open_agent_run_span(
-                session_id=session_id,
-                request_id=rid,
-                mode=_resolve_observability_mode(request.params),
+            _observability_enabled = sync_agent_observability(force=_dbg_settings.otel_enabled)
+            # 同 streaming 路径：以本次请求的 sync 判定门控根 span，成员桥接
+            # 持有的引擎全局开关不能代表本会话的观测配置。
+            _run_span = (
+                open_agent_run_span(
+                    session_id=session_id,
+                    request_id=rid,
+                    mode=_resolve_observability_mode(request.params),
+                    **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
+                )
+                if _observability_enabled
+                else None
             )
             _otel_trace_id = ""
             _otel_span_id = ""

@@ -2459,6 +2459,102 @@ async def _initialize_team_agent_db(
         return False
 
 
+def _open_member_run_root_span(
+    *,
+    session_id: str,
+    channel_id: str,
+    assembly_mode: str,
+) -> tuple[Any | None, bool]:
+    """Open the run root span for a remote teammate execution round.
+
+    The engine puts the run root lifecycle on the host: the leader opens it in
+    the request adapter, but a remote teammate loop runs process-internally
+    with no wire request, so nothing opened one here. Opening the root gives
+    the engine's callback handler a parent for the teammate's LLM/tool spans,
+    and the follow-up trace-attribute binding carries the bootstrap envelope's
+    canonical mode (plus session identity) onto the new trace so the member
+    trace matches leader-side telemetry.
+
+    A cold-started member process may only have the team observability
+    initialized — the shared provider is up but the single-agent tracing switch
+    is off, which makes ``open_agent_run_span`` short-circuit. The tracing
+    bridge acquires the single-agent demand for this run when needed; the caller
+    must release it (``_release_member_run_tracing``) after closing the span.
+
+    Returns:
+        ``(run_span, tracing_acquired)`` — the span handle (None when tracing
+        is unavailable) and whether single-agent tracing was held for this run.
+    """
+    tracing_acquired = False
+    try:
+        from openjiuwen.harness.observability import open_agent_run_span
+
+        from jiuwenswarm.agents.harness.agent_observability import (
+            acquire_member_run_tracing,
+            bind_agent_run_trace_attributes,
+        )
+
+        tracing_acquired = acquire_member_run_tracing()
+        run_span = open_agent_run_span(
+            session_id=session_id,
+            mode=assembly_mode,
+        )
+        if run_span is not None:
+            bind_agent_run_trace_attributes(
+                run_span,
+                session_id=session_id,
+                mode=assembly_mode,
+                channel_id=channel_id,
+            )
+        return run_span, tracing_acquired
+    except Exception as exc:
+        logger.debug("[RemoteMemberBootstrap] member run root span skipped: %s", exc)
+        return None, tracing_acquired
+
+
+def _close_member_run_root_span(
+    run_span: Any,
+    *,
+    session_id: str,
+    exception: BaseException | None = None,
+) -> None:
+    """Close the run root span opened by ``_open_member_run_root_span``.
+
+    ``exception`` 非空表示本轮失败（含取消）：经签名兼容降级传给引擎，让根
+    span 记 ERROR 与 error.type，而不是默认 OK；None 表示本轮正常完成。
+    """
+    if run_span is None:
+        return
+    try:
+        from openjiuwen.harness.observability import close_agent_run_span
+
+        from jiuwenswarm.agents.harness.agent_observability import (
+            _member_run_close_exception_kwargs,
+        )
+
+        close_agent_run_span(
+            run_span,
+            session_id=session_id,
+            **_member_run_close_exception_kwargs(exception),
+        )
+    except Exception as exc:
+        logger.debug("[RemoteMemberBootstrap] member run root span close failed: %s", exc)
+
+
+def _release_member_run_tracing(tracing_acquired: bool) -> None:
+    """Release the single-agent tracing demand held for this member run."""
+    if not tracing_acquired:
+        return
+    try:
+        from jiuwenswarm.agents.harness.agent_observability import (
+            release_member_run_tracing,
+        )
+
+        release_member_run_tracing(True)
+    except Exception as exc:
+        logger.debug("[RemoteMemberBootstrap] member run tracing release skipped: %s", exc)
+
+
 async def _ensure_dynamic_member_execution_loop(
     *,
     session_id: str,
@@ -2625,6 +2721,12 @@ async def _ensure_dynamic_member_execution_loop(
         invoke_started_at = asyncio.get_running_loop().time()
 
         async def _run_invoke_loop() -> None:
+            run_span, tracing_acquired = _open_member_run_root_span(
+                session_id=sid,
+                channel_id=channel_id,
+                assembly_mode=assembly_mode,
+            )
+            loop_error: BaseException | None = None
             try:
                 from openjiuwen.core.runner import Runner
 
@@ -2634,7 +2736,21 @@ async def _ensure_dynamic_member_execution_loop(
                     member=True,
                     session=sid,
                 )
+            except asyncio.CancelledError as exc:
+                # 取消不是成功完成：记录后重抛保持任务取消语义，
+                # 根 span 由 loop_error 记为 ERROR 而非默认 OK。
+                loop_error = exc
+                logger.warning(
+                    "[RemoteMemberBootstrap] teammate invoke cancelled: session_id=%s member=%s "
+                    "channel_id=%s elapsed_ms=%.0f",
+                    sid,
+                    member,
+                    channel_id,
+                    (asyncio.get_running_loop().time() - invoke_started_at) * 1000,
+                )
+                raise
             except Exception as exc:
+                loop_error = exc
                 logger.warning(
                     "[RemoteMemberBootstrap] teammate invoke failed: session_id=%s member=%s channel_id=%s "
                     "elapsed_ms=%.0f error=%s",
@@ -2646,6 +2762,8 @@ async def _ensure_dynamic_member_execution_loop(
                     exc_info=True,
                 )
             finally:
+                _close_member_run_root_span(run_span, session_id=sid, exception=loop_error)
+                _release_member_run_tracing(tracing_acquired)
                 if (sid, member) in _DYNAMIC_MEMBER_AGENTS:
                     await _stop_dynamic_member_agent(sid, member)
 
