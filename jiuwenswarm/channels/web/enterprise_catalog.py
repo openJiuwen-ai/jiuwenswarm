@@ -59,13 +59,12 @@ def _active(row: Any) -> bool:
 def _matches_agent_rule(
     rule: Any, user_id: str, group_id: str, bot_id: str = "", agent_id: str = "",
 ) -> bool:
+    identity = {"user_id": user_id, "group_id": group_id, "bot_id": bot_id}
+    # e2a treats an absent field as false, so an unresolved agent_id must stay
+    # absent; an empty string would satisfy negative rules such as agent_id != 'x'.
+    if agent_id:
+        identity["agent_id"] = agent_id
     try:
-        identity = {
-            "user_id": user_id,
-            "group_id": group_id,
-            "bot_id": bot_id,
-            "agent_id": agent_id,
-        }
         return matches(_decode_match_expr(rule), identity)
     except ValueError:
         return False
@@ -276,7 +275,16 @@ class Catalog:
             agent = (await db.execute(select(self.agents).where(
                 self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
-            if agent is None or not self._matches(agent, user, group, bot_id=bot):
+            if agent is None:
+                return None
+            scopes = await self._runtime_scopes(db, {jid})
+            runtime_template_id = self._resolve_runtime(
+                scopes.get(jid, []), user, group, bot,
+            )
+            agent_id = _agent_id(runtime_template_id, (agent.ref_template_id or "").strip())
+            if not self._matches(
+                agent, user, group, bot_id=bot, agent_id=agent_id or "",
+            ):
                 return None
         return await self.instance(db, jid)
 
