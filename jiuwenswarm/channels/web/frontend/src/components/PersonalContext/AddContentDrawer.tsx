@@ -15,6 +15,8 @@ import { ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
 import AddIcon from '../../assets/add.svg?react';
 import ReduceIcon from '../../assets/reduce.svg?react';
 import { usePersonalContextStore } from '../../stores';
+import bilibiliIcon from '../../assets/pcs-bilibili.svg';
+import { normalizeBilibiliProfile } from './bilibiliProfile';
 import {
   type FetchProvider,
   type FetchServiceConfig,
@@ -69,6 +71,7 @@ const PROVIDER_ICON: Record<FetchProvider, string> = {
   browser_bookmarks: edgeBookmarksIcon,
   zhihu_reader: zhihuIcon,
   toutiao_reader: toutiaoIcon,
+  bilibili: bilibiliIcon,
   feishu: feishuIcon,
   github: githubIcon,
   gitcode: gitcodeIcon,
@@ -158,7 +161,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
   // 分支字段
   const [rootDir, setRootDir] = useState(() => (editService?.provider === 'local_files' ? String(editService.source.root_dir ?? '') : ''));
   const [columnUrl, setColumnUrl] = useState(() => (editService?.provider === 'zhihu_reader' ? String(editService.source.column_url ?? '') : ''));
-  const [profileUrl, setProfileUrl] = useState(() => (editService?.provider === 'toutiao_reader' ? String(editService.source.profile_url ?? '') : ''));
+  const [profileUrl, setProfileUrl] = useState(() => (editService?.provider === 'toutiao_reader' || editService?.provider === 'bilibili' ? String(editService.source.profile_url ?? '') : ''));
   const [edgeProfile, setEdgeProfile] = useState(() => (editService?.provider === 'browser_bookmarks' ? String(editService.source.profile ?? '') : ''));
   const [edgeBookmarksPath, setEdgeBookmarksPath] = useState(() => (editService?.provider === 'browser_bookmarks' ? String(editService.source.bookmarks_path ?? '') : ''));
   const [edgeFolderList, setEdgeFolderList] = useState<string[]>(() => (editService?.provider === 'browser_bookmarks' && Array.isArray(editService.source.bookmark_folder_paths) ? (editService.source.bookmark_folder_paths as string[]) : []));
@@ -239,6 +242,9 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
           : submitAttempted
             ? 'personalContext.addContent.zhihu.columnUrlHint'
             : null;
+      case 'bilibili':
+        return normalizeBilibiliProfile(profileUrl) ? null
+          : profileUrl.trim() || submitAttempted ? 'personalContext.bilibili.profileHint' : null;
       case 'toutiao_reader':
         return profileUrl.trim()
           ? validateToutiaoProfileUrl(profileUrl)
@@ -312,6 +318,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
     (provider === 'local_files' && !rootDir.trim()) ||
     (provider === 'zhihu_reader' && !!validateZhihuColumnUrl(columnUrl)) ||
     (provider === 'toutiao_reader' && !!validateToutiaoProfileUrl(profileUrl)) ||
+    (provider === 'bilibili' && !normalizeBilibiliProfile(profileUrl)) ||
     (provider === 'github' && ('error' in parseGithubRepoUrl(githubRepoUrl) || githubResources.length === 0)) ||
     (provider === 'gitcode' && ('error' in parseGitcodeRepoUrl(gitcodeRepoUrl) || gitcodeResources.length === 0)) ||
     (provider === 'feishu' &&
@@ -332,6 +339,8 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
       source = { root_dir: rootDir.trim() };
     } else if (provider === 'zhihu_reader') {
       source = { column_url: columnUrl.trim() };
+    } else if (provider === 'bilibili') {
+      source = { profile_url: normalizeBilibiliProfile(profileUrl) ?? profileUrl.trim() };
     } else if (provider === 'toutiao_reader') {
       source = { profile_url: profileUrl.trim() };
     } else if (provider === 'browser_bookmarks') {
@@ -1295,6 +1304,17 @@ function ProviderFields(props: ProviderFieldsProps) {
         />
       </div>
     );
+  }
+
+  if (provider === 'bilibili') {
+    return <div className="pc-drawer__field">
+      <label>{t('personalContext.bilibili.profileLabel')}</label>
+      <Input value={props.profileUrl} data-testid="personal-context-bilibili-profile-url"
+        invalid={!!props.sourceErrorKey}
+        aria-describedby={props.sourceErrorKey ? 'personal-context-source-error' : undefined}
+        onChange={props.setProfileUrl} placeholder="https://space.bilibili.com/123456" />
+      <div className="pc-drawer__field-hint" data-testid="personal-context-bilibili-source-hint">{t('personalContext.bilibili.sourceHint')}</div>
+    </div>;
   }
 
   if (provider === 'toutiao_reader') {
