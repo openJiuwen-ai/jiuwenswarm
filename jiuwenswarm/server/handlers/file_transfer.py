@@ -20,6 +20,19 @@ from jiuwenswarm.server.file_transfer_manager import get_file_transfer_manager
 logger = logging.getLogger(__name__)
 
 
+async def handle_attachment_ack(ctx: RequestContext) -> None:
+    """One-way acknowledgement from the originating Relay connection."""
+    from jiuwenswarm.agents.harness.common.tools.attachment_receipts import attachment_receipts
+
+    request_id = ctx.params.get("source_request_id")
+    delivery_id = ctx.params.get("delivery_id")
+    if not isinstance(request_id, str) or not isinstance(delivery_id, str):
+        return
+    receipts = attachment_receipts(ctx.request.session_id, request_id, ctx.request.channel_id)
+    if receipts is not None:
+        receipts.acknowledge(ctx.connection_id, delivery_id)
+
+
 async def handle_file_transfer(ctx: RequestContext) -> None:
     """Handle file.transfer.start|chunk|complete from Gateway."""
     request = ctx.request

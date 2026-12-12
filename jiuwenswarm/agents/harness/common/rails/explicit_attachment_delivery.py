@@ -1,20 +1,26 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""File writes eligible for the Flash named-attachment closeout."""
+"""File writes eligible for the Harness named-attachment closeout."""
 
 from __future__ import annotations
 
+import json
 import re
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from openjiuwen.core.session.stream import OutputSchema
+from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
     AgentRail,
     ToolCallInputs,
+)
+
+from jiuwenswarm.agents.harness.common.tools.attachment_receipts import (
+    AttachmentReceipts,
 )
 
 _SEND_AS_ATTACHMENT = re.compile(
@@ -32,45 +38,61 @@ _DECLINE_ATTACHMENT = re.compile(
 )
 
 
+# Only unambiguous filename tokens in the attachment request form an obligation.
+_FILE_NAME = re.compile(
+    r'["“「`\']([^"”」`\'\n/\\]+\.[a-zA-Z][a-zA-Z0-9]{0,10})["”」`\']'
+    r"|(?<![\w.-])([\w-]+(?:\.[\w-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,10})(?![a-zA-Z0-9_.-])"
+)
+_OUTPUT_VERB = re.compile(
+    r"生成|另存为|输出为|导出为|创建|\b(?:create|generate|export as)\s+", re.IGNORECASE
+)
+
+
+def requested_attachments(query: object) -> set[str]:
+    if (
+        not isinstance(query, str)
+        or not _SEND_AS_ATTACHMENT.search(query)
+        or _DECLINE_ATTACHMENT.search(query)
+    ):
+        return set()
+    # Exclude source names in instructions such as “根据 input.txt 生成 output.txt”.
+    output = _OUTPUT_VERB.split(query, maxsplit=1)[-1]
+    return {quoted or plain for quoted, plain in _FILE_NAME.findall(output)}
+
+
 @dataclass
 class ExplicitAttachmentWrites:
     query: str
-    workspace: Path
+    workspace: Path | None
     request_id: str = ""
     paths: set[str] = field(default_factory=set)
     attempted: dict[str, dict] = field(default_factory=dict)
+    unknown: set[str] = field(default_factory=set)
+    required: set[str] = field(default_factory=set)
+    channel_id: str = ""
+    receipts: AttachmentReceipts | None = None
 
     @classmethod
     def from_request(
         cls, query: object, workspace: str, request_id: str
     ) -> ExplicitAttachmentWrites | None:
-        if (
-            not isinstance(query, str)
-            or not workspace
-            or not _SEND_AS_ATTACHMENT.search(query)
-        ):
-            return None
-        if _DECLINE_ATTACHMENT.search(query):
+        names = requested_attachments(query)
+        if not names:
             return None
         try:
             root = Path(workspace)
-            if root.is_absolute():
-                return cls(query, root.resolve(strict=True), request_id)
+            if root.is_absolute() and root.is_dir():
+                return cls(query, root.resolve(strict=True), request_id, required=names)
         except (OSError, RuntimeError):
             pass
-        return None
+        return cls(query, None, request_id, required=names)
 
     def matches(self, name: str) -> bool:
-        if name.startswith(".") or not Path(name).suffix:
-            return False
-        # Match the supplied filename, not a suffix of another name.
-        return bool(
-            re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", self.query)
-        )
+        return name in self.required and not name.startswith(".")
 
     def add(self, path: str) -> None:
         p = Path(path)
-        if not p.is_absolute() or not self.matches(p.name):
+        if self.workspace is None or not p.is_absolute() or not self.matches(p.name):
             return
         try:
             real = p.resolve(strict=True)
@@ -90,8 +112,11 @@ class ExplicitAttachmentWrites:
         selected = []
         for matches in groups.values():
             exact = [
-                path for path in matches
-                if re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", self.query)
+                path
+                for path in matches
+                if re.search(
+                    r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", self.query
+                )
             ]
             if len(exact or matches) == 1:
                 selected.append((exact or matches)[0])
@@ -111,7 +136,13 @@ def collect_delegated_attachment_writes(parent_session_id: str):
     )
 
     parent = active_attachment_writes(parent_session_id)
-    child = ExplicitAttachmentWrites(parent.query, parent.workspace) if parent else None
+    child = (
+        ExplicitAttachmentWrites(
+            parent.query, parent.workspace, required=parent.required
+        )
+        if parent
+        else None
+    )
     token = _delegated_writes.set(child)
     try:
         yield parent, child
@@ -180,16 +211,17 @@ class AttachmentWriteRail(AgentRail):
             writes.add(data["file_path"])
 
 
-async def write_attachment_notice(session, paths) -> None:
-    names = "、".join(sorted({Path(path).name for path in paths}))
-    if names:
-        await session.write_stream(
-            OutputSchema(
-                type="llm_output",
-                index=0,
-                payload={
-                    "content": f"\n\n未能确认会话附件已发送：{names}。",
-                    "result_type": "answer",
-                },
-            )
-        )
+async def invoke_attachment_tool(
+    ctx: AgentCallbackContext, paths: list[str], channel: str
+) -> str:
+    """Run the registered tool through its normal permission and execution hooks."""
+    call = ToolCall(
+        id=f"attachment-{uuid.uuid4().hex}",
+        type="function",
+        name="send_file_to_user",
+        arguments=json.dumps(
+            {"abs_file_path_list": paths, "target_channels": [channel]}
+        ),
+    )
+    results = await ctx.agent.ability_manager.execute(ctx, call, ctx.session)
+    return str(results[0][0]) if results else ""

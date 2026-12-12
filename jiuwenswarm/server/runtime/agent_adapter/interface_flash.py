@@ -462,10 +462,44 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                         preparations[request_id] = previous
 
     async def process_message_stream_impl(self, request, inputs):
+        from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import requested_attachments
+        from jiuwenswarm.common.schema.agent import AgentResponseChunk
+
+        params = getattr(request, "params", None) or {}
+        query = params.get("original_user_query") or params.get("query") or (inputs or {}).get("query")
+        hold_final = bool(requested_attachments(query))
+        pending_final = None
+        failed = False
         with self._prepare_flash_startup(request):
             stream = super().process_message_stream_impl(request, inputs)
             try:
                 async for chunk in stream:
+                    payload = getattr(chunk, "payload", None) or {}
+                    event = payload.get("event_type")
+                    if event == "chat.final" and (hold_final or failed):
+                        pending_final = chunk
+                        continue
+                    if hold_final and event in ("chat.error", "chat.invocation_paused"):
+                        pending_final = None
+                        failed = True
+                    if event == "turn.complete" and payload.get("error_type") == "attachment_delivery_failed":
+                        pending_final = None
+                        if not failed:
+                            yield AgentResponseChunk(
+                                request_id=chunk.request_id, channel_id=chunk.channel_id,
+                                payload={
+                                    "event_type": "chat.error",
+                                    "error": payload["reason"],
+                                    "error_type": payload["error_type"],
+                                    "code": payload["error_type"],
+                                },
+                            )
+                        failed = True
+                    if pending_final is not None and not failed and (
+                        event == "turn.complete" or getattr(chunk, "is_complete", False)
+                    ):
+                        yield pending_final
+                        pending_final = None
                     yield chunk
             finally:
                 await stream.aclose()

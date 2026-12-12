@@ -12,6 +12,7 @@ class ReqMethod(Enum):
     ACP_TOOL_RESPONSE = "acp.tool_response"
 
     CHAT_SEND = "chat.send"
+    CHAT_FILE_ACK = "chat.file.ack"
     CHAT_STEER = "chat.steer"
     CHAT_STEER_STATUS = "chat.steer.status"
     CHAT_RESUME = "chat.resume"

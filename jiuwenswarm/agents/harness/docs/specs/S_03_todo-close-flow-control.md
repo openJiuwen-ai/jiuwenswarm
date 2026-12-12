@@ -210,7 +210,7 @@ S_14 未完成契约在 nudge 已使用或最后一轮仍保持 hold，以便作
 - 催办预算用尽或剩余轮数不足而正常文本收尾时，沿现有 `llm_output` 补充剩余待办的状态，并同步模型响应正文；不增加事件类型，不把待办状态等同于产物验收结论。
 - 每次 invoke 重置状态和一次预算。自然语言中的“等待用户”无法可靠分类；无结构化中断时，模型可在一次催办后明确回复等待原因并保留待办。
 
-Flash 会话明确要求把具名文件作为附件交付时，`TurnFinalizerRail` 优先核对本轮写入成功且仍然可读的工作区文件。同步子代理写入记录按 [[S_14]] 的委派关系汇入父回合。路径归属或同名选择有歧义时不自动发送。正常收尾时按请求、会话目标和文件版本匹配推送回执。现有工具权限允许时，遗漏的附件最多通过现有 `chat.file` 直发一次。已尝试发送但结果未确认的附件沿 `llm_output` 提示。中断、取消、技能执行契约仍走各自的收尾条件。见 [B_20](../bugfix/B_20_flash-named-attachment-delivery.md)。
+用户明确要求将具名文件作为附件交付时，Harness 在成功收尾前逐项核对本轮文件。同步子代理写入按 [[S_14]] 汇入父回合。对工作区内可唯一定位的可读文件，若当前请求、渠道和文件版本缺少发送记录且权限允许，则执行已注册的 `send_file_to_user`。支持回执的 Relay 按投递标识登记并确认，未确认项最多重试一次。必需附件缺失、无法发送或回执等待耗尽时，回合以 `failed` 收尾并发送 `chat.error`。中断、取消、技能执行契约仍走各自的收尾条件。见 [B_20](../bugfix/B_20_flash-named-attachment-delivery.md)。
 
 回归入口：`test_flash_todo_close_nudge.py`、`test_todo_close_text_hold.py`，普通模式兼容入口为 `rails/test_task_execution_todo_close_nudge.py`。故障与验证边界见 [B_05](../bugfix/B_05_flash-todo-pending-completion.md)。
 - `server/runtime/skill_turbo/AGENTS.md`：guide 文本与 PPT 交付 hint 的"先单独 todo_modify"是 prompt 层配合，减少 nudge 触发概率；机制本体在本 spec

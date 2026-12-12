@@ -60,8 +60,9 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentRa
 
 from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import (
     ExplicitAttachmentWrites,
-    write_attachment_notice,
+    invoke_attachment_tool,
 )
+from jiuwenswarm.agents.harness.common.tools.attachment_receipts import AttachmentReceipts, attachment_receiver
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     resolve_delivery_candidates,
     send_files_directly,
@@ -146,6 +147,7 @@ def bind_turn_request(
     请求事实同时写进会话态，回合内的钩子经 :func:`get_turn_request` 回读。
     """
     facts: dict[str, Any] = {"request_id": request_id or None, "is_supplement": is_supplement}
+    facts.update(attachment_receiver(request_id))
     if project_dir:
         facts["project_dir"] = project_dir
     updater = getattr(session, "update_state", None)
@@ -948,6 +950,9 @@ class TurnFinalizerRail(AgentRail):
                 str(request.get("request_id") or ""),
             )
             if writes is not None:
+                if request.get("attachment_connection"):
+                    writes.channel_id = request["attachment_channel"]
+                    writes.receipts = AttachmentReceipts(request["attachment_connection"])
                 extra[_EXTRA_ATTACHMENT_WRITES] = writes
         extra.pop(_EXTRA_TOOL_TRACE, None)
         extra.pop(_EXTRA_IN_PROGRESS_AT, None)
@@ -1087,11 +1092,20 @@ class TurnFinalizerRail(AgentRail):
         turn_rows = self._turn_rows(ctx, rows) if rows is not None else []
         # 同回合至多一次模型核对：待办判定与交付选择合并产出。
         writes = extra.get(_EXTRA_ATTACHMENT_WRITES)
-        explicit = bool(writes and writes.paths and not _is_contract_governed())
+        explicit = writes is not None and not _is_contract_governed()
         closing = await self._prepare_closing(ctx, turn_rows, collect_delivery=not explicit)
         # 交付兜底独立于待办读盘：读盘失败只是不发终态帧，已生成的文件照补。
         if explicit:
-            delivered = await self._close_named_attachments(ctx, writes)
+            delivered, failure = await self._close_named_attachments(ctx, writes)
+            if _turn_cancelled() or _is_interrupted(ctx):
+                return
+            if failure:
+                payload = self._failed_payload(ctx, {"error_type": "attachment_delivery_failed", "reason": failure})
+                payload["unfinished_todo_ids"] = [
+                    str(_todo_field(row, "id")) for row in turn_rows if _todo_status(row) in ("in_progress", "pending")
+                ]
+                await self._emit(ctx, payload)
+                return
             delivery_source = "fallback" if delivered else "none"
         else:
             delivered, delivery_source = await self._close_delivery(ctx, closing)
@@ -1137,29 +1151,41 @@ class TurnFinalizerRail(AgentRail):
 
     async def _close_named_attachments(
         self, ctx: AgentCallbackContext, writes: ExplicitAttachmentWrites,
-    ) -> list[str]:
+    ) -> tuple[list[str], str]:
         sent: list[str] = []
         confirmed: set[str] = set()
+        reason = "附件交付失败"
 
         async def authorize(paths: list[str], channel_id: str) -> bool:
-            return self._attachment_send_allowed is None or await self._attachment_send_allowed(
-                ctx, paths, channel_id,
-            )
+            nonlocal reason
+            if self._attachment_send_allowed is None or await self._attachment_send_allowed(ctx, paths, channel_id):
+                return True
+            reason = "附件发送未获授权"
+            return False
+
+        async def invoke(paths: list[str], channel_id: str) -> str:
+            if _turn_cancelled() or _is_interrupted(ctx):
+                return ""
+            return await invoke_attachment_tool(ctx, paths, channel_id)
 
         try:
-            allowed = ExplicitAttachmentWrites(writes.query, writes.workspace)
+            allowed = ExplicitAttachmentWrites(writes.query, writes.workspace, required=writes.required)
             selected = writes.selected()
             for path in selected:
                 allowed.add(path)
             eligible = [path for path in selected if path in allowed.paths]
             manager = getattr(getattr(ctx, "agent", None), "ability_manager", None)
-            if eligible and manager is not None and manager.get("send_file_to_user") is not None:
+            if not eligible:
+                reason = "未找到唯一可读的工作区附件"
+            elif manager is None or manager.get("send_file_to_user") is None:
+                reason = "附件发送工具不可用"
+            else:
                 if _turn_cancelled() or _is_interrupted(ctx):
-                    return []
+                    return [], ""
                 delivery = await asyncio.wait_for(
                     send_files_directly(
                         eligible, session=ctx.session, conversation_only=True,
-                        expected_request_id=writes.request_id, authorize=authorize,
+                        expected_request_id=writes.request_id, authorize=authorize, invoke=invoke,
                     ),
                     timeout=_ATTACHMENT_SEND_TIMEOUT_SECONDS,
                 )
@@ -1168,16 +1194,20 @@ class TurnFinalizerRail(AgentRail):
                 confirmed.update(sent)
         except AbortError:
             raise
-        except Exception as exc:  # noqa: BLE001 - report an unconfirmed send, never retry at closeout
-            logger.warning("[TurnFinalizerRail] named attachment not confirmed: %s", type(exc).__name__)
-        if not _turn_cancelled() and not _is_interrupted(ctx) and ctx.session is not None:
-            try:
-                await write_attachment_notice(ctx.session, writes.paths - confirmed)
-            except AbortError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - keep the existing terminal event on stream failure
-                logger.warning("[TurnFinalizerRail] attachment notice write failed: %s", type(exc).__name__)
-        return sent
+        except TimeoutError:
+            writes.unknown.update(writes.paths)
+        except Exception as exc:  # noqa: BLE001 - fail the task if the tool cannot execute
+            logger.warning("[TurnFinalizerRail] attachment send failed: %s", type(exc).__name__)
+        missing = writes.required - {os.path.basename(path) for path in confirmed}
+        if not missing:
+            return sent, ""
+        unknown = missing & {os.path.basename(path) for path in writes.unknown}
+        errors = []
+        if missing - unknown:
+            errors.append(reason + "：" + "、".join(sorted(missing - unknown)))
+        if unknown:
+            errors.append("附件发送结果未确认：" + "、".join(sorted(unknown)))
+        return sent, "。".join(errors)
 
     @staticmethod
     async def _delivery_candidates(ctx: AgentCallbackContext) -> list[str]:

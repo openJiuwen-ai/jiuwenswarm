@@ -479,8 +479,35 @@ async def test_flash_named_attachment_safety_and_receipt(tmp_path, monkeypatch, 
     finally:
         reset_turn_request(token)
     assert calls == ([[str(path)]] if mode in ("already_sent", "send_failed") else [])
-    notices = [payload["content"] for kind, payload in session.frames if kind == "llm_output"]
-    assert bool(notices) == (mode in ("disabled", "send_failed", "ambiguous"))
+    if mode == "cancelled":
+        assert not session.frames
+    elif mode in ("disabled", "send_failed", "ambiguous", "outside"):
+        assert session.frames[-1][1]["outcome"] == "failed"
+        assert "delivery.txt" in session.frames[-1][1]["reason"]
+    else:
+        assert session.frames[-1][1]["outcome"] == "no_todos"
+
+
+@pytest.mark.asyncio
+async def test_named_attachment_missing_one_file_blocks_success(tmp_path, monkeypatch) -> None:
+    _, ctx, session, loader = _ctx(query="请生成 a.txt、b.txt 并作为附件发送。", rows=[])
+    rail = TurnFinalizerRail(todo_loader=loader.as_loader(), verify_named_attachments=True)
+    ctx.agent = SimpleNamespace(ability_manager=SimpleNamespace(get=lambda name: object()))
+    path = tmp_path / "a.txt"
+    path.write_text("first", encoding="utf-8")
+    calls = []
+    _fake_sender(monkeypatch, calls)
+    token = bind_turn_request(request_id="req-test", project_dir=str(tmp_path))
+    try:
+        await rail.before_invoke(ctx)
+        turn_finalizer_rail.active_attachment_writes("sess-turn").add(str(path))
+        await rail.after_invoke(ctx)
+    finally:
+        reset_turn_request(token)
+    assert calls == [[str(path)]]
+    failure = session.frames[-1][1]
+    assert failure["outcome"] == "failed"
+    assert "b.txt" in failure["reason"] and "a.txt" not in failure["reason"]
 
 
 @pytest.mark.asyncio

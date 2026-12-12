@@ -57,7 +57,7 @@
 - session_prepare ：SESSION_PREPARE（handlers/session_prepare.py；只读解析后立即应答，构建在 TenantAgentPool 后台进行，HTTP `POST /sessions/{session_id}/actions/prepare`；契约见 runtime [[S_02]] N10-N12 / P6）
 - session ：SESSION_LIST / SESSION_RENAME / SESSION_SWITCH / SESSION_DELETE / SESSION_REWIND / SESSION_REWIND_AND_RESTORE（同 fn + kwargs restore_files=True）/ SESSION_REWIND_COMPACT（同 fn + kwargs compact=True）/ SESSION_REWIND_CONTEXT / HISTORY_GET（fn + stream_fn 分支）
 - chat ：CHAT_CANCEL / CHAT_STEER / CHAT_STEER_STATUS
-- file_transfer（3）：按 event_type 分派
+- file_transfer 的分块传输三种方法按 event_type 分派。另有单向 `chat.file.ack`，由 `handle_attachment_ack` 在当前活动回合核对原连接、会话、渠道、请求和投递标识，迟到或不匹配的回执直接忽略。只有上游在流请求中声明 `attachment_receipts=v1` 才启用登记确认。
 - team ：TEAM_* 全域
 - commands ：COMMAND_* + COMMAND_MCP / COMMAND_SANDBOX（外借）
 - mcp_servers ：MCP_SERVER_ADD / REMOVE / UPDATE / LIST / GET / RESCAN

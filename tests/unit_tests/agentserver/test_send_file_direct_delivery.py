@@ -104,7 +104,7 @@ async def test_conversation_only_skips_an_unconfirmed_attempt_for_the_same_versi
     file.write_text("original version", encoding="utf-8")
     path = str(file)
     receipt = await capture_delivery([path], send_state)
-    writes = SimpleNamespace(request_id="req-direct", attempted={path: receipt.files[0]})
+    writes = SimpleNamespace(request_id="req-direct", attempted={path: receipt.files[0]}, channel_id="web", receipts=None)
     monkeypatch.setattr(turn_finalizer_rail, "active_attachment_writes", lambda _: writes)
     if overwritten:
         file.write_text("new version", encoding="utf-8")

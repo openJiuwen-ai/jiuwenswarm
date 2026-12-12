@@ -108,6 +108,7 @@ HANDLERS: dict[ReqMethod, HandlerSpec] = {
     ReqMethod.CHAT_STEER_STATUS: HandlerSpec(fn=steering_handlers.handle_chat_steering),
     # Gateway ↔ Agent 分块文件传输（默认跟随 is_enterprise；YAML 可显式覆盖）
     ReqMethod.FILE_TRANSFER_START: HandlerSpec(fn=file_transfer_handlers.handle_file_transfer),
+    ReqMethod.CHAT_FILE_ACK: HandlerSpec(fn=file_transfer_handlers.handle_attachment_ack),
     ReqMethod.FILE_TRANSFER_CHUNK: HandlerSpec(fn=file_transfer_handlers.handle_file_transfer),
     ReqMethod.FILE_TRANSFER_COMPLETE: HandlerSpec(fn=file_transfer_handlers.handle_file_transfer),
     # --- 团队 ---

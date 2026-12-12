@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable, List, Optional, Union
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from openjiuwen.core.runner.callback import AbortError
 
+from jiuwenswarm.agents.harness.common.tools.attachment_receipts import attachment_receipts
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     build_non_retryable_tool_result,
 )
@@ -209,7 +210,7 @@ def _confirmed_in_conversation(previous: Any, current: Any, record: dict | None)
     )
 
 
-def _record_conversation_attempt(receipt, paths: list[str]) -> None:
+def _record_conversation_attempt(receipt, paths: list[str]):
     if receipt.channel_id not in ("officeclaw", "web") or (
         receipt.target_channels and receipt.channel_id not in receipt.target_channels
     ):
@@ -223,6 +224,8 @@ def _record_conversation_attempt(receipt, paths: list[str]) -> None:
             path = record["path"]
             if _normalize_sent_file_path(path) in keys and writes.matches(Path(path).name):
                 writes.attempted[path] = record
+        if any(writes.matches(Path(path).name) for path in paths):
+            return writes
 
 
 def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> list[str]:
@@ -543,7 +546,7 @@ class SendFileToolkit:
             len(missing_files),
             len(skipped_files),
         )
-        _record_conversation_attempt(receipt, valid_files)
+        writes = _record_conversation_attempt(receipt, valid_files)
 
         # 企业默认：OBS URL 经当前 chat SSE（不依赖 PushRegistry）。
         # 个人版不进此分支，保持本机 path + send_push / 显式 file_transfer。
@@ -635,7 +638,22 @@ class SendFileToolkit:
             if merged_meta:
                 msg["metadata"] = merged_meta
 
-            delivered = await server.send_push(msg)
+            receipts = attachment_receipts(route.session_id, route.request_id, route.channel_id)
+            if writes is not None and receipts is not None:
+                records = {item["path"]: item for item in receipt.files}
+                versions = [records[str(Path(path).resolve())] for path in valid_files]
+                accepted, unknown = await receipts.push(server.send_push, msg, versions, force=force)
+                unconfirmed = set(valid_files) - set(accepted)
+                if unconfirmed:
+                    writes.unknown.update(unconfirmed if unknown else ())
+                    size_warnings.append("未确认附件：" + "、".join(map(os.path.basename, unconfirmed)))
+                if not accepted:
+                    return "[ERROR]: " + size_warnings[-1]
+                valid_files = accepted
+                files_payload = [item for item in files_payload if item["path"] in accepted]
+                delivered = len(accepted)
+            else:
+                delivered = await server.send_push(msg)
             # send_push 在无订阅者时只打 warning 并返回 0；不得再伪装成「成功发送」。
             if not isinstance(delivered, int) or delivered <= 0:
                 logger.warning(
@@ -652,6 +670,11 @@ class SendFileToolkit:
             # 文件已通过 send_push 送达：去重标记必须先于历史记录写入，
             # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
             _mark_files_sent(route.session_id, valid_files, receipt)
+            if writes is not None and receipts is not None:
+                # An explicit tool call may deliver an existing named file without
+                # a new write. Recheck its version at closeout just like a new file.
+                for path in valid_files:
+                    writes.add(path)
             warning = await _record_confirmed_delivery(valid_files, route.session_id, receipt)
             if warning:
                 size_warnings.append(warning)
@@ -1139,6 +1162,7 @@ async def send_files_directly(
     paths: list[str], *, session: Any = None, conversation_only: bool = False,
     expected_request_id: str | None = None,
     authorize: Callable[[list[str], str], Awaitable[bool]] | None = None,
+    invoke: Callable[[list[str], str], Awaitable[str]] | None = None,
 ) -> DirectDelivery:
     """系统直发 chat.file。
 
@@ -1174,10 +1198,10 @@ async def send_files_directly(
                 return DirectDelivery(sent=[], detail="请求级发送上下文未绑定，跳过系统直发")
             token = _send_file_request_context.set(dict(route))
             try:
-                return await _deliver_directly(paths, authorize=authorize)
+                return await _deliver_directly(paths, authorize=authorize, invoke=invoke)
             finally:
                 _send_file_request_context.reset(token)
-        return await _deliver_directly(paths, authorize=authorize)
+        return await _deliver_directly(paths, authorize=authorize, invoke=invoke)
     finally:
         _conversation_delivery.reset(delivery_token)
         if parent_token is not None:
@@ -1186,6 +1210,7 @@ async def send_files_directly(
 
 async def _deliver_directly(
     paths: list[str], *, authorize: Callable[[list[str], str], Awaitable[bool]] | None = None,
+    invoke: Callable[[list[str], str], Awaitable[str]] | None = None,
 ) -> DirectDelivery:
     sid = _registry_session_id()
     if _conversation_delivery.get():
@@ -1198,9 +1223,10 @@ async def _deliver_directly(
             request_id=route["request_id"],
             channel_id=route["channel_id"],
         )
+        receipts = attachment_receipts(sid, receipt.request_id, receipt.channel_id)
         confirmed = {
             record["path"] for record in receipt.files
-            if _confirmed_in_conversation(
+            if (receipts is not None and receipts.confirmed(record)) or _confirmed_in_conversation(
                 _SENT_FILE_PATHS_BY_SESSION.get(sid, {}).get(_normalize_sent_file_path(record["path"])),
                 receipt, record,
             )
@@ -1219,7 +1245,10 @@ async def _deliver_directly(
     else:
         pending, confirmed = paths, set()
     before = dict(_SENT_FILE_PATHS_BY_SESSION.get(sid) or {})
-    detail = await SendFileToolkit("", "", "").send_file(list(pending))
+    if invoke is not None:
+        detail = await invoke(pending, route["channel_id"])
+    else:
+        detail = await SendFileToolkit("", "", "").send_file(list(pending))
     after = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
     sent: list[str] = []
     for path in pending:
@@ -1227,6 +1256,10 @@ async def _deliver_directly(
         current = after.get(key)
         # 去重表在投递成功后、历史记录写入前登记；登记对象更换即本次新投递，
         # 同版本被去重跳过的路径登记不变。
+        if _conversation_delivery.get():
+            record = next((r for r in receipt.files if r["path"] == path), None)
+            if not _confirmed_in_conversation(current, receipt, record):
+                continue
         if current is not None and current is not before.get(key):
             sent.append(path)
     return DirectDelivery(sent=sent, detail=detail, confirmed=list(confirmed))
