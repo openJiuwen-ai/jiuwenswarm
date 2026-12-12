@@ -6064,11 +6064,21 @@ class SkillManager:
             }
         raw_name = str(name_raw or "").strip()
         raw_origin = str(origin_raw or "").strip() or None
+        # 共享占位来源不是安装身份，仍按名字卸载；其余 origin 必须精确命中，
+        # 未命中时不能退化成按名字删除同名安装（#8297）。
+        effective_origin = _batch_lookup_origin(raw_origin or "")
         installation = (
-            self._find_skill_installation(name=raw_name, origin=raw_origin)
+            self._find_web_uninstall_installation(name=raw_name, origin=effective_origin)
             if raw_name
             else None
         )
+        if installation is None and effective_origin:
+            return {
+                "success": False,
+                "error_code": "not_found",
+                "error_message": f"skill `{raw_name}` is not installed",
+                "detail": f"未找到 skill: {raw_name}",
+            }
         # 预置与内置在各版本都不可卸载。内置安装副本和源码目录一样不能删；
         # 账本已标明 user/prebuilt 的同名技能仍按原记录卸载。
         source_type = (
