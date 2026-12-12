@@ -228,6 +228,48 @@ def test_mcp_app_restoration_keeps_the_per_record_size_limit():
     assert "mcp_app" not in sanitized.get("raw_output", {})
 
 
+def test_prepare_history_record_drops_millisecond_extra_timestamp():
+    # 回归：live stream 在 extra 里盖的毫秒 "timestamp"（流时钟）不得覆盖
+    # 记录级秒级 timestamp，且调用方传入的 extra dict 本身不能被变异。
+    extra = {"timestamp": 1733568000000.0, "completed_at": 1733568001.0}
+    prepared = history.prepare_history_record(
+        session_id="extra-timestamp", request_id="req-1", channel_id="web",
+        role="assistant", content="answer", event_type="chat.final",
+        timestamp=1733568000.0, extra=extra,
+    )
+    assert prepared is not None
+    assert prepared.record["timestamp"] == 1733568000.0
+    assert prepared.record["completed_at"] == 1733568001.0
+    # 调用方 extra 保持原样（序列化内部已做拷贝，pop 不外溢）
+    assert extra == {"timestamp": 1733568000000.0, "completed_at": 1733568001.0}
+
+
+def test_prepare_history_record_keeps_iso_string_extra_timestamp():
+    # 对称回归（CR-11654-003）：extensions_v2 平台合法的 str 型 ISO-8601
+    # "timestamp" 不属于流时钟毫秒，必须原样透传覆盖记录级时间戳。
+    prepared = history.prepare_history_record(
+        session_id="extra-iso-ts", request_id="req-3", channel_id="web",
+        role="assistant", content="platform:clock", event_type="chat.final",
+        timestamp=123.0,
+        extra={"timestamp": "2026-10-27T10:00:00Z", "details": {"k": 1}},
+    )
+    assert prepared is not None
+    assert prepared.record["timestamp"] == "2026-10-27T10:00:00Z"
+    assert prepared.record["details"] == {"k": 1}
+
+
+def test_prepare_history_record_keeps_plain_extra_fields():
+    # 对称面：不含 "timestamp" 键的 extra 全字段照常合并进记录。
+    prepared = history.prepare_history_record(
+        session_id="extra-plain", request_id="req-2", channel_id="web",
+        role="user", content="question", timestamp=1733568000.0,
+        extra={"transcript_only": True},
+    )
+    assert prepared is not None
+    assert prepared.record["timestamp"] == 1733568000.0
+    assert prepared.record["transcript_only"] is True
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("project_binding", ["explicit", None, ""])
 async def test_workspace_binding_keeps_history_facts_and_both_memory_agent_coordinates(
