@@ -6,7 +6,7 @@ JiuWenSwarm 路径管理。
 
 数据根 ``JIUWENSWARM_DATA_DIR``（默认 ``~/.jiuwenswarm``）按数据所有权分层：
 用户业务数据收敛到 ``profile/``（统一用户数据目录，跨 agent server 共享），
-程序系统数据保持数据根原位（不共享、不迁移、不建软链）。
+程序系统数据保持数据根原位（不共享、不迁移、不建链接）。
 
 背景：企业版 agent server 作为资源池弹性伸缩，不与用户/agent 强绑定，不同
 agent server 可能服务同一 agent 实例。原布局里业务数据与系统数据混居数据根：
@@ -22,11 +22,15 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
 
     ├── profile/                        【通用】 统一用户数据目录：用户直接产生、需要留存
     │   ├── agent/                      【个人版专属】 agent 根：会话、检查点、任务、团队库
-    │   │   ├── sessions/                       会话轨迹（含 sessions_archived/ 归档）
-    │   │   ├── home/                           定时与心跳任务（懒创建）
-    │   │   ├── teams/                          团队控制库
-    │   │   ├── .checkpoint/                    会话映射检查点
-    │   │   └── workspace/                      DeepAgent 工作空间（企业版名 jiuwenclaw_workspace）
+    │   │   ├── sessions/                        会话轨迹（含 sessions_archived/ 归档）
+    │   │   ├── home/                            定时与心跳任务（懒创建）
+    │   │   ├── lifecycle/              生命周期状态（operations/ owners/ resources/）
+    │   │   ├── teams/                           团队控制库
+    │   │   ├── session_messages.sqlite3         会话消息库
+    │   │   ├── voice-agent-tasks.sqlite         语音 agent 任务库
+    │   │   ├── organization-owner-inbox.sqlite3 组织所有者收件箱
+    │   │   ├── .checkpoint/                     会话映射检查点
+    │   │   └── workspace/                       DeepAgent 工作空间（企业版名 jiuwenclaw_workspace）
     │   │       ├── AGENT.md                    人设
     │   │       ├── SOUL.md                     灵魂
     │   │       ├── IDENTITY.md                 身份
@@ -37,9 +41,11 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   │       ├── todo/                       待办
     │   │       ├── messages/                   消息
     │   │       ├── agents/                     子代理
+    │   │       ├── symphony/                   symphony 运行时状态（graph/、runtime/ 等）
     │   │       ├── extensions/                 rail 扩展（rail_manager 按 manifest 加载的运行面扩展）
     │   │       ├── interactions/               待交互上下文
     │   │       ├── mcp/                        MCP：credentials/ + mcp_builtins/
+    │   │       ├── recommendation.db           推荐库（话题记录 + 同意状态）
     │   │       └── plugins/                    agent_templates/ 与 plugin_packages/
     │   │           └── {built_in,local}/   内置/本地两个来源桶
     │   ├── .agent_teams/               【个人版专属】 团队名册/任务/工作区
@@ -59,19 +65,11 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
     │   │                                       workspace/ 采集的上下文图与来源元数据）
     │   ├── agents/                     【通用】 子代理会话种子
     │   ├── designer/                   【通用】 designer 图存储
-    │   ├── lifecycle/                  【通用】 生命周期状态
     │   ├── sub_agents/                 【通用】 子代理状态
-    │   ├── symphony/                   【通用】 symphony 状态
     │   ├── teams/                      【通用】 团队控制库
     │   ├── rsi/                        【通用】 RSI 优化工件
     │   ├── tasks/                      【通用】 任务
     │   ├── jiuwenmate/                 【通用】 JiuwenMate 服务数据（agents.sqlite3、agent_mail/、workspaces/ 等）
-    │   ├── organization-owner-inbox.sqlite3    【通用】 组织所有者收件箱
-    │   ├── recommendation.db                   【通用】 推荐库
-    │   ├── session_messages.sqlite3            【通用】 会话消息库
-    │   ├── voice-agent-tasks.sqlite            【通用】 语音 agent 任务库
-    │   ├── cli_trusted_dirs_state.json         【通用】 CLI 可信目录状态
-    │   │                               （以上散落业务项为既有版本散落于数据根的内容，迁移入内）
     │
     │   ── 以下为系统态：保持数据根原位（与 profile/ 同级）、不共享、不迁移 ──
     ├── .trace/                         【通用】 观测轨迹库（每会话 SQLite）
@@ -129,19 +127,24 @@ PVC/NFS，跨 Pod 存活），系统数据留在数据根原位（企业版不�
    - 系统 = 程序自身维护的数据 → 保持数据根原位，不新增分层；
 
 升级兼容（migrate_profile_data_root_layout，幂等）：
-   - 版本初始化时，老目录结构存在（且非软链）→ 剪切迁移到 profile 新结构；
-   - 迁移后创建老路径 → 新目录的兼容软链（目录与 sqlite/json 状态文件均
-     支持出链）：个人版安装新版本运行一段时间后再回滚老版本时，新数据
-     都已落在 profile 下，老版本沿老路径经软链继续读写同一份数据；回滚
-     期间老版本写入的数据同样经软链汇入 profile 新目录，之后再升级回新
-     版本时无缝衔接——降级/升级双向均不丢不断；
+   - 版本初始化时，老目录结构存在（且非链接）→ 剪切迁移到 profile 新结构；
+   - 迁移后创建老路径 → 新目录的兼容链接（仅目录；Windows 用 Junction，
+     POSIX 用符号链接）：个人版安装新版本运行一段时间后再回滚老版本时，
+     新数据都已落在 profile 下，老版本沿老路径经链接继续读写同一份数据；
+     回滚期间老版本写入的数据同样经链接汇入 profile 新目录，之后再升级
+     回新版本时无缝衔接——降级/升级双向均不丢不断；
+   - Windows 选 Junction 而非符号链接：创建不经 SeCreateSymbolicLinkPrivilege
+     （标准用户零提权即可建链，无 UAC 弹窗），也不受 Win11 24H2+ 对
+     "不受信任挂载点"（非提升令牌创建的符号链接）防护的拦截；Junction
+     只支持目录，散落 sqlite/json 状态文件不再出链——其真实落点均在
+     agent 树内，随 agent 整树迁移、回滚经 agent 链读写同一份文件，
+     无分叉；同名异内容残留归并以 ``.migrated`` 备份隔离、不自动合并
+     （正本保护）；
    - 兼容链"目标存在才建链"（无数据不建链）；建链失败按数据零丢失原则
      报错中止，不静默降级；
-   - 旧版 ``agent/workspace/symphony/`` 子目录（图谱工件 graph/ 等）搬入
-     新版 ``symphony/runtime/`` 根（de8b221aa 起 artifact_root 布局）；
-   - 个人版迭代三个正式版本后删除软链创建逻辑。
+   - 个人版迭代两个正式版本后删除链接创建逻辑。
 
-兼容软链目录树（老版本回滚后沿这些路径访问 profile 新数据；
+兼容链接目录树（老版本回滚后沿这些路径访问 profile 新数据；仅目录出链，
 config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
 建链，其余经 _LEGACY_COMPAT_LINKS 清单）：
     .jiuwenswarm/
@@ -157,24 +160,15 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
     ├── rsi -> profile/rsi
     ├── agents -> profile/agents
     ├── designer -> profile/designer
-    ├── lifecycle -> profile/lifecycle
     ├── sub_agents -> profile/sub_agents
-    ├── symphony -> profile/symphony
     ├── teams -> profile/teams
     ├── apps -> profile/apps
     ├── app_market -> profile/app_market
     ├── tasks -> profile/tasks
     ├── jiuwenmate -> profile/jiuwenmate
     ├── .personal_context -> profile/.personal_context
-    ├── organization-owner-inbox.sqlite3 -> profile/organization-owner-inbox.sqlite3
-    ├── recommendation.db -> profile/recommendation.db
-    ├── session_messages.sqlite3 -> profile/session_messages.sqlite3
-    ├── voice-agent-tasks.sqlite -> profile/voice-agent-tasks.sqlite
-    ├── cli_trusted_dirs_state.json -> profile/cli_trusted_dirs_state.json
     └── logs/
         └── logs -> core
-    （rsi/tasks/jiuwenmate 等散落目录与 sqlite/json 状态文件为既有版本
-      写在数据根的业务项，回滚读写经链接汇入 profile 同名落点）
 
 日志统一收敛到数据根 ``logs/`` 桶
 """
@@ -190,7 +184,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import wintypes
@@ -198,6 +191,10 @@ from pathlib import Path
 from typing import TypeVar
 
 import portalocker
+
+if sys.platform == "win32":
+    # Junction 创建（免 SeCreateSymbolicLinkPrivilege，标准用户零提权）
+    import _winapi
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +216,7 @@ def _legacy_data_layout_enabled() -> bool:
     """``JIUWENSWARM_DATA_LAYOUT=legacy`` → 旧布局开关，设置后业务路径回到老平铺布局。
 
     仅供 develop 代码回合时的问题排查：须在**首次启动前**设置——一旦按
-    新布局迁移过（数据在 profile/、兼容软链已建），再设置本变量不会把数据搬回
+    新布局迁移过（数据在 profile/、兼容链接已建），再设置本变量不会把数据搬回
     旧位置。与 agent-gateway 仓同名开关语义一致，两进程必须同布局。
     """
     return os.getenv("JIUWENSWARM_DATA_LAYOUT", "").strip().lower() == "legacy"
@@ -703,7 +700,7 @@ def get_agent_history_dir() -> Path:
     获取工具历史目录（``.agent_history``）。
 
     - file_ops_{agent_id}.json 的 agent_id 为常量，不含租户键，须随工作空间
-      根隔离，避免企业版跨租户合并泄漏；旧位置由迁移与兼容软链覆盖
+      根隔离，避免企业版跨租户合并泄漏；旧位置由迁移与兼容链接覆盖
     """
     return get_workspace_root_dir() / ".agent_history"
 
@@ -1090,7 +1087,7 @@ _partition_migration_done: bool = False
 
 
 class WorkspaceMigrationError(RuntimeError):
-    """工作区布局迁移/兼容软链建立失败。
+    """工作区布局迁移/兼容链接建立失败。
 
     用户数据零丢失：迁移未成功绝不允许带病启动（否则页面配置、会话等
     用户数据可能整体缺失）。入口处捕获本异常后应打印醒目错误并退出进程。
@@ -1111,10 +1108,6 @@ _RM_SCAN_FILE_LIMIT = 20000
 # 外部工具绝对路径（G.EDV.05：不依赖 PATH 解析；仅 Windows 分支使用）
 _WIN32_SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 _TASKKILL_EXE = str(_WIN32_SYSTEM32 / "taskkill.exe")
-_WHOAMI_EXE = str(_WIN32_SYSTEM32 / "whoami.exe")
-_POWERSHELL_EXE = str(_WIN32_SYSTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe")
-
-_windows_symlink_grant_attempted: bool = False
 
 
 def _is_windows_lock_error(exc: BaseException) -> bool:
@@ -1305,7 +1298,7 @@ def _has_unmigrated_legacy_layout(root: Path) -> bool:
 def _dir_has_real_entries(directory: Path, depth: int) -> bool:
     """Return whether directory still holds any real (non-link) entry, recursively.
 
-    兼容软链/junction 残留（目标已收敛 profile 侧）不算未迁移数据：全为链接
+    兼容链接（symlink/junction）残留（目标已收敛 profile 侧）不算未迁移数据：全为链接
     的空壳目录视为已迁移，避免每次启动重复触发迁移清场（Windows 下清场会
     强杀持有数据根句柄的兄弟进程）。
     """
@@ -1534,7 +1527,7 @@ def _move_if_absent(old: Path, new: Path) -> None:
     """
     源路径存在时将其搬迁到目标位置（幂等 + 归并）。
 
-    - 源或目标是软链或 Windows 目录联接 → 静默跳过；
+    - 源或目标是链接（symlink/Windows 目录联接）→ 静默跳过；
     - 目标不存在 → 整体剪切（rename）；
     - 目标已存在（骨架先行 / 并发部分迁移 / 上次迁移中断）→ 递归归并：
       正本不覆盖，同名异内容源改名 ``.migrated`` 备份，源侧空树剪除——
@@ -1567,16 +1560,16 @@ def migrate_profile_data_root_layout() -> None:
       不迁移——SQLite WAL 不上共享卷）；
     - 更早期商用布局（workspace/ 内含 agent、sessions 等）。
 
-    迁移完成后创建老路径 → 新目录的兼容软链（见
-    ``_ensure_legacy_compat_symlinks``），支撑已商用老版本对老目录的访问。
-    数据零丢失：Windows 先强杀占用数据的进程（如仍在运行的老版本）、并
-    预检符号链接权限；任一步骤失败即报错并抛出 :class:`WorkspaceMigrationError`
+    迁移完成后创建老路径 → 新目录的兼容目录链接（见
+    ``_ensure_legacy_compat_dir_links``），支撑已商用老版本对老目录的访问。
+    数据零丢失：Windows 先强杀占用数据的进程（如仍在运行的老版本）；
+    任一步骤失败即报错并抛出 :class:`WorkspaceMigrationError`
     由入口中止启动——绝不带病启动导致用户页面配置整体缺失。迁移幂等，
     修复外部条件后重启自动续跑。
     """
 
     if _legacy_data_layout_enabled():
-        # 旧布局开关：不迁移、不建兼容软链，数据保持数据根平铺原位
+        # 旧布局开关：不迁移、不建兼容链接，数据保持数据根平铺原位
         logger.info(
             "JIUWENSWARM_DATA_LAYOUT=legacy: skip profile layout migration"
         )
@@ -1586,7 +1579,7 @@ def migrate_profile_data_root_layout() -> None:
 
     if is_enterprise():
         # 企业版：容器弹性伸缩、无就地升级，数据卷由部署工具/运维迁移，
-        # 代码不自迁移也不建兼容软链；个人版本机升级场景正常执行。
+        # 代码不自迁移也不建兼容链接；个人版本机升级场景正常执行。
         return
 
     from jiuwenswarm.common.windows_upgrade_config import is_windows_uninstall_helper
@@ -1634,7 +1627,7 @@ def _link_within_profile(link: Path, profile: Path) -> bool:
     """Return whether link resolves into the profile tree（迁移期兼容链接）。
 
     只有指向 profile 侧的链接才是迁移自己创建的兼容链接，可随空壳树清场；
-    用户自建的指向外部的软链是用户数据，必须保留。
+    用户自建的指向外部的链接是用户数据，必须保留。
     """
     try:
         resolved = link.resolve()
@@ -1648,11 +1641,9 @@ def _do_migrate_profile_data_root_layout() -> None:
     root = get_user_workspace_dir()
 
     # Windows 迁移前置（数据零丢失，均在搬动任何数据之前执行）：
-    # 1) 清场——结束仍占用数据根的其他进程（如后台运行的老版本）；
-    # 2) 预检符号链接权限（缺失则尝试 UAC 提权授予，失败即中止）。
+    # 清场——结束仍占用数据根的其他进程（如后台运行的老版本）。
+    # 兼容链接为目录 Junction，创建无需符号链接特权，标准用户零提权可完成。
     _win32_release_workspace_locks(root)
-    if sys.platform == "win32" and root.exists():
-        _win32_ensure_symlink_capability(root)
 
     # 旧平铺 .checkpoint/.logs 搬运（幂等）先于 profile 搬迁执行
     _migrate_legacy_checkpoint_and_logs()
@@ -1664,7 +1655,8 @@ def _do_migrate_profile_data_root_layout() -> None:
     def _move(old: Path, new: Path) -> None:
         _move_if_absent(old, new)
 
-    # 迁移辅助：目录递归归并与空树剪除（symlink 视为兼容链接，跳过）。
+    # 迁移辅助：目录递归归并与空树剪除（symlink/junction 均视为兼容链接，
+    # 跳过）。
 
     def _prune_empty_tree(top: Path) -> None:
         if _is_migration_link(top) or not top.is_dir():
@@ -1714,19 +1706,16 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 2.2) zone 级散落业务项（不按租户隔离）：既有版本写在数据根、新方案挂在
     #      get_workspace_root_dir()（工作空间根）下的业务数据 → profile/ 同名。
     #      （这些目录/文件由既有版本按需创建，老环境存在则搬迁。）
-    for name in ("agents", "designer", "lifecycle", "sub_agents",
-                 "symphony", "teams", "apps", "app_market",
-                 "organization-owner-inbox.sqlite3", "recommendation.db",
-                 "session_messages.sqlite3", "voice-agent-tasks.sqlite"):
+    for name in ("agents", "designer", "sub_agents",
+                 "teams", "apps", "app_market"):
         _move(root / name, profile / name)
     _move(root / "rsi", profile / "rsi")
     _move(root / "tasks", profile / "tasks")
     _move(root / "jiuwenmate", profile / "jiuwenmate")
-    _move(root / "cli_trusted_dirs_state.json", profile / "cli_trusted_dirs_state.json")
     # 既有版本的 process_cli 诊断在 agent/process_cli_logs（agent 树内）：
-    # 随 agent 整树迁入后，吸收进 logs/process_cli 桶并在老位置留软链。
+    # 随 agent 整树迁入后，吸收进 logs/process_cli 桶并在老位置留链接。
     legacy_process_cli_logs = profile / "agent" / "process_cli_logs"
-    if legacy_process_cli_logs.is_dir() and not legacy_process_cli_logs.is_symlink():
+    if legacy_process_cli_logs.is_dir() and not _is_migration_link(legacy_process_cli_logs):
         _absorb_tree(legacy_process_cli_logs, get_process_cli_logs_dir())
         _prune_empty_tree(legacy_process_cli_logs)
     _move(root / _PERSONAL_CONTEXT_DIR_NAME, get_personal_context_dir())
@@ -1741,13 +1730,13 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 2.1) 企业版旧租户根：<root>/workspace_{tk} → profile/profile_{tk}
     #      （旧目录名 workspace_{tk} 在新方案下更名 profile_{tk}）
     for entry in sorted(root.glob("workspace_*")):
-        if entry.is_dir() and not entry.is_symlink():
+        if entry.is_dir() and not _is_migration_link(entry):
             tenant_part = entry.name[len("workspace_"):]
             tenant_root = profile / (_ENTERPRISE_TENANT_DIR_PREFIX + tenant_part)
             _move(entry, tenant_root)
             # 租户内遗留运行态（workspace_{tk}/config/runtime_state）→ 租户根 runtime_state
             legacy_rs = tenant_root / "config" / "runtime_state"
-            if legacy_rs.is_dir() and not legacy_rs.is_symlink():
+            if legacy_rs.is_dir() and not _is_migration_link(legacy_rs):
                 _absorb_tree(legacy_rs, tenant_root / "runtime_state")
                 _prune_empty_tree(legacy_rs)
 
@@ -1762,7 +1751,7 @@ def _do_migrate_profile_data_root_layout() -> None:
     # 4) 散落日志归位 logs/ 桶：agent/.logs → logs/agent，logs/logs → logs/core
     moved_agent_root = profile / "agent"
     legacy_agent_logs = moved_agent_root / ".logs"
-    if legacy_agent_logs.is_dir() and not legacy_agent_logs.is_symlink():
+    if legacy_agent_logs.is_dir() and not _is_migration_link(legacy_agent_logs):
         _absorb_tree(legacy_agent_logs, get_agent_logs_dir())
         _prune_empty_tree(legacy_agent_logs)
     stray_logs = root / "logs"
@@ -1785,8 +1774,8 @@ def _do_migrate_profile_data_root_layout() -> None:
         # This is also the live log root. Other processes can be between
         # mkdir and FileHandler.open, so never prune its prepared buckets.
 
-    # 5) 老路径兼容软链（降级兼容，见 _ensure_legacy_compat_symlinks）
-    _ensure_legacy_compat_symlinks(root)
+    # 5) 老路径兼容目录链接（降级兼容，见 _ensure_legacy_compat_dir_links）
+    _ensure_legacy_compat_dir_links(root)
 
 
 def _migrate_legacy_checkpoint_and_logs() -> None:
@@ -1819,7 +1808,7 @@ def _migrate_legacy_symphony_layout() -> None:
     老位置。工件格式（``current.json`` + ``versions/<v>/``）两版兼容，
     整体剪切即可；``skill_retrieval`` 等其他旧子目录一并搬移。
     - 构建日志按新布局归位 ``symphony/runtime_jobs/graph/build_log.jsonl``；
-    - 搬移后在老位置留 ``symphony/<name> -> runtime/<name>`` 兼容软链，
+    - 搬移后在老位置留 ``symphony/<name> -> runtime/<name>`` 兼容链接，
       回滚老版本经 agent 兼容链访问时读写不断；
     - ``runtime/`` 下已有同名目录（新版本已重建）时走归并：新工件为正本
       不覆盖，旧工件 ``.migrated`` 备份。
@@ -1844,103 +1833,65 @@ def _migrate_legacy_symphony_layout() -> None:
                 continue
         except OSError:
             continue
+        was_dir = child.is_dir()
         _move_if_absent(child, runtime_root / child.name)
-        # 老路径兼容软链（回滚后老版本沿 agent 兼容链读写同一份数据）
-        _ensure_compat_symlink(symphony_dir / child.name, Path("runtime") / child.name)
+        if not was_dir:
+            # 文件级条目不出链：Junction 仅支持目录（与散落状态文件的取舍
+            # 一致），runtime/ 下内容经 agent 兼容链可达；判定须在搬移前做
+            continue
+        # 老路径兼容链接（回滚后老版本沿 agent 兼容链读写同一份数据）
+        _ensure_compat_dir_link(symphony_dir / child.name, Path("runtime") / child.name)
     # 旧构建日志在 graph/ 内；新布局挂在 runtime_jobs/graph/ 下
     moved_log = runtime_root / "graph" / "build_log.jsonl"
     if moved_log.is_file():
         _move_if_absent(moved_log, symphony_dir / "runtime_jobs" / "graph" / "build_log.jsonl")
 
 
-def _cleanup_team_files_under(base: Path, agent_dir: Path) -> None:
-    """
-    清理 base（数据根）下旧版本 team 遗留文件。
-    """
-    # 清理 {base}/workspace/ (旧版本 team workspace)
-    legacy_workspace = base / "workspace"
-    if legacy_workspace.exists() and not legacy_workspace.is_symlink():
-        try:
-            shutil.rmtree(legacy_workspace)
-            logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
-        except OSError as e:
-            logger.warning(f"[Cleanup] Failed to remove legacy workspace directory: {e}")
-
-    # 清理 {agent_dir}/team_data/ (旧版本 team 数据库目录)
-    legacy_team_data = agent_dir / "team_data"
-    if legacy_team_data.exists():
-        try:
-            shutil.rmtree(legacy_team_data)
-            logger.info(f"[Cleanup] Removed legacy team_data directory: {legacy_team_data}")
-        except OSError as e:
-            logger.warning(f"[Cleanup] Failed to remove legacy team_data directory: {e}")
-
-    # 清理 {base}/team.db* (旧版本 team 数据库文件)
-    legacy_team_db_root = base / "team.db"
-    for suffix in ["", "-wal", "-shm"]:
-        db_file = legacy_team_db_root.with_suffix(".db" + suffix)
-        if db_file.exists():
-            try:
-                db_file.unlink()
-                logger.info(f"[Cleanup] Removed legacy team database file: {db_file}")
-            except OSError as e:
-                logger.warning(f"[Cleanup] Failed to remove legacy team database file: {e}")
-
-    # 清理 {agent_dir}/team.db* (旧版本 team 数据库文件)
-    legacy_team_db_agent = agent_dir / "team.db"
-    for suffix in ["", "-wal", "-shm"]:
-        db_file = legacy_team_db_agent.with_suffix(".db" + suffix)
-        if db_file.exists():
-            try:
-                db_file.unlink()
-                logger.info(f"[Cleanup] Removed legacy team database file: {db_file}")
-            except OSError as e:
-                logger.warning(f"[Cleanup] Failed to remove legacy team database file: {e}")
-
-
 _LEGACY_COMPAT_LINKS = (
-    # (数据根上的老路径, 相对数据根的新目标)；目标存在才建链
+    # (数据根上的老路径, 相对数据根的新目标)；目标存在才建链。
+    # 仅目录：Windows Junction 无法为文件出链。
     ("workspace", Path(_PROFILE_DIR_NAME)),
     ("agent", Path(_PROFILE_DIR_NAME) / "agent"),
     ("application_plugins", Path(_PROFILE_DIR_NAME) / "application_plugins"),
     (".agent_teams", Path(_PROFILE_DIR_NAME) / ".agent_teams"),
     (".agent_history", Path(_PROFILE_DIR_NAME) / ".agent_history"),
-    # §2.2 散落业务项：迁移剪切进 profile/ 后，回滚老版本按老路径读写同一
-    # 份数据（rsi/tasks/jiuwenmate 等与上面五大项同等对待，缺链则回滚后
-    # 页面读空、新写入分叉到数据根）。目录与文件（sqlite/json 状态）均支持。
+    # §2.2 散落业务目录：迁移剪切进 profile/ 后，回滚老版本按老路径读写
+    # 同一份数据（rsi/tasks/jiuwenmate 等与上面五大项同等对待，缺链则
+    # 回滚后页面读空、新写入分叉到数据根）。散落 sqlite/json 状态文件
+    # 不在本清单：其真实落点均在 agent 树内（session_messages/
+    # voice-agent-tasks/organization-owner-inbox 在 agent/ 下，
+    # recommendation.db/cli_trusted_dirs_state.json 在 agent/workspace/
+    # 下），随 agent 整树迁移、回滚经 agent 链读写同一份文件，无分叉，
+    # 无需根级出链；若出现同名异内容残留，归并以 ``.migrated`` 备份
+    # 隔离、不自动合并（正本保护优先）。
     ("rsi", Path(_PROFILE_DIR_NAME) / "rsi"),
     ("agents", Path(_PROFILE_DIR_NAME) / "agents"),
     ("designer", Path(_PROFILE_DIR_NAME) / "designer"),
-    ("lifecycle", Path(_PROFILE_DIR_NAME) / "lifecycle"),
     ("sub_agents", Path(_PROFILE_DIR_NAME) / "sub_agents"),
-    ("symphony", Path(_PROFILE_DIR_NAME) / "symphony"),
     ("teams", Path(_PROFILE_DIR_NAME) / "teams"),
     ("apps", Path(_PROFILE_DIR_NAME) / "apps"),
     ("app_market", Path(_PROFILE_DIR_NAME) / "app_market"),
     ("tasks", Path(_PROFILE_DIR_NAME) / "tasks"),
     ("jiuwenmate", Path(_PROFILE_DIR_NAME) / "jiuwenmate"),
     (".personal_context", Path(_PROFILE_DIR_NAME) / ".personal_context"),
-    ("organization-owner-inbox.sqlite3", Path(_PROFILE_DIR_NAME) / "organization-owner-inbox.sqlite3"),
-    ("recommendation.db", Path(_PROFILE_DIR_NAME) / "recommendation.db"),
-    ("session_messages.sqlite3", Path(_PROFILE_DIR_NAME) / "session_messages.sqlite3"),
-    ("voice-agent-tasks.sqlite", Path(_PROFILE_DIR_NAME) / "voice-agent-tasks.sqlite"),
-    ("cli_trusted_dirs_state.json", Path(_PROFILE_DIR_NAME) / "cli_trusted_dirs_state.json"),
 )
 
 
-# --- 兼容软链 ---
-def _ensure_legacy_compat_symlinks(workspace_dir: Path, *, require_target: bool = True) -> None:
+# --- 兼容链接 ---
+def _ensure_legacy_compat_dir_links(workspace_dir: Path, *, require_target: bool = True) -> None:
     """
-    按老路径创建指向 profile 新目录的兼容软链（降级/回滚兼容）。
+    按老路径创建指向 profile 新目录的兼容目录链接（降级/回滚兼容）。
 
     个人版安装新版本运行一段时间后回滚老版本：业务数据已剪切进 profile/，
-    老版本仍按数据根平铺路径读写——在老位置放相对软链，使新老两条路径
-    指向同一份数据，回滚后老版本继续读写新数据不丢不断。规则：
-    - 老位置存在真实目录/文件 → 不动（迁移未完成，软链会遮蔽数据）；
-    - 老位置已是软链 → 仅在指向不一致时替换；
-    - 平台禁止软链（如 Windows 未开开发者模式）→ 静默跳过；
+    老版本仍按数据根平铺路径读写——在老位置放目录链接（Windows Junction、
+    POSIX 符号链接），使新老两条路径指向同一份数据，回滚后老版本继续
+    读写新数据不丢不断。规则：
+    - 老位置存在真实目录/文件 → 不动（迁移未完成，链接会遮蔽数据）；
+    - 老位置已是链接 → 仅在指向不一致时替换；
+    - Windows Junction 创建无需 SeCreateSymbolicLinkPrivilege，标准用户
+      零提权；建链失败按数据零丢失原则报错中止，不静默降级；
     - ``require_target=False``（prepare_workspace 新初始化路径）：目标目录尚
-      未创建也建链（必要时先建空目录），悬挂软链由老版本首次写入时填实。
+      未创建也建链（必要时先建空目录），悬挂链接由老版本首次写入时填实。
     config/runtime_state 的兼容链单独处理（config 本体保持真实目录，
     仅 runtime_state 子目录出链），见 ensure_config_runtime_state_compat_link。
     """
@@ -1952,14 +1903,13 @@ def _ensure_legacy_compat_symlinks(workspace_dir: Path, *, require_target: bool 
         profile.mkdir(parents=True, exist_ok=True)
     for old_name, target in _LEGACY_COMPAT_LINKS:
         tgt = workspace_dir / target
-        if not (tgt.is_dir() or tgt.is_file()):
+        if not tgt.is_dir():
             if require_target:
                 continue
-            if not tgt.is_dir():
-                tgt.mkdir(parents=True, exist_ok=True)
-        _ensure_compat_symlink(workspace_dir / old_name, target)
+            tgt.mkdir(parents=True, exist_ok=True)
+        _ensure_compat_dir_link(workspace_dir / old_name, target)
     ensure_config_runtime_state_compat_link(workspace_dir, require_target=require_target)
-    _ensure_log_compat_symlinks(workspace_dir, require_target=require_target)
+    _ensure_log_compat_dir_links(workspace_dir, require_target=require_target)
 
 
 _LOG_COMPAT_LINKS = (
@@ -1970,15 +1920,15 @@ _LOG_COMPAT_LINKS = (
 )
 
 
-def _ensure_log_compat_symlinks(workspace_dir: Path, *, require_target: bool = True) -> None:
+def _ensure_log_compat_dir_links(workspace_dir: Path, *, require_target: bool = True) -> None:
     """
-    日志收敛的老路径兼容软链（回滚后老版本日志汇入新桶）。
+    日志收敛的老路径兼容链接（回滚后老版本日志汇入新桶）。
 
     既有版本的日志是分散的：主运行日志 agent/.logs、process_cli 诊断
     agent/process_cli_logs、openjiwen core 家族（cwd=数据根时代）logs/logs。
     新方案收敛到 logs/{agent,process_cli,core,…}；回滚后的老版本仍按老
-    位置写——在老位置放软链指入新桶，日志查询不断档。桶目录不存在时先
-    创建（否则悬挂软链会让老版本写日志直接失败）。
+    位置写——在老位置放目录链接指入新桶，日志查询不断档。桶目录不存在
+    时先创建（否则悬挂链接会让老版本写日志直接失败）。
     """
 
     logs_root = workspace_dir / "logs"
@@ -1986,53 +1936,115 @@ def _ensure_log_compat_symlinks(workspace_dir: Path, *, require_target: bool = T
     for link_rel, bucket in _LOG_COMPAT_LINKS:
         bucket_dir = logs_root / bucket
         bucket_dir.mkdir(parents=True, exist_ok=True)
-        # 老位置经 agent 兼容软链已落在 profile/agent/ 下：
+        # 老位置经 agent 兼容链接已落在 profile/agent/ 下：
         # <root>/profile/agent/.logs → ../../logs/agent
-        # （悬挂软链会让老版本写日志直接失败，故目标桶先建、父目录先建）
+        # （悬挂链接会让老版本写日志直接失败，故目标桶先建、父目录先建）
         link = workspace_dir / link_rel
         link.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_compat_symlink(link, Path("..") / ".." / "logs" / bucket)
+        _ensure_compat_dir_link(link, Path("..") / ".." / "logs" / bucket)
     # 老版本 openjiwen core 家族按 cwd=数据根写 logs/logs → logs/core
     core_dir = logs_root / "core"
     core_dir.mkdir(parents=True, exist_ok=True)
-    _ensure_compat_symlink(logs_root / "logs", Path("core"))
+    _ensure_compat_dir_link(logs_root / "logs", Path("core"))
 
 
-def _ensure_compat_symlink(link: Path, target: Path) -> None:
+def _is_win32_junction(path: Path) -> bool:
+    """Return whether path is an NTFS junction（目录挂载点 reparse point）。
+
+    ``Path.is_symlink()`` 对 junction 恒为 False，须按 reparse tag 区分；
+    判定方式与 ``_is_migration_link`` 一致。
     """
-    幂等创建/校正相对软链：已指向目标则跳过，真实路径绝不覆盖。
+    if os.name != "nt":
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
 
-    支持目录与文件目标（§2.2 散落 sqlite/json 状态文件同样出链，保证回滚
-    后老版本读写同一份状态）。替换旧链采用"临时名先行"两步换入：Windows
-    未开开发者模式（无 SeCreateSymbolicLinkPrivilege）时建链会失败，若先
-    unlink 旧链再建新链，失败会让老路径链接直接丢失——先在临时名下建新链，
-    成功后才换入。建链/换入失败一律抛 :class:`WorkspaceMigrationError`
-    （数据零丢失：兼容软链缺失会让回滚后的老版本读写不到新数据，不允许
-    静默降级；迁移前置检查 ``_win32_ensure_symlink_capability`` 已在动数据
-    之前确保权限就绪）。
+
+def _remove_dir_link(path: Path) -> None:
+    """Remove a directory link itself（junction/symlink），never its target."""
+    if _is_win32_junction(path):
+        os.rmdir(path)  # junction 是目录 reparse point：rmdir 仅删链接本身
+    else:
+        path.unlink()
+
+
+def _ensure_compat_dir_link(link: Path, target: Path) -> None:
     """
-    if link.is_symlink():
+    幂等创建/校正目录兼容链接：已指向目标则跳过，真实路径绝不覆盖。
+
+    仅支持目录目标（Windows 用 Junction、POSIX 用符号链接；Junction 无法
+    为文件出链，散落 sqlite/json 状态文件不再出链）。Windows Junction 经
+    ``_winapi.CreateJunction`` 创建——不经 SeCreateSymbolicLinkPrivilege，
+    标准用户零提权即可建链（无 UAC 弹窗），也不受 Win11 24H2+ 对"不受信任
+    挂载点"（非提升令牌创建的符号链接）防护的拦截；Junction 目标须为已
+    存在的绝对目录路径。POSIX 保持相对符号链接。替换旧链：POSIX 采用
+    "临时名先行"两步换入（先在临时名下建新链，成功后才换入，避免先
+    unlink 旧链再建新链失败导致老路径链接丢失）；Windows 目录链接不能经
+    ``replace`` 换入，改为删旧原位重建，失败即报错中止（迁移幂等，下次
+    启动重试）。建链失败一律抛 :class:`WorkspaceMigrationError`
+    （数据零丢失：兼容链接缺失会让回滚后的老版本读写不到新数据，不允许
+    静默降级）。
+    """
+    target_abs = (link.parent / target).resolve()
+    if not target_abs.is_dir():
+        # 仅目录契约（Windows Junction 无法为文件出链）：调用方传文件目标
+        # 属编程错误，fail loud 而非静默生成按目录语义解析失败的坏挂载点
+        raise WorkspaceMigrationError(
+            f"compat link target is not a directory: {target_abs}"
+        )
+
+    def _points_to_target() -> bool:
         try:
-            if link.resolve() == (link.parent / target).resolve():
-                return
+            return bool(link.exists()) and link.resolve() == target_abs
         except OSError:
-            pass
+            return False
+
+    if _points_to_target():
+        return
+
+    if sys.platform == "win32":
+        if _is_win32_junction(link) or link.is_symlink():
+            # 悬挂/错链的旧链接：删除链接本身（不动目标数据）后原位重建；
+            # 老版本创建的符号链接也因此平滑升级为 Junction
+            try:
+                _remove_dir_link(link)
+            except OSError as exc:
+                raise WorkspaceMigrationError(
+                    f"failed to remove stale compat link {link}: {exc}"
+                ) from exc
+        elif link.exists():
+            # 老位置仍是真实路径：迁移未完成，链接会遮蔽数据
+            return
+        try:
+            _winapi.CreateJunction(str(target_abs), str(link))
+            logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+        except (OSError, ValueError) as exc:
+            raise WorkspaceMigrationError(
+                f"failed to create compat junction {link} -> {target}: {exc}"
+            ) from exc
+        return
+
+    # POSIX：符号链接两步换入（staged 建成后才替换，防止旧链丢失）
+    if link.is_symlink():
         staged = link.with_name(f".{link.name}.compat-new")
         if staged.is_symlink():
             try:
                 staged.unlink()
             except OSError as exc:
                 raise WorkspaceMigrationError(
-                    f"failed to clean stale staged compat symlink {staged}: {exc}"
+                    f"failed to clean stale staged compat link {staged}: {exc}"
                 ) from exc
         elif staged.exists():
             # 临时名被真实路径占用（异常残留）：不动它，放弃本次校正
             return
         try:
-            staged.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
+            staged.symlink_to(target, target_is_directory=True)
         except (OSError, NotImplementedError) as exc:
             raise WorkspaceMigrationError(
-                f"failed to create staged compat symlink {staged} -> {target}: {exc}"
+                f"failed to create staged compat link {staged} -> {target}: {exc}"
             ) from exc
         try:
             link.unlink()
@@ -2042,304 +2054,30 @@ def _ensure_compat_symlink(link: Path, target: Path) -> None:
             except OSError:
                 pass
             raise WorkspaceMigrationError(
-                f"failed to replace stale compat symlink {link}: {exc}"
+                f"failed to replace stale compat link {link}: {exc}"
             ) from exc
         try:
             staged.replace(link)
         except OSError as exc:
             raise WorkspaceMigrationError(
-                f"failed to swap in staged compat symlink {link}: {exc}"
+                f"failed to swap in staged compat link {link}: {exc}"
             ) from exc
     elif link.exists():
-        # 老位置仍是真实目录/文件（含 Windows junction，is_symlink 对其恒为
-        # False）：迁移未完成，软链会遮蔽数据
+        # 老位置仍是真实路径：迁移未完成，链接会遮蔽数据
         return
     else:
         try:
-            link.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
+            link.symlink_to(target, target_is_directory=True)
             logger.info("[Compat] linked legacy path: %s -> %s", link, target)
         except (OSError, NotImplementedError) as exc:
             raise WorkspaceMigrationError(
-                f"failed to create compat symlink {link} -> {target}: {exc}"
+                f"failed to create compat link {link} -> {target}: {exc}"
             ) from exc
-
-
-def _compat_links_missing(root: Path) -> bool:
-    """Return whether any legacy compat symlink is absent or points elsewhere.
-
-    仅缺链/错链需要符号链接权限；老位置仍是真实目录/文件（迁移未完成）时由
-    迁移本身处理，此处不强制要求权限。目标目录/文件尚不存在时与
-    ``_ensure_legacy_compat_symlinks(require_target=True)`` 一致地跳过
-    （无数据即无链，不算缺失）。
-    """
-    candidates: list[tuple[Path, Path]] = []
-    for old_name, target in _LEGACY_COMPAT_LINKS:
-        tgt = root / target
-        if not (tgt.is_dir() or tgt.is_file()):
-            continue
-        candidates.append((root / old_name, target))
-    if (root / "config").is_dir():
-        candidates.append((root / "config" / "runtime_state", Path("..") / _PROFILE_DIR_NAME / "runtime_state"))
-    for link_rel, bucket in _LOG_COMPAT_LINKS:
-        candidates.append((root / link_rel, Path("..") / ".." / "logs" / bucket))
-    candidates.append((root / "logs" / "logs", Path("core")))
-    for link, target in candidates:
-        if link.is_symlink():
-            try:
-                if link.resolve() == (link.parent / target).resolve():
-                    continue
-            except OSError:
-                pass
-            return True
-        if link.exists():
-            continue
-        return True
-    return False
-
-
-def _win32_symlink_probe_ok(base: Path) -> bool:
-    """Probe whether the current process token may create directory symlinks."""
-    target = base / ".jiuwenswarm-link-probe-target"
-    link = base / ".jiuwenswarm-link-probe"
-    try:
-        target.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(target, target_is_directory=True)
-        return True
-    except OSError:
-        return False
-    finally:
-        try:
-            if link.is_symlink():
-                link.unlink()
-        except OSError:
-            pass
-        try:
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-        except OSError:
-            pass
-
-
-_GRANT_SYMLINK_PRIVILEGE_PS1 = r"""
-param(
-    [Parameter(Mandatory = $true)][string]$TargetSid,
-    [Parameter(Mandatory = $true)][string]$ResultPath
-)
-$ErrorActionPreference = 'Stop'
-$source = @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class JiuwenSymLinkGrant
-{
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LSA_UNICODE_STRING
-    {
-        public ushort Length;
-        public ushort MaximumLength;
-        public IntPtr Buffer;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LSA_OBJECT_ATTRIBUTES
-    {
-        public int Length;
-        public IntPtr RootDirectory;
-        public IntPtr ObjectName;
-        public int Attributes;
-        public IntPtr SecurityDescriptor;
-        public IntPtr SecurityQualityOfService;
-    }
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern int LsaOpenPolicy(
-        ref LSA_UNICODE_STRING systemName,
-        ref LSA_OBJECT_ATTRIBUTES attributes,
-        int access,
-        out IntPtr policyHandle);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern int LsaAddAccountRights(
-        IntPtr policyHandle,
-        IntPtr accountSid,
-        LSA_UNICODE_STRING[] userRights,
-        int countOfRights);
-
-    [DllImport("advapi32.dll")]
-    private static extern int LsaClose(IntPtr objectHandle);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool ConvertStringSidToSid(string stringSid, out IntPtr ptrSid);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr handle);
-
-    private const int POLICY_ALL_ACCESS = 0x000F0FFF;
-
-    public static bool Grant(string sid, string rightName)
-    {
-        IntPtr policyHandle;
-        LSA_UNICODE_STRING systemName = new LSA_UNICODE_STRING();
-        LSA_OBJECT_ATTRIBUTES attributes = new LSA_OBJECT_ATTRIBUTES();
-        attributes.Length = Marshal.SizeOf(typeof(LSA_OBJECT_ATTRIBUTES));
-        if (LsaOpenPolicy(ref systemName, ref attributes, POLICY_ALL_ACCESS, out policyHandle) != 0)
-        {
-            return false;
-        }
-        IntPtr sidPtr = IntPtr.Zero;
-        try
-        {
-            if (!ConvertStringSidToSid(sid, out sidPtr) || sidPtr == IntPtr.Zero)
-            {
-                return false;
-            }
-            LSA_UNICODE_STRING right = new LSA_UNICODE_STRING();
-            right.Buffer = Marshal.StringToHGlobalUni(rightName);
-            right.Length = (ushort)(rightName.Length * 2);
-            right.MaximumLength = (ushort)((rightName.Length + 1) * 2);
-            try
-            {
-                return LsaAddAccountRights(policyHandle, sidPtr, new LSA_UNICODE_STRING[] { right }, 1) == 0;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(right.Buffer);
-            }
-        }
-        finally
-        {
-            LsaClose(policyHandle);
-            if (sidPtr != IntPtr.Zero)
-            {
-                LocalFree(sidPtr);
-            }
-        }
-    }
-}
-'@
-Add-Type -TypeDefinition $source
-$ok = $false
-try {
-    $ok = [JiuwenSymLinkGrant]::Grant($TargetSid, 'SeCreateSymbolicLinkPrivilege')
-    if (-not $ok) {
-        $ownSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        if ($ownSid -and $ownSid -ne $TargetSid) {
-            $ok = [JiuwenSymLinkGrant]::Grant($ownSid, 'SeCreateSymbolicLinkPrivilege')
-        }
-    }
-} catch {
-    $ok = $false
-}
-Set-Content -LiteralPath $ResultPath -Value $(if ($ok) { 'OK' } else { 'FAIL' }) -Encoding Ascii
-exit $(if ($ok) { 0 } else { 1 })
-"""
-
-
-def _win32_current_user_sid() -> str | None:
-    """Resolve the current user's SID via ``whoami /user`` (no elevation needed)."""
-    try:
-        result = subprocess.run(
-            [_WHOAMI_EXE, "/user"], capture_output=True, text=True, timeout=15, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    match = re.search(r"S-1-\d+(?:-\d+)+", result.stdout or "")
-    return match.group(0) if match else None
-
-
-def _win32_grant_symlink_privilege() -> bool:
-    """Grant SeCreateSymbolicLinkPrivilege to the current user via one UAC prompt.
-
-    一次提权、永久生效（写入 LSA 账户权限）。UAC 被取消或策略受限时返回
-    False，由调用方按数据零丢失原则报错退出并给出手动修复指引。
-    """
-    global _windows_symlink_grant_attempted
-    _windows_symlink_grant_attempted = True
-    sid = _win32_current_user_sid()
-    if not sid:
-        logger.warning("[Migration] cannot resolve current user SID; skip symlink privilege grant")
-        return False
-    tmp_dir = Path(tempfile.mkdtemp(prefix="jiuwenswarm-symlink-grant-"))
-    helper = tmp_dir / "grant_symlink_privilege.ps1"
-    result_file = tmp_dir / "result.txt"
-    helper.write_text(_GRANT_SYMLINK_PRIVILEGE_PS1, encoding="ascii")
-    wrapper = (
-        '$ps = Join-Path $env:SystemRoot "System32\\WindowsPowerShell\\v1.0\\powershell.exe"; '
-        "$p = Start-Process $ps -Verb RunAs -Wait -PassThru -WindowStyle Hidden "
-        "-ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "
-        f"'{helper}', '{sid}', '{result_file}'); exit $p.ExitCode"
-    )
-    proc = None
-    outcome = ""
-    ok = False
-    try:
-        proc = subprocess.run(
-            [_POWERSHELL_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
-            capture_output=True, text=True, timeout=300, check=False,
-        )
-        try:
-            outcome = result_file.read_text(encoding="ascii", errors="ignore").strip()
-        except OSError:
-            outcome = ""
-        ok = proc.returncode == 0 and outcome == "OK"
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning("[Migration] symlink privilege elevation attempt failed: %s", exc)
-        ok = False
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-    if ok:
-        logger.info("[Migration] SeCreateSymbolicLinkPrivilege granted to %s", sid)
-    else:
-        logger.warning(
-            "[Migration] symlink privilege grant not confirmed (rc=%s outcome=%r)",
-            proc.returncode if proc is not None else None, outcome,
-        )
-    return ok
-
-
-def _win32_ensure_symlink_capability(root: Path) -> None:
-    """迁移前置检查：确保本进程能创建兼容软链，否则在动数据前报错退出。
-
-    Windows 创建符号链接需要 SeCreateSymbolicLinkPrivilege（管理员默认
-    持有但 UAC 过滤令牌通常被剥离；或开启开发者模式）。缺失时尝试通过
-    一次 UAC 提权把该权限授予当前用户（一次提权永久生效）：
-    - 授权成功但当前进程令牌已固化（新权限只对新启动进程生效）→ 提示重启；
-    - 授权失败/取消 → 给出手动修复指引。
-    两种情况都在搬迁任何数据之前中止（数据零丢失）。
-    """
-    if not _compat_links_missing(root):
-        return
-    if _win32_symlink_probe_ok(root):
-        return
-    logger.warning(
-        "[Migration] 当前进程缺少 Windows 符号链接权限"
-        "（SeCreateSymbolicLinkPrivilege），无法建立兼容软链。"
-    )
-    if _windows_symlink_grant_attempted:
-        raise WorkspaceMigrationError(
-            "符号链接权限检查未通过（本次运行已尝试过自动授权）。"
-            "请以管理员身份运行或开启 Windows 开发人员模式后重试。"
-        )
-    logger.warning("[Migration] 正在请求通过 UAC 提权为当前用户授予该权限（一次提权永久生效），请在弹窗中确认…")
-    granted = _win32_grant_symlink_privilege()
-    if granted and _win32_symlink_probe_ok(root):
-        return
-    if granted:
-        raise WorkspaceMigrationError(
-            "符号链接权限已授予当前用户，但仅对新启动的进程生效；"
-            "为保护数据（数据零丢失），本次启动未搬迁任何数据，请重新启动 jiuwenswarm 完成迁移。"
-        )
-    raise WorkspaceMigrationError(
-        "无法创建 Windows 兼容符号链接（UAC 授权被取消或系统策略限制）。"
-        "修复方式（任选其一）后重新启动：1) 以管理员身份运行启动命令；"
-        "2) Windows 设置 → 系统 → 开发者选项 → 打开开发人员模式。"
-        "为保护数据，本次启动未搬迁任何数据。"
-    )
 
 
 def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_target: bool = True) -> None:
     """
-    config/runtime_state → profile/runtime_state 兼容软链。
+    config/runtime_state → profile/runtime_state 兼容链接。
 
     会话运行态快照迁移到 profile/runtime_state（跨 Pod 共享）；config 目录
     本体保持真实目录不迁移（业务配置不共享），仅 runtime_state 子目录出链，
@@ -2352,9 +2090,9 @@ def ensure_config_runtime_state_compat_link(workspace_dir: Path, *, require_targ
     profile_state = workspace_dir / _PROFILE_DIR_NAME / "runtime_state"
     profile_state.mkdir(parents=True, exist_ok=True)
     config_dir = workspace_dir / "config"
-    if config_dir.is_dir() and not config_dir.is_symlink():
+    if config_dir.is_dir() and not _is_migration_link(config_dir):
         config_dir.mkdir(parents=True, exist_ok=True)
-        _ensure_compat_symlink(
+        _ensure_compat_dir_link(
             config_dir / "runtime_state",
             Path("..") / _PROFILE_DIR_NAME / "runtime_state",
         )
