@@ -3794,6 +3794,8 @@ class JiuWenSwarm:
             except Exception:
                 _schedule_feedback_once("error")
                 raise
+            pop_notice = getattr(adapter, "pop_skipped_mcp_notice", None)
+            skipped_mcp_notice = pop_notice(request.request_id) if callable(pop_notice) else None
             # reconcile 可能换了当前 Agent 的企业快照；就地更新，不另开一份。
             self._refresh_enterprise_a2ui(adapter)
 
@@ -3831,6 +3833,7 @@ class JiuWenSwarm:
                 or any(chunk.get("event_type") in USER_INTERACTION_EVENTS
                        for chunk in result.payload.get("approval_chunks", []) if isinstance(chunk, dict))
             )
+            skipped_notice_applied = False
             if result.ok and result.payload.get("content"):
                 content = result.payload["content"]
                 content_str = content if isinstance(content, str) else str(content)
@@ -3856,6 +3859,14 @@ class JiuWenSwarm:
                     raise
                 if isinstance(content, str):
                     result.payload["content"] = content_str
+                # Prefix before history so a refresh shows the same text as this reply.
+                fold_notice = getattr(adapter, "fold_skipped_mcp_notice_into_payload", None)
+                if callable(fold_notice):
+                    fold_notice(result.payload, skipped_mcp_notice)
+                    skipped_notice_applied = True
+                    folded = result.payload.get("content")
+                    if isinstance(folded, str):
+                        content_str = folded
                 result.payload = _with_web_agent_template_payload(
                     result.payload,
                     request.params,
@@ -3908,6 +3919,11 @@ class JiuWenSwarm:
                 _schedule_feedback_once("success" if result.ok else "error")
             if completion_receipt is not None:
                 await _await_history_receipt(completion_receipt)
+            # Replies without assistant content never enter the history branch above.
+            if not skipped_notice_applied:
+                fold_notice = getattr(adapter, "fold_skipped_mcp_notice_into_payload", None)
+                if callable(fold_notice) and isinstance(getattr(result, "payload", None), dict):
+                    fold_notice(result.payload, skipped_mcp_notice)
             return result
         except Exception as exc:
             from jiuwenswarm.enterprise.capabilities.workspace.quota import (
