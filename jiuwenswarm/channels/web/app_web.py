@@ -53,6 +53,7 @@ _resolve_agent_upload_base = resolve_agent_upload_base
 
 from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
 from jiuwenswarm.common.path_boundaries import is_allowed_project_dir, path_contains
+from jiuwenswarm.common.paths import get_agent_logs_dir
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -164,7 +165,15 @@ def _get_agent_sessions_dir() -> Path:
 
 
 def _get_logs_dir() -> Path:
-    return _get_agent_root_dir() / ".logs"
+    """Return the web process file-log directory from the paths contract.
+
+    The legacy ``<data root>/profile/agent/.logs`` directory is merged into
+    ``logs/agent`` and pruned by step 4 of ``migrate_profile_data_root_layout``.
+    Writing there can therefore fail with ENOENT after layout convergence.
+    Delegating to ``get_agent_logs_dir()`` keeps the write target aligned with
+    the migration bucket.
+    """
+    return get_agent_logs_dir()
 
 
 def _get_ssl_verify() -> bool:
@@ -3809,7 +3818,17 @@ def _setup_logger(logs_root: Path, log_level: str) -> logging.Logger:
 
     privacy_filter = SensitiveDataFilter()
 
-    file_handler = logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
+    def _open_ws_dev_handler() -> logging.FileHandler:
+        logs_root.mkdir(parents=True, exist_ok=True)
+        return logging.FileHandler(logs_root / "ws-dev.log", mode="w", encoding="utf-8")
+
+    try:
+        file_handler = _open_ws_dev_handler()
+    except FileNotFoundError:
+        # The directory may be moved or pruned by concurrent layout migration
+        # between mkdir and open (app and web are separate processes and both
+        # run migration on startup): rebuild it and retry once.
+        file_handler = _open_ws_dev_handler()
     file_handler.setFormatter(formatter)
     file_handler.addFilter(privacy_filter)
     lg.addHandler(file_handler)
@@ -4032,7 +4051,12 @@ def main() -> None:
             logger = _setup_logger(logs_root, args.log_level)
             _ConfiguredHandler.logger = logger
         except Exception as exc:  # noqa: BLE001 - preserve serving on logging failure
-            logger.warning("Failed to configure web file logging: %s", exc)
+            logger.warning(
+                "Failed to configure web file logging: %s (logs_root=%s, agent_log_bucket=%s)",
+                exc,
+                logs_root,
+                get_agent_logs_dir(),
+            )
 
         logger.info("[jiuwenswarm-web] serving %s", dist_dir)
         logger.info("[jiuwenswarm-web] http://%s:%s", args.host, args.port)
