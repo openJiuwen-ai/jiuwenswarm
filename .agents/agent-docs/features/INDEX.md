@@ -91,6 +91,7 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [tests](#module-tests) |
+| [tests/unit_tests](#module-tests-unit_tests) |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
 
@@ -329,6 +330,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1106_app-market-containers-and-editing](app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
+| [F_20261202_1526_linux-arm64-electron-deb](F_20261202_1526_linux-arm64-electron-deb.md) | F | Linux arm64 Electron 安装包与 UOS 20 验收 | jackma547 | 无独立 D：按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打包流程。 |
 
 <a id="module-jiuwenswarm-channels-process_cli"></a>
 
@@ -873,6 +875,7 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+| [F_20261202_1526_linux-arm64-electron-deb](F_20261202_1526_linux-arm64-electron-deb.md) | F | Linux arm64 Electron 安装包与 UOS 20 验收 | jackma547 | 无独立 D：按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打包流程。 |
 
 <a id="module-tests"></a>
 
@@ -881,3 +884,11 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+
+<a id="module-tests-unit_tests"></a>
+
+## tests/unit_tests
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261202_1526_linux-arm64-electron-deb](F_20261202_1526_linux-arm64-electron-deb.md) | F | Linux arm64 Electron 安装包与 UOS 20 验收 | jackma547 | 无独立 D：按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打包流程。 |
