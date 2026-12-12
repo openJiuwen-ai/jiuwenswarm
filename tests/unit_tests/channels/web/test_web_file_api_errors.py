@@ -9,7 +9,9 @@ They must now be answered with a ``400`` JSON body instead.
 from __future__ import annotations
 
 import io
+import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -383,3 +385,61 @@ def test_file_api_post_missing_fetch_site_still_allowed(
     status, payload = _last(handler)
     assert status == 200
     assert called["n"] == 1
+
+
+def test_file_api_get_directory_returns_404_without_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory must not reach the read path: it would raise
+    IsADirectoryError whose str(exc) echoes the server absolute path."""
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    (tmp_path / "subdir").mkdir()
+    handler = _make_handler(
+        tmp_path, "/file-api/file-content?path=subdir&encoding=utf-8",
+    )
+    handler.do_GET()
+    status, payload = _last(handler)
+    assert status == 404
+    assert str(tmp_path) not in json.dumps(payload)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or sys.platform == "win32" or os.geteuid() == 0,
+    reason="Windows/root bypasses POSIX file permission checks",
+)
+def test_file_api_get_unreadable_file_does_not_leak_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable regular file (PermissionError) must be answered with a
+    generic 400 whose body never contains the server absolute path."""
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x")
+    secret.chmod(0)
+    try:
+        handler = _make_handler(
+            tmp_path, "/file-api/file-content?path=secret.txt&encoding=utf-8",
+        )
+        handler.do_GET()
+        status, payload = _last(handler)
+        assert status == 400
+        assert str(tmp_path) not in json.dumps(payload)
+        assert payload == {"error": "file_unreadable"}
+    finally:
+        secret.chmod(0o644)
+
+
+def test_file_api_get_missing_file_returns_404_without_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing path must not echo the server absolute path in the 404 body
+    (regression lock for the not-exist branch, CR-11797-R2-001)."""
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    handler = _make_handler(
+        tmp_path, "/file-api/file-content?path=ghost.txt&encoding=utf-8",
+    )
+    handler.do_GET()
+    status, payload = _last(handler)
+    assert status == 404
+    assert payload == {"error": "file_not_found"}
+    assert str(tmp_path) not in json.dumps(payload)
