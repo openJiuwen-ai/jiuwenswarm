@@ -2106,9 +2106,13 @@ class JiuWenSwarm:
         when a control or deferred entry point initializes the adapter first.
         """
         params = request.params if isinstance(request.params, dict) else {}
+        work_mode = read_request_work_mode(params)
         resolved = resolve_new_canonical_mode(params.get("mode", ""))
         if resolved is not None and resolved[0] == "ptc":
-            return {"mode": "ptc", "sub_mode": resolved[1]}
+            requested_sub_mode = str(work_mode or "").strip().lower()
+            if requested_sub_mode not in {"work", "code", "code.plan"}:
+                requested_sub_mode = resolved[1]
+            return {"mode": "ptc", "sub_mode": requested_sub_mode}
         return {"mode": JiuWenSwarm._adapter_mode_for_request(request)}
 
     @staticmethod

@@ -50,6 +50,7 @@ def test_web_cluster_adapter_follows_work_mode(work_mode, expected_adapter):
     [
         ("ptc.work.normal", "ptc", "work"),
         ("ptc.code.normal", "ptc", "code"),
+        ("ptc", "ptc", "code"),
     ],
 )
 def test_ptc_requests_preserve_ptc_adapter_composition(mode, expected_mode, expected_sub_mode):

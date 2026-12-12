@@ -1927,6 +1927,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     # ─── Rails 构建 ──────────────────────────
 
+    @staticmethod
+    def _is_compact_code_prompt_mode(mode: str) -> bool:
+        """Keep Code prompt compaction enabled for both Code and PTC Code."""
+        return mode == "ptc" or deprecate_mode(mode) in (
+            NEW_AGENT_CODE_NORMAL,
+            NEW_AGENT_CODE_PLAN,
+        )
+
     def _build_agent_rails(
             self,
             config: dict[str, Any],
@@ -1960,7 +1968,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._root_permission_completion_rail = None
         # Fixed Code rails retain their existing ownership and order.
         compact_prompt = (
-            deprecate_mode(mode) in (NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN)
+            self._is_compact_code_prompt_mode(mode)
             and not getattr(self, "_code_team_member", False)
             and not getattr(self, "_custom_code_spec_active", False)
             and getattr(self, "_session_instance_agent_definition", None) is None

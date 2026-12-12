@@ -205,6 +205,12 @@ def test_code_rail_provider_preserves_ptc_mode():
     assert adapter.rail_modes == ["ptc"]
 
 
+def test_ptc_code_keeps_compact_code_prompt():
+    assert interface_code.JiuwenSwarmCodeAdapter._is_compact_code_prompt_mode("ptc")
+    assert interface_code.JiuwenSwarmCodeAdapter._is_compact_code_prompt_mode("code")
+    assert not interface_code.JiuwenSwarmCodeAdapter._is_compact_code_prompt_mode("agent")
+
+
 def test_code_spec_forces_task_loop_for_skill_evolution(tmp_path):
     adapter = _FakeCodeAdapter()
     config_base = {
