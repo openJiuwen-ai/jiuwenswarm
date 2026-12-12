@@ -4741,6 +4741,14 @@
       "githubLogin": "使用 GitHub 登录",
       "loading": "登录中..."
     },
+    "uploadProgress": {
+      "reading": "正在读取文件…",
+      "uploading": "正在上传（{{percent}}%）…",
+      "uploadingLabel": "正在上传",
+      "staging": "服务器正在接收文件…",
+      "installing": "正在安装技能…",
+      "cancel": "取消"
+    },
     "uploadSkillModal": {
       "title": "上传技能",
       "pathLabel": "本地技能路径",
@@ -5275,6 +5283,8 @@
       "knowledgeSkillExists": "技能「{{name}}」已存在，请更换名称或先卸载后再试",
       "knowledgeSkillExistsGeneric": "同名技能已存在，请更换名称或先卸载后再试",
       "uploadFailed": "文件上传失败，请重试",
+      "uploadTimeout": "上传超时，请检查网络后重试",
+      "uploadInterrupted": "上传已中断，请重试",
       "uploadUnsafePath": "文件名包含不允许的字符或使用了系统保留名称，请重命名后上传",
       "uploadInvalidRequest": "上传请求无效或缺少文件，请重新选择文件后上传",
       "uploadMissingPath": "缺少上传文件路径",
