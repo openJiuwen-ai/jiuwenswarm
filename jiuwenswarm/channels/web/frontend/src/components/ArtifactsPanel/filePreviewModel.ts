@@ -154,7 +154,7 @@ export function decodeTextBytes(bytes: ArrayBuffer | Uint8Array): string {
 }
 
 export function previewKind(file: PreviewFile): PreviewKind {
-  const mime = (file.mimeType ?? '').toLowerCase();
+  const mime = (file.mimeType ?? '').split(';', 1)[0].trim().toLowerCase();
   const ext = fileExtension(file.name);
   if (mime === 'text/markdown' || ['md', 'markdown'].includes(ext)) return 'markdown';
   if (mime === 'application/json' || mime === 'text/json' || ext === 'json') return 'json';
