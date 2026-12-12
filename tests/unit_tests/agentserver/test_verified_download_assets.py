@@ -176,6 +176,29 @@ def test_stage_is_durable_private_and_commit_keeps_same_asset(
     )
 
 
+@pytest.mark.parametrize("file_name", ["data.json", "DATA.JSON", "data.Json"])
+def test_json_snapshot_does_not_share_the_sidecar_path(
+    tmp_path: Path, file_name: str
+) -> None:
+    now = [100.0]
+    content = '{"hello": "world"}'
+    source = tmp_path / file_name
+    source.write_text(content, encoding="utf-8")
+    owner = _owner(tmp_path / "assets", now)
+
+    asset = owner.stage(source, file_name=file_name, expires_at=160.0)
+
+    assert asset.sealed_path != owner.root / f"{asset.asset_id}.json"
+    assert asset.sealed_path.read_text(encoding="utf-8") == content
+    assert owner.is_active(
+        asset_id=asset.asset_id,
+        sealed_path=asset.sealed_path,
+        expires_at=asset.expires_at,
+        size_bytes=asset.size_bytes,
+        content_digest=asset.content_digest,
+    )
+
+
 def test_restart_recovery_keeps_asset_until_ttl_then_reclaims_it(
     tmp_path: Path,
 ) -> None:
