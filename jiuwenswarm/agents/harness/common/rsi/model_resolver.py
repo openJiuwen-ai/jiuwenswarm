@@ -9,6 +9,9 @@ single translation boundary between those two contracts.
 from __future__ import annotations
 
 import hashlib
+import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +23,32 @@ from jiuwenswarm.agents.harness.common.rsi.errors import (
     RsiModelConfigInvalid,
     RsiModelNotFound,
 )
+
+_task_model_entry: ContextVar[dict[str, Any] | None] = ContextVar("rsi_task_model_entry", default=None)
+
+
+@contextmanager
+def bind_rsi_task_model(model: dict[str, Any] | None):
+    """Make the Relay-selected model available only to this task's coroutine."""
+    if model is None:
+        yield
+        return
+
+    from jiuwenswarm.common.local_env_config import bind_task_env_overlay, get_task_env_overlay, reset_task_env_overlay
+
+    entry = {"model_client_config": model, "model_config_obj": {}}
+    token = _task_model_entry.set(entry)
+    env_token = bind_task_env_overlay({
+        **(get_task_env_overlay() or {}),
+        "API_BASE": model["api_base"],
+        "API_KEY": model.get("api_key", ""),
+        "default_headers": json.dumps(model.get("custom_headers", {})),
+    })
+    try:
+        yield
+    finally:
+        reset_task_env_overlay(env_token)
+        _task_model_entry.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +143,9 @@ class RsiModelConfigResolver:
         reference = str(model_ref or "").strip()
         if not reference:
             raise RsiModelNotFound("模型引用不能为空")
+        task_entry = _task_model_entry.get()
+        if task_entry is not None and _matches(task_entry, reference):
+            return task_entry, None
         entries = self.entries()
         if "#" in reference:
             bare_name, _, raw_index = reference.rpartition("#")
@@ -265,13 +297,35 @@ def select_rsi_model_entry(
 
 def _matches(entry: dict[str, Any], requested: str) -> bool:
     name = _model_name(entry)
-    alias = str(entry.get("alias") or "").strip()
-    return requested == name or (bool(alias) and requested == alias)
+    alias = _resolved_text(entry.get("alias") if isinstance(entry, dict) else None)
+    # Marketplace / Relay model ids often differ only by case from the
+    # AgentServer env-expanded ``MODEL_NAME`` (e.g. DeepSeek-V4.1-Flash-1017 vs
+    # deepseek-v4.1-flash-1017). Keep exact match first, then casefold.
+    if requested == name or (bool(alias) and requested == alias):
+        return True
+    req = requested.casefold()
+    return bool(req) and (req == name.casefold() or (bool(alias) and req == alias.casefold()))
+
+
+def _resolved_text(value: Any) -> str:
+    """Strip and expand ``${ENV}`` placeholders used in models.defaults."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "${" not in text:
+        return text
+    try:
+        from jiuwenswarm.common.config import resolve_env_vars
+
+        return str(resolve_env_vars(text) or "").strip()
+    except Exception:
+        return text
 
 
 def _model_name(entry: dict[str, Any]) -> str:
     mcc = entry.get("model_client_config") if isinstance(entry, dict) else None
-    return str((mcc or {}).get("model_name") or "").strip() if isinstance(mcc, dict) else ""
+    raw = (mcc or {}).get("model_name") if isinstance(mcc, dict) else None
+    return _resolved_text(raw)
 
 
 def _dump_model_part(value: Any) -> Any:

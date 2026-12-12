@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
+import time
 from dataclasses import asdict, is_dataclass
 from collections.abc import Mapping
 from pathlib import Path
@@ -49,6 +51,24 @@ from jiuwenswarm.agents.harness.common.rsi.models import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _presentation_runtime_seconds(task: RsiTask) -> float | None:
+    """Read the active-time budget used by the PPT engine."""
+    path = Path(task.run_dir) / "ppt_flow" / "budget" / "ledger.json"
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ledger, dict):
+        return None
+    used = ledger.get("used_runtime_seconds")
+    if type(used) not in (int, float) or not math.isfinite(used) or used < 0:
+        return None
+    active_since = ledger.get("active_since")
+    if task.status == TaskStatus.RUNNING.value and type(active_since) in (int, float) and math.isfinite(active_since):
+        used += max(0, time.time() - active_since)
+    return used
 
 
 def _normalize_web_proxy(value: object) -> str | None:
@@ -183,6 +203,11 @@ class RsiTaskService:
                     raise RsiBadRequest("PRESENTATION 至少需要 artifact_path 或 optimization_instruction")
 
         template_path = str(params.get("template_path") or "").strip() or None
+        ppt_backend = str(params.get("ppt_backend") or "html").strip()
+        if ppt_backend not in {"html", "relay_native"}:
+            raise RsiBadRequest("ppt_backend 必须是 html 或 relay_native")
+        if ppt_backend != "html" and artifact_type is not ArtifactType.PRESENTATION:
+            raise RsiBadRequest("ppt_backend 仅支持演示文稿优化")
         materials_path = str(params.get("materials_path") or "").strip() or None
         if scenario is Scenario.HARNESS and (template_path or materials_path):
             raise RsiBadRequest("harness 优化不接受 template_path / materials_path")
@@ -296,6 +321,7 @@ class RsiTaskService:
             "optimization_instruction": optimization_instruction,
             "artifact_type": artifact_type.value if artifact_type else None,
             "template_path": template_path,
+            "ppt_backend": ppt_backend,
             "materials_path": materials_path,
             "results": {},
             # A materialized Harness refs file is an immutable task-private
@@ -337,6 +363,9 @@ class RsiTaskService:
             model_refs={
                 "optimizer": optimizer,
                 "tester": str(model_refs.get("tester") or "") or None,
+                **({"optimizer_source": model_refs["optimizer_source"]}
+                   if artifact_type is ArtifactType.PRESENTATION and isinstance(model_refs.get("optimizer_source"), str)
+                   else {}),
             },
             max_iterations=max_iterations,
             search_width=search_width,
@@ -431,6 +460,9 @@ class RsiTaskService:
         if not task_id:
             raise RsiBadRequest("task_id 必填")
         task = self.store.get(task_id)
+        timing = {}
+        if task.artifact_type == ArtifactType.PRESENTATION.value:
+            timing["runtime_seconds"] = _presentation_runtime_seconds(task)
         if adapter is None and self.adapter_resolver is not None:
             adapter = self.adapter_resolver(task.scenario, task.artifact_type)
         if adapter is not None:
@@ -448,11 +480,11 @@ class RsiTaskService:
                 best_artifact = provider_best_artifact(report) if report is not None else None
                 if best_artifact is None:
                     best_artifact = artifact_service.best_artifact(task_id)
-                return task.get_projection(
+                return {**task.get_projection(
                     progress=progress,
                     usage=usage,
                     best_artifact=best_artifact,
-                )
+                ), **timing}
             # A task can be CREATED before the Provider has made its first
             # snapshot; retain the normal service-side projection then.
         progress: dict[str, Any] | None = None
@@ -462,7 +494,10 @@ class RsiTaskService:
             progress = None
         usage = usage_recorder.usage_summary(task_id)
         best_artifact = artifact_service.best_artifact(task_id)
-        return task.get_projection(progress=progress, usage=usage, best_artifact=best_artifact)
+        return {
+            **task.get_projection(progress=progress, usage=usage, best_artifact=best_artifact),
+            **timing,
+        }
 
     # -- I5 delete --
 
@@ -503,8 +538,9 @@ class RsiTaskService:
         task_id = str(params.get("task_id") or "").strip()
         if not task_id:
             raise RsiBadRequest("task_id 必填")
-        self.store.get(task_id)  # 存在性校验 → TASK_NOT_FOUND
-        status = worker.enqueue(task_id)
+        task = self.store.get(task_id)  # 存在性校验 → TASK_NOT_FOUND
+        model_options = _relay_model_options(task, params)
+        status = worker.enqueue(task_id, **model_options)
         return {"status": status}
 
     @staticmethod
@@ -522,7 +558,11 @@ class RsiTaskService:
         task_id = str(params.get("task_id") or "").strip()
         if not task_id:
             raise RsiBadRequest("task_id 必填")
-        status = worker.resume(task_id, fingerprint_check=True)
+        model_options = (
+            _relay_model_options(worker.store.get(task_id), params)
+            if "_relay_model_config" in params else {}
+        )
+        status = worker.resume(task_id, fingerprint_check=True, **model_options)
         return {"status": status}
 
     @staticmethod
@@ -602,7 +642,12 @@ class RsiReportService:
             state = _read_provider_snapshot(adapter, "read_state", task_id)
             report = _read_provider_snapshot(adapter, "read_report", task_id)
             if report is not None or state is not None:
-                return provider_report_to_web(report, state)
+                result = provider_report_to_web(report, state)
+                if task.artifact_type == "PRESENTATION" and task.status == TaskStatus.COMPLETED.value:
+                    analysis = _read_provider_snapshot(adapter, "read_analysis", task_id)
+                    if analysis is not None:
+                        result["presentation_analysis"] = analysis
+                return result
             # CREATED tasks legitimately have no Provider report yet.
         progress = self.projector.derive_progress(task_id)
         usage = self.usage_recorder.usage_summary(task_id)
@@ -801,6 +846,35 @@ class RsiArtifactDownloadService:
         if not result["is_directory"]:
             result.update(_download_fields(result["path"], params))
         return result
+
+
+def _relay_model_options(task: RsiTask, params: dict[str, Any]) -> dict[str, Any]:
+    model = params.get("_relay_model_config")
+    if model is None:
+        return {}
+    if task.artifact_type != ArtifactType.PRESENTATION.value or not isinstance(model, dict):
+        raise RsiBadRequest("PPT RSI 模型配置无效")
+    optimizer = str((task.model_refs or {}).get("optimizer") or "").strip()
+    name = model.get("model_name")
+    base = model.get("api_base")
+    key = model.get("api_key")
+    headers = model.get("custom_headers")
+    provider = model.get("client_provider")
+    if (
+        not isinstance(name, str) or name.casefold() != optimizer.casefold()
+        or not isinstance(base, str) or not base.startswith(("http://", "https://"))
+        or not isinstance(key, str) or not isinstance(headers, dict)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items())
+        or not (key or headers) or provider not in ("OpenAI", "Anthropic", "Google")
+    ):
+        raise RsiBadRequest("PPT RSI 模型配置无效")
+    return {"model": {
+        "model_name": name,
+        "api_base": base,
+        "api_key": key,
+        "custom_headers": headers,
+        "client_provider": provider,
+    }}
 
 
 def _is_completed_program_artifact(task: Any) -> bool:

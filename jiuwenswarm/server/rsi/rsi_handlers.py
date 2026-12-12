@@ -276,13 +276,14 @@ class RsiAgentServerHandlers:
                 "new_status": new,
                 "status": new,
             }
-            if new == "FAILED":
-                try:
-                    reason = self.context.store.get(task_id).failure_reason_text()
-                except Exception:  # noqa: BLE001 - status push is best effort
-                    reason = None
-                if reason:
+            try:
+                task = self.context.store.get(task_id)
+                if task.artifact_type == "PRESENTATION":
+                    payload["stop_state"] = task.stop_state
+                if new == "FAILED" and (reason := task.failure_reason_text()):
                     payload["failure_reason"] = reason
+            except Exception:  # noqa: BLE001 - status push is best effort
+                pass
             self._push(RSI_PUSH_STATUS_CHANGED, payload)
 
         self.context.store.set_status_changed_callback(_on_status_changed)

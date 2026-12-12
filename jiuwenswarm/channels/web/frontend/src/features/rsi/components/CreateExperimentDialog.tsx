@@ -93,6 +93,7 @@ interface FormState {
   artifactPath: string;
   templateFile: File | null;
   materialFiles: File[];
+  pptBackend: 'html' | 'relay_native';
   webProxy: string;
 }
 
@@ -111,6 +112,7 @@ function defaultForm(): FormState {
     artifactPath: '',
     templateFile: null,
     materialFiles: [],
+    pptBackend: 'html',
     webProxy: '',
   };
 }
@@ -340,6 +342,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 ? {
                     // Do not silently clamp here — validation already enforces the range.
                     max_runtime_seconds: Math.round(form.maxRuntimeHours * 3600),
+                    ppt_backend: form.pptBackend,
                   }
                 : {}),
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
@@ -487,6 +490,21 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           <ModelSelect value={form.optimizer} onChange={(v) => update('optimizer', v)} />
           {showErrors && validationErrors.optimizer && <Err text={validationErrors.optimizer} />}
         </Field>
+
+        {branch === 'PRESENTATION' && (
+          <Field label="PPT 执行方式">
+            <Select
+              value={form.pptBackend}
+              onChange={(value) => setForm((current) => ({ ...current, pptBackend: value as FormState['pptBackend'] }))}
+              options={[
+                { value: 'html', label: 'Jiuwen（默认）' },
+                { value: 'relay_native', label: 'Relay 原生 PPT（需先启动 Relay）' },
+              ]}
+              disabled={submitting}
+              aria-label="PPT 执行方式"
+            />
+          </Field>
+        )}
 
         {branch === 'HARNESS' && (
           <Field label={t('rsi.createDialog.testerModelLabel')}>

@@ -4686,3 +4686,26 @@ textarea.rsi-brief-dialog__input { min-height: 84px; }
   opacity: 0.7;
   cursor: not-allowed;
 }
+
+dialog.rsi-analysis-dialog {
+  width: min(50rem, calc(100% - 2rem));
+  max-height: 85vh;
+}
+
+.rsi-analysis-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.rsi-analysis-table th,
+.rsi-analysis-table td {
+  padding: 0.65rem;
+  border-bottom: 1px solid var(--color-border-default);
+  text-align: start;
+  vertical-align: top;
+}
+
+.rsi-analysis-table summary {
+  cursor: pointer;
+}

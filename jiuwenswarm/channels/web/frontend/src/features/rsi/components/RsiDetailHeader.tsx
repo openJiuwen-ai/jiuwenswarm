@@ -43,6 +43,7 @@ interface RsiDetailHeaderProps {
   tree: RsiTreeGetResult | null;
   createdAt: string | null;
   onOpenConfig: () => void;
+  onOpenAnalysis?: () => void;
   onOpenArtifact: (path: string, title: string) => void;
 }
 
@@ -52,10 +53,12 @@ export function RsiDetailHeader({
   tree,
   createdAt,
   onOpenConfig,
+  onOpenAnalysis,
   onOpenArtifact,
 }: RsiDetailHeaderProps) {
   const { t } = useTranslation();
   const patchTaskStatus = useRsiStore((s) => s.patchTaskStatus);
+  const refreshDetail = useRsiStore((s) => s.refreshDetail);
   const removeListItem = useRsiStore((s) => s.removeListItem);
   const markTaskInstalled = useRsiStore((s) => s.markTaskInstalled);
   const installedTask = useRsiStore((s) => Boolean(s.installedTaskIds[task.task_id]));
@@ -142,17 +145,30 @@ export function RsiDetailHeader({
           patchTaskStatus(task.task_id, res.status);
         } else if (action === 'resume') {
           // 演示文稿 Brief 等待：打开确认弹窗，由 brief.answer 负责 resume。
-          if (task.artifact_type === 'PRESENTATION') {
+          if (task.artifact_type === 'PRESENTATION' && task.stop_state !== 'stopped') {
             window.dispatchEvent(
               new CustomEvent('rsi-ppt-open-brief', { detail: { taskId: task.task_id } }),
             );
             return;
           }
           const res = await rsiTrainingResume(task.task_id);
-          patchTaskStatus(task.task_id, res.status);
+          patchTaskStatus(task.task_id, res.status, undefined, null);
+          if (task.artifact_type === 'PRESENTATION') await refreshDetail(task.task_id);
         } else if (action === 'stop') {
-          const res = await rsiTrainingTerminate(task.task_id);
-          patchTaskStatus(task.task_id, res.status);
+          if (task.artifact_type === 'PRESENTATION') {
+            patchTaskStatus(task.task_id, task.status, undefined, 'stopping');
+            try {
+              await rsiTrainingPause(task.task_id);
+            } catch (error) {
+              patchTaskStatus(task.task_id, task.status, undefined, task.stop_state ?? null);
+              throw error;
+            } finally {
+              await refreshDetail(task.task_id);
+            }
+          } else {
+            const res = await rsiTrainingTerminate(task.task_id);
+            patchTaskStatus(task.task_id, res.status);
+          }
         } else if (action === 'delete') {
           const result = await rsiTaskDelete(task.task_id);
           if (!result.ok) throw new Error('task delete failed');
@@ -213,9 +229,12 @@ export function RsiDetailHeader({
     [
       task.task_id,
       task.artifact_type,
+      task.status,
+      task.stop_state,
       task.best_artifact,
       report,
       patchTaskStatus,
+      refreshDetail,
       removeListItem,
       markTaskInstalled,
       onOpenConfig,
@@ -244,7 +263,7 @@ export function RsiDetailHeader({
     await runAction(action);
   }, [confirmAction, runAction]);
 
-  const actions = actionsForStatus(task.status, task.scenario, installed, tree, task.artifact_type);
+  const actions = actionsForStatus(task.status, task.scenario, installed, tree, task.artifact_type, task.stop_state);
   const orderedActions = [...actions];
   const deleteIndex = orderedActions.indexOf('delete');
   if (deleteIndex > 0) {
@@ -256,7 +275,7 @@ export function RsiDetailHeader({
     config: t('rsi.detail.actionConfig'),
     delete: t('rsi.detail.actionDelete'),
     pause: t('rsi.detail.actionPause'),
-    resume: t('rsi.detail.actionResume'),
+    resume: t(task.stop_state === 'stopped' ? 'rsi.detail.actionRestore' : 'rsi.detail.actionResume'),
     stop: t('rsi.detail.actionStop'),
     install: t('rsi.detail.actionInstall'),
     download: t('rsi.detail.actionDownload'),
@@ -264,6 +283,9 @@ export function RsiDetailHeader({
   // 类型标签 + 状态徽章 + 数值标签
   const typeLabel = typeDisplayLabel(task.scenario, task.artifact_type);
   const badge = statusBadgeInfo(task.status);
+  const statusLabel = t(task.stop_state === 'stopping'
+    ? 'rsi.detail.statusStopping'
+    : task.stop_state === 'stopped' ? 'rsi.detail.statusStopped' : 'rsi.detail.' + badge.labelKey);
   const maxIter = t('rsi.detail.tagMaxIterations') + '：' + task.config.max_iterations;
   const maxRuntimeSeconds = task.config.max_runtime_seconds;
   const maxRuntimeLabel =
@@ -314,6 +336,11 @@ export function RsiDetailHeader({
             </div>
           )}
           <div className="rsi-detail__actions">
+            {task.artifact_type === 'PRESENTATION' && task.status === 'COMPLETED' && onOpenAnalysis && (
+              <button type="button" className="rsi-btn" onClick={onOpenAnalysis} data-testid="rsi-action-analysis">
+                {t('rsi.analysis.title')}
+              </button>
+            )}
             {orderedActions.map((action) => {
               const className =
                 action === 'delete'
@@ -375,10 +402,10 @@ export function RsiDetailHeader({
             ) : (
               <StatusIcon kind={badge.kind} />
             )}
-            {t('rsi.detail.' + badge.labelKey)}
+            {statusLabel}
           </span>
         ) : (
-          <span className="rsi-detail__tag rsi-detail__tag--status">{t('rsi.detail.' + badge.labelKey)}</span>
+          <span className="rsi-detail__tag rsi-detail__tag--status">{statusLabel}</span>
         )}
         <span className="rsi-detail__divider" />
         <span className="rsi-detail__tag rsi-detail__tag--meta">
@@ -412,7 +439,7 @@ export function RsiDetailHeader({
                 confirmAction === 'delete'
                   ? 'rsi.detail.deleteBody'
                   : confirmAction === 'stop'
-                    ? 'rsi.detail.stopBody'
+                    ? (task.artifact_type === 'PRESENTATION' ? 'rsi.detail.stopPresentationBody' : 'rsi.detail.stopBody')
                     : 'rsi.detail.pauseBody',
               )}
             </div>

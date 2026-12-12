@@ -37,6 +37,11 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
     workspace = _draft_workspace(conversation_id)
     workspace.mkdir(parents=True, exist_ok=True)
     _queue_reply(workspace, message)
+    backend_options = {}
+    backend_name = str(params.get("ppt_backend") or "html")
+    if backend_name != "html":
+        from jiuwenswarm.server.rsi.relay_ppt_backend import make_ppt_backend
+        backend_options["artifact_backend"] = make_ppt_backend(backend_name)
     result = await run_rounds(
         message,
         workspace=workspace,
@@ -45,6 +50,7 @@ async def run_ppt_flow(params: dict[str, Any]) -> dict[str, Any]:
         model_name=model_ref,
         materials=[materials] if materials else None,
         templates=[templates] if templates else None,
+        **backend_options,
     )
     artifact = result.artifact.model_dump() if result.artifact is not None else None
     file_path = None

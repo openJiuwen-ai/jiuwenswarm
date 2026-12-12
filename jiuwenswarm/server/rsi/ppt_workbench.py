@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 from pathlib import Path
@@ -65,6 +66,9 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         versions = [{"version": "V0", "artifact_id": artifact_id, "label": "V0", "score": None}]
     compare_from = str(params.get("compare_from_artifact_id") or "").strip()
     evaluation_summary = _evaluation_summary_for_artifact(task, workbench, artifact_id)
+    selected = next((item for item in versions if item.get("artifact_id") == artifact_id), None)
+    if selected is not None and selected.get("score") is not None:
+        evaluation_summary = {**(evaluation_summary or {}), "total_score": selected["score"]}
     report = _evaluation_report_for_artifact(task, artifact_id)
     if report:
         open_issue_count = _count_open_issues(report)
@@ -105,6 +109,8 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         download_url = None
     return {
         "task_id": task_id,
+        "ppt_backend": task.config.get("ppt_backend", "html"),
+        "host_status": _native_host_status(flow_ws) if task.config.get("ppt_backend") == "relay_native" else None,
         "artifact_id": artifact_id,
         "render_status": render_status,
         "versions": versions,
@@ -209,6 +215,10 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
     task_id = _required(params, "task_id")
     task = _task(context, task_id)
     _assert_presentation(task)
+    if getattr(task, "stop_state", None) is not None:
+        raise RsiBadRequest("请先恢复已停止的任务")
+    if task.status in {"TERMINATED", "FAILED", "COMPLETED"}:
+        raise RsiBadRequest("当前任务未在等待确认")
     flow_ws = Path(task.run_dir).expanduser() / "ppt_flow"
     flow_task = _load_flow_task(task)
     if flow_task is None or not flow_ws.is_dir():
@@ -221,7 +231,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
             _write_workbench(task, workbench)
         except OSError:
             pass
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     revision_param = params.get("brief_revision")
     revision_required = any(key in params for key in ("brief", "question_answers", "outline", "content_pages"))
     if revision_required and revision_param is None:
@@ -238,7 +248,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "梳理内容中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if "content_pages" in params:
         from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import confirm_content
         try:
@@ -246,7 +256,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "生成中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if "question_answers" in params:
         if not isinstance(params["question_answers"], dict):
             raise RsiBadRequest("question_answers 必须是对象")
@@ -256,7 +266,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "梳理大纲中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if wait_reason == "brief_questions":
         raise RsiBadRequest("请先确认全部问题")
     raise RsiBadRequest("当前没有可确认的问卷、大纲或内容")
@@ -405,17 +415,33 @@ def _resolve_flow_deck(task: Any) -> Path | None:
     return None
 
 
+def _native_host_status(workspace: Path) -> str:
+    try:
+        return str(json.loads((workspace / "native_host_state.json").read_text(encoding="utf-8"))["status"])
+    except (OSError, ValueError, KeyError):
+        return "pending"
+
+
 def _publish_flow_deck(task: Any, source: Path, artifact_id: str = "art_v0") -> Path:
     """Copy live ppt_flow deck into the HTTP-facing artifacts tree."""
     dest = Path(task.run_dir).expanduser() / "artifacts" / artifact_id / "deck.pptx"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    native = source.with_suffix("") / "native-evidence"
     if (
         dest.is_file()
         and dest.stat().st_size == source.stat().st_size
         and dest.stat().st_mtime >= source.stat().st_mtime
     ):
+        if native.is_dir():
+            shutil.copytree(native, dest.with_suffix("") / "native-evidence", dirs_exist_ok=True)
         return dest
     shutil.copy2(source, dest)
+    if native.is_dir():
+        shutil.copytree(native, dest.with_suffix("") / "native-evidence", dirs_exist_ok=True)
+    metadata = source.with_suffix("") / "native.json"
+    if metadata.is_file():
+        dest.with_suffix("").mkdir(exist_ok=True)
+        shutil.copyfile(metadata, dest.with_suffix("") / "native.json")
     return dest
 
 
@@ -555,9 +581,10 @@ def _merge_live_flow_evaluation(task: Any, workbench: dict[str, Any]) -> dict[st
     return merged
 
 
-def _flow_version_entries(task: Any) -> list[dict[str, Any]]:
+def _flow_version_entries(task: Any, flow: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Collect ordered ppt-vN entries from flow task.json + artifacts directory."""
-    flow = _load_flow_task(task) or {}
+    if flow is None:
+        flow = _load_flow_task(task) or {}
     flow_ws = Path(task.run_dir).expanduser() / "ppt_flow"
     versions_meta = flow.get("versions") if isinstance(flow.get("versions"), dict) else {}
     by_num: dict[int, dict[str, Any]] = {}
@@ -618,6 +645,32 @@ def _flow_version_entries(task: Any) -> list[dict[str, Any]]:
             _register(ppt_id, {"artifact": current})
 
     return [by_num[key] for key in sorted(by_num)]
+
+
+def _scored_flow_versions(task: Any, flow: dict[str, Any]) -> list[dict[str, Any]]:
+    """Attribute each usable deck's score to that version alone."""
+    entries = _flow_version_entries(task, flow)
+    for entry in entries:
+        score = entry["score"]
+        if not _is_version_score(score):
+            report = _evaluation_report_for_artifact(task, entry["artifact_id"])
+            score = _evaluation_summary_from_report(report)["total_score"] if report else None
+        entry["score"] = score if _is_version_score(score) else None
+    return entries
+
+
+def _is_version_score(score: Any) -> bool:
+    return isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(score)
+
+
+def _preferred_flow_version(entries: list[dict[str, Any]], flow: dict[str, Any]) -> dict[str, Any] | None:
+    """Choose the highest scored available version, keeping the earlier one on ties."""
+    scored = (item for item in entries if item["score"] is not None)
+    best = max(scored, key=lambda item: item["score"], default=None)
+    if best is not None or not entries:
+        return best
+    current = flow.get("current_artifact") or {}
+    return next((item for item in entries if item["ppt_id"] == current.get("artifact_id")), entries[-1])
 
 
 def _deck_for_artifact(task: Any, workbench: dict[str, Any], artifact_id: str) -> Path | None:
@@ -752,7 +805,8 @@ def _evaluation_summary_for_artifact(
 
 def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
     """Publish every ppt-vN deck as art_vN and expose V0/V1/V2… version tabs."""
-    entries = _flow_version_entries(task)
+    flow = _load_flow_task(task) or {}
+    entries = _scored_flow_versions(task, flow)
     if not entries:
         # Keep prior mid-flight single-draft merge behavior when flow has one live file only.
         live = _resolve_flow_deck(task)
@@ -777,7 +831,6 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
             pass
         return merged
 
-    flow = _load_flow_task(task) or {}
     version_rows: list[dict[str, Any]] = []
     published: dict[str, Path] = {}
     for entry in entries:
@@ -786,12 +839,9 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
         summary = _evaluation_summary_for_artifact(task, workbench, entry["artifact_id"])
         # 分数只认本版本自己的评估：flow.versions 元数据或本版 evaluation_report。
         # 未评估版本保持 score=None，前端显示「—」，避免借用上一版分数。
-        score = entry["score"] if isinstance(entry.get("score"), (int, float)) else None
-        if score is None and isinstance(summary, dict) and isinstance(summary.get("total_score"), (int, float)):
-            score = summary.get("total_score")
-        elif score is not None and summary is None:
-            # 元数据已有总分但报告尚未落盘：只展示总分，分项留空。
-            summary = {"total_score": score}
+        score = entry["score"]
+        if score is not None:
+            summary = {**(summary or {}), "total_score": score}
         version_rows.append(
             {
                 "version": entry["version"],
@@ -802,18 +852,8 @@ def _sync_flow_versions(task: Any, workbench: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    # Prefer best_artifact when available, else current / latest.
-    preferred = None
-    for key in ("best_artifact", "current_artifact"):
-        art = flow.get(key)
-        if isinstance(art, dict):
-            ppt_id = str(art.get("artifact_id") or "").strip()
-            match = re.fullmatch(r"ppt-v(\d+)", ppt_id, flags=re.IGNORECASE)
-            if match:
-                preferred = f"art_v{match.group(1)}"
-                break
-    if preferred is None or preferred not in published:
-        preferred = version_rows[-1]["artifact_id"]
+    preferred_version = _preferred_flow_version(entries, flow)
+    preferred = preferred_version["artifact_id"] if preferred_version else version_rows[-1]["artifact_id"]
 
     active_deck = published[preferred]
     preferred_summary = next(

@@ -126,7 +126,10 @@ class RsiTaskStore:
 
     # -- 状态机 --
 
-    def update_status(self, task_id: str, from_states: list[str], to_state: str, cause: str = "") -> RsiTask:
+    def update_status(
+        self, task_id: str, from_states: list[str], to_state: str, cause: str = "",
+        *, stop_state: str | None = None,
+    ) -> RsiTask:
         """状态机唯一入口（内部 v3 §4.1）。
 
         - ``from_states`` 约束合法迁移；当前状态不在其中 → ``TASK_STATE_CONFLICT``。
@@ -141,10 +144,19 @@ class RsiTaskStore:
                     f"任务 {task_id} 状态 {old} 不允许迁移到 {to_state}（允许来源: {sorted(from_states)}）"
                 )
             allowed = _STATUS_TRANSITIONS.get(TaskStatus(old), frozenset())
-            if to_state not in allowed:
+            presentation_stop = current.artifact_type == "PRESENTATION" and (
+                (old == to_state == TaskStatus.RUNNING.value and stop_state == "stopping")
+                or (old in {TaskStatus.CREATED.value, TaskStatus.PAUSED.value}
+                    and to_state == TaskStatus.PAUSED.value and stop_state == "stopped")
+            )
+            if to_state not in allowed and not presentation_stop:
                 raise RsiTaskStateConflict(f"任务 {task_id} 状态 {old} 不允许迁移到 {to_state}")
             payload = current.to_dict()
             payload["status"] = to_state
+            if stop_state is not None:
+                payload["stop_state"] = stop_state
+            elif old != to_state:
+                payload.pop("stop_state", None)
             payload["updated_at"] = utcnow_iso()
             if cause:
                 history = payload.setdefault("status_history", [])

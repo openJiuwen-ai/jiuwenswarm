@@ -53,6 +53,8 @@ interface WorkbenchState {
   evaluation: PptEvaluationSummary | null;
   openIssueCount: number;
   renderStatus: PptRenderStatus;
+  pptBackend: 'html' | 'relay_native';
+  hostStatus: string | null;
   downloadUrl: string | null;
   briefQuestion: string | null;
   briefRevision: number;
@@ -131,6 +133,8 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         evaluation: payload.evaluation_summary,
         openIssueCount: payload.open_issue_count,
         renderStatus: payload.render_status,
+        pptBackend: payload.ppt_backend ?? 'html',
+        hostStatus: payload.host_status ?? null,
         downloadUrl: payload.download_url ?? null,
         briefQuestion: payload.brief_question?.trim() || null,
         briefRevision: payload.brief_revision ?? 0,
@@ -191,6 +195,8 @@ const initialState: WorkbenchState = {
   evaluation: null,
   openIssueCount: 0,
   renderStatus: 'pending',
+  pptBackend: 'html',
+  hostStatus: null,
   downloadUrl: null,
   briefQuestion: null,
   briefRevision: 0,
@@ -302,12 +308,14 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   const insightPending = useMemo(
     () =>
       task.status === 'RUNNING' &&
+      !task.stop_state &&
       !briefWaiting &&
       !state.waitReason &&
       !state.brief &&
       state.briefQuestions.length === 0,
-    [briefWaiting, state.brief, state.briefQuestions.length, state.waitReason, task.status],
+    [briefWaiting, state.brief, state.briefQuestions.length, state.waitReason, task.status, task.stop_state],
   );
+  const suspended = Boolean(task.stop_state) || task.status === 'TERMINATED' || task.status === 'FAILED';
 
   const reached = useMemo(
     () => serverStep({
@@ -342,7 +350,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
 
   // 优化过程中轮询 workbench；意图洞察等待问卷时加快刷新。
   useEffect(() => {
-    if (task.status !== 'RUNNING') return;
+    if (task.status !== 'RUNNING' || suspended) return;
     let cancelled = false;
     let timer = 0;
     const intervalMs = insightPending || preparing ? 2000 : 4000;
@@ -359,7 +367,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [insightPending, preparing, refresh, task.status, task.task_id]);
+  }, [insightPending, preparing, refresh, suspended, task.status, task.task_id]);
 
   const onRenderEvent = useCallback(
     (event: { task_id: string; artifact_id?: string; status: PptRenderStatus }) => {
@@ -502,7 +510,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
   // 生成中保持「幻灯片渲染中」。download_url 在文件落盘前也会返回，不能提前预览。
   const showRealPptx = Boolean(pptxUrl) && state.renderStatus === 'ready';
   const guided = shown !== 'optimize';
-  const preparingShown = !reviewing && preparing;
+  const preparingShown = !suspended && !reviewing && preparing;
   const shownWait = shown === 'content' ? 'content' : shown === 'outline' ? 'outline' : 'brief_questions';
   // 问卷、大纲、内容阶段不展示空顶栏；进入优化后再显示分数和页码。
   const showWorkbenchMeta =
@@ -536,6 +544,11 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
 
   return (
     <div className="rsi-ppt-workbench" data-testid="rsi-ppt-workbench">
+      {state.pptBackend === 'relay_native' ? (
+        <div className="rsi-ppt-workbench__meta" role="status">
+          Relay 原生 PPT · {({ connecting: '连接中', connected: '已连接', idle: '会话已释放', failed: '连接或执行失败', pending: '等待连接' } as Record<string, string>)[state.hostStatus ?? 'pending'] ?? '等待连接'}
+        </div>
+      ) : null}
       {showWorkbenchMeta ? (
         <div className="rsi-ppt-workbench__meta">
           <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>
@@ -626,9 +639,9 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
               outline={state.outline}
               contentPages={state.contentPages}
               waitReason={reviewing ? shownWait : (insightPending || step === 'brief' ? 'brief_questions' : state.waitReason)}
-              insightPending={!reviewing && (insightPending || (step === 'brief' && state.waitReason !== 'brief_questions'))}
+              insightPending={!suspended && !reviewing && (insightPending || (step === 'brief' && state.waitReason !== 'brief_questions'))}
               stageThought={reviewing ? null : state.stageThought}
-              readOnly={reviewing}
+              readOnly={reviewing || suspended}
               savedAnswers={state.briefAnswers}
               requirement={state.requirement || task.config.optimization_instruction}
               onQuestionsSubmit={(answers, revision) => void handleBriefSubmit(revision, answers)}
@@ -653,6 +666,7 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
                 total={state.slides.length}
                 versionLabel={activeVersion?.label ?? activeVersion?.version ?? ''}
                 renderStatus={state.renderStatus}
+                suspended={suspended}
                 pptxUrl={pptxUrl}
                 pptxTitle={pptxTitle}
                 pptxArtifactId={task.task_id}

@@ -22,6 +22,7 @@ for (const name of [
   'RsiResultSummary',
   'RsiCanvasArea',
   'ConfigInfoDialog',
+  'PptAnalysisDialog',
   'RsiArtifactDetailDialog',
 ]) {
   mocks[`./${name}`] = `export const ${name} = () => null;`;

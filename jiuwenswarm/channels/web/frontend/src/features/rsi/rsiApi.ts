@@ -326,6 +326,8 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
     scenario: normalizeRsiScenario(raw.scenario),
     artifact_type: normalizeRsiArtifactType(raw.artifact_type),
     status: normalizeRsiStatus(raw.status),
+    stop_state: raw.stop_state === 'stopping' || raw.stop_state === 'stopped' ? raw.stop_state : null,
+    runtime_seconds: asNullableNumber(raw.runtime_seconds),
     config: {
       model: {
         optimizer: asString(model.optimizer),
@@ -337,6 +339,7 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
       optimization_instruction: asNullableString(config.optimization_instruction),
       artifact_path: asNullableString(config.artifact_path),
       template_path: asNullableString(config.template_path),
+      ppt_backend: config.ppt_backend === 'relay_native' ? 'relay_native' : 'html',
       materials_path: asNullableString(config.materials_path),
       web_proxy_configured: config.web_proxy_configured === true,
     },
@@ -347,6 +350,12 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
     created_at: asNullableString(raw.created_at),
     updated_at: asNullableString(raw.updated_at),
   };
+}
+
+function normalizePptAnalysis(value: unknown): RsiReportGetResult['presentation_analysis'] {
+  const analysis = asRecord(value);
+  if (analysis?.schema_version !== 1 || !Array.isArray(analysis.stages)) return undefined;
+  return analysis as unknown as RsiReportGetResult['presentation_analysis'];
 }
 
 function normalizeReport(value: unknown): RsiReportGetResult | null {
@@ -369,6 +378,7 @@ function normalizeReport(value: unknown): RsiReportGetResult | null {
     best_artifact: bestArtifact,
     report_summary: asString(raw.report_summary ?? raw.summary),
     markdown: asNullableString(raw.markdown),
+    presentation_analysis: normalizePptAnalysis(raw.presentation_analysis),
   };
 }
 
@@ -419,6 +429,8 @@ export function normalizeRsiStatusChangedPayload(value: unknown): RsiTrainingSta
     old_status: from != null ? normalizeRsiStatus(from) : undefined,
     new_status: normalizeRsiStatus(raw?.status ?? raw?.new_status),
     failure_reason: asNullableString(raw?.failure_reason),
+    stop_state: raw?.stop_state === 'stopping' || raw?.stop_state === 'stopped'
+      ? raw.stop_state : raw?.stop_state === null ? null : undefined,
   };
 }
 
@@ -632,6 +644,9 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
   if (params.artifact_path?.trim()) wire.artifact_path = params.artifact_path;
   if (params.scenario === 'ARTIFACT' && params.template_path?.trim()) {
     wire.template_path = params.template_path.trim();
+  }
+  if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION' && params.ppt_backend) {
+    wire.ppt_backend = params.ppt_backend;
   }
   if (params.scenario === 'ARTIFACT' && params.materials_path?.trim()) {
     wire.materials_path = params.materials_path.trim();

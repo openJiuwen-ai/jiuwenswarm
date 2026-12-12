@@ -66,6 +66,8 @@ class RsiWorker:
         self.artifact_service = artifact_service
         self._push_callbacks = push_callbacks or {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
+        # Relay credentials travel in memory until the execution coroutine takes the task.
+        self._queued_models: dict[str, dict[str, Any]] = {}
         self._running_task_id: str | None = None
         self._run_task: asyncio.Task[Any] | None = None
         self._last_enqueued: str | None = None
@@ -103,6 +105,7 @@ class RsiWorker:
         the registration without implicitly cancelling an asyncio.wait child.
         """
         self._closed = True
+        self._queued_models.clear()
         tasks = {self._run_task, *self._execution_tasks.values(),
                  *self._execution_runners.values(), *self._control_tasks.values(),
                  *self._winding_down}
@@ -111,20 +114,24 @@ class RsiWorker:
             running_ids.add(self._running_task_id)
         tasks.discard(None)
         for task in tasks:
-            if not task.done():
+            if not task.done() and not task.cancelling():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         # A runner cancelled before its first scheduling turn never enters
         # _execute_task's cancellation handler.
         for task_id in running_ids:
             if self.store.get(task_id).status == TaskStatus.RUNNING.value:
-                self._mark_terminated(task_id)
+                task = self.store.get(task_id)
+                if task.artifact_type == "PRESENTATION":
+                    self._finish_presentation_stop(task_id)
+                else:
+                    self._mark_terminated(task_id)
 
     def _require_open(self) -> None:
         if self._closed:
             raise RsiNotReady("RSI worker is closed")
 
-    def enqueue(self, task_id: str) -> str:
+    def enqueue(self, task_id: str, *, model: dict[str, Any] | None = None) -> str:
         """入队（内部 v3 §4.2 语义）。返回 QUEUED。
 
         - 单一路径：任何非 PAUSED / 非 QUEUED 任务统一 CREATED→QUEUED 并入队；
@@ -145,6 +152,8 @@ class RsiWorker:
             cause="enqueue",
         )
         self._last_enqueued = task_id
+        if model is not None:
+            self._queued_models[task_id] = model
         self._queue.put_nowait(task_id)
         self._ensure_runner()
         return TaskStatus.QUEUED.value
@@ -157,6 +166,8 @@ class RsiWorker:
         task = self.store.get(task_id)
         adapter = self._adapter_for(task.scenario, task.artifact_type)
         if mode == "pause":
+            if task.artifact_type == "PRESENTATION":
+                return self._stop_presentation(task)
             if task.scenario == "ARTIFACT" and (
                 adapter is None or not bool(getattr(adapter, "supports_pause", False))
             ):
@@ -175,6 +186,8 @@ class RsiWorker:
             self._release_slot(task_id)
             return task.status
         if mode == "terminate":
+            if task.stop_state == "stopping":
+                self._conflict(task_id, "任务正在停止")
             if task.status not in {
                 TaskStatus.CREATED.value,
                 TaskStatus.RUNNING.value,
@@ -210,7 +223,37 @@ class RsiWorker:
             return result.status
         self._conflict(task_id, f"未知 mode: {mode}")
 
-    def resume(self, task_id: str, fingerprint_check: bool = True) -> str:
+    def _stop_presentation(self, task: Any) -> str:
+        self._require_open()
+        if task.stop_state in {"stopping", "stopped"}:
+            return task.status
+        if task.status not in {"CREATED", "QUEUED", "RUNNING", "PAUSED"}:
+            self._conflict(task.task_id, f"状态 {task.status} 不可停止")
+        if task.status == TaskStatus.QUEUED.value:
+            self._dequeue_locked(task.task_id)
+        if task.status != TaskStatus.RUNNING.value:
+            return self.store.update_status(
+                task.task_id, [task.status], TaskStatus.PAUSED.value,
+                cause="presentation.stop", stop_state="stopped",
+            ).status
+        self.store.update_status(
+            task.task_id, [task.status], task.status,
+            cause="presentation.stop_requested", stop_state="stopping",
+        )
+        runner = self._execution_runners.get(task.task_id)
+        if runner is not None and not runner.done():
+            runner.cancel()
+        return task.status
+
+    def _finish_presentation_stop(self, task_id: str) -> None:
+        task = self.store.get(task_id)
+        if task.status == TaskStatus.RUNNING.value:
+            self.store.update_status(
+                task_id, [task.status], TaskStatus.PAUSED.value,
+                cause="presentation.stop", stop_state="stopped",
+            )
+
+    def resume(self, task_id: str, fingerprint_check: bool = True, *, model: dict[str, Any] | None = None) -> str:
         """``resume``：校验 + 入队，材料与引擎 fingerprint 由执行路径确认。
 
         暂停来源决定恢复后的执行方式（``run`` vs Provider ``resume``）：
@@ -221,6 +264,8 @@ class RsiWorker:
         """
         self._require_open()
         task = self.store.get(task_id)
+        if task.artifact_type == "PRESENTATION" and task.status == TaskStatus.QUEUED.value:
+            return task.status
         if task.status != TaskStatus.PAUSED.value:
             self._conflict(task_id, "仅 PAUSED 可 resume")
 
@@ -244,6 +289,8 @@ class RsiWorker:
         # 排队暂停且 Provider 不支持 resume（如 paper 桩实现）→ 不标记 resume，
         # 执行路径按全新 run() 处理，避免卡在 Provider.resume() 上。
         self._last_enqueued = task_id
+        if model is not None:
+            self._queued_models[task_id] = model
         self._queue.put_nowait(task_id)
         self._ensure_runner()
         return TaskStatus.QUEUED.value
@@ -267,8 +314,11 @@ class RsiWorker:
             self._run_task = None
 
     async def _run_loop(self) -> None:
+        from jiuwenswarm.agents.harness.common.rsi.model_resolver import bind_rsi_task_model
+
         while True:
             task_id = await self._queue.get()
+            model = self._queued_models.pop(task_id, None)
             self._running_task_id = task_id
             try:
                 self.store.update_status(
@@ -281,13 +331,15 @@ class RsiWorker:
                 self._resume_task_ids.discard(task_id)
                 generation = self._execution_generations.get(task_id, 0) + 1
                 self._execution_generations[task_id] = generation
-                exec_task = asyncio.create_task(
-                    self._run_until_slot_free(
-                        task_id,
-                        resume=resume,
-                        generation=generation,
+                with bind_rsi_task_model(model):
+                    exec_task = asyncio.create_task(
+                        self._run_until_slot_free(
+                            task_id,
+                            resume=resume,
+                            generation=generation,
+                        )
                     )
-                )
+                model = None
                 self._execution_tasks[task_id] = exec_task
                 await exec_task
             except Exception:  # noqa: BLE001 - 单任务状态冲突/异常不拖垮 worker
@@ -320,8 +372,10 @@ class RsiWorker:
             self._execute_task(task_id, resume=resume, generation=generation)
         )
         self._execution_runners[task_id] = runner
+        stop_requested = self.store.get(task_id).stop_state == "stopping"
         if (
             task_id in self._termination_requested
+            or stop_requested
             or self.store.get(task_id).status != TaskStatus.RUNNING.value
         ):
             # A terminate request may arrive after worker.start but before the
@@ -348,8 +402,11 @@ class RsiWorker:
                 if (
                     task_id not in self._termination_requested
                     and self.store.get(task_id).status != TaskStatus.TERMINATED.value
+                    and self.store.get(task_id).stop_state != "stopping"
                 ):
                     raise
+            if self.store.get(task_id).stop_state == "stopping":
+                self._finish_presentation_stop(task_id)
             return
         # 后台收尾：留住引用，否则事件循环可能把这个 Task 回收掉。
         self._winding_down.add(runner)
@@ -477,12 +534,19 @@ class RsiWorker:
     def _is_current_execution(self, task_id: str, generation: int) -> bool:
         """Reject stale results from an execution superseded by resume."""
 
-        return self._execution_generations.get(task_id) == generation
+        return (
+            self._execution_generations.get(task_id) == generation
+            and self.store.get(task_id).stop_state != "stopping"
+        )
 
     def _mark_terminated(self, task_id: str) -> None:
         """将运行中的任务落到 TERMINATED（冲突时由其它控制路径持有终态）。"""
         try:
-            current = self.store.get(task_id).status
+            task = self.store.get(task_id)
+            current = task.status
+            if self._closed and task.artifact_type == "PRESENTATION" and current == TaskStatus.RUNNING.value:
+                self._finish_presentation_stop(task_id)
+                return
             if current == TaskStatus.TERMINATED.value:
                 return
             if current in {
@@ -922,6 +986,7 @@ class RsiWorker:
 
     def _dequeue_locked(self, task_id: str) -> None:
         """排队中出队：从队列移除该 task（保持其余顺序）。"""
+        self._queued_models.pop(task_id, None)
         remaining: list[str] = []
         while not self._queue.empty():
             try:

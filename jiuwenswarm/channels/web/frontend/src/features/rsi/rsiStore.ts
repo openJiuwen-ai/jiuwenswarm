@@ -62,7 +62,12 @@ interface RsiState {
   // 本地状态变更（创建后插入列表、删除后移除、状态切换后更新）
   upsertListItem: (item: RsiTaskListItem) => void;
   removeListItem: (taskId: string) => void;
-  patchTaskStatus: (taskId: string, status: RsiTaskStatus, failureReason?: string | null) => void;
+  patchTaskStatus: (
+    taskId: string,
+    status: RsiTaskStatus,
+    failureReason?: string | null,
+    stopState?: RsiTaskGetResult['stop_state'],
+  ) => void;
   markTaskInstalled: (taskId: string) => void;
 
   // 推送事件归并
@@ -193,7 +198,7 @@ export const useRsiStore = create<RsiState>((set, get) => ({
     }));
   },
 
-  patchTaskStatus: (taskId, status, failureReason) => {
+  patchTaskStatus: (taskId, status, failureReason, stopState) => {
     set((state) => {
       const list = state.list.map((t) => (t.task_id === taskId ? { ...t, status, running: status === 'RUNNING' } : t));
       const cur = state.detail[taskId];
@@ -206,6 +211,7 @@ export const useRsiStore = create<RsiState>((set, get) => ({
                 ? {
                     ...cur.task,
                     status,
+                    ...(stopState !== undefined ? { stop_state: stopState } : {}),
                     ...(failureReason !== undefined ? { failure_reason: failureReason } : {}),
                   }
                 : cur.task,
@@ -217,10 +223,11 @@ export const useRsiStore = create<RsiState>((set, get) => ({
   },
 
   applyStatusChanged: (payload) => {
-    get().patchTaskStatus(payload.task_id, payload.status, payload.failure_reason);
+    get().patchTaskStatus(payload.task_id, payload.status, payload.failure_reason, payload.stop_state);
     if (
       get().selectedTaskId === payload.task_id &&
-      (payload.status === 'COMPLETED' || payload.status === 'FAILED' || payload.status === 'TERMINATED')
+      (payload.status === 'COMPLETED' || payload.status === 'FAILED' || payload.status === 'TERMINATED'
+        || (payload.status === 'PAUSED' && get().detail[payload.task_id]?.task?.artifact_type === 'PRESENTATION'))
     ) {
       void get().refreshDetail(payload.task_id);
     }

@@ -8,6 +8,7 @@ need a live AgentServer object reference.
 from __future__ import annotations
 
 import html
+import hashlib
 import json
 import logging
 import re
@@ -41,6 +42,21 @@ def register_ppt_rsi_http_routes(app: FastAPI, channel: Any) -> None:
 
 def _slide_image(task_id: str, artifact_id: str, index: int) -> Response:
     try:
+        try:
+            deck = _locate_deck(task_id, artifact_id)
+        except FileNotFoundError:
+            deck = None
+        evidence = deck.with_suffix("") / "native-evidence" if deck else None
+        if evidence is not None and evidence.is_dir():
+            manifest = json.loads((evidence / "manifest.json").read_text(encoding="utf-8"))
+            if index < 0 or index >= manifest["slide_count"]:
+                raise FileNotFoundError("invalid slide index")
+            if manifest["sha256"] != hashlib.sha256(deck.read_bytes()).hexdigest():
+                raise ValueError("native preview does not match saved PPTX")
+            image = (evidence / f"slide_{index + 1:02d}.png").read_bytes()
+            return Response(content=image, media_type="image/png", headers={"Cache-Control": "private, max-age=60"})
+        if deck is not None and (deck.with_suffix("") / "native.json").is_file():
+            raise FileNotFoundError("native preview is not ready")
         title = _slide_title(task_id, artifact_id, index)
         body = _placeholder_svg(title, index)
         return Response(

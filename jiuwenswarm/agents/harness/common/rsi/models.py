@@ -121,6 +121,7 @@ class RsiTask:
     run_dir: str = ""
     updated_at: str | None = None
     status_history: list[dict[str, Any]] = field(default_factory=list)
+    stop_state: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -128,6 +129,8 @@ class RsiTask:
         # snapshots.  Older persisted task files remain readable via
         # ``from_dict``, but new serialization omits the field.
         payload.pop("search_width", None)
+        if self.stop_state is None:
+            payload.pop("stop_state", None)
         return payload
 
     @classmethod
@@ -149,6 +152,7 @@ class RsiTask:
             "run_dir",
             "updated_at",
             "status_history",
+            "stop_state",
         }
         return cls(**{k: v for k, v in data.items() if k in known})
 
@@ -176,6 +180,8 @@ class RsiTask:
             "model": {
                 "optimizer": (self.model_refs or {}).get("optimizer"),
                 "tester": (self.model_refs or {}).get("tester"),
+                **({"optimizer_source": self.model_refs["optimizer_source"]}
+                   if (self.model_refs or {}).get("optimizer_source") else {}),
             },
             "input_file": self.input_file,
             "max_iterations": self.max_iterations,
@@ -183,6 +189,7 @@ class RsiTask:
             "optimization_instruction": self.optimization_instruction,
             "artifact_path": self.artifact_path,
             "template_path": (self.config or {}).get("template_path"),
+            "ppt_backend": (self.config or {}).get("ppt_backend", "html"),
             "materials_path": (self.config or {}).get("materials_path"),
             # The URL may contain proxy credentials.  Return only whether a
             # task-scoped proxy was configured.
@@ -200,6 +207,8 @@ class RsiTask:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.stop_state is not None:
+            payload["stop_state"] = self.stop_state
         if usage is not None:
             payload["usage"] = usage
         if self.status == TaskStatus.FAILED.value:

@@ -387,6 +387,11 @@ class ArtifactEngineAdapter:
         if web_proxy and self.artifact_type == "PAPER":
             kwargs["web_proxy"] = web_proxy
         if self.artifact_type == "PRESENTATION":
+            backend = str(task.config.get("ppt_backend") or "html")
+            if "ppt_backend" in request_fields:
+                kwargs["ppt_backend"] = backend
+            elif backend != "html":
+                raise RsiBadRequest("当前 agent-core 不支持原生 PPT 后端，请更新 ppt-rsi 分支")
             from jiuwenswarm.server.rsi.ppt_brief import resolve_ppt_asset
 
             session_id = str(task.config.get("rsi_session_id") or "").strip()
@@ -478,6 +483,12 @@ class ArtifactEngineAdapter:
     def read_state(self, task_id: str) -> Any:
         self._register_program_run_dir(task_id)
         return self.provider.read_state(task_id)
+
+    def read_analysis(self, task_id: str) -> dict | None:
+        reader = getattr(self.provider, "read_analysis", None)
+        if self.artifact_type == "PRESENTATION" and callable(reader):
+            return reader(task_id)
+        return None
 
     def read_report(self, task_id: str) -> Any:
         self._register_program_run_dir(task_id)
