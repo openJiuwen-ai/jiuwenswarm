@@ -164,14 +164,22 @@ def register_workspace_web_methods(channel: Any, *, agent_client: Any) -> None:
     """Register workspace.* WebChannel methods (HTTP mapped routes + WS)."""
     from jiuwenswarm.common.schema.message import ReqMethod
 
-    try:
-        from jiuwenswarm.server.runtime.workspace.usage_reconciler import (
-            start_usage_reconciler,
-        )
+    # 工作空间统计由看得见工作空间存储的一侧执行：企业版是 AgentServer
+    # （网关进程不挂工作空间存储，量到的是本地空根，还会把库内用量
+    # 覆盖成 0）；个人版单进程部署时网关即本进程，照常启动。
+    if not is_enterprise():
+        try:
+            from jiuwenswarm.server.runtime.workspace.usage_reconciler import (
+                start_usage_reconciler,
+            )
 
-        start_usage_reconciler()
-    except Exception:  # noqa: BLE001
-        logger.debug("[workspace] usage reconciler start skipped", exc_info=True)
+            start_usage_reconciler()
+        except Exception:  # noqa: BLE001
+            logger.debug("[workspace] usage reconciler start skipped", exc_info=True)
+    else:
+        logger.info(
+            "[workspace] enterprise gateway skips usage reconciler (owned by AgentServer)"
+        )
 
     def _resolve_ac() -> Any:
         if callable(agent_client):
