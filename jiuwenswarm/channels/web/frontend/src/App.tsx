@@ -168,6 +168,7 @@ import {
   MediaItem,
   type ChatInputProvenance,
   type ChatSendOptions,
+  type SubmittedComposerDraft,
   UserAnswer,
   ModelEntry,
   type MessageForkPoint,
@@ -473,9 +474,25 @@ function clearTeamRuntimeState(sessionId: string): void {
   sessionStore.setTeamHumanShareCommands(sessionId, []);
 }
 
-// An unsent message goes back into the composer, which shows it only when told.
-function restoreUnsentInput(sessionId: string, content: string): void {
-  useChatStore.getState().setInputValue(sessionId, content);
+function restoreUnsentInput(sessionId: string, content: string, draft?: SubmittedComposerDraft): void {
+  const store = useChatStore.getState();
+  // A delayed rejection may arrive after the user has started their next draft.
+  if (!store.canRestoreInputDraft(sessionId)) return;
+  // An IME can own the editor before its first input event reaches the store.
+  const beforeRestore = new CustomEvent('chat-input-before-restore', {
+    cancelable: true, detail: { sessionId, retry: () => restoreUnsentInput(sessionId, content, draft) },
+  });
+  window.dispatchEvent(beforeRestore);
+  if (beforeRestore.defaultPrevented) return;
+  if (draft?.selectedSkills.length) {
+    for (const skill of draft.selectedSkills) useSessionStore.getState().addSelectedSkill(sessionId, skill);
+    store.setInputValue(sessionId, draft.text, draft.skillPositions);
+    window.dispatchEvent(new CustomEvent('chat-input-sync', {
+      detail: { sessionId, value: draft.text, skillPositions: draft.skillPositions },
+    }));
+    return;
+  }
+  store.setInputValue(sessionId, content);
   window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId, value: content } }));
 }
 
@@ -4345,6 +4362,7 @@ function AppContent({
     content: string,
     mediaItems?: MediaItem[],
     options?: ChatSendOptions | ChatInputProvenance,
+    submittedDraft?: SubmittedComposerDraft,
   ) => {
     const currentSessionId = sessionIdRef.current;
     if (!currentSessionId) return;
@@ -4354,7 +4372,8 @@ function AppContent({
       await sendMessage(content, currentSessionId, mediaItems, options);
       return;
     }
-    const provenance = options && !('queuedTaskId' in options) ? options : undefined;
+    const sendOptions = submittedDraft ? { submittedDraft } : undefined;
+    const provenance = options && 'input_origin' in options ? options : undefined;
     const isDesignLanding = !isEnterprise() && route.kind === 'chat-new' && currentSessionId === NEW_CONVERSATION_ID
       && useWorkspaceStore.getState().workMode === 'design';
     if (currentSessionId === NEW_CONVERSATION_ID) {
@@ -4480,6 +4499,8 @@ function AppContent({
             persist_session: created.persist_session,
           },
         );
+        // The first editor submission was cleared on click. A draft here was entered while creating the session.
+        if (submittedDraft) moveConversationDraft(NEW_CONVERSATION_ID, newSid);
         // 迁移 'new' 会话的已选技能到新会话
         const pendingSkills = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.selectedSkills ?? [];
         pendingSkills.forEach((skill) => useSessionStore.getState().addSelectedSkill(newSid, skill));
@@ -4595,9 +4616,9 @@ function AppContent({
           queueOrAddGoalObjectiveMessage(newSid, messageContent);
           setGoalObjective(newSid, messageContent);
         } else {
-          chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+          chatSent = await sendMessage(messageContent, newSid, mediaItems, sendOptions, provenance);
           if (chatSent !== true) {
-            restoreUnsentInput(newSid, messageContent);
+            restoreUnsentInput(newSid, messageContent, submittedDraft);
           }
         }
         newConversationPreviousSessionRef.current = null;
@@ -4609,7 +4630,7 @@ function AppContent({
         }
         useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
         useChatStore.getState().setThinking(NEW_CONVERSATION_ID, false);
-        restoreUnsentInput(NEW_CONVERSATION_ID, content);
+        restoreUnsentInput(NEW_CONVERSATION_ID, content, submittedDraft);
         console.error('Failed to create conversation:', error);
         const quotaHit = isWorkspaceQuotaError(error);
         const jevConfigRequired = (error as WebError | undefined)?.code === 'JEV_CONFIGURATION_REQUIRED';
@@ -4630,7 +4651,7 @@ function AppContent({
       return;
     }
     disposeInFlightHistoryHandles(currentSessionId);
-    const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+    const sent = await sendMessage(content, currentSessionId, mediaItems, sendOptions, provenance);
     if (sent === true) {
       const sessionState = useSessionStore.getState();
       const session =
@@ -4639,7 +4660,7 @@ function AppContent({
           : sessionState.sessions.find((item) => item.session_id === currentSessionId);
       await useWorkspaceStore.getState().refreshSessionWorkspace(session);
     } else {
-      restoreUnsentInput(currentSessionId, content);
+      restoreUnsentInput(currentSessionId, content, submittedDraft);
     }
     return sent === true ? currentSessionId : undefined;
   }, [composerPermissionProfile, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);

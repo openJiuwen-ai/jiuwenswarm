@@ -112,7 +112,8 @@ test('enterprise first send reports ordinary session creation through failure ev
   };
 
   const send = await callback('handleSendMessage', context);
-  const pending = send('ordinary enterprise chat');
+  const submittedDraft = { text: 'ordinary enterprise chat', skillPositions: [{ name: 'one', offset: 3 }], selectedSkills: ['one'] };
+  const pending = send('{{skill:one}}ordinary enterprise chat', undefined, undefined, submittedDraft);
   assert.deepEqual(progress, [true]);
   await send('duplicate');
   assert.equal(calls.ordinary.length, 1);
@@ -121,7 +122,7 @@ test('enterprise first send reports ordinary session creation through failure ev
   rejectCreation(new Error('session.create failed'));
   await pending;
   assert.deepEqual(progress, [true, false]);
-  assert.deepEqual(restored, [['new', 'ordinary enterprise chat']]);
+  assert.deepEqual(restored, [['new', '{{skill:one}}ordinary enterprise chat', submittedDraft]]);
   assert.equal(errors.length, 1);
   assert.equal(context.creatingSessionRef.current, false);
 });

@@ -13,6 +13,7 @@ export function loadCallback(path, name, bindings) {
   );
   let callback;
   function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.getText(source) === name) callback = node.getText(source);
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
       const initializer = node.initializer;
       if (

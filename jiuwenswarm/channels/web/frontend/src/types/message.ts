@@ -220,10 +220,15 @@ export interface Message {
   crossSession?: CrossSessionMessageMetadata;
 }
 
-/** Selected queued message sent by the existing non-interrupting send button. */
-export interface ChatSendOptions {
-  queuedTaskId: string;
+export interface SubmittedComposerDraft {
+  text: string;
+  skillPositions: { name: string; offset: number }[];
+  selectedSkills: string[];
 }
+
+export type ChatSendOptions =
+  | { queuedTaskId: string; submittedDraft?: never }
+  | { queuedTaskId?: never; submittedDraft: SubmittedComposerDraft };
 
 export interface MessageForkPoint {
   messageId: string;

@@ -37,7 +37,7 @@ test('a ready design model config does not report and lets the draft clear', asy
 test('the landing composer clears only after the model check passes', () => {
   const source = fs.readFileSync(new URL('../src/components/ChatPanel/InputArea.tsx', import.meta.url), 'utf8');
   const gate = source.indexOf('await designLandingModelProblem()');
-  const clear = source.indexOf("setInputValue(sid, '')");
+  const clear = source.indexOf("setInputValue(sid, '', [])");
   assert.ok(gate > 0 && clear > gate);
   assert.match(source.slice(gate, clear), /if \(modelProblem\) return/);
 });
