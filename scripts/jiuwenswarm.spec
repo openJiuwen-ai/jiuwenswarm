@@ -249,6 +249,11 @@ for _relative in (
         str(Path(project_root, "jiuwenswarm", _relative)),
         str(Path("jiuwenswarm", _relative).parent),
     ))
+# Project A2UI Catalog fragments and examples live outside the shared resources tree.
+datas += collect_resources_data_files(
+    os.path.join(project_root, "jiuwenswarm", "server", "runtime", "resources", "a2ui"),
+    "jiuwenswarm/server/runtime/resources/a2ui",
+)
 datas += collect_data_files("jiuwenswarm.server.runtime.designer.skills", include_py_files=False)
 # Tool discovery parses these physical sources rather than importing PYZ modules.
 datas += collect_data_files(
