@@ -11375,8 +11375,8 @@ def test_bare_tool_name_keeps_non_mcp_names():
     assert _bare_tool_name("team.spawn_teammate") == "team.spawn_teammate"
 
 
-@pytest.fixture
-def saved_team_session(monkeypatch, tmp_path):
+@pytest.fixture(params=["team.work.normal", "team.code.normal"])
+def saved_team_session(monkeypatch, tmp_path, request):
     """A Team session whose metadata and binding both saved the configured ``glm-5``."""
     from jiuwenswarm.common import model_selection_store as common_selection_store
     from jiuwenswarm.server.runtime import team_binding_store
@@ -11410,6 +11410,9 @@ def saved_team_session(monkeypatch, tmp_path):
         "jiuwenswarm.server.runtime.model_routing_registry.ModelSelectionResolver.restore",
         lambda _self, value: value,
     )
+    mode = request.param
+    permission_reads = Mock(wraps=team_helpers.raw_metadata)
+    monkeypatch.setattr(team_helpers, "raw_metadata", permission_reads)
     built: list[dict] = []
 
     class _FakeManager(_InactiveTeamRuntimeManagerMixin):
@@ -11427,14 +11430,16 @@ def saved_team_session(monkeypatch, tmp_path):
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: _FakeManager())
 
     async def send(**params):
+        permission_reads.reset_mock()
         request = AgentRequest(
-            request_id="req", session_id=session_id, channel_id="web", params={"mode": "team", **params},
+            request_id="req", session_id=session_id, channel_id="web", params={"mode": mode, **params},
         )
         # A slash command ends the turn right after the Team spec was accepted.
         async for _ in team_helpers.process_team_message_stream(
             request, {"query": "/evolve_list demo-skill"}, object(),
         ):
             pass
+        permission_reads.assert_called_once_with(session_id)
         return built[-1]
 
     return SimpleNamespace(
