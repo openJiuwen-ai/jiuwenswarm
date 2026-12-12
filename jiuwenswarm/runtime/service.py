@@ -4519,7 +4519,7 @@ class AgentRuntime:
             is_interrupt_resume_payload,
         )
 
-        return is_interrupt_resume_payload(request.params)
+        return is_interrupt_resume_payload(request.params, request.channel_id)
 
     @staticmethod
     def _is_stale_ask_user_answer(params: object) -> bool:
@@ -5006,7 +5006,7 @@ class AgentRuntime:
 
         # Delegated answers carry a parent session and question ID, not a new
         # mode selection. They must reach that live execution even without mode.
-        if is_subagent_approval_answer(params):
+        if is_subagent_approval_answer(params, request.channel_id):
             return SessionWorkKind.CONTROL_INPUT
         if not cls._is_single_agent_session_mode(
             params.get("mode"),
