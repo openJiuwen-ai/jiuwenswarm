@@ -46,6 +46,23 @@ def test_web_cluster_adapter_follows_work_mode(work_mode, expected_adapter):
 
 
 @pytest.mark.parametrize(
+    ("mode", "expected_mode", "expected_sub_mode"),
+    [
+        ("ptc.work.normal", "ptc", "work"),
+        ("ptc.code.normal", "ptc", "code"),
+    ],
+)
+def test_ptc_requests_preserve_ptc_adapter_composition(mode, expected_mode, expected_sub_mode):
+    """PTC requests must retain the PTC rail composition when adapters are lazy."""
+    request = _request({"mode": mode, "work_mode": expected_sub_mode})
+
+    assert JiuWenSwarm._adapter_kwargs_for_request(request) == {
+        "mode": expected_mode,
+        "sub_mode": expected_sub_mode,
+    }
+
+
+@pytest.mark.parametrize(
     ("raw_mode", "expected_adapter"),
     [
         ("agent", "agent"),

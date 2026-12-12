@@ -38,6 +38,7 @@ class _FakeCodeAdapter:
         self._instance = None
         self.calls: list[str] = []
         self.rail_names: list[str] = []
+        self.rail_modes: list[str] = []
         self.subagent_config: dict = {}
 
     @contextmanager
@@ -46,7 +47,7 @@ class _FakeCodeAdapter:
 
     def _build_agent_rails(self, config, config_base, *, mode):
         assert config == config_base["react"]
-        assert mode == "code"
+        self.rail_modes.append(mode)
         self.rail_names = list(config_base["modes"]["code"]["rails"])
         self.calls.append("rails")
         return []
@@ -109,7 +110,8 @@ def test_builtin_code_adapter_passes_flat_base_sections_at_runtime(tmp_path):
     ]
 
 
-def test_code_config_is_converted_to_spec_snapshot(tmp_path):
+@pytest.mark.parametrize("mode", ["code", "ptc"])
+def test_code_config_is_converted_to_spec_snapshot(tmp_path, mode):
     adapter = _FakeCodeAdapter()
     config_base = {
         "progressive_tool_enabled": True,
@@ -151,8 +153,10 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
         completion_timeout=None,
         session_id="session-1",
         channel_id="web",
+        mode=mode,
     )
 
+    assert context.mode == mode
     assert type(spec) is DeepAgentSpec
     assert [rail.type for rail in spec.rails] == [CODE_RAIL_BUNDLE]
     assert [tool.type for tool in spec.tools] == [CODE_TOOL_BUNDLE]
@@ -181,6 +185,24 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert context.tool_owner_id == "code-spec-test-agent"
     restored = DeepAgentSpec.model_validate_json(spec.model_dump_json())
     assert restored.model_dump(mode="json") == spec.model_dump(mode="json")
+
+
+def test_code_rail_provider_preserves_ptc_mode():
+    adapter = _FakeCodeAdapter()
+    config_base = {
+        "react": {"enable_task_loop": True},
+        "modes": {"code": {"rails": [], "tools": []}},
+    }
+    context = code_spec_module.CodeBuildContext(
+        adapter=adapter,
+        mode="ptc",
+        config_base=config_base,
+        react_config=config_base["react"],
+    )
+
+    code_spec_module._build_code_rail_bundle({"configured_rails": []}, context)
+
+    assert adapter.rail_modes == ["ptc"]
 
 
 def test_code_spec_forces_task_loop_for_skill_evolution(tmp_path):

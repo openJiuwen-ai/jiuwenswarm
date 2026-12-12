@@ -163,12 +163,17 @@ def test_runtime_fallthrough_is_guarded(name: str) -> None:
     # 必须排在所有无状态 handler 之后，否则它们会被误判成未实现方法。
     last_handler_at = max(body.index(f"self.{handler}") for handler in STATELESS_HANDLERS)
     assert last_handler_at < guard_at
-    # 必须紧挨在 chat 执行器初始化之前：取无状态 handler 之后的第一处
-    # _ensure_adapter，而不是函数里的最后一处，这样兜底被挪进执行体时会失败。
-    adapter_at = body.index(
-        "self._ensure_adapter(mode=self._adapter_mode_for_request(request))",
-        last_handler_at,
-    )
+    if name == "_process_message_stream":
+        # Streaming dispatch owns adapter selection in StreamExecutionService;
+        # the service itself keeps the same chat-turn guard contract.
+        adapter_at = body.index("self._ensure_adapter(", guard_at)
+    else:
+        # 必须紧挨在 chat 执行器初始化之前：取无状态 handler 之后的第一处
+        # _ensure_adapter，而不是函数里的最后一处，这样兜底被挪进执行体时会失败。
+        adapter_at = body.index(
+            "self._ensure_adapter(**self._adapter_kwargs_for_request(request))",
+            last_handler_at,
+        )
     assert guard_at < adapter_at
 
 

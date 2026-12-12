@@ -187,8 +187,13 @@ class StreamExecutionService:
             action = str(params.get("action", "get") or "get").strip().lower()
             if action not in {"set", "resume"}:
                 try:
+                    adapter_kwargs = getattr(facade, "_adapter_kwargs_for_request", None)
                     adapter = facade._ensure_adapter(
-                        mode=facade._adapter_mode_for_request(request)
+                        **(
+                            adapter_kwargs(request)
+                            if callable(adapter_kwargs)
+                            else {"mode": facade._adapter_mode_for_request(request)}
+                        )
                     )
                     session_id = facade._session_manager.get_session_id(
                         request.session_id
@@ -314,7 +319,14 @@ class StreamExecutionService:
             )
             return
 
-        adapter = facade._ensure_adapter(mode=facade._adapter_mode_for_request(request))
+        adapter_kwargs = getattr(facade, "_adapter_kwargs_for_request", None)
+        adapter = facade._ensure_adapter(
+            **(
+                adapter_kwargs(request)
+                if callable(adapter_kwargs)
+                else {"mode": facade._adapter_mode_for_request(request)}
+            )
+        )
         validator = getattr(adapter, "validate_auto_permission_workspace_request", None)
         if callable(validator):
             validator(request)
