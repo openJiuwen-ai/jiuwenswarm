@@ -655,9 +655,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if cleanup_failed:
             self._permission_state.finish_cleanup(complete=False)
 
-    async def _replace_permission_group(self, config_base, *, snapshot=None):
+    async def _replace_permission_group(self, config_base, *, snapshot=None, profile=None):
         previous = {id(rail) for rail in self._code_spec_rails}
-        await super()._replace_permission_group(config_base, snapshot=snapshot)
+        kwargs = {"profile": profile} if profile is not None else {}
+        await super()._replace_permission_group(config_base, snapshot=snapshot, **kwargs)
         self._code_spec_rails = [
             rail for rail in self._instance.configured_rails()
             if id(rail) in previous or isinstance(rail, PERMISSION_GROUP_TYPES)
@@ -1080,6 +1081,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if "moa_enabled" in self._instance_overrides and not isinstance(self._instance_overrides["moa_enabled"], bool):
             raise ValueError("moa_enabled must be a boolean")
         config_base = get_config()
+        config_base = self._session_permission_config(config_base)
         if self._instance_overrides.get("run_permissions_enabled"):
             config_base = deepcopy(config_base)
             config_base["permissions"] = {
