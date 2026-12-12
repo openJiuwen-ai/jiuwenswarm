@@ -16,17 +16,21 @@
  */
 
 import type { TeamMemberExecutionEvent } from '../stores/sessionStore';
+import {
+  mergeReviewerProgress,
+  mergeToolResultProgress,
+  resolveExecutionStatus,
+  shouldDropToolResult,
+} from '../stores/toolResultLifecycle';
+import type { ToolCall, ToolResult } from '../types';
+import type { NormalizedToolUpdate } from './tool-events/toolEventNormalizer';
+
+
 
 export const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
 
 export function normalizeExecutionContent(content?: string): string {
   return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-/** 工具调用 / 结果的逻辑身份；没有 tool_call_id 的事件返回 null。 */
-export function executionToolKey(event: TeamMemberExecutionEvent): string | null {
-  if ((event.kind !== 'tool_call' && event.kind !== 'tool_result') || !event.tool_call_id) return null;
-  return `${event.member_id}:${event.kind}:${event.tool_call_id}`;
 }
 
 export function isDuplicateFinalExecutionEvent(
@@ -91,10 +95,11 @@ export function upsertTeamMemberExecutionEvent(
     const existing = events[existingIndex];
     const updated = [...events];
     updated[existingIndex] = withoutUndefined({
-      ...existing,
-      ...patch,
+      ...(toolKey ? mergeMemberToolEvent(existing, patch) : { ...existing, ...patch }),
       id: existing.id,
-      timestamp: toolKey !== null ? earlier(existing.timestamp, patch.timestamp) : patch.timestamp ?? existing.timestamp,
+      timestamp: patch.tool_update_only ? existing.timestamp
+        : existing.tool_update_only ? patch.timestamp
+          : toolKey !== null ? earlier(existing.timestamp, patch.timestamp) : patch.timestamp ?? existing.timestamp,
       replayed: existing.replayed && patch.replayed ? true : undefined,
     });
     return updated;
@@ -112,11 +117,145 @@ export function mergeRestoredExecutionEvents(
   history: TeamMemberExecutionEvent[],
   live: TeamMemberExecutionEvent[],
 ): TeamMemberExecutionEvent[] {
-  let merged = [...history];
-  // live 新事件在前；按时间正序并入，让 upsert 的“新事件在前”语义保持一致。
-  const ordered = [...live].reverse();
-  for (const event of ordered) {
-    merged = upsertTeamMemberExecutionEvent(merged, event, Number.MAX_SAFE_INTEGER);
+  // Slots preserve insertion order while indexes avoid rescanning all tool events.
+  const slots: Array<TeamMemberExecutionEvent | undefined> = [];
+  const ids = new Map<string, number>();
+  const tools = new Map<string, number>();
+  const finals = new Map<string, number[]>();
+  const finalKeys = new Map<number, string>();
+  for (const event of [...history].reverse().concat([...live].reverse())) {
+    const patch = withoutUndefined(event);
+    const finalKey = patch.kind === 'final'
+      ? JSON.stringify([patch.member_id, normalizeExecutionContent(patch.content)]) : null;
+    const duplicate = finalKey === null ? undefined : (finals.get(finalKey) ?? []).find((index) => {
+      const candidate = slots[index];
+      return candidate !== undefined && isDuplicateFinalExecutionEvent(candidate, patch);
+    });
+    const toolKey = executionToolKey(patch);
+    const byId = ids.get(patch.id);
+    const byTool = toolKey === null ? undefined : tools.get(toolKey);
+    const index = duplicate ?? Math.max(byId ?? -1, byTool ?? -1);
+    const existing = index < 0 ? undefined : slots[index];
+    if (existing) {
+      // Reuse the live merge for reviewer, result, timestamp and final semantics.
+      slots[index] = upsertTeamMemberExecutionEvent([existing], patch, Number.MAX_SAFE_INTEGER)[0];
+      if (duplicate !== undefined && byId !== undefined && byId !== index) slots[byId] = undefined;
+    } else {
+      slots.push(patch);
+    }
+    const keptIndex = existing ? index : slots.length - 1;
+    const kept = slots[keptIndex]!;
+    ids.set(kept.id, keptIndex);
+    ids.set(patch.id, keptIndex);
+    if (toolKey !== null) tools.set(toolKey, keptIndex);
+    if (finalKey !== null && finalKeys.get(keptIndex) !== finalKey) {
+      finalKeys.set(keptIndex, finalKey);
+      const candidates = finals.get(finalKey) ?? [];
+      candidates.unshift(keptIndex);
+      finals.set(finalKey, candidates);
+    }
   }
-  return merged;
+  return slots.filter((event): event is TeamMemberExecutionEvent => event !== undefined).reverse();
+}
+
+type Payload = Record<string, unknown>;
+
+export function memberToolRequestId(payload: Payload): string | undefined {
+  const request = payload.request_id;
+  return typeof request === 'string' && request ? request : undefined;
+}
+
+export function memberToolCallFields(payload: Payload, call: ToolCall) {
+  return {
+    tool_request_id: memberToolRequestId(payload),
+    tool_arguments: call.arguments,
+    tool_reviewer: call.reviewer,
+    tool_update_only: false,
+  };
+}
+
+export function memberToolResultFields(payload: Payload, result: ToolResult) {
+  const { toolName, toolCallId, success, result: text, summary, pending, timedOut, reviewer } = result;
+  return {
+    tool_request_id: memberToolRequestId(payload),
+    tool_result: { toolName, toolCallId, success, result: text, summary, pending, timedOut, reviewer },
+  };
+}
+
+export function resolveMemberToolOwner(
+  events: TeamMemberExecutionEvent[], payload: Payload, callId?: string,
+): string | undefined {
+  const role = String(payload.role ?? '').trim().toLowerCase();
+  if (role && role !== 'teammate') return undefined;
+  const explicit = [payload.member_name, payload.member_id, payload.source_member]
+    .find((value): value is string => typeof value === 'string' && Boolean(value.trim()))?.trim();
+  if (explicit && role === 'teammate') return explicit;
+  const request = memberToolRequestId(payload);
+  if (!callId || (!role && !explicit && !request)) return undefined;
+  const matches = events.filter((event) => event.tool_call_id === callId && (
+    event.kind === 'tool_call' || event.kind === 'tool_result'
+  ));
+  const candidates = request ? matches.filter((event) => event.tool_request_id === request) : matches;
+  const members = new Set(candidates.map((event) => event.member_id));
+  if (explicit) return members.has(explicit) ? explicit : undefined;
+  return members.size === 1 ? members.values().next().value : undefined;
+}
+
+export function memberToolUpdateEvent(
+  events: TeamMemberExecutionEvent[], payload: Payload, update: NormalizedToolUpdate, timestamp: number,
+): TeamMemberExecutionEvent | undefined {
+  if (!update.toolCallId || !update.reviewer) return undefined;
+  const member = resolveMemberToolOwner(events, payload, update.toolCallId);
+  if (!member) return undefined;
+  return {
+    id: JSON.stringify(['member-tool-update', member, update.toolCallId]),
+    member_id: member,
+    kind: 'tool_call',
+    timestamp,
+    title: '',
+    tool_call_id: update.toolCallId,
+    tool_request_id: memberToolRequestId(payload),
+    tool_reviewer: update.reviewer,
+    tool_update_only: true,
+  };
+}
+
+export function executionToolKey(event: TeamMemberExecutionEvent): string | null {
+  if ((event.kind !== 'tool_call' && event.kind !== 'tool_result') || !event.tool_call_id) return null;
+  return JSON.stringify([event.member_id, event.kind, event.tool_call_id]);
+}
+
+// Live, restored and buffered frames share the same member tool lifecycle.
+export function mergeMemberToolEvent(
+  existing: TeamMemberExecutionEvent, incoming: TeamMemberExecutionEvent,
+): TeamMemberExecutionEvent {
+  if (incoming.kind === 'tool_call') {
+    const reviewer = incoming.tool_reviewer
+      ? mergeReviewerProgress(existing.tool_reviewer, incoming.tool_reviewer)
+      : existing.tool_reviewer;
+    return {
+      ...(incoming.tool_update_only ? existing : { ...existing, ...incoming }),
+      tool_request_id: incoming.tool_request_id ?? existing.tool_request_id,
+      tool_reviewer: reviewer,
+    };
+  }
+
+  const previous = existing.tool_result;
+  const next = incoming.tool_result;
+  if (previous && !next) return existing;
+  if (!next) return { ...existing, ...incoming };
+  const result = mergeToolResultProgress(previous, next);
+  if (previous && shouldDropToolResult(resolveExecutionStatus(previous), previous, result)) {
+    // Keep execution data when a stale pending frame arrives, but accept newly
+    // available approval information.
+    return { ...existing, tool_result: mergeToolResultProgress(previous, { ...previous, reviewer: next.reviewer }) };
+  }
+  return { ...existing, ...incoming, tool_result: result };
+}
+
+export function memberToolReview(
+  call?: TeamMemberExecutionEvent, result?: TeamMemberExecutionEvent,
+) {
+  const reviewer = result?.tool_result?.reviewer;
+  return call?.tool_reviewer ? mergeReviewerProgress(reviewer, call.tool_reviewer) : reviewer;
 }

@@ -23,6 +23,7 @@ from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapt
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.ipc.protocol import dump_agent_request
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
+from jiuwenswarm.server.worker.event_store import WorkerEventStore
 from jiuwenswarm.server.worker.gateway_bridge import (
     ConnHolder, WorkerGatewayBridge, begin_delivery_tracking, end_delivery_tracking,
 )
@@ -509,3 +510,20 @@ async def test_retired_permission_push_uses_original_verified_owner(recovery, mo
         if claim is not None:
             await claim
         await stream.aclose()
+
+
+@pytest.mark.parametrize("source", ["permission_interrupt", "ask_user_interrupt", "confirm_interrupt"])
+async def test_pending_question_survives_final_segment_and_frame_eviction(recovery, source):
+    recovery.bridge.events = WorkerEventStore(max_events=2)
+    dispatch, _ = await recovery.root(["A"], source=source)
+    recovery.append(dispatch, {"event_type": "chat.final", "content": "Waiting for confirmation"})
+    recovery.append(dispatch, {"event_type": "chat.processing_status", "is_processing": False, "is_complete": True})
+    snapshot, questions, _ = await recovery.subscribe()
+    assert snapshot["history_required"]
+    assert [q["request_id"] for d in snapshot["dispatches"] for q in d["pending_interactions"]] == ["A"]
+    assert questions == []  # The question frame expired; its live body is retained.
+    await recovery.answer("A", source=source)
+    snapshot, questions, _ = await recovery.subscribe()
+    assert not [q for d in snapshot["dispatches"] for q in d["pending_interactions"]]
+    assert questions == []
+    assert all(item.state.terminal for item in recovery.coordinator.snapshot_session("warm").executions)

@@ -17,6 +17,8 @@
  * 本模块是纯函数，不读 store、不依赖 React，便于单测。
  */
 
+import { memberToolReview } from '../../features/teamMemberExecutionMerge';
+import { resolveExecutionStatus } from '../../stores/toolResultLifecycle';
 import type { FileDownloadItem, Message, ToolExecution } from '../../types';
 import type { TeamMemberExecutionEvent } from '../../stores/sessionStore';
 import type { RenderItem } from '../../features/chatTimeline/buildTurnTimeline';
@@ -145,7 +147,7 @@ export function buildMemberToolExecutions(
   const executions: ToolExecution[] = [];
   const seen = new Set<string>();
   for (const event of own) {
-    if (event.kind !== 'tool_call') continue;
+    if (event.kind !== 'tool_call' || event.tool_update_only) continue;
     const callId = event.tool_call_id || event.id;
     if (seen.has(callId)) continue;
     seen.add(callId);
@@ -153,19 +155,27 @@ export function buildMemberToolExecutions(
     const content = event.content || '';
     const args = parseArguments(event.tool_arguments, content);
     const result = event.tool_call_id ? results.get(event.tool_call_id) : undefined;
-    const success = result ? result.tool_success !== false : true;
-    let status: ToolExecution['status'] = 'pending';
-    if (result) status = success ? 'completed' : 'error';
-    else if (!memberRunning) status = 'completed';
+    const normalizedResult = result?.tool_result;
+    const reviewer = memberToolReview(event, result);
+    const status = normalizedResult ? resolveExecutionStatus(normalizedResult)
+      : result ? result.tool_success === false ? 'error' : 'completed'
+        : memberRunning || event.tool_update_only === false || reviewer ? 'pending' : 'completed';
     executions.push({
       toolCallId: callId,
-      toolCall: { id: callId, name, arguments: args, description: toolDescription(args, content) },
+      toolCall: { id: callId, name, arguments: args, description: toolDescription(args, content), reviewer },
       status,
       startedAt: toIso(event.timestamp),
       updatedAt: toIso(result?.timestamp ?? event.timestamp),
       timeoutAt: '',
       ...(result
-        ? { result: { toolName: name, toolCallId: callId, success, result: resultText(result) } }
+        ? { result: {
+          ...normalizedResult,
+          toolName: name,
+          toolCallId: callId,
+          success: normalizedResult?.success ?? (result.tool_success !== false),
+          result: resultText(result) || normalizedResult?.result || '',
+          reviewer,
+        } }
         : {}),
     });
   }

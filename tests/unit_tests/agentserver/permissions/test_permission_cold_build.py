@@ -68,8 +68,10 @@ class _ColdBuild:
         self.helper_calls = []
         self.events = []
 
-    def capture(self):
-        global_layer = deepcopy(self.raw["permissions"])
+    def capture(self, profile=None):
+        from jiuwenswarm.common.permission_mode import project_permission_profile
+
+        global_layer = project_permission_profile(deepcopy(self.raw["permissions"]), profile)
         effective = compose_host_effective_permissions(
             global_permissions=global_layer, user_permissions=self.user, session_permissions=self.session,
             auto_mode=global_layer.get("mode") == "auto",
@@ -322,10 +324,10 @@ async def test_smart_prewarm_binds_workspace_before_real_child_build(cold, monke
         stages.append("bind")
         return original_bind(**kwargs)
 
-    def capture():
+    def capture(profile=None):
         assert stages and stages[0] == "bind"
         stages.append("capture")
-        return original_capture()
+        return original_capture(profile)
 
     async def tools(*args):
         assert stages == ["bind"]
@@ -434,3 +436,106 @@ async def test_manager_canonicalizes_first_workspace_before_real_child_build(col
     assert h.helper_calls[0]["workspace_root"] == paths.runtime_workspace_root
     assert h.adapter._permission_rail.workspace_root == paths.runtime_workspace_root
     assert get_workspace() == str(paths.runtime_workspace_root)
+
+
+@pytest.mark.parametrize("cleanup_complete,instance_missing", [(True, False), (False, False), (False, True)])
+async def test_control_get_then_parent_retry_preserves_selection_and_old_isolation(
+    tmp_path, monkeypatch, cleanup_complete, instance_missing,
+):
+    from types import MethodType
+
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.service import AgentRuntime, SessionModeSwitchError
+    from jiuwenswarm.server.runtime.agent_manager import AgentManager
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+    from tests.unit_tests.agentserver.permissions.test_permission_admission_edges import (
+        _parent,
+        _request,
+        _script_model,
+        built_edges,
+    )
+
+    sessions = tmp_path / "sessions"
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(lifecycle, "get_agent_root_dir", lambda: tmp_path)
+    generations = built_edges.__wrapped__(tmp_path, monkeypatch)
+    make = await anext(generations)
+    previous = None
+    old_instance = None
+    try:
+        old = await make("control-retry")
+        previous = old.adapter
+        calls = _script_model(monkeypatch)
+        await old.create()
+        parent = _parent(old)
+        assert parent.session_permission_status("missing-session") is None
+        parent._session_instance_config = {"channel_id": "web", "project_dir": str(old.root)}
+        sid = previous._parent_session_id
+        saved = {"profile": "automatic", "revision": 7}
+        session_metadata.init_session_metadata(
+            session_id=sid, channel_id="web", user_id="owner", mode="agent.work.normal",
+            project_id="retry-project", project_dir=str(old.root), work_mode="work",
+            permission_selection=saved,
+        )
+        old_instance = previous._instance
+        register = old_instance.register_rail
+        async def fail_after_mutation(rail):
+            await register(rail)
+            raise RuntimeError("retry installation failed")
+        monkeypatch.setattr(old_instance, "register_rail", fail_after_mutation)
+        old.change()
+        with pytest.raises(RuntimeError, match="retry installation failed"):
+            await previous.reload_agent_config(deepcopy(old.raw), reload_scopes={"permissions"})
+        assert previous._permission_state.permission_isolated
+        assert previous._permission_state.permission_cleanup_complete
+        if not cleanup_complete:
+            previous._permission_state.permission_cleanup_complete = False
+        if instance_missing:
+            previous._instance = None
+        build = Mock(side_effect=AssertionError("permission.get must not construct a graph"))
+        monkeypatch.setattr(parent, "_new_session_scoped_adapter", build)
+        manager = AsyncMock()
+        manager.agents = {"web": {"agent": SimpleNamespace(_adapter=parent)}}
+        manager.get_session_permission_status = MethodType(AgentManager.get_session_permission_status, manager)
+        runtime = AgentRuntime(agent_manager=manager, initializer=AsyncMock())
+        monkeypatch.setattr(runtime, "_get_request_manager", AsyncMock(return_value=manager))
+        request = AgentRequest(
+            request_id="retry-get", channel_id="web", session_id=sid, user_id="owner",
+            req_method=ReqMethod.SESSION_PERMISSION_GET, params={"session_id": sid},
+        )
+        if not cleanup_complete:
+            with pytest.raises(SessionModeSwitchError, match="permission_session_isolated"):
+                await runtime.control_session_permission(request, commit=False)
+            build.assert_not_called()
+            assert parent._session_adapters[sid] is previous
+            assert session_metadata.get_session_metadata(sid)["permission_selection"] == saved
+            assert not calls
+            return
+        result = await runtime.control_session_permission(request, commit=False)
+        assert result["ready"] and result["permission_selection"] == saved
+        assert parent._session_adapters[sid] is previous
+        build.assert_not_called()
+        with pytest.raises(RuntimeError, match="permission_session_isolated"):
+            await previous.process_message_impl(_request(old), {"query": "continue"})
+        replacement = await make("control-retry")
+        monkeypatch.setattr(parent, "_new_session_scoped_adapter", lambda _sid: replacement.adapter)
+        async def sdk_terminal(_request, inputs):
+            return await replacement.adapter._instance.invoke(inputs)
+        monkeypatch.setattr(replacement.adapter, "_process_message_impl", sdk_terminal)
+        send = _request(replacement)
+        send.user_id = "owner"
+        send.params["project_dir"] = str(old.root)
+        response = await parent.process_message_impl(send, {"query": "continue"})
+        assert "edge completed" in str(response) and len(calls) == 1
+        assert parent._session_adapters[sid] is replacement.adapter
+        assert replacement.adapter._instance is not old_instance
+        assert replacement.adapter._installed_permission_profile() == saved["profile"]
+        assert replacement.adapter._instance.is_registered_rail(replacement.adapter._permission_rail)
+        assert previous._permission_state.permission_isolated
+        assert session_metadata.get_session_metadata(sid)["permission_selection"] == saved
+    finally:
+        if previous is not None and old_instance is not None:
+            previous._instance = old_instance
+        await generations.aclose()

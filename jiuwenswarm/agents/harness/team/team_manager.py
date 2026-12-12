@@ -659,7 +659,11 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import (
+                    project_permission_profile,
+                )
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (
@@ -2709,6 +2713,8 @@ class TeamManager:
             spec.leader.goal = None
         if enable_hitt is not None:
             spec.enable_hitt = enable_hitt
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:
@@ -2721,6 +2727,10 @@ class TeamManager:
             if not is_auto_permission_enabled(request_config.get("permissions", {})):
                 # The spec is only used after the old cutover has completed.
                 permission_state = None
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2816,10 +2826,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if leader_harness is not None:
-            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
-
-            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "
