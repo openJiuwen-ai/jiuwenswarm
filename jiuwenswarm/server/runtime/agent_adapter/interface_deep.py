@@ -5542,10 +5542,18 @@ class JiuWenSwarmDeepAdapter:
         return resolve_preferred_language()
 
     def _resolve_runtime_language(self) -> str:
-        """Resolve normalized runtime language shared by rails and tools."""
-        from jiuwenswarm.common.i18n import to_runtime_language
+        """Resolve normalized runtime language shared by rails and tools.
 
-        return resolve_language(to_runtime_language(self._resolve_prompt_language()))
+        A locked session language wins. Prompt / preference language is only
+        the fallback before a session exists. ``zh`` is folded to ``cn``.
+        """
+        from jiuwenswarm.common.i18n import to_runtime_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            session_turn_language,
+        )
+
+        raw = session_turn_language() or self._resolve_prompt_language()
+        return resolve_language(to_runtime_language(raw))
 
     def _resolve_model_name(self) -> str:
         """Resolve current model name from model request config."""
@@ -14662,7 +14670,9 @@ class JiuWenSwarmDeepAdapter:
             )
         if required_names <= registered_names:
             return
-        for tool in self._session_messaging_toolkit.get_tools():
+        for tool in self._session_messaging_toolkit.get_tools(
+            language=self._resolve_runtime_language(),
+        ):
             if tool.card.name in registered_names:
                 continue
             self._register_agent_owned_tool(tool, self._tool_owner_id())

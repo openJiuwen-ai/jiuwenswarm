@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import logging
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from typing import Any, AsyncIterator, Iterator
 
 logger = logging.getLogger(__name__)
@@ -169,36 +170,122 @@ def session_turn_language() -> str | None:
     return _SESSION_LANGUAGE_CV.get()
 
 
-def resolve_turn_language(request: Any, preferred_lang: str) -> str:
-    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > 偏好链。
+def resolve_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
 
-    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
-    （需求：会话跟随请求 query 的语言）。``preferred_lang`` 是
-    ``bind_preferred_language`` 的预取结果（用户偏好链），在 query 检测
-    不出语言（空/纯符号）时兜底。
+    Session language wins once locked; otherwise the preference chain (not the
+    interface language). Unrecognized values become ``en``.
     """
-    from jiuwenswarm.common.i18n import (
-        detect_query_language,
-        try_normalize_preferred_language,
-    )
+    from jiuwenswarm.common.i18n import to_runtime_language
 
-    params = getattr(request, "params", None)
-    params = params if isinstance(params, dict) else {}
-    explicit = try_normalize_preferred_language(
-        params.get("preferred_response_language")
+    mapped = to_runtime_language(
+        session_turn_language() or configured_preferred_language()
     )
-    if explicit is not None:
-        return explicit
+    return mapped or "en"
+
+
+@dataclass(frozen=True)
+class TurnLanguage:
+    """One turn's reply-language decision.
+
+    ``language`` feeds the lead-in, catalog lookups and the request memo.
+    ``session`` is the team/framework lock and is the only value that may be
+    bound into the session ContextVar. ``envelope`` constrains the model's
+    final reply (``auto``, ``zh`` or ``en``). ``source`` is for logs and tests.
+    """
+
+    language: str
+    session: str
+    envelope: str
+    source: str
+
+
+def try_normalize_response_language(raw: object) -> str | None:
+    """Map a client reply-language token to ``auto``, ``zh`` or ``en``.
+
+    Empty and unrecognized values are unspecified (``None``), not a concrete
+    language. Do not pass ``auto`` to ``try_normalize_preferred_language``:
+    that helper collapses it to ``None``.
+    """
+    text = str(raw or "").strip().lower()
+    if text == "auto":
+        return "auto"
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+
+    return try_normalize_preferred_language(text)
+
+
+def _request_params(request: Any) -> dict[str, Any]:
+    params = getattr(request, "params", None)
+    return params if isinstance(params, dict) else {}
+
+
+def _request_content(params: dict[str, Any]) -> str:
+    from jiuwenswarm.common.i18n import strip_turn_protocol_blocks
+
     content = (
         params.get("content")
         or params.get("query")
         or params.get("message")
         or ""
     )
-    detected = detect_query_language(content)
-    if detected is not None:
-        return detected
-    return preferred_lang
+    if isinstance(content, str):
+        return strip_turn_protocol_blocks(content)
+    return ""
+
+
+def resolve_turn_language_state(
+    request: Any,
+    preferred_lang: str,
+    *,
+    session_language: str | None = None,
+) -> TurnLanguage:
+    """唯一回复语言决议。
+
+    显式 ``zh`` / ``en`` 只写入 ``envelope``（最终回复）；已有会话锁时
+    ``language`` 与 ``session`` 保持原锁，中途改语言不重建团队、不混排
+    lead-in / catalog。省略和显式 ``auto`` 在已有会话锁时保持 lead-in 与
+    会话锁，信封为 ``auto``，让模型跟随本轮 content。没有会话锁时检测 query。
+    界面语言不参与。
+    """
+    from jiuwenswarm.common.i18n import detect_query_language
+
+    params = _request_params(request)
+    requested = try_normalize_response_language(
+        params.get("preferred_response_language")
+    )
+    locked = _normalize(session_language)
+
+    if requested in {"zh", "en"}:
+        return TurnLanguage(
+            language=locked or requested,
+            session=locked or requested,
+            envelope=requested,
+            source=f"explicit_{requested}",
+        )
+
+    if locked:
+        return TurnLanguage(
+            language=locked,
+            session=locked,
+            envelope="auto",
+            source="session" if requested is None else "explicit_auto",
+        )
+
+    detected = detect_query_language(_request_content(params))
+    language = detected or preferred_lang
+    if requested == "auto":
+        source = "explicit_auto"
+    elif detected:
+        source = "detected"
+    else:
+        source = "preference"
+    return TurnLanguage(
+        language=language,
+        session=language,
+        envelope="auto",
+        source=source,
+    )
 
 
 @asynccontextmanager
@@ -261,14 +348,22 @@ def bind_preferred_language_memo(
         _MEMO_CV.reset(token_memo)
 
 
+from jiuwenswarm.common.i18n import register_runtime_language_provider
+
+register_runtime_language_provider(resolve_runtime_language)
+
+
 __all__ = (
     "DEFAULT_USER_ID",
     "bind_preferred_language",
     "bind_preferred_language_memo",
     "configured_preferred_language",
     "current_preferred_language_user_id",
+    "TurnLanguage",
     "resolve_preferred_language",
     "resolve_preferred_language_async",
-    "resolve_turn_language",
+    "resolve_runtime_language",
+    "resolve_turn_language_state",
     "session_turn_language",
+    "try_normalize_response_language",
 )

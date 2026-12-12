@@ -1804,18 +1804,23 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 
 
 def _resolve_request_language(request: Any) -> str:
-    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > memo/偏好链。
+    """Lead-in language for a team send, from the single turn resolver.
 
-    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
-    （需求：会话跟随请求 query 的语言）。``resolve_preferred_language()``
-    读取本请求绑定的 memo —— adapter 入口已按 query 检测写入。
+    An existing session lock keeps the lead-in. ``with_language`` replaces
+    only that field, so the envelope set on the prepared ``UserTurn`` stays.
     """
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
-        resolve_turn_language,
+        resolve_turn_language_state,
     )
+    from jiuwenswarm.server.runtime.agent_adapter.interface import get_session_language
 
-    return resolve_turn_language(request, resolve_preferred_language())
+    stored = get_session_language(getattr(request, "session_id", None))
+    return resolve_turn_language_state(
+        request,
+        resolve_preferred_language(),
+        session_language=stored,
+    ).language
 
 
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:

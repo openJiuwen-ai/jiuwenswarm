@@ -170,50 +170,66 @@ async def test_memo_binding_keeps_configured_preference(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# resolve_turn_language：会话语言跟随 query
+# resolve_turn_language_state：会话语言跟随 query
 # ---------------------------------------------------------------------------
 
 
 def test_resolve_turn_language_explicit_wins():
     from types import SimpleNamespace
 
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"preferred_response_language": "zh", "content": "hello"})
-    assert resolve_turn_language(req, "en") == "zh"
+    assert resolve_turn_language_state(req, "en").language == "zh"
 
 
 def test_resolve_turn_language_follows_query_language():
     from types import SimpleNamespace
 
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     en = SimpleNamespace(params={"content": "Please run the ARP demo now."})
     zh = SimpleNamespace(params={"content": "请立即执行 ARP 演示。"})
-    assert resolve_turn_language(en, "zh") == "en"
-    assert resolve_turn_language(zh, "en") == "zh"
+    assert resolve_turn_language_state(en, "zh").language == "en"
+    assert resolve_turn_language_state(zh, "en").language == "zh"
 
 
 def test_resolve_turn_language_query_is_preferred_over_ui_language():
     """界面语言不再参与会话语言决策：query 检测优先于 ui_language/memo。"""
     from types import SimpleNamespace
 
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(
         params={"ui_language": "en", "content": "请用中文执行。"}
     )
-    assert resolve_turn_language(req, "en") == "zh"
+    assert resolve_turn_language_state(req, "en").language == "zh"
 
 
 def test_resolve_turn_language_undetectable_falls_back_to_preferred():
     from types import SimpleNamespace
 
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"content": "911 ...!!!"})
-    assert resolve_turn_language(req, "en") == "en"
-    assert resolve_turn_language(SimpleNamespace(params={}), "zh") == "zh"
+    assert resolve_turn_language_state(req, "en").language == "en"
+    assert resolve_turn_language_state(SimpleNamespace(params={}), "zh").language == "zh"
+
+
+def test_resolve_turn_language_ignores_protocol_headers():
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    chinese = SimpleNamespace(params={
+        "content": "用一下狐狸\n\n[Referenced assets]\n@fox = C:/a/fox.png (image)",
+    })
+    assert resolve_turn_language_state(chinese, "en").language == "zh"
+    upload_only = SimpleNamespace(params={
+        "content": "[Uploaded documents]\n@/uploads/a.pdf",
+    })
+    assert resolve_turn_language_state(upload_only, "en").language == "en"
+    assert resolve_turn_language_state(upload_only, "zh").language == "zh"
 
 
 def test_resolve_turn_language_does_not_mutate_request_params():
@@ -224,8 +240,52 @@ def test_resolve_turn_language_does_not_mutate_request_params():
     """
     from types import SimpleNamespace
 
-    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
 
     req = SimpleNamespace(params={"content": "please run it"})
-    assert resolve_turn_language(req, "zh") == "en"
+    assert resolve_turn_language_state(req, "zh").language == "en"
     assert "preferred_response_language" not in req.params
+
+
+def test_turn_language_state_locks_language_for_omitted_and_auto():
+    """省略和显式 auto 在已有会话锁时不重检 lead-in；显式 zh/en 只改 envelope。"""
+    from types import SimpleNamespace
+
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    explicit = SimpleNamespace(
+        params={"preferred_response_language": "zh", "content": "hello"},
+    )
+    forced = resolve_turn_language_state(explicit, "en", session_language="en")
+    assert (forced.language, forced.session, forced.envelope, forced.source) == (
+        "en", "en", "zh", "explicit_zh",
+    )
+
+    explicit_en = SimpleNamespace(
+        params={"preferred_response_language": "en", "content": "hello"},
+    )
+    forced_en = resolve_turn_language_state(
+        explicit_en, "en", session_language="zh",
+    )
+    assert (forced_en.language, forced_en.session, forced_en.envelope, forced_en.source) == (
+        "zh", "zh", "en", "explicit_en",
+    )
+
+    for token in (None, "auto"):
+        params = {"content": "请用中文回答这个问题。"}
+        if token is not None:
+            params["preferred_response_language"] = token
+        state = resolve_turn_language_state(
+            SimpleNamespace(params=params), "en", session_language="en",
+        )
+        assert state.language == "en"
+        assert state.session == "en"
+        assert state.envelope == "auto"
+        assert state.source == ("session" if token is None else "explicit_auto")
+
+    fresh = resolve_turn_language_state(
+        SimpleNamespace(params={"content": "请用中文回答这个问题。"}), "en",
+    )
+    assert (fresh.language, fresh.session, fresh.envelope, fresh.source) == (
+        "zh", "zh", "auto", "detected",
+    )

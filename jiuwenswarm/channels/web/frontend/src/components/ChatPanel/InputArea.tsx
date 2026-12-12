@@ -116,6 +116,7 @@ import {
   type SkillSuggestion,
 } from './slashCommands/skillArgumentCompletion';
 import { withUploadDocumentBlock } from '../../utils/documentMessage';
+import { normalizePreferenceLanguage } from '../../utils/queryLanguage';
 import { planUnsentImageDiscard, type UnsentImageDraft } from './unsentImageDiscard';
 import { ExtensionPickerPanel } from './ExtensionPickerPanel';
 import { SkillPickerPanel } from './SkillPickerPanel';
@@ -815,7 +816,11 @@ function readImageFile(file: File, t: TFunction): Promise<Pick<AttachmentDraft, 
   return readBinaryFileAsBase64(file);
 }
 
-function buildSubmitContent(text: string, attachments: AttachmentDraft[]): string {
+function buildSubmitContent(
+  text: string,
+  attachments: AttachmentDraft[],
+  language?: 'zh' | 'en',
+): string {
   const docs = attachments.filter((item) => item.kind === 'document' && item.status === 'ready');
   if (!docs.length) {
     return text;
@@ -830,6 +835,7 @@ function buildSubmitContent(text: string, attachments: AttachmentDraft[]): strin
       path: pickString(doc.persistedMediaItem?.path),
       originalPath: pickString(doc.persistedMediaItem?.original_path, doc.persistedMediaItem?.path),
     })),
+    language,
   );
 }
 
@@ -3046,7 +3052,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // @名称 -> 文件路径的引用笔记不在这里加：这条消息可能还在往后端落盘（欢迎页第一条消息甚至
     // 连 session 都还没建），此刻能查到的已登记素材是不完整的。真正的笔记在 useWebSocket.sendMessage
     // 里、落盘拿到路径之后统一补，同时也覆盖本会话之前已经登记过的素材。
-    const trimmed = buildSubmitContent(trimmedBase, readyDrafts);
+    const trimmed = buildSubmitContent(
+      trimmedBase,
+      readyDrafts,
+      normalizePreferenceLanguage(i18n.resolvedLanguage ?? i18n.language),
+    );
     // Materialize skill markers when the store holds a selection that the
     // editor DOM does not reflect (e.g. insertSkillChip skipped during IME
     // composition). Without this, a skill-only send produces an empty

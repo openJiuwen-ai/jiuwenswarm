@@ -167,20 +167,24 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
 
 
 def _resolve_send_file_language(language: object | None = None) -> str:
-    """Resolve UI language for send_file copy (``zh`` / ``en``)."""
-    from jiuwenswarm.common.i18n import (
-        normalize_preferred_language,
-        try_normalize_preferred_language,
-    )
+    """Resolve send_file copy to harness ``cn`` / ``en``.
+
+    Explicit language, then the locked session language, then preference.
+    """
+    from jiuwenswarm.common.i18n import to_runtime_language
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        session_turn_language,
     )
 
-    mapped = try_normalize_preferred_language(language)
+    mapped = to_runtime_language(language)
+    if mapped is not None:
+        return mapped
+    mapped = to_runtime_language(session_turn_language())
     if mapped is not None:
         return mapped
     try:
-        return normalize_preferred_language(resolve_preferred_language())
+        return to_runtime_language(resolve_preferred_language()) or "en"
     except Exception:  # noqa: BLE001 - toolkit init must not fail on language lookup
         return "en"
 
@@ -214,7 +218,8 @@ class SendFileToolkit:
             team_workspace_root: Optional exact team workspace root.
             require_execution_authorization: Require an exact host capability.
             asset_owner: Optional injected durable verified-asset owner.
-            language: UI language for result copy (``zh`` / ``en``).
+            language: Result-copy language. ``zh`` / ``cn`` are Chinese; ``en`` is
+                English. Omitted values follow the session lock, then preference.
         """
         self.routing_request_id = request_id
         self.session_id = session_id
@@ -883,12 +888,15 @@ class SendFileToolkit:
             msg["metadata"] = merged_meta
         return msg
 
-    def get_tools(self, language: str = "cn") -> list[Tool]:
+    def get_tools(self, language: str | None = None) -> list[Tool]:
         """Return tools for registration in Runner.
 
         Returns:
             List of tools for sending files.
         """
+        from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+        language = to_runtime_language(language) or resolved_runtime_language()
 
         def make_tool(
             name: str,
