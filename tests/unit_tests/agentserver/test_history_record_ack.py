@@ -45,7 +45,7 @@ async def test_record_ack_propagates_real_disk_failure_before_metadata_and_retri
     target, metadata, routes = history_target
     original = session_history._append_record_jsonl
 
-    def fail(path, item):
+    def fail(path, item, *, durable=False):
         raise OSError("real writer disk unavailable")
 
     monkeypatch.setattr(session_history, "_append_record_jsonl", fail)
@@ -64,10 +64,10 @@ async def test_accepted_record_repeated_cancel_waits_for_actual_writer_and_metad
     entered, release = threading.Event(), threading.Event()
     original = session_history._append_record_jsonl
 
-    def gate(path, item):
+    def gate(path, item, *, durable=False):
         entered.set()
         assert release.wait(5)
-        original(path, item)
+        original(path, item, durable=durable)
     monkeypatch.setattr(session_history, "_append_record_jsonl", gate)
     task = asyncio.create_task(run_history_io(
         session_history.append_history_record, wait_for_write=True, **record(),
@@ -97,10 +97,10 @@ async def test_legacy_default_keeps_asynchronous_admission(history_target, monke
     entered, release = threading.Event(), threading.Event()
     original = session_history._append_record_jsonl
 
-    def gate(path, item):
+    def gate(path, item, *, durable=False):
         entered.set()
         assert release.wait(5)
-        original(path, item)
+        original(path, item, durable=durable)
     monkeypatch.setattr(session_history, "_append_record_jsonl", gate)
     try:
         session_history.append_history_record(**record())
@@ -129,7 +129,7 @@ async def test_committer_retains_exact_failed_record_until_real_writer_retry(his
     target, metadata, _routes = history_target
     original = session_history._append_record_jsonl
 
-    def fail(path, item):
+    def fail(path, item, *, durable=False):
         raise OSError("actual disk error")
     monkeypatch.setattr(session_history, "_append_record_jsonl", fail)
 
@@ -160,10 +160,10 @@ async def test_actual_foreground_final_waits_for_disk_and_surfaces_fault(history
     original = session_history._append_record_jsonl
     emitted = []
 
-    def fail_final(path, item):
+    def fail_final(path, item, *, durable=False):
         if item.get("event_type") == "chat.final":
             raise OSError("foreground disk error")
-        original(path, item)
+        original(path, item, durable=durable)
     monkeypatch.setattr(session_history, "_append_record_jsonl", fail_final)
     monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(interface, "is_auto_memory_enabled", lambda *args: False)
@@ -196,10 +196,10 @@ async def test_actual_control_final_disk_error_is_not_acknowledged_and_cleanup_r
     fail = True
     closed, emitted = [], []
 
-    def fail_final(path, item):
+    def fail_final(path, item, *, durable=False):
         if fail and item.get("event_type") == "chat.final":
             raise OSError("control disk error")
-        original(path, item)
+        original(path, item, durable=durable)
     monkeypatch.setattr(session_history, "_append_record_jsonl", fail_final)
     monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(interface, "compute_chat_send_mcp_needed", lambda *args: [])
