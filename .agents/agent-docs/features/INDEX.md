@@ -244,6 +244,7 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
 | [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | 无独立 D：移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -393,6 +394,7 @@ generated: true
 | [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) |
 | [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D-20261204-1537-skills-list-page/design.md) |
 | [F_20261205_1755_session-leader-harness](F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | 无独立 D：移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。 |
 | [F_20261207_0143_external-cli-history-and-hint-fixes](F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
 | [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
@@ -458,6 +460,7 @@ generated: true
 | [F_20261205_1755_session-leader-harness](F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261207_0143_external-cli-history-and-hint-fixes](F_20261207_0143_external-cli-history-and-hint-fixes.md) | F | 三方 CLI 路径历史与落闸提示修复（#6753 六笔） | yuhaiquan | 无独立 D：#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。 |
 | [F_20261209_1900_browser-query-deadlines](F_20261209_1900_browser-query-deadlines.md) | F | 通过用户配置调整浏览器整任务时限 | ShowHsiang | 无独立 D：两仓按已确认方案直接实施，无独立设计文档。 |
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | 无独立 D：移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -528,6 +531,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261204_1044_my-skills-batch-uninstall](F_20261204_1044_my-skills-batch-uninstall.md) | F | 我的技能批量卸载实施记录 | william9200000 | [D-20261204-1016-my-skills-batch-uninstall](../designs/active/D-20261204-1016-my-skills-batch-uninstall/design.md) |
 | [F_20261204_1551_skills-list-page](F_20261204_1551_skills-list-page.md) | F | 技能列表分页查询实施记录 | william9200000 | [D-20261204-1537-skills-list-page](../designs/active/D-20261204-1537-skills-list-page/design.md) |
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | 无独立 D：移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。 |
 
 <a id="module-jiuwenswarm-extensions-sdk"></a>
 
@@ -686,6 +690,7 @@ generated: true
 | [F_20261208_1650_server-memory-equivalent-changes](F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D-20261208-1641-server-memory-optimization/design.md) |
 | [F_20261209_1122_mcp-api-v2](F_20261209_1122_mcp-api-v2.md) | F | 连接器（MCP）接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
 | [F_20261209_1122_plugin-package-api-v2](F_20261209_1122_plugin-package-api-v2.md) | F | Agent 插件接口 v2 | ray_le | 无独立 D：接口契约整理，无独立设计文档；依据 2026-12-08 v2.4 接口文档并与实现核对。 |
+| [F_20261205_1846_enterprise-session-permission-mode](F_20261205_1846_enterprise-session-permission-mode.md) | F | 企业版会话权限模式：默认权限 / 完全授权 | wudawei | 无独立 D：移植源仓 jiuwenswarm 提交 185c8af62a30c7b71d（源仓特性文档 F_04 / 规约 S_29，未分配 D 标识）；该提交把「完全授权」从改写 tools 基线改为「保留真实配置 + 宿主常规 ASK 单次放行」，本仓按该口径适配实施，契约见本仓规约 S_01_session-authorization-mode。 |
 
 <a id="module-jiuwenswarm-server-control"></a>
 

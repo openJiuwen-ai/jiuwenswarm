@@ -128,6 +128,9 @@ class TestDispatchTable:
             ReqMethod.PERMISSIONS_RULES_DELETE,
             ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET,
             ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE,
+            # 企业版会话级授权模式：只驻留内存 + 会话目录独立文件，设置后无需 reload
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
         }
         for method in permission_methods:
             assert HANDLERS[method] is permissions_handlers.handle_permissions_config

@@ -3249,12 +3249,38 @@
         "automaticDesc": "Reviews tool requests against your task and permissions, asking you when needed",
         "fullAccess": "Full Access",
         "fullAccessDesc": "Unrestricted access to the internet and any files on your computer",
+        "enterpriseFullAccess": "Session Full Access",
+        "enterpriseFullAccessDesc": "Routine operations run without confirmation in this session; high-risk operations remain blocked",
+        "enterpriseSetFailedTitle": "Authorization Setup Failed",
+        "enterpriseSetFailed": "The session authorization mode could not be applied. The session now shows the server's current permission mode. Please try again.",
+        "enterpriseUnknown": "Permission mode unknown",
+        "enterpriseUnknownRetry": "Couldn't load this session's permission mode. Click to retry",
+        "enterpriseLoadFailedTitle": "Couldn't Load Permission Mode",
+        "enterpriseLoadFailed": "The permission mode for this session couldn't be loaded and is shown as unknown. Check your connection, then click the permission selector to retry.",
+        "enterpriseDefaultDesc": "Confirm routine operations individually according to permission rules",
         "fullAccessWarning": {
           "title": "Warning",
           "body1": "In full access mode, Jiuwen can edit any file on your computer and run internet-connected commands without your approval.",
           "body2": "Please evaluate carefully before enabling full access. This significantly increases the risk of data loss, leakage, or unexpected behavior.",
           "cancel": "Cancel",
           "confirm": "Continue Anyway"
+        },
+        "enterpriseWarning": {
+          "title": "Enable Full Authorization",
+          "body1": "Full authorization reduces repeated confirmations for routine operations in this session, but security guardrails remain active.",
+          "body2": "This choice becomes the default for new sessions and takes effect immediately. Switch back to \"Default permissions\" to restore per-operation confirmation. Changing sessions requires re-confirmation.",
+          "risksTitle": "The following dangerous operations will still require confirmation:",
+          "risks": [
+            "High-risk commands (e.g., deleting system files, modifying registry)",
+            "Destructive operations (file deletion, overwriting)",
+            "Recursive or forced deletion of bare relative directories (e.g., rm -rf build)",
+            "Access to sensitive file paths (e.g., .ssh, .env, key files)",
+            "Operations violating network security rules",
+            "Administrator-configured deny rules",
+            "Operations whose risk cannot be clearly determined"
+          ],
+          "cancel": "Cancel",
+          "confirm": "Confirm"
         }
       }
     },

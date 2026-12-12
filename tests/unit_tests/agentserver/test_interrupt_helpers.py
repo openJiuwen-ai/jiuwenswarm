@@ -1588,3 +1588,201 @@ def test_scene_hook_applies_non_avatar_principal_owner_scope(
         cleanup_permission_context(token)
 
     assert outcome == expected
+
+
+def _cron_unattended_confirmation_request(session_id: str, command: str):
+    """按 rail 实际收到的形状构造 ASK 级确认请求（ctx 只暴露 get_session_id）。"""
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    return PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: session_id)),
+        tool_call=SimpleNamespace(id="call_cron_1", name="bash", arguments={"command": command}),
+        result=PermissionResult(
+            permission=PermissionLevel.ASK,
+            reason="dangerous rm flags",
+            matched_rule="tiered_policy:builtin:builtin[shell_fs_recursive_or_forced_delete]",
+        ),
+        auto_confirm_key="bash",
+    )
+
+
+_ENTERPRISE_FLAG = (
+    "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise"
+)
+
+
+@pytest.mark.parametrize("session_id", ["cron_1730000000_job-1", "__cron___job-2"])
+def test_request_permission_confirmation_rejects_cron_unattended_without_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    session_id: str,
+):
+    """企业 cron 无人值守会话：ASK 不弹卡、不挂起，返回 None 让 rail 明确拒绝。
+
+    定时任务运行期间无人应答审批卡；若照常返回 ``"interrupt"``，首个需要确认的
+    工具就会让任务永久挂起。无人值守下命中 ASK 必须转为非交互拒绝，并把拒绝
+    原因记入审计日志，供调度器与用户排查。
+    """
+    import logging
+
+    monkeypatch.setattr(_ENTERPRISE_FLAG, lambda: True)
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm"):
+        outcome = asyncio.run(hook(_cron_unattended_confirmation_request(session_id, "rm -rf build")))
+    # None → rail 以明确原因拒绝工具调用，而非抛 ConfirmInterrupt 挂起任务。
+    assert outcome is None
+    audit = [r for r in caplog.records if "[permission.unattended.reject]" in r.getMessage()]
+    assert len(audit) == 1, [r.getMessage() for r in caplog.records]
+    message = audit[0].getMessage()
+    assert f"session_id={session_id}" in message
+    assert "tool=bash" in message
+    assert "matched_rule=tiered_policy:builtin:builtin[shell_fs_recursive_or_forced_delete]" in message
+
+
+def test_request_permission_confirmation_cron_unattended_reject_is_enterprise_only(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """标准版不启用无人值守拒绝：cron 会话 ASK 仍走内置 interrupt 流程。"""
+    monkeypatch.setattr(_ENTERPRISE_FLAG, lambda: False)
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    req = _cron_unattended_confirmation_request("cron_1730000000_job-1", "ls")
+    assert asyncio.run(hook(req)) == "interrupt"
+
+
+def test_request_permission_confirmation_interactive_session_still_interrupts_in_enterprise(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """企业版交互式（非 cron）会话命中 ASK 仍弹卡确认，不受无人值守拒绝影响。"""
+    monkeypatch.setattr(_ENTERPRISE_FLAG, lambda: True)
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    req = _cron_unattended_confirmation_request("web-session-1", "rm -rf build")
+    assert asyncio.run(hook(req)) == "interrupt"
+
+
+def _session_authorization_hook(monkeypatch: pytest.MonkeyPatch, session_id: str, *, full_access: bool):
+    """构建真实宿主确认回调，仅隔离授权模式查询。"""
+    monkeypatch.setattr(_ENTERPRISE_FLAG, lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.session_authorization.get_session_authorization_mode",
+        lambda _sid: "full_access" if full_access else "default",
+    )
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    def request(*, tool_name: str = "bash", matched_rule: str | None = "tools.bash"):
+        from openjiuwen.harness.security.host import PermissionConfirmationRequest
+        from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+        return PermissionConfirmationRequest(
+            ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: session_id)),
+            tool_call=SimpleNamespace(
+                id=f"call_{tool_name}", name=tool_name, arguments={"command": "npm test"}
+            ),
+            result=PermissionResult(
+                permission=PermissionLevel.ASK,
+                reason="requires approval",
+                matched_rule=matched_rule,
+            ),
+            auto_confirm_key=tool_name,
+        )
+
+    return hook, request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", ["full-access-session", "cron_1730000000_job-1"])
+@pytest.mark.parametrize(
+    "matched_rule",
+    ["tools.bash", "tools.write_file", "tiered_policy:fallback(no_config)"],
+)
+async def test_session_authorization_hook_grants_routine_baseline_once(
+    monkeypatch: pytest.MonkeyPatch,
+    session_id: str,
+    matched_rule: str,
+):
+    """full_access / cron 对常规基线 ASK 单次放行，不扩大授权记忆。"""
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, session_id, full_access=session_id == "full-access-session"
+    )
+    tool_name = "write_file" if matched_rule == "tools.write_file" else "bash"
+    outcome = await hook(make_request(tool_name=tool_name, matched_rule=matched_rule))
+    assert outcome == PermissionConfirmResponse(
+        approved=True, auto_confirm=False, persist_allow=False, feedback=""
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "matched_rule"),
+    [
+        ("bash", "tiered_policy:rules:rules[session_relative_recursive_delete]"),
+        ("bash", "tiered_policy:builtin:builtin[shell_fs_recursive_or_forced_delete]"),
+        ("unknown_tool_xyz", "defaults.*"),
+        ("bash", None),
+        ("mcp_exec_command", "tools.mcp_exec_command"),
+        ("create_terminal", "tools.create_terminal"),
+        ("acp_chat", "tools.acp_chat"),
+        ("skill_acceleration_exec", "tools.skill_acceleration_exec"),
+    ],
+)
+async def test_session_authorization_hook_preserves_full_access_redlines(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    matched_rule: str | None,
+):
+    """规则 / 内置高危 / defaults / 任意命令工具在交互式 full_access 下仍弹卡。"""
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "full-access-session", full_access=True
+    )
+    assert await hook(make_request(tool_name=tool_name, matched_rule=matched_rule)) == "interrupt"
+
+
+@pytest.mark.asyncio
+async def test_session_authorization_hook_rejects_cron_redline_without_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """cron 的红线直接拒绝并审计，不产生无人应答的审批卡。"""
+    import logging
+
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "cron_1730000000_job-1", full_access=False
+    )
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm"):
+        outcome = await hook(
+            make_request(matched_rule="tiered_policy:rules:rules[session_relative_recursive_delete]")
+        )
+    assert outcome is None
+    assert "[permission.unattended.reject]" in caplog.text
+    assert "session_id=cron_1730000000_job-1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_session_authorization_hook_default_mode_keeps_routine_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """未授权的交互式会话对常规基线仍弹卡。"""
+    hook, make_request = _session_authorization_hook(
+        monkeypatch, "default-session", full_access=False
+    )
+    assert await hook(make_request()) == "interrupt"
