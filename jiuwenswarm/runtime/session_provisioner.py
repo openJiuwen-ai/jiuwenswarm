@@ -942,9 +942,8 @@ class RuntimeSessionProvisioner:
                     channel_id == "web" and final_work_mode in {"work", "code"}
                     and execution_profile == "default" and not is_enterprise()
                 )
-                if chosen is not None and (
-                    not permission_session or not isinstance(chosen, str) or chosen not in PERMISSION_PROFILES
-                ):
+                valid_profile = permission_session and isinstance(chosen, str) and chosen in PERMISSION_PROFILES
+                if chosen is not None and not valid_profile:
                     raise SessionProvisionError("invalid permissions_profile for this session")
                 profile_claim = {
                     "permission_create_intent": (str(provision_input.user_id or ""), chosen)
