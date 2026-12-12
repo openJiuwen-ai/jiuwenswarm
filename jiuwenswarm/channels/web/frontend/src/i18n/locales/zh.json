@@ -2480,6 +2480,10 @@
   },
   "team": {
     "delivery": {
+      "noExplicitMode": "无显式模式记录",
+      "loading": "正在获取",
+      "refreshFailed": "更新失败，已有值为上次记录",
+      "missingRecord": "未找到消息记录",
       "requested": "发送模式",
       "receipt": "接收处理",
       "receiverDecision": "接收方决策",
@@ -2487,7 +2491,7 @@
       "pending": "待处理",
       "unrecorded": "未记录",
       "unavailable": "尚未获取",
-      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "evidenceTip": "模式仅来自消息记录，不代表当前设置开关。无显式模式记录表示发送时未指定或历史记录未留存，不能据此推断具体模式；私信不由 Jev 决策。已处理仅表示消息已消费，不保证任务完成。",
       "modes": {
         "steer": "steer：在工具调用边界通知",
         "follow_up": "follow_up：当前任务结束后处理",

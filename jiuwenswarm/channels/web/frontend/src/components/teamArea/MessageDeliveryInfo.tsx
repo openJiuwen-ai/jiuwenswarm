@@ -9,6 +9,7 @@ import type { ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 export interface DeliveryState {
   message_id: string;
   is_read?: boolean;
+  observation?: 'missing' | 'error';
   meta: {
     private_delivery_mode?: string;
     receiver_routed?: boolean;
@@ -55,19 +56,22 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
   current.listeners.add(listener);
   async function refresh() {
     if (watches.get(key) !== current) return;
+    let batch: string[] = [];
     try {
       if (document.visibilityState !== 'hidden') {
         const ids = [...current.ids.keys()];
         // Rotate through history, with at most one batch per refresh even in long chats.
         const offset = current.cursor % ids.length;
-        const batch = ids.slice(offset, offset + 100);
+        batch = ids.slice(offset, offset + 100);
         current.cursor = offset + batch.length;
         const response = await webRequest<{ message_deliveries?: DeliveryState[] }>('team.snapshot', {
           session_id: sessionId, ...(teamName ? { team_name: teamName } : {}), message_ids: batch,
         }, { timeoutMs: 5000 });
         if (watches.get(key) !== current) return;
         let changed = false;
+        const returned = new Set<string>();
         for (const row of response.message_deliveries ?? []) {
+          returned.add(row.message_id);
           if (!current.ids.has(row.message_id)) continue;
           const state = {
             message_id: row.message_id,
@@ -79,10 +83,26 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
             changed = true;
           }
         }
+        for (const id of batch) {
+          if (!current.ids.has(id) || returned.has(id)) continue;
+          const state: DeliveryState = { message_id: id, meta: {}, observation: 'missing' };
+          if (JSON.stringify(current.data.get(id)) !== JSON.stringify(state)) {
+            current.data.set(id, state);
+            changed = true;
+          }
+        }
         if (changed) current.listeners.forEach(notify => notify());
       }
     } catch {
-      // Keep the last confirmed observation; a failed query is not proof of delivery.
+      if (watches.get(key) !== current) return;
+      let changed = false;
+      for (const id of batch) {
+        if (!current.ids.has(id) || current.data.get(id)?.observation === 'error') continue;
+        // Retain confirmed values, but mark them as stale until a successful refresh.
+        current.data.set(id, { ...(current.data.get(id) ?? { message_id: id, meta: {} }), observation: 'error' });
+        changed = true;
+      }
+      if (changed) current.listeners.forEach(notify => notify());
     } finally {
       if (watches.get(key) === current) current.timer = setTimeout(refresh, 3000);
     }
@@ -121,19 +141,22 @@ export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEven
   const meta = normalizeDeliveryMeta(state?.meta);
   const mode = meta.private_delivery_mode;
   const feedback = Object.entries(meta.delivery_feedback ?? {});
+  const observationKey = !state ? 'loading' : state.observation === 'error' ? 'refreshFailed'
+    : state.observation === 'missing' ? 'missingRecord' : undefined;
   return (
     <span className="my-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-muted" data-testid="team-message-delivery" title={t('team.delivery.evidenceTip')}>
       {!event.isBroadcast ? <>
-        <span>{t('team.delivery.requested')}: {mode || t('team.delivery.unrecorded')}</span>
-        <span>{t('team.delivery.receipt')}: {state ? t(state.is_read ? 'team.delivery.handled' : 'team.delivery.pending') : t('team.delivery.unavailable')}</span>
+        <span>{t('team.delivery.requested')}: {mode || t(`team.delivery.${observationKey || 'noExplicitMode'}`)}</span>
+        <span>{t('team.delivery.receipt')}: {state?.is_read === true ? t('team.delivery.handled') : state?.is_read === false ? t('team.delivery.pending') : t('team.delivery.unavailable')}</span>
       </> : <>
         <span>{t('team.delivery.receiverDecision')}:</span>
         {feedback.length ? feedback.map(([member, entry]) => (
           <span key={member} title={entry.mode ? t(`team.delivery.modes.${entry.mode}`, { defaultValue: entry.mode }) : t('team.delivery.unrecorded')}>
-            {member}: {entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled ? 'team.delivery.handled' : 'team.delivery.pending')}
+            {member}: {entry.mode || t('team.delivery.unrecorded')} · {t(entry.handled === true ? 'team.delivery.handled' : entry.handled === false ? 'team.delivery.pending' : 'team.delivery.unavailable')}
           </span>
-        )) : <span>{t(state ? 'team.delivery.unrecorded' : 'team.delivery.unavailable')}</span>}
+        )) : <span>{t(`team.delivery.${observationKey || 'unrecorded'}`)}</span>}
       </>}
+      {state?.observation && (mode || feedback.length > 0 || typeof state.is_read === 'boolean') && <span role="status">{t(`team.delivery.${observationKey}`)}</span>}
     </span>
   );
 }
