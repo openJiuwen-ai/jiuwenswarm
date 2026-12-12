@@ -306,7 +306,7 @@ class WorkerEventStore:
                     record.terminal = copy.deepcopy(body)
                     record.is_processing = False
                     record.stream_processing_claim = False
-                    if round_terminal:
+                    if round_terminal or final_segment:
                         record.retain_pending_user_questions()
                     else:
                         record.interactions.clear()
