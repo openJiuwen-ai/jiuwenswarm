@@ -143,16 +143,37 @@ async function mountDialog(t, slot, apiBase, fetchResult = async () => remoteRes
 }
 
 for (const slot of ['visual_gen', 'video_gen']) {
-  test(`${slot} rejects a custom modelark proxy before saving`, async (t) => {
+  test(`${slot} saves a custom modelark proxy without official host restriction`, async (t) => {
     const proxy = 'https://my-proxy.example/api/v3';
-    const { saved } = await mountDialog(t, slot, proxy, async () => remoteResult(), {
-      [`${slot}_provider`]: 'My proxy',
+    const { requests, saved } = await mountDialog(t, slot, proxy, async () => remoteResult(), {
+      [`${slot}_provider`]: 'OpenAI',
     });
     assert.ok(get('settings-model-provider-select-value').textContent.includes(i18n.t('settingsPanel.models.customVendor')));
     await act(async () => get('settings-agent-config-dialog-save-btn').click());
-    assert.equal(saved.length, 0);
-    assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.arkGenerationBaseInvalid')));
+    assert.equal(requests.some((entry) => entry.method === 'vendors.fetch_models'), false);
+    assert.deepEqual(saved, [{
+      [`${slot}_provider`]: 'OpenAI', [`${slot}_protocol`]: 'modelark',
+      [`${slot}_api_base`]: proxy, [`${slot}_api_key`]: 'test-key', [`${slot}_model`]: 'saved-model',
+    }]);
   });
+
+  for (const invalidBase of [
+    'http://my-proxy.example/api/v3',
+    'https://',
+    'https://my-proxy.example:abc/api/v3',
+    'https://user:pass@my-proxy.example/api/v3',
+    'https://my-proxy.example/ark?tenant=a',
+    'https://my-proxy.example/ark#group',
+  ]) {
+    test(`${slot} rejects malformed modelark api_base ${invalidBase} before saving`, async (t) => {
+      const { saved } = await mountDialog(t, slot, invalidBase, async () => remoteResult(), {
+        [`${slot}_provider`]: 'OpenAI',
+      });
+      await act(async () => get('settings-agent-config-dialog-save-btn').click());
+      assert.equal(saved.length, 0);
+      assert.ok(document.body.textContent.includes(i18n.t('settingsPanel.agent.modelarkApiBaseInvalid')));
+    });
+  }
 
   for (const apiBase of [base, 'https://ark.ap-southeast.bytepluses.com/api/v3', 'https://ark.cn-beijing.volces.com']) {
     test(`${slot} restores ${apiBase} with full discovery and preserves saved credentials`, async (t) => {

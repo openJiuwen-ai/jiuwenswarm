@@ -9,18 +9,27 @@ import {
   generationModelOptions,
   generationVendor,
   isEditableBaseVendor,
-  isArkGenerationApiBase,
   isGenerationSlotConfigured,
+  isValidModelarkApiBase,
 } from '../node_modules/.cache/generation-models/generationModels.mjs';
 
-test('Ark generation accepts official regional addresses and rejects Coding Plan and proxy addresses', () => {
-  assert.equal(isArkGenerationApiBase('https://ark.cn-beijing.volces.com/api/v3/'), true);
-  assert.equal(isArkGenerationApiBase('https://ark.ap-southeast.bytepluses.com'), true);
-  assert.equal(isArkGenerationApiBase('HTTPS://ARK.CN-BEIJING.VOLCES.COM/api/v3'), true);
-  assert.equal(isArkGenerationApiBase('https://ark.cn-beijing.volces.com/API/V3'), false);
-  assert.equal(isArkGenerationApiBase('https://ark.cn-beijing.volces.com/api/coding/v3'), false);
-  assert.equal(isArkGenerationApiBase('https://ark.cn-beijing.volces.com.evil.example/api/v3'), false);
-  assert.equal(isArkGenerationApiBase('http://ark.cn-beijing.volces.com/api/v3'), false);
+test('ModelArk vendor detection matches official hosts and leaves custom proxies undefined', () => {
+  assert.equal(generationVendor(undefined, 'https://ark.cn-beijing.volces.com/api/v3/'), 'modelark');
+  assert.equal(generationVendor(undefined, 'https://ark.ap-southeast.bytepluses.com'), 'modelark');
+  assert.equal(generationVendor(undefined, 'HTTPS://ARK.CN-BEIJING.VOLCES.COM/api/coding/v3'), 'modelark');
+  assert.equal(generationVendor(undefined, 'https://proxy.example/api/v3'), undefined);
+  assert.equal(generationVendor(undefined, 'https://ark.cn-beijing.volces.com.evil.example/api/v3'), undefined);
+});
+
+test('ModelArk URL validation accepts valid HTTPS hosts/ports/paths and rejects malformed or credentialed URLs', () => {
+  assert.equal(isValidModelarkApiBase('https://ark.cn-beijing.volces.com'), true);
+  assert.equal(isValidModelarkApiBase('https://proxy.example:8443/ark'), true);
+  assert.equal(isValidModelarkApiBase('http://proxy.example/ark'), false);
+  assert.equal(isValidModelarkApiBase('https://'), false);
+  assert.equal(isValidModelarkApiBase('https://proxy.example:abc/ark'), false);
+  assert.equal(isValidModelarkApiBase('https://user:pass@proxy.example/ark'), false);
+  assert.equal(isValidModelarkApiBase('https://proxy.example/ark?tenant=a'), false);
+  assert.equal(isValidModelarkApiBase('https://proxy.example/ark#group'), false);
 });
 
 test('MiniMax image catalog suggests H3 models and still surfaces a custom saved name', () => {

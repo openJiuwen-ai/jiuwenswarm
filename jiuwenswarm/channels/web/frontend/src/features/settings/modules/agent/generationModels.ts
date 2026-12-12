@@ -176,12 +176,21 @@ export function generationApiBase(vendorKey: string | undefined, presetBase: str
   return vendorKey === 'alibaba' ? DASHSCOPE_API_BASE : presetBase;
 }
 
-/** Ark generation and discovery share the regular official regional API, excluding Coding Plan. */
-export function isArkGenerationApiBase(apiBase: string): boolean {
-  const match = /^https:\/\/ark\.[\w-]+\.(?:volces\.com|bytepluses\.com)(\/.*)?$/i.exec(
-    apiBase.trim().replace(/\/+$/, ''),
-  );
-  return Boolean(match && (!match[1] || match[1] === '/api/v3'));
+/** ModelArk 生成接口需要合法的 HTTPS 基础地址，不含内嵌凭据、查询参数和锚点（不限域名与路径）。 */
+export function isValidModelarkApiBase(apiBase: string): boolean {
+  const trimmed = apiBase.trim();
+  if (!trimmed || /[?#]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** vLLM-Omni 自部署服务可以不鉴权，模型名留空时用服务实际加载的模型。 */
