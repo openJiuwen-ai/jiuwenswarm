@@ -3201,6 +3201,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         )
         self._update_prompt_for_mode(runtime_config.mode, resolved_language)
         await self._sync_code_graph(self._active_code_config())
+        if self._is_session_scoped_adapter:
+            await self._attach_tool_revert(runtime_config.session_id, project_workspace)
 
         # user_todos channel_id per-request sync
         try:

@@ -2730,3 +2730,65 @@ async def test_stuck_mailbox_consumers_release_finalizer_slots(
         await asyncio.gather(*consumers, return_exceptions=True)
         await service.close()
         await mailbox.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offline", [False, True], ids=["worker", "offline-gateway"])
+async def test_permanent_delete_retries_revert_cleanup_even_without_live_manager(archive, tmp_path, monkeypatch, offline):
+    import hashlib
+    import shutil
+
+    from jiuwenswarm.server.runtime import offline_session_cleanup, tool_revert_runtime as revert
+
+    service, create, _, runtime = archive
+    session_id = "snapshots-a"
+    session_dir = create(session_id)
+    work = tmp_path / "orders"
+    work.mkdir()
+    (work / "order.txt").write_text("keep")
+    data = tmp_path / "tool-revert"
+    monkeypatch.setattr(revert, "storage_dir", lambda: data)
+    monkeypatch.setattr(revert, "_KV_STORE", None)
+    monkeypatch.setattr(revert, "_SESSIONS", {})
+    manager = revert._persisted_manager(session_id)
+    manager.bind_workspace(work, sandboxed=False)
+    inner = SimpleNamespace(get_session_id=lambda: "different-core-id")
+    await manager.begin_round(inner, None, "inventory")
+    await manager.end_round(inner)
+    await manager._baseline_task  # The first scan copies files in the background.
+    await manager._revert_store().add_note("different-core-id", "stored note")
+    assert manager.release_session("different-core-id")
+    assert await revert.has_stored_session(session_id)
+    objects = data / "objects" / hashlib.sha256(session_id.encode()).hexdigest()
+    assert any(p.is_file() for p in objects.rglob("*"))
+    await service.session(session_id, "archive", "web")
+    await service.session(session_id, "unarchive", "web")
+    assert objects.is_dir() and await revert.has_stored_session(session_id)
+
+    async def remove(*, session_id, channel_id):
+        shutil.rmtree(session_dir)
+        return SimpleNamespace(ok=True)
+
+    runtime.delete_session.side_effect = remove
+    runtime.close = AsyncMock()
+    monkeypatch.setattr(offline_session_cleanup, "AgentRuntime", lambda **kw: runtime)
+    monkeypatch.delenv(revert.ENV_FLAG, raising=False)
+    with monkeypatch.context() as m:
+        # Lose the worker between reclaiming files and committing the KV deletion.
+        m.setattr(type(manager._revert_store()), "delete_session", AsyncMock(side_effect=OSError("disk busy")))
+        if offline:
+            result = await offline_session_cleanup.delete_offline_session(channel_id="web", session_id=session_id)
+            assert not result.ok and result.recovery_required
+        else:
+            assert (await service.session(session_id, "delete", "web"))["accepted"]
+    op = lc.state("session", session_id)["operation"]
+    assert op["runtime_deleted"] and op["status"] == "failed" and op["phase"] == "cleanup_revert"
+    assert not session_dir.exists() and not objects.exists() and await revert.has_stored_session(session_id)
+
+    resumed = SessionArchiveService(runtime)
+    await resumed._finalize_session(session_id, "delete", "web", "default", None)
+    assert lc.state("session", session_id)["operation"]["status"] == "completed"
+    assert not await revert.has_stored_session(session_id)
+    assert not await manager.list_rounds("different-core-id")
+    assert (work / "order.txt").read_text() == "keep"
+    runtime.delete_session.assert_awaited_once()

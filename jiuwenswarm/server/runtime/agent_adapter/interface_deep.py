@@ -3114,6 +3114,18 @@ class JiuWenSwarmDeepAdapter:
         except Exception:
             return False
 
+    async def _attach_tool_revert(self, session_id: str | None, root: str) -> None:
+        """Record what this round's tools change in ``root`` (``JIUWENSWARM_TOOL_REVERT=1``).
+
+        A cron run is skipped: nobody is there to confirm a revert, and while it
+        ran, a chat working in the same directory could not record.
+        """
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+
+        if not tool_revert_runtime.tool_revert_enabled() or self._is_cron_execution_session(session_id):
+            return
+        await tool_revert_runtime.attach(self._instance, session_id, root)
+
     def _build_heartbeat_rail(self) -> HeartbeatRail | None:
         if self._heartbeat_service is None:
             return None
@@ -15621,6 +15633,9 @@ class JiuWenSwarmDeepAdapter:
             or "web"
         )
         stage_timer.mark("cwd_seed")
+        if bind_request and self._is_session_scoped_adapter:
+            await self._attach_tool_revert(runtime_config.session_id, task_workspace)
+            stage_timer.mark("tool_revert")
 
         a4p_config_base = (
             self._config_base_cache

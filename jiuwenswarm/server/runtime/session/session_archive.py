@@ -14,6 +14,7 @@ from pathlib import Path
 from agent_gateway.common.work_mode import is_default_project_id
 
 from jiuwenswarm.common.cron_session import cron_session_matches_job
+from jiuwenswarm.runtime.session_delete import SessionDeleteResult
 from jiuwenswarm.server.runtime.session import lifecycle as lc, project_store
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 
@@ -367,6 +368,21 @@ class SessionArchiveService:
             session_id, action, channel_id, project_id
         )
 
+    async def delete_offline_and_wait(self, session_id: str, channel_id: str) -> SessionDeleteResult:
+        """Use the same durable delete journal while the offline gateway waits for completion."""
+        await self.session(session_id, "delete", channel_id)
+        task = self._finalizing.get(session_id)
+        if task is not None:
+            await asyncio.shield(task)
+        state = await _run_lifecycle_io(lc.state, "session", session_id)
+        operation = state.get("operation") or {}
+        if state.get("deleted") and operation.get("status") == "completed":
+            return SessionDeleteResult(ok=True, session_id=session_id, channel_id=channel_id, deleted=True)
+        return SessionDeleteResult.failure(
+            session_id, code="DELETE_COMMIT_PENDING", recovery_required=True,
+            message="; ".join(operation.get("errors") or ["session deletion is pending"]),
+        )
+
     def _session_message_service(self):
         """Return the Runtime-attached mailbox, or None when messaging is off."""
 
@@ -644,7 +660,7 @@ class SessionArchiveService:
             "session",
             session_id,
             status="running",
-            phase="cleanup_mailbox" if cleanup_only else "stop_sessions",
+            phase="cleanup_revert" if cleanup_only else "stop_sessions",
             stop_pending=not cleanup_only,
             cleanup_attempts=attempts,
             cleanup_next_at=0,
@@ -756,7 +772,7 @@ class SessionArchiveService:
                 lc.update,
                 "session",
                 session_id,
-                phase="cleanup_mailbox",
+                phase="cleanup_revert",
                 runtime_deleted=True,
                 stop_pending=False,
             )
@@ -792,7 +808,11 @@ class SessionArchiveService:
         )
 
     async def _complete_session_delete(self, session_id: str, project_id: str) -> None:
-        """Finish durable mailbox cleanup before publishing deletion completion."""
+        """Recover private snapshots and mailbox cleanup from the runtime_deleted checkpoint."""
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+
+        await tool_revert_runtime.delete_session(session_id)
+        await _run_lifecycle_io(lc.update, "session", session_id, phase="cleanup_mailbox")
         mailbox = self._session_message_service()
         if mailbox is not None:
             await mailbox.on_target_deleted(session_id)
@@ -1114,6 +1134,10 @@ class SessionArchiveService:
         operation = await asyncio.to_thread(
             lc.mark_finalizing, "session", session_id, deleted=(action == "delete")
         )
+        if action == "delete":
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            tool_revert_runtime.block_session(session_id)
         if mailbox is not None:
             # Fast, non-blocking barrier.  Waiting for the consumer to exit is
             # part of the background finalizer, so the response is not delayed.
