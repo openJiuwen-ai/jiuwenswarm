@@ -56,9 +56,17 @@ def _active(row: Any) -> bool:
     return expires > datetime.now(timezone.utc)
 
 
-def _matches_agent_rule(rule: Any, user_id: str, group_id: str, bot_id: str = "") -> bool:
+def _matches_agent_rule(
+    rule: Any, user_id: str, group_id: str, bot_id: str = "", agent_id: str = "",
+) -> bool:
     try:
-        return matches(_decode_match_expr(rule), {"user_id": user_id, "group_id": group_id, "bot_id": bot_id})
+        identity = {
+            "user_id": user_id,
+            "group_id": group_id,
+            "bot_id": bot_id,
+            "agent_id": agent_id,
+        }
+        return matches(_decode_match_expr(rule), identity)
     except ValueError:
         return False
 
@@ -150,9 +158,11 @@ class Catalog:
         return allowed - denied
 
     @staticmethod
-    def _matches(row: Any, user: User, group: str) -> bool:
-        return (
-            _active(row) and _matches_agent_rule(row.match_expr, user.user_id, group)
+    def _matches(
+        row: Any, user: User, group: str, bot_id: str = "", agent_id: str = "",
+    ) -> bool:
+        return _active(row) and _matches_agent_rule(
+            row.match_expr, user.user_id, group, bot_id=bot_id, agent_id=agent_id,
         )
 
     async def contexts(
@@ -177,13 +187,16 @@ class Catalog:
         matched = 0
         for row in await db.execute(query):
             for group, name in user.groups.items():
-                if not self._matches(row, user, group):
-                    continue
-                matched += 1
                 runtime_template_id = self._resolve_runtime(
                     scopes.get(row.cluster_id, []), user, group, row.resource_id,
                 )
                 agent_template_id = (row.ref_template_id or "").strip()
+                agent_id = _agent_id(runtime_template_id, agent_template_id) or ""
+                if not self._matches(
+                    row, user, group, bot_id=row.resource_id, agent_id=agent_id,
+                ):
+                    continue
+                matched += 1
                 agent_name = (row.resource_name or "").strip() or row.resource_id
                 context = {
                     "bot_id": row.resource_id, "group_id": group, "user_id": user.user_id,
@@ -197,8 +210,7 @@ class Catalog:
                     ),
                     "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
-                agent_id = _agent_id(runtime_template_id, agent_template_id)
-                if agent_id is not None:
+                if agent_id:
                     context["agent_id"] = agent_id
                 result.append(context)
         return sorted(result, key=lambda item: (
@@ -264,7 +276,7 @@ class Catalog:
             agent = (await db.execute(select(self.agents).where(
                 self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
-            if agent is None or not self._matches(agent, user, group):
+            if agent is None or not self._matches(agent, user, group, bot_id=bot):
                 return None
         return await self.instance(db, jid)
 
