@@ -5,6 +5,7 @@ import { isEnterprise } from '../../edition';
 import { detailCacheKey, useConnectorStore } from '../../stores/connectorStore';
 import { Input } from '../ui/Input/Input';
 import { FormPageLayout } from './FormPageLayout';
+import { mergeHeadersForSubmit, splitEnvForEdit, splitHeadersForEdit, toEnvPlaceholder } from './mcpFormEnvRefs';
 
 type RemoteTransport = 'streamable-http' | 'sse';
 type McpConfigType = 'stdio' | RemoteTransport;
@@ -261,10 +262,28 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       setType('stdio');
       if (detail.command) setCommand(detail.command);
       if (detail.args) setArgs(rowsFromArray(detail.args));
-      if (detail.env) setEnv(rowsFromRecord(detail.env));
+      if (detail.env) {
+        // #7062：环境变量传递存的 `NAME=${NAME}` 拆回「环境变量传递」，
+        // 普通环境变量（含 ${OTHER} 这类值引用）留在「环境变量」。
+        const { direct, passthrough } = splitEnvForEdit(detail.env);
+        setEnv(rowsFromRecord(direct));
+        if (passthrough.length > 0) setEnvPassthrough(rowsFromArray(passthrough));
+      }
     }
     if (detail.url) setUrl(detail.url);
-    if (detail.headers) setHttpHeaders(rowsFromRecord(detail.headers));
+    if (detail.headers) {
+      if (httpOnly) {
+        setHttpHeaders(rowsFromRecord(detail.headers));
+      } else {
+        // #7062：编辑回填时把存储 headers 拆回「Bearer令牌环境变量 / 标头 / 来自环境变量的
+        // 标头」三路输入，而不是全部挤进「标头」（环境变量引用的存储形态是字面量
+        // `${VAR}` 占位符，见 mcpFormEnvRefs.ts；企业版只有单一「请求头」，维持原样）。
+        const split = splitHeadersForEdit(detail.headers);
+        setHttpHeaders(rowsFromRecord(split.plain));
+        if (Object.keys(split.fromEnv).length > 0) setHttpHeadersFromEnv(rowsFromRecord(split.fromEnv));
+        if (split.bearerEnvKey) setBearerEnvKey(split.bearerEnvKey);
+      }
+    }
     setBackfilled(true);
   }, [editName, detail, backfilled, httpOnly]);
 
@@ -281,10 +300,27 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       setType(parsed.transport === 'stdio' ? 'stdio' : 'streamable-http');
       if (parsed.command !== undefined) setCommand(parsed.command);
       if (parsed.args !== undefined) setArgs(rowsFromArray(parsed.args));
-      if (parsed.env !== undefined) setEnv(rowsFromRecord(parsed.env));
+      if (parsed.env !== undefined) {
+        const { direct, passthrough } = splitEnvForEdit(parsed.env);
+        setEnv(rowsFromRecord(direct));
+        // 与 headers 三路的整体覆盖语义一致：粘贴的 JSON 带 env 时，「环境变量传递」
+        // 也无条件覆盖（无传递项则重置为一行空行），不残留用户此前手填的行。
+        setEnvPassthrough(rowsFromArray(passthrough));
+      }
     }
     if (parsed.url !== undefined) setUrl(parsed.url);
-    if (parsed.headers !== undefined) setHttpHeaders(rowsFromRecord(parsed.headers));
+    if (parsed.headers !== undefined) {
+      if (httpOnly) {
+        setHttpHeaders(rowsFromRecord(parsed.headers));
+      } else {
+        // 与编辑回填同一套拆分：粘贴 JSON 里的 ${VAR} / Bearer ${VAR} 落进对应输入区，
+        // 粘贴内容视为三路输入的整体覆盖。
+        const split = splitHeadersForEdit(parsed.headers);
+        setHttpHeaders(rowsFromRecord(split.plain));
+        setHttpHeadersFromEnv(rowsFromRecord(split.fromEnv));
+        setBearerEnvKey(split.bearerEnvKey);
+      }
+    }
   }
 
   async function handleSubmit() {
@@ -313,19 +349,19 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
     setFieldErrors({});
 
     const stdioEnv: Record<string, string> = Object.fromEntries(env.filter((r) => r.key).map((r) => [r.key, r.value]));
+    // 与标头链路口径一致（评审 NT-12229-R2-001）：传递 key 同样过 toEnvPlaceholder——
+    // 合法变量名照旧存 `NAME=${NAME}`；非法名（如 MY-VAR）不再盲目包装（后端 \w+
+    // 占位符正则匹配不上、永不替换），按字面值存储，用户可见可诊断。
     for (const row of envPassthrough) {
-      if (row.key) stdioEnv[row.key] = `\${${row.key}}`;
+      if (row.key) stdioEnv[row.key] = toEnvPlaceholder(row.key);
     }
 
-    const httpHeaderMap: Record<string, string> = Object.fromEntries(
-      httpHeaders.filter((r) => r.key).map((r) => [r.key, r.value]),
-    );
-    if (!httpOnly) {
-      for (const row of httpHeadersFromEnv) {
-        if (row.key && row.value) httpHeaderMap[row.key] = row.value;
-      }
-      if (bearerEnvKey) httpHeaderMap.Authorization = `Bearer ${bearerEnvKey}`;
-    }
+    // #7062/#7342：环境变量引用必须以字面量 `${VAR}` 存储——后端 resolve_placeholders 连接时
+    // 只替换这一形态。旧实现存了裸变量名（Bearer 令牌还被 JS 模板字符串拼成了 "Bearer VAR"），
+    // 既会被当成明文原样发送，编辑回填时也无法与普通标头区分。
+    const httpHeaderMap: Record<string, string> = httpOnly
+      ? Object.fromEntries(httpHeaders.filter((r) => r.key).map((r) => [r.key, r.value]))
+      : mergeHeadersForSubmit(httpHeaders, httpHeadersFromEnv, bearerEnvKey);
 
     const registerParams: Parameters<typeof registerCustom>[0] = {
       name,
@@ -480,10 +516,11 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
           />
           <KeyValueField
             label={t('connectorMarket.registerMcp.envPassthrough')}
+            hint={t('connectorMarket.registerMcp.envPassthroughHint')}
             single
             rows={envPassthrough}
             onChange={setEnvPassthrough}
-            placeholderKey={t('connectorMarket.registerMcp.pleaseInput')}
+            placeholderKey={t('connectorMarket.registerMcp.envPassthroughPlaceholder')}
             keyTestId="connector-market-register-mcp-env-passthrough-key"
           />
         </>
@@ -516,7 +553,10 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
             />
           ) : (
             <>
-              <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
+              <Field
+                label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}
+                hint={t('connectorMarket.registerMcp.bearerTokenEnvKeyHint')}
+              >
                 <Input
                   value={bearerEnvKey}
                   onChange={setBearerEnvKey}
@@ -538,7 +578,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
                 rows={httpHeadersFromEnv}
                 onChange={setHttpHeadersFromEnv}
                 placeholderKey={t('connectorMarket.registerMcp.key')}
-                placeholderValue={t('connectorMarket.registerMcp.envVarName')}
+                placeholderValue={t('connectorMarket.registerMcp.headersFromEnvValuePlaceholder')}
                 keyTestId="connector-market-register-mcp-headers-from-env-key"
                 valueTestId="connector-market-register-mcp-headers-from-env-value"
               />
@@ -618,10 +658,21 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   );
 }
 
-function Field({ label, error, children }: { label: string; error?: string; children: React.ReactNode }) {
+function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  error?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="mb-4">
       <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
+      {hint ? <p className="mb-2 text-[12px] leading-[18px] text-text-muted">{hint}</p> : null}
       {children}
       {error && <p className="mt-1 text-[11px] leading-4 text-danger">{error}</p>}
     </div>
