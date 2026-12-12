@@ -531,15 +531,18 @@ async def test_jev_score_retry_does_not_generate_reference_again(events, monkeyp
 async def test_jev_deadline_and_cancel_propagate_once(events, monkeypatch):
     calls = 0
 
+    # The first attempt must end before the deadline and the second must not, on any
+    # runner: a loaded CI worker with coverage on can spend tens of milliseconds
+    # before the first attempt starts, so the margin is 100 ms rather than 15.
     async def invoke(**kwargs):
         nonlocal calls
         calls += 1
-        await asyncio.sleep(0.025)
+        await asyncio.sleep(0.2)
         raise httpx.ConnectError("transient")
 
     monkeypatch.setattr(jev_diagnostics, "retry_delay", lambda _error, _attempt: (0, "test"))
     with pytest.raises(TimeoutError):
-        await jev_diagnostics.invoke_jev(invoke, {}, {}, model=None, request_timeout=0.04,
+        await jev_diagnostics.invoke_jev(invoke, {}, {}, model=None, request_timeout=0.3,
                                          max_attempts=3, default_timeout=30)
     assert calls == 2
     assert [event for event in events if event["event"] == "terminal"][0]["outcome"] == "deadline_exceeded"
