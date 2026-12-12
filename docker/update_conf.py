@@ -99,7 +99,7 @@ def main() -> int:
     setpath(data, "gateway.edition", "enterprise")
     setpath(data, "config.source", "enterprise")
     setpath(data, "gateway.session_map_scope", "${GATEWAY_SESSION_MAP_SCOPE:-per_chat_bot}")
-    setpath(data, "react.max_iterations", "${AGENT_SERVER_REACT_MAX_ITER:-120}")
+    setpath(data, "react.max_iterations", "${AGENT_SERVER_REACT_MAX_ITER:-100}")
     setpath(data, "react.evolution.enabled", False)
     # 沙箱可插拔：由部署工具 JIUWENBOX_ENABLED 控制
     # 关闭时整个 sandbox 域不写入，业务路由走 LOCAL 直跑
