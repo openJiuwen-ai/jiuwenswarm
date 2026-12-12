@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from shutil import rmtree
 from unittest.mock import AsyncMock
 
 import pytest
@@ -347,6 +348,72 @@ async def test_enable_version_accepts_a_new_source_copy(tmp_path: Path) -> None:
     assert report.status == "SUCCESS"
     assert manager.accepted_roots() == (stored,)
     assert (await manager.query()).installed == (stored,)
+
+
+async def test_enable_version_missing_target_restores_previous_active(tmp_path: Path) -> None:
+    """enable_version 抛异常的失败路径也必须恢复先前的活动版本。
+
+    基线缺陷：enable_version 先 disable 旧活动版本再加载目标版本；当目标
+    版本通过 accepted-roots 门禁但 store 副本缺失（磁盘被外部清理）且
+    source 为 None 时，直接 raise ExtensionFailure(EXTENSION_PACKAGE_NOT_INSTALLED)
+    ——绕过 FAILED report 走的 ``_restore_version`` 回退分支。旧版本已被
+    disable 且永远不会被重新加载，一次失败的切换尝试把用户正在使用的扩展
+    留在卸载状态。
+    """
+    bus = make_bus()
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    await manager.init(bus)
+    await manager.install(
+        [write_package(tmp_path / "v1", version="1.0.0", module_source=METADATA_EXTENSION)]
+    )
+    await manager.install(
+        [write_package(tmp_path / "v2", version="2.0.0", module_source=METADATA_EXTENSION)]
+    )
+    assert (await manager.query()).active[0].version == "2.0.0"
+    # 1.0.0 的 accepted root 仍在（install 时加入），但磁盘副本消失
+    rmtree(manager.install_dir / "test.pkg" / "1.0.0")
+
+    with pytest.raises(ExtensionFailure):
+        await manager.enable_version("test.pkg", "1.0.0")
+
+    assert (await bus.trigger(Event("test.event", {}))) == (
+        "test.pkg",
+        "2.0.0",
+        str((manager.install_dir / "test.pkg" / "2.0.0").resolve()),
+    )
+
+
+async def test_enable_version_failure_survives_restore_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """enable 失败且 restore 自身也失败：原始 enable 异常必须原样抛出。
+
+    `_restore_version` 是 best-effort 回退：其函数体整体包在
+    ``try/except Exception`` 中（restore 失败仅记 warning 日志）。调用点
+    仍需各自兜底——若 restore 逸出异常（实现细节变化、内部守卫被移除），
+    except 路径上它会替换掉真正的 enable 失败原因，调用方看到的是
+    restore 错误而不是"目标版本缺失/加载失败"。该用例注入 restore 失败，
+    锁定"原始异常优先"契约。
+    """
+    bus = make_bus()
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    await manager.init(bus)
+    await manager.install(
+        [write_package(tmp_path / "v1", version="1.0.0", module_source=METADATA_EXTENSION)]
+    )
+    await manager.install(
+        [write_package(tmp_path / "v2", version="2.0.0", module_source=METADATA_EXTENSION)]
+    )
+    assert (await manager.query()).active[0].version == "2.0.0"
+    rmtree(manager.install_dir / "test.pkg" / "1.0.0")
+
+    async def failing_restore(*args, **kwargs) -> None:
+        raise RuntimeError("restore itself exploded")
+
+    monkeypatch.setattr(manager, "_restore_version", failing_restore)
+
+    with pytest.raises(ExtensionFailure):
+        await manager.enable_version("test.pkg", "1.0.0")
 
 
 async def test_load_installed_rejects_before_init(tmp_path: Path) -> None:
