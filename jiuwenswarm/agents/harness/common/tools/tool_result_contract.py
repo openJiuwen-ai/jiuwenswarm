@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from typing import Any
 
 NON_RETRYABLE_CONTRACT_ID = "jiuwenswarm.non_retryable.v1"
+TERMINAL_CONTRACT_ID = "jiuwenswarm.terminal.v1"
 
 
 def build_non_retryable_tool_result(error: str, suggested_tool: str) -> str:
@@ -21,6 +22,37 @@ def build_non_retryable_tool_result(error: str, suggested_tool: str) -> str:
         },
         ensure_ascii=False,
     )
+
+
+def build_terminal_tool_result(message: str, *, links: list[str] | None = None) -> str:
+    """Build a terminal tool result for an already-satisfied outcome.
+
+    Unlike :func:`build_non_retryable_tool_result`, this marks a *successful*
+    result that ends the tool's purpose for the turn: repeating the same call
+    with the same arguments cannot add information. Callers use this to tell
+    the model to stop retrying and to let the harness stop a repeat loop.
+    """
+    payload: dict[str, Any] = {
+        "contract": TERMINAL_CONTRACT_ID,
+        "success": True,
+        "retryable": False,
+        "terminal": True,
+        "message": message,
+    }
+    if links:
+        payload["links"] = links
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def is_terminal_tool_result(result: Any) -> bool:
+    """Return True only for a structured terminal tool result."""
+    for payload in _iter_structured_payloads(result):
+        if (
+            payload.get("contract") == TERMINAL_CONTRACT_ID
+            and payload.get("terminal") is True
+        ):
+            return True
+    return False
 
 
 def is_non_retryable_tool_result(result: Any) -> bool:

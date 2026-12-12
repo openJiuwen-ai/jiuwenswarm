@@ -200,7 +200,10 @@ def test_duplicate_skip_falls_back_to_path_when_link_generation_fails(tmp_path, 
         skipped = asyncio.run(toolkit.send_file(str(file_path)))
 
     assert "跳过重复投递" in skipped
-    assert str(file_path) in skipped
+    payload = json.loads(skipped)
+    assert payload["contract"] == "jiuwenswarm.terminal.v1"
+    assert payload["terminal"] is True
+    assert any(str(file_path) in link for link in payload["links"])
     assert "https://" not in skipped
 
 

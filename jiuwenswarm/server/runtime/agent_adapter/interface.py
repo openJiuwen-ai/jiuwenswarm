@@ -72,6 +72,7 @@ from jiuwenswarm.common.chat_final import (
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
     reasoning_only_empty_reply_fallback_text,
+    turn_stalled_fallback_text,
 )
 from jiuwenswarm.server.utils.stream_utils import MODEL_EMPTY_RESPONSE_CODE
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
@@ -4098,13 +4099,102 @@ class JiuWenSwarm:
             rid, is_team_mode, is_team_first_request,
         )
         try:
+            _guard = (get_config() or {}).get("execution_guard") or {}
+            _stall_policy = _guard.get("turn_stall") if hasattr(_guard, "get") else None
+            if not hasattr(_stall_policy, "get"):
+                _stall_policy = {}
+            stall_enabled = _stall_policy.get("enabled", True) is not False
+            try:
+                stall_timeout = float(_stall_policy.get("timeout_seconds", 600.0))
+            except (TypeError, ValueError):
+                stall_timeout = 600.0
+            try:
+                tool_stall_timeout = float(
+                    _stall_policy.get("tool_timeout_seconds", 1800.0)
+                )
+            except (TypeError, ValueError):
+                tool_stall_timeout = 1800.0
+            if tool_stall_timeout < stall_timeout:
+                tool_stall_timeout = stall_timeout
+            if stall_timeout <= 0:
+                stall_enabled = False
+        except Exception:
+            stall_enabled, stall_timeout, tool_stall_timeout = True, 600.0, 1800.0
+        last_progress_at = time.monotonic()
+        hitl_waiting = False
+        tool_in_flight = False
+        try:
             while not stream_done.is_set() or not stream_queue.empty():
                 try:
                     item = await asyncio.wait_for(stream_queue.get(), timeout=0.1)
                 except asyncio.TimeoutError:
+                    effective_stall_timeout = (
+                        tool_stall_timeout if tool_in_flight else stall_timeout
+                    )
+                    # HITL 等待期间看门狗不计时
+                    stall_armed = stall_enabled and not hitl_waiting
+                    if (
+                        stall_armed
+                        and not stream_done.is_set()
+                        and time.monotonic() - last_progress_at >= effective_stall_timeout
+                    ):
+                        logger.error(
+                            "[JiuWenSwarm] turn stalled %.1fs without progress "
+                            "(hitl_waiting=%s tool_in_flight=%s); "
+                            "cancelling producer: request_id=%s",
+                            effective_stall_timeout,
+                            hitl_waiting,
+                            tool_in_flight,
+                            rid,
+                        )
+                        stream_task.cancel()
+                        # error 终态后不会再有 chat.final 合并落库，先把已流出
+                        # 正文持久化，避免刷新/IM 恢复时半截正文消失。
+                        _persist_pending_final_text()
+                        stall_error = turn_stalled_fallback_text(
+                            str(get_config().get("preferred_language", "zh"))
+                        )
+                        self._append_history_record(
+                            request=request,
+                            session_id=session_id,
+                            request_id=rid,
+                            channel_id=cid,
+                            role="assistant",
+                            event_type="chat.error",
+                            content=stall_error,
+                            timestamp=time.time(),
+                            mode=request.params.get("mode", "unknown"),
+                            extra={"error_type": "TurnStalled"},
+                        )
+                        yield AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=cid,
+                            payload={
+                                "event_type": "chat.error",
+                                "error": stall_error,
+                                "error_type": "TurnStalled",
+                            },
+                            is_complete=False,
+                        )
+                        break
                     continue
 
+                last_progress_at = time.monotonic()
                 event_type, data = item
+                frame_et = ""
+                if isinstance(data, AgentResponseChunk) and isinstance(
+                    getattr(data, "payload", None), dict
+                ):
+                    frame_et = str(data.payload.get("event_type") or "")
+                if frame_et in ("chat.ask_user_question", "plan.approval_required"):
+                    # 生产者阻塞等待人工输入，静默是预期行为，不按 stall 处理。
+                    hitl_waiting = True
+                    tool_in_flight = False
+                elif frame_et:
+                    hitl_waiting = False
+                    # 工具执行期间单独用更长阈值，避免把长工具误判成卡死。
+                    # tool_update 是工具执行中的进度帧，同样算"在执行"。
+                    tool_in_flight = frame_et in ("chat.tool_call", "chat.tool_update")
                 _yielded_from_queue += 1
                 if _yielded_from_queue <= 3:
                     _pl = getattr(data, "payload", None) if event_type == "chunk" else None

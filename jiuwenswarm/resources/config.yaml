@@ -1231,6 +1231,20 @@ execution_guard:
   tool_failure_loop:
     enabled: true
     threshold: 3
+  # 终态结果重复护栏：同工具+同参数连续返回“操作已完成/已投递”这类终态结果
+  # （成功语义，tool_failure_loop 不计），达到阈值即 force-finish，避免模型
+  # 反复重调 send_file_to_user 之类的已满足工具直到 max_iterations。
+  terminal_result_loop:
+    enabled: true
+    threshold: 2
+  # 回合 stall 看门狗：facade 消费者在流未结束时，连续无任何 chunk 达到阈值
+  # 即取消生产者并补发 chat.error + 终态，避免前端永久停留在“执行中”。
+  # 工具执行期间使用 tool_timeout_seconds；HITL（ask_user / 计划审批）
+  # 等待人工输入期间暂停计时，避免把正常等待判成 stall。
+  turn_stall:
+    enabled: true
+    timeout_seconds: 600
+    tool_timeout_seconds: 1800
   # develop 防死循环 rail：重复调用 / ping-pong / 未知工具打断（force-finish）。
   # 默认关闭，避免和 dest-stable 已开启的 agent_ras.repeat_tool 双挂。
   # 不是 issue 级 OPEN/HALF_OPEN 恢复型熔断；

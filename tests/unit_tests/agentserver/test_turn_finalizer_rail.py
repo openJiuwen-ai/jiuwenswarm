@@ -729,6 +729,25 @@ async def test_punctuation_body_with_english_type_keyword_delivers(
 
 
 @pytest.mark.asyncio
+async def test_punctuation_body_with_pptx_extension_in_request_delivers(
+    tmp_path, monkeypatch, send_state
+) -> None:
+    path, rail, ctx, session = await _turn_with_artifact(
+        tmp_path, "report.pptx", body=":\n"
+    )
+    ctx.inputs.query = "导出 report.pptx"
+    _fake_model(monkeypatch, [], json.dumps({"todo_verdicts": [], "deliver": []}))
+    sent: list[list[str]] = []
+    _fake_sender(monkeypatch, sent)
+
+    await rail.after_invoke(ctx)
+
+    # 词边界匹配后 "ppt" 不再命中 "pptx"，需由 "pptx" 关键词覆盖扩展名写法
+    assert sent == [[path]]
+    assert session.frames[-1][1]["delivery_source"] == "fallback"
+
+
+@pytest.mark.asyncio
 async def test_punctuation_body_with_ambiguous_artifacts_does_not_deliver(
     tmp_path, monkeypatch, send_state
 ) -> None:

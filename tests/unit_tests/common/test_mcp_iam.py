@@ -21,7 +21,7 @@ def wire_config():
             "access_key": "fixture-ak", "secret_key": "fixture-sk", "security_token": "fixture-token",
             "allowed_domains": ["myhuaweicloud.com"], "require_trusted_domain": True,
         },
-        "params": {"timeout_s": 1},
+        "params": {"timeout_s": 5},
     }
 
 
