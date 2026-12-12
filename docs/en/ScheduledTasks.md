@@ -90,10 +90,10 @@ minute hour day month weekday
 | **Timeout Seconds** | Execution timeout (60-259200), default 3600 (1 hour) for both normal and team modes | `3600` (default) |
 | **Delete After Run** | Auto-delete after one execution, default false | `false` (default) |
 | **Delivery Channel** | Result delivery channel (single channel ID) | `tui`, `web`, `feishu`, `wechat`, `wecom`, `whatsapp`, `xiaoyi`, `dingtalk` |
-| **Execution Mode** | Agent execution mode | `agent.fast` (default) |
+| **Execution Mode** | Agent execution mode | `agent` (default); legacy aliases such as `agent.fast` are normalized to `agent` on write |
 | **Project Directory** | Project working directory (absolute path) | `/home/user/my-project`; defaults to current session's project |
 
-> **Timeout Note**: Both normal modes like `agent.fast` and Team modes like `team`/`team.plan`/`code.team` default to 3600 seconds (1 hour). If you need a longer execution time, you can set it when creating.
+> **Timeout Note**: Both normal modes like `agent` and Team modes like `team`/`team.plan`/`code.team` default to 3600 seconds (1 hour). If you need a longer execution time, you can set it when creating.
 
 > **Session Activity**: Web metadata combines the current user's active cron execution on this Gateway with Web interaction activity and returns consistent `is_processing` and `status` fields. Waiting for a scheduled trigger, finished executions, and result delivery do not count as active execution. Stopping a task closes its cron receive stream after the backend confirms cancellation. Set `timeout_seconds=600` explicitly when testing a ten-minute timeout.
 
@@ -312,8 +312,9 @@ Besides the default single-agent path, cron jobs now support **Team mode**: at w
 
 | `mode` | Description |
 |---|---|
-| `agent.fast` | **Default**. Single agent, fast path; good for reminders and simple queries |
-| `agent` / `agent.plan` / `plan` | Single agent with planning or deeper reasoning |
+| `agent` | **Default**. Single agent; good for reminders and simple queries |
+| `agent.fast` / `plan` | Legacy aliases, normalized to `agent` on write |
+| `agent.plan` | Single agent with planning before execution |
 | `team` | Multi-agent team; may use SwarmFlow |
 | `team.plan` | Team with planning-oriented collaboration |
 | `code.team` | Code-oriented team collaboration |
@@ -326,7 +327,7 @@ When creating jobs from TUI/Web, pass `mode=`. The UI loads supported modes and 
 # Weekly team report pushed to TUI
 /cron add name=model-weekly cron_expr="0 9 * * 1" description="Compare GLM vs DeepSeek and output a Markdown report" mode=team targets=tui
 
-# Simple reminder with default agent.fast
+# Simple reminder with default agent
 # 5-field: minute hour day month dow
 /cron add name=water cron_expr="30 8 * * *" description="Remind me to drink water" targets=tui
 ```
@@ -335,7 +336,7 @@ When creating jobs from TUI/Web, pass `mode=`. The UI loads supported modes and 
 
 | Mode | Default Timeout |
 |---|---|
-| Normal modes (e.g. `agent.fast`) | 3600 s (1 hour) |
+| Normal modes (e.g. `agent`) | 3600 s (1 hour) |
 | `team` / `team.plan` / `code.team` | 3600 s (1 hour) |
 
 If you need a longer execution time, you can specify it when creating:
