@@ -164,10 +164,14 @@ async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
     )
     ctx = SimpleNamespace(extra={}, session=None, inputs=SimpleNamespace(conversation_id="chat-id"))
     provider.enter_memory_turn(ctx, create=True)
+    host_turn_id = ctx.extra[f"swarm_memory_turn:{id(provider)}"][1]
     try:
         args = {"request": {"operation": "find"}}
         result = await provider.handle_tool_call("agent_memory_continuity_task", args)
-        upstream.assert_awaited_once_with("agent_memory_continuity_task", args, host_session_id="chat-id")
+        upstream.assert_awaited_once_with(
+            "agent_memory_continuity_task", args,
+            host_session_id="chat-id", host_turn_id=host_turn_id,
+        )
         assert json.loads(result) == {"success": False, "error": "provider not initialized"}
     finally:
         provider.leave_memory_turn(ctx)

@@ -179,7 +179,7 @@ memory:
   # 会话插件开关控制装配；关闭后不会回退旧入口。
   # Team 的 Jiuwen 记忆仍由 builtin.provider=jiuwen 独立选择。
   # 默认通过 Local 接入同级目录的 agent-memory，可用 connect 登记安装 ID 和项目。
-  # 选择 local 后，未配置安装 ID 或依赖不支持 Local 时，对话照常运行，此轮不挂载记忆插件。
+  # 选择 local 后，首次加载时会尝试自动连接并写入安装 ID；连接失败时本轮不挂载记忆插件。
   # 存量连接方式（memory.builtin.jiuwen.mode）：
   #   http — 连远程 agent-memory 服务；Runtime、模型、文档与看门狗由服务端配置和持有。
   #   sdk  — 进程内装配 Runtime/看门狗，以下 sdk 段覆盖 Provider 场景默认配置；
@@ -196,6 +196,7 @@ memory:
     provider: jiuwen              # 旧入口提供者选择；主 Agent 插件固定使用 agent-memory
     jiuwen:
       mode: ${JIUWEN_MEMORY_MODE:-local}   # local = 本机服务；sdk / http = 兼容接入
+      allow_capture_all: false      # 首次自动连接会保存 prompt 与最终回答；确认知情后显式设为 true
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
       user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer

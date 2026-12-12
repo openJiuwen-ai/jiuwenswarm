@@ -914,7 +914,7 @@ def config_write_lock(*, lock_timeout: float = 10.0, config_path: Path | None = 
         _CONFIG_WRITE_LOCK.release()
 
 
-def update_config(mutator, *, lock_timeout: float = 10.0) -> Any:
+def update_config(mutator, *, lock_timeout: float = 10.0, config_path: Path | None = None) -> Any:
     """跨进程互斥地读-改-写 config.yaml。
 
     portalocker 文件锁防跨进程并发（AgentServer+Gateway 两个 PID 同时写），
@@ -925,14 +925,15 @@ def update_config(mutator, *, lock_timeout: float = 10.0) -> Any:
     否则同进程二次获取锁将死锁。如需在写盘后读取展示数据，请在 update_config
     返回后另起一次独立调用（此时锁已释放，安全）。
     """
-    with config_write_lock(lock_timeout=lock_timeout):
-        data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    path = config_path or CONFIG_YAML_PATH
+    with config_write_lock(lock_timeout=lock_timeout, config_path=path):
+        data = load_yaml_round_trip(path)
         if data is None:
             data = {}
         new_data = mutator(data)
         if new_data is None:
             return data
-        dump_yaml_round_trip(CONFIG_YAML_PATH, new_data)
+        dump_yaml_round_trip(path, new_data)
         return new_data
 
 

@@ -2464,7 +2464,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     async def _reconcile_coding_memory(self) -> None:
         previous = self._coding_memory_rail
-        candidate = self._build_legacy_coding_memory_rail()
+        candidate = await asyncio.to_thread(self._build_legacy_coding_memory_rail)
         if previous is candidate:
             await self._prepare_coding_project_memory()
             return

@@ -10,9 +10,13 @@ from agent_gateway.common.mode_matrix import resolve_request_mode
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     LOCAL_MEMORY_DEPENDENCY_ERROR,
     _build_security_provider,
+    ensure_local_memory_connection,
     get_jiuwen_memory_scope,
     get_jiuwen_builtin_config,
+    local_memory_install_credentials_exist,
+    local_memory_install_credentials_valid,
     local_memory_install_id,
+    reconcile_local_memory_config,
     resolve_jiuwen_memory_mode,
     supports_local_memory,
 )
@@ -179,6 +183,7 @@ def memory_plugin_selected_by_default(params: dict[str, Any]) -> bool:
 
 def resolve_memory_plugin_options(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
+    *, validate_local_credentials: bool = False,
 ) -> dict[str, Any]:
     """Resolve the live listener for both shipped and previously installed Rails."""
     from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
@@ -191,14 +196,21 @@ def resolve_memory_plugin_options(
         if name in settings
     }
     if plugin_uses_local_memory(settings):
-        install_id = local_memory_install_id(settings)
-        if not install_id:
-            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        install_id = local_memory_install_id(settings)
+        check_credentials = (
+            local_memory_install_credentials_valid if validate_local_credentials
+            else local_memory_install_credentials_exist
+        )
+        project = settings.get("project") or "default"
+        if not install_id or not check_credentials(install_id):
+            install_id = ensure_local_memory_connection(settings)
+        elif validate_local_credentials:
+            project = reconcile_local_memory_config(install_id)
         return {
             **routing, "connection": "local", "install_id": install_id,
-            "project": settings.get("project", ""),
+            "project": project,
         }
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
 
