@@ -722,6 +722,20 @@ async def test_deliver_control_input_binds_expert_packages_for_resume(
         "jiuwenswarm.enterprise.capabilities.experts.request_packages._candidate_ids",
         lambda kind, package_id: {package_id},
     )
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _prefer_zh(_request):
+        yield "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.bind_preferred_language",
+        _prefer_zh,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda _session_id, **_kwargs: {},
+    )
     claw = _InterruptHarness()
     _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
     seen: list[bool] = []
@@ -756,6 +770,128 @@ async def test_deliver_control_input_binds_expert_packages_for_resume(
     async for _ in claw.deliver_control_input(request):
         pass
     assert seen == [True]
+
+
+def _resume_language_request(
+    **param_overrides: object,
+) -> AgentRequest:
+    params: dict[str, object] = {
+        "source": "ask_user_interrupt",
+        "request_id": "req-original-123",
+        "interrupt_id": "int-1",
+        "answers": [{"question": "Which scope?", "selected_options": ["Macro economy"]}],
+        "mode": "agent",
+    }
+    params.update(param_overrides)
+    return AgentRequest(
+        request_id="req-resume-new-456",
+        channel_id="web",
+        session_id="web-sess-1",
+        req_method=ReqMethod.CHAT_SEND,
+        params=params,
+    )
+
+
+async def _deliver_and_read_session_language(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict | None,
+    *,
+    request: AgentRequest | None = None,
+) -> str | None:
+    from contextlib import asynccontextmanager
+
+    from jiuwenswarm.enterprise.config.preferred_language import session_turn_language
+
+    @asynccontextmanager
+    async def _prefer_zh(_request):
+        yield "zh"
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.bind_preferred_language",
+        _prefer_zh,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda _session_id, **_kwargs: metadata,
+    )
+    claw = _InterruptHarness()
+    _captured, set_fake_stream = _build_control_input_harness(claw, monkeypatch)
+    seen: list[str | None] = []
+    resume = request or _resume_language_request()
+
+    async def _fake_stream_impl(_self, _request, _inputs):
+        seen.append(session_turn_language())
+        yield AgentResponseChunk(
+            request_id="req-resume-new-456",
+            channel_id="web",
+            payload={"event_type": "chat.final", "content": "继续"},
+            is_complete=True,
+        )
+
+    set_fake_stream(_fake_stream_impl)
+    async for _ in claw.deliver_control_input(resume):
+        pass
+    assert len(seen) == 1
+    return seen[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "param_overrides", "expected"),
+    [
+        ({"session_language": "en"}, {}, "en"),
+        ({}, {}, None),
+        ({}, {"preferred_response_language": "auto"}, None),
+    ],
+)
+async def test_deliver_control_input_restores_stored_session_lock_only(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict,
+    param_overrides: dict,
+    expected: str | None,
+) -> None:
+    """Resume restores a stored lock; unlocked resume never creates one."""
+    seen = await _deliver_and_read_session_language(
+        monkeypatch,
+        metadata,
+        request=_resume_language_request(**param_overrides),
+    )
+    assert seen == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "expected_session", "expected_envelope"),
+    [
+        ({}, None, "zh"),
+        ({"session_language": "en"}, "en", "zh"),
+    ],
+)
+async def test_deliver_control_input_explicit_zh_does_not_create_or_replace_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict,
+    expected_session: str | None,
+    expected_envelope: str,
+) -> None:
+    """Explicit zh on resume updates the envelope only; session lock is stored-only."""
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_turn_language_state
+
+    request = _resume_language_request(preferred_response_language="zh")
+    seen = await _deliver_and_read_session_language(
+        monkeypatch,
+        metadata,
+        request=request,
+    )
+    assert seen == expected_session
+    locked = metadata.get("session_language") if metadata else None
+    resolved = resolve_turn_language_state(request, "zh", session_language=locked)
+    assert resolved.envelope == expected_envelope
+    assert resolved.session == (locked or "zh")
+    if locked is None:
+        # Resume binds None even though resolve_turn_language_state.session is zh.
+        assert seen is None
+    else:
+        assert resolved.session == locked
 
 
 @pytest.mark.asyncio

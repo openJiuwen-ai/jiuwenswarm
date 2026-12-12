@@ -11302,6 +11302,65 @@ async def test_public_group_ready_skips_enterprise_occupancy_and_quota_reconcili
     actor.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_quota_notice_language_follows_current_stream_request_not_ready_closure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same Team guard after runtime_ready must track a later chat.send ui_language."""
+    from jiuwenswarm.enterprise.team import member_limits
+
+    backend = SimpleNamespace(conversation_mode="pair")
+    leader = SimpleNamespace(role=TeamRole.LEADER, team_backend=backend)
+    captured: dict[str, Any] = {}
+    emitted: list[dict[str, Any]] = []
+
+    def capture_attach(_agent: Any, **kwargs: Any) -> bool:
+        captured["on_quota_exceeded"] = kwargs.get("on_quota_exceeded")
+        return True
+
+    def capture_emit(
+        _channel_id: str | None,
+        _session_id: str,
+        *,
+        used: int,
+        limit: int,
+        member_name: str = "",
+        language: str | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        emitted.append({"language": language, "used": used, "limit": limit})
+
+    monkeypatch.setattr(team_helpers, "_current_pool_team_agent", AsyncMock(return_value=leader))
+    monkeypatch.setattr(team_helpers, "_record_session_team_occupancy", Mock())
+    monkeypatch.setattr(
+        "jiuwenswarm.infrastructure.db.team_store_actor.run_team_store",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(member_limits, "attach_teammate_limit_guard", capture_attach)
+    monkeypatch.setattr(team_helpers, "_emit_teammate_quota_notice", capture_emit)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+
+    ready_request = SimpleNamespace(params={"ui_language": "zh"})
+    await team_helpers._apply_enterprise_runtime_ready_hooks(
+        channel_id="web",
+        session_id="reuse-runtime",
+        runtime_team_name="reuse-team",
+        parsed={},
+        request=ready_request,
+    )
+    on_quota_exceeded = captured.get("on_quota_exceeded")
+    assert callable(on_quota_exceeded)
+
+    later = SimpleNamespace(params={"ui_language": "en"})
+    token = team_helpers._TEAM_STREAM_REQUEST.set(later)
+    try:
+        on_quota_exceeded(used=3, limit=3, member_name="blocked")
+    finally:
+        team_helpers._TEAM_STREAM_REQUEST.reset(token)
+
+    assert emitted == [{"language": "en", "used": 3, "limit": 3}]
+
+
 # ---------------------------------------------------------------------------
 # _resolve_request_language：会话语言跟随 query（界面语言只控制界面）
 # ---------------------------------------------------------------------------

@@ -1847,6 +1847,15 @@ def _resolve_request_language(request: Any) -> str:
     ).language
 
 
+def _resolve_team_notice_language(request: Any | None = None) -> str:
+    """Language for user-facing team quota notices (not turn/session copy)."""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_team_notice_language,
+    )
+
+    return resolve_team_notice_language(request)
+
+
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
     return preview_text(query, limit)
 
@@ -3465,7 +3474,12 @@ def _enterprise_prereserve_team_slot(
             on_existing="skip",
         )
     except TeamQuotaExceeded as exc:
-        return team_quota_user_message(exc), None
+        return (
+            team_quota_user_message(
+                exc, language=_resolve_team_notice_language(request)
+            ),
+            None,
+        )
     if getattr(lease, "noop", False):
         return None, None
     return None, lease
@@ -3608,13 +3622,6 @@ async def _apply_enterprise_runtime_ready_hooks(
                 team_id = ""
             max_teammates = 0
             from jiuwenswarm.enterprise.edition import is_enterprise
-            from jiuwenswarm.enterprise.config.preferred_language import (
-                resolve_preferred_language,
-            )
-
-            # Capture while still under request bind; deferred exceed callbacks
-            # may run after memo reset and would otherwise fall back to yaml.
-            notice_language = resolve_preferred_language()
 
             # Personal edition keeps its historical guard behavior. The owner
             # fallback and platform member cap are enterprise-only.
@@ -3675,6 +3682,12 @@ async def _apply_enterprise_runtime_ready_hooks(
                             session_id,
                             runtime_team_name,
                         )
+            # Resolve notice language when the quota fires, from the current
+            # stream request (ui_language → preference). Do not capture the
+            # runtime_ready language: the same Team backend keeps the guard
+            # (_GUARD_ATTR short-circuits re-attach) and a later chat.send may
+            # switch UI language. Do not use resolve_preferred_language(): the
+            # turn memo is query/session lock.
             attach_teammate_limit_guard(
                 team_agent,
                 max_teammates=max_teammates,
@@ -3683,7 +3696,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                 on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                     channel_id,
                     session_id,
-                    language=notice_language,
+                    language=_resolve_team_notice_language(
+                        _TEAM_STREAM_REQUEST.get()
+                    ),
                     **kwargs,
                 ),
             )
@@ -3713,7 +3728,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                     on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                         channel_id,
                         session_id,
-                        language=notice_language,
+                        language=_resolve_team_notice_language(
+                            _TEAM_STREAM_REQUEST.get()
+                        ),
                         **kwargs,
                     ),
                 )
@@ -3901,7 +3918,11 @@ def _explicit_team_size_refusal(
     requested = requested_team_size_over_limit(text, limit, enterprise=is_enterprise())
     if requested is None:
         return None
-    content = requested_team_size_user_message(requested, limit)
+    content = requested_team_size_user_message(
+        requested,
+        limit,
+        language=_resolve_team_notice_language(request),
+    )
     return content, {
         "kind": KIND_REQUESTED_TEAM_SIZE,
         "used": requested,
