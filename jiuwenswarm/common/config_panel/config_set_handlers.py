@@ -630,7 +630,7 @@ def flatten_skill_retrieval_for_config_panel(raw: dict[str, Any]) -> dict[str, s
     for key, (path, value_type, default) in SKILL_RETRIEVAL_CONFIG_SPECS.items():
         value = get_nested_config_value(section, path, default)
         if value_type == "bool":
-            flat[key] = "true" if bool(value) else "false"
+            flat[key] = "true" if parse_config_switch_bool(value, key=key) else "false"
         else:
             flat[key] = str(value)
     return flat
@@ -643,7 +643,11 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         DEFAULT_SWARMFLOW_ENABLED,
     )
     budget = get_nested_config_value(raw, SWARMFLOW_BUDGET_CONFIG_PATH, None)
-    flat = {"swarmflow_enabled": "true" if enabled else "false"}
+    flat = {
+        "swarmflow_enabled": "true"
+        if parse_config_switch_bool(enabled, key="swarmflow_enabled")
+        else "false"
+    }
     if budget is not None:
         flat["swarmflow_budget"] = str(budget)
     worktree_enabled = get_nested_config_value(
@@ -651,7 +655,9 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         SWARMFLOW_WORKTREE_CONFIG_PATH,
         DEFAULT_SWARMFLOW_WORKTREE_ENABLED,
     )
-    flat["swarmflow_worktree"] = "true" if worktree_enabled else "false"
+    flat["swarmflow_worktree"] = (
+        "true" if parse_config_switch_bool(worktree_enabled, key="swarmflow_worktree") else "false"
+    )
     return flat
 
 
@@ -701,10 +707,20 @@ def is_external_cli_agent_config_key(key: str) -> bool:
     return key in EXTERNAL_CLI_AGENT_CONFIG_KEYS or key in custom_external_cli_config_keys()
 
 
-def parse_config_switch_bool(value: Any) -> bool:
+def parse_config_switch_bool(value: Any, *, key: str = "") -> bool:
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    logger.warning(
+        "Unrecognized boolean value for %s: %r; falling back to false",
+        key or "config option",
+        value,
+    )
+    return False
 
 
 def flatten_modes_team_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
@@ -755,7 +771,12 @@ def flatten_modes_team_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         flat[f"{team_prefix}teammate_mode"] = str(team_spec.get("teammate_mode") or "")
         flat[f"{team_prefix}spawn_mode"] = str(team_spec.get("spawn_mode") or "")
         flat[f"{team_prefix}enable_permissions"] = (
-            "true" if bool(team_spec.get("enable_permissions", False)) else "false"
+            "true"
+            if parse_config_switch_bool(
+                team_spec.get("enable_permissions", False),
+                key=f"{team_prefix}enable_permissions",
+            )
+            else "false"
         )
         external_cli_agents = team_spec.get("external_cli_agents")
         flat[f"{team_prefix}external_cli_agents"] = (
