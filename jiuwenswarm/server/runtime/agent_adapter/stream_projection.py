@@ -265,13 +265,13 @@ class StreamResponsePipeline:
                             payload=self.proactive_pending_final["payload"],
                             marked=True,
                         )
-                    # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
-                    # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
-                    # 消失，和实时看到的不是一回事。
-                    # 非 Goal：producer 被取消（停止 / 断连 / output_detached）且已有展示
-                    # 正文时落 partial final，刷新可恢复；其它异常仍只落 reasoning（!4703）。
-                    # 须在 driver.close() 之后读 cancellation；勿用 completion.status
-                    # （complete("cancelled") 在 stream_execution 外层、本 finally 之后）。
+                    # Goal streams may never get a trailing chat.final while Goal still
+                    # runs; flush pending body so history restore matches what was shown.
+                    # Non-Goal: on producer cancel (stop / disconnect / output_detached)
+                    # with shown body, persist a partial final for refresh restore; other
+                    # failures still persist reasoning only (!4703).
+                    # Read cancellation after driver.close(); do not use completion.status
+                    # (complete("cancelled") runs outside stream_execution, after this finally).
                     if self.history_committer.saw_goal_stream_output:
                         await self.history_committer.persist_pending_final_text()
                     else:
