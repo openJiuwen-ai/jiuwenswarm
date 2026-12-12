@@ -1055,6 +1055,36 @@ def test_preview_interval(setup) -> None:
     assert all("run_at" in x and "iso" in x for x in out)
 
 
+def test_preview_interval_starts_from_persisted_next_run_at(setup) -> None:
+    _store, _, sched = setup
+    now = 1_800_000_000.0
+    sched._now_fn = lambda: now + 300
+    job = HeartbeatJob(
+        id="x", name="n", enabled=True, channel_id="web", session_id="s1", prompt="p",
+        schedule=HeartbeatSchedule.from_dict({"type": "interval", "interval_seconds": 600}),
+        next_run_at=now + 600,
+    )
+
+    out = sched.preview_next_runs(job, count=2)
+
+    assert [item["run_at"] for item in out] == [now + 600, now + 1200]
+
+
+def test_preview_interval_recomputes_when_persisted_slot_is_past(setup) -> None:
+    _store, _, sched = setup
+    now = 1_800_000_000.0
+    sched._now_fn = lambda: now
+    job = HeartbeatJob(
+        id="x", name="n", enabled=True, channel_id="web", session_id="s1", prompt="p",
+        schedule=HeartbeatSchedule.from_dict({"type": "interval", "interval_seconds": 600}),
+        next_run_at=now - 60,
+    )
+
+    out = sched.preview_next_runs(job, count=1)
+
+    assert [item["run_at"] for item in out] == [now + 600]
+
+
 def test_preview_cron(setup) -> None:
     store, _, sched = setup
     job = HeartbeatJob(

@@ -969,6 +969,13 @@ class HeartbeatSchedulerService:
             if ra is not None and ra >= now:
                 out.append(self._format_preview(ra, timezone=job.timezone))
             return out
+        if stype == SCHEDULE_INTERVAL:
+            # Preview must start from the persisted next trigger; otherwise an
+            # interval job previewed mid-cycle reports a later time than it runs.
+            persisted = job.next_run_at
+            interval = max(60, int(job.schedule.interval_seconds or 60))
+            if persisted is not None and float(persisted) > now:
+                base = float(persisted) - interval
         for _ in range(count):
             if stype == SCHEDULE_INTERVAL:
                 iv = job.schedule.interval_seconds or 60
