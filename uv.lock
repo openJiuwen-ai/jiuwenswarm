@@ -7486,6 +7486,7 @@ dependencies = [
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
+    { name = "pathspec" },
     { name = "pgvector" },
     { name = "pillow" },
     { name = "playwright" },
@@ -7735,6 +7736,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", marker = "extra == 'harmony'", specifier = ">=1.28.0" },
     { name = "packaging", marker = "extra == 'dev'", specifier = ">=23.0" },
     { name = "packaging", marker = "extra == 'test'", specifier = ">=23.0" },
+    { name = "pathspec", specifier = "==1.1.1" },
     { name = "pgvector", specifier = ">=0.4.2,<0.5" },
     { name = "pgvector", marker = "extra == 'harmony'", specifier = ">=0.4.2" },
     { name = "pillow", specifier = ">=12.2.0,<13" },
@@ -7787,7 +7789,7 @@ requires-dist = [
     { name = "wheel", marker = "extra == 'test'", specifier = ">=0.46.3" },
     { name = "workswarm-tui", marker = "extra == 'tui'", directory = "packages/jiuwenswarm-tui" },
 ]
-provides-extras = ["harmony", "a2a", "ssh", "desktop", "dev", "tui", "distribute", "claude", "codex", "cua", "shell-ast", "test"]
+provides-extras = ["lh", "harmony", "a2a", "ssh", "desktop", "dev", "tui", "distribute", "claude", "codex", "cua", "shell-ast", "test"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -140,3 +140,9 @@ report/index.html
 .test-temp/
 jiuwenswarm/resources/.env.media-capability.lock
 /webui_workbench_v2.zip
+
+# Local long-horizon validation and dependencies
+.tools/
+.sources/
+.suite-venv/
+.suite-runs/

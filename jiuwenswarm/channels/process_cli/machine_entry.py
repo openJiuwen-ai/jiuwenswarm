@@ -45,6 +45,67 @@ logger = logging.getLogger(__name__)
 _Input = TypeVar("_Input", OneShotRunInput, OneShotQueryInput)
 _Result = TypeVar("_Result", OneShotRunResult, OneShotQueryResult)
 
+# Set only by the long-horizon worker for a native writable stage. The value is
+# the absolute ``<state>/openjiuwen-logs`` child, never a project-relative
+# default.
+_STAGE_LOG_DIR_ENV = "JIUWENSWARM_STAGE_LOG_DIR"
+_DATA_DIR_ENV = "JIUWENSWARM_DATA_DIR"
+
+
+def _configure_stage_logging() -> None:
+    """Initialize companion logging in the stage before any workspace chdir.
+
+    Ordinary Process CLI invocations have no marker and keep their existing
+    import order. The long-horizon writable launcher supplies the marker so
+    openjiuwen's import-time file sinks never resolve ``./logs`` against the
+    task repository. The marker is consumed before any validation so
+    descendants of this one-shot process cannot inherit it; only the stage's
+    own fixed ``openjiuwen-logs`` child is created. A marker that belongs to a
+    different data directory is stale and leaves ordinary bootstrap untouched.
+    """
+    value = os.environ.pop(_STAGE_LOG_DIR_ENV, "").strip()
+    if not value:
+        return
+
+    marker = Path(value)
+    if not marker.is_absolute():
+        raise MachineInputError("Stage log directory must be absolute.")
+
+    data_value = os.environ.get(_DATA_DIR_ENV, "").strip()
+    if not data_value:
+        # An older active parent may still pass its marker to a nested ordinary
+        # CLI that replaces or removes the data directory. That marker is not
+        # this process's contract, so do not follow it.
+        return
+    data_dir = Path(data_value)
+    if marker.name != "openjiuwen-logs" or Path(
+        os.path.realpath(marker.parent)
+    ) != Path(os.path.realpath(data_dir)):
+        return
+    if not data_dir.is_absolute() or not data_dir.is_dir():
+        raise MachineInputError("Stage data directory must be an existing absolute directory.")
+
+    log_dir = data_dir / "openjiuwen-logs"
+    try:
+        if marker.is_symlink() or log_dir.is_symlink():
+            raise MachineInputError("Stage log directory must not be a symlink.")
+        if log_dir.exists():
+            if not log_dir.is_dir():
+                raise MachineInputError("Stage log directory is not a directory.")
+        else:
+            log_dir.mkdir(mode=0o700)
+    except OSError as error:
+        raise MachineInputError("Stage log directory is not usable.") from error
+
+    try:
+        # The read-only stage bootstrap owns the one logging configuration; the
+        # writable marker only proves the destination stayed inside this stage.
+        from jiuwenswarm.long_horizon.native_entry import _configure_logging
+
+        _configure_logging(data_dir)
+    except Exception as error:  # noqa: BLE001 - bootstrap import/config boundary
+        raise MachineInputError("Stage logging could not be initialized.") from error
+
 
 @contextlib.contextmanager
 def protocol_stdout() -> Iterator[TextIO]:
@@ -221,6 +282,9 @@ def execute_source(
     with protocol_stdout() as output, command_signals() as signals:
         writer = OneShotWriter(output, request_id=str(uuid.uuid4()))
         try:
+            # This must run before prepare_workspace() chdirs into the project
+            # and before any runtime import can initialize a relative log sink.
+            _configure_stage_logging()
             if conflicting_arguments:
                 option = "--run-jsonl" if json_lines else "--run-json"
                 raise MachineInputError(
