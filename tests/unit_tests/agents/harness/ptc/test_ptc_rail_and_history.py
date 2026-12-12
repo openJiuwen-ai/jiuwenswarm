@@ -37,7 +37,7 @@ from jiuwenswarm.agents.harness.ptc.declarations import (
     PTCTypeDeclarationGenerator,
 )
 from jiuwenswarm.agents.harness.ptc.rail import PTC_PROMPT_SECTION_NAME, PTCRail
-from jiuwenswarm.agents.harness.ptc.prompts import render_run_code_description
+from jiuwenswarm.agents.harness.ptc.prompts import render_ptc_prompt_section, render_run_code_description
 from jiuwenswarm.agents.harness.ptc.tools import (
     RunCodeTool,
     WaitCodeTool,
@@ -305,6 +305,12 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     assert "returns { query, results, count }" not in render_run_code_description(
         opt_partition.high_freq_direct_cards, language="en"
     )
+    en_prompt = render_ptc_prompt_section(cards, language="en")
+    assert "A deferred name shown in the catalogue, `ALL_TOOLS`, or model memory is not permission" in en_prompt
+    assert "call `tool_call` before discovery" in en_prompt
+    zh_prompt = render_ptc_prompt_section(cards, language="zh")
+    assert "延迟目录、`ALL_TOOLS` 或模型记忆中出现的工具名不等于已获准调用" in zh_prompt
+    assert "禁止在发现前调用 `tool_call`" in zh_prompt
 
 
 def test_ptc_v12_dual_channel_history_isolation_and_oversized_output_spill(

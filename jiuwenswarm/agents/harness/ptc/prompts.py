@@ -29,7 +29,7 @@ This session runs in **PTC mode**. Instead of invoking individual tools one roun
 ## 2. Script Execution Strategy
 - **Filter and aggregate inside JS**: Do NOT `console.log` raw full files or huge tool outputs. Extract only matched lines, counts, or structured summaries before printing or returning (outer return budget: 24 KB; single tool result cap: 4 MB — paginate large file reads).
 - **Use `yield_control()` for long workflows**: After completing a major phase, `console.log` a concise checkpoint and call `await yield_control()`, then continue or abort early with `wait_code(run_id)`.
-- **Discover and invoke deferred tools on demand**: For tools not listed in `run_code`'s high-frequency signatures, inspect `ALL_TOOLS` or call `await tools.tool_search(...)` to fetch exact names and schemas, then execute via `await tools.tool_call({ name, args })` in the **same script**. Never guess deferred tool names or schemas.
+- **Discovery is mandatory authorization for deferred tools**: A deferred name shown in the catalogue, `ALL_TOOLS`, or model memory is not permission to call it. In the **same script**, first call `await tools.tool_search(...)` and use only the returned tool name and parameters for `await tools.tool_call({ name, args })`; never guess a name/schema or call `tool_call` before discovery. If discovery returns no matching schema, return a not-found result instead of attempting the call.
 - **Dynamic tool updates**: Apply any "Deferred-tool directory update" attachment in order; removed tools cannot be called.
 
 ## 3. Deferred Script Tools Catalogue (Initial Snapshot)
@@ -48,7 +48,7 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 ## 2. 脚本执行策略
 - **在 JS 内过滤与汇总**：切勿 `console.log` 整份大文件或冗长原始输出；请先在脚本中提取命中行、计数或结构化摘要再打印或返回（外层返回预算 `24 KB`；单条工具返回上限 `4 MB`，读取大文件请按行号/分页读取）。
 - **长流程善用 `yield_control()`**：完成一个阶段后 `console.log` 简明进度并调用 `await yield_control()`，随后通过 `wait_code(run_id)` 续等或早停纠偏。
-- **按需发现并调用长尾工具**：未列入 `run_code` 高频签名的延迟工具，先查 `ALL_TOOLS` 或调用 `await tools.tool_search(...)` 获取准确工具名与完整 Schema，并在**同一脚本内**通过 `await tools.tool_call({ name, args })` 执行；切勿猜测延迟工具名或参数。
+- **延迟工具必须先发现再调用**：延迟目录、`ALL_TOOLS` 或模型记忆中出现的工具名不等于已获准调用。必须在**同一脚本内**先调用 `await tools.tool_search(...)`，只使用返回结果中的工具名和参数经 `await tools.tool_call({ name, args })` 执行；禁止猜测工具名/Schema，禁止在发现前调用 `tool_call`。若未发现匹配 Schema，应返回未找到结果，不要尝试调用。
 - **动态工具状态优先级**：如收到「deferred 工具目录更新」附件，请按顺序应用最新目录；已移除的工具不可再调用。
 
 ## 3. 脚本延迟工具目录（初始快照）
@@ -63,7 +63,7 @@ Rules & Runtime Primitives:
 - Pure JS ONLY: top-level `await` and `return` are supported. The runtime automatically provides the async wrapper. Do not wrap the code in `(async () => { ... })()` or another async IIFE, and do not add Markdown code fences. NEVER write TypeScript annotations (`: string`, `interface`, `as Type`), `import`/`export`, `require`, or Node/browser globals (`fs`, `fetch`, `process`, `Buffer`, `setTimeout`, `window`).
 - `await tools.<name>(args)`: Invoke any high-frequency tool below (pass inline JS objects, never stringify object args). `Promise.all` / `Promise.allSettled` supported (concurrency cap: 8).
 - `ALL_TOOLS`: Read-only `{ name, category, description }[]` snapshot of all callable script tools.
-- Deferred tools: call `await tools.tool_search(...)` and use its return value according to the TypeScript signature below to identify the matching tool/schema, then execute it via `await tools.tool_call({ name, args })` in the same script.
+- Deferred tools are discovery-gated: names visible in the deferred catalogue, `ALL_TOOLS`, or memory are not callable by themselves. In the same script, call `await tools.tool_search(...)` first, use its return value according to the TypeScript signature below to identify the matching tool/schema, then use only the returned name and parameters in `await tools.tool_call({ name, args })`; never guess a name/schema or call `tool_call` before discovery. If no schema is returned, return a not-found result.
 - `console.log / warn / error(...)`: Emit incremental diagnostic output returned on yield or completion; use `return <value>` to send the structured final result to the model.
 - `await yield_control()`: Flush incremental output with `run_id` while keeping the script alive; continue or stop with `wait_code`.
 - `ToolCallError`: Rejected on recoverable tool errors with `{ code, toolName, retryable, message }`.
@@ -80,7 +80,7 @@ _ZH_RUN_CODE_HEADER = """在隔离的 V8 执行环境中执行纯 JavaScript（E
 - 仅允许纯 JS：支持顶层 `await` 与 `return`。运行时会自动提供异步外壳，不要再包裹 `(async () => { ... })()` 或其他异步 IIFE，也不要添加 Markdown 代码围栏。严禁 TypeScript 类型注解（`: string`、`interface`、`as Type`）、`import`/`export`、`require` 及 Node/浏览器全局对象（`fs`、`fetch`、`process`、`Buffer`、`setTimeout`、`window`）。
 - `await tools.<name>(args)`：异步调用下方高频工具（直接传 JS 对象，勿把对象参数二次序列化为字符串）；支持 `Promise.all` / `Promise.allSettled` 并发（上限 8）。
 - `ALL_TOOLS`：只读 `{ name, category, description }[]` 数组，列出全部可在脚本内调用的工具。
-- 长尾/延迟工具：调用 `await tools.tool_search(...)`，按下方 TypeScript 签名读取返回值中的匹配工具/Schema，再在同一脚本内经 `await tools.tool_call({ name, args })` 执行。
+- 长尾/延迟工具受发现门控：延迟目录、`ALL_TOOLS` 或记忆中可见的名称本身不可直接调用。必须在同一脚本内先调用 `await tools.tool_search(...)`，只使用返回值中的名称和参数，再调用 `await tools.tool_call({ name, args })`；禁止猜测名称/Schema，禁止在发现前调用 `tool_call`。未返回 Schema 时应返回未找到结果。
 - `console.log / warn / error(...)`：输出增量诊断日志，在交回或结束时返回；使用 `return <value>` 向模型返回结构化最终结果。
 - `await yield_control()`：主动交回增量输出与 `run_id` 并保持脚本存活，后续用 `wait_code` 续等或早停。
 - `ToolCallError`：可恢复子调用失败时 reject，含 `{ code, toolName, retryable, message }`。

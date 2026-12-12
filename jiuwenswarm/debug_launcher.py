@@ -54,8 +54,17 @@ from typing import Any
 
 import yaml
 
+from jiuwenswarm.dotenv_early import parse_dotenv_early
+
+parse_dotenv_early("jiuwenswarm-debug")
+
 from jiuwenswarm.common.utils import get_config_file
 from jiuwenswarm.common.process_identity import ProcessIdentity, process_identity_matches, read_process_identity
+from jiuwenswarm.common.ptc_config import is_ptc_enabled
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.instance_manager import is_process_alive, stop_process_by_pid
 
 # Package source root: <repo>/jiuwenswarm in source mode.
@@ -328,7 +337,13 @@ def _resolve_npm_command(args: list[str]) -> list[str] | None:
     return [npm_path, *args]
 
 
-def _run_step(label: str, cmd: list[str], cwd: Path) -> int:
+def _run_step(
+    label: str,
+    cmd: list[str],
+    cwd: Path,
+    *,
+    env: dict[str, str] | None = None,
+) -> int:
     """Run one preparation step in the foreground, streaming its output.
 
     Args:
@@ -341,7 +356,10 @@ def _run_step(label: str, cmd: list[str], cwd: Path) -> int:
     """
     logging.info(f"[debug] ==> {label}: {' '.join(cmd)} (cwd={cwd})")
     try:
-        completed = subprocess.run(cmd, cwd=str(cwd), check=False)
+        run_kwargs: dict[str, object] = {"cwd": str(cwd), "check": False}
+        if env is not None:
+            run_kwargs["env"] = env
+        completed = subprocess.run(cmd, **run_kwargs)
     except OSError as exc:
         logging.info(f"[debug] ERROR: {label} failed to start: {exc}")
         return 1
@@ -503,11 +521,13 @@ def _spawn_background_service(log_path: Path) -> DebugState | None:
     else:
         popen_kwargs["start_new_session"] = True
 
+    env = os.environ.copy()
+    env[HEADLESS_PROCESS_ENV_VAR] = "1"
+    cmd = resolve_python_command(cmd, env)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.info(f"[debug] ==> starting background service: {' '.join(cmd)}")
     logging.info(f"[debug] Log file: {log_path}")
 
-    env = os.environ.copy()
     # Child services are headless here; nothing may prompt on the shared stdin.
     try:
         with log_path.open("ab") as log_file:
@@ -647,6 +667,84 @@ def _build_frontend() -> int:
     return _run_step("npm run build", npm_build, WEB_DEV_DIR)
 
 
+def _ptc_native_build_enabled() -> bool:
+    """Return whether the runtime PTC switch requests the native V8 module."""
+    return is_ptc_enabled()
+
+
+def _build_ptc_native() -> int:
+    """Build, install, and verify the native PTC V8 module in the active Python."""
+    uv_path = shutil.which("uv")
+    if uv_path is None:
+        logging.info("[debug] ERROR: 'uv' not found on PATH; cannot build the PTC native module.")
+        return 1
+
+    manifest = REPO_ROOT / "packages" / "ptc-v8-native" / "Cargo.toml"
+    if not manifest.is_file():
+        logging.info(f"[debug] ERROR: PTC native manifest not found: {manifest}")
+        return 1
+
+    output_dir = REPO_ROOT / "dist" / "ptc-v8-native"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    python_env = os.environ.copy()
+    python_command = resolve_python_command([sys.executable], python_env)
+    python_executable = python_command[0]
+    build_command = [
+        uv_path,
+        "run",
+        "--no-project",
+        "--python",
+        python_executable,
+        "--with",
+        "maturin>=1.7,<2.0",
+        "maturin",
+        "build",
+        "--release",
+        "--locked",
+        "--manifest-path",
+        str(manifest),
+        "--out",
+        str(output_dir),
+    ]
+    code = _run_step("PTC native build", build_command, REPO_ROOT, env=python_env)
+    if code != 0:
+        return code
+
+    wheels = sorted(
+        (path for path in output_dir.glob("*ptc*.whl") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not wheels:
+        logging.info(f"[debug] ERROR: PTC native wheel was not produced in {output_dir}")
+        return 1
+
+    install_command = [
+        uv_path,
+        "pip",
+        "install",
+        "--python",
+        python_executable,
+        "--force-reinstall",
+        str(wheels[0]),
+    ]
+    code = _run_step("PTC native install", install_command, REPO_ROOT, env=python_env)
+    if code != 0:
+        return code
+
+    import_command = [
+        python_executable,
+        "-c",
+        "import jiuwenswarm_ptc_v8; print(jiuwenswarm_ptc_v8.__file__)",
+    ]
+    return _run_step(
+        "PTC native import verification",
+        import_command,
+        REPO_ROOT,
+        env=python_env,
+    )
+
+
 def _check_prebuilt_frontend() -> int | None:
     """Verify a previous build left artifacts behind before skipping the build.
 
@@ -707,6 +805,11 @@ def run_debug(skip_build: bool = False) -> int:
     code = _run_step("uv sync", build_uv_sync_command(uv_path, _resolve_sync_extras()), REPO_ROOT)
     if code != 0:
         return code
+
+    if _ptc_native_build_enabled():
+        code = _build_ptc_native()
+        if code != 0:
+            return code
 
     log_path = build_debug_log_path()
     state = _spawn_background_service(log_path)
