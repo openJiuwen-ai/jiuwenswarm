@@ -59,9 +59,12 @@ export function formatApplicationFailure(failure: ApplicationFailure,
   const fallback = failure.code === 'unknown'
     ? translate(`${base}.summary.operation.${failure.operation}`, { defaultValue: reason })
     : translate(`${base}.summary.operationCause.${failure.operation}`, { reason, defaultValue: reason });
-  return failure.reasonKey
-    ? translate(`${base}.summary.specific.${failure.reasonKey}`, { reason, defaultValue: fallback })
-    : fallback;
+  if (!failure.reasonKey) return fallback;
+  const specific = translate(`${base}.summary.specific.${failure.reasonKey}`, { reason, defaultValue: '' });
+  if (!specific) return fallback;
+  return failure.operation === 'socket_closed'
+    ? translate(`${base}.summary.operationCause.socket_closed`, { reason: specific, defaultValue: fallback })
+    : specific;
 }
 
 export function formatApplicationFailureContext(failure: ApplicationFailure,

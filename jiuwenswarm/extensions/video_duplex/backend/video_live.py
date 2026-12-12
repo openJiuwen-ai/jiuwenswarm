@@ -210,7 +210,7 @@ def register_video_live_handler(
                 code="VIDEO_CONFIG_ERROR",
             )
             return
-        tools = [] if hasattr(adapter, "issue_url") else qwen_omni_tools(queue_manager=True)
+        tools = qwen_omni_tools(queue_manager=True)
         await channel.send_response(
             ws,
             req_id,

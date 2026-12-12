@@ -15,7 +15,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
 import { createRealtimeDuplexSession, RealtimeDuplexSession } from './realtimeDuplexSession';
-import { availableRealtimeProviders, RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
@@ -654,10 +653,11 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (!config.provider || !availableRealtimeProviders.includes(config.provider)) {
+        const frameInterval = RealtimeDuplexSession.frameIntervalMs(config.provider);
+        if (frameInterval === null) {
           throw new Error(t('videoLive.realtimeProviderUnavailable'));
         }
-        const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
+        const videoFrames = new RealtimeVideoFrameScheduler(frameInterval);
         failureState.current.transition('connection', 'initializing');
         startupStage = 'realtime_session_create';
         const session = createRealtimeDuplexSession(
@@ -757,7 +757,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
               let searchSessionId = '';
               const latestInstruction = {text: call.originalInstruction || call.task, turnId: call.inputId || ''};
               const originalInstruction = latestInstruction.text.trim();
-              const toolArguments = JSON.parse(call.arguments) as { job_id?: string };
+              const toolArguments = call.parameters as { job_id?: string };
               failureState.current.transition('task', 'submitting');
               const operation = (async () => {
                 await prepareConversationInput();
@@ -781,7 +781,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   {
                     name: call.name,
                     call_id: call.callId,
-                    arguments: call.arguments,
+                    arguments: JSON.stringify(call.parameters),
                     question: originalInstruction,
                     turn_id: latestInstruction.turnId,
                     search_session_id: searchSessionId,

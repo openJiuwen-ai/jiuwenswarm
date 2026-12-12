@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadModules } from './testSupport.mjs';
-const { createQwenOmniSessionUpdate, createQwenOmniToolResultEvents, parseQwenOmniFunctionCall } = await loadModules([
+const { createQwenOmniSessionUpdate: createModelSession, realtimeInstructions, createQwenOmniToolResultEvents, parseQwenOmniFunctionCall } = await loadModules([
   "VideoLivePanel/qwenOmniProtocol.ts",
+  "VideoLivePanel/realtimeTools.ts",
+  "VideoLivePanel/realtimeInstructions.ts",
 ]);
+
+const createQwenOmniSessionUpdate = options => createModelSession({...options,instructions:realtimeInstructions(options,true)});
 
 test('Qwen forwards the full queue management instruction to the text manager', () => {
   const call = parseQwenOmniFunctionCall({

@@ -131,7 +131,7 @@ export const DUPLEX_FAILURE_RULES: Record<DuplexDomain, Record<string, FailureRu
   input: {load_vad:{next:'stopped'}, request_microphone:{next:'stopped'}, initialize_capture:{next:'stopped'},
     vad_error:retain, transcribe:{next:'capturing'}, mute_microphone:retain},
   playback: {initialize_playback:{next:'stopped'}, decode_audio:{next:'retain',observe:['idle','stopped']}, mute_speaker:retain},
-  response: {provider_event:{next:'retain',observe:['idle','stopped']}, parse_event:retain, response_failed:{next:'idle'}},
+  response: {provider_event:{next:'retain',observe:['idle','stopped']}, parse_event:retain, send_response:{next:'idle'}, send_tool_receipt:retain, update_context:retain, response_failed:{next:'idle'}},
   task: {execute_task:{next:'rejected'}, cancel:remote, next:remote, before:remote, preempt:remote, cancel_session:remote,
     jiuwen_delegate:remote,jiuwen_research:remote,jiuwen_queue_manage:remote,jiuwen_task_query:remote,
     jiuwen_task_cancel:remote,jiuwen_task_modify:remote,jiuwen_task_reorder:remote,jiuwen_task_answer:remote,
@@ -159,7 +159,7 @@ export class DuplexFailureState {
     this.confirm(domain,observed,correlation);
   }
 
-  confirm(domain: DuplexDomain, observed: string, correlation?: string): number {
+  confirm(domain: DuplexDomain, observed: string, correlation?: string, detail?: string): number {
     if (!(DUPLEX_STATES[domain] as readonly string[]).includes(observed) || observed === 'unknown') return 0;
     let confirmed = 0;
     for (const [id, item] of this.pending) {
@@ -168,7 +168,7 @@ export class DuplexFailureState {
       this.pending.delete(id);
       confirmed++;
       this.onUpdate?.({...item.failure,to:observed,transitionConfirmed:true,resolution:'confirmed',
-        waitingFor:undefined,revision:(item.failure.revision || 0)+1});
+        waitingFor:undefined,revision:(item.failure.revision || 0)+1, ...(detail ? {detail} : {})});
     }
     return confirmed;
   }

@@ -1,16 +1,20 @@
-import { OmniModelProtocol, type OmniMediaBatch } from './omniModelProtocol.js';
+import { OmniModelProtocol, type OmniMediaBatch, type ModelSessionOptions } from './omniModelProtocol.js';
 
 type Event = Record<string, unknown>;
 
-/** Browser side of the managed duplex socket. The gateway owns upstream tool calls. */
+/** Provider wire adaptation; business execution uses the shared session and task RPC. */
 export class VllmOmniDuplexProtocol extends OmniModelProtocol {
   readonly name = 'vLLM-Omni';
   readonly capabilities = {
     supportsTextInput: false, supportsImageInput: false, supportsInterrupt: false,
-    serverManagedTools: true, clientControlsReplies: false, directSpeech: false,
+    sendSilence: true, videoWithAudio: true, preservesToolCalls: true,
+    outputSampleRateFromEvent: true, clientControlsReplies: false, directSpeech: false,
     immediateAudio: true, tickMs: 40, frameIntervalMs: 1000,
     captureOptions: { processorOptions: { chunkMs: 40 } },
   };
+  private generation = '';
+  private calls = new Map<string, string>();
+  private resultContinuation = false;
   private turnBased = false;
   private speaking = false;
   private preRoll: Event[] = [];
@@ -18,12 +22,15 @@ export class VllmOmniDuplexProtocol extends OmniModelProtocol {
   private truncate = false;
   private audible = new Set<string>();
 
-  session() { return null; }
+  protected session(options: ModelSessionOptions) {
+    return { type: 'duplex.configure', instructions: options.instructions };
+  }
   waitForReady() { return true; }
-  readyAck(type: string) { return type === 'session.updated'; }
-  handshake(event: Event): string {
+  protected readyAck(type: string) { return type === 'session.updated'; }
+  protected handshake(event: Event): string {
     if (event.type !== 'duplex.ready') return String(event.type || '');
-    const session = event.session as { capabilities: Event };
+    const session = event.session as { capabilities: Event; generation?: string };
+    this.generation = session.generation || this.generation;
     const caps = session.capabilities;
     this.turnBased = caps.supports_turn_commit_only === true;
     this.capabilities.supportsTextInput = caps.supports_text_only_turn === true;
@@ -34,7 +41,7 @@ export class VllmOmniDuplexProtocol extends OmniModelProtocol {
     this.truncate = caps.supports_audio_truncate === true;
     return 'session.updated';
   }
-  audio(audio: string, video: boolean, frame: string | null, speaking = false): OmniMediaBatch {
+  protected audio(audio: string, video: boolean, frame: string | null, speaking = false): OmniMediaBatch {
     const chunk = { type: 'input_audio_buffer.append', format: 'pcm16', sample_rate_hz: 16000,
       audio, is_speech: speaking, ...(video && frame ? { video_frames: ['data:image/jpeg;base64,' + frame] } : {}) };
     let events: Event[] = [];
@@ -52,13 +59,26 @@ export class VllmOmniDuplexProtocol extends OmniModelProtocol {
     }
     return { events, diagnostics: [] };
   }
-  text(text: string, frame?: string | null) {
+  protected text(text: string, frame?: string | null) {
     return this.capabilities.supportsTextInput ? [{ type: 'duplex.user_text', text,
       ...(frame ? { video_frames: ['data:image/jpeg;base64,' + frame] } : {}) }] : [];
   }
-  normalizeEvents(event: Event): Event[] {
+  protected normalizeEvents(event: Event): Event[] {
     const type = String(event.type || '');
     if (type === 'response.function_call_arguments.done') return [];
+    if (type === 'response.output_item.done' && (event.item as Event | undefined)?.type === 'function_call') {
+      const item = event.item as Event;
+      if (typeof item.call_id !== 'string' || !item.call_id) return [];
+      const callId = `${this.generation}:${item.call_id}`;
+      this.calls.set(callId, item.call_id);
+      return [{ ...event, type: 'response.function_call_arguments.done', call_id: callId,
+        name: item.name, arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments) }];
+    }
+    if (type === 'duplex.function_call.settled') {
+      const settled = event.event as Event | undefined;
+      const wireId = String(settled?.call_id || event.call_id || '');
+      this.calls.delete(`${this.generation}:${wireId}`);
+    }
     if (type === 'response.output_audio.delta' && typeof event.response_id === 'string') {
       this.audible.add(event.response_id);
     }
@@ -69,21 +89,40 @@ export class VllmOmniDuplexProtocol extends OmniModelProtocol {
     if (type.startsWith('response.output_text.')) return [{ ...event, type: type.replace('output_text', 'text') }];
     return [event];
   }
-  playback(responseId: string, playedMs: number, cleared: boolean): Event[] {
+  protected playback(responseId: string, playedMs: number, cleared: boolean): Event[] {
     if (!this.audible.delete(responseId) || !this.ack || !Number.isFinite(playedMs)) return [];
     return [{ type: 'playback.ack', response_id: responseId, played_ms: playedMs,
       committed_ms: playedMs, ...(cleared && this.truncate ? { truncate: true } : {}) }];
   }
-  context() { return null; }
-  toolOutput() { return null; }
-  response() { return null; }
-  toolResult() { return []; }
-  close(socket: WebSocket | null) {
+  protected context(text: string) { return { type: 'duplex.context', text }; }
+  protected toolOutput(callId: string, output: string) {
+    const call = this.calls.get(callId);
+    this.resultContinuation = Boolean(call);
+    if (!call) return this.context('Tool operation receipt: ' + output);
+    this.calls.delete(callId);
+    return { type: 'duplex.tool_output', call_id: call, output };
+  }
+  protected response(operation = false) {
+    const managed = operation && this.resultContinuation;
+    this.resultContinuation = false;
+    return { type: 'duplex.response', operation: managed };
+  }
+  protected resultPackets(input:import('./modelProtocolResult.js').ModelResultInput) {
+    const call=this.calls.get(input.callId);
+    if(call) {
+      this.calls.delete(input.callId);
+      return [{type:'duplex.tool_output',call_id:call,output:input.output}];
+    }
+    return [this.context(input.context),this.response()];
+  }
+  protected awaitsAcknowledgement(event: Event): boolean { return event.type === 'duplex.tool_output'; }
+  protected shutdown() {
+    this.calls.clear();
+    this.resultContinuation = false;
     this.audible.clear();
     this.preRoll = [];
     this.speaking = false;
-    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'duplex.stop' }));
-    socket?.close(1000, 'client stop');
+    return {event:{type:'duplex.stop'}};
   }
 }
 
