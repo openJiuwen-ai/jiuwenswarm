@@ -55,12 +55,13 @@ design_note: Issue 8307 给出问题与建议方向，用户确认自定义提�
 - `npm run test:settings-panel`：75 项中 73 通过。失败的 `shared Settings extension model remains product-neutral` 与 `every visible Settings control maps to an exact persistence field or RPC` 在基线 `upstream/develop` 上已失败（`usePluginSettings.tsx` 含 "enterprise" 注释；`experimental/definition.ts` 的 `team_message_delivery_enabled` 未列入用例期望），与本次改动无关。`tests/modelSettings.test.mjs` 单独运行 25/25 通过。
 - `npm run test:i18n-locales`：8/8 通过。
 - `npx tsc --noEmit`：通过。`vite build` 未完成：打包 `src/components/ArtifactsPanel/SpreadsheetPreview.tsx` 的 worker 时 esbuild 临时文件报 `Access is denied`，为本机环境问题，该文件未改动。
-- 未验证：真实浏览器中的设置页交互与保存的端到端行为（未启动服务）；后端拒绝时的提示为后端英文原文。
+- 真实浏览器（Edge headless，分支前端 dev server 代理本机运行中的后端）：自定义提供商下「推理」渲染为文本输入并可填写；模型名未识别时提示按协议默认档位校验，识别到模型族时提示常用档位。未点击保存，本地配置未改动。
+- 未验证：保存的端到端行为；后端拒绝时的提示为后端英文原文。
 
 ## 防错模式与资料同步
 
 - 已同步 `docs/zh/配置信息.md`、`docs/en/Configuration.md`（档位清单、自定义手工填写与保存校验、`endpoint_profile_overrides`）以及设置迁移指南中英文的「推理」说明。
-- 迁移指南中"自定义"表单截图未更新（未启动服务）。
+- 迁移指南中"自定义"表单截图未更新（截图中的表单不含新增的「推理」输入框）。
 
 ## 遗留与后续
 
