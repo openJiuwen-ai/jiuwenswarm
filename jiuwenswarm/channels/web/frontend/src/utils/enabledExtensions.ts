@@ -129,6 +129,28 @@ export function carryDraftMcpChoice(
   for (const name of kept) store.addEnabledMcp(sessionId, name);
 }
 
+export const ENTERPRISE_PRESET_MCP_UNAVAILABLE = 'enterprise_preset_mcp_unavailable';
+
+/**
+ * Turn off session switches named by an enterprise preset registration failure.
+ *
+ * Personal and local-config failures use the same error text without this code,
+ * so they leave the session switches unchanged.
+ */
+export function disableUnavailableEnterprisePresets(
+  sessionId: string,
+  payload: { code?: unknown; mcp_names?: unknown },
+): void {
+  if (!sessionId || payload.code !== ENTERPRISE_PRESET_MCP_UNAVAILABLE) return;
+  if (!Array.isArray(payload.mcp_names)) return;
+  const store = useSessionStore.getState();
+  for (const name of payload.mcp_names) {
+    if (typeof name !== 'string') continue;
+    const normalized = name.trim();
+    if (normalized) store.removeEnabledMcp(sessionId, normalized);
+  }
+}
+
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {

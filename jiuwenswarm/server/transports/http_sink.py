@@ -286,17 +286,25 @@ async def deliver_runtime_event(
             )
         return True
     if not event.ok and event_type == "runtime.error":
-        error_value = event.payload.get("error") if isinstance(event.payload, dict) else None
+        source = event.payload if isinstance(event.payload, dict) else {}
+        error_value = source.get("error")
+        payload: dict[str, Any] = {
+            "error": str(error_value if error_value is not None else "Runtime execution failed"),
+        }
+        # Enterprise preset registration failures travel on this unary frame.
+        # Keep the code and names so the browser can turn those switches off.
+        code = source.get("code")
+        if isinstance(code, str) and code:
+            payload["code"] = code
+        mcp_names = source.get("mcp_names")
+        if isinstance(mcp_names, list) and all(isinstance(name, str) and name.strip() for name in mcp_names):
+            payload["mcp_names"] = list(mcp_names)
         await sink.send_response(
             AgentResponse(
                 request_id=event.request_id,
                 channel_id=event.channel_id,
                 ok=False,
-                payload={
-                    "error": str(
-                        error_value if error_value is not None else "Runtime execution failed"
-                    )
-                },
+                payload=payload,
                 metadata=getattr(event, "metadata", None),
             )
         )
