@@ -149,6 +149,19 @@
     "multipleChoice": {
       "maxSelections": "{{description}} (select up to {{count}})",
       "searchPlaceholder": "Search options"
+    },
+    "chart": {
+      "loading": "Loading chart…",
+      "empty": "No chart data",
+      "invalidData": "The chart data is invalid and cannot be displayed",
+      "renderFailed": "The chart failed to render. Data summary:",
+      "kindLine": "Line chart",
+      "kindBar": "Bar chart",
+      "kindColumn": "Column chart",
+      "ariaSummary": "{{kind}} with {{seriesCount}} series and {{pointCount}} data points",
+      "ariaSummaryWithTitle": "{{kind}} \"{{title}}\" with {{seriesCount}} series and {{pointCount}} data points",
+      "summaryCategory": "Category",
+      "summaryTruncated": "Only the first {{count}} rows are shown"
     }
   },
   "webui": {
