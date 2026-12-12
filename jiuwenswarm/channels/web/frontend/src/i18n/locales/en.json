@@ -6168,6 +6168,7 @@
     "title": "App Updates",
     "subtitle": "Check for new versions and download the installer.",
     "configTitle": "Update Source Config",
+    "configHint": "Config file: config/config-gateway.yaml (updater section)",
     "checkNow": "Check for updates",
     "checking": "Checking...",
     "downloadAndInstall": "Download update",

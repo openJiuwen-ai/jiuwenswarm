@@ -60,7 +60,7 @@ Fields read from the release:
 
 ## Configuration
 
-Update settings are in the `updater` section of `config.yaml`:
+Update settings are owned by the Gateway process in the `updater` section of `config/config-gateway.yaml` (directory overridable via `JIUWENSWARM_GATEWAY_CONFIG_DIR`). If a legacy `updater` section remains in `config/config.yaml`, startup automatically migrates its overrides into `config-gateway.yaml` and removes the deprecated section:
 
 ```yaml
 updater:
@@ -83,7 +83,9 @@ The following WebSocket RPC methods are registered:
 - `updater.check` — check for updates
 - `updater.download` — download the installer (desktop mode) / perform pip upgrade (pip mode)
 - `updater.upgrade` — pip mode only, perform upgrade and restart
+- `updater.get_conf` — query active update source configuration
 - `updater.set_conf` — save update configuration
+- `updater.reset_source` — restore default update source configuration
 
 In desktop mode, installation is triggered by the frontend via the pywebview API `install_update(installer_path)`, executed directly by the desktop process (it owns the window and can close it before installation).
 

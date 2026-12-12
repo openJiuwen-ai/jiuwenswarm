@@ -608,8 +608,8 @@ agents:
 # 本段不由 jiuwenswarm 包读取：gateway 进程（agent-gateway 仓的
 # agent_gateway.app_gateway，由 jiuwenswarm/app.py 启动）在启动时经
 # configure_gateway_telemetry 读取其生效配置中的 telemetry。默认文件为
-# <数据目录>/infra/config/config.yaml，可由 JIUWENSWARM_GATEWAY_CONFIG_DIR
-# 覆盖；本地启动仅在独立配置不存在时回退到当前 Swarm 配置。
+# <数据目录>/config/config-gateway.yaml，可由 JIUWENSWARM_GATEWAY_CONFIG_DIR
+# 覆盖。
 # Gateway 自身使用独立的 TracerProvider，不触碰全局 provider。Agent 运行轨迹观测用下面的
 # observability 段，两者互不影响。
 # ============================================================
@@ -1708,26 +1708,14 @@ browser:
   # true runs Chrome without a visible window; false opens a managed window.
   headless: true
 
-updater:
-  enabled: true
-  # 桌面端版本检查源类型：gitcode / github
-  desktop_release_api_type: "gitcode"
-  repo_owner: openJiuwen
-  repo_name: jiuwenswarm 
-  release_api_url: ""
-  # Windows/macOS use .exe/.dmg; multiple candidates prefer a unique WorkSwarm name.
-  # One pattern per platform, each falling back to asset_name_pattern below when
-  # empty. UpdaterService reads all four and the Web settings page writes all
-  # four, so all four are listed here: a key this template omits is deleted from
-  # the operator's config on the next service start, which silently undid a
-  # pattern set from the settings page.
-  asset_name_pattern_windows: ""
-  asset_name_pattern_macos: ""
-  asset_name_pattern_linux: "JiuwenSwarm-{version}.tar.gz"
-  # Fallback for whichever platform pattern above is left empty.
-  asset_name_pattern: ""
-  timeout_seconds: 20
-  pypi_mirror: "https://mirrors.aliyun.com/pypi/simple/"
+# ============================================================
+# 自动更新配置（Gateway 专属）
+# ============================================================
+# updater 配置段由 Gateway 进程（agent_gateway）读取与写回，实际生效文件为
+# <数据目录>/config/config-gateway.yaml（可由 JIUWENSWARM_GATEWAY_CONFIG_DIR 覆盖）。
+# 请直接在 config-gateway.yaml 中修改更新源；若旧版 config.yaml 中残留 updater 段，
+# 启动时会自动将其自定义项迁移到 config-gateway.yaml 并从本文件移除。
+# ============================================================
 
 extensions:
   # 扩展包搜索目录（字符串），用 ';' 分割多个目录：

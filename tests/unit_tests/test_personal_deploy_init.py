@@ -263,3 +263,304 @@ def test_gateway_config_dir_honors_environment_override(
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(custom))
 
     assert utils.get_gateway_config_file() == custom / "config-gateway.yaml"
+
+
+def test_ensure_gateway_config_migrates_legacy_updater_overrides_into_existing_gateway(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    _write_yaml(legacy_path, {
+        "models": {"defaults": []},
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "yushi-Icy",
+            "repo_name": "release-test",
+            "release_api_url": "",
+        },
+    })
+    _write_yaml(gateway_path, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    assert utils.ensure_gateway_config(workspace) is True
+
+    gateway_cfg = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    legacy_cfg = yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["repo_owner"] == "yushi-Icy"
+    assert gateway_cfg["updater"]["repo_name"] == "release-test"
+    assert "updater" not in legacy_cfg
+    assert legacy_cfg["models"] == {"defaults": []}
+
+    # Simulate UI "Restore Default Source" writing defaults to config-gateway.yaml:
+    # restarting must keep the restored defaults rather than re-applying legacy config.
+    gateway_cfg["updater"]["repo_owner"] = "openJiuwen"
+    gateway_cfg["updater"]["repo_name"] = "jiuwenswarm"
+    _write_yaml(gateway_path, gateway_cfg)
+
+    assert utils.ensure_gateway_config(workspace) is True
+    after_restart = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    assert after_restart["updater"]["repo_owner"] == "openJiuwen"
+    assert after_restart["updater"]["repo_name"] == "jiuwenswarm"
+
+
+def test_ensure_gateway_config_preserves_custom_gateway_updater_and_prunes_legacy(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    _write_yaml(legacy_path, {
+        "updater": {
+            "repo_owner": "stale-owner",
+            "repo_name": "stale-repo",
+        },
+    })
+    _write_yaml(gateway_path, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "github",
+            "repo_owner": "custom-owner",
+            "repo_name": "custom-repo",
+            "release_api_url": "",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    assert utils.ensure_gateway_config(workspace) is True
+
+    gateway_cfg = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    legacy_cfg = yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["desktop_release_api_type"] == "github"
+    assert gateway_cfg["updater"]["repo_owner"] == "custom-owner"
+    assert gateway_cfg["updater"]["repo_name"] == "custom-repo"
+    assert "updater" not in (legacy_cfg or {})
+
+
+def test_ensure_gateway_config_initial_creation_moves_updater_out_of_legacy_config(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    _write_yaml(legacy_path, {
+        "models": {"defaults": []},
+        "updater": {
+            "repo_owner": "yushi-Icy",
+            "repo_name": "release-test",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    assert utils.ensure_gateway_config(workspace) is True
+
+    gateway_cfg = yaml.safe_load(
+        (workspace / "config" / "config-gateway.yaml").read_text(encoding="utf-8")
+    )
+    legacy_cfg = yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["repo_owner"] == "yushi-Icy"
+    assert gateway_cfg["updater"]["repo_name"] == "release-test"
+    assert "updater" not in legacy_cfg
+
+
+def test_ensure_gateway_config_prunes_default_only_legacy_updater_without_rewriting_gateway(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    defaults = {
+        "enabled": True,
+        "desktop_release_api_type": "gitcode",
+        "repo_owner": "openJiuwen",
+        "repo_name": "jiuwenswarm",
+        "release_api_url": "",
+    }
+    _write_yaml(template, {"updater": defaults})
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    _write_yaml(gateway_path, {"updater": dict(defaults)})
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    # Stamp gateway template metadata once so the second call tests legacy pruning alone.
+    assert utils.ensure_gateway_config(workspace) is True
+    before_text = gateway_path.read_text(encoding="utf-8")
+
+    _write_yaml(legacy_path, {"models": {"defaults": []}, "updater": dict(defaults)})
+    assert utils.ensure_gateway_config(workspace) is True
+
+    assert gateway_path.read_text(encoding="utf-8") == before_text
+    legacy_cfg = yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
+    assert "updater" not in legacy_cfg
+    assert legacy_cfg["models"] == {"defaults": []}
+
+
+def test_ensure_gateway_config_handles_unwritable_legacy_config_gracefully(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from jiuwenswarm.common import config as swarm_config
+
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    _write_yaml(legacy_path, {"updater": {"repo_owner": "yushi-Icy", "repo_name": "release-test"}})
+    _write_yaml(gateway_path, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    def _fail_dump(*args, **kwargs):
+        raise OSError("read-only filesystem")
+
+    monkeypatch.setattr(swarm_config, "dump_yaml_round_trip", _fail_dump)
+
+    # Migration to config-gateway.yaml succeeds and read-only legacy cleanup does not abort startup.
+    assert utils.ensure_gateway_config(workspace) is True
+    gateway_cfg = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["repo_owner"] == "yushi-Icy"
+    assert gateway_cfg["updater"]["repo_name"] == "release-test"
+
+
+def test_install_gateway_config_handles_malformed_legacy_yaml_gracefully(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    template = tmp_path / "gateway-template.yaml"
+    _write_yaml(template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text("updater: [unclosed\n", encoding="utf-8")
+    _write_yaml(gateway_path, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+
+    utils._install_gateway_config(
+        workspace,
+        legacy_path,
+        overwrite=False,
+        cumulative_diff=CopyDiffResult([], [], []),
+    )
+
+    gateway_cfg = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["repo_owner"] == "openJiuwen"
+    assert gateway_cfg["updater"]["repo_name"] == "jiuwenswarm"
+
+
+def test_template_migration_followed_by_ensure_gateway_config_preserves_legacy_updater(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from jiuwenswarm.common.config import migrate_config_from_template
+
+    repo_root = Path(__file__).resolve().parents[2]
+    as_template = repo_root / "jiuwenswarm" / "resources" / "config.yaml"
+    gw_template = tmp_path / "gateway-template.yaml"
+    _write_yaml(gw_template, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    workspace = tmp_path / "workspace"
+    legacy_path = workspace / "config" / "config.yaml"
+    gateway_path = workspace / "config" / "config-gateway.yaml"
+    _write_yaml(legacy_path, {
+        "preferred_language": "zh",
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "yushi-Icy",
+            "repo_name": "release-test",
+            "release_api_url": "",
+        },
+    })
+    _write_yaml(gateway_path, {
+        "updater": {
+            "enabled": True,
+            "desktop_release_api_type": "gitcode",
+            "repo_owner": "openJiuwen",
+            "repo_name": "jiuwenswarm",
+            "release_api_url": "",
+        },
+    })
+    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: gw_template)
+
+    # Mirror startup order: AS template migration runs first, then ensure_gateway_config().
+    migrate_config_from_template(as_template, legacy_path)
+    assert utils.ensure_gateway_config(workspace) is True
+
+    gateway_cfg = yaml.safe_load(gateway_path.read_text(encoding="utf-8"))
+    legacy_cfg = yaml.safe_load(legacy_path.read_text(encoding="utf-8"))
+    assert gateway_cfg["updater"]["repo_owner"] == "yushi-Icy"
+    assert gateway_cfg["updater"]["repo_name"] == "release-test"
+    assert "updater" not in legacy_cfg

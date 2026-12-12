@@ -46,6 +46,7 @@ from jiuwenswarm.common.runtime_model_config import apply_runtime_model_config
 from jiuwenswarm.common.utils import (
     get_config_dir,
     get_config_file,
+    get_gateway_config_file,
     refresh_external_cli_state_sidecar,
 )
 
@@ -565,6 +566,40 @@ def get_configured_read_image_multimodal(
 def get_config_raw():
     """读 config.yaml 原始内容（不解析环境变量），供局部更新后写回。"""
     return _read_with_retry(CONFIG_YAML_PATH)
+
+
+def _resolve_updater_config_path() -> Path:
+    """Resolve the active updater config file, preferring Gateway's config-gateway.yaml."""
+    gateway_config = get_gateway_config_file()
+    if gateway_config.is_file():
+        return gateway_config
+    return CONFIG_YAML_PATH
+
+
+def get_updater_config_raw() -> dict[str, Any]:
+    """Read raw config for updater settings from config-gateway.yaml when present.
+
+    Falls back to ``config/config.yaml`` if ``config-gateway.yaml`` exists but
+    omits or empties its ``updater`` mapping.
+    """
+    target = _resolve_updater_config_path()
+    if target == CONFIG_YAML_PATH:
+        return get_config_raw()
+    gateway_raw = _read_with_retry(target)
+    if (
+        isinstance(gateway_raw, dict)
+        and isinstance(gateway_raw.get("updater"), dict)
+        and gateway_raw["updater"]
+    ):
+        return gateway_raw
+    legacy_raw = get_config_raw()
+    if (
+        isinstance(legacy_raw, dict)
+        and isinstance(legacy_raw.get("updater"), dict)
+        and legacy_raw["updater"]
+    ):
+        return legacy_raw
+    return gateway_raw
 
 
 def get_default_model_provider(config: dict[str, Any] | None) -> str:
@@ -1534,14 +1569,33 @@ def update_task_asr_in_config(enabled: bool) -> None:
 
 
 def update_updater_in_config(updates: dict[str, Any]) -> None:
-    """只更新 updater 段并写回。"""
-    data = load_yaml_round_trip(CONFIG_YAML_PATH)
-    if "updater" not in data:
-        data["updater"] = {}
-    section = data["updater"]
-    for key, value in updates.items():
-        section[key] = value
-    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+    """只更新 updater 段并写回（优先写入 Gateway 专属 config-gateway.yaml）。"""
+    target = _resolve_updater_config_path()
+    if target != CONFIG_YAML_PATH:
+        from agent_gateway.common.config import (
+            config_write_lock as gateway_config_write_lock,
+            dump_yaml_round_trip as gateway_dump_yaml_round_trip,
+            load_yaml_round_trip as gateway_load_yaml_round_trip,
+        )
+
+        lock_ctx = gateway_config_write_lock(config_path=target)
+        loader = gateway_load_yaml_round_trip
+        dumper = gateway_dump_yaml_round_trip
+    else:
+        lock_ctx = config_write_lock(config_path=target)
+        loader = load_yaml_round_trip
+        dumper = dump_yaml_round_trip
+
+    with lock_ctx:
+        data = loader(target)
+        if not isinstance(data, dict):
+            data = {}
+        if "updater" not in data or not isinstance(data.get("updater"), dict):
+            data["updater"] = {}
+        section = data["updater"]
+        for key, value in updates.items():
+            section[key] = value
+        dumper(target, data)
 
 
 def update_memory_enabled_in_config(mode: str, value: bool) -> None:
