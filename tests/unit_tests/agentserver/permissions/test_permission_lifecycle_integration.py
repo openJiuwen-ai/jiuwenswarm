@@ -664,6 +664,23 @@ async def test_first_input_reconciles_prewarm_with_saved_profile(lifecycle, monk
 
 
 @pytest.mark.asyncio
+async def test_eval_web_admission_keeps_installed_rail_without_config_reads(lifecycle, monkeypatch):
+    adapter = lifecycle.adapter
+    installed = adapter._permission_rail
+    monkeypatch.setattr(interface_deep, "is_eval_mode", lambda: True)
+    forbidden = Mock(side_effect=AssertionError("eval admission must not read permission state"))
+    monkeypatch.setattr(interface_deep, "get_config", forbidden)
+    monkeypatch.setattr(session_lifecycle, "raw_metadata", forbidden)
+    request = AgentRequest(
+        request_id="eval-input", session_id="lifecycle", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"mode": "agent", "query": "inspect"},
+    )
+    async with adapter._permission_request_admission(request, {"query": "inspect"}):
+        assert adapter._permission_rail is installed
+    forbidden.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_enterprise_input_cannot_change_personal_session_permissions(lifecycle, monkeypatch):
     from jiuwenswarm import enterprise
 
