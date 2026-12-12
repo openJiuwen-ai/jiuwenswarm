@@ -212,6 +212,56 @@ function addOriginalUser(c, content = 'original question') {
   }));
 }
 
+test('background output uses its own phase without taking over a newer user turn', async (context) => {
+  const c = await mount(context);
+  try {
+    addOriginalUser(c);
+    c.receive('chat.output_phase', { request_id: 'original', output_phase_id: 'user-phase' });
+    c.receive('chat.final', { request_id: 'original', output_phase_id: 'user-phase', content: 'original answer' });
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: 'original', is_processing: false, is_complete: true,
+    });
+
+    const background = {
+      request_id: 'bg-turn-1', turn_request_id: 'bg-turn-1',
+      source: 'system', message_origin: 'background_tool_notification', output_phase_id: 'background-phase',
+    };
+    c.receive('chat.processing_status', { ...background, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', { ...background, applied_input_ids: [] });
+    c.receive('chat.delta', { ...background, content: 'background result' });
+    c.receive('chat.final', { ...background, content: 'background result' });
+    c.receive('chat.processing_status', {
+      ...background, event_type: 'chat.processing_status', is_processing: false, is_complete: true,
+    });
+    await c.flush();
+    assert.deepEqual(c.runtime().messages.map(message => [message.role, message.content]), [
+      ['assistant', 'original answer'],
+      ['user', 'original question'],
+      ['assistant', 'background result'],
+    ]);
+    assert.equal(c.runtime().outputPhaseId, 'background-phase');
+    assert.equal(c.runtime().isProcessing, false);
+
+    const newer = { request_id: 'new-user', output_phase_id: 'new-user-phase' };
+    c.receive('chat.processing_status', { ...newer, event_type: 'chat.processing_status', is_processing: true });
+    // The new foreground request owns the lifecycle even before its phase arrives.
+    c.receive('chat.final', { ...background, content: 'late background result' });
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.output_phase', newer);
+    const late = { ...background, request_id: 'bg-turn-late', turn_request_id: 'bg-turn-late', output_phase_id: 'late-phase' };
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: true });
+    c.receive('chat.output_phase', late);
+    c.receive('chat.processing_status', { ...late, event_type: 'chat.processing_status', is_processing: false, is_complete: true });
+    assert.equal(c.runtime().outputPhaseId, 'new-user-phase');
+    assert.equal(c.runtime().isProcessing, true);
+    c.receive('chat.final', { ...newer, content: 'new user result' });
+    assert.ok(c.runtime().messages.some(message => message.content === 'new user result'));
+    assert.ok(!c.runtime().messages.some(message => message.content === 'late background result'));
+  } finally {
+    await c.dispose();
+  }
+});
+
 function receiveGoalTerminal(c, { requestId, goal, goalId = goal?.goal_id, revision = goal?.revision }) {
   c.receive('goal.updated', {
     request_id: requestId,

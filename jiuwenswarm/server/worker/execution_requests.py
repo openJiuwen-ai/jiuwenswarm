@@ -1911,6 +1911,187 @@ class ExecutionRequests:
         async with send_lock:
             await self.services.send(ws, wire)
 
+    async def execute_internal_background_notification(
+        self, driver: Any, instance: Any, parent_request: AgentRequest,
+    ) -> None:
+        """Offer a low-priority, attach-only turn on the originating Web SDK session."""
+        from dataclasses import replace
+
+        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
+        from jiuwenswarm.runtime.session.model import RuntimeSessionState, SessionWorkKind
+
+        sid = parent_request.session_id
+        if not sid:
+            return
+        coordinator = self._execution_runtime()._session_coordinator
+        snapshot = coordinator.snapshot_session(sid)
+        if snapshot is None:
+            return
+        generation = snapshot.generation
+        request_id = "bg-turn-" + uuid.uuid4().hex
+        while instance.interaction_started and instance.has_pending_background_notices():
+            snapshot = coordinator.snapshot_session(sid)
+            if (
+                snapshot is None or snapshot.generation != generation
+                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
+            ):
+                return
+            if not coordinator.can_admit_background_notification(sid, generation, request_id):
+                await asyncio.sleep(0.25)
+                continue
+            try:
+                await asyncio.wait_for(driver.wait_background_output_released(instance), timeout=0.5)
+            except TimeoutError:
+                continue
+
+            params = parent_request.params if isinstance(parent_request.params, dict) else {}
+            system_params = {
+                key: params[key] for key in ("mode", "work_mode", "project_id", "project_dir") if key in params
+            }
+            system_params.update(source="system", type=BACKGROUND_NOTIFICATION)
+            request = replace(
+                parent_request, request_id=request_id, params=system_params,
+                timestamp=_dt.datetime.now(_dt.timezone.utc).timestamp(),
+            )
+
+            async def run() -> bool:
+                if not coordinator.can_admit_background_notification(sid, generation, request_id):
+                    return False
+                coordinator.bind_agent(sid, request_id, driver.background_owner)
+                return await self._forward_background_notification(driver, instance, request)
+
+            try:
+                consumed = await coordinator.run_unary(sid, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Background notification stream failed: session_id=%s request_id=%s", sid, request_id)
+                return
+            if consumed:
+                request_id = "bg-turn-" + uuid.uuid4().hex
+            elif instance.has_pending_background_notices():
+                await asyncio.sleep(0.25)  # Retry reader races with the same request identity.
+
+    async def _forward_background_notification(
+        self, driver: Any, instance: Any, request: AgentRequest,
+    ) -> bool:
+        """Use a dedicated lease and the ordinary Web event/history protocol, without user input."""
+        import time
+
+        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
+        from jiuwenswarm.runtime.events import RuntimeEvent
+        from jiuwenswarm.runtime.interaction import interaction_ids
+        from jiuwenswarm.server.runtime.session.session_history import (
+            append_history_record,
+            enqueue_history_request_completion,
+        )
+
+        rid, sid = request.request_id, request.session_id
+        origin = {"message_origin": BACKGROUND_NOTIFICATION, "source": "system", "turn_request_id": rid}
+        phase = f"background:{rid}"
+        phase_marker: dict[str, Any] = {"event_type": "chat.output_phase", "applied_input_ids": []}
+        emitted = False
+        final_seen = False
+        failed = False
+        waiting_for_input = False
+        cancelled = False
+        sequence = 0
+        deltas: list[str] = []
+
+        async def push(payload: dict[str, Any]) -> None:
+            await self.send_push(build_server_push_message(
+                session_id=sid, request_id=rid, fallback_channel_id="web",
+                payload={**payload, **origin, "request_id": payload.get("request_id") or rid, "session_id": sid},
+            ))
+
+        async def save(payload: dict[str, Any]) -> None:
+            await asyncio.to_thread(
+                append_history_record, session_id=sid, request_id=rid, channel_id="web",
+                role="assistant", content=payload.get("content") or "", event_type=payload["event_type"],
+                timestamp=time.time(), extra={**payload, **origin, "id": f"{rid}:background:{sequence}"},
+                mode=(request.params or {}).get("mode") or "agent", wait_for_write=True,
+            )
+
+        async def emit(payload: dict[str, Any]) -> None:
+            nonlocal sequence
+            sequence += 1
+            payload = {
+                **payload, "output_phase_id": phase,
+                "output_order": {"request_id": rid, "sequence": sequence}, "timestamp": time.time() * 1000,
+            }
+            if payload["event_type"] in {"chat.final", "chat.tool_call", "chat.tool_result", "chat.error"}:
+                await save(payload)
+            await push(payload)
+
+        async with driver.background_output(instance, request) as reader:
+            if reader is None:
+                return False
+            try:
+                async for chunk in reader:
+                    payload = driver.parse_background_output(chunk)
+                    if not isinstance(payload, dict):
+                        continue
+                    event_type = payload.get("event_type")
+                    if event_type == "chat.output_phase":
+                        phase_id = payload.get("output_phase_id")
+                        if isinstance(phase_id, str) and phase_id:
+                            phase = phase_id
+                            phase_marker = payload
+                            if emitted:
+                                await emit(phase_marker)
+                        continue
+                    if event_type in ("execution.error", "chat.error"):
+                        failed = True
+                        payload = {**payload, "event_type": "chat.error",
+                                   "error": payload.get("error") or payload.get("message")}
+                    elif event_type in USER_INTERACTION_EVENTS or event_type == "harness.activate_interaction":
+                        runtime = self._execution_runtime()
+                        event = RuntimeEvent(rid, "web", sid, payload)
+                        controls = interaction_ids(event)
+                        if controls:
+                            waiting_for_input = True
+                            runtime._session_coordinator.record_interaction(sid, rid, controls)
+                            await runtime._mark_pending_interaction(event)
+                    elif event_type not in {
+                        "chat.delta", "chat.final", "chat.reasoning", "chat.tool_call", "chat.tool_result",
+                    }:
+                        continue
+                    if event_type == "chat.final" and not payload.get("content"):
+                        continue
+                    if not emitted:
+                        emitted = True
+                        await push({"event_type": "chat.processing_status", "is_processing": True, "is_complete": False})
+                        # Announce the phase before any phase-scoped output.
+                        await emit(phase_marker)
+                    if event_type == "chat.delta" and isinstance(payload.get("content"), str):
+                        deltas.append(payload["content"])
+                    if event_type == "chat.final":
+                        final_seen = True
+                    await emit(payload)
+                if deltas and not final_seen and not failed and not waiting_for_input:
+                    await emit({"event_type": "chat.final", "content": "".join(deltas)})
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except Exception:
+                failed = True
+                raise
+            finally:
+                if emitted:
+                    if cancelled:
+                        status = "cancelled"
+                    elif failed:
+                        status = "error"
+                    else:
+                        status = "waiting_user" if waiting_for_input else "success"
+                    receipt = enqueue_history_request_completion(sid, rid, terminal_status=status)
+                    if receipt is not None:
+                        await asyncio.wrap_future(receipt)
+                    await push({"event_type": "chat.processing_status", "is_processing": False, "is_complete": True})
+        if failed:
+            raise RuntimeError("Background notification turn failed")
+        return emitted
+
     async def execute_internal_heartbeat(self, request: AgentRequest) -> None:
         """Execute an AgentServer-owned Heartbeat through the shared Runtime."""
         channel_id = request.channel_id or "web"

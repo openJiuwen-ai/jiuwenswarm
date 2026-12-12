@@ -75,6 +75,7 @@ class SessionWorkKind(str, Enum):
     CHAT_UNARY = "chat_unary"
     CHAT_STREAM = "chat_stream"
     SESSION_MESSAGE = "session_message"
+    BACKGROUND_NOTIFICATION = "background_notification"
     GOAL_STREAM = "goal_stream"
     GOAL_CONTROL = "goal_control"
     GOAL_ATTACH = "goal_attach"
@@ -91,6 +92,7 @@ class SessionWorkKind(str, Enum):
             SessionWorkKind.CHAT_UNARY,
             SessionWorkKind.CHAT_STREAM,
             SessionWorkKind.SESSION_MESSAGE,
+            SessionWorkKind.BACKGROUND_NOTIFICATION,
         }
 
     @property

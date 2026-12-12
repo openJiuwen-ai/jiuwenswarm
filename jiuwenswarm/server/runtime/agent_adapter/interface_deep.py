@@ -710,6 +710,7 @@ from jiuwenswarm.common.stage_timer import async_stage
 # Goal 用户历史：忙碌插队时先挂起，等上一轮→goal 边界（或流结束）再落盘，
 # 时间戳与 live「答完再入列」对齐。按 session 暂存，跨同 session 的并发 stream 共享。
 _pending_goal_objective_history: dict[str, dict[str, Any]] = {}
+from jiuwenswarm.server.utils.stream_utils import decode_session_output_phase
 from jiuwenswarm.server.utils.stream_utils import decode_stream_chunk as parse_common_stream_chunk
 
 from jiuwenswarm.agents.harness.common.auto_harness.state import get_harness_packages_file
@@ -21427,19 +21428,17 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type in ("session_input_received", "session_output_phase"):
                     if chunk_type == "session_input_received":
                         pending_input_ids.add(chunk.payload["input_request_id"])
-                        event_type = "chat.input_received"
+                        boundary_payload = {"event_type": "chat.input_received", **chunk.payload}
                     else:
-                        output_phase_id = chunk.payload["output_phase_id"]
-                        pending_input_ids.difference_update(chunk.payload["applied_input_ids"])
-                        event_type = "chat.output_phase"
+                        boundary_payload = decode_session_output_phase(chunk)
+                        if boundary_payload is None:
+                            continue
+                        output_phase_id = boundary_payload["output_phase_id"]
+                        pending_input_ids.difference_update(boundary_payload["applied_input_ids"])
+                        boundary_payload["input_timestamp"] = input_timestamp_ms
                     yield AgentResponseChunk(
                         request_id=rid, channel_id=cid,
-                        payload=await note_chat_payload({
-                            "event_type": event_type,
-                            **chunk.payload,
-                            **({"input_timestamp": input_timestamp_ms}
-                               if event_type == "chat.output_phase" else {}),
-                        }),
+                        payload=await note_chat_payload(boundary_payload),
                         is_complete=False,
                     )
                     continue

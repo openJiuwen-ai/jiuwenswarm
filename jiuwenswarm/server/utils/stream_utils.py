@@ -223,6 +223,19 @@ def parse_stream_chunk(
     return SUBAGENT_PROJECTION.consume(parsed) if isinstance(parsed, SubagentStreamEvent) else parsed
 
 
+def decode_session_output_phase(chunk: Any) -> dict[str, Any] | None:
+    """Translate the SDK's ordered output phase marker for Web consumers."""
+    if getattr(chunk, "type", None) != "session_output_phase":
+        return None
+    payload = getattr(chunk, "payload", None)
+    if not isinstance(payload, dict):
+        return None
+    phase_id = payload.get("output_phase_id")
+    if not isinstance(phase_id, str) or not phase_id:
+        return None
+    return {"applied_input_ids": [], **payload, "event_type": "chat.output_phase"}
+
+
 def decode_stream_chunk(
     chunk: Any, *, _has_streamed_content: bool = False,
 ) -> dict[str, Any] | SubagentStreamEvent | None:
