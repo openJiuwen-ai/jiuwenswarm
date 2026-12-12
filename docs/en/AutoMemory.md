@@ -32,7 +32,7 @@ modes:
       auto_coding_memory: true
 ```
 
-> 💡 **Prerequisite**: besides the mode toggle above, the memory master switch for that mode (`modes.<mode>.memory.enabled`; default `true` for code, `false` for agent) must also be `true`. When the Agent Memory plugin owns memory for the session (the default for single-agent Work/Code sessions), auto memory extraction does not run — see [Coding Memory](CodingMemory.md).
+> 💡 **Prerequisite**: besides the mode toggle above, the memory master switch for that mode (`modes.<mode>.memory.enabled`; `true` for both agent and code in the shipped configuration) must also be `true`. When the Agent Memory plugin owns memory for the session (the default for single-agent Work/Code sessions), auto memory extraction does not run — see [Coding Memory](CodingMemory.md).
 
 ### TUI Command
 
@@ -91,9 +91,11 @@ The system analyzes conversation content through a sub-Agent, extracting the fol
 
 ```mermaid
 flowchart TD
-    A[Conversation End] --> B{auto_memory enabled?}
-    B -->|No| C[Skip Extraction]
-    B -->|Yes| D[Create Extraction Sub-Agent]
+    A[Conversation End] --> P{Memory owned by the Agent Memory plugin?}
+    P -->|Yes| C[Skip Extraction]
+    P -->|No| M{memory.enabled and auto_memory_enabled both true?}
+    M -->|No| C
+    M -->|Yes| D[Create Extraction Sub-Agent]
     D --> E[Analyze Conversation History]
     E --> F[Extract Key Information]
     F --> G[Write to Memory Files]
@@ -108,7 +110,7 @@ flowchart TD
 |------------|-------------|---------------|
 | `auto_memory_enabled` | Auto memory extraction toggle (agent mode, top-level) | `false` |
 | `modes.code.memory.auto_coding_memory` | Auto coding memory extraction toggle (code mode) | `false` |
-| `modes.<mode>.memory.enabled` | Memory master switch of the mode; when off, auto memory does not run either | code `true` / agent `false` |
+| `modes.<mode>.memory.enabled` | Memory master switch of the mode; when off, auto memory does not run either | agent `true` / code `true` |
 
 > 💡 This page is the reference for the three switches above. [Configuration](Configuration.md) covers `memory.*` settings such as memory filtering, not these auto memory switches.
 
@@ -166,9 +168,9 @@ Auto Memory and Dreaming both extract content automatically, but they trigger di
 | Mechanism | Trigger | Written to | Default |
 |-----------|---------|------------|---------|
 | Auto Memory | immediately after each turn | project `coding_memory/` | off, enable the mode switch |
-| Dreaming | idle scans of past sessions at an interval (4 hours by default) | long-term memory files | off, must be enabled explicitly |
+| Dreaming | idle scans of past sessions at an interval (4 hours by default) | `<agent workspace>/memory` in agent mode, `coding_memory/` in code mode | off, must be enabled explicitly |
 
-See the Dreaming section of [Memory](Memory.md) for its mechanism and configuration.
+Dreaming also does not start in sessions whose memory is owned by the Agent Memory plugin (single-agent Work/Code). See the Dreaming section of [Memory](Memory.md) for its mechanism and configuration.
 
 ---
 
