@@ -49,6 +49,21 @@ def _valid_capabilities(caps: Any, purpose: Any) -> bool:
     return len(set(caps)) == len(caps)
 
 
+def _valid_modelark_api_base(api_base: str) -> bool:
+    from urllib.parse import urlsplit
+
+    if "?" in api_base or "#" in api_base:
+        return False
+    try:
+        parsed = urlsplit(api_base)
+        _ = parsed.port
+    except (TypeError, ValueError):
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    return not parsed.username and not parsed.password
+
+
 def validate_model(model: Any) -> dict[str, Any]:
     """Validate new edits; deliberately never used to validate migrated fields."""
     errors = []
@@ -135,12 +150,11 @@ def validate_model(model: Any) -> dict[str, Any]:
             invalid("connection.context_window_tokens")
         else:
             connection["context_window_tokens"] = tokens
-    elif connection.get("protocol") == "modelark":
+    elif str(connection.get("protocol") or "").strip().lower() == "modelark":
         api_base = connection.get("api_base")
-        match = re.fullmatch(r"https://ark\.[\w-]+\.(?:volces\.com|bytepluses\.com)(/.*)?",
-                             api_base.rstrip("/"), re.IGNORECASE) if isinstance(api_base, str) else None
-        if not match or match[1] not in (None, "/api/v3"):
-            invalid("connection.api_base")
+        if isinstance(api_base, str) and not _valid_modelark_api_base(api_base):
+            if not any(item["field"] == "connection.api_base" for item in errors):
+                invalid("connection.api_base")
     result["connection"] = connection
     if errors:
         raise MultimodalError("MM_VALIDATION_FAILED", {"field_errors": errors})

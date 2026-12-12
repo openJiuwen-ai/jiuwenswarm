@@ -40,8 +40,8 @@ ModelArk (Volcengine Ark / BytePlus):
   (returns ``id``), then ``GET .../tasks/{id}`` until ``status`` is ``succeeded``
   (``content.video_url``) or a failure status (``error``).
 - ``{base}`` is e.g. ``https://ark.ap-southeast.bytepluses.com/api/v3``. Keys and
-  model activation are region-bound; requests stay on the configured official host,
-  matching model discovery. A model the account has not activated comes back
+  model activation are region-bound; requests stay on the configured host without
+  cross-region probing. A model the account has not activated comes back
   as ``ModelNotOpen``; that is surfaced with the console step needed to fix it.
 
 DashScope (Alibaba Model Studio, Wan video / Qwen-Image):
@@ -100,12 +100,10 @@ from urllib.parse import urlsplit
 import httpx
 import requests
 
-from agent_gateway.common.volcengine_endpoints import normalize_ark_api_base
 from jiuwenswarm.agents.harness.common.tools import vllm_omni_gen
 from jiuwenswarm.agents.harness.common.tools.ssl_config import get_requests_verify
 from jiuwenswarm.common.minimax_video_models import minimax_h3_variant
 from jiuwenswarm.common.utils import get_agent_workspace_dir
-from jiuwenswarm.common.volcengine_endpoints import normalize_ark_api_base
 
 logger = logging.getLogger(__name__)
 
@@ -831,6 +829,38 @@ async def _minimax_check_video(target: GenerationTarget, task_id: str, save_dir:
 # ModelArk
 # --------------------------------------------------------------------------- #
 
+def _parse_modelark_url(api_base: str) -> tuple[str, Any, str]:
+    """Validate a ModelArk HTTPS base URL (no credentials, query, or fragment)."""
+    base = api_base.strip().rstrip("/")
+    if "?" in base or "#" in base:
+        raise ValueError("ModelArk API base URL must not contain query parameters or fragments")
+    try:
+        parsed = urlsplit(base)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("ModelArk API base URL must be a valid https:// address") from exc
+    host = parsed.hostname or ""
+    if parsed.scheme.lower() != "https" or not host:
+        raise ValueError("ModelArk API base URL must use a valid https:// host")
+    if parsed.username or parsed.password:
+        raise ValueError("ModelArk API base URL must not contain embedded credentials")
+    return base, parsed, host
+
+
+def modelark_generation_base(api_base: str) -> str:
+    """Resolve the ModelArk generation base URL (HTTPS required).
+
+    Official regional Ark hosts without a path (e.g. legacy
+    ``https://ark.cn-beijing.volces.com``) default to ``/api/v3``.
+    Official hosts with an explicit path and custom/proxy endpoints are
+    passed through as configured (trailing slashes stripped).
+    """
+    base, parsed, host = _parse_modelark_url(api_base)
+    if _MODELARK_HOST.fullmatch(host) and not parsed.path:
+        return f"{base}/api/v3"
+    return base
+
+
 def _modelark_account_hint(code: str) -> str:
     hint = _MODELARK_ACCOUNT_HINTS.get(code)
     return (
@@ -863,7 +893,7 @@ def _modelark_is_auth_failure(http_status: int, payload: Any) -> bool:
 
 
 def _modelark_auth_failure_message(base: str, detail: str) -> str:
-    host = re.sub(r"^https?://|/api/v\d+$", "", base)
+    host = _host_of(base) or "configured host"
     return (
         f"[ERROR]: ModelArk request failed on the configured region ({host}): {detail}. Check that the API key "
         "is valid, that key and model belong to this region, and that the model name is correct and "
@@ -875,7 +905,7 @@ def _modelark_auth_failure_message(base: str, detail: str) -> str:
 async def _modelark_post(
     client: httpx.AsyncClient, base: str, path: str, headers: dict[str, str], body: dict[str, Any]
 ) -> tuple[str, httpx.Response | None, Any, str | None]:
-    """POST to the configured official region without credential probing elsewhere.
+    """POST to the configured host without credential probing elsewhere.
 
     Returns (base, response, payload, error); a non-None error is the finished
     tool result.
@@ -898,9 +928,9 @@ async def _modelark_post(
 async def _modelark_generate_image(
     target: GenerationTarget, prompt: str, aspect_ratio: str, save_dir: str | None, options: ImageOptions
 ) -> str:
-    api_key, api_base, model = target.api_key, target.api_base, target.model
+    api_key, model = target.api_key, target.model
     try:
-        api_base = normalize_ark_api_base(api_base)
+        api_base = modelark_generation_base(target.api_base)
     except ValueError as exc:
         return f"[ERROR]: {exc}"
     parsed = parse_size(options.size)
@@ -956,9 +986,9 @@ async def _modelark_generate_image(
 
 
 async def _modelark_submit_video(target: GenerationTarget, request: VideoRequest, save_dir: str | None) -> str:
-    api_key, api_base, model = target.api_key, target.api_base, target.model
+    api_key, model = target.api_key, target.model
     try:
-        api_base = normalize_ark_api_base(api_base)
+        api_base = modelark_generation_base(target.api_base)
     except ValueError as exc:
         return f"[ERROR]: {exc}"
     prompt, aspect_ratio, resolution = request.prompt, request.aspect_ratio, request.resolution
@@ -1048,9 +1078,9 @@ async def _modelark_finish(
 
 
 async def _modelark_check_video(target: GenerationTarget, task_id: str, save_dir: str | None) -> str:
-    api_key, api_base = target.api_key, target.api_base
+    api_key = target.api_key
     try:
-        api_base = normalize_ark_api_base(api_base)
+        api_base = modelark_generation_base(target.api_base)
     except ValueError as exc:
         return f"[ERROR]: {exc}"
     headers = {"Authorization": f"Bearer {api_key}"}
