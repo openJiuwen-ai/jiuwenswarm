@@ -118,6 +118,21 @@ def test_work_child_reuses_root_tools_and_repairs_missing_registration(resource_
     assert len(resource_mgr.adds) == 3
 
 
+@pytest.mark.asyncio
+async def test_eval_replaces_stale_reader_once(resource_mgr, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    reader = _FakeTool("read_test", stateless=True)
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", (reader,))
+    resource_mgr.tools["read_test"] = _FakeTool("read_test", stateless=True)
+    adapter = _make_adapter("eval")
+
+    assert await adapter._get_tool_cards("eval") == [reader.card]
+    assert resource_mgr.get_tool("read_test") is reader
+    assert adapter._registered_work_cards() == [reader.card]
+    assert await adapter._get_tool_cards("eval") == [reader.card]
+    assert resource_mgr.adds == [("read_test", True, False)]
+
+
 def test_missing_owner_degrades_to_shared(resource_mgr: _FakeResourceMgr) -> None:
     """With no owner to attribute it to, a tool must not be id-qualified."""
     tool = _FakeTool("wiki_query")

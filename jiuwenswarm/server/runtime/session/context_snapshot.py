@@ -292,14 +292,23 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
     size = 0
     try:
         with temporary.open("xb") as stream:
+            # JSON punctuation and scalar tokens are often only a few bytes.
+            # Coalesce them without materializing a second full snapshot.
+            block = bytearray()
             for chunk in chunks:
                 size += len(chunk)
                 if size > MAX_SNAPSHOT_BYTES:
                     raise HistoryReplayError(
                         "Effective context exceeds the snapshot budget", code="HISTORY_RESTORE_LIMIT"
                     )
-                stream.write(chunk)
-                digest.update(chunk)
+                block.extend(chunk)
+                if len(block) >= 65536:
+                    stream.write(block)
+                    digest.update(block)
+                    block.clear()
+            if block:
+                stream.write(block)
+                digest.update(block)
             stream.flush()
             os.fsync(stream.fileno())
         directory = snapshot_directory(session_id)

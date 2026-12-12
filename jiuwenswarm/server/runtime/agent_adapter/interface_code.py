@@ -131,6 +131,7 @@ from jiuwenswarm.common.tool_ownership import (
 from jiuwenswarm.common.utils import (
     get_agent_workspace_dir,
 )
+from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_graph_flags import (
     CodeGraphFlags,
@@ -1370,7 +1371,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
         # Cron tools belong to the agent's standing toolset, not to any one
         # request; build them here so the first turn does not pay for it either.
-        self._ensure_cron_tools_registered(self._parent_session_id)
+        # Evaluation runs do not schedule work (see DeepAdapter's
+        # _ensure_cron_tools_registered) and skip the registration entirely.
+        if not eval_mode:
+            self._ensure_cron_tools_registered(self._parent_session_id)
         self._registered_mcp_server_ids.clear()
         self._registered_mcp_servers.clear()
         # MCP load strategy by channel (see JiuWenSwarmDeepAdapter.create_instance):
@@ -2127,7 +2131,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 stream_event_rail=group["_stream_event_rail"],
                 permission_rail=group["_permission_rail"],
             )
-        if self._code_graph_flags(config_base).on_root:
+        # Evaluation pins the whole Code Graph stack off (root prompt profile
+        # is forced to "off" at the system prompt), so the on-root profile rail
+        # must not leak back in here after the eval rail filter.
+        if not is_eval_mode() and self._code_graph_flags(config_base).on_root:
             self._code_graph_profile_rail = self._build_code_graph_profile_rail(config_base)
             rails.append(self._code_graph_profile_rail)
         return rails
@@ -3084,7 +3091,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 cwd=runtime_config.cwd,
             )
         else:
-            runtime_paths = resolve_runtime_workspace_paths(
+            runtime_paths = await run_history_io(
+                resolve_runtime_workspace_paths,
                 internal_workspace_dir=self._agent_workspace_dir,
                 project_dir=runtime_config.project_dir or self._project_dir,
                 workspace_dir=runtime_config.workspace,
@@ -3112,8 +3120,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         a4p_config_base = (
             self._config_base_cache
             if isinstance(self._config_base_cache, dict)
-            else get_config()
+            else config_base
         )
+        with self._code_spec_config_scope(config_base):
+            output_language = self._resolve_output_language()
         self._sync_a4p_tools_for_runtime(
             a4p_config_base,
             resolved_channel,
@@ -3131,7 +3141,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             # Language section (response language) must follow the user's
             # preferred language, not the code-mode "en" which only governs
             # system-prompt scaffolding (time/runtime/env sections).
-            self._runtime_prompt_rail.set_language(self._resolve_output_language())
+            self._runtime_prompt_rail.set_language(output_language)
             self._runtime_prompt_rail.set_force_english(self._force_english_runtime_prompt)
             self._runtime_prompt_rail.set_channel(resolved_channel)
             self._runtime_prompt_rail.set_a4p_authorizer_available(
@@ -3206,9 +3216,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     "[JiuwenSwarmCodeAdapter] permission_rail.set_trusted_dirs failed",
                     exc_info=True,
                 )
-        with self._code_spec_config_scope(config_base):
-            output_language = self._resolve_output_language()
-        self._write_runtime_state(
+        await self._publish_runtime_state(
             mode=runtime_config.mode,
             language=output_language,
             channel=resolved_channel,

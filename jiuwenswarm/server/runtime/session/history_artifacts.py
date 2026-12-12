@@ -36,7 +36,7 @@ def json_chunks(value: Any, depth: int = 0) -> Iterable[bytes]:
         value = dump(mode="json")
     if isinstance(value, str):
         if len(value) <= 16384:
-            yield json.dumps(value, ensure_ascii=False).encode("utf-8")
+            yield json.encoder.encode_basestring(value).encode("utf-8")
             return
         yield b'"'
         for index in range(0, len(value), 16384):

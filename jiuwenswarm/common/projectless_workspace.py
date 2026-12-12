@@ -37,6 +37,7 @@ _TASK_REGISTRY_DIR_ENV = "JIUWENSWARM_TASK_REGISTRY_DIR"
 _REGISTRY_SUBDIR = ".projectless_tasks"
 _LEGACY_REGISTRY_DIR = ".jiuwenswarm"
 _CHAT_DIR_PREFIX = "chat"
+_SESSION_MARKER = ".session_id"
 _METADATA_FILENAME = "metadata.json"
 _MAX_TASK_NAME_LENGTH = 48
 _WINDOWS_RESERVED_NAMES = {
@@ -390,15 +391,19 @@ def _allocate_task_root(
     date_dir.mkdir(parents=True, exist_ok=True)
     # One directory listing replaces an existence probe for each occupied slot.
     occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
+    # Scan existing bindings without constructing two Path objects per slot.
+    # Never cache a negative result: other processes can restore a binding.
+    prefix = os.path.join(str(date_dir), _CHAT_DIR_PREFIX + "-")
     index = 1
     while True:
-        candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
-        candidate_name = os.path.normcase(candidate.name)
+        suffix = str(index)
+        candidate_name = os.path.normcase(f"{_CHAT_DIR_PREFIX}-{suffix}")
         if candidate_name in occupied:
-            if _read_session_marker(candidate) == safe_session:
-                return candidate.resolve()
+            if _read_session_marker(prefix + suffix) == safe_session:
+                return Path(prefix + suffix).resolve()
             index += 1
             continue
+        candidate = Path(prefix + suffix)
         try:
             candidate.mkdir(parents=True)
         except FileExistsError:
@@ -508,12 +513,13 @@ def _write_task_metadata(
 
 
 def _session_marker_path(root: Path) -> Path:
-    return root / ".session_id"
+    return root / _SESSION_MARKER
 
 
-def _read_session_marker(root: Path) -> str | None:
+def _read_session_marker(root: str | Path) -> str | None:
     try:
-        marker = _session_marker_path(root).read_text(encoding="utf-8").strip()
+        with open(os.path.join(root, _SESSION_MARKER), encoding="utf-8") as stream:
+            marker = stream.read().strip()
     except OSError:
         return None
     return marker or None

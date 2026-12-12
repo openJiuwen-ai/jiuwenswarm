@@ -177,10 +177,15 @@ def _has_recovery_prefix(session_id: str, boundary: str) -> bool:
                 return True
             path = get_read_history_path(session_id)
             try:
-                size = path.stat().st_size
+                stat = path.stat()
             except FileNotFoundError:
                 return False
-            return _path_has_recovery_prefix(path, session_id, boundary, size)
+            if boundary and path.suffix == ".jsonl":
+                from jiuwenswarm.server.runtime.session.history_replay import is_only_user_turn
+
+                if is_only_user_turn(path, stat, boundary):
+                    return False
+            return _path_has_recovery_prefix(path, session_id, boundary, stat.st_size)
     except (OSError, ValueError, lc.LifecycleError):
         return True
 

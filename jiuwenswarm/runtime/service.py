@@ -473,6 +473,7 @@ class AgentRuntime:
         ] = {}
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
+        self._pending_session_registrations: set[asyncio.Event] = set()
         self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
         self._team_card_notifications: set[asyncio.Task] = set()
         if team_execution_controller is not None:
@@ -1360,13 +1361,29 @@ class AgentRuntime:
                 stop_runner=True,
             )
         lock = self._session_runtime_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            claim_runtime(session_id)
+        from jiuwenswarm.server.runtime.session.history_io import drain_history_io
+
+        async def claim_and_register() -> None:
+            # Keep the OS lock, lifecycle checks and durable write on one thread.
+            await asyncio.to_thread(claim_runtime, session_id)
             await self._session_coordinator.register_session(
                 session_id,
                 channel_id,
                 SessionPersistencePolicy.PERSISTENT,
             )
+
+        async with lock:
+            # Admission and tracking are atomic on the runtime loop. Never hold
+            # the global lifecycle lock across independent session claims.
+            if self._closing or self._closed:
+                raise RuntimeStateError("runtime is closing or closed")
+            finished = asyncio.Event()
+            self._pending_session_registrations.add(finished)
+            try:
+                await drain_history_io(claim_and_register())
+            finally:
+                self._pending_session_registrations.discard(finished)
+                finished.set()
 
     def _owns_session(self, session_id: str | None) -> bool:
         """Return whether the Coordinator owns the current Session generation."""
@@ -4242,6 +4259,9 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            # Include every accepted claim in the coordinator shutdown snapshot.
+            for finished in tuple(self._pending_session_registrations):
+                await finished.wait()
             notifications = tuple(self._team_card_notifications)
             for task in notifications:
                 task.cancel()
@@ -5016,6 +5036,12 @@ class AgentRuntime:
         """Idempotently adopt direct callers that already own a product ID."""
         session_id = str(request.session_id or "").strip()
         snapshot = self._session_coordinator.snapshot_session(session_id)
+        if snapshot is None:
+            # A concurrent create may still be publishing its durable claim.
+            lock = self._session_runtime_locks.get(session_id)
+            if lock is not None and lock.locked():
+                async with lock:
+                    snapshot = self._session_coordinator.snapshot_session(session_id)
         if snapshot is not None and snapshot.state not in {
             RuntimeSessionState.QUIESCING,
             RuntimeSessionState.CLOSED,

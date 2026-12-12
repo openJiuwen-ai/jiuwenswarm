@@ -661,3 +661,18 @@ def test_new_boot_cleans_only_metadata_less_marked_workspace(
 
     assert not (tmp_path / stale_id).exists()
     assert (tmp_path / persisted_id / "metadata.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_ready_claim_replenishes_even_without_a_followup_chat(isolated_pool):
+    pool = isolated_pool(_FakeRootAgent())
+    try:
+        await pool.sync(["web"], config={"model": "a"})
+        await _wait_until(lambda: bool(pool._slots))
+        key = next(iter(pool._slots))
+        claim = await pool.claim(key)
+        assert claim.prewarm_hit
+        await _wait_until(lambda: key in pool._slots)
+        assert pool._slots[key].session_id != claim.session_id
+    finally:
+        await pool.close()

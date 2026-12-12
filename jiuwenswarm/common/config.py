@@ -196,8 +196,14 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         # segment matches both bare and indexed forms). The path is carried
         # as a tuple and joined only at the exec: leaf (see str branch), so
         # non-credential walks pay no per-key string concatenation.
+        # Plain scalar leaves cannot contain credentials or substitutions.
+        # Avoid building a field path and recursing for every literal on a
+        # parsed-YAML cache hit. Containers still get a fresh caller-owned copy.
         return {
-            k: resolve_env_vars(v, field_path=(*path, str(k)))
+            k: v if (
+                type(v) in (int, float, bool, bytes, type(None))
+                or (type(v) is str and "${" not in v and not v.startswith(EXEC_PREFIX))
+            ) else resolve_env_vars(v, field_path=(*path, str(k)))
             for k, v in value.items()
         }
     elif isinstance(value, list):
@@ -2082,7 +2088,10 @@ def migrate_model_business_ids() -> bool:
 
 def load_models_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return an ID-indexed, decrypted snapshot without mutating persisted config."""
-    config = deepcopy(config if config is not None else get_config())
+    # Defaults, AgentOS entries and groups each copy their own mutable
+    # subtree below. Copying the entire application config here doubled
+    # that cost on every model selection, including Minimal admission.
+    config = config if config is not None else get_config()
     models = _require_dict(config.get("models") or {}, "models")
     defaults = _decrypt_model_entries(models.get("defaults") or [])
     agentos = get_agentos_models(config)

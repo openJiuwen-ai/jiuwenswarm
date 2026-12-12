@@ -522,7 +522,7 @@ class AgentWarmPool:
     def _schedule_background_pump_locked(self) -> None:
         """Leave an event-loop window between expensive background sessions."""
         task = self._background_pump_task
-        if self._closed or (task is not None and not task.done()):
+        if self._closed or not self._pending or self._foreground_count or (task is not None and not task.done()):
             return
 
         async def _delayed_pump() -> None:
@@ -740,6 +740,9 @@ class AgentWarmPool:
                 pin_task.add_done_callback(self._pin_release_tasks.discard)
                 if key not in self._tasks:
                     self._enqueue_prepare_locked(key, self._revision, prioritize=True)
+                    # A create-only client may not start a foreground chat.
+                    # Refill during idle time; begin_foreground still preempts it.
+                    self._schedule_background_pump_locked()
                 return WarmClaim(slot.session_id, True, "ready")
             if key in self._tasks and self._tasks[key] not in self._draining_preparations:
                 # The speculative instance already owns its final Session ID.
@@ -754,6 +757,11 @@ class AgentWarmPool:
                     self._enqueue_prepare_locked(key, self._revision, prioritize=True)
             else:
                 if self._default_web_only or self._full_sessions:
+                    if is_desired and key in self._pending:
+                        # Prefer the just-requested mode on the next idle cycle.
+                        revision = self._pending.pop(key)
+                        self._pending = {key: revision, **self._pending}
+                        self._schedule_background_pump_locked()
                     return WarmClaim(self._new_session_id(key.channel_id), False, "bypassed")
                 sid, _ = self._schedule_prepare_locked(
                     key, self._revision, keep_as_slot=False
