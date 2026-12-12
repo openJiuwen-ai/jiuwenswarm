@@ -38,6 +38,7 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
     is_web_composable_mode,
     read_request_work_mode,
+    resolve_new_canonical_mode,
 )
 
 from e2a.constants import (
@@ -2094,6 +2095,34 @@ class JiuWenSwarm:
             return "code"
         return "agent"
 
+    @staticmethod
+    def _adapter_kwargs_for_request(request: AgentRequest) -> dict[str, str | None]:
+        """Preserve PTC composition when lazily selecting the SDK adapter.
+
+        PTC's code profile uses the CodeAdapter implementation, but its
+        ``mode`` must remain ``ptc`` so the adapter installs ``PTCRail``.  The
+        ordinary profile selector intentionally returns ``code`` for code
+        profiles, which is correct for non-PTC requests but loses the PTC rail
+        when a control or deferred entry point initializes the adapter first.
+        """
+        params = request.params if isinstance(request.params, dict) else {}
+        work_mode = read_request_work_mode(params)
+        resolved = resolve_new_canonical_mode(params.get("mode", ""))
+        if resolved is not None and resolved[0] == "ptc":
+            requested_sub_mode = str(work_mode or "").strip().lower()
+            if requested_sub_mode not in {"work", "code", "code.plan"}:
+                requested_sub_mode = resolved[1]
+            return {"mode": "ptc", "sub_mode": requested_sub_mode}
+        return {"mode": JiuWenSwarm._adapter_mode_for_request(request)}
+
+    @staticmethod
+    def _adapter_kwargs_for_mode(mode: str) -> dict[str, str | None]:
+        """Keep canonical PTC modes intact for non-request initialization paths."""
+        resolved = resolve_new_canonical_mode(mode)
+        if resolved is not None and resolved[0] == "ptc":
+            return {"mode": "ptc", "sub_mode": resolved[1]}
+        return {"mode": "code" if str(mode or "").startswith("code") else "agent"}
+
     async def create_instance(
         self,
         config: dict[str, Any] | None = None,
@@ -2228,7 +2257,7 @@ class JiuWenSwarm:
         from jiuwenswarm.server.worker.profile_prewarm import prewarm_checkpoint
 
         await prewarm_checkpoint()
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         await prewarm_checkpoint()
         prepare = getattr(adapter, "prepare_kernel", None)
         if callable(prepare):
@@ -2247,7 +2276,7 @@ class JiuWenSwarm:
         speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
-        adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_mode(mode))
         prepare = getattr(adapter, "prepare_session", None)
         if not callable(prepare):
             raise RuntimeError("active adapter does not support session prewarming")
@@ -3105,7 +3134,7 @@ class JiuWenSwarm:
                 session_id=session_id,
             )
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         external_session_checker = getattr(
             adapter,
             "is_external_harness_session",
@@ -3450,7 +3479,7 @@ class JiuWenSwarm:
                 from jiuwenswarm.server.runtime.video_task.design_execution import answer_design_task
 
                 return await answer_design_task(request, self._build_inputs)
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             validator = getattr(
                 adapter, "validate_auto_permission_workspace_request", None
             )
@@ -3459,7 +3488,7 @@ class JiuWenSwarm:
             return await adapter.handle_user_answer(request)
 
         if request.req_method == ReqMethod.CHAT_SWARMFLOW_REPLY:
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             response = await adapter.handle_swarmflow_reply(request)
             if response.ok:
                 try:
@@ -3484,7 +3513,7 @@ class JiuWenSwarm:
         # Non-stream goal command (GET, PAUSE, CLEAR)
         if request.req_method == ReqMethod.COMMAND_GOAL:
             try:
-                adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+                adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
                 params = request.params if isinstance(request.params, dict) else {}
                 action = params.get("action", "get")
                 session_id = self._session_manager.get_session_id(request.session_id)
@@ -3628,7 +3657,7 @@ class JiuWenSwarm:
             )
             return method_not_found_response(request)
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         validator = getattr(adapter, "validate_auto_permission_workspace_request", None)
         if callable(validator):
             validator(request)
@@ -4143,7 +4172,7 @@ class JiuWenSwarm:
         if not needs_preparation:
             return NotImplemented
 
-        adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+        adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
         prepare = getattr(adapter, "prepare_live_session_instance", None)
         if not callable(prepare):
             return NotImplemented
@@ -4667,7 +4696,7 @@ class JiuWenSwarm:
 
         params = request.params if isinstance(request.params, dict) else {}
         if is_subagent_approval_answer(params):
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             session_id = self._session_manager.get_session_id(request.session_id)
             response = await adapter.handle_user_answer(request)
             if response.payload.get("resolved") is True:
