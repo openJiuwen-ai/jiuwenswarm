@@ -66,6 +66,7 @@ from jiuwenswarm.common.paths import (
     migrate_profile_data_root_layout,
     _find_config_template_path,
     _find_package_root,
+    _is_migration_link,
     get_agent_home_dir,
     get_agent_root_dir,
     get_agent_sessions_dir,
@@ -767,8 +768,10 @@ def cleanup_team_files(workspace_dir: Path) -> None:
     agent_dir = workspace_dir / "agent"
 
     # 清理 {workspace_dir}/workspace/ (旧版本 team workspace)
+    # 数据根级 workspace 可能是迁移兼容链接（Windows Junction/符号链接，
+    # 指向 profile 新数据）：绝不能 rmtree 链接目标，跳过链接本身
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists():
+    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
