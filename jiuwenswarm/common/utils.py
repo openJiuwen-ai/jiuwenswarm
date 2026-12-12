@@ -3442,6 +3442,103 @@ def _reconfigure_stdio_utf8() -> None:
             pass
 
 
+def _ensure_legacy_log_alias(logs_root: Path) -> None:
+    """Keep the old ``server.log`` name readable for downstream monitors.
+
+    Monitoring scripts globbed ``server.log`` in the log dir (#8158). That name
+    was never jiuwenswarm's own component log - it came from the agent-core
+    logging sink (``{log_type}.log`` with ``log_type=server``), which stopped
+    writing it after the 0.2.10 dependency switch. The stale file stays behind
+    with its pre-upgrade mtime, so the globs keep matching and feed frozen
+    content. Point the old name at ``agent_server.log`` instead: same
+    server-side stream, and the file keeps growing because the handler keeps
+    recreating that name. An existing real file is moved aside, never deleted.
+
+    A failed link attempt leaves the site exactly as it was: hosts that cannot
+    create symlinks at all (Windows without Developer Mode, FAT/exFAT, sandboxed
+    runtimes) get the moved file put back under ``server.log``, so the monitor
+    globs keep matching what they matched before instead of matching nothing.
+    """
+    legacy = logs_root / "server.log"
+    target = logs_root / "agent_server.log"
+    backup: Optional[Path] = None
+    previous_link: Optional[str] = None
+    try:
+        if legacy.is_symlink():
+            if legacy.resolve() == target.resolve():
+                return
+            previous_link = os.readlink(legacy)
+            legacy.unlink()
+        elif legacy.is_dir():
+            # Windows junctions and hand-made directories are not ours.
+            logger.warning(
+                "[logging] %s is a directory; keeping the legacy log alias off",
+                legacy,
+            )
+            return
+        elif legacy.exists():
+            backup = legacy.with_name(f"{legacy.name}.pre-0.2.10")
+            if backup.exists():
+                backup = legacy.with_name(f"{legacy.name}.pre-0.2.10-{int(time.time())}")
+            legacy.rename(backup)
+        legacy.symlink_to(target.name)
+    except OSError as exc:
+        # Read-only log dirs and symlink-hostile filesystems must not take the
+        # service down; the alias is best-effort and the site keeps its file.
+        _undo_legacy_log_move(legacy, backup, previous_link, exc)
+        return
+    if backup is not None:
+        logger.warning(
+            "[logging] moved pre-0.2.10 %s to %s, server.log now aliases agent_server.log",
+            legacy.name,
+            backup.name,
+        )
+
+
+def _undo_legacy_log_move(
+    legacy: Path,
+    backup: Optional[Path],
+    previous_link: Optional[str],
+    exc: OSError,
+) -> None:
+    """Put ``server.log`` back the way it was after a failed alias attempt."""
+    if backup is not None:
+        try:
+            backup.rename(legacy)
+        except OSError as undo_exc:
+            logger.warning(
+                "[logging] legacy server.log alias skipped: %s; could not restore %s: %s",
+                exc,
+                backup.name,
+                undo_exc,
+            )
+            return
+        logger.warning(
+            "[logging] legacy server.log alias skipped: %s; kept %s as server.log",
+            exc,
+            backup.name,
+        )
+        return
+    if previous_link is not None:
+        try:
+            legacy.symlink_to(previous_link)
+        except OSError as undo_exc:
+            logger.warning(
+                "[logging] legacy server.log alias skipped: %s; could not restore link to %s: %s",
+                exc,
+                previous_link,
+                undo_exc,
+            )
+            return
+        logger.warning(
+            "[logging] legacy server.log alias skipped: %s; kept link to %s",
+            exc,
+            previous_link,
+        )
+        return
+    logger.warning("[logging] legacy server.log alias skipped: %s", exc)
+
+
 def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     """配置 ``jiuwenswarm`` 根日志：控制台 + 分组件文件 + 汇总 full.log（不含 gateway）。
 
@@ -3534,6 +3631,7 @@ def setup_logger(log_level: Optional[str] = None) -> logging.Logger:
     _add_rotating("channel.log", levels.channel, _ComponentNameFilter("channel"))
     _add_rotating("agent_server.log", levels.agent_server,
         _CompositeFilter([_ComponentNameFilter("agent_server"), _ComponentNameFilter("permissions")]))
+    _ensure_legacy_log_alias(logs_root)
     _add_rotating("full.log", levels.full, _ExcludeComponentFilter("gateway"))
     json_formatter = JsonOnlyFormatter()
     _add_rotating("permissions.log", levels.agent_server, _ComponentNameFilter("permissions"), json_formatter)
