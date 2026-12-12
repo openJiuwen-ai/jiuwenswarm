@@ -106,6 +106,12 @@ async def test_auto_batch_disclosure_and_disabled_schema_share_same_policy(discl
     assert 'auto_batch' in card.parameters['properties']
 
 
+def test_tool_schema_distinguishes_full_execution_from_default_ppt_batch():
+    properties = tools.skill_turbo.card.input_params['properties']
+    assert '明确要求执行技能完整流程时用__full__' in properties['accelerator']['description']
+    assert '未指定执行模式时，新建完整PPT默认用prep' in properties['auto_batch']['description']
+
+
 @pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
 @pytest.mark.parametrize('language', ['cn', 'en'])
 async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosure, rail_type, language):
@@ -126,7 +132,13 @@ async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosu
         tool_msg=ToolMessage(content='root body', tool_call_id='load')), session=ctx.session, exception=None)
     await rail.after_tool_call(loaded)
 
+    full_rule = ('明确要求执行技能完整流程（包括 Turbo 完整流程）时，必须使用 accelerator="__full__"'
+                 if language == 'cn' else 'explicitly requests the full skill workflow or full Turbo workflow, use accelerator="__full__"')
+    default_rule = ('未指定执行模式时，新建完整PPT默认使用自动批次'
+                    if language == 'cn' else 'For a new complete deck with no execution mode specified, default to auto-batch')
     for carrier in (guide, description, loaded.inputs.tool_msg.content):
+        assert full_rule in carrier and default_rule in carrier
+        assert carrier.index(full_rule) < carrier.index(default_rule) < carrier.index('{"query":')
         examples = [json.loads(line) for line in carrier.splitlines() if line.startswith('{"query":')]
         assert [item['accelerator'] for item in examples] == ['prep', 'outline']
         assert all(item['skill'] == 'pptx-craft' for item in examples)
@@ -150,6 +162,8 @@ async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosu
     ctx.inputs = ModelCallInputs(tools=[card])
     await rail.before_model_call(ctx)
     assert '{"query":' not in ctx.inputs.tools[0].description
+    assert full_rule in ctx.inputs.tools[0].description
+    assert default_rule not in ctx.inputs.tools[0].description
     assert ('执行模式：' if language == 'cn' else 'Execution modes:') in ctx.inputs.tools[0].description
     assert 'accelerator="__full__")' in ctx.inputs.tools[0].description
 
