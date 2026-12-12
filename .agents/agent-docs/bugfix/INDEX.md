@@ -135,6 +135,8 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，沿用 mcp.register_custom 既有的名称长度上限与 MCP_BAD_REQUEST 错误口径，无独立 D 文档。 |
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，沿用 mcp.register_custom 既有的名称长度上限与 MCP_BAD_REQUEST 错误口径，无独立 D 文档。 |
 | [B_20261124_1704_skills-uninstall-missing-name-400](extensions/B_20261124_1704_skills-uninstall-missing-name-400.md) | B | 企业版 Skill 卸载缺 name/null 返回 HTTP 500 改为 400 | meizi6 | 无独立 D：无独立 D；依据现有北向 POST /skills/actions/uninstall 与南向 DELETE /skills/{name} 契约，将路径占位符缺失归类为客户端入参错误。 |
 
 <a id="module-agent-gateway-extensions-runtime_management_extension"></a>

@@ -126,17 +126,31 @@ _CUSTOM_MCP_NAME_MAX_BYTES = 255 - len(".json")
 _INVALID_NAME_CHARS = frozenset("/\\:\0")
 
 
-def _validate_custom_name(name: str) -> str:
-    """Normalize a custom MCP name and reject names unsafe as a path component."""
+def ensure_mcp_name_length(name: str) -> str:
+    """Reject an MCP name that cannot be a single path component.
+
+    Length-only on purpose: RPCs that look up existing packages or records
+    (``mcp.show``, ``mcp.delete_custom``) accept ids that registration would
+    not, so they must not inherit the stricter character rules below. Without
+    this check an over-long name reaches ``Path.is_dir()`` and some platforms
+    raise ``ENAMETOOLONG`` with the internal directory in the message.
+    """
     n = str(name or "").strip()
-    if not n:
-        raise ValueError("mcp name is required")
     try:
         encoded = n.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError("mcp name must be valid UTF-8") from exc
     if len(encoded) > _CUSTOM_MCP_NAME_MAX_BYTES:
         raise ValueError(f"mcp name must be at most {_CUSTOM_MCP_NAME_MAX_BYTES} bytes")
+    return n
+
+
+def _validate_custom_name(name: str) -> str:
+    """Normalize a custom MCP name and reject names unsafe as a path component."""
+    n = str(name or "").strip()
+    if not n:
+        raise ValueError("mcp name is required")
+    ensure_mcp_name_length(n)
     if n in {".", ".."} or any(char in n for char in _INVALID_NAME_CHARS):
         raise ValueError("mcp name contains invalid path characters")
     return n

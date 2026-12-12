@@ -858,11 +858,13 @@ class McpManagement:
         host = self.host
         try:
             from jiuwenswarm.server.runtime.mcp.marketplace import show_mcp_with_hub
+            from jiuwenswarm.server.runtime.mcp.registry import ensure_mcp_name_length
 
             params = request.params or {}
             name = str(params.get("id") or params.get("name") or "").strip()
             if not name:
                 raise ValueError("mcp id or name is required")
+            ensure_mcp_name_length(name)
             item = await show_mcp_with_hub(
                 name,
                 source_id=str(params.get("source_id") or "").strip() or None,
@@ -1639,12 +1641,16 @@ class McpManagement:
         """Handle ``mcp.delete_custom``: terminal teardown of a custom MCP."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.registry import delete_custom_mcp
+            from jiuwenswarm.server.runtime.mcp.registry import (
+                delete_custom_mcp,
+                ensure_mcp_name_length,
+            )
 
             params = request.params or {}
             name = str(params.get("name", "")).strip()
             if not name:
                 raise ValueError("mcp name is required")
+            ensure_mcp_name_length(name)
             try:
                 host._agent_manager.clear_mcp_credentials(name)
             except Exception as clear_exc:
