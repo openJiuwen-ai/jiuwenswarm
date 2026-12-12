@@ -214,7 +214,7 @@ def _record_conversation_attempt(receipt, paths: list[str]):
     if receipt.channel_id not in ("officeclaw", "web") or (
         receipt.target_channels and receipt.channel_id not in receipt.target_channels
     ):
-        return
+        return None
     from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import active_attachment_writes
 
     writes = active_attachment_writes(receipt.session_id)
@@ -226,6 +226,7 @@ def _record_conversation_attempt(receipt, paths: list[str]):
                 writes.attempted[path] = record
         if any(writes.matches(Path(path).name) for path in paths):
             return writes
+    return None
 
 
 def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> list[str]:
@@ -490,12 +491,22 @@ class SendFileToolkit:
                 (route.metadata or {}).get("send_file_targets")
             )),
         )
-        if _conversation_delivery.get():
-            readable = {item["path"] for item in receipt.files}
-            unavailable = [path for path in valid_files if path not in readable]
-            if unavailable:
-                missing_files.extend(unavailable)
-                valid_files = [path for path in valid_files if path in readable]
+        receipts = attachment_receipts(route.session_id, route.request_id, route.channel_id)
+        if _conversation_delivery.get() or receipts is not None:
+            # capture_delivery 只为成功读取的真实路径生成版本记录，后续发送沿用该路径。
+            records = {item["path"]: item for item in receipt.files}
+            readable = []
+            for path in valid_files:
+                try:
+                    canonical = str(Path(path).resolve(strict=True))
+                except (OSError, RuntimeError):
+                    missing_files.append(path)
+                    continue
+                if canonical in records:
+                    readable.append(canonical)
+                else:
+                    missing_files.append(path)
+            valid_files = list(dict.fromkeys(readable))
             if not valid_files:
                 return "[ERROR]: 会话附件当前不可读取"
         if force:
@@ -638,10 +649,8 @@ class SendFileToolkit:
             if merged_meta:
                 msg["metadata"] = merged_meta
 
-            receipts = attachment_receipts(route.session_id, route.request_id, route.channel_id)
             if writes is not None and receipts is not None:
-                records = {item["path"]: item for item in receipt.files}
-                versions = [records[str(Path(path).resolve())] for path in valid_files]
+                versions = [records[path] for path in valid_files]
                 accepted, unknown = await receipts.push(server.send_push, msg, versions, force=force)
                 unconfirmed = set(valid_files) - set(accepted)
                 if unconfirmed:
@@ -1158,6 +1167,15 @@ def _send_file_route_from_session(session: Any) -> dict[str, Any] | None:
     return route if isinstance(route, dict) and route else None
 
 
+def _matches_conversation(route: dict, session: Any, expected_request_id: str | None) -> bool:
+    if session is None or route.get("channel_id") not in ("officeclaw", "web"):
+        return False
+    request_id = route.get("request_id")
+    if not request_id or (expected_request_id is not None and request_id != expected_request_id):
+        return False
+    return str(route.get("session_id")) == str(session.get_session_id())
+
+
 async def send_files_directly(
     paths: list[str], *, session: Any = None, conversation_only: bool = False,
     expected_request_id: str | None = None,
@@ -1174,13 +1192,9 @@ async def send_files_directly(
     分支（``_send_file_via_obs``）在收尾钩子里才拿得到 ``write_stream``。
     """
     route = get_send_file_request_context() or _send_file_route_from_session(session) or {}
-    if conversation_only and (
-        route.get("channel_id") not in ("officeclaw", "web")
-        or not route.get("request_id")
-        or (expected_request_id is not None and route["request_id"] != expected_request_id)
-        or session is None
-        or str(route.get("session_id")) != str(session.get_session_id())
-    ):
+    if invoke is not None and not conversation_only:
+        return DirectDelivery(sent=[], detail="调用已注册的发送工具需要绑定当前会话")
+    if conversation_only and not _matches_conversation(route, session, expected_request_id):
         return DirectDelivery(sent=[], detail="无法核实本轮会话的发送路由")
     delivery_token = _conversation_delivery.set(conversation_only)
     parent_token = None
@@ -1213,31 +1227,34 @@ async def _deliver_directly(
     invoke: Callable[[list[str], str], Awaitable[str]] | None = None,
 ) -> DirectDelivery:
     sid = _registry_session_id()
+    route = get_send_file_request_context() or {}
     if _conversation_delivery.get():
         from jiuwenswarm.agents.harness.common.rails.turn_finalizer_rail import active_attachment_writes
         from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
 
-        route = get_send_file_request_context() or {}
         receipt = replace(
             await capture_delivery(paths, sid),
             request_id=route["request_id"],
             channel_id=route["channel_id"],
         )
         receipts = attachment_receipts(sid, receipt.request_id, receipt.channel_id)
-        confirmed = {
-            record["path"] for record in receipt.files
-            if (receipts is not None and receipts.confirmed(record)) or _confirmed_in_conversation(
-                _SENT_FILE_PATHS_BY_SESSION.get(sid, {}).get(_normalize_sent_file_path(record["path"])),
-                receipt, record,
-            )
-        }
+        confirmed = set()
+        attempted = set()
         writes = active_attachment_writes(sid)
-        attempted = {
-            record["path"] for record in receipt.files
-            if writes is not None and writes.request_id == receipt.request_id
-            and writes.attempted.get(record["path"]) == record
-        }
-        pending = [path for path in paths if path not in confirmed and path not in attempted]
+        sent_files = _SENT_FILE_PATHS_BY_SESSION.get(sid, {})
+        for record in receipt.files:
+            path = record["path"]
+            previous = sent_files.get(_normalize_sent_file_path(path))
+            if (receipts and receipts.confirmed(record)) or _confirmed_in_conversation(previous, receipt, record):
+                confirmed.add(path)
+            elif writes and writes.request_id == receipt.request_id and writes.attempted.get(path) == record:
+                attempted.add(path)
+        pending = []
+        for record in receipt.files:
+            path = record["path"]
+            if path not in confirmed and path not in attempted:
+                pending.append(path)
+        pending = list(dict.fromkeys(pending))
         if not pending:
             return DirectDelivery(sent=[], detail="", confirmed=list(confirmed))
         if authorize is not None and not await authorize(pending, route["channel_id"]):

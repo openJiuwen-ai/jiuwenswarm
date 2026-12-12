@@ -477,7 +477,9 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                     payload = getattr(chunk, "payload", None) or {}
                     event = payload.get("event_type")
                     if event == "chat.final" and (hold_final or failed):
-                        pending_final = chunk
+                        has_content = bool(str(payload.get("content") or "").strip())
+                        if not failed and (pending_final is None or has_content):
+                            pending_final = chunk
                         continue
                     if hold_final and event in ("chat.error", "chat.invocation_paused"):
                         pending_final = None
@@ -495,12 +497,14 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
                                 },
                             )
                         failed = True
-                    if pending_final is not None and not failed and (
-                        event == "turn.complete" or getattr(chunk, "is_complete", False)
-                    ):
+                    boundary = event == "turn.complete" or getattr(chunk, "is_complete", False)
+                    if pending_final is not None and not failed and boundary:
                         yield pending_final
                         pending_final = None
                     yield chunk
+                # 仅在正常耗尽时保留最后的正文。暂停、取消或异常不可补发成功终态。
+                if pending_final is not None:
+                    yield pending_final
             finally:
                 await stream.aclose()
 
@@ -1056,13 +1060,13 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 回合级终态帧（S3 契约 §5.2，改造点 J2）：父类 _build_agent_rails 已入表，
         # 经 _FLASH_RAIL_KEEP 白名单保留，构建走本类覆写的 _build_turn_finalizer_rail
         # （待办读盘复用 FlashTodoRail 的 todo 引擎）。
+        from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import AttachmentWriteRail
+
+        rail_infos.append(_RailBuildInfo("_attachment_write_rail", AttachmentWriteRail))
         rails = super()._instantiate_rails(rail_infos, config_base)
         selection = self._build_flash_skill_selection_rail(config_base)
         if selection is not None:
             rails.extend((selection.load_rail, selection))
-        from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import AttachmentWriteRail
-
-        rails.append(AttachmentWriteRail())
         return rails
 
     @staticmethod

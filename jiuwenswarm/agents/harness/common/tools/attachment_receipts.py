@@ -51,11 +51,10 @@ class AttachmentReceipts:
                 }
             unknown = False
             for attempt in range(2):
-                missing = [
-                    item
-                    for key, item in items.items()
-                    if not self.pending[key].is_set() and self.attempts.get(key, 0) < 2
-                ]
+                missing = []
+                for key, item in items.items():
+                    if not self.pending[key].is_set() and self.attempts.get(key, 0) < 2:
+                        missing.append(item)
                 if not missing:
                     break
                 for item in missing:
@@ -70,15 +69,15 @@ class AttachmentReceipts:
                                 await self.pending[item["delivery_id"]].wait()
                 except AbortError:
                     raise
-                except (TimeoutError, OSError):
+                except OSError:
                     unknown = True
                 if not attempt and any(not self.pending[k].is_set() for k in items):
                     await asyncio.sleep(0.1)
-            return [
-                item["path"]
-                for key, item in items.items()
-                if self.pending[key].is_set()
-            ], unknown
+            accepted = []
+            for key, item in items.items():
+                if self.pending[key].is_set():
+                    accepted.append(item["path"])
+            return accepted, unknown and len(accepted) < len(items)
 
 
 _owner: ContextVar[tuple[str, str, str] | None] = ContextVar(

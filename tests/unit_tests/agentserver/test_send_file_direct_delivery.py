@@ -292,3 +292,54 @@ async def test_direct_send_uses_request_route_and_dedups_same_version(
     assert pushed["payload"]["event_type"] == "chat.file"
     assert pushed["request_id"] == "req-direct"  # 路由取自请求级上下文
     assert pushed["session_id"] == SESSION
+
+
+@pytest.mark.asyncio
+async def test_registered_send_requires_conversation_route(send_state):
+    invoke = AsyncMock()
+    result = await send_files_directly(["report.txt"], invoke=invoke)
+    assert not result.sent and "当前会话" in result.detail
+    invoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resolved_alias_matches_readable_version_and_receipt(send_state, tmp_path, monkeypatch):
+    report = tmp_path / "report.txt"
+    report.write_text("version")
+    (tmp_path / "folder").mkdir()
+    alias = str(tmp_path / "folder" / ".." / report.name)
+    server = SimpleNamespace(send_push=AsyncMock(return_value=1))
+    monkeypatch.setitem(sys.modules, "jiuwenswarm.server.agent_ws_server",
+                        SimpleNamespace(AgentWebSocketServer=SimpleNamespace(get_instance=lambda: server)))
+    session = SimpleNamespace(get_session_id=lambda: send_state)
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        sent = await send_files_directly([alias], session=session, conversation_only=True)
+        seen = await send_files_directly([alias], session=session, conversation_only=True)
+    assert sent.sent == seen.confirmed == [str(report)]
+    assert server.send_push.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_model_send_skips_only_file_without_readable_version(send_state, tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails import turn_finalizer_rail
+    from jiuwenswarm.agents.harness.common.rails.explicit_attachment_delivery import ExplicitAttachmentWrites
+    from jiuwenswarm.server.runtime.skill_turbo import execution_contract
+
+    valid, unavailable = tmp_path / "ok.txt", tmp_path / "denied.txt"
+    for path in [valid, unavailable]:
+        path.write_text("report")
+    writes = ExplicitAttachmentWrites("ok.txt", tmp_path, "req-direct", required={valid.name}, channel_id="web")
+    writes.receipts = SimpleNamespace(push=AsyncMock(return_value=([str(valid)], False)))
+    monkeypatch.setattr(turn_finalizer_rail, "active_attachment_writes", lambda sid: writes)
+    original = execution_contract._file_record
+
+    def capture(path):
+        if path == unavailable:
+            raise PermissionError
+        return original(path)
+
+    monkeypatch.setattr(execution_contract, "_file_record", capture)
+    with patch("jiuwenswarm.server.runtime.session.session_history.append_history_record"):
+        result = await SendFileToolkit("", "", "").send_file([str(unavailable), str(valid)])
+    assert "成功发送 1" in result and "denied.txt" in result
+    assert [item["path"] for item in writes.receipts.push.await_args.args[2]] == [str(valid)]

@@ -33,7 +33,8 @@ _SEND_AS_ATTACHMENT = re.compile(
 _DECLINE_ATTACHMENT = re.compile(
     r"(?:无需|不用|不要|不必|不需要|禁止)[^，。！？\n]{0,24}(?:发送|附件|发给|发到)"
     r"|(?:只|仅)(?:需|需要)?\s*(?:在[^，。！？\n]{0,12})?保存"
-    r"|\b(?:do not|don't|never|only)\b[^.!?\n]{0,35}\b(?:send|attach|save)\b",
+    r"|\b(?:do not|don't|never)\b[^!?\n]{0,35}\b(?:send|attach|save)\b"
+    r"|\bonly\s+save\b",
     re.IGNORECASE,
 )
 
@@ -49,15 +50,34 @@ _OUTPUT_VERB = re.compile(
 
 
 def requested_attachments(query: object) -> set[str]:
-    if (
-        not isinstance(query, str)
-        or not _SEND_AS_ATTACHMENT.search(query)
-        or _DECLINE_ATTACHMENT.search(query)
-    ):
+    if not isinstance(query, str) or not _SEND_AS_ATTACHMENT.search(query):
         return set()
-    # Exclude source names in instructions such as “根据 input.txt 生成 output.txt”.
-    output = _OUTPUT_VERB.split(query, maxsplit=1)[-1]
-    return {quoted or plain for quoted, plain in _FILE_NAME.findall(output)}
+    # 否定只作用于对应子句，不能把明确要求发送的另一份成品一并排除。
+    candidates = set()
+    required = set()
+    for clause in re.split(r"[，。！？,；;!?\n]|(?<=\.)\s+", query):
+        if _DECLINE_ATTACHMENT.search(clause):
+            excluded = {quoted or plain for quoted, plain in _FILE_NAME.findall(clause)}
+            if excluded:
+                required.difference_update(excluded)
+                candidates.difference_update(excluded)
+            else:
+                candidates.clear()
+                required.clear()
+            continue
+        parts = _OUTPUT_VERB.split(clause, maxsplit=1)
+        names = {quoted or plain for quoted, plain in _FILE_NAME.findall(parts[-1])}
+        if len(parts) == 1 and re.search(r"根据|基于|读取|参考|\b(?:read|based on)\b", clause, re.I):
+            continue
+        if len(parts) == 2:
+            # “请把 report.pdf 生成后…”保留前置成品名，格式转换时不能误发源文件。
+            if not names and re.search(r"(?:生成|创建)\s*(?:后|好|完成|并)", clause):
+                names = {quoted or plain for quoted, plain in _FILE_NAME.findall(parts[0])}
+        candidates.update(names)
+        if _SEND_AS_ATTACHMENT.search(clause):
+            required.update(candidates)
+            candidates.clear()
+    return required
 
 
 @dataclass
@@ -111,13 +131,10 @@ class ExplicitAttachmentWrites:
             groups.setdefault(Path(path).name, []).append(path)
         selected = []
         for matches in groups.values():
-            exact = [
-                path
-                for path in matches
-                if re.search(
-                    r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", self.query
-                )
-            ]
+            exact = []
+            for path in matches:
+                if re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", self.query):
+                    exact.append(path)
             if len(exact or matches) == 1:
                 selected.append((exact or matches)[0])
         return selected
@@ -224,4 +241,6 @@ async def invoke_attachment_tool(
         ),
     )
     results = await ctx.agent.ability_manager.execute(ctx, call, ctx.session)
-    return str(results[0][0]) if results else ""
+    result, _ = results[0] if results else (None, None)
+    # 工具文本仅用于诊断，成功与否由同版本的投递回执决定。
+    return result if isinstance(result, str) else ""
