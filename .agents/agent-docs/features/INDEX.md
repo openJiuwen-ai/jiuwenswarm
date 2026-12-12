@@ -71,6 +71,7 @@ generated: true
 | [jiuwenswarm/resources/rea](#module-jiuwenswarm-resources-rea) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
 | [jiuwenswarm/runtime/tool_calls](#module-jiuwenswarm-runtime-tool_calls) |
+| [jiuwenswarm/runtime/session](#module-jiuwenswarm-runtime-session) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
 | [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
@@ -404,6 +405,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261210_1701_web-project-workspace-snapshot](F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
 | [F_20261204_1130_duplex-error-coverage](F_20261204_1130_duplex-error-coverage.md) | F | 补齐全双工错误展示入口与诊断详情 | yzdnh123 | 无独立 D：根据本次会话确认的分域状态诊断、普通用户原因说明和默认展开技术详情要求完善。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-designer"></a>
 
@@ -661,6 +663,14 @@ generated: true
 | [F_20261210_1701_web-project-workspace-snapshot](F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
 | [F_20261202_2305_vllm-omni-duplex-protocol](F_20261202_2305_vllm-omni-duplex-protocol.md) | F | vLLM-Omni Web 双工与服务端工具执行 | chickeyton | [D-20261202-2112-vllm-omni-duplex-protocol](../designs/proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) |
 
+<a id="module-jiuwenswarm-runtime-session"></a>
+
+## jiuwenswarm/runtime/session
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
+
 <a id="module-jiuwenswarm-server"></a>
 
 ## jiuwenswarm/server
@@ -693,6 +703,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-jiuwenswarm-server-jiuwenmate"></a>
 
@@ -833,6 +844,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
 | [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
@@ -842,6 +854,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
 | [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261207_1601_session_state_demolition](F_20261207_1601_session_state_demolition.md) | F | 会话执行态旧代偿拆除与权威状态重建 | douran | [D-20261207-1057-session-execution-state-boundaries](../designs/active/D-20261207-1057-session-execution-state-boundaries/design.md) |
 
 <a id="module-packages-ptc-v8-native"></a>
 

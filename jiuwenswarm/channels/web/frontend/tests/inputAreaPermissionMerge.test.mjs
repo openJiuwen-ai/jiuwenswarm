@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import test, { after } from 'node:test';
 import { act, createElement, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -1939,9 +1941,6 @@ test('paused Owner retains its pause state while organization work exposes stop 
 
 
 test('actual Owner composer remains disabled after stop and metadata refresh while child runs', async () => {
-  const { maySnapshotRelightProcessing } = await import(
-    '../node_modules/.cache/input-area-permission-merge/features/interruptSettleGuard.js'
-  );
   const { shouldKeepLocalCronProcessing } = await import(
     '../node_modules/.cache/input-area-permission-merge/features/cron/cronProcessingGuard.js'
   );
@@ -1957,10 +1956,10 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore,
       browserClientCapabilities: { getEpoch: () => 0 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
       metadataDowngradeAllowedRef: { current: new Set() },
       useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
       webClient,
-      maySnapshotRelightProcessing,
       shouldKeepLocalCronProcessing,
       request: async () => ({ session_id: sessionId, is_processing: true, status: 'processing' }),
       sessionIdRef: { current: 'other-session' },

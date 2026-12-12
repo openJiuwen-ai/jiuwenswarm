@@ -317,9 +317,6 @@ class WorkerGatewayBridge:
         logger.info("[Worker] replay_finished generation=%s worker_instance=%s sent=%s filtered=%s",
                     generation, self.events.instance, sent, filtered)
 
-    async def close(self) -> None:
-        return None
-
     @contextmanager
     def execution_scope(self, request: Any):
         """Give an internal authorized execution its own journal and entry hook."""

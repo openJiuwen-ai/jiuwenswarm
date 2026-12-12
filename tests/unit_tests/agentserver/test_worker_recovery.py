@@ -87,7 +87,7 @@ async def test_disconnected_worker_returns_pending_recovery():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("processing", [True, False])
-async def test_metadata_keeps_processing_state_when_runtime_recovery_is_pending(monkeypatch, processing):
+async def test_metadata_withholds_processing_state_when_runtime_recovery_is_pending(monkeypatch, processing):
     readiness = Readiness()
     admission = ExecutionAdmission(readiness)
     admission.attach_backend(RuntimeSupervisor(readiness))
@@ -106,7 +106,11 @@ async def test_metadata_keeps_processing_state_when_runtime_recovery_is_pending(
     monkeypatch.setattr(method_router, "_send", capture)
     await method_router.dispatch(None, request(), asyncio.Lock())
     payload = replies[0]["body"]["result"]
-    assert payload["is_processing"] is processing
+    # Recovery pending withholds the stored processing fact whatever it was:
+    # the client keeps its own state until the recovery publishes versioned
+    # execution facts.
+    assert "is_processing" not in payload
+    assert "status" not in payload
     assert payload["runtime"]["recovery_pending"] is True
 
 
@@ -174,11 +178,13 @@ async def test_persistent_subprocess_recovers_two_sessions_while_replaying_2048_
     root = Path(__file__).resolve().parents[3]
     fixture = Path(__file__).parent / "fixtures" / "worker_recovery_process.py"
     replay_release = tmp_path / "release-replay"
+    sessions_dir = tmp_path / "profile" / "agent" / "sessions"
     path = str(tmp_path / "worker.sock") if os.name == "nt" else f"/tmp/jw-recovery-{uuid.uuid4().hex[:12]}.sock"
     env = {**os.environ, "PYTHONPATH": str(root)}
     # Keep the test environment's dependencies; a Windows venv launcher may
     # report a different PID from the interpreter serving the IPC connection.
-    process = await asyncio.create_subprocess_exec(sys.executable, str(fixture), path, str(replay_release), cwd=root, env=env,
+    process = await asyncio.create_subprocess_exec(sys.executable, str(fixture), path, str(replay_release),
+                                                  str(sessions_dir), cwd=root, env=env,
                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     conn = None
     reader_task = None

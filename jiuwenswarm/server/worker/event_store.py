@@ -40,6 +40,7 @@ _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.COMMAND_WORKFLOWS,
     ReqMethod.A4P_AUTHORIZATION_PENDING,
 })
+_MAX_REPLAY_SCOPES = 4096
 
 
 @dataclass
@@ -53,7 +54,6 @@ class DispatchRecord:
     is_processing: bool = False
     # Set only by events carrying an explicit is_processing payload; distinguishes
     # the stream's own processing claim from busy flags set by other bookkeeping.
-    stream_processing_claim: bool = False
     # A round can finish before its persistent handler finishes memory cleanup.
     # Keep that fact independently of segment finals and the execution ledger.
     round_settled: bool = False
@@ -120,7 +120,9 @@ class WorkerEventStore:
         self._bytes = 0
         self._max_events = max_events
         self._max_bytes = max_bytes
-        self._expired_sequence = 0
+        self._expired_by_scope: OrderedDict[tuple[str, ...], int] = OrderedDict()
+        self._cursor_by_scope: OrderedDict[tuple[str, ...], int] = OrderedDict()
+        self._unknown_before = 0
         self.records: OrderedDict[str, DispatchRecord] = OrderedDict()
         self._active: dict[tuple[str, ...], str] = {}
 
@@ -153,7 +155,9 @@ class WorkerEventStore:
             return
         record.active = False
         key = (*record.scope[:4], str(record.request.request_id or ""))
-        if not record.is_processing and not record.interactions and self._active.get(key) == dispatch_id:
+        # The duplicate guard covers live delivery and pending interactions
+        # only; stale frame bookkeeping must not block a new dispatch.
+        if not record.active and not record.interactions and self._active.get(key) == dispatch_id:
             del self._active[key]
         while len(self.records) > 512:
             removable: str | None = None
@@ -184,7 +188,6 @@ class WorkerEventStore:
         if record is None:
             return
         record.is_processing = False
-        record.stream_processing_claim = False
         record.interactions.clear()
         record.terminal = {"event_type": "runtime.completed", "state": state, "error": error}
         self.finish(dispatch_id)
@@ -263,16 +266,24 @@ class WorkerEventStore:
         }
         size = len(json.dumps(frame, ensure_ascii=False).encode("utf-8"))
         self._frames.append((scope, frame, size))
+        self._cursor_by_scope[scope] = self._sequence
+        self._cursor_by_scope.move_to_end(scope)
+        if len(self._cursor_by_scope) > _MAX_REPLAY_SCOPES:
+            self._cursor_by_scope.popitem(last=False)
         self._bytes += size
         while self._frames and (len(self._frames) > self._max_events or self._bytes > self._max_bytes):
             _expired_scope, expired, expired_size = self._frames.popleft()
-            self._expired_sequence = expired["sequence"]
+            self._expired_by_scope[_expired_scope] = expired["sequence"]
+            self._expired_by_scope.move_to_end(_expired_scope)
+            if len(self._expired_by_scope) > _MAX_REPLAY_SCOPES:
+                _, forgotten = self._expired_by_scope.popitem(last=False)
+                self._unknown_before = max(self._unknown_before, forgotten)
             self._bytes -= expired_size
             expired_record = self.records.get(expired["dispatch_id"])
             if expired_record is not None:
                 expired_record.expired_sequence = expired["sequence"]
         if record:
-            previous_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            previous_state = (record.is_processing, len(record.interactions))
             previous_active = record.active
             body = wire.get("body") or wire.get("payload") or {}
             if isinstance(body, dict):
@@ -287,10 +298,6 @@ class WorkerEventStore:
                     if processing_value:
                         record.round_settled = False
                         record.terminal = None
-                    # The stream's own claim survives ledger pruning in
-                    # dispatcher._reconcile_execution_state; only the stream's
-                    # false or a terminal event retires it.
-                    record.stream_processing_claim = processing_value
                 event = str(body.get("event_type") or wire.get("response_kind") or "")
                 round_terminal = (
                     event == "chat.processing_status"
@@ -304,14 +311,10 @@ class WorkerEventStore:
                 if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
                     record.interactions[interaction] = copy.deepcopy(body)
                     record.is_processing = True
-                # A suspended interaction emits chat.final for the output
-                # segment. Only execution completion clears its pending input.
-                final_segment = "chat.final" in event and body.get("final_mode") != "patch_segment"
                 execution_terminal = "runtime.completed" in event or "chat.error" in event
-                if execution_terminal or final_segment or round_terminal:
+                if execution_terminal or round_terminal:
                     record.terminal = copy.deepcopy(body)
                     record.is_processing = False
-                    record.stream_processing_claim = False
                     if round_terminal:
                         record.retain_pending_user_questions()
                     else:
@@ -319,17 +322,17 @@ class WorkerEventStore:
                     if not record.active:
                         self.finish(dispatch_id)
             record.last_sequence = self._sequence
-            current_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            current_state = (record.is_processing, len(record.interactions))
             if isinstance(body, dict) and (current_state != previous_state or "is_processing" in body):
                 logger.info(
                     "[Worker] session_state_event worker_instance=%s pid=%s session_id=%s request_id=%s "
                     "dispatch_id=%s sequence=%s event=%s round_id=%s before_active=%s after_active=%s "
-                    "before_processing=%s after_processing=%s before_stream_claim=%s after_stream_claim=%s "
+                    "before_processing=%s after_processing=%s "
                     "before_interactions=%s after_interactions=%s terminal_settles_turn=%s passive=%s",
                     self.instance, os.getpid(), record.request.session_id, record.request.request_id,
                     dispatch_id, self._sequence, event, body.get("round_id") or body.get("rid"),
                     previous_active, record.active, previous_state[0], current_state[0],
-                    previous_state[1], current_state[1], previous_state[2], current_state[2],
+                    previous_state[1], current_state[1],
                     record.terminal_settles_turn,
                     record.is_passive_subscription,
                 )
@@ -340,8 +343,8 @@ class WorkerEventStore:
         records = [record for record in self.records.values() if record.scope == scope]
         return {
             "worker_instance": self.instance,
-            "cursor": self._sequence,
-            "history_required": after < self._expired_sequence,
+            "cursor": max(after, self._cursor_by_scope.get(scope, 0)),
+            "history_required": after < max(self._unknown_before, self._expired_by_scope.get(scope, 0)),
             # Management RPCs can queue during startup without doing session
             # work. A busy snapshot here can strand the first UI input in its
             # task queue before chat.send is ever submitted.
@@ -398,7 +401,6 @@ class WorkerEventStore:
                 continue
             record.interactions.clear()
             record.is_processing = False
-            record.stream_processing_claim = False
             if not record.active:
                 retired.append(record.dispatch_id)
         # finish() may trim self.records, so it runs after the iteration;

@@ -29,6 +29,7 @@ generated: true
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
+| [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
 | [jiuwenswarm/common](#module-jiuwenswarm-common) |
@@ -41,13 +42,17 @@ generated: true
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
 | [jiuwenswarm/runtime](#module-jiuwenswarm-runtime) |
+| [jiuwenswarm/runtime/session](#module-jiuwenswarm-runtime-session) |
 | [jiuwenswarm/server](#module-jiuwenswarm-server) |
 | [jiuwenswarm/server/control](#module-jiuwenswarm-server-control) |
+| [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
+| [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
+| [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
@@ -198,6 +203,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
+
+<a id="module-jiuwenswarm-channels-web"></a>
+
+## jiuwenswarm/channels/web
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261207-1057-session-execution-state-boundaries](active/D-20261207-1057-session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
 
@@ -357,6 +372,16 @@ generated: true
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
 | [D-20261202-1105-ptc-mode](active/D-20261202-1105-ptc-mode/design.md) | JiuwenSwarm PTC（程序化工具调用）模式设计方案（主进程协程 + rusty_v8 内嵌引擎版） | in-development | yangzequ | harness | 2026-12-02 |
 
+<a id="module-jiuwenswarm-runtime-session"></a>
+
+## jiuwenswarm/runtime/session
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261207-1057-session-execution-state-boundaries](active/D-20261207-1057-session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
+
 <a id="module-jiuwenswarm-server"></a>
 
 ## jiuwenswarm/server
@@ -384,6 +409,16 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
+
+<a id="module-jiuwenswarm-server-front"></a>
+
+## jiuwenswarm/server/front
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261207-1057-session-execution-state-boundaries](active/D-20261207-1057-session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
 
 <a id="module-jiuwenswarm-server-jiuwenmate"></a>
 
@@ -446,6 +481,26 @@ generated: true
 | [D-20261103-1123-builtin-skill-catalog](active/D-20261103-1123-builtin-skill-catalog/design.md) | 内置 Skill 总目录与按需加载设计方案 | in-development | kdgmpw | harness | 2026-11-03 |
 | [D-20261204-1016-my-skills-batch-uninstall](active/D-20261204-1016-my-skills-batch-uninstall/design.md) | 我的技能批量卸载设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
 | [D-20261204-1537-skills-list-page](active/D-20261204-1537-skills-list-page/design.md) | 技能列表分页查询设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
+
+<a id="module-jiuwenswarm-server-supervisor"></a>
+
+## jiuwenswarm/server/supervisor
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261207-1057-session-execution-state-boundaries](active/D-20261207-1057-session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
+
+<a id="module-jiuwenswarm-server-worker"></a>
+
+## jiuwenswarm/server/worker
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261207-1057-session-execution-state-boundaries](active/D-20261207-1057-session-execution-state-boundaries/design.md) | 会话执行状态、事件缓冲与故障恢复分层设计 | in-development | douran | core | 2026-12-07 |
 
 <a id="module-openjiuwen-agent_teams"></a>
 

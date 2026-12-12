@@ -265,6 +265,7 @@ class MethodRouter:
         # tenant workspace as chat.send. Front never calls dispatch_parsed_request.
         from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
 
+        metadata_recovery_pending = False
         try:
             with bind_control_tenant(request):
                 await self._wait_for_failure_history(request)
@@ -277,20 +278,57 @@ class MethodRouter:
                         stored_status = response.payload.get("status")
                         backend = self._admission.backend
                         snapshot_getter = getattr(backend, "get_runtime_snapshot", None)
-                        if callable(snapshot_getter):
-                            snapshot = await snapshot_getter(request)
-                            if isinstance(snapshot, dict):
-                                response.payload = {**response.payload, "runtime": snapshot}
-                                # Pending recovery is not evidence that execution
-                                # stopped. Preserve the persisted processing flag.
-                                if isinstance(snapshot.get("is_processing"), bool):
-                                    response.payload["is_processing"] = snapshot["is_processing"]
-                                    response.payload["status"] = "processing" if snapshot["is_processing"] else "idle"
-                        # Runtime may still contain child work after the Owner stops.
-                        # Keep its snapshot intact while projecting the Owner composer as idle.
-                        if response.payload.get("organization_owner_stopped") is True:
-                            response.payload["is_processing"] = False
-                            response.payload["status"] = "idle"
+                        snapshot = await snapshot_getter(request) if callable(snapshot_getter) else None
+                        snapshot = snapshot if isinstance(snapshot, dict) else {
+                            "recovery_pending": True, "recovery_reason": "worker_unavailable",
+                        }
+                        from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+                        session_id = str((request.params or {}).get("session_id") or request.session_id or "")
+                        state_store = SessionExecutionStateStore()
+                        projection = None
+                        foreign_unfinished = False
+                        try:
+                            projection, foreign_unfinished = await asyncio.to_thread(
+                                state_store.get_with_owner_check,
+                                session_id, snapshot.get("worker_instance"),
+                            )
+                        except Exception:  # noqa: BLE001
+                            logger.exception("[Front] execution state read failed session_id=%s", session_id)
+                            snapshot = {**snapshot, "recovery_pending": True,
+                                        "recovery_reason": "state_unavailable"}
+                        snapshot_revision = snapshot.get("revision")
+                        if isinstance(snapshot_revision, int) and (
+                                projection is None or snapshot_revision > projection.revision):
+                            snapshot = {**snapshot, "recovery_pending": True,
+                                        "recovery_reason": "state_revision_unavailable"}
+                        if (projection is not None and projection.revision >= (
+                                snapshot_revision if isinstance(snapshot_revision, int) else 0)):
+                            snapshot = {**snapshot, "is_processing": projection.is_processing,
+                                        "revision": projection.revision,
+                                        "has_unfinished": projection.has_unfinished,
+                                        "execution_id": projection.execution_id,
+                                        "execution_state": projection.state,
+                                        "execution_reason": projection.reason}
+                            if (snapshot.get("recovery_pending") is True and not projection.has_unfinished
+                                    and projection.state in {"succeeded", "failed", "cancelled", "interrupted"}):
+                                snapshot["recovery_pending"] = False
+                                snapshot["history_required"] = True
+                        if foreign_unfinished:
+                            snapshot = {**snapshot, "recovery_pending": True,
+                                        "recovery_reason": "previous_worker_unresolved"}
+                        if not isinstance(snapshot.get("is_processing"), bool):
+                            snapshot = {**snapshot, "recovery_pending": True,
+                                        "recovery_reason": snapshot.get("recovery_reason") or "state_unavailable"}
+                        response.payload = {**response.payload, "runtime": snapshot}
+                        if snapshot.get("recovery_pending") is True:
+                            # Metadata contains session facts, not a
+                            # reliable execution result after IPC loss.
+                            response.payload.pop("is_processing", None)
+                            response.payload.pop("status", None)
+                        else:
+                            response.payload["is_processing"] = snapshot["is_processing"]
+                            response.payload["status"] = "processing" if snapshot["is_processing"] else "idle"
                         runtime = response.payload.get("runtime") or {}
                         logger.info(
                             "[Front] metadata_response session_id=%s request_id=%s channel_id=%s "
@@ -303,6 +341,7 @@ class MethodRouter:
                             runtime.get("recovery_pending"), response.payload.get("organization_owner_stopped"),
                             response.payload.get("is_processing"), response.payload.get("status"),
                         )
+                        metadata_recovery_pending = snapshot.get("recovery_pending") is True
                 elif method in CONTROL_PROJECT_METHODS:
                     if _HANDLE_PROJECT is None:
                         await asyncio.to_thread(_load_project_service)
@@ -326,6 +365,19 @@ class MethodRouter:
             response = build_error_response(request, str(exc), code="INTERNAL_ERROR")
         wire = encode_response(response, response_id=request.request_id)
         await self._send(ws, send_lock, wire)
+        if request.req_method == ReqMethod.SESSION_GET_METADATA and response.ok:
+            # Front 自产帧回放窗口：恢复查询是统一回放触发点。响应已携带
+            # 权威投影；回放窗口帧补齐投递失败期间丢失的自产帧，客户端
+            # revision 单调门保证幂等。recovery_pending 期间不回放：快照
+            # 语义是「当前状态不可信」，回放旧状态帧与之矛盾；待快照
+            # 确定后的下一次查询自然补齐。
+            session_id = str(
+                (request.params or {}).get("session_id") or request.session_id or ""
+            )
+            if session_id and not metadata_recovery_pending:
+                replay = getattr(self._admission, "replay_committed_state", None)
+                if callable(replay):
+                    await replay(ws, send_lock, session_id)
 
     async def _wait_for_failure_history(self, request: AgentRequest) -> None:
         backend = getattr(self._admission, "backend", None)

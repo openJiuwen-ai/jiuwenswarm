@@ -683,40 +683,6 @@ class WebClient {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
   }
 
-  async reconcileIdleExecution(sessionId: string): Promise<void> {
-    const local = useChatStore.getState().getRuntime(sessionId);
-    if (!local?.foregroundIsProcessing) return;
-    const socket = this.ws;
-    const owner = this.resumeOwner;
-    const turnRevision = local.turnRevision;
-    const isCurrent = () => {
-      const current = useChatStore.getState().getRuntime(sessionId);
-      return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
-        current?.turnRevision === turnRevision && current.foregroundIsProcessing &&
-        !this.isRecoveringExecution(sessionId);
-    };
-    if (!isCurrent()) return;
-
-    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
-      session_id: sessionId,
-    }, { skipExecutionRecovery: true });
-    let metadata: RuntimeRecoveryMetadata;
-    try {
-      metadata = await readMetadata();
-    } catch (error) {
-      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
-      if (!isCurrent()) return;
-      metadata = await readMetadata();
-    }
-    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
-        metadata?.runtime?.is_processing !== false) return;
-    this.dispatchEvent({
-      type: 'event',
-      event: 'chat.processing_status',
-      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
-    });
-  }
-
   private recoverSessionExecution(
     sessionId: string,
     workerInstance: string,
@@ -773,12 +739,12 @@ class WebClient {
       (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
     const shouldRetry = () =>
       isCurrent() && useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing;
-    const retry = () => {
-      if (!shouldRetry()) return;
+    const retry = (serverPending = false) => {
+      if (!isCurrent() || (!serverPending && !shouldRetry())) return;
       const delay = retryDelayMs === 0 ? MIN_RECOVERY_RETRY_MS : Math.min(retryDelayMs * 2, MAX_RECOVERY_RETRY_MS);
       const timer = window.setTimeout(() => {
         this.resumeRetryTimers.delete(sessionId);
-        if (!shouldRetry()) return;
+        if (!isCurrent() || (!serverPending && !shouldRetry())) return;
         const latest = this.runtimeResume.queries().find((item) => item.session_id === sessionId);
         void this.resumeExecutions([latest ?? query], delay);
       }, delay);
@@ -821,27 +787,10 @@ class WebClient {
             await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
             continue;
           }
-          retry();
+          retry(true);
           return metadata;
         }
         const localRuntime = useChatStore.getState().getRuntime(sessionId);
-        const missingTerminal = runtime.is_processing === false && localRuntime?.foregroundIsProcessing === true;
-        const segments = localRuntime?.reasoningSegments;
-        const lastReasoning = segments?.[segments.length - 1];
-        if (typeof runtime.is_processing === 'boolean') {
-          this.dispatchEvent({
-            type: 'event',
-            event: 'chat.processing_status',
-            payload: {
-              session_id: sessionId,
-              is_processing: runtime.is_processing,
-              runtime_recovery_revision: turnRevision,
-              ...(missingTerminal && lastReasoning && !lastReasoning.closed
-                ? { timestamp: lastReasoning.updatedAt }
-                : {}),
-            },
-          });
-        }
         const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
         // A worker-instance mismatch invalidates the resume cursor and requires
         // a history reload, but an idle session was not interrupted. Treat the
@@ -876,10 +825,10 @@ class WebClient {
             }
           }
         }
-        if (runtime.history_required === true || missingTerminal) {
+        if (runtime.history_required === true) {
           console.info('[WebClient] history.refresh_requested', JSON.stringify({
             session_id: sessionId, turn_revision: turnRevision,
-            reason: runtime.history_required === true ? 'replay_expired_or_worker_changed' : 'missing_terminal',
+            reason: 'replay_expired_or_worker_changed',
             worker_instance: runtime.worker_instance,
           }));
           this.dispatchEvent({

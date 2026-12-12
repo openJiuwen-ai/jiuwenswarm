@@ -1,0 +1,200 @@
+"""Front 自产帧回放窗口（M0 spec 缺口收口）。
+
+覆盖三个契约面：
+1. 窗口语义：有界、按会话隔离、保序（先入窗后发送）。
+2. 投递失败不丢帧：_push_committed_state 发送失败后帧仍在窗口，
+   replay_committed_state 按序补发。
+3. 恢复查询统一回放：session.get_metadata 响应后对同会话回放窗口帧。
+"""
+
+import asyncio
+
+import pytest
+
+from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.server.execution_state import SessionStateProjection
+from jiuwenswarm.server.front import router as front_router_module
+from jiuwenswarm.server.front.admission import ExecutionAdmission
+from jiuwenswarm.server.front.router import MethodRouter
+from jiuwenswarm.server.front.state_replay import FrontStateReplay
+
+
+class RecordingForwarder:
+    """可编程失败的 forwarder 替身：捕获全部发送。"""
+
+    def __init__(self, failures: int = 0) -> None:
+        self.sent: list[dict] = []
+        self._failures = failures
+
+    async def send(self, payload, ws=None, send_lock=None) -> None:
+        if self._failures > 0:
+            self._failures -= 1
+            raise RuntimeError("gateway websocket unavailable")
+        self.sent.append(payload)
+
+
+def _projection(session_id="s1", revision=4):
+    return SessionStateProjection(
+        session_id=session_id, revision=revision, is_processing=False,
+        has_unfinished=False, execution_id="exec-1", state="succeeded", reason="",
+    )
+
+
+def _request(session_id="s1", method=ReqMethod.CHAT_CANCEL):
+    return AgentRequest(
+        request_id="req-1", channel_id="web", session_id=session_id,
+        req_method=method, params={"session_id": session_id},
+    )
+
+
+@pytest.fixture
+def isolated_sessions(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    sessions = tmp_path / "profile" / "agent" / "sessions"
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    return sessions
+
+
+def test_window_bounds_order_and_isolation():
+    window = FrontStateReplay(window_limit=3)
+    for index in range(5):
+        window.record("s1", {"seq": index})
+    window.record("s2", {"seq": "other"})
+    frames = window.replay("s1")
+    assert [frame["seq"] for frame in frames] == [2, 3, 4], "老帧淘汰、顺序保留"
+    assert window.replay("s2") == [{"seq": "other"}], "会话间隔离"
+    window.forget("s1")
+    assert window.replay("s1") == []
+    assert window.replay("missing") == []
+
+
+def test_push_failure_keeps_frame_and_replay_delivers(isolated_sessions):
+    forwarder = RecordingForwarder(failures=1)
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+    lock = asyncio.Lock()
+    ws = object()
+
+    asyncio.run(admission._push_committed_state(
+        ws, _request(), lock, _projection(revision=4),
+    ))
+    assert forwarder.sent == [], "投递失败时客户端未收到帧"
+
+    delivered = asyncio.run(admission.replay_committed_state(ws, lock, "s1"))
+    assert delivered == 1
+    assert len(forwarder.sent) == 1
+    wire = forwarder.sent[0]
+    delta = wire["body"]["delta"]
+    assert delta["event_type"] == "chat.processing_status"
+    assert delta["runtime_state_revision"] == 4
+    assert delta["is_processing"] is False
+    assert wire["session_id"] == "s1"
+
+
+def test_successful_push_also_records_for_later_replay(isolated_sessions):
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+    lock = asyncio.Lock()
+    ws = object()
+    asyncio.run(admission._push_committed_state(
+        ws, _request(), lock, _projection(revision=1),
+    ))
+    assert len(forwarder.sent) == 1
+    # 同一帧仍在窗口内：重连后的恢复查询会再次回放，客户端单调门幂等。
+    assert len(admission._state_replay.replay("s1")) == 1
+
+
+def test_metadata_dispatch_replays_window_after_response(isolated_sessions, monkeypatch):
+    # 先落持久终态投影：快照确定（非 recovery_pending）才触发回放。
+    from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+    store = SessionExecutionStateStore()
+    projection = store.apply(
+        session_id="s1", execution_id="exec-1", request_id="req-1",
+        owner_instance="front", state="succeeded",
+    )
+    forwarder = RecordingForwarder(failures=1)
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+    lock = asyncio.Lock()
+    ws = object()
+    # 受理 busy 推送失败（模拟推送期间网关断连）——帧留在窗口。
+    asyncio.run(admission._push_committed_state(
+        ws, _request(), lock, projection,
+    ))
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    # 共享同一 forwarder：响应与回放帧都经过它（failures 已被受理推送耗尽）。
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+    metadata_request = AgentRequest(
+        request_id="req-meta", channel_id="web", session_id="s1",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "s1"},
+    )
+
+    asyncio.run(router._dispatch_control(ws, metadata_request, lock))
+
+    assert len(forwarder.sent) == 2, "先 metadata 响应，后窗口回放"
+    response_wire, replay_wire = forwarder.sent
+    assert replay_wire["body"]["event_type"] == "chat.processing_status"
+    assert replay_wire["body"]["delta"]["runtime_state_revision"] == projection.revision
+    assert replay_wire["session_id"] == "s1"
+    # 响应本身不是状态帧（响应 res 与状态推送帧形状不同）
+    assert response_wire is not replay_wire
+
+
+def test_metadata_recovery_pending_skips_replay(isolated_sessions, monkeypatch):
+    # recovery_pending 快照语义是「当前状态不可信」：此时不得回放旧状态帧。
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+    admission._state_replay.record("pending-session", {"stale": "frame"})
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+    metadata_request = AgentRequest(
+        request_id="req-meta", channel_id="web", session_id="pending-session",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "pending-session"},
+    )
+
+    asyncio.run(router._dispatch_control(object(), metadata_request, lock))
+    assert len(forwarder.sent) == 1, "恢复未决期只发快照响应，不回放窗口帧"
+    assert forwarder.sent[0] == {"stale": "frame"} or "body" in forwarder.sent[0]
+
+
+def test_metadata_dispatch_without_window_sends_response_only(isolated_sessions, monkeypatch):
+    forwarder = RecordingForwarder()
+    admission = ExecutionAdmission(readiness=object(), forwarder=forwarder)
+
+    async def stub_session(request):
+        return AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=True, payload={"session_id": request.session_id},
+            metadata=request.metadata,
+        )
+
+    monkeypatch.setattr(front_router_module, "_HANDLE_SESSION", stub_session)
+    router = MethodRouter(readiness=object(), admission=admission, forwarder=forwarder)
+    lock = asyncio.Lock()
+    metadata_request = AgentRequest(
+        request_id="req-meta", channel_id="web", session_id="empty-session",
+        req_method=ReqMethod.SESSION_GET_METADATA, params={"session_id": "empty-session"},
+    )
+
+    asyncio.run(router._dispatch_control(ws := object(), metadata_request, lock))
+    assert len(forwarder.sent) == 1, "空窗口只发响应本身，不追加回放帧"

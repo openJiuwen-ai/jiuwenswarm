@@ -23,6 +23,7 @@ of the JSON encoding) — never character count.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -380,16 +381,18 @@ def split_history_record_for_stream(
         # 不超预算 → 单帧，不带 _part，与旧协议兼容
         return [full]
 
-    # 取 record_id 供前端重组：优先用 id，其次 request_id，最后兜底 hist-<objid>
-    record_id = (
-        full.get("id")
-        or full.get("request_id")
-        or f"hist-{id(full)}"
-    )
+    # 取 record_id 供前端重组：优先用 id。同请求可能有多条 final（如取消后的
+    # 尾随空 final、流内多段 final），裸 request_id 会共用同一重组键导致分片
+    # 交叉拼接——叠加内容哈希保证每条 record 的键唯一（#7719）。
+    record_id = full.get("id")
     if not isinstance(record_id, str) or not record_id:
-        record_id = f"hist-{id(full)}"
-    else:
-        record_id = str(record_id)
+        base_id = full.get("request_id")
+        content_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
+        record_id = (
+            f"{base_id}:{content_digest}"
+            if isinstance(base_id, str) and base_id
+            else f"hist-{content_digest}"
+        )
 
     # 按字符切而非按字节切：避免多字节 UTF-8（中文 3 字节、emoji 4 字节）
     # 在切片边界被切到一半导致丢字符。Python 字符串切片按字符边界走，

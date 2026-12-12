@@ -366,12 +366,12 @@ async def test_worker_targeted_cancel_checks_scope_and_reports_request_done(monk
         request_id="cancel", channel_id="web", session_id="session",
         req_method=ReqMethod.CHAT_CANCEL, params={"target_request_id": "cron-first"},
     )
-    monkeypatch.setattr(dispatcher, "_reconcile_execution_state", lambda request: SimpleNamespace(
+    monkeypatch.setattr(dispatcher, "_runtime_session_state", lambda request: SimpleNamespace(
         executions=[SimpleNamespace(request_id="cron-first", root_request_id="cron-first")],
     ))
     await dispatcher._cancel_target_dispatch(cancel)
     assert not task.done()
-    monkeypatch.setattr(dispatcher, "_reconcile_execution_state", lambda request: None)
+    monkeypatch.setattr(dispatcher, "_runtime_session_state", lambda request: None)
     cancel.metadata = {"app_id": "other"}
     await dispatcher._cancel_target_dispatch(cancel)
     assert not task.done()

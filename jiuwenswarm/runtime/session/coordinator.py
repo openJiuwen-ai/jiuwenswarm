@@ -6,12 +6,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import uuid
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+
+logger = logging.getLogger(__name__)
+
 from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
 from jiuwenswarm.runtime.session.model import (
     AnswerInFlightError,
@@ -90,6 +94,10 @@ class RuntimeSessionCoordinator:
         self._generations: dict[str, int] = {}
         self._accepting = True
         self._lock = asyncio.Lock()
+        # 执行 id → 该 run 的消费者队列。取消"尚未运行的执行"时，producer 永不
+        # 启动、终止项无人投递，消费者会在 queue.get() 上挂死（dispatch 僵尸，
+        # R-088 族的启动窗口变体）——由 cancel_execution 直接投递终止项唤醒。
+        self._stream_queues: dict[str, asyncio.Queue] = {}
 
     async def register_session(
         self,
@@ -842,6 +850,7 @@ class RuntimeSessionCoordinator:
             team=team,
         )
         queue: asyncio.Queue[_StreamItem] = asyncio.Queue(self._stream_buffer_size)
+        self._stream_queues[handle.execution_id] = queue
 
         async def produce() -> None:
             self._registry.mark_running(handle)
@@ -938,16 +947,49 @@ class RuntimeSessionCoordinator:
                 yield item.value
             await scheduled
         finally:
+            self._stream_queues.pop(handle.execution_id, None)
             if not completed_normally and not scheduled.done():
-                await self.cancel_execution(
+                logger.warning(
+                    "[Coordinator] producer_cancel_requested execution_id=%s session_id=%s "
+                    "handle_state=%s",
+                    handle.execution_id, session_id, handle.state.value,
+                )
+                cascade = asyncio.ensure_future(self.cancel_execution(
                     session_id,
                     execution_id=handle.execution_id,
-                )
+                ))
+                try:
+                    # 兜底级联必须独立于消费者任务的取消语义完成：消费者可能被
+                    # 二次取消（chat.cancel 与 WORKER_CLOSED 清算竞速、双击停止），
+                    # 裸 await 会被再次打断，producer 的终态标记随之丢失
+                    # （R-088 串轮根因之一）。shield 保证级联跑完；二次取消时
+                    # 级联转后台继续，取消语义按原样向上还原。
+                    await asyncio.shield(cascade)
+                except asyncio.CancelledError:
+                    if not cascade.done():
+                        logger.warning(
+                            "[Coordinator] producer cascade detached under cancellation: "
+                            "execution_id=%s session_id=%s",
+                            handle.execution_id, session_id,
+                        )
+                        cascade.add_done_callback(self._consume_task)
+                    raise
+                except Exception:
+                    logger.exception(
+                        "[Coordinator] producer cascade failed: execution_id=%s session_id=%s",
+                        handle.execution_id, session_id,
+                    )
             if scheduled.done():
                 try:
                     scheduled.result()
                 except (asyncio.CancelledError, Exception):
                     pass
+            logger.warning(
+                "[Coordinator] producer_finished execution_id=%s session_id=%s "
+                "completed_normally=%s task_done=%s handle_state=%s",
+                handle.execution_id, session_id, completed_normally,
+                scheduled.done(), handle.state.value,
+            )
 
     async def cancel_execution(
         self,
@@ -990,8 +1032,29 @@ class RuntimeSessionCoordinator:
         for handle in handles:
             if handle.execution_id not in timed_out_set and not handle.state.terminal:
                 self._registry.mark_terminal(handle, SessionExecutionState.CANCELLED)
+                # 排队取消窗口：produce 任务尚未创建（handle.task is None），它的
+                # 终止项永远不会投递，消费者会在 queue.get() 上挂死成 dispatch
+                # 僵尸——由这里直接补投终止项唤醒。produce 已启动的情形交给其
+                # 自身的 CancelledError 分支，避免双重终止项。
+                if handle.task is None:
+                    queue = self._stream_queues.pop(handle.execution_id, None)
+                    if queue is not None:
+                        queue.put_nowait(_StreamItem(
+                            error=asyncio.CancelledError(
+                                f"execution {handle.execution_id} cancelled before start"
+                            ),
+                            done=True,
+                        ))
             if handle.state is SessionExecutionState.CANCELLED:
                 cancelled += 1
+        logger.warning(
+            "[Coordinator] cancel_execution session_id=%s request_id=%s execution_id=%s "
+            "generation=%s matched=%s direct=%s scheduled=%s timed_out=%s cancelled=%s "
+            "final_states=%s",
+            session_id, request_id, execution_id, generation,
+            len(handles), len(direct), len(work), timed_out, cancelled,
+            {handle.execution_id: handle.state.value for handle in handles},
+        )
         record = self._sessions.get(session_id)
         if record is not None:
             self._refresh_session_state(record)
@@ -1107,9 +1170,30 @@ class RuntimeSessionCoordinator:
                 and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
                 and handle.state is SessionExecutionState.RUNNING
             ):
-                handle.state = SessionExecutionState.WAITING_FOR_INPUT
+                # Park through the registry so the before_change sink commits
+                # the durable waiting_for_input fact; a direct assignment
+                # would skip the fact commit and the versioned idle frame.
+                self._registry.mark_waiting_for_input(handle)
         record = self._sessions.get(session_id)
         if record is not None and record.generation == generation:
+            self._refresh_session_state(record)
+
+    def pause_waiting_for_input(self, session_id: str) -> None:
+        """S2/R-033 收敛：单 agent pause 生效后，提交 waiting_for_input 事实。
+
+        与 mark_session_waiting_for_input 同族但不限 team PERSISTENT——
+        pause 的收敛分支（skip_coordinator_cancel=True）没有状态生产者，
+        投影停 running 直到 adapter abort 延迟生效。这里通过 registry
+        补投收敛事实（owner=执行创建者 Worker 实例，遵守 owner 围栏）。
+        """
+        for handle in self._registry.select(
+            session_id=session_id,
+            active_only=True,
+        ):
+            if handle.state is SessionExecutionState.RUNNING:
+                self._registry.mark_waiting_for_input(handle)
+        record = self._sessions.get(session_id)
+        if record is not None:
             self._refresh_session_state(record)
 
     def resume_waiting_for_input(self, session_id: str, generation: int) -> None:

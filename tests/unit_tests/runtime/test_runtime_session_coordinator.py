@@ -28,6 +28,35 @@ from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import SessionRun
 pytestmark = pytest.mark.unit
 
 
+def test_registry_commits_lifecycle_before_mutating_memory() -> None:
+    observed = []
+    registry = SessionExecutionRegistry(before_change=observed.append)
+    handle = SessionExecutionHandle(
+        execution_id="execution", session_id="session", request_id="request",
+        generation=1, work_kind=SessionWorkKind.CHAT_UNARY,
+    )
+    registry.register(handle)
+    registry.mark_running(handle)
+    registry.mark_terminal(handle, SessionExecutionState.SUCCEEDED)
+    assert [item.state for item in observed] == [
+        SessionExecutionState.QUEUED,
+        SessionExecutionState.RUNNING,
+        SessionExecutionState.SUCCEEDED,
+    ]
+
+    def reject(_snapshot) -> None:
+        raise OSError("state store unavailable")
+
+    registry.set_before_change(reject)
+    other = SessionExecutionHandle(
+        execution_id="other", session_id="session", request_id="other-request",
+        generation=1, work_kind=SessionWorkKind.CHAT_UNARY,
+    )
+    with pytest.raises(OSError, match="unavailable"):
+        registry.register(other)
+    assert registry.get("other") is None
+
+
 async def _register(
     coordinator: RuntimeSessionCoordinator, session_id: str = "session-a"
 ) -> None:
@@ -528,6 +557,127 @@ async def test_cancel_timeout_keeps_resistant_execution_tracked() -> None:
     assert snapshot.cancellation_requested is True
     release.set()
     assert await running == "done"
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_producer_cascade_survives_consumer_double_cancel() -> None:
+    """二次取消不得切断兜底级联（R-088 串轮根因之一）。
+
+    消费者任务在级联 await 期间被再次取消时，裸 await 会被打断、producer 的
+    终态标记随之丢失。shield 保证级联转后台继续并完成终态登记；取消语义按
+    原样向上还原。
+    """
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    cascade_done = asyncio.Event()
+    original_cancel = coordinator.cancel_execution
+
+    async def slow_cancel(*args, **kwargs):
+        result = await original_cancel(*args, **kwargs)
+        # 拉长级联窗口，给二次取消留出确定的插入点
+        await asyncio.sleep(0.05)
+        cascade_done.set()
+        return result
+
+    coordinator.cancel_execution = slow_cancel  # type: ignore[method-assign]
+
+    async def source():
+        yield "first"
+        await asyncio.Event().wait()
+
+    async def consume() -> None:
+        async with aclosing(coordinator.run_stream(
+            "session-a", "request-1", SessionWorkKind.CHAT_STREAM, source,
+        )) as stream:
+            async for _item in stream:
+                pass
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        snapshot = coordinator.snapshot_session("session-a")
+        if snapshot is not None and snapshot.executions and snapshot.executions[-1].state is (
+            SessionExecutionState.RUNNING
+        ):
+            break
+        await asyncio.sleep(0.01)
+    assert snapshot is not None and snapshot.executions[-1].state is SessionExecutionState.RUNNING
+
+    task.cancel()  # 第一次取消：消费者进入 finally 兜底级联
+    await asyncio.sleep(0.01)  # 级联已在 slow_cancel 的 50ms 窗口内
+    task.cancel()  # 第二次取消：正好打断 shield await（历史切断点）
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cascade_done.is_set() is False, "级联此刻应仍在后台窗口中"
+    await asyncio.wait_for(cascade_done.wait(), timeout=2)
+    snapshot = coordinator.snapshot_session("session-a")
+    assert snapshot is not None
+    assert snapshot.executions[-1].state is SessionExecutionState.CANCELLED, (
+        "二次取消后兜底级联仍必须完成终态登记"
+    )
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_queued_stream_wakes_consumer_instead_of_hanging() -> None:
+    """排队取消窗口（R-088 启动窗口变体）：produce 未启动时取消执行，消费者的
+    queue.get() 必须被终止项唤醒——否则 dispatch 挂死成 keepalive 僵尸。
+    A 占住 lane，B 排队；按 request_id 取消 B 不得波及 A。"""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    started_a = asyncio.Event()
+
+    async def source_a():
+        yield "a-first"
+        started_a.set()
+        await asyncio.Event().wait()
+
+    a_iter = coordinator.run_stream(
+        "session-a", "req-a", SessionWorkKind.CHAT_STREAM, source_a
+    )
+    await anext(a_iter)
+    await started_a.wait()
+
+    b_done = asyncio.Event()
+    b_error: list[BaseException | None] = [None]
+
+    async def source_b():
+        yield "never"
+
+    async def consume_b() -> None:
+        try:
+            async with aclosing(coordinator.run_stream(
+                "session-a", "req-b", SessionWorkKind.CHAT_STREAM, source_b,
+            )) as stream:
+                async for _item in stream:
+                    pass
+        except BaseException as exc:  # noqa: BLE001 - 测试观察取消语义
+            b_error[0] = exc
+        finally:
+            b_done.set()
+
+    b_task = asyncio.create_task(consume_b())
+    snapshot = None
+    for _ in range(100):
+        snapshot = coordinator.snapshot_session("session-a")
+        execs = (
+            {item.request_id: item for item in snapshot.executions}
+            if snapshot is not None else {}
+        )
+        b_exec = execs.get("req-b")
+        if b_exec is not None and b_exec.state.value == "queued":
+            break
+        await asyncio.sleep(0.01)
+    assert b_exec is not None and b_exec.state.value == "queued"
+
+    result = await coordinator.cancel_execution("session-a", request_id="req-b")
+    assert result.cancelled == 1
+    await asyncio.wait_for(b_done.wait(), timeout=2), "消费者必须被唤醒而非挂死"
+    assert isinstance(b_error[0], asyncio.CancelledError)
+    assert started_a.is_set(), "按 request_id 取消不得波及运行中的 A"
+
+    await a_iter.aclose()
     await coordinator.close()
 
 
@@ -1468,6 +1618,50 @@ async def test_team_stream_receives_context_and_parks_persistent_owner() -> None
     snapshot = coordinator.snapshot_session("session-a")
     assert snapshot is not None
     assert snapshot.executions[-1].state is SessionExecutionState.RUNNING
+
+    release.set()
+    await stream.aclose()
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_team_round_park_commits_waiting_for_input_fact() -> None:
+    """Park must commit a durable waiting_for_input fact, not just mutate memory.
+
+    The team.idle lamp frame is unversioned and ignored by version-gated
+    consumers; the client converges only on the versioned idle frame that the
+    before_change sink publishes. A park that skips the commit leaves the
+    execution fact running forever (B_20261209 team 卡死).
+    """
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    observed: list[SessionExecutionState] = []
+    coordinator._registry.set_before_change(observed.append)
+
+    async def operation(context: TeamExecutionContext):
+        del context
+        yield "accepted"
+        await release.wait()
+
+    stream = coordinator.run_team_stream(
+        "session-a",
+        "team-request",
+        SessionWorkKind.TEAM_REQUEST,
+        operation,
+        channel_id="web",
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    assert await anext(stream) == "accepted"
+
+    coordinator.mark_session_waiting_for_input("session-a", 1)
+    assert observed[-1].state is SessionExecutionState.WAITING_FOR_INPUT
+
+    # A repeated park (team.idle followed by the EOF fallback) must be a
+    # no-op: already parked, no second fact commit, no extra revision bump.
+    observed.clear()
+    coordinator.mark_session_waiting_for_input("session-a", 1)
+    assert observed == []
 
     release.set()
     await stream.aclose()

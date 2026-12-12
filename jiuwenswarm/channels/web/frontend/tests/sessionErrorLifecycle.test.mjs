@@ -104,13 +104,15 @@ test('错误轮以 processing_status(false) 收尾后失败标记保留；新轮
   assert.ok(executionErrorOf(), 'replayed idle frame must not clear runtime.executionError');
 
   // 本轮失败轮的实时收尾帧：红叹号是「最新一轮是否出错」的实时指示，错误轮
-  // （无 chat.final 收尾）结束后失败标记必须保留，直到下一轮开始
-  fire('chat.processing_status', { session_id: SESSION, is_processing: false });
+  // （无 chat.final 收尾）结束后失败标记必须保留，直到下一轮开始。
+  // 同仓投递契约（S_01 §重构）：权威帧必带 runtime_state_revision——回放帧
+  // 无 revision 属历史噪声，实时帧按生产形状携带递增 revision。
+  fire('chat.processing_status', { session_id: SESSION, is_processing: false, runtime_state_revision: 7 });
   assert.ok(errorOf(), 'live idle frame must not wipe a failure written in the round that just ended');
   assert.ok(executionErrorOf(), 'live idle frame must not wipe executionError of the failed round');
 
   // 下一轮实时开始：setProcessing(true) 成对清错误（chatStore 既有语义）
-  fire('chat.processing_status', { session_id: SESSION, is_processing: true });
+  fire('chat.processing_status', { session_id: SESSION, is_processing: true, runtime_state_revision: 8 });
   assert.equal(errorOf(), null, 'round start clears runtime.error via setProcessing');
   assert.equal(executionErrorOf(), null, 'round start clears runtime.executionError via setProcessing');
   mounted.root.unmount();
