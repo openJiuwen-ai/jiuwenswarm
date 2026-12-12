@@ -10,6 +10,7 @@ registered in the openJiuwen Runner via TodoToolkit.get_tools().
 from __future__ import annotations
 
 import os
+import re
 import threading
 from enum import Enum
 from pathlib import Path
@@ -46,6 +47,9 @@ class TodoToolkit:
     PARTS_MIN_COUNT_WITH_RESULT = 3  # 至少 3 段才有 result
     PARTS_INDEX_RESULT = 2  # result 在 split("|") 后的索引
 
+    # 标题/结果中可能含有 "|"，写入时转义为 "\|"，读取时只按未转义的 "|" 分段
+    _CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
+
     # 按 session_id 分组的文件锁，防止并发任务对同一 todo.md 进行 read-modify-write 时丢失更新
     _session_locks: ClassVar[Dict[str, threading.Lock]] = {}
     _meta_lock: ClassVar[threading.Lock] = threading.Lock()
@@ -70,6 +74,15 @@ class TodoToolkit:
         self.todo_dir.mkdir(parents=True, exist_ok=True)
         self._todo_path = self.todo_dir / self.TODO_FILENAME
 
+    @staticmethod
+    def _escape_cell(value: str) -> str:
+        """Escape the ``|`` cell separator inside a task title or result."""
+        return str(value).replace("|", "\\|")
+
+    @staticmethod
+    def _unescape_cell(value: str) -> str:
+        return value.replace("\\|", "|")
+
     def _load_tasks(self) -> List[TodoTask]:
         """Load tasks from markdown file."""
         if not self._todo_path.exists():
@@ -88,14 +101,17 @@ class TodoToolkit:
                     checked = "[x]" in line.lower() or "[√]" in line
                     status = TaskStatus.COMPLETED if checked else TaskStatus.WAITING
                 result = ""
-                parts = [p.strip() for p in line.split("|")]
-                if len(parts) >= self.PARTS_MIN_COUNT_WITH_RESULT:
-                    result = parts[self.PARTS_INDEX_RESULT]
+                cells = [
+                    self._unescape_cell(cell.strip())
+                    for cell in self._CELL_SEPARATOR.split(line)
+                ]
+                if len(cells) >= self.PARTS_MIN_COUNT_WITH_RESULT:
+                    result = cells[self.PARTS_INDEX_RESULT]
                 # 解析行："- [ ] 1. xxx" / "- [x] 1. xxx"
-                rest = line.replace("- [x]", "").replace("- [-]", "").replace("- [ ]", "").strip()
+                rest = cells[0].replace("- [x]", "").replace("- [-]", "").replace("- [ ]", "").strip()
                 if "." in rest:
                     idx_str, _, task_text = rest.partition(".")
-                    task_text = task_text.split("|")[0].strip()  # drop | status | result
+                    task_text = task_text.strip()
                     try:
                         idx = int(idx_str.strip())
                         tasks.append(
@@ -116,9 +132,12 @@ class TodoToolkit:
             else:
                 checkbox = "[ ]"
             if t.result:
-                lines.append(f"- {checkbox} {t.idx}. {t.tasks} | {t.status.value} | {t.result}")
+                lines.append(
+                    f"- {checkbox} {t.idx}. {self._escape_cell(t.tasks)}"
+                    f" | {t.status.value} | {self._escape_cell(t.result)}"
+                )
             else:
-                lines.append(f"- {checkbox} {t.idx}. {t.tasks} | {t.status.value}")
+                lines.append(f"- {checkbox} {t.idx}. {self._escape_cell(t.tasks)} | {t.status.value}")
         self.todo_dir.mkdir(parents=True, exist_ok=True)
         with open(self._todo_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
