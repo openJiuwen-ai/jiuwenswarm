@@ -253,7 +253,7 @@ function CallRecordsSection({ source }: { source: CallRecordsSource }) {
   );
   // 徽章计数：调用记录 = 该成员的 tool_call 条数（折叠时也显示）。
   const callCount = useMemo(
-    () => memberEvents.filter((e) => e.kind === 'tool_call').length,
+    () => memberEvents.filter((e) => e.kind === 'tool_call' && !e.tool_update_only).length,
     [memberEvents],
   );
   // 懒挂载：仅展开时构造卡片数据（任务/消息源传空，只留执行项）。

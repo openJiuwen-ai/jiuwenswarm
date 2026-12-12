@@ -4,7 +4,14 @@ import i18n from '../../i18n';
 import { useSessionStore, type TeamMemberExecutionEvent } from '../../stores/sessionStore';
 import { parseTimestampToMs } from '../../utils/timestamp';
 import { normalizeFinalContent } from '../../utils/finalContent';
-import type { NormalizedToolCall, NormalizedToolResult } from '../tool-events/toolEventNormalizer';
+import type { NormalizedToolCall, NormalizedToolResult, NormalizedToolUpdate } from '../tool-events/toolEventNormalizer';
+
+import {
+  memberToolCallFields,
+  memberToolResultFields,
+  memberToolUpdateEvent,
+  resolveMemberToolOwner,
+} from '../teamMemberExecutionMerge';
 
 type Payload = Record<string, unknown>;
 
@@ -26,33 +33,31 @@ function memberName(payload: Payload): string {
 
 /** Project child member output and tools into the member process panel's store. */
 export class MemberToolEventProjector {
-  private readonly members = new Map<string, string>();
-
-  private callKey(key: string, payload: Payload, callId: string): string {
-    return JSON.stringify([key, payload.request_id ?? payload.rid ?? '', callId]);
-  }
-
   toolCall(key: string, payload: Payload, call: NormalizedToolCall): void {
     if (String(payload.role).trim().toLowerCase() !== 'teammate') return;
     const member = memberName(payload) || (call.memberName !== 'teammate' ? call.memberName : '');
     if (!member) return;
-    this.members.set(this.callKey(key, payload, call.id), member);
-    if (this.members.size > 300) {
-      const oldest = this.members.keys().next().value;
-      if (oldest) this.members.delete(oldest);
-    }
     this.append(key, payload, member, 'tool_call', call.id, call.name,
-      call.description || call.formatted_args || executionContent(call.arguments));
+      call.description || call.formatted_args || executionContent(call.arguments),
+      memberToolCallFields(payload, call));
   }
 
   toolResult(key: string, payload: Payload, result: NormalizedToolResult): void {
-    const role = String(payload.role ?? '').trim().toLowerCase();
-    if (role && role !== 'teammate') return;
-    const correlated = result.toolCallId ? this.members.get(this.callKey(key, payload, result.toolCallId)) : '';
-    const member = memberName(payload) || correlated;
-    if (!member || (!role && !correlated)) return;
+    const events = useSessionStore.getState().getRuntime(key)?.teamMemberExecutionEvents ?? [];
+    const member = resolveMemberToolOwner(events, payload, result.toolCallId);
+    if (!member) return;
     this.append(key, payload, member, 'tool_result', result.toolCallId, result.toolName,
-      result.summary || executionContent(result.result));
+      result.summary || executionContent(result.result), memberToolResultFields(payload, result));
+  }
+
+  toolUpdate(key: string, payload: Payload, update: NormalizedToolUpdate): void {
+    const store = useSessionStore.getState();
+    const events = store.getRuntime(key)?.teamMemberExecutionEvents ?? [];
+    const timestamp = parseTimestampToMs(payload.timestamp);
+    const event = memberToolUpdateEvent(events, payload, update, Number.isFinite(timestamp) ? timestamp : Date.now());
+    if (!event) return;
+    store.ensureRuntime(key);
+    store.addTeamMemberExecutionEvent(key, event);
   }
 
   final(key: string, payload: Payload): void {
@@ -77,6 +82,7 @@ export class MemberToolEventProjector {
   private append(
     key: string, payload: Payload, member: string, kind: 'tool_call' | 'tool_result',
     callId: string | undefined, tool: string, content: string,
+    fields: Partial<TeamMemberExecutionEvent>,
   ): void {
     const timestamp = parseTimestampToMs(payload.timestamp);
     const event: TeamMemberExecutionEvent = {
@@ -89,6 +95,7 @@ export class MemberToolEventProjector {
       content,
       tool_name: tool,
       tool_call_id: callId,
+      ...fields,
     };
     const store = useSessionStore.getState();
     store.ensureRuntime(key);

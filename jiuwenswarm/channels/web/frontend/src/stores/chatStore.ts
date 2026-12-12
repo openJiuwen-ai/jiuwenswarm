@@ -16,7 +16,6 @@ import {
   ToolCall,
   ToolResult,
   ToolExecution,
-  ToolExecutionStatus,
   AutoReviewerMetadata,
   InterruptResultPayload,
   AskUserQuestionPayload,
@@ -39,6 +38,7 @@ import {
 import {
   mergeReviewerProgress,
   mergeToolResultProgress,
+  resolveExecutionStatus,
   shouldDropToolResult,
 } from './toolResultLifecycle';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
@@ -121,16 +121,6 @@ function createReasoningSegmentId(): string {
 
 function computeTimeoutAt(baseIso: string): string {
   return new Date(Date.parse(baseIso) + TOOL_TIMEOUT_MS).toISOString();
-}
-
-function resolveExecutionStatus(result: ToolResult): ToolExecutionStatus {
-  if (result.pending) {
-    return 'pending';
-  }
-  if (result.timedOut) {
-    return 'timeout';
-  }
-  return result.success ? 'completed' : 'error';
 }
 
 type TaskInputStatus = 'queued' | 'sending' | 'failed' | 'unknown';
