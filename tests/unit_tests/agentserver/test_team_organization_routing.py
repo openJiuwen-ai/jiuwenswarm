@@ -961,3 +961,60 @@ async def test_team_list_reads_session_metadata_without_cache(monkeypatch):
     assert seen == {"cache_bust": True, "session_id": "sess-owner"}
     assert entries[0]["team_id"] == "owned-team"
     assert entries[0]["is_owner"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_persisted", [False, True])
+async def test_handle_org_snapshot_forwards_db_through_facade(monkeypatch, use_persisted):
+    from openjiuwen.agent_teams.organization import manager as org_manager
+
+    server = object.__new__(AgentWebSocketServer)
+    sent = []
+    server._host_services = SimpleNamespace(
+        send=AsyncMock(side_effect=lambda _ws, wire: sent.append(wire)),
+        encode_response=lambda response, **_: response,
+    )
+    db = object()
+    organization = SimpleNamespace(
+        organization_id="org",
+        display_name="Organization",
+        description="",
+        owner_team_id="owner",
+        owner_leader_id="leader",
+        leaders=[],
+        metadata={},
+        unclaimed_task_policy=SimpleNamespace(model_dump=lambda: {}),
+    )
+    manager = SimpleNamespace(
+        get_organization=AsyncMock(return_value=organization),
+        task_pool=SimpleNamespace(
+            list_tasks=AsyncMock(return_value=[]),
+            list_pending_reviews=AsyncMock(return_value=[]),
+        ),
+    )
+    reader = Mock(return_value=manager)
+    monkeypatch.setattr(org_manager, "TeamOrganizationManager", reader)
+    if use_persisted:
+        monkeypatch.setattr(server, "_resolve_team_backend", lambda _sid, _tid: None)
+        monkeypatch.setattr(
+            server,
+            "_load_persisted_organization",
+            AsyncMock(return_value=(db, organization)),
+        )
+    else:
+        live = SimpleNamespace(db=db, org_task_manager=SimpleNamespace(organization_id="org"))
+        monkeypatch.setattr(server, "_resolve_team_backend", lambda _sid, _tid: live)
+
+    req = AgentRequest(
+        request_id="req-org-snapshot",
+        channel_id="web",
+        session_id="session",
+        req_method=ReqMethod.ORG_SNAPSHOT,
+        params={"session_id": "session", "team_id": "owner"},
+    )
+    await server._handle_org_snapshot(None, req, asyncio.Lock())
+
+    assert len(sent) == 1
+    assert sent[0].ok is True
+    assert sent[0].payload["organization"]["organization_id"] == "org"
+    reader.assert_called_once_with(organization_id="org", db=db, session_id="session")

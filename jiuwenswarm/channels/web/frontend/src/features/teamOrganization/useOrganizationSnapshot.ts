@@ -36,7 +36,7 @@ export function useOrganizationSnapshot<T>(sessionId: string | null) {
       key,
       snapshot: previous.key === key ? previous.snapshot : null,
       loading: true,
-      error: null,
+      error: previous.key === key ? previous.error : null,
     }));
     try {
       const snapshot = await webClient.request<T>(
