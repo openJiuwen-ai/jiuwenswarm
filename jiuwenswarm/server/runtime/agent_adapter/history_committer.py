@@ -289,7 +289,10 @@ class HistoryCommitter:
             self.saw_goal_stream_output = True
 
     async def persist_pending_final_text(
-        self, *, completed_at: float | None = None
+        self,
+        *,
+        completed_at: float | None = None,
+        partial: bool = False,
     ) -> None:
         await self.retry_pending_writes()
         text = "".join(self.pending_final_chunks)
@@ -305,6 +308,9 @@ class HistoryCommitter:
                 else {}
             ),
             **({"completed_at": completed_at} if completed_at is not None else {}),
+            # Cancelled streams keep already-shown body for history restore; mark
+            # so follow-up prompt assembly can skip or demote the truncated answer.
+            **({"partial": True} if partial else {}),
         }
         if self._inherit_request_source:
             extra.update({

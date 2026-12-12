@@ -267,14 +267,19 @@ class StreamResponsePipeline:
                         )
                     # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
                     # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
-                    # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
+                    # 消失，和实时看到的不是一回事。
+                    # 非 Goal：producer 被取消（停止 / 断连 / output_detached）且已有展示
+                    # 正文时落 partial final，刷新可恢复；其它异常仍只落 reasoning（!4703）。
+                    # 须在 driver.close() 之后读 cancellation；勿用 completion.status
+                    # （complete("cancelled") 在 stream_execution 外层、本 finally 之后）。
                     if self.history_committer.saw_goal_stream_output:
                         await self.history_committer.persist_pending_final_text()
                     else:
-                        # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
-                        # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
-                        # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
-                        # 不该当 chat.final 写进历史。
+                        pending_body = "".join(self.history_committer.pending_final_chunks)
+                        if self.driver.cancellation is not None and pending_body:
+                            await self.history_committer.persist_pending_final_text(
+                                partial=True,
+                            )
                         await self.history_committer.persist_pending_reasoning()
                 finally:
                     # Once the producer has stopped, nothing more is accepted.
