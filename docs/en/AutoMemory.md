@@ -32,6 +32,8 @@ modes:
       auto_coding_memory: true
 ```
 
+> 💡 **Prerequisite**: besides the mode toggle above, the memory master switch for that mode (`modes.<mode>.memory.enabled`; default `true` for code, `false` for agent) must also be `true`. When the Agent Memory plugin owns memory for the session (the default for single-agent Work/Code sessions), auto memory extraction does not run — see [Coding Memory](CodingMemory.md).
+
 ### TUI Command
 
 Open the tabbed console via `/memory` command in TUI terminal:
@@ -47,16 +49,18 @@ The tabbed console provides 4 tabs: edit / status / toggle / open, with the **ed
 
 ## Storage Path
 
-Auto Memory stores memories isolated by project path:
+Auto Memory stores memories per project under `coding_memory/` in the agent workspace:
 
 ```
-~/.jiuwenswarm/projects/{sanitized-project-path}/memory/
-├── MEMORY.md                    # Long-term memory
-├── YYYY-MM-DD.md                # Daily memory
-└── consolidated_{hash}.md       # Consolidated memory (optional)
+<agent workspace>/coding_memory/<project>-<12-char path hash>/
+├── MEMORY.md      # Memory index, created on the first write
+└── <topic>.md     # Topic memory files written by coding_memory_write
 ```
 
-Where `{sanitized-project-path}` is the project path after safety processing (special characters replaced with underscores).
+- `<agent workspace>` defaults to `~/.jiuwenswarm/profile/agent/workspace` in the personal edition.
+- The project key is the directory name plus the first 12 hex characters of the SHA-256 of the normalized absolute path, so projects with the same name in different locations stay apart; `default` is used when no project is given.
+- The directory is shared with Coding Memory, which writes it the same way.
+- `consolidated_*.md` files come from Dreaming in code mode and are not auto memory files.
 
 ---
 
@@ -66,9 +70,11 @@ Where `{sanitized-project-path}` is the project path after safety processing (sp
 
 Auto Memory triggers at the following moments:
 
-1. **Conversation End**: After each user-Agent conversation ends, the system checks if memory extraction is needed
-2. **Non-streaming Request**: Triggers after `process_message` returns result
-3. **Streaming Request**: Triggers after `process_message_stream` completes
+1. **Conversation End**: after each turn the system checks whether extraction is needed
+2. **Non-streaming Turn**: triggers once the reply of the turn is returned
+3. **Streaming Turn**: triggers when the streaming reply of the turn ends
+
+Extraction runs asynchronously in the background and does not hold the conversation response.
 
 ### Extracted Content
 
@@ -102,6 +108,9 @@ flowchart TD
 |------------|-------------|---------------|
 | `auto_memory_enabled` | Auto memory extraction toggle (agent mode, top-level) | `false` |
 | `modes.code.memory.auto_coding_memory` | Auto coding memory extraction toggle (code mode) | `false` |
+| `modes.<mode>.memory.enabled` | Memory master switch of the mode; when off, auto memory does not run either | code `true` / agent `false` |
+
+> 💡 This page is the reference for the three switches above. [Configuration](Configuration.md) covers `memory.*` settings such as memory filtering, not these auto memory switches.
 
 ---
 
@@ -122,7 +131,6 @@ Switches adapt to the current mode. Each row shows the key (padded), a ✓ on / 
 
 agent mode:
   memory_enabled              ✓ on   记忆功能总开关
-  memory_proactive            ✓ on   对话中自动搜索和记录
   memory_forbidden_enabled    ✗ off  过滤敏感信息
 
 code mode:
@@ -133,7 +141,12 @@ code mode:
 
 The switches in the toggle tab adapt to the current mode (agent mode / code mode). Toggle the corresponding switch to enable/disable the respective memory feature.
 
-The edit tab and `/memory edit <path>` only open existing files that pass the allowed-memory-path checks. The command does not create missing files, and runtime auto/coding-memory files remain read-only.
+The edit tab and `/memory edit <path>` behave as follows:
+
+- a file listed in the edit tab that does not exist on disk is created as an empty file and then opened;
+- a path typed by hand that is not in the tab list only opens existing files and does not create anything.
+
+Runtime auto/coding-memory files remain read-only.
 
 ---
 
@@ -141,12 +154,27 @@ The edit tab and `/memory edit <path>` only open existing files that pass the al
 
 1. **First Enable**: After first enabling auto memory, restart the session for it to take effect
 2. **Storage Space**: Long-term use accumulates memory files; recommend periodic cleanup of outdated content
-3. **Sensitive Information**: System automatically filters passwords, API keys, etc. (via `memory.forbidden_memory_definition` config)
+3. **Sensitive Information**: memory does **not** filter sensitive information by default. To filter, set `enabled: true` under `memory.forbidden_memory_definition` and configure `patterns` (defaults are `false` and an empty list); see the memory filtering section of [Configuration](Configuration.md)
 4. **Performance Impact**: Extraction runs asynchronously in background, does not affect conversation response speed
+
+---
+
+## How It Differs from Dreaming
+
+Auto Memory and Dreaming both extract content automatically, but they trigger differently and write elsewhere:
+
+| Mechanism | Trigger | Written to | Default |
+|-----------|---------|------------|---------|
+| Auto Memory | immediately after each turn | project `coding_memory/` | off, enable the mode switch |
+| Dreaming | idle scans of past sessions at an interval (4 hours by default) | long-term memory files | off, must be enabled explicitly |
+
+See the Dreaming section of [Memory](Memory.md) for its mechanism and configuration.
 
 ---
 
 ## See Also
 
 - [Configuration](Configuration.md) — Config file details
+- [Coding Memory](CodingMemory.md) — memory owned by the Agent Memory plugin
+- [Memory](Memory.md) — memory model and Dreaming
 - [Quick start (TUI)](Quickstart_tui.md) — TUI command usage
