@@ -734,9 +734,6 @@ async def _run_interactive_loop(
                 continue
             except asyncio.CancelledError:
                 continue
-            except Exception:
-                logger.exception("recv_task.result() failed")
-                continue
 
             if data.get("type") != "event":
                 continue
