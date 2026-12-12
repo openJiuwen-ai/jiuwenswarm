@@ -129,7 +129,7 @@ Options from **More → Configuration** that still have a settings entry are now
 | `api_base` | `API URL` |
 | `api_key` | `API Key` |
 | `model_provider` | `Model provider` |
-| `reasoning_level` | `Reasoning` (available options depend on the provider, protocol, and model) |
+| `reasoning_level` | `Reasoning` (built-in providers list the options for the protocol and model; the Custom provider takes a hand-typed value) |
 | Default for the main conversation | `Primary` / `Make primary` |
 | Default among configurations with the same model name | `Group default` / `Make group default` |
 | None | `Protocol` |

@@ -152,8 +152,10 @@ Each model entry contains the following fields:
 | `api_base` | `api_base` | Yes | API endpoint for this model |
 | `api_key` | `api_key` | Yes | API key for this model |
 | `model_provider` | `client_provider` | Yes | Provider (e.g., `OpenAI`, `DeepSeek`) |
-| `reasoning_level` | `reasoning_level` | No | Reasoning intensity; optional `off` / `low` / `medium` / `high`; leave empty to unset |
+| `reasoning_level` | `reasoning_level` | No | Reasoning intensity; optional `off` / `on` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`; leave empty to unset; the levels a model accepts are validated against its capability |
 | `temperature` | `temperature` | No | Sampling temperature, default `0.95` |
+
+> 💡 **Reasoning levels**: built-in providers offer a dropdown of the levels the selected model supports. The **Custom** provider takes a hand-typed value that the backend validates against the model's capability on save, reporting the accepted levels when it is rejected. The capability follows the model family recognized from the model name, or the protocol defaults when the family is unknown. A gateway that only understands dialects such as `enable_thinking` / `thinking_budget` must be registered by host under the top-level `endpoint_profile_overrides` in `config.yaml` (for example `"llm.corp.internal": "vllm"`); otherwise the gateway may ignore the thinking parameters.
 
 **`alias` Rules**:
 - If empty, it automatically defaults to `model_name` when saved;

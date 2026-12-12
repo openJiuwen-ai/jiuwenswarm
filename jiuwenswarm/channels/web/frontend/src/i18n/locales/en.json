@@ -1527,6 +1527,13 @@
           "high": "High",
           "xhigh": "Extra high",
           "max": "Max"
+        },
+        "customPlaceholder": "e.g. high",
+        "customHint": "Enter off / on / minimal / low / medium / high / xhigh / max, or leave empty to use the default. A gateway that does not support the parameter may ignore it",
+        "customAdvice": {
+          "family": "Common levels recognized from the model name: {{options}} (the check on save decides)",
+          "fixed": "This model family usually has no adjustable reasoning level; a value may be rejected on save",
+          "unknown": "The reasoning capability of this model is not recognized; the check on save uses the protocol defaults ({{options}})"
         }
       },
       "openaiAccount": "OpenAI account",

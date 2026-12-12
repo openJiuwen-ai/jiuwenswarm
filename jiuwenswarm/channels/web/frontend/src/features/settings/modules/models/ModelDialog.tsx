@@ -28,7 +28,12 @@ import {
   type ModelProtocol,
 } from './modelAdapters';
 import { validateModelDraft } from './modelValidation';
-import { buildReasoningOptions, resolveModelReasoning } from './modelReasoning';
+import {
+  buildReasoningOptions,
+  resolveCustomReasoningAdvice,
+  resolveModelReasoning,
+  type CustomReasoningAdvice,
+} from './modelReasoning';
 import { ContextWindowField } from './ContextWindowField';
 import { OutputTokenField } from './OutputTokenField';
 import { getAnthropicOutputTokenCap } from './outputTokens';
@@ -63,6 +68,17 @@ function getPresetStatusKey(
 
 function getModelFetchKey(preset: VendorPreset, apiKey: string): string {
   return JSON.stringify([preset.plan, preset.vendor_key, apiKey.trim()]);
+}
+
+function describeCustomReasoning(
+  advice: CustomReasoningAdvice,
+  t: (key: string, values?: Record<string, unknown>) => string,
+): string {
+  if (advice.kind === 'family') {
+    return t('settingsPanel.models.reasoning.customAdvice.family', { options: advice.options.join(' / ') });
+  }
+  if (advice.kind === 'fixed') return t('settingsPanel.models.reasoning.customAdvice.fixed');
+  return t('settingsPanel.models.reasoning.customAdvice.unknown', { options: advice.options.join(' / ') });
 }
 
 export function ModelDialog({
@@ -137,6 +153,9 @@ export function ModelDialog({
   const custom = values.vendor_selection === CUSTOM_VENDOR_SELECTION;
   const reasoning = values.vendor_selection && !custom
     ? resolveModelReasoning(catalog, preset, values.model_name, values.protocol)
+    : null;
+  const customReasoningAdvice = custom
+    ? resolveCustomReasoningAdvice(catalog, values.model_name, values.protocol)
     : null;
   const outputTokenCap = values.protocol === 'anthropic'
     ? getAnthropicOutputTokenCap(values.model_name)
@@ -598,7 +617,19 @@ export function ModelDialog({
       />
     ),
   });
-  if (reasoning && reasoning.options.length > 0) {
+  if (custom) {
+    // No catalog capability exists for a custom endpoint: the level is typed by hand
+    // and the backend validates it against core on save. The hint is advisory only.
+    formItems.push({
+      name: 'reasoning_level',
+      label: t('settingsPanel.fields.reasoning_level.title'),
+      component: 'input',
+      helpTips: t('settingsPanel.models.reasoning.customHint'),
+      placeholder: t('settingsPanel.models.reasoning.customPlaceholder'),
+      description: customReasoningAdvice ? describeCustomReasoning(customReasoningAdvice, t) : undefined,
+      onChange: invalidateConnectionState,
+    });
+  } else if (reasoning && reasoning.options.length > 0) {
     formItems.push({
       name: 'reasoning_level',
       label: t('settingsPanel.fields.reasoning_level.title'),

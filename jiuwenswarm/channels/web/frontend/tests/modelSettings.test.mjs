@@ -949,7 +949,7 @@ test('Anthropic is rejected when the exact vendor preset does not support it', (
   assert.match(validateModelDraft(draft, [], undefined, restrictedCatalog, t).protocol, /anthropicUnavailable/);
 });
 
-test('custom vendor clears and ignores reasoning data even when the catalog has protocol defaults', () => {
+test('custom vendor keeps a hand-typed reasoning level and leaves the check to the backend', () => {
   const emptyCatalog = parseVendorCatalog({ reasoning, token_plan: [], coding_plan: [], custom_api: [] });
   const draft = {
     alias: 'custom-only',
@@ -966,13 +966,31 @@ test('custom vendor clears and ignores reasoning data even when the catalog has 
   };
   const historicalDraft = { ...draft, reasoning_level: 'high' };
   assert.deepEqual(validateModelDraft(historicalDraft, [], undefined, emptyCatalog, t), {});
-  assert.equal(reconcileModelReasoning(historicalDraft, emptyCatalog).reasoning_level, '');
+  assert.equal(reconcileModelReasoning(historicalDraft, emptyCatalog).reasoning_level, 'high');
   const entry = modelDraftToEntry(historicalDraft, undefined, emptyCatalog, true);
   assert.equal(entry.model_provider, 'Anthropic');
   assert.equal(entry.api_base, 'https://custom.example/v1');
-  assert.equal(entry.reasoning_level, '');
+  assert.equal(entry.reasoning_level, 'high');
   assert.equal('vendor_key' in entry, false);
   assert.equal('plan' in entry, false);
+  // A value the catalog knows nothing about is still typed through; the backend decides.
+  const unknownLevel = { ...draft, reasoning_level: 'extreme' };
+  assert.deepEqual(validateModelDraft(unknownLevel, [], undefined, emptyCatalog, t), {});
+  const paddedLevel = { ...unknownLevel, reasoning_level: ' extreme ' };
+  assert.equal(modelDraftToEntry(paddedLevel, undefined, emptyCatalog, true).reasoning_level, 'extreme');
+  // Switching to a custom endpoint and reopening a saved one both keep the level.
+  assert.equal(
+    applyVendorSelection({ ...draft, reasoning_level: 'max' }, CUSTOM_VENDOR_SELECTION, emptyCatalog).reasoning_level,
+    'max',
+  );
+  const savedCustom = {
+    model_name: 'custom-model',
+    api_base: 'https://custom.example/v1',
+    api_key: 'secret',
+    model_provider: 'OpenAI',
+    reasoning_level: 'high',
+  };
+  assert.equal(createModelDraft(savedCustom, emptyCatalog).reasoning_level, 'high');
   assert.match(
     validateModelDraft(draft, [], undefined, { ...emptyCatalog, reasoning: null }, t).reasoning_level,
     /reasoningUnavailable/,
