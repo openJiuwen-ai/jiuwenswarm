@@ -170,6 +170,16 @@ class _CronToolsCronBackend(CronToolBackend):
                     if inherited:
                         out["model_name"] = inherited
                     return out
+            from jiuwenswarm.server.runtime.session.session_metadata import model_binding_is_explicit
+
+            if not model_binding_is_explicit(meta):
+                # A name copied from the global default must not freeze the job
+                # onto a model the operator later replaces.
+                logger.info(
+                    "[CronRuntimeBridge] session model is inherited, not chosen; "
+                    "the job follows the current default: session=%s", session_id,
+                )
+                return payload
             if not inherited:
                 return payload
             from jiuwenswarm.enterprise import is_enterprise

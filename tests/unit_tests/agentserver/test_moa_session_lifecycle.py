@@ -940,7 +940,12 @@ async def test_login_model_switch_preserves_stable_routing_and_persists(
     saved = json.loads(path.read_text(encoding="utf-8"))
     if model_name == "free-glm":
         assert parent._resolve_model_for_request(request).model_config.model_name == "free-glm"
-        assert saved == {**saved_metadata, "model_selection": None, "model": "free-glm", "moa_enabled": False}
+        # #6645（!11999）：登录凭据的模型切换是显式绑定，必须落 model_source，
+        # 否则下次启动会被当成「继承名」回落全局默认，切换即失效。
+        assert saved == {
+            **saved_metadata, "model_selection": None, "model": "free-glm",
+            "moa_enabled": False, "model_source": "explicit",
+        }
     else:
         assert saved == saved_metadata
         configured = object()
