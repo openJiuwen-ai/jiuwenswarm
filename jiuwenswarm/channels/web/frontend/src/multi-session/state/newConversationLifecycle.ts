@@ -28,6 +28,7 @@ interface ConversationRuntimeSettings {
   selectedModelSelection?: ModelSelection | null;
   projectDir?: string | null;
   persistSession?: boolean;
+  preserveSelectedSkills?: boolean;
   selectedPermissionProfile?: Permission;
 }
 
