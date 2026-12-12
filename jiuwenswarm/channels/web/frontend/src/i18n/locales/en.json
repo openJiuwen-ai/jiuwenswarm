@@ -3932,6 +3932,8 @@
       "history": "Run history",
       "triggeredSessions": "Run history",
       "noTriggeredSessions": "No trigger records",
+      "sessionsLoadFailed": "Failed to load run history",
+      "retry": "Retry",
       "viewMore": "View more ({{count}} remaining)"
     },
     "empty": {

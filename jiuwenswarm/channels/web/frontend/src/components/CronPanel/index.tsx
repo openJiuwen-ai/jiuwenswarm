@@ -461,6 +461,8 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
   }, [previewPopoverJobId, closePreviewPopover]);
   const [triggeredSessions, setTriggeredSessions] = useState<Record<string, Session[]>>({});
   const [triggeredSessionsLoading, setTriggeredSessionsLoading] = useState<Record<string, boolean>>({});
+  // 首屏拉取失败与「确实没有记录」必须区分：失败时保留错误态并提供重试，不能落成空列表
+  const [triggeredSessionsError, setTriggeredSessionsError] = useState<Record<string, boolean>>({});
   // 执行记录分页：首屏只取最近 10 条，"查看更多"按 offset 追加（后端 get_cron_sessions
   // 原生支持 limit/offset 并返回 total，按 last_user_message_at 倒序即"最近在前"）
   const [triggeredSessionsTotal, setTriggeredSessionsTotal] = useState<Record<string, number>>({});
@@ -1065,6 +1067,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
     closePreviewPopover();
     setSessionsPopoverJobId(job.id);
     setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: true }));
+    setTriggeredSessionsError((prev) => ({ ...prev, [job.id]: false }));
     try {
       // 首屏只取最近 10 条（后端按 last_user_message_at 倒序）
       const payload = await projectRegistryClient.getCronSessions(
@@ -1078,6 +1081,7 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
       setTriggeredSessions((prev) => ({ ...prev, [job.id]: [] }));
       setTriggeredSessionsFetched((prev) => ({ ...prev, [job.id]: 0 }));
       setTriggeredSessionsTotal((prev) => ({ ...prev, [job.id]: 0 }));
+      setTriggeredSessionsError((prev) => ({ ...prev, [job.id]: true }));
     } finally {
       setTriggeredSessionsLoading((prev) => ({ ...prev, [job.id]: false }));
     }
@@ -1473,7 +1477,24 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
                         : t('cron.table.viewMore', { count: (triggeredSessionsTotal[job.id] ?? 0) - (triggeredSessionsFetched[job.id] ?? 0) })}
                     </button>
                   )}
-                  {!triggeredSessionsLoading[job.id] && (triggeredSessions[job.id]?.length ?? 0) === 0 && (
+                  {!triggeredSessionsLoading[job.id] && triggeredSessionsError[job.id] && (
+                    <div
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-sm text-text-muted"
+                      data-testid="cron-sessions-popover-error"
+                    >
+                      <span>{t('cron.table.sessionsLoadFailed')}</span>
+                      <button
+                        type="button"
+                        onClick={() => void openSessionsPopover(job, sessionsPopoverAnchor)}
+                        className="shrink-0 text-xs text-cron-action-link hover:underline"
+                        data-testid="cron-sessions-popover-retry"
+                      >
+                        {t('cron.table.retry')}
+                      </button>
+                    </div>
+                  )}
+                  {!triggeredSessionsLoading[job.id] && !triggeredSessionsError[job.id]
+                    && (triggeredSessions[job.id]?.length ?? 0) === 0 && (
                     <div className="px-3 py-2 text-sm text-text-muted" data-testid="cron-sessions-popover-empty">
                       {t('cron.table.noTriggeredSessions')}
                     </div>
