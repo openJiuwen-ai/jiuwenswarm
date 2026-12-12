@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -113,14 +114,43 @@ def iso_to_one_shot_cron(at_iso: str, *, timezone: str) -> tuple[str, str]:
     )
 
 
+def _validation_base_datetime(normalized: str, timezone: str) -> datetime:
+    """Pick a base instant that still validates fixed-year one-shot expressions.
+
+    A fixed year in the past makes ``get_next(now)`` fail even though the
+    expression is perfectly valid, so anchor validation at the earliest year
+    the expression itself names.  Expressions with a wildcard year are
+    validated from now.
+
+    ``get_next()`` returns the first occurrence strictly after the base, so the
+    anchor must sit one second before the first named year: an occurrence at
+    ``00:00:00`` on January 1 (a typical New Year one-shot) would otherwise be
+    skipped and rejected as never matching.
+    """
+    tz = ZoneInfo(timezone)
+    fields = normalized.split()
+    year_field = fields[6] if len(fields) >= 7 else "*"
+    years = [
+        int(token)
+        for token in re.findall(r"\d+", year_field)
+        if 1970 <= int(token) <= 2099
+    ]
+    if years:
+        return datetime(min(years), 1, 1, tzinfo=tz) - timedelta(seconds=1)
+    return datetime.now(tz=tz)
+
+
 def validate_cron_expression(expr: str, *, timezone: str) -> None:
     """Validate cron expression (5-field or 7-field Quartz format).
 
     5-field (minute hour day month dow) is auto-normalized to 7-field by prepending
     second=0 and appending year=*.
 
-    Note: for 7-field one-shot with a fixed past year, `croniter.get_next()`
-    can fail; we only validate syntax here.
+    Syntax alone is not enough: ``croniter.is_valid`` accepts expressions that
+    can never match a real calendar date (e.g. February 31), which then blows
+    up the scheduler with ``CroniterBadDateError``.  Compute one occurrence to
+    reject those up front.  Fixed-year one-shot expressions are anchored at
+    their own year so a past schedule stays valid.
     """
     from croniter import croniter  # type: ignore
 
@@ -133,8 +163,20 @@ def validate_cron_expression(expr: str, *, timezone: str) -> None:
     # Use second_at_beginning=True for Quartz 7-field format
     if not croniter.is_valid(normalized, second_at_beginning=True):
         raise ValueError(f"invalid cron expression: '{raw}'")
-    _ = ZoneInfo(timezone)
-    croniter(normalized, datetime.now(tz=ZoneInfo(timezone)), second_at_beginning=True)
+    base_dt = _validation_base_datetime(normalized, timezone)
+    try:
+        croniter(
+            normalized,
+            base_dt,
+            second_at_beginning=True,
+            max_years_between_matches=_MAX_YEARS_BETWEEN_MATCHES,
+        ).get_next(datetime)
+    except Exception as exc:  # noqa: BLE001 - croniter raises several internal types
+        if not is_croniter_no_next_date(exc):
+            raise
+        raise ValueError(
+            f"cron expression never matches a real calendar date: '{raw}'"
+        ) from exc
 
 
 def is_croniter_no_next_date(exc: Exception) -> bool:
