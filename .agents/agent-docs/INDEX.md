@@ -370,6 +370,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261124_2040_sandbox-idle-reaper-busy-guard](bugfix/jiuwenbox/server/B_20261124_2040_sandbox-idle-reaper-busy-guard.md) | B | 沙箱空闲回收补齐忙状态判定与在途操作保护 | Xiangju Zhu | 无独立 D：针对 jiuwenbox SandboxManager 空闲回收判定与活跃时间戳更新的最小修复，不修改对外 HTTP 协议与默认 TTL 配置，无独立设计文档。 |
+| [B_20261207_2158_bwrap-unavailable-503](bugfix/jiuwenbox/server/B_20261207_2158_bwrap-unavailable-503.md) | B | 宿主机缺少 bwrap 时创建沙箱返回 503，不再 201 + phase=error | Huazijiayou | 无独立 D：针对创建期运行时可用性探测的最小修复，不改 HTTP 成功响应结构、policy 模型与既有 runtime 行为；仅在运行时明确不可用时提前失败。 |
 
 <a id="module-jiuwenswarm"></a>
 

@@ -2821,6 +2821,27 @@ class ProcessRuntime(RuntimeAdapter):
         self.destroy_warm_slot(slot_id)
         raise firewall_error
 
+    def check_available(self) -> str | None:
+        """Probe host prerequisites before a sandbox is created.
+
+        Linux spawns ``bwrap`` for every sandbox; when the binary is absent
+        the daemon launch fails with ``FileNotFoundError``. Detecting that
+        here lets the API reject the create request with a clear 503 instead
+        of returning 201 and later flipping ``phase`` to ``error``.
+
+        Windows does not probe anything here: its sandbox prerequisites are
+        handled elsewhere and creation keeps the historical behaviour, so the
+        method reports ``None`` on that platform.
+        """
+        if sys.platform == "win32":
+            return None
+        if shutil.which("bwrap") is None:
+            return (
+                "bwrap executable not found on PATH; install bubblewrap or run "
+                "box-server on a host that provides the jiuwenbox Linux runtime"
+            )
+        return None
+
     async def create(
         self,
         sandbox_id: str,

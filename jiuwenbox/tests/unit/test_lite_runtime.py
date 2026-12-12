@@ -319,13 +319,20 @@ class TestRuntimeSelection:
             adapter = mgr._runtime_for(ref)  # noqa
             assert isinstance(adapter, LiteRuntime)
             # explicit request overrides baseline
-            ref2 = await mgr.create_sandbox(
-                SandboxSpec(sandbox_id="proc0001", sandbox_runtime="bwrap")
-            )
-            assert ref2.runtime == "process"
+            if shutil.which("bwrap") is not None:
+                # 无 bwrap 宿主上 process 沙箱现在会在创建期直接 503，
+                # 只校验 runtime 选择的用例需按宿主能力跳过这一段。
+                ref2 = await mgr.create_sandbox(
+                    SandboxSpec(sandbox_id="proc0001", sandbox_runtime="bwrap")
+                )
+                assert ref2.runtime == "process"
             # stop is allowed on lite (unlike conch)
             await mgr.stop_sandbox("lite0001")
 
+    @pytest.mark.skipif(
+        shutil.which("bwrap") is None,
+        reason="process sandbox creation requires bwrap on PATH",
+    )
     @pytest.mark.asyncio
     async def test_manager_defaults_to_process_without_runtime_field(self):
         from tempfile import mkdtemp
