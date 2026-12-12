@@ -681,27 +681,38 @@ async def test_only_normal_persistent_teams_arm_automatic_recovery(
     assert begin.call_count == expected
 
 
+@pytest.fixture
+def legacy_team_metadata(monkeypatch):
+    from jiuwenswarm.enterprise import edition
+
+    metadata = {"channel_id": "web", "team_name": "old-team", "mode": "team.work.normal",
+                "permission_selection": {"profile": "automatic", "revision": 0}}
+    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
+    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: dict(metadata))
+
+    def commit(_sid, profile, previous, _metadata, *, bound_team_name):
+        assert previous == metadata.get("permission_selection")
+        metadata["permission_selection"] = {
+            "profile": profile, "revision": previous["revision"] + 1 if previous else 1,
+            "bound_team_name": bound_team_name,
+        }
+        return metadata["permission_selection"]
+
+    monkeypatch.setattr(team_helpers, "commit_session_permission_selection", commit)
+    return metadata
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("legacy_selection", [None, {"profile": "automatic", "revision": 4}])
-async def test_old_team_effective_selection_is_confirmed_only_once(monkeypatch, legacy_selection):
-    from jiuwenswarm.enterprise import edition
-    metadata = {"channel_id": "web", "team_name": "old-team", "mode": "team.work.normal"}
+async def test_old_team_effective_selection_is_confirmed_only_once(legacy_team_metadata, legacy_selection):
+    metadata = legacy_team_metadata
+    metadata.pop("permission_selection")
     if legacy_selection is not None:
         metadata["permission_selection"] = dict(legacy_selection)
     dump = Mock(return_value={"team_name": "old-team", "enable_permissions": True, "agents": {}})
     manager = SimpleNamespace(get_team_agent=lambda _sid: SimpleNamespace(
         spec=SimpleNamespace(team_name="old-team", model_dump=dump),
     ))
-    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
-    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: dict(metadata))
-    def commit(_sid, profile, previous, _metadata, *, bound_team_name):
-        assert previous == legacy_selection
-        metadata["permission_selection"] = {
-            "profile": profile, "revision": previous["revision"] + 1 if previous else 1,
-            "bound_team_name": bound_team_name,
-        }
-        return metadata["permission_selection"]
-    monkeypatch.setattr(team_helpers, "commit_session_permission_selection", commit)
     assert (await team_helpers.resolve_team_permission_selection("old-session", manager))["profile"] == "default"
     assert (await team_helpers.resolve_team_permission_selection("old-session", manager))["profile"] == "default"
     dump.assert_called_once()
@@ -709,61 +720,38 @@ async def test_old_team_effective_selection_is_confirmed_only_once(monkeypatch, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("spec_data", [None, {}, {"team_name": "old-team"}, {"enable_permissions": False}])
-async def test_old_team_partial_checkpoint_is_not_confirmed(monkeypatch, spec_data):
-    from openjiuwen.agent_teams.runtime import metadata as core_metadata
-    from openjiuwen.core.session.checkpointer import CheckpointerFactory
-
-    from jiuwenswarm.enterprise import edition
-
-    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
-    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: {
-        "channel_id": "web", "team_name": "old-team", "permission_selection": {"profile": "automatic", "revision": 0},
-    })
-    checkpoint = SimpleNamespace(pre_run=AsyncMock())
-    monkeypatch.setattr(team_helpers, "create_agent_team_session", lambda **_k: checkpoint)
-    monkeypatch.setattr(core_metadata, "read_team_namespace", lambda *_a: {"spec": spec_data})
-    monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: SimpleNamespace(
-        session_exists=AsyncMock(return_value=True),
-    ))
-    with pytest.raises(RuntimeError, match="team_permission_spec_invalid"):
-        await team_helpers.resolve_team_permission_selection("legacy", None)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("profile", ["automatic", "default", "full_access"])
-async def test_old_team_checkpoint_uses_pinned_schema_and_effective_profile(monkeypatch, profile):
+@pytest.mark.parametrize("case", [None, {}, {"team_name": "old-team"}, {"enable_permissions": False},
+                                 "automatic", "default", "full_access"])
+async def test_old_team_checkpoint_validates_spec_and_confirms_once(monkeypatch, legacy_team_metadata, case):
     from openjiuwen.agent_teams.runtime import metadata as core_metadata
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
     from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec, RailSpec
 
     from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
-    from jiuwenswarm.enterprise import edition
 
-    rails = [RailSpec(type=TEAM_PERMISSION, params={"team_smart": True})] if profile == "automatic" else []
-    spec = TeamAgentSpec(
-        team_name="old-team", enable_permissions=profile != "full_access",
-        agents={"leader": DeepAgentSpec(rails=rails), "teammate": DeepAgentSpec()},
-    )
-    metadata = {"channel_id": "web", "team_name": "old-team", "permission_selection": {"profile": "automatic", "revision": 0}}
+    valid = isinstance(case, str)
+    spec_data = case
+    if valid:
+        rails = [RailSpec(type=TEAM_PERMISSION, params={"team_smart": True})] if case == "automatic" else []
+        spec_data = TeamAgentSpec(
+            team_name="old-team", enable_permissions=case != "full_access",
+            agents={"leader": DeepAgentSpec(rails=rails), "teammate": DeepAgentSpec()},
+        ).model_dump()
     checkpoint = SimpleNamespace(pre_run=AsyncMock())
-    monkeypatch.setattr(edition, "is_enterprise", lambda: False)
-    _mock_permission_metadata(monkeypatch, lambda *_a, **_k: dict(metadata))
     monkeypatch.setattr(team_helpers, "create_agent_team_session", lambda **_k: checkpoint)
-    reader = Mock(return_value={"spec": spec.model_dump()})
+    reader = Mock(return_value={"spec": spec_data})
     monkeypatch.setattr(core_metadata, "read_team_namespace", reader)
     monkeypatch.setattr(CheckpointerFactory, "get_checkpointer", lambda: SimpleNamespace(
         session_exists=AsyncMock(return_value=True),
     ))
-    def commit(_sid, effective, previous, _metadata, *, bound_team_name):
-        metadata["permission_selection"] = {
-            "profile": effective, "revision": previous["revision"] + 1, "bound_team_name": bound_team_name,
-        }
-        return metadata["permission_selection"]
-    monkeypatch.setattr(team_helpers, "commit_session_permission_selection", commit)
-    assert (await team_helpers.resolve_team_permission_selection("legacy", None))["profile"] == profile
-    assert (await team_helpers.resolve_team_permission_selection("legacy", None))["profile"] == profile
+    if valid:
+        assert (await team_helpers.resolve_team_permission_selection("legacy", None))["profile"] == case
+        assert (await team_helpers.resolve_team_permission_selection("legacy", None))["profile"] == case
+    else:
+        with pytest.raises(RuntimeError, match="team_permission_spec_invalid"):
+            await team_helpers.resolve_team_permission_selection("legacy", None)
+        assert legacy_team_metadata["permission_selection"] == {"profile": "automatic", "revision": 0}
     checkpoint.pre_run.assert_awaited_once()
     reader.assert_called_once()
 
