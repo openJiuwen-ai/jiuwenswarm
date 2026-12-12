@@ -692,12 +692,15 @@ async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatc
 
     for tool_name in (
         "agent_memory_conclude", "agent_memory_search", "agent_memory_video_submit",
-        "agent_memory_read_md_file", "agent_memory_edit_md_file",
+        "agent_memory_read_md_file", "agent_memory_edit_md_file", "agent_memory_delete_md_file",
     ):
         assert await provider.handle_tool_call(tool_name, {}) == tool.return_value
         tool.assert_awaited_with(tool_name, {"project": "default"})
     await provider.handle_tool_call("agent_memory_read_md_file", {"project": ""})
     tool.assert_awaited_with("agent_memory_read_md_file", {"project": ""})
+    # Preserve an empty project for legacy document tools instead of injecting the default.
+    await provider.handle_tool_call("agent_memory_delete_md_file", {"project": ""})
+    tool.assert_awaited_with("agent_memory_delete_md_file", {"project": ""})
     await provider.handle_tool_call("agent_memory_conclude", {"project": "testMemory"})
     tool.assert_awaited_with("agent_memory_conclude", {"project": "testMemory"})
     pending = json.dumps({"status": "pending", "error": "Previous attempt failed"})
