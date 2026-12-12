@@ -14,6 +14,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
+from xml.etree import ElementTree as ET
 
 import pytest
 import pytest_asyncio
@@ -513,7 +514,7 @@ async def test_facade_keeps_minimal_user_text_and_selected_skills(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_minimal_prepared_prompt_context_reaches_model_attachment(sdk, monkeypatch, tmp_path):
+async def test_minimal_prepared_prompt_context_reaches_xml_user_message(sdk, monkeypatch, tmp_path):
     from openjiuwen.core.events import OPS_BUILD_EVENT_TYPE, Event, ExtensionEventBus, HandlerLevel
     from jiuwenswarm.extensions_v2.event_types.prompt_context import (
         PROMPT_CONTEXT_EVENT,
@@ -532,7 +533,8 @@ async def test_minimal_prepared_prompt_context_reaches_model_attachment(sdk, mon
     async def prepare(event, _ops, _next_handler):
         observed.append(event.event_input)
         return PromptContextResult(
-            blocks=[PromptContextBlock(name="document", text="PREPARED_DOCUMENT_CONTEXT")],
+            blocks=[PromptContextBlock(name="currentDate", text="PREPARED_DATE"),
+                    PromptContextBlock(name="document", text="PREPARED_DOCUMENT_CONTEXT")],
             instructionFiles=[InstructionFile(
                 path=str(tmp_path / "AGENTS.md"), kind="project", content="PREPARED_PROJECT_RULES",
             )],
@@ -555,13 +557,109 @@ async def test_minimal_prepared_prompt_context_reaches_model_attachment(sdk, mon
             assert memory == "off"
             assert (await adapter.process_message_impl(req, inputs)).ok
             messages = calls[0]["messages"]
-            task_index = next(index for index, message in enumerate(messages)
-                              if message["role"] == "user" and message["content"] == req.params["query"])
-            attachments = str(messages[task_index + 1:])
-            assert "PREPARED_DOCUMENT_CONTEXT" in attachments
-            assert "PREPARED_PROJECT_RULES" in attachments
-            assert "uploaded.txt" in attachments
+            users = [message["content"] for message in messages if message["role"] == "user"]
+            assert len(users) == 2  # Environment plus one XML task; no date-only user.
+            task = ET.fromstring(users[-1])
+            assert task.find("content").text == req.params["query"]
+            assert task.get("timestamp") == "PREPARED_DATE"
+            assert task.find("context/block").text == "PREPARED_DOCUMENT_CONTEXT"
+            assert task.find("context/instruction_file").text == "PREPARED_PROJECT_RULES"
+            assert task.find("attachments/file/path").text == "uploaded.txt"
+            assert "Prompt context:" not in str(messages)
             assert len(observed) == 1
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("raw", "expected"), [
+    pytest.param("\x1b[31mERROR\x1b[0m", r"\u001b[31mERROR\u001b[0m", id="ansi"),
+    pytest.param("page\x0cbeep\x07nul\x00", r"page\u000cbeep\u0007nul\u0000", id="controls"),
+    pytest.param(r"literal \u001b", r"literal \u001b", id="literal-escape"),
+])
+async def test_minimal_control_character_input_reaches_real_sdk(sdk, monkeypatch, tmp_path, raw, expected):
+    from jiuwenswarm.extensions_v2.event_types.prompt_context import PromptContextBlock
+
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        turn = UserTurn(text=raw, channel="web", language="en", files={},
+            prepared_contexts=(
+                PromptContextBlock(name="currentDate", text="DATE\x07"),
+                PromptContextBlock(name="project", text="CONTEXT\x0b"),
+            ))
+        sid = str(uuid.uuid4())
+        try:
+            assert (await adapter.process_message_impl(request(sid), {TEAM_USER_TURN_KEY: turn})).ok
+            assert len(calls) == 1
+            users = [m["content"] for m in calls[0]["messages"] if m["role"] == "user"]
+            assert len(users) == 2
+            task = ET.fromstring(users[-1])
+            assert task.findtext("content") == expected
+            assert task.get("timestamp") == r"DATE\u0007"
+            assert task.findtext("context/block") == r"CONTEXT\u000b"
+            assert turn.text == raw
+            assert adapter._sessions[sid].trusted_history[-1].content == raw
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_minimal_xml_multiturn_keeps_skill_once_and_preserves_history(sdk, monkeypatch, tmp_path):
+    from jiuwenswarm.extensions_v2.event_types.prompt_context import PromptContextBlock
+
+    skill_path = tmp_path / "skills" / "probe" / "SKILL.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text("---\nname: probe\n---\nXML_SKILL_BODY_ONCE", encoding="utf-8")
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        adapter.set_skill_manager(SimpleNamespace(
+            list_enabled_skill_names=lambda: ["probe"],
+            get_skill_meta=lambda _name: {"skill_dir": str(skill_path.parent), "skill_file": str(skill_path)},
+        ))
+        sid = str(uuid.uuid4())
+        try:
+            for number in (1, 2, 3):
+                raw = f"XML_TASK_{number} <literal> & user text\r\n"
+                turn = UserTurn(text=raw, channel="web", language="en", files={}, skills=["probe"] if number == 1 else [])
+                turn = turn.with_prompt_contexts([PromptContextBlock(name="currentDate", text=f"DATE_{number}")], None)
+                await adapter.process_message_impl(request(sid), {TEAM_USER_TURN_KEY: turn})
+                messages = calls[-1]["messages"]
+                assert len([m for m in messages if m["role"] == "user"]) == number + 2
+                xml_tasks = [ET.fromstring(m["content"]) for m in messages
+                             if m["role"] == "user" and m["content"].startswith("<user_message")]
+                assert xml_tasks[-1].find("content").text == raw
+                assert xml_tasks[-1].get("timestamp") == f"DATE_{number}"
+                assert turn.text == raw
+                assert str(messages).count("XML_SKILL_BODY_ONCE") == 1
+                assert "Prompt context:" not in str(messages)
+                if number > 1:
+                    previous = calls[-2]["messages"]
+                    assert messages[:len(previous)] == previous
+        finally:
+            await adapter.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_minimal_uploaded_image_is_xml_reference_then_real_read_file_payload(sdk, monkeypatch, tmp_path):
+    image = tmp_path / "upload & example.png"
+    Image.new("RGB", (24, 24), color="red").save(image)
+    files = {"uploaded_images": [{"filename": image.name, "path": str(image), "mime_type": "image/png"}]}
+    with local_model(image, tool_args={"file_path": str(image)}) as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        sid = str(uuid.uuid4())
+        try:
+            await adapter.process_message_impl(request(sid, files=files), {"query": "Inspect the uploaded picture."})
+            assert len(calls) == 2
+            task = next(m for m in calls[0]["messages"] if m["role"] == "user" and m["content"].startswith("<user_message"))
+            node = ET.fromstring(task["content"]).find("attachments/image")
+            assert node.get("model_input") == "tool_required"
+            assert node.find("path").text == str(image)
+            assert "data:image/" not in json.dumps(calls[0]["messages"])
+            assert "data:image/" in json.dumps(calls[1]["messages"])
+            await adapter.process_message_impl(request(sid), {"query": "Now continue without a new picture."})
+            latest = next(m for m in reversed(calls[-1]["messages"])
+                          if m["role"] == "user" and isinstance(m["content"], str) and m["content"].startswith("<user_message"))
+            assert ET.fromstring(latest["content"]).find("attachments/image") is None
         finally:
             await adapter.cleanup()
 
