@@ -681,6 +681,28 @@ _IMPORT_LOCAL_FORBIDDEN_DIRS_ENV = "IMPORT_LOCAL_FORBIDDEN_DIRS"
 _SKILL_FRONTMATTER_RE = re.compile(r"^(?:\s*\n)*---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
 
 
+class SkillFrontmatterError(ValueError):
+    """SKILL.md frontmatter 解析失败的结构化错误（#8130）。
+
+    ``reason`` 供入口层映射独立 i18n detail_key，避免中文原文经
+    ``skills.errors.invalidMetadata`` 的 {{error}} 插值泄漏到英文界面；
+    message 保留原中文文案用于日志与兜底。继承 ValueError，既有
+    ``except ValueError`` 调用方兼容。
+    """
+
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+# frontmatter 解析失败 reason → 前端独立本地化 key（zh/en 文案见 locales）。
+_FRONTMATTER_ERROR_DETAIL_KEYS = {
+    "missing_header": "skills.errors.frontmatterMissingHeader",
+    "invalid_yaml": "skills.errors.frontmatterInvalidYaml",
+    "not_object": "skills.errors.frontmatterNotObject",
+}
+
+
 def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """SKILL.md frontmatter 的解析实现与公开入口（跨模块复用）。
 
@@ -689,13 +711,13 @@ def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """
     match = _SKILL_FRONTMATTER_RE.match(text)
     if not match:
-        raise ValueError("SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
+        raise SkillFrontmatterError("missing_header", "SKILL.md 开头必须是 --- frontmatter（仅允许前置空行）")
     try:
         metadata = yaml.safe_load(match.group(1))
     except (yaml.YAMLError, RecursionError) as exc:
-        raise ValueError("SKILL.md frontmatter YAML 无效") from exc
+        raise SkillFrontmatterError("invalid_yaml", "SKILL.md frontmatter YAML 无效") from exc
     if not isinstance(metadata, dict):
-        raise ValueError("SKILL.md frontmatter 必须是 YAML 对象")
+        raise SkillFrontmatterError("not_object", "SKILL.md frontmatter 必须是 YAML 对象")
     return metadata, match.group(2).strip()
 _ONLINE_SEARCH_RRF_K = 60
 _ONLINE_SEARCH_SOURCE_ORDER = {"skillnet": 0, "teamskillshub": 1, "clawhub": 2}
@@ -7067,6 +7089,14 @@ class SkillManager:
         try:
             metadata, _ = SkillManager._parse_skill_frontmatter(_read_text_long(path))
         except (OSError, ValueError) as exc:
+            # 已知的 frontmatter 解析失败走独立本地化 key，不透传中文原文（#8130）。
+            frontmatter_key = _FRONTMATTER_ERROR_DETAIL_KEYS.get(getattr(exc, "reason", ""))
+            if frontmatter_key:
+                raise SkillRpcError(
+                    ERROR_SKILL_INVALID_METADATA,
+                    str(exc),
+                    detail_key=frontmatter_key,
+                ) from exc
             raise SkillRpcError(
                 ERROR_SKILL_INVALID_METADATA,
                 str(exc),
