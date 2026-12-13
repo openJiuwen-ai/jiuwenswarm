@@ -1,10 +1,11 @@
 """401 re-auth replay at the OpenAI model client exit.
 
-The original incident: the first model call in a turn succeeds, a later call
-inside the same ReAct loop is rejected with 401. The request-start snapshot
-refresh (B_14 / !12249) cannot help there; the credential must be re-read from
-the live tenant tip and the *same* model request replayed once, before any
-token was emitted. These tests pin that behavior.
+The request overlay is sealed at request start and does not update mid-run, so
+a credential rotated inside a ReAct loop leaves later model calls on the old
+snapshot: the first call succeeds, a later call is rejected with 401. The
+credential must be re-read from the live tenant tip and the *same* model
+request replayed once, before any token was emitted. These tests pin that
+behavior.
 """
 
 from __future__ import annotations

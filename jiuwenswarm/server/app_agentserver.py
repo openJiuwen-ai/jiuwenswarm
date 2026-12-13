@@ -283,7 +283,7 @@ apply_glm_tool_xml_sanitize_patch()
 apply_huawei_maas_span_id_patch()
 apply_before_model_http_hook_patch()
 # Outermost model-egress wrapper: a mid-run 401 refreshes the MaaS credential
-# from the live tip and replays the same request once (B_14 / #8151).
+# from the live tip and replays the same request once.
 apply_openai_auth_reauth_patch()
 
 

@@ -265,9 +265,9 @@ def _resolve_model_client_authorization(
 
 
 # ── 401 re-auth replay ────────────────────────────────────────────────────
-# 请求开始时的快照刷新（B_14 / !12249）解决的是“请求开始前就陈旧”的凭证；
-# 同一次 ReAct 运行内“首调成功、后续调用 401”不会经过请求入口，必须在模型
-# HTTP 出口捕获 401、从当前租户 tip 重读 Authorization、再重放本次请求一次。
+# 请求 overlay 在请求开始时封存、轮内不更新；运行中途的凭证轮换不经过请求
+# 入口，因此“首调成功、后续调用 401”必须在模型 HTTP 出口捕获 401、绕过
+# overlay 从 live tip 重读 Authorization，再重放本次请求一次。
 # 只在 MaaS 端点、且 live 凭证确实发生变化时重放；凭证没变时交给
 # NotifyingLLMRetryRail 的 auth_transient（2×5s/10s）处理瞬时网关拒绝。
 _AUTH_REAUTH_PATCH_APPLIED = False
@@ -377,9 +377,9 @@ def _is_auth_401_exception(exc: BaseException | None) -> bool:
     if exc is None:
         return False
     try:
-        from openai import AuthenticationError as _OpenAIAuthenticationError
+        import openai as _openai_sdk
     except Exception:  # pragma: no cover - openai is a runtime dependency
-        _OpenAIAuthenticationError = None
+        _openai_sdk = None
 
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -394,8 +394,8 @@ def _is_auth_401_exception(exc: BaseException | None) -> bool:
             is_401 = status == 401 or str(status) == "401"
             type_name = type(current).__name__.lower()
             is_auth_type = "authenticationerror" in type_name or (
-                _OpenAIAuthenticationError is not None
-                and isinstance(current, _OpenAIAuthenticationError)
+                _openai_sdk is not None
+                and isinstance(current, _openai_sdk.AuthenticationError)
             )
         except Exception:
             # A broken exception object must not mask the original model error.
