@@ -327,6 +327,46 @@ function receiveGoalTerminal(c, { requestId, goal, goalId = goal?.goal_id, revis
   });
 }
 
+test('a rejected composer send and its retry keep the submitted skills across the history flush', async (context) => {
+  const c = await mount(context);
+  try {
+    const session = useSessionStore.getState();
+    const submittedDraft = {
+      text: ' compare notes',
+      skillPositions: [{ name: 'original', offset: 0 }],
+      selectedSkills: ['original'],
+    };
+    const content = '{{skill:original}} compare notes';
+
+    // The composer has cleared its selection by the time the history flush finishes.
+    for (const accepted of [false, true]) {
+      let sending;
+      await act(async () => {
+        sending = c.api().sendMessage(content, c.sid, [], { submittedDraft });
+      });
+      const request = c.requests().at(-1);
+      assert.ok(request);
+      await act(async () => {
+        if (accepted) c.socket.response(request.id);
+        else c.socket.response(request.id, false, { error: 'Message not accepted', code: 'DELIVERY_REJECTED' });
+        assert.equal(await sending, accepted);
+      });
+      if (!accepted) {
+        // The retry has captured the old draft when the user selects the next skill.
+        act(() => session.addSelectedSkill(c.sid, 'next-draft-skill'));
+      }
+    }
+
+    assert.deepEqual(c.requests().map(({ params }) => [params.skills, params.content]), [
+      [['original'], 'original compare notes'],
+      [['original'], 'original compare notes'],
+    ]);
+    assert.deepEqual(session.getRuntime(c.sid).selectedSkills, ['next-draft-skill']);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('a restored unanswered question renders only when no live prompt owns it', async (context) => {
   const c = await mount(context);
   try {

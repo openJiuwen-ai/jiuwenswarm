@@ -35,8 +35,11 @@ export function teamFollowUpLiveReady(
   sessionId: string | null | undefined,
   live: LiveState,
   newConversationId = 'new',
+  isProcessing = false,
 ): boolean {
-  if (!enterprise || !sessionId || sessionId === newConversationId) return true;
+  // A follow-up needs a real session once the first session.create is in flight.
+  if (sessionId === newConversationId) return !isProcessing;
+  if (!enterprise || !sessionId) return true;
   return live.ready && live.sessionId === sessionId;
 }
 

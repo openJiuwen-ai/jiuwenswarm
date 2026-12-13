@@ -16,9 +16,10 @@ export const NEW_CONVERSATION_ID = 'new';
 export function moveConversationDraft(sourceId: string, targetId: string): boolean {
   const store = useChatStore.getState();
   const source = store.getRuntime(sourceId);
-  if (sourceId === targetId || !source?.inputValue || !store.getRuntime(targetId)) return false;
+  if (sourceId === targetId || !source || (!source.inputValue && !source.inputSkillPositions.length)
+    || !store.getRuntime(targetId)) return false;
   store.setInputValue(targetId, source.inputValue, source.inputSkillPositions);
-  store.setInputValue(sourceId, '');
+  store.setInputValue(sourceId, '', []);
   return true;
 }
 

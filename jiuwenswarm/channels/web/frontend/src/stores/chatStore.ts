@@ -43,6 +43,7 @@ import {
 } from './toolResultLifecycle';
 import { mergeFileDownloadItems } from '../utils/fileDownloadDedup';
 import { canMessageHostFileItems } from '../features/chatFileAttachment';
+import { attachmentDraftsBySession } from '../features/sessionAssets/attachmentDraftRegistry';
 import { parseTimestampToMs } from '../utils/timestamp';
 import { areSteerImagesReady } from '../features/sessionInputMedia';
 import {
@@ -392,6 +393,7 @@ interface ChatState {
 
   ensureRuntime: (sessionId: string) => ChatRuntime;
   getRuntime: (sessionId: string | null) => ChatRuntime | undefined;
+  canRestoreInputDraft: (sessionId: string) => boolean;
   setActiveSessionId: (sessionId: string | null) => void;
   /**
    * 取某个 team 视图的运行态。teamId 为空时退回主视图，因此调用方不必先判空。
@@ -564,6 +566,14 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     // 只认主视图。未迁移的读点（会话列表、历史分页、导出等）拿到的仍是改造前那一份，
     // 所以切 team 不会让它们读到别的视图。要看 team 视图的调用方走 getTeamRuntime。
     return get().runtimes[sessionId];
+  },
+
+  canRestoreInputDraft: (sessionId) => {
+    const runtime = get().runtimes[sessionId];
+    // A rejection can arrive after the source session has been removed.
+    if (!runtime) return false;
+    return !runtime.inputValue && !runtime.inputSkillPositions.length
+      && !attachmentDraftsBySession.get(sessionId)?.length;
   },
 
   setOutputPhase: (sessionId, phaseId) => {
