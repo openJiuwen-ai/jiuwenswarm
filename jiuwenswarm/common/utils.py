@@ -1171,8 +1171,23 @@ def _merge_existing_gateway_config(
         _sync_gateway_owned_config(gateway_dest, legacy)
 
 
+def _gateway_owned_values(config: dict[str, Any]) -> dict[tuple[str, ...], Any]:
+    """Snapshot the Gateway-owned values so a no-op refresh does not rewrite the file."""
+    values: dict[tuple[str, ...], Any] = {}
+    for path in _GATEWAY_OWNED_CONFIG_PATHS:
+        source: Any = config
+        for key in path:
+            if not isinstance(source, dict) or key not in source:
+                source = None
+                break
+            source = source[key]
+        values[path] = deepcopy(source)
+    return values
+
+
 def _sync_gateway_owned_config(gateway_dest: Path, legacy: dict[str, Any]) -> None:
     """Copy Gateway-owned keys that the template does not carry into an existing config."""
+    import portalocker
     from ruamel.yaml.error import YAMLError
 
     from agent_gateway.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
@@ -1180,7 +1195,12 @@ def _sync_gateway_owned_config(gateway_dest: Path, legacy: dict[str, Any]) -> No
     try:
         with config_write_lock(config_path=gateway_dest):
             config = load_yaml_round_trip(gateway_dest)
+            if not isinstance(config, dict):
+                return
+            before = _gateway_owned_values(config)
             _copy_gateway_owned_config(config, legacy)
+            if _gateway_owned_values(config) == before:
+                return
             dump_yaml_round_trip(gateway_dest, config)
     except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
         logger.warning("Could not refresh Gateway-owned config keys in %s: %s", gateway_dest, exc)

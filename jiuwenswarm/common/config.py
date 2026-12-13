@@ -2980,7 +2980,7 @@ def sync_login_model_settings_to_gateway_config(config: dict[str, Any] | None = 
         )
 
         with config_write_lock(config_path=gateway_config):
-            data = load_yaml_round_trip(gateway_config)
+            data = load_yaml_round_trip(gateway_config) or {}
             models = data.get("models")
             current = models.get("login_model_settings") if isinstance(models, dict) else None
             if login_model_settings_snapshot({"models": {"login_model_settings": current}}) == desired:

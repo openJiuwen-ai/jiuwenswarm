@@ -49,7 +49,7 @@ Issue: 未建单（现象由本地 0.2.10 安装版真机定位，修复按 deve
 
 ## 验证
 
-- 新增 `tests/unit_tests/common/test_login_model_settings_sync.py`（10 项）：保存后镜像写入、注释与其他段保留、清空后删除该段、值未变不重写、网关配置缺失不创建、`login_model_settings_snapshot` 的非法值过滤、`_merge_existing_gateway_config` 补齐自有键且不覆盖用户值。
+- 新增 `tests/unit_tests/common/test_login_model_settings_sync.py`（14 项）：保存后镜像写入、注释与其他段保留、清空后删除该段、值未变不重写、网关配置缺失不创建、`login_model_settings_snapshot` 的非法值过滤、`_merge_existing_gateway_config` 补齐自有键且不覆盖用户值；坏 YAML 降级为 warning（校验错误路径的局部导入）、空网关配置仍能写入、第二次合并不重写文件，以及 `ensure_gateway_config()` 真实路径链路补齐自有键。
 - 回归：`tests/unit_tests/common/test_auth_model_catalog.py`、`test_login_model_name.py`、新增文件共 56 项通过；`tests/unit_tests/server/jiuwenmate`、`test_config_adapter_permission_reload.py`、`test_personal_deploy_init.py` 合计 2104 passed（5 项 Windows 平台既有失败：0600 文件模式与本地 CLI provider，与改动无关，已在基线 stash 复现）。
 - 真机（0.2.10 安装版）用同一段配置手工写进 `infra/config/config.yaml` 后，DeepSeek 上限立即为 1048576；该手写绕过不随本修复发布，升级后由代码链路自动同步。
 

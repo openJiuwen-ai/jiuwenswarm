@@ -131,3 +131,69 @@ def test_existing_gateway_config_picks_up_owned_keys(tmp_path):
     assert written["models"]["stream_idle_timeout"] == 180
     assert written["channels"] == {"web": {"send_file_allowed": True}}
     assert written["logging"] == {"level": "INFO"}
+
+
+def test_broken_gateway_yaml_degrades_to_a_warning(tmp_path):
+    from jiuwenswarm.common import utils
+
+    gateway = tmp_path / "config-gateway.yaml"
+    gateway.write_text("models: [unclosed\n", encoding="utf-8")
+
+    # The error path must log, not raise: name lookups in the except tuple are
+    # evaluated only here, so this also guards the missing portalocker import.
+    utils._sync_gateway_owned_config(gateway, {"models": {"login_model_settings": {"glm-5": {"context_window": 1}}}})
+    assert gateway.read_text(encoding="utf-8") == "models: [unclosed\n"
+
+
+def test_empty_gateway_config_still_receives_the_windows(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config as config_module
+    from jiuwenswarm.common import paths
+
+    gateway = tmp_path / "config-gateway.yaml"
+    gateway.write_text("", encoding="utf-8")
+    monkeypatch.setattr(paths, "get_gateway_config_file", lambda *args, **kwargs: gateway)
+
+    assert config_module.sync_login_model_settings_to_gateway_config(
+        {"models": {"login_model_settings": {"glm-5": {"context_window": 1048576}}}}
+    ) is True
+    written = yaml.safe_load(gateway.read_text(encoding="utf-8"))
+    assert written["models"]["login_model_settings"] == {"glm-5": {"context_window": 1048576}}
+
+
+def test_unchanged_owned_keys_do_not_rewrite_the_file(tmp_path):
+    from jiuwenswarm.common import utils
+
+    gateway = _gateway(tmp_path)
+    template = tmp_path / "template.yaml"
+    template.write_text("logging:\n  level: DEBUG\n", encoding="utf-8")
+    legacy = {"models": {"login_model_settings": {"glm-5": {"context_window": 1048576}}}}
+
+    utils._merge_existing_gateway_config(gateway, template, legacy)
+    first = gateway.stat().st_mtime_ns
+    utils._merge_existing_gateway_config(gateway, template, legacy)
+    assert gateway.stat().st_mtime_ns == first
+
+
+def test_ensure_gateway_config_syncs_owned_keys_from_the_agent_server_config(tmp_path):
+    from jiuwenswarm.common import utils
+
+    workspace = tmp_path / "workspace"
+    (workspace / "config").mkdir(parents=True)
+    (workspace / "config" / "config.yaml").write_text(
+        "models:\n  login_model_settings:\n    glm-5:\n      context_window: 1048576\n", encoding="utf-8",
+    )
+    gateway = tmp_path / "gateway" / "config-gateway.yaml"
+    gateway.parent.mkdir(parents=True)
+    gateway.write_text("channels:\n  web:\n    send_file_allowed: true\n", encoding="utf-8")
+
+    original = utils.get_gateway_config_file
+    utils.get_gateway_config_file = lambda *args, **kwargs: gateway
+    try:
+        assert utils.ensure_gateway_config(workspace) is True
+    finally:
+        utils.get_gateway_config_file = original
+
+    written = yaml.safe_load(gateway.read_text(encoding="utf-8"))
+    assert written["models"]["login_model_settings"] == {"glm-5": {"context_window": 1048576}}
+    # Template merge may add channels; the user's own value stays untouched.
+    assert written["channels"]["web"]["send_file_allowed"] is True
