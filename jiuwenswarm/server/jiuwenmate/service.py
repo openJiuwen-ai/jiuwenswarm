@@ -539,6 +539,9 @@ class PersistentAgentService:
 
         Unchanged settings keep their version. Return false if a published colleague
         has pending edits or could not be refreshed; its existing version stays intact.
+        A default colleague that was never published and still has no configured model
+        to initialize with is only awaited: it owns no version to refresh, so it does
+        not turn a model save into a failed refresh.
         """
         if models is not None:
             self._models = models
@@ -548,6 +551,7 @@ class PersistentAgentService:
             # An IM agent is republished with its configuration.
             if definition.agent_id in connected or definition.hidden:
                 continue
+            initializing = False
             try:
                 initializing = self._needs_model_initialization(definition)
                 if definition.has_unpublished_changes and not initializing:
@@ -558,12 +562,30 @@ class PersistentAgentService:
                     replace_model=None if initializing else self._replacement_model(definition, models),
                 )
             except Exception as exc:
-                applied = False
                 code = exc.code if isinstance(exc, PersistentAgentError) else type(exc).__name__
+                if self._awaits_initial_model(definition, initializing, exc):
+                    logger.info(
+                        "[JiuwenMate] default colleague awaits a configured model: agent=%s",
+                        definition.agent_id,
+                    )
+                    continue
+                applied = False
                 logger.warning(
                     "[JiuwenMate] colleague kept its version: agent=%s code=%s", definition.agent_id, code
                 )
         return applied
+
+    @staticmethod
+    def _awaits_initial_model(
+        definition: ColleagueDefinition, initializing: bool, exc: BaseException,
+    ) -> bool:
+        """Whether a never-published default employee simply has no model to start from."""
+        return (
+            initializing
+            and definition.current_version is None
+            and isinstance(exc, PersistentAgentError)
+            and exc.code == "MODEL_NOT_CONFIGURED"
+        )
 
     def _replacement_model(self, definition: ColleagueDefinition, models: ModelProvider | None) -> str | None:
         """The model a published colleague switches to once its own was removed; ``None`` keeps the selection."""
