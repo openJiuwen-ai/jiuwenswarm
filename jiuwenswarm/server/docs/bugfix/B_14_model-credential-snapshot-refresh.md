@@ -89,9 +89,11 @@ chat-service `task_end` 已归为 `auth_failed_401` / `stream_ended_prematurely`
 
 ## 已知遗留
 
-- relay-claw 的 `classifyError` 尚未认识 `auth_failed_401`，移动端 `_parseSessionErrorDetail`
-  也仍未消费 `error_code`；在客户端补映射前，界面仍可能落 unknown 兜底。参照 B_13 的
-  跨仓遗留模式，服务端已带码，客户端随下版本消费。
+- 2026-12-13 !12277 回退了 `chat.error` 的 `auth_failed_401` 词法码：relay-claw
+  `origin/dev-stable` 全仓 0 命中，`classifyError` 与移动端 `_parseSessionErrorDetail`
+  均未消费；chat-service 的 `auth_failed_401` 是其 `task_end` 自身分类，不消费
+  `chat.error.code`（云端 LTS 的 `chat.error` payload 只有 `event_type`/`error`）。
+  删除后裸 401 由 relay-claw 既有规则归 OA.05002008 / 凭证自愈，不退回未分类。
 - 刷新只能使用「当前 tip 已经下发的凭证」；若云端 `sync_agents_configs` / 凭证服务本身
   没有把新凭证同步到 tip（例如 `RuntimeContextStore save() skipped: workload_access_token`、
   `miss chat TVM Token`），`snapshot_fp == live_fp`，401 仍会发生——此时应查云端凭证
