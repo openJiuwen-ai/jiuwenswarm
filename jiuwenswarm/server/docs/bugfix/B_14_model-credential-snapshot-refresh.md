@@ -50,9 +50,10 @@ chat-service `task_end` 已归为 `auth_failed_401` / `stream_ended_prematurely`
    快照不存在或已一致时 no-op。
 2. `interface_deep._bind_request_env_overlay`：在绑定 ns / overlay 之后调用刷新。流式与非流式
    chat 入口都会覆盖。
-3. `stream_utils.build_chat_error_event`：401 词法兜底 `code=auth_failed_401`，只认
-   `AuthenticationError` / `Error code: 401` 两个模型调用强特征；裸 `unauthorized`
-   可能与工具 / MCP / 浏览器 401 混淆，不纳入。
+3. `stream_utils.build_chat_error_event`：曾引入 401 词法兜底 `code=auth_failed_401`
+   （只认 `AuthenticationError` / `Error code: 401`；裸 `unauthorized` 不纳入，避免与
+   工具 / MCP / 浏览器 401 混淆）；2026-12-13 由 !12277 回退，理由与消费方证据见
+   「已知遗留」。
 4. 观测：刷新日志只打 `snapshot_fp` / `live_fp`（SHA256 前 8 位），不落 Authorization 原文；
    与 !12209 的 `[MODEL_HTTP_CRED]`（每次调用凭证指纹）互补。
 5. `llm_retry_notify_rail._PLATFORM_MAAS_BASE_MARKERS` 与

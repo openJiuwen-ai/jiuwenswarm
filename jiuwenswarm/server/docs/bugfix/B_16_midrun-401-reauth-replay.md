@@ -59,7 +59,7 @@
 
 ## 已知遗留
 
-- `chat.error` 的 `auth_failed_401` 已由 !12249 提供；relay-claw `classifyError` 与移动端 `_parseSessionErrorDetail` 是否消费该码仍需客户端侧跟进。
+- `chat.error` 的 `auth_failed_401` 曾由 !12249 提供；2026-12-13 由 !12277 回退（relay-claw `classifyError` 与移动端 `_parseSessionErrorDetail` 均未消费，证据见 B_14「已知遗留」），该客户端跟进事项终结。
 - live tip 本身没有新 token（`RuntimeContextStore save() skipped` / `miss chat TVM Token`）时，重放仍拿旧凭证；这属于云端凭证传播链路，不在本仓。
 - 同一把 key 被网关拒绝超过 15s 时，N14 的 2×5s/10s 仍会耗尽；是否加长预算需平台侧评估，本 PR 不改默认值。
 - 团队模型若使用非 `OpenAIModelClient` 的自有出口，需另接同样的出口重放；当前 OpenAI 兼容族经继承覆盖。
