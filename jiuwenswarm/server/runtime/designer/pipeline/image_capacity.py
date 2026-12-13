@@ -44,12 +44,13 @@ _VLLM_OMNI = ImageModelCapacity(resolutions=("0.5K", "1K", "1.5K", "2K"), defaul
 
 def image_capacity_for(model_id: str, backend: str | None) -> ImageModelCapacity:
     """Tiers for a configured image model on its backend."""
-    from jiuwenswarm.agents.harness.common.tools.gen_toolkits import MINIMAX, OPENROUTER, VLLM_OMNI
+    from jiuwenswarm.agents.harness.common.tools.gen_toolkits import MINIMAX, OPENAI, OPENROUTER, VLLM_OMNI
 
     if backend == VLLM_OMNI:
         return _VLLM_OMNI
-    # OpenRouter takes an aspect ratio, not pixel sizes, so tiers would have no effect.
-    if backend is None or backend == OPENROUTER:
+    # OpenRouter takes an aspect ratio and OpenAI GPT Image maps to fixed 1K-class
+    # sizes, so extra resolution tiers would have no effect.
+    if backend is None or backend in (OPENROUTER, OPENAI):
         return _ONE_K
     key = re.sub(r"[^a-z0-9]+", "", (model_id or "").lower())
     if backend == MINIMAX or "minimaxh3image" in key or "h3image" in key:
