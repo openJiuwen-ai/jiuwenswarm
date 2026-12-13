@@ -6,12 +6,18 @@ Runs against small fakes and never touches the network.
 
 from __future__ import annotations
 
+import dataclasses
+from unittest.mock import AsyncMock
+
 import pytest
 
 from jiuwenswarm.clouddoc.providers.base import (
+    DocCapabilities,
     DocComment,
     DocReply,
     DocSnapshot,
+    EditResult,
+    PageAdded,
     ProviderError,
     Segment,
 )
@@ -19,6 +25,8 @@ from jiuwenswarm.clouddoc.tools.common import _named_docs, _named_in
 from jiuwenswarm.clouddoc.tools.toolkit import CloudDocToolkit
 
 DOC = "doc-EDGE-0000000000"
+_CAPS = DocCapabilities(can_read=True, can_edit=True, can_comment=True, can_resolve=True,
+                        has_revision_control=True, max_quote_chars=None)
 OTHER = "doc-OTHER-000000000"
 BOT = "bot@example.test"
 
@@ -29,6 +37,26 @@ def _comment(cid="c1", *, quoted="", content="改一下", mentioned=(), replies=
         created_time="2026-12-01T00:00:00.000Z", content=content, quoted_text=quoted,
         resolved=resolved, mentioned_addresses=tuple(mentioned), replies=tuple(replies),
     )
+
+
+class _Sink:
+    def __init__(self):
+        self.begun, self.committed, self.aborted = [], [], []
+        self.fail_settle = False
+
+    def begin(self, doc_id, edits, **kw):
+        self.begun.append((doc_id, kw))
+        return f"r{len(self.begun)}"
+
+    def commit(self, rid, *, revision_after=None, highlighted=None):
+        if self.fail_settle:
+            raise OSError("disk full")
+        self.committed.append(rid)
+
+    def abort(self, rid, *, reason=""):
+        if self.fail_settle:
+            raise OSError("disk full")
+        self.aborted.append(rid)
 
 
 class _Prov:
@@ -64,6 +92,63 @@ class _Prov:
     async def reply_comment(self, doc_ref, comment_id, content):
         self.replies.append((doc_ref, comment_id, content))
         return "reply-1"
+
+
+class _WriteProv(_Prov):
+    """Adds the writes, with a receipt sink and the metadata each write saw."""
+
+    share_error = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.edits: list = []
+        self.regions: list = []
+        self.pages: list = []
+        self.shares: list = []
+        self.trashed: list = []
+        self.receipt_sink = _Sink()
+        self.receipt_meta = None
+        self.meta_seen: list = []
+        self.edit_error: ProviderError | None = None
+        self.caps = _CAPS
+
+    def doc_url(self, doc_id, kind=""):
+        return f"https://example.test/{doc_id}"
+
+    async def doc_kind(self, doc_ref):
+        return self.doc_kind_value
+
+    async def capabilities(self, doc_ref):
+        return self.caps
+
+    async def edit_batch(self, doc_ref, pairs, *, required_revision_id=None, window=None,
+                         highlight=False):
+        self.meta_seen.append(dict(self.receipt_meta or {}))
+        if self.edit_error is not None:
+            raise self.edit_error
+        self.edits.append(list(pairs))
+        return EditResult("applied", new_revision_id="rev2")
+
+    async def write_regions(self, doc_ref, pairs, **kw):
+        self.meta_seen.append(dict(self.receipt_meta or {}))
+        self.regions.append(list(pairs))
+        return EditResult("applied", new_revision_id="rev2")
+
+    async def add_page(self, doc_ref, title):
+        self.meta_seen.append(dict(self.receipt_meta or {}))
+        self.pages.append(title)
+        return PageAdded(address=title or "p9")
+
+    async def create_document(self, title):
+        return "doc-NEW-00000000000"
+
+    async def share_document(self, doc_ref, email, *, role="writer"):
+        if isinstance(self.share_error, ProviderError):
+            raise self.share_error
+        self.shares.append((doc_ref, email))
+
+    async def trash_document(self, doc_ref):
+        self.trashed.append(doc_ref)
 
 
 def _chat(prov, *, said="", watched=(DOC,), **kw):
@@ -237,3 +322,130 @@ async def test_a_tool_that_raises_answers_with_a_refusal():
     tool = next(t for t in _chat(prov).get_tools() if t.card.name == "clouddoc_read")
     out = await tool.func(doc_id=DOC)
     assert out["ok"] is False and out["status"] == "unknown"
+
+
+# ---------------------------------------------------------------------- batch_edit
+
+@pytest.mark.asyncio
+async def test_a_timed_out_write_is_reported_as_unknown_not_as_nothing_landed():
+    prov = _WriteProv()
+    prov.edit_error = ProviderError("transport", "lark-cli 超时（60s）")
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "第一句。", "new_string": "第一句。补充。"}])
+    assert out["ok"] is False and out["status"] == "unknown"
+    assert "未落地" not in out["detail"] and "不要原样重发" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_markdown_goes_through_where_the_body_is_markdown():
+    prov = _WriteProv()
+    prov.text_domain = "markdown"
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "第二句。", "new_string": "第二句。\n\n## 风险\n\n- 延期"}])
+    assert out["ok"], out
+
+
+@pytest.mark.asyncio
+async def test_a_hash_that_is_not_a_heading_is_prose():
+    prov = _WriteProv()
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "第二句。", "new_string": "#1 priority is safety."}])
+    assert out["ok"], out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [
+    {"for_comment_ids": [], "for_comment_id": "c1"},
+    {"for_comment_ids": "", "for_comment_id": "c1"},
+])
+async def test_an_empty_plural_field_does_not_hide_the_singular_one(extra):
+    prov = _WriteProv()
+    prov.comments = [_comment("c1", quoted="第一句")]
+    edit = {"old_string": "第二句。", "new_string": "改写。", **extra}
+    out = await _chat(prov).batch_edit(DOC, [edit])
+    assert out["ok"] is False and prov.edits == []
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_comment_field_is_refused():
+    prov = _WriteProv()
+    out = await _chat(prov).batch_edit(
+        DOC, [{"old_string": "第二句。", "new_string": "改写。", "for_comment_ids": 5}])
+    assert out["ok"] is False and "格式不对" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_mixing_scoped_and_unscoped_edits_is_refused_up_front():
+    prov = _WriteProv()
+    prov.comments = [_comment("c1", quoted="第一句")]
+    out = await _chat(prov).batch_edit(DOC, [
+        {"old_string": "第一句", "new_string": "首句", "for_comment_id": "c1"},
+        {"old_string": "第二句。", "new_string": "次句。"},
+    ])
+    assert out["ok"] is False and "分成两次" in out["detail"] and prov.edits == []
+
+
+@pytest.mark.asyncio
+async def test_the_repaired_resend_passes_the_same_checks_as_the_first_send():
+    seg = Segment(char_start=0, char_end=11, address="Sheet1!A1")
+    prov = _WriteProv(body="line1\nline2", doc_kind="spreadsheet", segments=(seg,))
+    calls = []
+
+    async def edit_batch(doc_ref, pairs, **kw):
+        calls.append(list(pairs))
+        if pairs[0][0] != "line1\nline2":  # a grid writer raises on an anchor it cannot place
+            raise ProviderError("invalid", "anchor not found")
+        return EditResult("applied", new_revision_id="rev2")
+
+    prov.edit_batch = edit_batch
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "line1\\nline2", "new_string": "\\n"}])
+    assert out["ok"] is False and "删空" in out["detail"]
+    assert len(calls) == 1, "the repaired pair empties the cell, so it is never sent"
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "line1\\nline2", "new_string": "a\\nb"}])
+    assert out["ok"] and calls[-1] == [("line1\nline2", "a\nb")]
+
+
+@pytest.mark.asyncio
+async def test_a_stricter_configured_quote_limit_beats_the_measured_one():
+    prov = _WriteProv()
+    prov.caps = dataclasses.replace(_CAPS, max_quote_chars=418)
+    kit = CloudDocToolkit(prov, rail_overrides={"max_quote_chars": 300})
+    assert (await kit._rail_cfg(DOC)).max_quote_chars == 300
+
+
+@pytest.mark.asyncio
+async def test_a_returned_unknown_outcome_forbids_the_resend():
+    prov = _WriteProv()
+    prov.edit_batch = AsyncMock(return_value=EditResult("unknown", detail="no answer"))
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "第二句。", "new_string": "次句。"}])
+    assert out["status"] == "unknown" and "不要原样重发" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_lock_question_is_reported_as_no_lock():
+    prov = _WriteProv()
+    prov.capabilities = AsyncMock(side_effect=RuntimeError("capabilities unavailable"))
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": "第二句。", "new_string": "次句。"}])
+    assert out["ok"] and out["optimistic_lock"] is False
+
+
+@pytest.mark.asyncio
+async def test_one_write_asks_the_platform_once_for_capabilities_and_comments():
+    prov = _WriteProv()
+    prov.comments = [_comment("c1", quoted="第一句")]
+    prov.capabilities = AsyncMock(return_value=_CAPS)
+    prov.list_comments = AsyncMock(return_value=prov.comments)
+    for _ in range(2):  # and asks again on the next call
+        out = await _chat(prov).batch_edit(
+            DOC, [{"old_string": "第一句", "new_string": "首句", "for_comment_id": "c1"}])
+        assert out["ok"], out
+    assert prov.capabilities.await_count == 2 and prov.list_comments.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_word_from_a_shape_is_not_emptying_it():
+    seg = Segment(char_start=0, char_end=34, address="p1/title")
+    prov = _WriteProv(body="Revenue grew strongly this quarter", doc_kind="presentation",
+                 segments=(seg,))
+    out = await _chat(prov).batch_edit(DOC, [{"old_string": " strongly", "new_string": ""}])
+    assert out["ok"], out
+    out = await _chat(prov).batch_edit(
+        DOC, [{"old_string": "Revenue grew strongly this quarter", "new_string": ""}])
+    assert out["ok"] is False and "删空" in out["detail"]
