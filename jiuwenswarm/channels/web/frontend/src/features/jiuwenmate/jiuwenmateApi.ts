@@ -752,10 +752,18 @@ export function latestSharedFiles(requests: readonly { files: readonly JiuwenMat
 export function formatSharedFileSize(size: number): string {
   if (!Number.isFinite(size) || size < 0) return '0 B';
   if (size < 1024) return `${size} B`;
-  const scaled = size < 1024 * 1024 ? size / 1024 : size / (1024 * 1024);
-  const unit = size < 1024 * 1024 ? 'KB' : 'MB';
-  const digits = scaled < 10 ? 1 : 0;
-  return `${Number(scaled.toFixed(digits))} ${unit}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  const digits = (value: number): number => (value < 10 ? 1 : 0);
+  let value = size / 1024;
+  let unit = 0;
+  // 按取整后的显示值判断进位：1023.99 KB 四舍五入后是 1024 KB，应显示为 1 MB。
+  let display = Number(value.toFixed(digits(value)));
+  while (unit < units.length - 1 && display >= 1024) {
+    value /= 1024;
+    unit += 1;
+    display = Number(value.toFixed(digits(value)));
+  }
+  return `${display} ${units[unit]}`;
 }
 
 function toSharedFiles(value: unknown): JiuwenMateSharedFile[] {
