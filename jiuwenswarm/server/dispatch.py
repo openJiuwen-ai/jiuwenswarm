@@ -15,6 +15,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.handlers import rsi as rsi_handlers
 from jiuwenswarm.server.handlers import agents as agents_handlers
 from jiuwenswarm.server.handlers import bootstrap as bootstrap_handlers
+from jiuwenswarm.server.handlers import background_tools as background_handlers
 from jiuwenswarm.server.handlers import chat as chat_handlers
 from jiuwenswarm.server.handlers import commands as commands_handlers
 from jiuwenswarm.server.handlers import extensions as extensions_handlers
@@ -106,6 +107,12 @@ HANDLERS: dict[ReqMethod, HandlerSpec] = {
     ReqMethod.CHAT_CANCEL: HandlerSpec(fn=chat_handlers.handle_chat_cancel_dispatch),
     ReqMethod.CHAT_STEER: HandlerSpec(fn=steering_handlers.handle_chat_steering),
     ReqMethod.CHAT_STEER_STATUS: HandlerSpec(fn=steering_handlers.handle_chat_steering),
+    ReqMethod.BACKGROUND_TASK_LIST: HandlerSpec(fn=background_handlers.handle_background_tools),
+    ReqMethod.BACKGROUND_TASK_CANCEL: HandlerSpec(fn=background_handlers.handle_background_tools),
+    ReqMethod.BACKGROUND_TURN_ATTACH: HandlerSpec(fn=background_handlers.handle_background_tools),
+    ReqMethod.BACKGROUND_TURN_ACK: HandlerSpec(fn=background_handlers.handle_background_tools),
+    ReqMethod.BACKGROUND_TURN_CANCEL: HandlerSpec(fn=background_handlers.handle_background_tools),
+    ReqMethod.BACKGROUND_SESSION_END: HandlerSpec(fn=background_handlers.handle_background_tools),
     # Gateway ↔ Agent 分块文件传输（默认跟随 is_enterprise；YAML 可显式覆盖）
     ReqMethod.FILE_TRANSFER_START: HandlerSpec(fn=file_transfer_handlers.handle_file_transfer),
     ReqMethod.FILE_TRANSFER_CHUNK: HandlerSpec(fn=file_transfer_handlers.handle_file_transfer),

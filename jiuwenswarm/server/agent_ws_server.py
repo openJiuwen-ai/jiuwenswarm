@@ -1361,6 +1361,26 @@ class AgentWebSocketServer:
         if stop_cancelled is not None:
             raise stop_cancelled
 
+    async def _stop_background_sessions(self) -> None:
+        managers = [self._agent_manager]
+        try:
+            managers.extend(self._tenant_pool().iter_agent_managers_nowait())
+        except Exception:
+            logger.exception("[AgentWebSocketServer] failed to enumerate tenants during shutdown")
+        for manager in managers:
+            if manager is None:
+                continue
+            try:
+                facades = list(manager.iter_jiuwenswarm_instances())
+            except Exception:
+                logger.exception("[AgentWebSocketServer] failed to enumerate Flash facades")
+                continue
+            for facade in facades:
+                try:
+                    await facade.stop_background_sessions()
+                except Exception:
+                    logger.exception("[AgentWebSocketServer] failed to stop Flash background sessions")
+
     async def stop(self) -> None:
         """停止 WebSocket 服务端."""
         try:
@@ -1405,6 +1425,7 @@ class AgentWebSocketServer:
             await self._agent_manager.cancel_all_inflight_work(reason="[agent server stopping] ")
         except Exception:
             logger.exception("[AgentWebSocketServer] shutdown cancel_all_inflight_work failed")
+        await self._stop_background_sessions()
         await self._stop_scheduler()
         try:
             from jiuwenswarm.agents.harness.team import cancel_all_team_stream_tasks_across_managers
@@ -1533,10 +1554,15 @@ class AgentWebSocketServer:
 
         # 发送 connection.ack 事件，通知 Gateway 服务端已就绪
         try:
+            try:
+                import openjiuwen
+                capable = getattr(openjiuwen, "SUPPORTS_REQUEST_SCOPED_BACKGROUND_TOOLS", False)
+            except ImportError:
+                capable = False
             ack_frame = {
                 "type": "event",
                 "event": "connection.ack",
-                "payload": {"status": "ready"},
+                "payload": {"status": "ready", "capabilities": {"flash_background_tools": 1} if capable else {}},
             }
             await send_wire_payload(ws, ack_frame)
             logger.info("[AgentWebSocketServer] 已发送 connection.ack: %s", remote)

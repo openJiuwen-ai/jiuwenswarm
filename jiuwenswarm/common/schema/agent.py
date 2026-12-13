@@ -94,6 +94,8 @@ class AgentRequest:
     # 业务 mode 仍保存在 params["mode"] / canonical mode 中，二者必须保持分离。
     resolved_adapter_mode: str | None = None
     resolved_adapter_source: str | None = None
+    # Logical system turn is assigned by its bound Flash host; approval answers retain their own wire request ID.
+    background_turn_id: str | None = None
 
 
 @dataclass

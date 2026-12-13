@@ -20,7 +20,18 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir, is_valid_session_id
 
 logger = logging.getLogger(__name__)
 _FILE_LOCK = threading.Lock()
-_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str | None]] = queue.Queue(maxsize=20000)
+
+
+_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str]] = queue.Queue(maxsize=20000)
+_session_writes = threading.Condition()
+_pending_writes: dict[tuple[str, str], int] = {}
+
+
+def _write_key(sid: str, root: str | Path | None) -> tuple[str, str]:
+    directory = root or get_agent_sessions_dir()
+    return (sid or "default").strip() or "default", os.path.normcase(os.path.abspath(directory))
+
+
 _WORKER_STARTED = False
 _WORKER_LOCK = threading.Lock()
 _SUBAGENT_WRITE_QUEUE: queue.Queue[
@@ -167,6 +178,8 @@ def _has_persistable_assistant_payload(
         return isinstance(payload.get("context_window"), dict) and isinstance(
             payload.get("parts"), dict
         )
+    if et == "chat.final" and payload.get("background_terminal") is True and payload.get("background_turn_id"):
+        return True
     if et == "chat.file" and payload.get("files"):
         return True
     if et == "chat.tool_call" and (payload.get("tool_call") or payload.get("tool_calls")):
@@ -863,7 +876,10 @@ def _batch_write_items(session_id: str, items: list[dict], sessions_root: str | 
     else:
         _ensure_worker_started()
         try:
-            _WRITE_QUEUE.put_nowait((session_id, items, sessions_root))
+            key = _write_key(session_id, sessions_root)
+            with _session_writes:
+                _WRITE_QUEUE.put_nowait((key[0], items, key[1]))
+                _pending_writes[key] = _pending_writes.get(key, 0) + 1
             return
         except queue.Full:
             pass
@@ -982,6 +998,12 @@ def _ensure_worker_started() -> None:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("history 异步写入失败: %s", exc)
                 finally:
+                    key = (sid, sessions_root)
+                    with _session_writes:
+                        _pending_writes[key] -= 1
+                        if not _pending_writes[key]:
+                            del _pending_writes[key]
+                            _session_writes.notify_all()
                     _WRITE_QUEUE.task_done()
 
         t = threading.Thread(target=_worker, name="session-history-writer", daemon=True)
@@ -1008,13 +1030,14 @@ def _flush_buffer_unlocked(session_id: str) -> tuple[list[dict], str | None]:
     return [item], recorded_root
 
 
-def _flush_buffer(session_id: str, sessions_root: str | None) -> None:
+def _flush_buffer(session_id: str, sessions_root: str | None) -> str | None:
     """落盘并清空普通缓冲层。sessions_root 为 None 时回退到缓冲时记录的 root。"""
     with _buffer_lock:
         items, recorded_root = _flush_buffer_unlocked(session_id)
+    root = sessions_root if sessions_root is not None else recorded_root
     if items:
-        root = sessions_root if sessions_root is not None else recorded_root
         _batch_write_items(session_id, items, root)
+    return root
 
 
 def _flush_on_request_switch(session_id: str, request_id: str, sessions_root: str | None) -> None:
@@ -1263,16 +1286,22 @@ def _periodic_flush() -> None:
             logger.warning("history 暂留超时落盘失败 sid=%s: %s", sid, exc)
 
 
-def flush_session_history(session_id: str, sessions_root: str | None = None) -> None:
+def flush_session_history(session_id: str, sessions_root: str | None = None, *, session_only: bool = False) -> None:
     """Flush in-memory merge buffers for one session, then drain the async writer."""
     sid = (session_id or "default").strip() or "default"
-    _flush_buffer(sid, sessions_root)
+    buffered_root = _flush_buffer(sid, sessions_root)
     with _buffer_lock:
         pending = _session_pending.pop(sid, None)
+    root = sessions_root
     if pending is not None:
         root = sessions_root if sessions_root is not None else pending.sessions_root
         _batch_write_items(sid, [pending.item] + list(pending.pending_queue.values()), root)
-    _WRITE_QUEUE.join()
+    if session_only:
+        keys = {_write_key(sid, root), _write_key(sid, buffered_root)}
+        with _session_writes:
+            _session_writes.wait_for(lambda: keys.isdisjoint(_pending_writes))
+    else:
+        _WRITE_QUEUE.join()
 
 
 def enrich_history_messages_session_id(
