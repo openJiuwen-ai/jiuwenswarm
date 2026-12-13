@@ -332,39 +332,40 @@ def test_build_chat_error_event_recognizes_agent_core_empty_response_msg() -> No
     assert ev["code"] == "model_empty_response"
 
 
-# ── 鉴权 401 兜底分类 ───────────────────────────────────────────────────────
+# ── 模型 401 不做词法分类 ──────────────────────────────────────────────────
+# 未映射的结构化码会覆盖电脑端 relay-claw 对裸 401 的既有分类（OA.05002008 /
+# 凭证自愈），所以模型 401 的 chat.error 只保留正文，不附 auth_failed_401。
 
-_AUTH_FAILED_401_MSG = (
+_MODEL_401_MSG = (
     "[181001] model call failed, reason: openAI API async stream error: "
     "AuthenticationError: Error code: 401"
 )
 
 
-def test_build_chat_error_event_attaches_auth_failed_401_code() -> None:
-    ev = build_chat_error_event({}, _AUTH_FAILED_401_MSG)
+def test_build_chat_error_event_does_not_attach_auth_failed_401_code() -> None:
+    ev = build_chat_error_event({}, _MODEL_401_MSG)
     assert ev == {
         "event_type": "chat.error",
-        "error": _AUTH_FAILED_401_MSG,
-        "code": "auth_failed_401",
+        "error": _MODEL_401_MSG,
     }
 
 
-def test_task_failed_chunk_attaches_auth_failed_401_code() -> None:
+def test_task_failed_chunk_does_not_attach_auth_failed_401_code() -> None:
     chunk = SimpleNamespace(
         type="controller_output",
-        payload={"type": "task_failed", "data": [{"text": _AUTH_FAILED_401_MSG}]},
+        payload={"type": "task_failed", "data": [{"text": _MODEL_401_MSG}]},
     )
     parsed = parse_stream_chunk(chunk)
     assert parsed == {
         "event_type": "chat.error",
-        "error": _AUTH_FAILED_401_MSG,
-        "code": "auth_failed_401",
+        "error": _MODEL_401_MSG,
     }
 
 
-def test_auth_failed_401_lexical_fallback_does_not_over_reach() -> None:
-    """只认模型调用包装里的 401 / AuthenticationError；工具侧 unauthorized 不误判。"""
+def test_no_auth_failed_401_lexical_fallback_for_non_401_errors() -> None:
+    """模型 401 也不加码；400/403/429 和工具侧 unauthorized 仍不加码。"""
 
+    assert "code" not in build_chat_error_event({}, _MODEL_401_MSG)
     assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
     assert "code" not in build_chat_error_event({}, "Error code: 403 - forbidden")
     assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
