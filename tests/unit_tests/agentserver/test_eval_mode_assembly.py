@@ -279,6 +279,27 @@ def test_history_io_switch_follows_eval_mode(monkeypatch, enabled):
 
 
 @pytest.mark.asyncio
+async def test_eval_validates_saved_permission_without_loading_reload_config(monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    monkeypatch.setenv(EVAL_ENV, "1")
+    root = deep_module.JiuWenSwarmDeepAdapter()
+    request = AgentRequest(request_id="r", session_id="s", channel_id="web", params={"query": "hello"})
+    monkeypatch.setattr(root, "_auto_permission_profile_supported", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
+    monkeypatch.setattr(deep_module, "get_config", lambda: pytest.fail("unexpected reload config"))
+    monkeypatch.setattr(lifecycle, "raw_metadata", lambda sid: {"channel_id": "web", "permission_selection": {}})
+    select = AsyncMock()
+    monkeypatch.setattr(root, "_get_or_create_session_adapter", select)
+    with pytest.raises(ValueError, match="invalid_permission_selection"):
+        await root._get_session_adapter_for_request(request, reserve_activity=True)
+    select.assert_not_awaited()
+    monkeypatch.setattr(lifecycle, "raw_metadata", lambda sid: {"channel_id": "web"})
+    await root._get_session_adapter_for_request(request, reserve_activity=True)
+    select.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_eval_reuses_only_matching_shared_tools(monkeypatch):
     monkeypatch.setenv(EVAL_ENV, "1")
     adapter = deep_module.JiuWenSwarmDeepAdapter()

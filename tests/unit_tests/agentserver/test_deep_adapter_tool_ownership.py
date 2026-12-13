@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from openjiuwen.core.foundation.tool import ToolCard
 
@@ -116,6 +118,30 @@ def test_work_child_reuses_root_tools_and_repairs_missing_registration(resource_
     assert second._prepare_work_shared_tool_cards() == cards
     assert list(resource_mgr.tools.values()) == [tools[1], tools[0]]
     assert len(resource_mgr.adds) == 3
+
+
+@pytest.mark.asyncio
+async def test_eval_reader_repair_and_sys_operation_share_one_slot(resource_mgr, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    reader = _FakeTool("read_test", stateless=True)
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", (reader,))
+    adapter = _make_adapter("eval")
+    slots = interface_deep._agent_build_slots()
+    acquire = AsyncMock(wraps=slots.acquire)
+    monkeypatch.setattr(slots, "acquire", acquire)
+    operation = object()
+
+    def create_operation():
+        assert slots.locked()
+        assert resource_mgr.get_tool("read_test") is reader
+        assert adapter._tool_cards == [reader.card]
+        return operation
+
+    monkeypatch.setattr(adapter, "_create_sys_operation", create_operation)
+    assert await adapter._prepare_eval_tools_and_operation() is operation
+    assert adapter._sys_operation is operation
+    acquire.assert_awaited_once()
+    assert not slots.locked()
 
 
 @pytest.mark.asyncio
