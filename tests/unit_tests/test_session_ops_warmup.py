@@ -304,7 +304,7 @@ async def test_warmup_closes_temporary_session_after_context_restore(monkeypatch
     from jiuwenswarm.agents.harness.common import session_ops_service
 
     deep_agent, context_engine = _deep_agent_with_empty_context()
-    temporary_session = SimpleNamespace(pre_run=AsyncMock(), post_run=AsyncMock())
+    temporary_session = SimpleNamespace(pre_run=AsyncMock(), close_stream=AsyncMock())
     monkeypatch.setattr(session_ops_service, "history_exists", lambda _session_id: True)
     monkeypatch.setattr(
         session_ops_service,
@@ -330,7 +330,7 @@ async def test_warmup_closes_temporary_session_after_context_restore(monkeypatch
 
     assert restored is True
     temporary_session.pre_run.assert_awaited_once_with(inputs=None)
-    temporary_session.post_run.assert_awaited_once_with()
+    temporary_session.close_stream.assert_awaited_once_with()
     context_engine.create_context.assert_awaited_once()
 
 
@@ -340,7 +340,7 @@ async def test_warmup_closes_temporary_session_when_context_restore_fails(monkey
 
     deep_agent, context_engine = _deep_agent_with_empty_context()
     context_engine.create_context.side_effect = RuntimeError("restore failed")
-    temporary_session = SimpleNamespace(pre_run=AsyncMock(), post_run=AsyncMock())
+    temporary_session = SimpleNamespace(pre_run=AsyncMock(), close_stream=AsyncMock())
     monkeypatch.setattr(session_ops_service, "history_exists", lambda _session_id: True)
     monkeypatch.setattr(
         session_ops_service,
@@ -365,7 +365,7 @@ async def test_warmup_closes_temporary_session_when_context_restore_fails(monkey
     )
 
     assert restored is False
-    temporary_session.post_run.assert_awaited_once_with()
+    temporary_session.close_stream.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

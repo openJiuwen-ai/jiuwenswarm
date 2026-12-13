@@ -8,7 +8,9 @@ import asyncio
 import logging
 import math
 import shutil
+from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -453,10 +455,42 @@ async def handle_session_switch(ctx: RequestContext) -> None:
             kvc_task.add_done_callback(_log_background_session_kvc_failure)
 
 
+async def _tenant_checkpoint_for_migration(ctx: RequestContext) -> Any | None:
+    """Find the request tenant's checkpoint when it has a legacy migration source."""
+    if not _uses_tenant_pool(ctx.request):
+        return None
+
+    from jiuwenswarm.common.utils import get_multi_tenant_user_workspace_dir
+    from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
+        build_checkpointer_conf,
+        create_or_reuse_checkpointer,
+        get_configured_checkpoint_type,
+        legacy_sqlite_path,
+        tenant_checkpoint_location,
+    )
+    from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
+
+    if get_configured_checkpoint_type() != "jsonl":
+        return None
+    agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(ctx.request)
+    workspace = get_multi_tenant_user_workspace_dir(
+        workspace_key, service_id=service_id, agent_id=agent_id,
+    )
+    directory, tenant_scope = tenant_checkpoint_location(workspace, service_id=service_id, agent_id=agent_id)
+    conf = build_checkpointer_conf("jsonl", directory, tenant_scope=tenant_scope)
+
+    from openjiuwen.core.session.checkpointer.jsonl.migration_markers import tracks_legacy_deletions
+
+    if not legacy_sqlite_path(directory).is_file() and not tracks_legacy_deletions(Path(conf["root"])):
+        return None
+    return await create_or_reuse_checkpointer("jsonl", conf, base_dir=directory)
+
+
 async def handle_session_delete(ctx: RequestContext) -> None:
     """Delete a single session and its recoverable runtime state."""
     request = ctx.request
     from openjiuwen.core.runner import Runner
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
     from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
     from jiuwenswarm.agents.harness.team import get_team_manager
 
@@ -540,16 +574,23 @@ async def handle_session_delete(ctx: RequestContext) -> None:
                         channel_id=channel_id,
                     )
                 try:
-                    if is_team_mode:
-                        team_manager = get_team_manager(channel_id)
-                        deleted = await team_manager.delete_session_runtime(
-                            target,
-                            reason="session.delete: ",
-                            sessions_root=sessions_root,
-                        )
-                    else:
-                        await Runner.release(target)
-                        deleted = True
+                    tenant_checkpoint = await _tenant_checkpoint_for_migration(ctx)
+                    scope = (CheckpointerFactory.use_checkpointer(tenant_checkpoint)
+                             if tenant_checkpoint is not None else nullcontext())
+                    with scope:
+                        if is_team_mode:
+                            team_manager = get_team_manager(channel_id)
+                            deleted = await team_manager.delete_session_runtime(
+                                target,
+                                reason="session.delete: ",
+                                sessions_root=sessions_root,
+                            )
+                            if deleted and tenant_checkpoint is not None:
+                                # Team cleanup can return early if there is no JSONL entity yet.
+                                await tenant_checkpoint.release(target)
+                        else:
+                            await Runner.release(target)
+                            deleted = True
                 except Exception as exc:
                     logger.warning(
                         "[AgentWebSocketServer] session.delete runtime cleanup failed: session_id=%s error=%s",

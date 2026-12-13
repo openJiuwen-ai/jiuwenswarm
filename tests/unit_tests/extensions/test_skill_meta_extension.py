@@ -190,6 +190,23 @@ def test_refresh_returns_the_new_list_from_the_extension(
     assert registry.has_skill_meta_source() is True
 
 
+def test_refresh_returns_entry_snapshot_even_if_worker_finishes_first(registry, monkeypatch):
+    source = _Source([_meta("old")])
+    registry.register_skill_meta_source(source)
+    source._metas = [_meta("new")]
+
+    class FastThread(registry_module.threading.Thread):
+        def start(self):
+            super().start()
+            self.join(timeout=5)
+            assert not self.is_alive()
+
+    # Force the worker to publish before start() returns, without changing other modules' threads.
+    monkeypatch.setattr(registry_module, "threading", types.SimpleNamespace(Thread=FastThread))
+    assert [meta.name for meta in registry.refresh_skill_meta()] == ["old"]
+    assert [meta.name for meta in registry.list_skill_meta()] == ["new"]
+
+
 def test_refresh_keeps_previous_list_when_the_extension_raises(
     registry: ExtensionRegistry, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_04 / session-ops-and-context-restore |
 | 关联模块 | `jiuwenswarm/agents/harness/common/session_ops_service.py`（物理位置在 agents/harness/common/，业务归 Agent 运行时域）；协作方：`server/runtime/session/session_history.py`、`session_metadata.py`（会话与配置子模块）、`server/utils/diff_service.py` |
-| 最近一次修订日期 | 2026-10-21 |
+| 最近一次修订日期 | 2026-12-13 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -69,10 +69,12 @@ checkpointer（DeepAgentState / HITL 状态）、file_ops 日志 + 工作区文�
   （file_ops 缺失 / 未打 discarded 标记）时返回的是"空成功"结构，调用方必须判空
   并返回 `REDO_HISTORY_MISSING`，不能误清 discarded 状态。redo 与 restore 对称：
   restore 写回 old_content + 删 agent 新建文件；redo 写回 new_content + 重删。
-- **N10 各函数分工边界**：warmup_session_context **不改写 history、不清 Session
-  state、不强写 checkpointer**（消息持久化由 history.jsonl 承担；agent 状态已由
-  checkpointer pre_run 恢复）；rewind_session_context 是"已截断后的重建"，
-  history 破坏性动作全在 rewind_session。
+- **N10 各函数分工边界**：`warmup_session_context` 不改写 history、不清 Session
+  state。优先读取 Session 已恢复的目标 context，显式空列表也保留。目标缺失时
+  才从历史补齐，保留其他 context 和状态。live Session 原地更新，由正常生命周期
+  持久化。临时 Session 仅在成功补入历史后调用 `commit()`，使后续新 Session
+  能重载补齐的消息。只读恢复或没有可用历史时只关闭临时流。history 的截断由
+  `rewind_session` 负责，`rewind_session_context` 在截断后重建。
 - **N11 回灌建 context 必须带 processor**：warmup / rewind 的 `create_context`
   统一经 `_restore_context_processors_kwargs(react_agent)` 传入
   `react_agent._config.context_processors`（与 `ReactAgent._init_context` 同源）。
@@ -118,8 +120,9 @@ compact 落盘结构：`context.compact_boundary` + `context.rewind_summary`（�
   commit/post_run；create_context 带 processor，N11）。
 - **P2 fork**：flush + load → 逐条 forked_from → 写目标 history → 读源 metadata →
   算唯一标题 → 写目标 metadata → 调用方配 copy_session_state/context。
-- **P3 warmup**：内存 context 存在则短路 → 磁盘 history → N4 限界 → N5 状态机
-  重建消息 → live/临时 session → create_context（带 processor，N11）。
+- **P3 warmup**：内存 context 存在则短路 → 定位 live Session 或准备临时 Session
+  → 检查目标 context → 缺失时按 N4、N5 从历史重建消息 → 创建带 processor 的
+  context（N11）→ 按 N10 同步回灌状态。
 - **P4 restore/redo**：DiffService 求文件集 → 逐文件 write/delete（异常逐条收集
   不中断）。
 

@@ -297,12 +297,13 @@ class ExtensionRegistry:
         上一次的清单并记一条告警；其他扩展照常更新。
         """
         with self._skill_meta_lock:
+            current = [meta for metas in self._skill_meta_by_source for meta in metas]
             if not self._skill_meta_sources:
-                return [meta for metas in self._skill_meta_by_source for meta in metas]
+                return current
             if self._skill_meta_refresh_running:
                 # 有刷新在飞：不叠加线程，标记结束后补一轮。
                 self._skill_meta_refresh_pending = True
-                return [meta for metas in self._skill_meta_by_source for meta in metas]
+                return current
             self._skill_meta_refresh_running = True
             sources = list(self._skill_meta_sources)
         threading.Thread(
@@ -311,8 +312,7 @@ class ExtensionRegistry:
             name="skill-meta-refresh",
             daemon=True,
         ).start()
-        with self._skill_meta_lock:
-            return [meta for metas in self._skill_meta_by_source for meta in metas]
+        return current
 
     def _refresh_skill_meta_worker(
         self, sources: list[SkillMetaSourceExtension]
