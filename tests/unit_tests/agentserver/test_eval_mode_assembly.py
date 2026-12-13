@@ -316,3 +316,19 @@ async def test_eval_reuses_only_matching_shared_tools(monkeypatch):
     registry.clear()
     assert await adapter._get_tool_cards("second") == ["repaired"]
     repair.assert_awaited_once_with(adapter._get_tool_cards_sync, "second")
+
+
+@pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_eval_plain_text_skips_interactive_prompt_only(monkeypatch, mode, enabled):
+    from jiuwenswarm.common.context_keys import JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY
+
+    monkeypatch.setenv(EVAL_ENV, "1" if enabled else "0")
+    monkeypatch.setattr(interface, "get_config", lambda: {"preferred_language": "en"})
+    request = AgentRequest(request_id="text", channel_id="web", params={"mode": mode, "query": "hello"})
+    facade = object.__new__(interface.JiuWenSwarm)
+    inputs, _, _ = facade._build_inputs(request, render_prompt=False)
+    assert inputs["run"]["context"]["extra"].get(JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY, False) is enabled
+    request.params["query"] = {"type": "a2ui.client_event", "event": {}}
+    inputs, _, _ = facade._build_inputs(request, render_prompt=False)
+    assert not inputs.get("skip_a2ui")

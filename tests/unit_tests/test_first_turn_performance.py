@@ -147,3 +147,287 @@ async def test_close_drains_accepted_claim_and_rejects_late_registration(monkeyp
     assert claims == ["one"]
     assert runtime.get_session_snapshot("one").state.name == "CLOSED"
     assert not runtime._pending_session_registrations
+
+
+def test_turn_snapshot_isolated_and_invalidated(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.runtime_model_config import runtime_model_config
+
+    path = tmp_path / "config.yaml"
+    path.write_text("sandbox: {url: '${JW_ENDPOINT}'}\n", encoding="utf-8")
+    monkeypatch.setenv("JW_ENDPOINT", "first")
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    reads = []
+    load = config._load_config
+
+    def counted(source):
+        reads.append(source)
+        return load(source)
+
+    monkeypatch.setattr(config, "_load_config", counted)
+    with config.turn_config_scope():
+        config.get_config()["sandbox"]["url"] = "mutated"
+        with config.turn_config_scope(), runtime_model_config({"model_id": "local"}):
+            assert config.get_config()["models"]["defaults"] == [{"model_id": "local"}]
+        snapshot = config.get_config()
+        assert snapshot["sandbox"]["url"] == "first"
+        assert "models" not in snapshot
+        assert len(reads) == 1
+        monkeypatch.setenv("JW_ENDPOINT", "second")
+        assert config.get_config()["sandbox"]["url"] == "second"
+        path.write_text("sandbox: {url: third}\n", encoding="utf-8")
+        assert config.get_config()["sandbox"]["url"] == "third"
+    assert config.get_config()["sandbox"]["url"] == "third"
+    assert len(reads) == 4
+
+
+async def test_turn_snapshot_revoked_for_detached_tasks(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config
+
+    path = tmp_path / "config.yaml"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    reads = []
+    monkeypatch.setattr(config, "_load_config", lambda source: reads.append(source) or {})
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    ready = asyncio.Event()
+
+    async def detached():
+        await ready.wait()
+        config.get_config()
+
+    with config.turn_config_scope():
+        config.get_config()
+        await asyncio.to_thread(config.get_config)
+        task = asyncio.create_task(detached())
+    ready.set()
+    await task
+    assert reads == [path, path]
+
+
+async def test_config_stream_reuses_snapshot_across_yields_without_binding_consumer(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+
+    path = tmp_path / "config.yaml"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    reads = []
+
+    def load(source):
+        reads.append(source)
+        return {"revision": len(reads), "preferred_language": "en"}
+
+    monkeypatch.setattr(config, "_load_config", load)
+    release = asyncio.Event()
+    tasks = []
+
+    async def background():
+        await release.wait()
+        return config.get_config()["revision"]
+
+    async def produce(request):
+        tasks.append(asyncio.create_task(background()))
+        yield config.get_config()["revision"]
+        yield config.get_config()["revision"]
+
+    request = AgentRequest(request_id="stream", session_id="one", params={"mode": "code"})
+    stream = JiuWenSwarm.process_message_stream(SimpleNamespace(_process_message_stream=produce), request)
+    try:
+        assert await anext(stream) == 1
+        assert config.get_config()["revision"] == 2
+        assert await asyncio.create_task(anext(stream)) == 1
+    finally:
+        await asyncio.create_task(stream.aclose())
+        release.set()
+    assert await tasks[0] == 3
+
+
+def test_projectless_marker_snapshot_observes_restore_and_replacement(tmp_path):
+    from jiuwenswarm.common.projectless_workspace import _matches_session_marker
+
+    marker = tmp_path / ".session_id"
+    assert not _matches_session_marker(str(tmp_path), "old")
+    marker.write_text("old", encoding="utf-8")
+    assert _matches_session_marker(str(tmp_path), "old")
+    replacement = tmp_path / "new"
+    replacement.write_text("new", encoding="utf-8")
+    replacement.replace(marker)
+    assert not _matches_session_marker(str(tmp_path), "old")
+    assert _matches_session_marker(str(tmp_path), "new")
+
+
+def test_eval_suggestions_skip_config(monkeypatch):
+    from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion, switches
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    monkeypatch.setattr(switches, "is_prompt_suggestion_enabled", lambda: pytest.fail("unexpected UI lookup"))
+    assert prompt_suggestion.consent_epoch() is None
+
+
+def test_executor_name_unwraps_to_thread_without_arguments():
+    import contextvars
+    import functools
+
+    from scripts.first_turn_profile import executor_name
+
+    def target(secret):
+        return secret
+
+    context = contextvars.copy_context()
+    wrapped = functools.partial(context.run, functools.partial(target, "private"))
+    assert executor_name(wrapped, ()) == target.__qualname__
+    assert executor_name(context.run, (target, "private")) == target.__qualname__
+
+
+def test_turn_snapshot_does_not_cache_managed_sandbox(tmp_path, monkeypatch):
+    import json
+    from jiuwenswarm.common import config
+
+    path = tmp_path / "config.yaml"
+    path.write_text("sandbox: {type: adx-environment}", encoding="utf-8")
+    context = tmp_path / "connection.json"
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    monkeypatch.setenv("JW_TEST_CONTEXT", str(context))
+    monkeypatch.setenv("JIUWENSWARM_AGENTOS_SANDBOX_CONFIG", json.dumps({
+        "type": "adx-environment", "managed_connection": {"context_file_env": "JW_TEST_CONTEXT"},
+    }))
+    with config.turn_config_scope():
+        for url in ("https://first.test", "https://second.test"):
+            context.write_text(json.dumps({"ingress_url": url}), encoding="utf-8")
+            assert config.get_config()["sandbox"]["url"] == url
+
+
+def test_worker_gc_respects_disabled_and_custom_collectors(monkeypatch):
+    from jiuwenswarm.server.worker import main
+
+    changes = []
+    collector = SimpleNamespace(
+        isenabled=lambda: True, get_threshold=lambda: (700, 10, 10),
+        set_threshold=lambda *values: changes.append(values),
+    )
+    monkeypatch.setattr(main, "gc", collector)
+    monkeypatch.setattr(main, "sys", SimpleNamespace(
+        implementation=SimpleNamespace(name="cpython"), version_info=(3, 11),
+    ))
+    main._tune_worker_gc()
+    assert changes == [(700, 10, 100)]
+    collector.get_threshold = lambda: (700, 10, 11)
+    main._tune_worker_gc()
+    collector.get_threshold = lambda: (700, 10, 10)
+    collector.isenabled = lambda: False
+    main._tune_worker_gc()
+    collector.isenabled = lambda: True
+    main.sys.version_info = (3, 14)
+    main._tune_worker_gc()
+    assert len(changes) == 1
+
+
+async def test_code_project_rail_preloads_overlap_after_registration(monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    adapter = JiuwenSwarmCodeAdapter()
+    barrier = threading.Barrier(2, timeout=5)
+    prepared = []
+
+    def preload(directory):
+        barrier.wait()
+        prepared.append(directory)
+
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    adapter._agent_md_prompt_rail = SimpleNamespace(preload_project=preload)
+    adapter._project_memory_rail = SimpleNamespace(preload_project=preload)
+    await adapter._prepare_speculative_rails("session", "code", "project")
+    assert prepared == ["project", "project"]
+
+
+def test_fresh_workspace_skips_scans_and_resumed_session_recovers_marker(tmp_path, monkeypatch):
+    from jiuwenswarm.common import projectless_workspace as ws
+
+    tasks = tmp_path / "tasks"
+    registry = tmp_path / "registry"
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(registry))
+    monkeypatch.setattr(ws, "_get_session_task_date", lambda sid: "2026-12-13")
+    first = ws.get_projectless_task_workspace("old")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(ws, "_matches_session_marker", lambda *args: pytest.fail("unexpected recovery scan"))
+        ws.note_new_session("fresh")
+        second = ws.get_projectless_task_workspace("fresh")
+        assert second.root_dir.name == "chat-2"
+        scoped.setattr(ws.os, "listdir", lambda *args: pytest.fail("expected a cursor hit"))
+        ws.note_new_session("next")
+        assert ws.get_projectless_task_workspace("next").root_dir.name == "chat-3"
+    ws._registry_path("old").unlink()
+    assert ws.get_projectless_task_workspace("old") == first
+    ws._registry_path("fresh").unlink()
+    assert ws.get_projectless_task_workspace("fresh") == second
+
+
+def test_concurrent_first_bind_uses_same_workspace(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from jiuwenswarm.common import projectless_workspace as ws
+
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(tmp_path / "registry"))
+    ws.note_new_session("new-session")
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        roots = list(workers.map(ws.get_projectless_task_workspace, ["new-session"] * 8))
+    assert len(set(roots)) == 1
+
+
+async def test_worker_collects_only_in_a_quiet_gap(monkeypatch):
+    from jiuwenswarm.server.worker import main
+    from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
+
+    collected = []
+    fake_gc = SimpleNamespace(
+        isenabled=lambda: True, get_threshold=lambda: (700, 10, 100),
+        get_count=lambda: (0, 0, 31), collect=collected.append,
+    )
+    monkeypatch.setattr(main, "gc", fake_gc)
+    dispatcher = WorkerDispatcher(SimpleNamespace())
+    dispatcher.idle_maintenance = main._collect_idle_cycles
+    dispatcher._maintain_if_idle()
+    assert collected == [2]
+    fake_gc.get_count = lambda: (0, 0, 2)
+    dispatcher._maintain_if_idle()
+    fake_gc.get_count = lambda: (0, 0, 31)
+    blocker = asyncio.Event()
+    dispatcher._spawn(blocker.wait(), 1)
+    dispatcher._maintain_if_idle()
+    blocker.set()
+    await asyncio.gather(*dispatcher._tasks)
+    timer = dispatcher._idle_timer
+    assert timer is not None
+    dispatcher._spawn(asyncio.sleep(0), 1)
+    assert timer.cancelled()
+    await asyncio.gather(*dispatcher._tasks)
+    dispatcher._cancel_idle_timer()
+    dispatcher._draining = True
+    dispatcher._maintain_if_idle()
+    assert collected == [2]
+
+
+def test_stream_inherits_validated_admission_read_but_has_independent_lifetime(tmp_path, monkeypatch):
+    from jiuwenswarm.common import config
+
+    path = tmp_path / "config.yaml"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config, "get_config_file", lambda: path)
+    monkeypatch.delenv("JIUWENSWARM_RUNTIME_PROFILE", raising=False)
+    reads = []
+    monkeypatch.setattr(config, "_load_config", lambda source: reads.append(source) or {"nested": [1]})
+    with config.turn_config_scope():
+        config.get_config()["nested"].append(2)
+        stream = config.TurnConfigSnapshot.for_stream()
+        with stream.bind():
+            assert config.get_config()["nested"] == [1]
+        stream.close()
+        assert config.get_config()["nested"] == [1]
+        assert reads == [path]

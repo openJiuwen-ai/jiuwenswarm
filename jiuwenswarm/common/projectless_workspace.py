@@ -26,9 +26,12 @@ import math
 import os
 import re
 import sys
+import threading
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -242,28 +245,36 @@ def _allocate_resolved_task_workspace(
 ) -> Path:
     safe_session = slugify(session_id, fallback="default")
     registry_path = _registry_path(safe_session, registry_dir)
-    registered_root = _read_registered_root(tasks_dir, safe_session, registry_path)
-    if registered_root is None:
-        task_date = _get_session_task_date(session_id) or _local_today()
-        registered_root = _allocate_task_root(
-            tasks_dir,
-            task_date,
-            safe_session,
-        )
-        _write_registered_root(registry_path, registered_root)
-        _write_task_metadata(
-            registered_root,
-            session_id=session_id,
-            task_name=task_name,
-        )
-    elif not (registered_root / _METADATA_FILENAME).exists():
-        # Backfill metadata for a workspace created by an earlier version.
-        _write_task_metadata(
-            registered_root,
-            session_id=session_id,
-            task_name=task_name,
-        )
-    return registered_root
+    # Keep the one-shot hint and the corresponding registry publication
+    # together when two turns race to bind the same newly created session.
+    with _BINDING_LOCKS[hash(registry_path) % len(_BINDING_LOCKS)]:
+        created = None
+        if registry_dir is None and safe_session == session_id:
+            with _SLOT_LOCK:
+                created = _NEW_SESSIONS.pop(safe_session, None)
+        registered_root = _read_registered_root(tasks_dir, safe_session, registry_path)
+        if registered_root is None:
+            task_date = _get_session_task_date(session_id) or _local_today()
+            registered_root = _allocate_task_root(
+                tasks_dir,
+                task_date,
+                safe_session,
+                fresh=created is not None and time.monotonic() - created < 300,
+            )
+            _write_registered_root(registry_path, registered_root)
+            _write_task_metadata(
+                registered_root,
+                session_id=session_id,
+                task_name=task_name,
+            )
+        elif not (registered_root / _METADATA_FILENAME).exists():
+            # Backfill metadata for a workspace created by an earlier version.
+            _write_task_metadata(
+                registered_root,
+                session_id=session_id,
+                task_name=task_name,
+            )
+        return registered_root
 
 
 def _local_today() -> str:
@@ -382,13 +393,69 @@ def slugify(
     return text
 
 
+# Only freshly minted IDs can skip legacy marker recovery. Neither explicit
+# IDs nor resumed sessions can acquire this one-use hint from request data.
+_NEW_SESSIONS: dict[str, float] = {}
+_NEXT_SLOTS: dict[Path, tuple[tuple[int, ...], int]] = {}
+_SLOT_LOCK = threading.Lock()
+_BINDING_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def note_new_session(session_id: str) -> None:
+    """Remember an untruncated, server-generated ID until its first allocation."""
+    if slugify(session_id, fallback="") != session_id:
+        return
+    with _SLOT_LOCK:
+        if len(_NEW_SESSIONS) >= 4096:
+            _NEW_SESSIONS.pop(next(iter(_NEW_SESSIONS)))
+        _NEW_SESSIONS[session_id] = time.monotonic()
+
+
+def _directory_stamp(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _allocate_new_root(date_dir: Path, safe_session: str) -> Path:
+    # The cursor is advisory. A changed directory invalidates it, and mkdir
+    # arbitrates competing processes even if their timestamps coincide.
+    stamp = _directory_stamp(date_dir)
+    with _SLOT_LOCK:
+        hint = _NEXT_SLOTS.get(date_dir)
+    if hint is not None and hint[0] == stamp:
+        index = hint[1]
+    else:
+        occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
+        index = 1
+        while os.path.normcase(f"{_CHAT_DIR_PREFIX}-{index}") in occupied:
+            index += 1
+    while True:
+        candidate = date_dir / f"{_CHAT_DIR_PREFIX}-{index}"
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            index += 1
+            continue
+        _write_session_marker(candidate, safe_session)
+        stamp = _directory_stamp(date_dir)
+        with _SLOT_LOCK:
+            if len(_NEXT_SLOTS) >= 128:
+                _NEXT_SLOTS.pop(next(iter(_NEXT_SLOTS)))
+            _NEXT_SLOTS[date_dir] = stamp, index + 1
+        return candidate.resolve()
+
+
 def _allocate_task_root(
     tasks_dir: Path,
     task_date: str,
     safe_session: str,
+    *,
+    fresh: bool = False,
 ) -> Path:
     date_dir = tasks_dir / task_date
     date_dir.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        return _allocate_new_root(date_dir, safe_session)
     # One directory listing replaces an existence probe for each occupied slot.
     occupied = {os.path.normcase(name) for name in os.listdir(date_dir)}
     # Scan existing bindings without constructing two Path objects per slot.
@@ -399,7 +466,7 @@ def _allocate_task_root(
         suffix = str(index)
         candidate_name = os.path.normcase(f"{_CHAT_DIR_PREFIX}-{suffix}")
         if candidate_name in occupied:
-            if _read_session_marker(prefix + suffix) == safe_session:
+            if _matches_session_marker(prefix + suffix, safe_session):
                 return Path(prefix + suffix).resolve()
             index += 1
             continue
@@ -514,6 +581,26 @@ def _write_task_metadata(
 
 def _session_marker_path(root: Path) -> Path:
     return root / _SESSION_MARKER
+
+
+@lru_cache(maxsize=8192)
+def _marker_for_stamp(root: str, stamp: tuple[int, ...]) -> str:
+    """Cache successful reads only. Missing or unreadable markers can be restored."""
+    with open(os.path.join(root, _SESSION_MARKER), encoding="utf-8") as stream:
+        return stream.read().strip()
+
+
+def _matches_session_marker(root: str, safe_session: str) -> bool:
+    # A busy day may have thousands of slots. Stat each marker but avoid
+    # reopening every unchanged file. Always verify a match before adoption.
+    try:
+        info = os.stat(os.path.join(root, _SESSION_MARKER))
+        stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if _marker_for_stamp(root, stamp) != safe_session:
+            return False
+    except OSError:
+        return False
+    return _read_session_marker(root) == safe_session
 
 
 def _read_session_marker(root: str | Path) -> str | None:

@@ -10,8 +10,11 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
-from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -126,6 +129,10 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
             if is_credential_field(path):
                 from jiuwenswarm.common.credentials.resolver import resolve_credential_ref
 
+                # A background resolver can fill a missing secret without a file edit.
+                scope = _TURN_CONFIG.get()
+                if scope is not None:
+                    scope.cacheable = False
                 return resolve_credential_ref(value, field_path=path)
         if "${" not in value:
             return value
@@ -136,6 +143,9 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
             var_name = match.group(1)
             default = match.group(2)
             current = os.getenv(var_name)
+            dependencies = _CONFIG_ENV_READS.get()
+            if dependencies is not None:
+                dependencies[var_name] = current
             is_need_decrypt = ("api_key" in var_name.lower() or "token" in var_name.lower()) and current
             if is_need_decrypt:
                 try:
@@ -282,31 +292,30 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
 
 
 # Parsed YAML per file path, keyed on the file's identity so an edit — by this
-# process or any other — invalidates it. Only the parse is cached: reading and
-# parsing config.yaml costs ~11 ms while everything downstream of it (env
-# resolution, normalization) costs ~0.3 ms, and ``get_config`` sits on every
-# request path. Deliberately not caching past the parse keeps env var changes
-# (``load_dotenv_runtime`` runs with override=True before some reads) taking
-# effect immediately, so this needs no explicit invalidation hook.
-_YAML_PARSE_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+# process or any other — invalidates it. Only the raw parse survives a turn.
+_FileStamp = tuple[int, int, int, int, int]
+_YAML_PARSE_CACHE: dict[str, tuple[_FileStamp, dict[str, Any]]] = {}
 _YAML_PARSE_CACHE_LOCK = threading.Lock()
 
 
-def _yaml_file_stamp(filepath: Path) -> tuple[int, int] | None:
+def _yaml_file_stamp(filepath: Path) -> _FileStamp | None:
     """Return the identity a cached parse of this file is keyed on.
 
     Args:
         filepath: YAML file to stamp.
 
     Returns:
-        ``(mtime_ns, size)``, or None when the file cannot be stat'd — in which
+        File identity, size and timestamps, or None when the file cannot be stat'd — in which
         case the caller must not use or populate the cache.
     """
     try:
         stat_result = filepath.stat()
     except OSError:
         return None
-    return stat_result.st_mtime_ns, stat_result.st_size
+    return (
+        stat_result.st_dev, stat_result.st_ino, stat_result.st_size,
+        stat_result.st_mtime_ns, stat_result.st_ctime_ns,
+    )
 
 
 def _read_with_retry(
@@ -379,10 +388,89 @@ def start_config_warm_up() -> None:
     threading.Thread(target=warm_up_config, name="config-warmup", daemon=True).start()
 
 
-def get_config():
-    """读取并解析 config.yaml（锁保护 + 跨进程降级重试）。"""
+@dataclass
+class TurnConfigSnapshot:
+    """Own validated YAML until the stream closes, independent of the consuming task."""
+
+    cacheable: bool = field(default=True, init=False)
+    snapshot: tuple[Path, _FileStamp, dict[str, str | None], dict[str, Any]] | None = field(
+        default=None, init=False, repr=False,
+    )
+
+    @classmethod
+    def for_stream(cls) -> "TurnConfigSnapshot":
+        """Seed a separate stream lifetime from the current admission read."""
+        parent = _TURN_CONFIG.get()
+        child = cls()
+        if parent is not None and parent.cacheable:
+            # The snapshot is private. get_config copies its tree and checks
+            # the path, stamp and environment before applying model overrides.
+            child.snapshot = parent.snapshot
+        return child
+
+    @contextmanager
+    def bind(self) -> Iterator[None]:
+        """Bind only while advancing the stream, never across a yield."""
+        token = _TURN_CONFIG.set(self)
+        try:
+            yield
+        finally:
+            _TURN_CONFIG.reset(token)
+
+    def close(self) -> None:
+        """Revoke the snapshot even for detached tasks inheriting this context."""
+        self.cacheable = False
+        self.snapshot = None
+
+
+_TURN_CONFIG: ContextVar[TurnConfigSnapshot | None] = ContextVar("turn_config", default=None)
+_CONFIG_ENV_READS: ContextVar[dict[str, str | None] | None] = ContextVar("config_env_reads", default=None)
+
+
+@contextmanager
+def turn_config_scope() -> Iterator[None]:
+    """Share validated YAML during assembly or a stream advance, including awaited I/O."""
+    current = _TURN_CONFIG.get()
+    if current is not None and current.cacheable:
+        yield
+        return
+    with closing(TurnConfigSnapshot()) as scope, scope.bind():
+        yield
+
+
+def get_config() -> dict[str, Any]:
+    """Return a private configuration with this caller's model overrides."""
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-    config_base = _read_with_retry(get_config_file(), resolve_environment=True)
+
+    path = get_config_file()
+    scope = _TURN_CONFIG.get()
+    # Managed sandbox connectivity can change via an external context file.
+    if scope is None or not scope.cacheable or is_agentos_runtime():
+        return apply_runtime_model_config(_load_config(path))
+
+    stamp = _yaml_file_stamp(path)
+    if stamp is None:
+        return apply_runtime_model_config(_load_config(path))
+    previous = scope.snapshot
+    if previous is not None and previous[:2] == (path, stamp) and all(
+        os.getenv(key) == value for key, value in previous[2].items()
+    ):
+        return apply_runtime_model_config(deepcopy(previous[3]))
+
+    environment: dict[str, str | None] = {}
+    token = _CONFIG_ENV_READS.set(environment)
+    try:
+        config = _load_config(path)
+    finally:
+        _CONFIG_ENV_READS.reset(token)
+    if scope.cacheable:
+        scope.snapshot = (path, stamp, environment, deepcopy(config))
+    return apply_runtime_model_config(config)
+
+
+def _load_config(path: Path) -> dict[str, Any]:
+    from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+    config_base = _read_with_retry(path, resolve_environment=True)
     _normalize_config(config_base)
 
     if is_agentos_runtime():
@@ -410,7 +498,7 @@ def get_config():
         if isinstance(config_base["symphony"], dict):
             config_base["symphony"] = migrate_legacy_symphony_config(config_base["symphony"])
         load_symphony_config(config_base)
-    return apply_runtime_model_config(config_base)
+    return config_base
 
 
 def resolve_read_image_multimodal(value: Any) -> bool | None:

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import inspect
 import json
 import logging
@@ -173,6 +174,8 @@ class WorkerDispatcher:
         self._queued: list[tuple[int, AgentRequest, str]] = []
         self._tasks: dict[asyncio.Task[None], int] = {}
         self._request_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.idle_maintenance: Callable[[], None] | None = None
+        self._idle_timer: asyncio.TimerHandle | None = None
         self._state_lock = asyncio.Lock()
         self.shutdown_requested = False
         self._draining = False
@@ -488,6 +491,7 @@ class WorkerDispatcher:
         deadline = asyncio.get_running_loop().time() + timeout
         async with self._state_lock:
             self._draining = True
+            self._cancel_idle_timer()
             self.shutdown_requested = True
             for dispatch_id in list(self._startup_priorities):
                 self._release_startup_priority(dispatch_id)
@@ -512,13 +516,32 @@ class WorkerDispatcher:
                 logger.warning("[Worker] dispatch ended during shutdown: %s", exc)
         return not pending
 
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _maintain_if_idle(self) -> None:
+        self._idle_timer = None
+        if not self._draining and not self._tasks and not self._queued and self.idle_maintenance is not None:
+            self.idle_maintenance()
+
     def _spawn(self, coro: Any, generation: int) -> None:
+        self._cancel_idle_timer()
         task = asyncio.create_task(coro)
         self._tasks[task] = generation
         task.add_done_callback(self._forget_task)
 
     def _forget_task(self, task: asyncio.Task) -> None:
         self._tasks.pop(task, None)
+        if self.idle_maintenance is not None and not self._draining and not self._tasks:
+            self._cancel_idle_timer()
+            # Short gaps between sequential sessions rarely last two seconds.
+            # Near the worker's full-scan threshold, use the next quiet gap
+            # while still letting a new dispatch cancel maintenance.
+            pressure = gc.isenabled() and gc.get_threshold() == (700, 10, 100) and gc.get_count()[2] >= 90
+            delay = 0.01 if pressure else 2.0
+            self._idle_timer = asyncio.get_running_loop().call_later(delay, self._maintain_if_idle)
         if not task.cancelled() and task.exception() is not None:
             logger.error("[Worker] background dispatch failed", exc_info=task.exception())
 
@@ -573,11 +596,14 @@ class WorkerDispatcher:
                 trace_token = otel_context.attach(parent)
         try:
             beat = getattr(self, "_beat", None)
-            if beat is None:
+            activity = beat.activity(request_metadata(request, dispatch_id)) if beat is not None else nullcontext()
+            scope = nullcontext()
+            if request.req_method == ReqMethod.CHAT_SEND and self._ready:
+                from jiuwenswarm.common.config import turn_config_scope
+
+                scope = turn_config_scope()
+            with activity, scope:
                 await self._dispatch_request(request, generation, dispatch_id)
-            else:
-                with beat.activity(request_metadata(request, dispatch_id)):
-                    await self._dispatch_request(request, generation, dispatch_id)
         finally:
             if trace_token is not None:
                 otel_context.detach(trace_token)

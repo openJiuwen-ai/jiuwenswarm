@@ -554,28 +554,36 @@ def guard(session_id: str = "", project_id: str = "") -> None:
     _guard_resources(session_id, project_id)
 
 
+def checked_session_path(session_id: str) -> tuple[Path, dict]:
+    """Return the active path and lifecycle version for one admission check."""
+    session_state = state("session", session_id)
+    if session_state.get("blocked"):
+        operation = session_state.get("operation", {})
+        if operation.get("status") != "completed":
+            raise LifecycleError(
+                "OPERATION_IN_PROGRESS",
+                "session lifecycle operation in progress",
+            )
+        if session_state.get("deleted"):
+            raise LifecycleError(
+                "NOT_FOUND",
+                "session was permanently deleted",
+            )
+        raise LifecycleError(
+            "SESSION_ARCHIVED",
+            "session is archived",
+        )
+    active, archived = session_paths(session_id)
+    if archived.exists():
+        raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+    return active, session_state
+
+
 def _guard_resources(session_id: str, project_id: str) -> dict:
     """Return the checked session state for reuse under the caller's session lock."""
-    session_state = state("session", session_id) if session_id else {}
+    session_state = {}
     if session_id:
-        if session_state.get("blocked"):
-            operation = session_state.get("operation", {})
-            if operation.get("status") != "completed":
-                raise LifecycleError(
-                    "OPERATION_IN_PROGRESS",
-                    "session lifecycle operation in progress",
-                )
-            if session_state.get("deleted"):
-                raise LifecycleError(
-                    "NOT_FOUND",
-                    "session was permanently deleted",
-                )
-            raise LifecycleError(
-                "SESSION_ARCHIVED",
-                "session is archived",
-            )
-        if session_paths(session_id)[1].exists():
-            raise LifecycleError("SESSION_ARCHIVED", "session is archived")
+        _, session_state = checked_session_path(session_id)
         project_id = project_id or project_id_for(raw_metadata(session_id))
     if project_id:
         value = state("project", project_id)

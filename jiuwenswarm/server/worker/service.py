@@ -10,6 +10,7 @@ connects before loading Runtime and shuts down on its first session's EOF.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import os
 import time
@@ -74,12 +75,19 @@ def _trace_lifecycle(trace_state: dict[str, Any] | None) -> Any:
 async def serve_worker(socket_path: str, *, host: str, port: int,
                        code_identity_value: str | None = None,
                        session_source: IpcSessionSource | None = None,
+                       before_admission: Callable[[], Callable[[], None] | None] | None = None,
                        trace_state: dict[str, Any] | None = None) -> None:
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
-    signals = RuntimeSignalSink(holder, on_ready=dispatcher.mark_ready)
+
+    async def mark_ready() -> None:
+        if before_admission is not None:
+            dispatcher.idle_maintenance = before_admission()
+        await dispatcher.mark_ready()
+
+    signals = RuntimeSignalSink(holder, on_ready=mark_ready)
     server = session_source
     resident_server = None
     if server is None:

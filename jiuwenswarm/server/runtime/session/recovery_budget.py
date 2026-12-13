@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from jiuwenswarm.common.config import turn_config_scope
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayCursor, HistoryReplayError
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,8 @@ async def serialize_adapter_assembly(lock: asyncio.Lock):
         with _assemblies_lock:
             _assemblies[lock] = current
         try:
-            yield (predecessor.source if predecessor is not None else None), current
+            with turn_config_scope():
+                yield (predecessor.source if predecessor is not None else None), current
         finally:
             with _assemblies_lock:
                 del _assemblies[lock]
