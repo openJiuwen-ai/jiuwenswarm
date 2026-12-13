@@ -634,6 +634,38 @@ for (const intent of ['pause', 'cancel', 'resume']) {
   });
 }
 
+test('cold Team resume closes streams and reasoning only for the interrupted session', async (context) => {
+  const sid = 'cold-resume-interrupted';
+  const other = 'cold-resume-still-active';
+  const connection = await mountConnection(context, [sid, other]);
+  try {
+    for (const id of [sid, other]) {
+      const requestId = `request-${id}`;
+      act(() => useSessionStore.getState().setMode(id, 'team'));
+      connection.receive('chat.processing_status', {
+        session_id: id, request_id: requestId, is_processing: true, runtime_state_revision: 1,
+      });
+      teamDelta(connection, id, requestId, 'Working');
+      act(() => {
+        useChatStore.getState().startStreaming(id, `stream-${id}`);
+        useChatStore.getState().appendReasoning(id, 'Planning');
+      });
+    }
+    connection.receive('chat.interrupt_result', {
+      session_id: sid, intent: 'resume', success: true, has_active_task: false,
+      work_stopped: true, resumable: false, outcome: 'already_idle',
+    });
+    assert.equal(connection.runtime(sid).currentStreamId, null);
+    assert.equal(connection.runtime(sid).reasoningSegments.at(-1).closed, true);
+    assert.equal(connection.runtime(sid).isProcessing, false);
+    assert.ok(connection.runtime(sid).messages.every(message => !message.isStreaming));
+    assert.ok(connection.runtime(sid).interruptSettledEpoch !== null);
+    assert.equal(connection.runtime(other).currentStreamId, `stream-${other}`);
+    assert.ok(!connection.runtime(other).reasoningSegments.at(-1).closed);
+    assert.equal(connection.runtime(other).isProcessing, true);
+  } finally { await connection.dispose(); }
+});
+
 for (const queueState of ['ready', 'paused', 'switching']) {
   test(`cold Team resume preserves lost work while its queue is ${queueState}`, async (context) => {
     const sid = `cold-team-resume-queue-${queueState}`;

@@ -6248,13 +6248,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               (resultPayload.resumable === undefined && resultPayload.success === true)
             : false;
 
-        // 压缩提示兜底：后端已确认暂停/取消，若压缩行仍处于 running（SDK 的
+        // A replacement Worker can acknowledge resume without an old Team to resume.
+        const coldTeamResume =
+          isCompletedResumeResult(resultPayload) &&
+          resultPayload.work_stopped === true &&
+          resultPayload.resumable === false &&
+          useSessionStore.getState().getRuntime(sessionId)?.mode === 'team';
+
+        // 压缩提示兜底：后端已确认停止工作，若压缩行仍处于 running（SDK 的
         // cancelled/paused 终态事件未到或丢失），先收掉运行行，避免界面停在
         // "压缩中"；随后到达的终态事件会以中性文案重新呈现。
         const settleInterrupt =
           (resultPayload.intent === 'pause' && pauseWorkStopped) ||
-          (resultPayload.success && resultPayload.intent === 'cancel');
-        if (settleInterrupt && (resultPayload.intent === 'pause' || resultPayload.intent === 'cancel')) {
+          (resultPayload.success && resultPayload.intent === 'cancel') ||
+          coldTeamResume;
+        if (settleInterrupt) {
           const compressionRuntime =
             useChatStore.getState().getRuntime(sessionId)?.contextCompressionRuntime;
           if (compressionRuntime?.status === 'running') {
@@ -6325,6 +6333,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               useChatStore.getState().setPaused(sessionId, false);
               useChatStore.getState().setProcessing(sessionId, false);
               useChatStore.getState().setThinking(sessionId, false);
+              if (coldTeamResume) {
+                // Finish the old streams before the queue can start a new turn.
+                useChatStore.getState().closeReasoning(sessionId);
+                useChatStore.getState().stopStreaming(sessionId);
+                closeActiveTeamLeaderMessages(sessionId);
+                freezeTeamExecutionPresentation(sessionId, 'runtime_unavailable');
+              }
               // 已无可续跑任务：本轮（含暂停前那一段）就此终局，收敛卡在
               // in_progress 的 todo，防止右侧任务行在无后续轮次时永久旋转。
               settleTodosIfTurnEnded(sessionId, pauseSettleGuardRef.current);
