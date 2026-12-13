@@ -24,10 +24,15 @@ from jiuwenswarm.common.multimodal_store import MultimodalStore
 from jiuwenswarm.common.utils import get_config_file
 
 DESIGN_GENERATION_SLOTS = ("video_gen", "visual_gen")
-# Protocols whose native payload Design can call, including reference images.
-# OpenAI-compatible chat completions are not in this set. Add a protocol here
-# only together with the matching frontend whitelist.
+# Protocols whose payload Design can call, including reference images.
+# Video stays on vendor-native backends; image also supports OpenAI Images API
+# (/images/generations & /images/edits). Keep this aligned with the frontend
+# whitelist in designerModelConfiguration.ts.
 DESIGN_GENERATION_PROTOCOLS = frozenset({"minimax", "modelark", "dashscope", "vllm-omni"})
+DESIGN_GENERATION_SLOT_PROTOCOLS: dict[str, frozenset[str]] = {
+    "video_gen": DESIGN_GENERATION_PROTOCOLS,
+    "visual_gen": DESIGN_GENERATION_PROTOCOLS | frozenset({"openai"}),
+}
 # Flat config.set keys. The gateway already forwards config.set; these names
 # do not match the agent tool slots, so they do not rewrite that binding.
 DESIGN_GENERATION_CONFIG_KEYS = {
@@ -76,9 +81,14 @@ def _models_for(state: dict, slot: str) -> list[dict]:
     ]
 
 
-def design_generation_protocol_supported(protocol: object) -> bool:
-    """True when Design can call this generation protocol."""
-    return str(protocol or "").strip().lower() in DESIGN_GENERATION_PROTOCOLS
+def design_generation_protocol_supported(protocol: object, slot: str | None = None) -> bool:
+    """True when Design can call this generation protocol for ``slot``."""
+    allowed = (
+        DESIGN_GENERATION_SLOT_PROTOCOLS.get(slot, DESIGN_GENERATION_PROTOCOLS)
+        if slot is not None
+        else DESIGN_GENERATION_PROTOCOLS
+    )
+    return str(protocol or "").strip().lower() in allowed
 
 
 def _connection_protocol(model: dict) -> str:
@@ -91,7 +101,7 @@ def _connection_protocol(model: dict) -> str:
 def _selectable_models(state: dict, slot: str) -> list[dict]:
     return [
         model for model in _models_for(state, slot)
-        if design_generation_protocol_supported(_connection_protocol(model))
+        if design_generation_protocol_supported(_connection_protocol(model), slot)
     ]
 
 
@@ -251,7 +261,7 @@ def set_generation_selection(slot: object, model_id: object) -> dict[str, str | 
         match = next((model for model in _models_for(state, slot) if model.get("model_id") == model_id), None)
         if match is None:
             raise DesignSelectionError("That model is not available for this design generation type.")
-        if not design_generation_protocol_supported(_connection_protocol(match)):
+        if not design_generation_protocol_supported(_connection_protocol(match), slot):
             raise DesignSelectionError("That model's protocol is not supported for Design.")
         block = raw.get("design_generation")
         if not isinstance(block, dict):

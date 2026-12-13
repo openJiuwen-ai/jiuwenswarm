@@ -86,6 +86,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -95,7 +96,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 import requests
@@ -114,6 +115,8 @@ MODELARK = "modelark"
 DASHSCOPE = "dashscope"
 VLLM_OMNI = "vllm-omni"
 NATIVE_BACKENDS = (MINIMAX, MODELARK, DASHSCOPE, VLLM_OMNI)
+# Standard OpenAI Images API (/images/generations + /images/edits) for non-OpenRouter endpoints.
+OPENAI = "openai"
 # OpenRouter-style API (any non-native endpoint); Design drives it through this module.
 OPENROUTER = "openrouter"
 # Backends that also serve self-deployed endpoints: no API key or model name required.
@@ -274,6 +277,10 @@ def _host_of(api_base: str) -> str:
         return ""
 
 
+_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
+_OPENAI_HOST = re.compile(r"^api\.openai\.com$", re.IGNORECASE)
+
+
 def backend_from_protocol(protocol: str, api_base: str) -> str | None:
     """Return the vendor-native backend for a saved protocol and API URL, or None.
 
@@ -293,6 +300,27 @@ def backend_from_protocol(protocol: str, api_base: str) -> str | None:
     return None
 
 
+def image_backend_from_protocol(protocol: str, api_base: str) -> str | None:
+    """Return the image-generation backend for a saved protocol and API URL, or None.
+
+    Extends ``backend_from_protocol`` with the standard OpenAI Images API backend
+    (``/images/generations`` and ``/images/edits``) when ``protocol == "openai"``
+    or the host is ``api.openai.com``, while keeping OpenRouter endpoints
+    (``openrouter.ai``) on the OpenRouter chat-completions path even for
+    ``openai/*`` models whose family prefix is ``"openai"``.
+    """
+    native = backend_from_protocol(protocol, api_base)
+    if native is not None:
+        return native
+    saved = (protocol or "").strip().lower()
+    host = _host_of(api_base)
+    if saved == OPENROUTER or _OPENROUTER_HOST.search(host):
+        return None
+    if saved == OPENAI or _OPENAI_HOST.fullmatch(host):
+        return OPENAI
+    return None
+
+
 def detect_backend(protocol_env: str, api_base: str) -> str | None:
     """Return the vendor-native backend for the configured slot, or None.
 
@@ -301,6 +329,11 @@ def detect_backend(protocol_env: str, api_base: str) -> str | None:
     vendor's hosts.
     """
     return backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
+
+
+def detect_image_backend(protocol_env: str, api_base: str) -> str | None:
+    """Return the image-generation backend for the configured slot, or None."""
+    return image_backend_from_protocol(os.environ.get(protocol_env, ""), api_base)
 
 
 async def generate_image(
@@ -319,6 +352,8 @@ async def generate_image(
         return await _dashscope_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == VLLM_OMNI:
         return await _vllm_omni_generate_image(target, prompt, aspect_ratio, save_dir, opts)
+    if target.backend == OPENAI:
+        return await _openai_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     if target.backend == OPENROUTER:
         return await _openrouter_generate_image(target, prompt, aspect_ratio, save_dir, opts)
     return f"[ERROR]: unknown generation backend: {target.backend!r}"
@@ -1754,3 +1789,198 @@ async def _openrouter_check_video(target: GenerationTarget, task_id: str, save_d
             return await _openrouter_finish(_OpenRouterJob(client, base, headers, task_id), job, save_dir)
     except (httpx.HTTPError, ssl.SSLError) as exc:
         return f"[ERROR]: checking OpenRouter video job {task_id} failed: {exc!r}"
+
+
+# --------------------------------------------------------------------------- #
+# OpenAI Images API (/images/generations + /images/edits)
+# --------------------------------------------------------------------------- #
+
+_OPENAI_IMAGE_TIMEOUT = 600
+_OPENAI_MAX_REFERENCE_IMAGES = 16
+_GPT_IMAGE_SIZES = frozenset({"1024x1024", "1536x1024", "1024x1536"})
+_MIME_BY_EXT = {"png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
+
+
+def _is_gpt_image_model(model: str) -> bool:
+    return "gpt-image" in (model or "").strip().lower()
+
+
+def _orientation(size: str | None, aspect_ratio: str) -> str:
+    parsed = parse_size(size)
+    if parsed is not None:
+        width, height = parsed
+        if width > height:
+            return "landscape"
+        if height > width:
+            return "portrait"
+        return "square"
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*", aspect_ratio or "")
+    if match:
+        rw, rh = float(match.group(1)), float(match.group(2))
+        if rw > rh:
+            return "landscape"
+        if rh > rw:
+            return "portrait"
+    return "square"
+
+
+def _openai_image_size(model: str, size: str | None, aspect_ratio: str) -> str:
+    raw = str(size or "").strip().lower()
+    if raw == "auto":
+        return "auto"
+    parsed = parse_size(size)
+    explicit = f"{parsed[0]}x{parsed[1]}" if parsed is not None else None
+    orient = _orientation(size, aspect_ratio)
+    if _is_gpt_image_model(model):
+        if explicit in _GPT_IMAGE_SIZES:
+            return explicit
+        return {"landscape": "1536x1024", "portrait": "1024x1536", "square": "1024x1024"}[orient]
+    if explicit:
+        return explicit
+    model_l = (model or "").strip().lower()
+    if "dall-e-3" in model_l:
+        return {"landscape": "1792x1024", "portrait": "1024x1792", "square": "1024x1024"}[orient]
+    if "dall-e-2" in model_l:
+        return "1024x1024"
+    return {"landscape": "1536x1024", "portrait": "1024x1536", "square": "1024x1024"}[orient]
+
+
+def _openai_error_detail(resp: httpx.Response, payload: Any) -> str:
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message") or err.get("code") or err
+            return f"{resp.status_code} {msg}"
+        if err:
+            return f"{resp.status_code} {err}"
+    return f"{resp.status_code} {resp.text[:300]}"
+
+
+def _openai_local_path(uri: str) -> Path | None:
+    if uri.startswith("file:"):
+        local = unquote(urlsplit(uri).path)
+        if len(local) >= 3 and local[0] == "/" and local[2] == ":":
+            local = local[1:]
+        candidate = Path(local)
+    else:
+        candidate = Path(uri).expanduser()
+    return candidate.resolve() if candidate.is_file() else None
+
+
+async def _openai_upload_from_uri(
+    client: httpx.AsyncClient, uri: str, index: int
+) -> tuple[str, bytes, str] | None:
+    value = str(uri or "").strip()
+    if not value:
+        return None
+    raw: bytes | None = None
+    mime_hint = ""
+    if value.startswith("data:"):
+        header, _, b64_payload = value.partition(",")
+        mime_hint = header[len("data:"):].split(";")[0].strip().lower()
+        try:
+            raw = base64.b64decode(b64_payload)
+        except ValueError:
+            return None
+    elif value.startswith(("http://", "https://")):
+        download = await client.get(value, follow_redirects=True, timeout=120)
+        if download.status_code != 200 or not download.content:
+            return None
+        raw = download.content
+        mime_hint = (download.headers.get("content-type") or "").split(";")[0].strip().lower()
+    else:
+        local = _openai_local_path(value)
+        if local is None:
+            return None
+        try:
+            raw = local.read_bytes()
+        except OSError:
+            return None
+        mime_hint = (mimetypes.guess_type(str(local))[0] or "").lower()
+    if not raw:
+        return None
+    ext = _image_extension(raw)
+    if ext == "jpg" and "png" in mime_hint:
+        ext = "png"
+    elif ext == "jpg" and "webp" in mime_hint:
+        ext = "webp"
+    return (f"reference_{index}.{ext}", raw, _MIME_BY_EXT[ext])
+
+
+async def _openai_generate_image(
+    target: GenerationTarget, prompt: str, aspect_ratio: str, save_dir: str | None, options: ImageOptions
+) -> str:
+    base = target.api_base.strip().rstrip("/")
+    headers = {"Authorization": f"Bearer {target.api_key}", "Accept": "application/json"}
+    resolved_size = _openai_image_size(target.model, options.size, aspect_ratio)
+    refs = list(options.reference_image_uris[:_OPENAI_MAX_REFERENCE_IMAGES])
+    try:
+        async with httpx.AsyncClient(timeout=_OPENAI_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
+            if refs:
+                uploads: list[tuple[str, bytes, str]] = []
+                for idx, uri in enumerate(refs):
+                    loaded = await _openai_upload_from_uri(client, uri, idx)
+                    if loaded is not None:
+                        uploads.append(loaded)
+                if not uploads:
+                    return "[ERROR]: OpenAI image edit failed: reference images were provided but none could be read."
+                field_name = "image" if len(uploads) == 1 else "image[]"
+                form_data: dict[str, str] = {"model": target.model, "prompt": prompt, "n": "1"}
+                if resolved_size:
+                    form_data["size"] = resolved_size
+                files = [(field_name, upload) for upload in uploads]
+                logger.info(
+                    "[generate_visual] OpenAI edit model=%s size=%s refs=%d",
+                    target.model, resolved_size, len(uploads),
+                )
+                resp = await client.post(f"{base}/images/edits", headers=headers, data=form_data, files=files)
+            else:
+                body: dict[str, Any] = {"model": target.model, "prompt": prompt, "n": 1}
+                if resolved_size:
+                    body["size"] = resolved_size
+                logger.info(
+                    "[generate_visual] OpenAI create model=%s size=%s",
+                    target.model, resolved_size,
+                )
+                resp = await client.post(f"{base}/images/generations", headers=headers, json=body)
+
+            try:
+                payload = resp.json()
+            except ValueError:
+                return (
+                    "[ERROR]: OpenAI image generation returned a non-JSON response: "
+                    f"{resp.status_code} {resp.text[:300]}"
+                )
+            if resp.status_code != 200 or (isinstance(payload, dict) and payload.get("error")):
+                return f"[ERROR]: OpenAI image generation failed: {_openai_error_detail(resp, payload)}"
+
+            items = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(items, list) or not items:
+                return f"[ERROR]: OpenAI returned no images. Response: {str(payload)[:300]}"
+
+            saved: list[str] = []
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                if item.get("b64_json"):
+                    raw = base64.b64decode(item["b64_json"])
+                elif item.get("url"):
+                    download = await client.get(str(item["url"]), follow_redirects=True, timeout=120)
+                    if download.status_code != 200:
+                        return (
+                            "[ERROR]: OpenAI image was generated but downloading it failed: "
+                            f"{download.status_code}"
+                        )
+                    raw = download.content
+                else:
+                    continue
+                dest = _save_path(save_dir, "generated_images", _image_filename(index, raw))
+                dest.write_bytes(raw)
+                saved.append(str(dest))
+    except (httpx.HTTPError, ssl.SSLError) as exc:
+        return f"[ERROR]: OpenAI image generation request failed: {exc!r}"
+    except (OSError, ValueError) as exc:
+        return f"[ERROR]: failed to save OpenAI image: {exc!r}"
+    if not saved:
+        return f"[ERROR]: OpenAI returned no images. Response: {str(payload)[:300]}"
+    return "Image generated successfully!\nSaved to: " + ", ".join(saved)

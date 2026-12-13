@@ -1081,3 +1081,65 @@ async def test_openrouter_silent_clip_audio_rejection_is_not_retried(monkeypatch
     result = await gt.submit_video(_OR_VIDEO_TARGET, gt.VideoRequest("p", "16:9", "720p", 5), str(tmp_path))
     assert result.startswith("[ERROR]: video job job-1 ended with status failed")
     assert len(submitted) == 1
+
+
+# --------------------------------------------------------------------------- #
+# OpenAI Images API (/images/generations + /images/edits)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize(
+    "protocol,base,expected",
+    [
+        ("openai", "https://az.gptplus5.com/v1", "openai"),
+        ("", "https://api.openai.com/v1", "openai"),
+        ("openai", "https://openrouter.ai/api/v1", None),
+        ("google", "https://az.gptplus5.com/v1", None),
+        ("dashscope", "https://az.gptplus5.com/v1", "dashscope"),
+    ],
+)
+def test_image_backend_from_protocol(protocol, base, expected):
+    assert gt.image_backend_from_protocol(protocol, base) == expected
+
+
+@pytest.mark.asyncio
+async def test_openai_image_generations_and_edits(monkeypatch, tmp_path):
+    seen = _patch_client(
+        monkeypatch,
+        lambda req: (
+            httpx.Response(200, content=_PNG)
+            if req.method == "GET"
+            else httpx.Response(
+                200,
+                json={"data": [{"b64_json": base64.b64encode(_PNG).decode()}]},
+            )
+            if req.url.path.endswith("/images/generations")
+            else httpx.Response(200, json={"data": [{"url": "https://cdn.example/edited.png"}]})
+        ),
+    )
+    target = gt.GenerationTarget(gt.OPENAI, "sk-proxy", "https://az.gptplus5.com/v1", "gpt-image-2")
+
+    gen_result = await gt.generate_image(target, "a fox", "16:9", str(tmp_path), gt.ImageOptions(size="1424x800"))
+    assert _saved_path(gen_result).read_bytes() == _PNG
+    assert str(seen[0].url) == "https://az.gptplus5.com/v1/images/generations"
+    gen_body = _body(seen[0])
+    assert gen_body == {"model": "gpt-image-2", "prompt": "a fox", "n": 1, "size": "1536x1024"}
+    assert "response_format" not in gen_body
+
+    ref_a = tmp_path / "a.png"
+    ref_b = tmp_path / "b.png"
+    ref_a.write_bytes(_PNG)
+    ref_b.write_bytes(_PNG)
+    edit_result = await gt.generate_image(
+        target,
+        "merge them",
+        "9:16",
+        str(tmp_path),
+        gt.ImageOptions(size="800x1424", reference_image_uris=(str(ref_a), str(ref_b))),
+    )
+    assert _saved_path(edit_result).read_bytes() == _PNG
+    assert str(seen[1].url) == "https://az.gptplus5.com/v1/images/edits"
+    raw_edit = seen[1].content
+    assert b'name="image[]"' in raw_edit
+    assert b"1024x1536" in raw_edit
+    assert b"response_format" not in raw_edit
+
