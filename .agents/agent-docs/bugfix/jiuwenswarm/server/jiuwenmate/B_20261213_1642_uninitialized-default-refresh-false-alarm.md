@@ -3,7 +3,7 @@ id: B_20261213_1642_uninitialized-default-refresh-false-alarm
 title: 个人设置页误报“模型后台刷新失败”：未发布的默认员工被当成刷新失败
 type: B
 author: xiaozou-second
-author_email: 299442423+xiaozou-second@users.noreply.github.com
+author_email: 2952910189@qq.com
 designs: []
 design_note: 小范围实现修复，无独立 D；直接以 server/jiuwenmate/docs/specs/S_03 的刷新状态契约修正“跳过 vs 失败”的判定。
 modules:

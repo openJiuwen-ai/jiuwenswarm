@@ -3,7 +3,7 @@ id: B_20261213_1642_login-model-context-window-gateway-sync
 title: 免费模型自定义上下文窗口保存不生效：设置写进 AgentServer 配置，Gateway 读的是另一份
 type: B
 author: xiaozou-second
-author_email: 299442423+xiaozou-second@users.noreply.github.com
+author_email: 2952910189@qq.com
 designs: []
 design_note: 小范围实现修复，无独立 D；依据 server/jiuwenmate/docs/specs/S_03（模型保存与刷新）与 S_04（登录模型选择名）的现有契约，登录模型窗口的读写分工本身未单独设计。
 modules:
