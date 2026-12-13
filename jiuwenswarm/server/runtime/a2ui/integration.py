@@ -73,14 +73,11 @@ def build_user_prompt_if_a2ui_event(
     Returns ``None`` when the payload is not an A2UI client event or when A2UI is
     disabled, allowing the normal user prompt builder to continue unchanged.
     """
-    if not is_a2ui_channel(channel):
+    if not is_a2ui_channel(channel) or not isinstance(content, dict) or content.get("type") != "a2ui.client_event":
         return None
 
     a2ui_config = _get_runtime_a2ui_config()
     if not a2ui_config.enabled:
-        return None
-
-    if not isinstance(content, dict) or content.get("type") != "a2ui.client_event":
         return None
 
     return _build_a2ui_client_event_prompt(content, channel, language)
@@ -97,6 +94,10 @@ async def finalize_assistant_response_if_a2ui(
 ) -> str:
     """Validate/repair assistant A2UI content while keeping host modules generic."""
     if not is_a2ui_channel(channel):
+        return content
+    from jiuwenswarm.server.runtime.a2ui.runtime.finalizer import should_finalize_a2ui_content
+
+    if not should_finalize_a2ui_content(content):
         return content
 
     try:

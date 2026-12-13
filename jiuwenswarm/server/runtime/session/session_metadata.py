@@ -2303,6 +2303,20 @@ async def get_session_metadata_async(
     )
 
 
+def get_attach_metadata(session_id: str) -> dict[str, Any]:
+    """Check lifecycle and project ownership against one current metadata read."""
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    with lifecycle.resource_lock("session", session_id):
+        path, version = lifecycle.checked_session_path(session_id)
+        if not path.is_dir():
+            return {}
+        metadata = _read_metadata(session_id, lifecycle_state=version, archived=False)
+        if metadata:
+            lifecycle.guard(project_id=lifecycle.project_id_for(metadata))
+        return metadata
+
+
 def get_session_metadata(
     session_id: str,
     cache_bust: bool = False,

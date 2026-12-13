@@ -1334,7 +1334,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     initialization.exception()
                 raise
         if not eval_mode:
-            await self._prepare_coding_project_memory()
+            await self._prepare_coding_project_memory(config_base)
 
         # 修正 .agent_history 写入路径：openjiuwen 文件工具默认将
         # .agent_history 写到 Workspace.root_path（即项目目录），
@@ -3067,12 +3067,19 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         await super()._prepare_speculative_rails(session_id, mode, project_dir)
         if not project_dir:
             return
-        for rail in (self._agent_md_prompt_rail, self._project_memory_rail):
-            if rail is not None:
-                try:
-                    await asyncio.to_thread(rail.preload_project, project_dir)
-                except (OSError, ValueError):
-                    logger.debug("Optional project Rail prewarm failed: session_id=%s", session_id, exc_info=True)
+
+        async def preload(rail: Any) -> None:
+            try:
+                await run_history_io(rail.preload_project, project_dir)
+            except (OSError, ValueError):
+                logger.debug("Optional project Rail prewarm failed: session_id=%s", session_id, exc_info=True)
+
+        # Only independent file discovery overlaps. SDK init, tool publication
+        # and plugin transitions retain their original priority order.
+        async with asyncio.TaskGroup() as group:
+            for rail in (self._agent_md_prompt_rail, self._project_memory_rail):
+                if rail is not None:
+                    group.create_task(preload(rail))
         if not is_eval_mode():
             try:
                 await self._sync_code_graph(self._active_code_config(), workspace=project_dir)
@@ -3218,45 +3225,53 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     "[JiuwenSwarmCodeAdapter] permission_rail.set_trusted_dirs failed",
                     exc_info=True,
                 )
-        await self._publish_runtime_state(
-            mode=runtime_config.mode,
-            language=output_language,
-            channel=resolved_channel,
-            session_id=runtime_config.session_id,
-            project_dir=runtime_config.project_dir
-            or project_workspace
-            or self._project_dir
-            or self._workspace_dir,
+        # The runtime prompt reads Git state only after rail and tool setup.
+        # Overlap its I/O with those updates, preserving their order and
+        # joining the write on failure or cancellation as well as success.
+        state_write = asyncio.create_task(
+            self._publish_runtime_state(
+                mode=runtime_config.mode,
+                language=output_language,
+                channel=resolved_channel,
+                session_id=runtime_config.session_id,
+                project_dir=runtime_config.project_dir
+                or project_workspace
+                or self._project_dir
+                or self._workspace_dir,
+            ),
+            name=f"code-runtime-state-{runtime_config.session_id}",
         )
+        try:
+            # ProjectMemoryRail 语言同步 + trusted_dirs 注入
+            if self._project_memory_rail is not None:
+                self._project_memory_rail.set_workspace_path(project_workspace)
+                self._project_memory_rail.set_language(resolved_language)
+                # trusted_dirs 来自 CLI 端的 trusted_dirs / workspace-dir，
+                # 包含用户项目目录（即 /init 写 JIUWENSWARM.md 的目录）
+                if runtime_config.trusted_dirs:
+                    self._project_memory_rail.set_additional_directories(
+                        runtime_config.trusted_dirs,
+                    )
 
-        # ProjectMemoryRail 语言同步 + trusted_dirs 注入
-        if self._project_memory_rail is not None:
-            self._project_memory_rail.set_workspace_path(project_workspace)
-            self._project_memory_rail.set_language(resolved_language)
-            # trusted_dirs 来自 CLI 端的 trusted_dirs / workspace-dir，
-            # 包含用户项目目录（即 /init 写 JIUWENSWARM.md 的目录）
-            if runtime_config.trusted_dirs:
-                self._project_memory_rail.set_additional_directories(
-                    runtime_config.trusted_dirs,
-                )
+            code_agent_rail = getattr(self, "_code_agent_rail", None)
+            if code_agent_rail is not None:
+                code_agent_rail.set_workspace_dir(project_workspace)
 
-        code_agent_rail = getattr(self, "_code_agent_rail", None)
-        if code_agent_rail is not None:
-            code_agent_rail.set_workspace_dir(project_workspace)
-
-        self._memory_project_dir = runtime_config.project_dir or self._project_dir
-        # code 模式始终走 _update_rails_for_mode 的 code 逻辑
-        await self._update_rails_for_mode(runtime_config.mode, config_base=config_base)
-        if self._project_memory_rail is not None:
-            self._project_memory_rail.set_workspace_path(project_workspace)
-        await self._set_user_interaction_enabled(runtime_config.supports_user_interaction)
-        await self._update_tools_for_mode(runtime_config.mode, runtime_config.session_id, runtime_config.request_id)
-        await self._update_session_tools(
-            runtime_config.session_id,
-            runtime_config.request_id,
-            channel_id=runtime_config.channel_id,
-            config_base=config_base,
-        )
+            self._memory_project_dir = runtime_config.project_dir or self._project_dir
+            # code 模式始终走 _update_rails_for_mode 的 code 逻辑
+            await self._update_rails_for_mode(runtime_config.mode, config_base=config_base)
+            if self._project_memory_rail is not None:
+                self._project_memory_rail.set_workspace_path(project_workspace)
+            await self._set_user_interaction_enabled(runtime_config.supports_user_interaction)
+            await self._update_tools_for_mode(runtime_config.mode, runtime_config.session_id, runtime_config.request_id)
+            await self._update_session_tools(
+                runtime_config.session_id,
+                runtime_config.request_id,
+                channel_id=runtime_config.channel_id,
+                config_base=config_base,
+            )
+        finally:
+            await state_write
         self._refresh_acp_runtime_tools(
             runtime_config.session_id,
             runtime_config.request_id,

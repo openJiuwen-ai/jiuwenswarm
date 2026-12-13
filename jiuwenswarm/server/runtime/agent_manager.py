@@ -1299,6 +1299,9 @@ class AgentManager:
             f"{channel_key}_{int(time.time() * 1000):x}_"
             f"{uuid.uuid4().hex[:12]}"
         )
+        from jiuwenswarm.common.projectless_workspace import note_new_session
+
+        note_new_session(session_id)
         logger.info(
             "[AgentManager] session id allocated: channel_id=%s session_id=%s",
             channel_key,

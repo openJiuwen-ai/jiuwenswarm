@@ -5,9 +5,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
+from types import FunctionType, MethodType
 from typing import Any, Literal
 
+from openjiuwen.core.foundation.tool.utils.callable_schema_extractor import CallableSchemaExtractor
+from openjiuwen.core.sys_operation import base as sysop_base
 from openjiuwen.core.sys_operation import (
     LocalWorkConfig,
     OperationMode,
@@ -36,6 +41,64 @@ from jiuwenswarm.common.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_BUILTIN_OPERATION_MODULES = frozenset(
+    f"openjiuwen.core.sys_operation.{backend}.{kind}_operation"
+    for backend in ("local", "sandbox")
+    for kind in ("fs", "shell", "code")
+)
+
+
+def _builtin_method(method: Any) -> FunctionType | None:
+    if not isinstance(method, MethodType):
+        return None
+    function = method.__func__
+    owner = type(method.__self__)
+    if (
+        owner.__module__ in _BUILTIN_OPERATION_MODULES
+        and isinstance(function, FunctionType)
+        and function.__module__ == owner.__module__
+        and vars(owner).get(function.__name__) is function
+    ):
+        return function
+    return None
+
+
+@lru_cache(maxsize=128)
+def _builtin_schema(function: FunctionType) -> dict[str, Any]:
+    # Core skips self when inspecting an unbound function. Never retain the
+    # bound operation, which owns the session's workspace or sandbox config.
+    return CallableSchemaExtractor.generate_schema(function)
+
+
+@lru_cache(maxsize=128)
+def _builtin_description(function: FunctionType) -> str:
+    return CallableSchemaExtractor.extract_function_description(function)
+
+
+class _OperationSchemaExtractor(CallableSchemaExtractor):
+    """Reuse reflection results only for Core's fixed operation methods."""
+
+    @classmethod
+    def generate_schema(cls, callable_obj: Any) -> dict[str, Any]:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return deepcopy(_builtin_schema(function))
+        return super().generate_schema(callable_obj)
+
+    @staticmethod
+    def extract_function_description(callable_obj: Any) -> str:
+        function = _builtin_method(callable_obj)
+        if function is not None:
+            return _builtin_description(function)
+        return CallableSchemaExtractor.extract_function_description(callable_obj)
+
+
+# Scope the compatibility hook to BaseOperation's module. Leave the shared
+# tool extractor, custom adapters and Runner registration lifecycle intact.
+if getattr(sysop_base, "CallableSchemaExtractor", None) is CallableSchemaExtractor:
+    sysop_base.CallableSchemaExtractor = _OperationSchemaExtractor
 
 
 PreserveFileSharingMode = Literal["mount"]

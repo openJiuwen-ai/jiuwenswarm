@@ -22,7 +22,7 @@ import time
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
@@ -1576,12 +1576,40 @@ class _StableGitFacts:
 
 _STABLE_GIT_FACTS: dict[str, _StableGitFacts] = {}
 _STABLE_GIT_FACTS_LOCK = threading.Lock()
-# Cache ceiling: ``project_dir`` is per-session (the session workspace), so the
-# key space grows with sessions and an unbounded dict leaks one entry per
-# session forever (issue#5240 residual hunt: +100 entries / 2min ≈ 1MB/h).
-# FIFO-evict the oldest insert at the cap; a miss only costs re-running the
-# six cached git subprocesses, never correctness.
+_GIT_PROBES: dict[str, Future[_StableGitFacts]] = {}
 _STABLE_GIT_FACTS_MAX = 1024
+_RUNTIME_STATE_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
+def _git_facts_once(key: str, probe: Callable[[], _StableGitFacts]) -> _StableGitFacts:
+    """Join an in-flight probe without holding the lock over Git I/O."""
+    with _STABLE_GIT_FACTS_LOCK:
+        cached = _STABLE_GIT_FACTS.get(key)
+        if cached is not None:
+            return cached
+        pending = _GIT_PROBES.get(key)
+        if pending is None:
+            pending = Future()
+            _GIT_PROBES[key] = pending
+            leader = True
+        else:
+            leader = False
+    if not leader:
+        return pending.result()
+    try:
+        facts = probe()
+        with _STABLE_GIT_FACTS_LOCK:
+            if len(_STABLE_GIT_FACTS) >= _STABLE_GIT_FACTS_MAX:
+                _STABLE_GIT_FACTS.pop(next(iter(_STABLE_GIT_FACTS)))
+            _STABLE_GIT_FACTS[key] = facts
+        pending.set_result(facts)
+        return facts
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _STABLE_GIT_FACTS_LOCK:
+            del _GIT_PROBES[key]
 
 
 def _resolve_stable_git_facts(
@@ -1589,61 +1617,29 @@ def _resolve_stable_git_facts(
     project_dir: str,
     run_git: Callable[[list[str]], str],
 ) -> _StableGitFacts:
-    """Resolve the per-project git facts once and reuse them afterwards.
+    """Share stable facts across directories in one checkout, never across worktrees."""
+    def discover() -> _StableGitFacts:
+        probe = run_git(["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"])
+        inside, _, git_dir = probe.partition("\n")
+        if inside != "true":
+            return _StableGitFacts(False, "", "", "")
+        git_dir = git_dir or run_git(["rev-parse", "--absolute-git-dir"])
 
-    ``_write_runtime_state`` runs on every turn and used to spawn up to nine git
-    subprocesses each time. Six of them answered questions whose answers cannot
-    change while a conversation is in progress — whether the directory is a repo,
-    who the committer is, and which of the four candidate names the main branch
-    goes by — so they are resolved once per project directory. Branch, status and
-    recent commits stay live, because those are exactly what changes while the
-    user works.
+        def checkout() -> _StableGitFacts:
+            candidates = ("origin/main", "origin/master", "main", "master")
+            prefixes = ("refs/heads/", "refs/remotes/", "refs/tags/")
+            names = [prefix + name for name in candidates for prefix in prefixes]
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="git-config") as pool:
+                user = pool.submit(run_git, ["config", "user.name"])
+                refs = set(run_git(["for-each-ref", "--format=%(refname)", *names]).splitlines())
+            branch = next((name for name in candidates if any(p + name in refs for p in prefixes)), "")
+            return _StableGitFacts(True, user.result(), branch, str(Path(git_dir) / "HEAD") if git_dir else "")
 
-    Args:
-        git_bin: Resolved git executable, part of the cache key so a toolchain
-            switch is not served a stale answer.
-        project_dir: Directory the git commands run in.
-        run_git: Callable running git in ``project_dir`` and returning stripped
-            stdout, or an empty string on failure.
-
-    Returns:
-        The cached facts for this project directory.
-    """
-    cache_key = f"{git_bin}\0{project_dir}"
-    with _STABLE_GIT_FACTS_LOCK:
-        cached = _STABLE_GIT_FACTS.get(cache_key)
-    if cached is not None:
-        return cached
-
-    # Both answers refer to the same checkout, including linked worktrees.
-    probe = run_git(["rev-parse", "--is-inside-work-tree", "--absolute-git-dir"])
-    inside, _, git_dir = probe.partition("\n")
-    is_repo = inside == "true"
-    user_name = ""
-    main_branch = ""
-    head_file = ""
-    if is_repo:
-        user_name = run_git(["config", "user.name"])
-        for candidate in ("origin/main", "origin/master", "main", "master"):
-            if run_git(["rev-parse", "--verify", "--quiet", candidate]):
-                main_branch = candidate
-                break
         if not git_dir:
-            git_dir = run_git(["rev-parse", "--absolute-git-dir"])
-        if git_dir:
-            head_file = str(Path(git_dir) / "HEAD")
+            return checkout()
+        return _git_facts_once(f"checkout\0{git_bin}\0{git_dir}", checkout)
 
-    facts = _StableGitFacts(
-        is_repo=is_repo,
-        user_name=user_name,
-        main_branch=main_branch,
-        head_file=head_file,
-    )
-    with _STABLE_GIT_FACTS_LOCK:
-        if len(_STABLE_GIT_FACTS) >= _STABLE_GIT_FACTS_MAX:
-            _STABLE_GIT_FACTS.pop(next(iter(_STABLE_GIT_FACTS)), None)
-        _STABLE_GIT_FACTS[cache_key] = facts
-    return facts
+    return _git_facts_once(f"project\0{git_bin}\0{project_dir}", discover)
 
 
 @dataclass
@@ -6415,14 +6411,11 @@ class JiuWenSwarmDeepAdapter:
             if isinstance(getattr(self, "_config_base_cache", None), dict)
             else None
         )
-        if config_base is not None:
-            raw = config_base.get("preferred_language")
-            if isinstance(raw, str):
-                lang = raw.strip().lower()
-                if lang in {"zh", "en"}:
-                    return lang
+        if config_base is None:
+            return resolve_preferred_language()
+        from jiuwenswarm.common.i18n import try_normalize_preferred_language
 
-        return resolve_preferred_language()
+        return try_normalize_preferred_language(config_base.get("preferred_language")) or "en"
 
     def _resolve_runtime_language(self) -> str:
         """Resolve normalized runtime language shared by rails and tools."""
@@ -6628,8 +6621,9 @@ class JiuWenSwarmDeepAdapter:
             }
             path = get_runtime_state_path(session_id)
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(state, f, allow_unicode=True, sort_keys=False)
+            # Serialize before opening the file so a dumper failure cannot truncate it.
+            payload = yaml.dump(state, Dumper=_RUNTIME_STATE_DUMPER, allow_unicode=True, sort_keys=False)
+            path.write_text(payload, encoding="utf-8")
         except Exception as exc:
             logger.debug("[JiuWenSwarmDeepAdapter] write runtime_state failed: %s", exc)
 
@@ -6708,8 +6702,13 @@ class JiuWenSwarmDeepAdapter:
                 "[JiuWenSwarmDeepAdapter] mcp credential sync skipped: %s", exc,
             )
             return False
+        connected = list_connected_mcps()
+        if not connected:
+            # Avoid creating/checking the credential directory under the
+            # build registry lock when there are no tokens to inject.
+            return True
         store = CredentialStore()
-        for rec in list_connected_mcps():
+        for rec in connected:
             n = str(rec.get("name", "")).strip()
             if not n:
                 continue

@@ -2433,9 +2433,8 @@ class JiuWenSwarm:
         cross_session_turn = isinstance(
             params.get(SESSION_MESSAGE_INTERNAL_KEY), dict
         )
-        if not cross_session_turn and not (
-            params.get("team") or is_team_runtime_mode(_dbg_mode_s)
-        ):
+        team_turn = params.get("team") or is_team_runtime_mode(_dbg_mode_s)
+        if not cross_session_turn and not team_turn:
             if isinstance(query, str):
                 from jiuwenswarm.server.runtime.debug_trace.directives import (
                     strip_debug_directive,
@@ -2587,6 +2586,9 @@ class JiuWenSwarm:
         skip_a2ui = bool(
             request.metadata and request.metadata.get("skip_a2ui") is True
         )
+        if is_eval_mode() and isinstance(query, str) and not team_turn:
+            # Unattended text turns do not consume interactive UI prompts.
+            skip_a2ui = True
         if skip_a2ui:
             inputs["skip_a2ui"] = True
 
@@ -5026,17 +5028,21 @@ class JiuWenSwarm:
             framework_language_from_params,
         )
 
-        # 先预取语言；流式路径不把 ContextVar token 留过 yield（关流可能在另一 Task）。
-        async with bind_preferred_language(request) as preferred_lang:
-            preferred_user_id = current_preferred_language_user_id()
-            framework_lang = framework_language_from_params(
-                request.params, preferred_lang
-            )
+        from jiuwenswarm.common.config import TurnConfigSnapshot
 
+        # Keep language prefetch in the first input snapshot. No ContextVar
+        # token may survive a yield since a different task can close us.
+        framework_lang = None
+        preferred_user_id = None
+        snapshot = TurnConfigSnapshot.for_stream()
         stream = self._process_message_stream(request)
         try:
             while True:
-                with bind_request_subject(request.metadata):
+                with bind_request_subject(request.metadata), snapshot.bind():
+                    if framework_lang is None:
+                        async with bind_preferred_language(request) as preferred_lang:
+                            preferred_user_id = current_preferred_language_user_id()
+                            framework_lang = framework_language_from_params(request.params, preferred_lang)
                     with bind_preferred_language_memo(
                         user_id=preferred_user_id,
                         language=framework_lang,
@@ -5047,6 +5053,7 @@ class JiuWenSwarm:
                             return
                 yield chunk
         finally:
+            snapshot.close()
             await stream.aclose()
 
     async def _process_message_stream(

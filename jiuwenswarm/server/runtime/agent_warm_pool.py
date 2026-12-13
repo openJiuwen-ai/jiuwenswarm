@@ -234,7 +234,11 @@ class AgentWarmPool:
     @staticmethod
     def _new_session_id(channel_id: str) -> str:
         prefix = str(channel_id or "default").strip() or "default"
-        return f"{prefix}_{int(time.time() * 1000):x}_{secrets.token_hex(6)}"
+        from jiuwenswarm.common.projectless_workspace import note_new_session
+
+        session_id = f"{prefix}_{int(time.time() * 1000):x}_{secrets.token_hex(6)}"
+        note_new_session(session_id)
+        return session_id
 
     def _marker_path(self, session_id: str) -> Path:
         return self._marker_dir / f"{session_id}.json"
