@@ -551,16 +551,21 @@ def projection(
 
 
 def guard(session_id: str = "", project_id: str = "") -> None:
+    _guard_resources(session_id, project_id)
+
+
+def _guard_resources(session_id: str, project_id: str) -> dict:
+    """Return the checked session state for reuse under the caller's session lock."""
+    session_state = state("session", session_id) if session_id else {}
     if session_id:
-        value = state("session", session_id)
-        if value.get("blocked"):
-            operation = value.get("operation", {})
+        if session_state.get("blocked"):
+            operation = session_state.get("operation", {})
             if operation.get("status") != "completed":
                 raise LifecycleError(
                     "OPERATION_IN_PROGRESS",
                     "session lifecycle operation in progress",
                 )
-            if value.get("deleted"):
+            if session_state.get("deleted"):
                 raise LifecycleError(
                     "NOT_FOUND",
                     "session was permanently deleted",
@@ -581,6 +586,7 @@ def guard(session_id: str = "", project_id: str = "") -> None:
                     "project lifecycle operation in progress",
                 )
             raise LifecycleError("NOT_FOUND", "project was permanently deleted")
+    return session_state
 
 
 def fence_writes(kind: str, resource_id: str) -> None:
@@ -719,7 +725,11 @@ def runtime_owner_alive(owner: dict) -> bool:
 
 def assert_runtime_owner(session_id: str) -> None:
     """Never move files while another live process owns untracked writers."""
-    owner = state("session", session_id).get("runtime_owner")
+    _check_runtime_owner(state("session", session_id))
+
+
+def _check_runtime_owner(session_state: dict) -> None:
+    owner = session_state.get("runtime_owner")
     if not owner or owner["pid"] == os.getpid():
         return
     if runtime_owner_alive(owner):
@@ -728,9 +738,8 @@ def assert_runtime_owner(session_id: str) -> None:
 
 def claim_runtime(session_id: str) -> None:
     with resource_lock("session", session_id):
-        guard(session_id)
-        assert_runtime_owner(session_id)
-        value = state("session", session_id)
+        value = _guard_resources(session_id, "")
+        _check_runtime_owner(value)
         value["runtime_owner"] = current_runtime_owner()
         save_locked("session", session_id, value)
 

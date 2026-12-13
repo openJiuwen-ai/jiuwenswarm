@@ -2400,6 +2400,11 @@ def get_session_equipment(
 ) -> dict[str, Any]:
     """Read a normalized chat equipment snapshot, or an empty mapping."""
     metadata = get_session_metadata(session_id, cache_bust=cache_bust)
+    return session_equipment_from_metadata(metadata)
+
+
+def session_equipment_from_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Normalize equipment from an already loaded session snapshot."""
     raw = metadata.get("session_equipment") if isinstance(metadata, dict) else None
     if not isinstance(raw, dict):
         return {}

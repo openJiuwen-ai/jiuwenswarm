@@ -703,9 +703,9 @@ class RuntimeSessionProvisioner:
                 is_valid_session_id,
             )
             from jiuwenswarm.server.runtime.session.session_metadata import (
-                get_session_equipment,
                 get_session_metadata,
                 init_session_metadata,
+                session_equipment_from_metadata,
             )
 
             if explicit_tui_session:
@@ -991,7 +991,7 @@ class RuntimeSessionProvisioner:
                     execution_profile=execution_profile,
                     npc_session=npc_session,
                     permission_selection=stored.get("permission_selection"),
-                    session_equipment=get_session_equipment(session_id) or None,
+                    session_equipment=session_equipment_from_metadata(stored) or None,
                 )
                 return self._stage_create_result(
                     result,
@@ -1122,6 +1122,7 @@ class RuntimeSessionProvisioner:
                 previous_session_id=previous_session_id,
                 params={**params, "mode": canonical_mode},
             )
+            metadata = get_session_metadata(session_id)
             result = SessionCreateResult(
                 channel_id=channel_id,
                 session_id=session_id,
@@ -1133,12 +1134,12 @@ class RuntimeSessionProvisioner:
                 prewarm_status=prewarm_status,
                 created=session_created,
                 canonical_mode=canonical_mode,
-                permission_selection=get_session_metadata(session_id).get("permission_selection"),
+                permission_selection=metadata.get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
                 execution_profile=execution_profile,
                 npc_session=npc_session,
-                session_equipment=get_session_equipment(session_id) or None,
+                session_equipment=session_equipment_from_metadata(metadata) or None,
             )
             return self._stage_create_result(
                 result,

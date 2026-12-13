@@ -4895,15 +4895,19 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.common.permission_mode import read_permission_selection
 
         saved = read_permission_selection(saved) if saved and saved.get("channel_id") == "web" else None
-        config = get_config()
-        if isinstance(saved, dict):
-            config = {**config, "permissions": project_permission_profile(
-                config.get("permissions", {}), saved["profile"],
-            )}
-        smart_lifecycle = self._coordinates_smart_permission_lifecycle(
-            config, request.session_id,
-        ) or (
-            # Consult the installed mode of this same-class cached session.
+        # Evaluation does not coordinate permission reloads. Still validate
+        # persisted selections above and respect an installed smart child.
+        smart_lifecycle = False
+        if not is_eval_mode():
+            config = get_config()
+            if isinstance(saved, dict):
+                config = {**config, "permissions": project_permission_profile(
+                    config.get("permissions", {}), saved["profile"],
+                )}
+            smart_lifecycle = self._coordinates_smart_permission_lifecycle(
+                config, request.session_id,
+            )
+        smart_lifecycle = smart_lifecycle or (
             cached is not None and cached._enable_auto_permission  # pylint: disable=protected-access
         )
         if smart_lifecycle and (
@@ -5150,7 +5154,13 @@ class JiuWenSwarmDeepAdapter:
                     get_session_metadata, update_session_metadata,
                 )
 
-                metadata = get_session_metadata(sid)
+                # A retained child reaches here without yielding since the
+                # role read. Re-read after cleanup, binding lookup or a
+                # member-specific read with different writeback semantics.
+                metadata = (
+                    role_metadata if existing is not None and required_app_role_member is None
+                    else get_session_metadata(sid)
+                )
                 from agent_gateway.common.model_selection import ModelSelection
                 from jiuwenswarm.server.runtime.moa_runtime import (
                     effective_moa_enabled, resolve_authorized_moa_group, resolve_moa_settings,
@@ -14853,14 +14863,15 @@ class JiuWenSwarmDeepAdapter:
     async def _get_tool_cards(self, agent_id: str):
         """Build tool cards outside the event loop."""
         async with _agent_build_registry_guard():
-            # A warm eval router only needs a read of the registered singletons.
-            # Keep the guard for restart/repair ordering, but avoid holding it
-            # across a worker round trip when no discovery or mutation is due.
-            if is_eval_mode():
-                cards = self._registered_work_cards()
-                if cards is not None:
-                    return cards
-            return await run_history_io(self._get_tool_cards_sync, agent_id)
+            return await self._get_tool_cards_locked(agent_id)
+
+    async def _get_tool_cards_locked(self, agent_id: str) -> list[Any]:
+        """Check singleton identity and repair stale tools under the registry guard."""
+        if is_eval_mode():
+            cards = self._registered_work_cards()
+            if cards is not None:
+                return cards
+        return await run_history_io(self._get_tool_cards_sync, agent_id)
 
     async def _load_instance_config(self) -> dict[str, Any]:
         """Load the instance environment and configuration outside the event loop."""
@@ -14869,10 +14880,19 @@ class JiuWenSwarmDeepAdapter:
     async def _create_sys_operation_off_loop(self) -> SysOperation | None:
         """Resolve and register the agent sys operation outside the event loop."""
         async with _agent_build_registry_guard():
-            return await _run_history_io_with_result(
-                self._create_sys_operation,
-                on_result=lambda sys_operation: setattr(self, "_sys_operation", sys_operation),
-            )
+            return await self._create_sys_operation_locked()
+
+    async def _create_sys_operation_locked(self) -> SysOperation | None:
+        return await _run_history_io_with_result(
+            self._create_sys_operation,
+            on_result=lambda sys_operation: setattr(self, "_sys_operation", sys_operation),
+        )
+
+    async def _prepare_eval_tools_and_operation(self) -> SysOperation | None:
+        """Avoid queueing twice for the same registry during evaluation assembly."""
+        async with _agent_build_registry_guard():
+            self._tool_cards = await self._get_tool_cards_locked(self._tool_owner_id())
+            return await self._create_sys_operation_locked()
 
     async def _ensure_instance_initialized_off_loop(self) -> None:
         """Initialize DeepAgent rails on a worker-owned event loop.
@@ -15646,23 +15666,20 @@ class JiuWenSwarmDeepAdapter:
             else AgentCard(name=self._agent_name, id=_AGENT_CARD_ID)
         )
 
-        # Evaluation keeps the shared document readers: _get_tool_cards returns
-        # only those cards in eval mode and self-heals missing registrations
-        # after a Runner restart.
-        tool_cards = await self._get_tool_cards(self._tool_owner_id())
-        self._tool_cards = tool_cards
-        await asyncio.sleep(0)
+        if eval_mode and not self._uses_smart_permission_lifecycle(config_base):
+            sys_operation = await self._prepare_eval_tools_and_operation()
+            tool_cards = self._tool_cards
+        else:
+            tool_cards = await self._get_tool_cards(self._tool_owner_id())
+            self._tool_cards = tool_cards
+            await asyncio.sleep(0)
+            if self._uses_smart_permission_lifecycle(config_base):
+                epoch, global_layer, effective = self._capture_permission_version()
+                config_base = {**config_base, "permissions": global_layer}
+                self._config_base_cache = config_base.copy()
+                self._permission_state.stage_pending_permission_capture(epoch, effective)
 
-        # 权限护栏由 openjiuwen PermissionInterruptRail + ToolPermissionHost 接管；
-        # 无需初始化 jiuwenswarm 内置 PermissionEngine（已弃用）。
-
-        if self._uses_smart_permission_lifecycle(config_base):
-            epoch, global_layer, effective = self._capture_permission_version()
-            config_base = {**config_base, "permissions": global_layer}
-            self._config_base_cache = config_base.copy()
-            self._permission_state.stage_pending_permission_capture(epoch, effective)
-
-        sys_operation = await self._create_sys_operation_off_loop()
+            sys_operation = await self._create_sys_operation_off_loop()
         if sys_operation is None:
             raise RuntimeError("sys_operation is not available, maybe task is not running")
         self._sys_operation = sys_operation
