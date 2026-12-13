@@ -313,3 +313,159 @@ async def test_generate_tool_records_a_guarded_second_call(generate_brief, run_e
         run_env["bridge"].member_error_for("n_brief")
         == "generate_brief rejected: generate_already_called"
     )
+
+
+def _drawn_sheet(tmp_path: Path, name: str) -> dict[str, str]:
+    path = tmp_path / name
+    path.write_bytes(b"img")
+    return {"kind": "image", "uri": path.resolve().as_uri(), "mime_type": "image/png"}
+
+
+def _wire_sheets(run_env: Any, tmp_path: Path, *, character: bool = True, scene: bool = True) -> None:
+    """Wire drawn sheets into the clip the way a Director-built graph does."""
+    graph = run_env["graph"]
+    edges = graph.setdefault("edges", [])
+    states = run_env["run"]["node_states"]
+    if character:
+        ref = _drawn_sheet(tmp_path, "grandma.png")
+        states["n_character"] = {"status": "completed", "output_ref": ref}
+        graph["nodes"][1]["config"]["character_name"] = "Grandma"
+        edges.append({"id": "e_char", "source": "n_character", "target": "n_clip", "kind": "data"})
+    if scene:
+        ref = _drawn_sheet(tmp_path, "window.png")
+        graph["nodes"].append(
+            {
+                "id": "n_scene",
+                "type": "image",
+                "label": "Scene 1",
+                "config": {"pipeline": "scene", "setting_id": "set_1"},
+            }
+        )
+        states["n_scene"] = {"status": "completed", "output_ref": ref}
+        edges.append({"id": "e_scene", "source": "n_scene", "target": "n_clip", "kind": "data"})
+    clip = next(n for n in graph["nodes"] if n["id"] == "n_clip")
+    clip["config"].update({"clip_index": 1, "setting_id": "set_1", "on_screen": ["char_1"]})
+
+
+async def test_a_clip_with_a_scene_sheet_stops_restating_the_room(node_tools, run_env, tmp_path):
+    run_env["graph"]["metadata"] = {
+        "production_specs": "FILM BIBLE: Grandma wears a cream wool sweater in every shot.",
+        "style_lock": {"look": "photoreal"},
+        "costume_lock": "Grandma: cream wool sweater; Maya: goose-yellow knit dress",
+        "spatial_lock": {"layout": "a table under a window"},
+    }
+    _wire_sheets(run_env, tmp_path)
+    clip = next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")
+    clip["config"].update(
+        {
+            "positioning_lock": "Grandma stays by the window",
+            "speech_line": "char_1: hello there",
+        }
+    )
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    assert [(b["order"]) for b in packet["reference_bindings"]] == [1, 2]
+    locks = packet["locks"]
+    assert "spatial_lock" not in locks
+    assert "production_specs" not in locks
+    # Grandma's own sheet is attached, so her look is drawn; Maya has no sheet in
+    # this call and keeps the words that are her only authority.
+    assert "cream wool sweater" not in str(locks.get("costume_lock") or "")
+    assert "goose-yellow knit dress" in str(locks.get("costume_lock") or "")
+    assert locks["style_lock"] == {"look": "photoreal"}
+    # Story locks still reach the shot.
+    assert locks["positioning_lock"] == "Grandma stays by the window"
+    assert packet["appearance_binding"]["covers"]
+
+
+async def test_a_clip_whose_scene_has_no_plate_keeps_its_context(node_tools, run_env, tmp_path):
+    run_env["graph"]["metadata"] = {
+        "costume_lock": "Grandma: cream wool sweater",
+        "spatial_lock": {"layout": "a table under a window"},
+    }
+    _wire_sheets(run_env, tmp_path, scene=False, character=False)
+    # The scene is wired, but it has not drawn its plate yet.
+    graph = run_env["graph"]
+    graph["nodes"].append(
+        {
+            "id": "n_scene",
+            "type": "image",
+            "label": "Scene 1",
+            "config": {"pipeline": "scene", "setting_id": "set_1"},
+        }
+    )
+    graph.setdefault("edges", []).append(
+        {"id": "e_scene", "source": "n_scene", "target": "n_clip", "kind": "data"}
+    )
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    # One undrawn plate must not cost the clip its locks, its cast or its lines.
+    assert "error" not in packet
+    assert packet["reference_bindings"] == []
+    assert packet["locks"]["costume_lock"] == "Grandma: cream wool sweater"
+    assert packet["locks"]["spatial_lock"] == {"layout": "a table under a window"}
+
+
+async def test_a_clip_with_a_character_sheet_but_no_scene_sheet_keeps_the_room(
+    node_tools, run_env, tmp_path
+):
+    run_env["graph"]["metadata"] = {
+        "spatial_lock": {"layout": "a table under a window"},
+        "costume_lock": "Grandma: cream wool sweater",
+    }
+    _wire_sheets(run_env, tmp_path, scene=False)
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    locks = packet["locks"]
+    # No scene sheet is attached, so the room has to be described in words.
+    assert locks["spatial_lock"] == {"layout": "a table under a window"}
+    # Grandma's sheet is attached, so her look is drawn rather than repeated.
+    assert "costume_lock" not in locks
+
+
+async def test_a_clip_with_a_scene_sheet_but_no_character_sheet_keeps_the_wardrobe(
+    node_tools, run_env, tmp_path
+):
+    run_env["graph"]["metadata"] = {
+        "spatial_lock": {"layout": "a table under a window"},
+        "costume_lock": "Grandma: cream wool sweater",
+    }
+    _wire_sheets(run_env, tmp_path, character=False)
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    locks = packet["locks"]
+    assert "spatial_lock" not in locks
+    # Nobody's sheet shows the wardrobe, so the words have to carry it.
+    assert locks["costume_lock"] == "Grandma: cream wool sweater"
+
+
+async def test_a_clip_without_sheets_keeps_its_locks(node_tools, run_env):
+    run_env["graph"]["metadata"] = {"costume_lock": "Grandma: cream wool sweater"}
+    clip = next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")
+    clip["config"].update({"on_screen": ["char_1"]})
+
+    packet = await node_tools.read_node_context(_ticket("n_clip"))
+
+    assert packet["locks"]["costume_lock"] == "Grandma: cream wool sweater"
+    # Nothing is attached, so there is nothing to bind and nothing to withhold.
+    assert packet["appearance_binding"] is None
+
+
+async def test_a_character_member_keeps_its_locks(node_tools, run_env):
+    graph = run_env["graph"]
+    graph["metadata"] = {
+        "production_specs": "FILM BIBLE: the room has one window.",
+        "costume_lock": "Grandma: cream wool sweater",
+    }
+    character = next(n for n in graph["nodes"] if n["id"] == "n_character")
+    character["config"].update({"character_node_ids": ["char_1"]})
+
+    packet = await node_tools.read_node_context(_ticket("n_character"))
+
+    locks = packet["locks"]
+    assert locks["costume_lock"] == "Grandma: cream wool sweater"
+    assert "FILM BIBLE" in locks["production_specs"]

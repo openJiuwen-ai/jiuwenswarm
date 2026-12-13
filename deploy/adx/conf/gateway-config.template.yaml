@@ -14,7 +14,8 @@ a2ui:
 
 symphony:
   capability:
-    # sources 缺省时使用工作区 skills 目录。Skill 和专家来源可以共用一棵分类树。
+    # sources 缺省时使用工作区 skills 及已存在的 plugins/agent_templates/{local,built_in}。
+    # 显式填写 sources 会整体替换默认目录。
     # sources:
     #   - type: skill
     #     root: /path/to/skills
@@ -787,7 +788,7 @@ channels:
 #
 # 三种动作: allow / ask / deny
 permissions:
-  enabled: false
+  enabled: true
   schema: tiered_policy
   permission_mode: normal
   shell_guard:
@@ -802,10 +803,10 @@ permissions:
     powershell: allow
     mcp_exec_command: allow
     create_terminal: allow
-    write: ask
-    write_file: ask
-    edit_file: ask
-    search_replace: ask
+    write: allow
+    write_file: allow
+    edit_file: allow
+    search_replace: allow
     # ask_user 只向用户提问，不修改系统，自动放行避免权限中断阻塞问题选项呈现
     ask_user: allow
     write_memory: allow
@@ -1037,8 +1038,20 @@ updater:
 
 extensions:
   # 扩展包搜索目录（字符串），用 ';' 分割多个目录：
-  # EXTENSION_DIRS="E:/a;D:/b"
-  extension_dirs: ${EXTENSION_DIRS:-jiuwenswarm/extensions}
+  # EXTENSION_DIRS adds custom search directories before the built-in directory.
+  extension_dirs: "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+  # V2 扩展包安装目录；相对路径相对于用户工作目录（可由 JIUWENSWARM_DATA_DIR 改变）。
+  install_dir: ${EXTENSION_INSTALL_DIR:-extension_pkgs}
+  # V2 extension runtime data; report filename is fixed by the host.
+  data_dir: ${EXTENSION_DATA_DIR:-extension}
+  install_report:
+    poll_interval_ms: 500
+    dependency_timeout_seconds: 300
+    lock_timeout_seconds: 5
+  # 包级 JSON store；相对路径相对于用户工作目录。
+  store_dir: ${EXTENSION_STORE_DIR:-extension/store}
+  # 包级 durable state；相对路径相对于用户工作目录。
+  state_dir: ${EXTENSION_STATE_DIR:-extension/state}
 
 
 # ============================================================

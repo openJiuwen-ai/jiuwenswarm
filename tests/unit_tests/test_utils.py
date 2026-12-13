@@ -1508,6 +1508,17 @@ class TestCleanupStaleOpenjiuwenDescs:
         assert stages.count("cleanup") == (0 if workspace_ready else 1)
         assert stages[-2:] == ["logging", "patches"]
 
+    @staticmethod
+    def test_openjiuwen_home_falls_back_to_data_dir(monkeypatch):
+        """Packaged workers keep OpenJiuwen logs inside the isolated data root."""
+        from jiuwenswarm.server.worker import runtime_backend
+
+        monkeypatch.delenv("JIUWENSWARM_HOME", raising=False)
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.setenv("JIUWENSWARM_DATA_DIR", "D:/ptc-instance/data")
+
+        assert runtime_backend._get_openjiuwen_home() == "D:/ptc-instance/data"
+
 
 def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypatch):
     """M0-c 回归守护：顶层 gateway 包的日志必须仍能到达 jiuuwenswarm 的 handler。
@@ -1540,3 +1551,158 @@ def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypat
     assert "agent_gateway.app_gateway" in captured
     assert "agent_gateway.channel_manager.web.app_web_handlers" in captured
     del root
+
+
+def test_copy_gateway_owned_config_carries_over_disabled_modes(tmp_path):
+    """Gateway-owned keys round-trip to the rebuilt gateway config, including
+    the builtin-mode intent written by config.set when an agent was disabled
+    (#6753): dropping it makes the next re-enable fall back to the local CLI."""
+    from jiuwenswarm.common.utils import _copy_gateway_owned_config
+
+    legacy = {
+        "modes": {"team": {"jiuwen_team": {
+            "external_cli_agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+            "external_cli_path_histories": {"codex": ["/local/codex"]},
+            "external_cli_disabled_modes": {"codex": True},
+        }}},
+    }
+    generated = {"modes": {"team": {"jiuwen_team": {"team_name": "jiuwen_team"}}}}
+
+    _copy_gateway_owned_config(generated, legacy)
+
+    team = generated["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_path_histories"]["codex"] == ["/local/codex"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_carries_over_disabled_modes(tmp_path, monkeypatch):
+    """覆盖式重部署的旁路恢复链必须把 disabled_modes 与 agents/path_histories
+    一并回写：内置模式的禁用者本就不在 agents 列表里，恢复链丢失该节点会让
+    重开回退本地 CLI（#6753 检视）。key 按允许清单过滤，不被支持的条目剔除。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+        "histories": {"codex": ["/local/codex"]},
+        "transport": None,
+        "disabled_modes": {"codex": True, "legacy_agent": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_agents"] == [{"cli_agent": "codex", "cli_path": "/local/codex"}]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """全部条目被过滤（agents 为空）时，disabled_modes 仍要回写：全禁状态下
+    它是唯一的内置意图载体，直接短路返回会静默丢配（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "legacy_agent", "cli_path": "/gone"}],
+        "disabled_modes": {"codex": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_read_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """agents 为空不代表空态：全禁时 disabled_modes 仍要进旁路镜像，
+    否则覆盖前唯一的恢复备份会被空态覆盖（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        yaml.safe_dump({
+            "modes": {"team": {"jiuwen_team": {
+                "external_cli_disabled_modes": {"codex": True},
+            }}},
+        }),
+        encoding="utf-8",
+    )
+
+    state = utils._read_previous_external_cli_state(config_path)
+
+    assert state["agents"] == []
+    assert state["disabled_modes"] == {"codex": True}
+
+
+def test_sidecar_read_filter_restore_chain_carries_disabled_modes(tmp_path, monkeypatch):
+    """端到端覆盖意见场景：sidecar（混合态/全禁态）→ 读侧 → 条目过滤 →
+    _restore 回写，disabled_modes 全程不得丢失（#6753 检视）。
+
+    - 混合态（claude 可用 + codex 内置模式禁用）：claude 恢复启用，
+      disabled_modes 回写。
+    - 全禁态（agents 空但 disabled_modes 非空）：读侧不返回 None，
+      过滤不吞节点，config 落下 external_cli_disabled_modes。
+    """
+    import json as json_lib
+    import yaml
+
+    sidecar = tmp_path / "outside" / "external_cli_state.json"
+    sidecar.parent.mkdir(parents=True)
+    monkeypatch.setattr(utils, "external_cli_state_sidecar_path", lambda *a, **k: sidecar)
+    workspace_dir = tmp_path / ".jiuwenswarm"
+    config_dir = workspace_dir / "config"
+    config_dir.mkdir(parents=True)
+    config_path = config_dir / "config.yaml"
+    claude_cli = tmp_path / "tools" / "claude.exe"
+    claude_cli.parent.mkdir(parents=True)
+    claude_cli.write_text("stub", encoding="utf-8")
+
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    # —— 混合态：claude 可用条目 + codex 的内置禁用意图 ——
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [{"cli_agent": "claude", "cli_path": str(claude_cli)}],
+            "histories": {"claude": [str(claude_cli)]},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"]
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert [item["cli_agent"] for item in team["external_cli_agents"]] == ["claude"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+    # —— 全禁态：agents 空但 disabled_modes 非空，读侧不得返回 None ——
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [],
+            "histories": {},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}

@@ -21,6 +21,7 @@ import {
   estimateRemainingSeconds,
   formatProgressDuration,
   hasPendingReaCapabilityInstall,
+  isReaCapabilityManuallyConfigurable,
   isReaSetupCardsComplete,
   isReaSetupGroupComplete,
   isEnhancedResultReady,
@@ -663,7 +664,12 @@ export function ReaSetupPage({ onUseRea }: ReaSetupPageProps) {
     }
     const actionMember = memberItems.find(
       (item) => item.enhanced?.assisted_setup
-        && ['manual', 'manual_license', 'system'].includes(item.enhanced.install_mode ?? '')
+        && isReaCapabilityManuallyConfigurable({
+          hasAssistedSetup: true,
+          installMode: item.enhanced.install_mode,
+          installSupported: item.enhanced.install_supported,
+          autoInstall: item.auto_install,
+        })
         && item.enhanced.code !== 'unsupported_host'
         && item.enhanced.inventory?.state !== 'unsupported',
     );

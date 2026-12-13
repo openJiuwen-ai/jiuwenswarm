@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { colleaguePortrait, customAvatarHue } from '../jiuwenmate/colleaguePortraits';
 import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
@@ -408,7 +409,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       ...useSessionStore.getState().getOutgoingModelParams(groupId),
     };
     const signature = JSON.stringify(body);
-    if (request.current?.signature !== signature) request.current = { signature, token: crypto.randomUUID() };
+    if (request.current?.signature !== signature) request.current = { signature, token: generateUuidV4() };
     const token = request.current.token;
     sessionSentIds.add(token);
     const draft = input;
@@ -521,7 +522,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     try {
       const targetName = removingMember.member_name;
       if (removeAttempt.current?.memberName !== targetName) {
-        removeAttempt.current = { memberName: targetName, token: crypto.randomUUID() };
+        removeAttempt.current = { memberName: targetName, token: generateUuidV4() };
       }
       await groupChatClient.removeMember(group.group_id, targetName, removeAttempt.current.token);
       removeAttempt.current = null;

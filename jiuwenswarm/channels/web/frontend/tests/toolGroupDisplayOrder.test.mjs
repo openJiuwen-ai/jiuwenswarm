@@ -12,7 +12,8 @@ await build({
   stdin: {
     contents: `export { ToolGroupDisplay } from './src/components/ChatPanel/ToolGroupDisplay';
       export { TimelineRowStateProvider } from './src/components/ChatPanel/timelineRowState';
-      export { normalizeToolResultPayload } from './src/features/tool-events/toolEventNormalizer';`,
+      export { normalizeToolResultPayload } from './src/features/tool-events/toolEventNormalizer';
+      export { parseHistoryJsonFileToTimelinePreview } from './src/features/historyRestore';`,
     resolveDir: process.cwd(),
     loader: 'tsx',
   },
@@ -37,11 +38,11 @@ await build({
   ],
 });
 
-const { ToolGroupDisplay, TimelineRowStateProvider, normalizeToolResultPayload } = await import(
+const { ToolGroupDisplay, TimelineRowStateProvider, normalizeToolResultPayload, parseHistoryJsonFileToTimelinePreview } = await import(
   '../node_modules/.cache/tool-group-display/ToolGroupDisplay.mjs'
 );
 
-async function renderToolGroup() {
+async function renderToolGroup(execution) {
   const i18n = createInstance();
   await i18n.init({
     lng: 'zh',
@@ -59,34 +60,6 @@ async function renderToolGroup() {
       },
     },
   });
-  const beamSearch = {
-    language: 'cn',
-    roundIndex: 1,
-    graph: {
-      nodes: [{ id: 'writer', label: '写作技能', status: 'seed' }],
-      edges: [],
-    },
-  };
-  const execution = {
-    toolCallId: 'compose-1',
-    toolCall: {
-      id: 'compose-1',
-      name: 'symphony_compose_graph',
-      arguments: { query: '生成报告' },
-    },
-    result: {
-      toolName: 'symphony_compose_graph',
-      result: '编排完成',
-      success: true,
-      beamSearch,
-      mermaid: 'flowchart LR\nwriter("写作技能")',
-    },
-    status: 'completed',
-    startedAt: '2026-09-01T00:00:00Z',
-    updatedAt: '2026-09-01T00:00:01Z',
-    timeoutAt: '2026-09-01T00:01:00Z',
-  };
-
   return renderToStaticMarkup(
     createElement(
       I18nextProvider,
@@ -94,13 +67,55 @@ async function renderToolGroup() {
       createElement(ToolGroupDisplay, {
         executions: [execution],
         showAvatar: false,
+        teamLayout: true,
       }),
     ),
   );
 }
 
-test('renders the Beam search tree before the flowchart tool result', async () => {
-  const html = await renderToolGroup();
+test('renders the Beam search tree and flowchart from history without live progress', async () => {
+  const call = { tool_call_id: 'compose-1', name: 'symphony_compose_graph', arguments: { query: '生成报告' } };
+  const beamSearch = {
+    language: 'cn',
+    round_index: 2,
+    graph: {
+      nodes: [{ id: 'writer', label: '写作技能', status: 'seed', seed: true }],
+      edges: [],
+    },
+  };
+  const result = {
+    tool_call_id: call.tool_call_id,
+    tool_name: call.name,
+    rendered_result: '编排完成',
+    success: true,
+    raw_output: {
+      beam_search: beamSearch,
+      planned_graph: {
+        graph: {
+          id: 'plan-1',
+          type: 'planned_graph',
+          directed: true,
+          metadata: { status: 'ready' },
+          nodes: { writer: { label: '写作技能' } },
+          edges: [],
+        },
+      },
+    },
+  };
+  const history = parseHistoryJsonFileToTimelinePreview([
+    { role: 'user', content: '生成报告', timestamp: '2026-09-01T00:00:00Z' },
+    { role: 'assistant', event_type: 'chat.tool_call', timestamp: '2026-09-01T00:00:01Z', tool_call: call },
+    { role: 'assistant', event_type: 'chat.tool_result', timestamp: '2026-09-01T00:00:02Z', ...result },
+    { role: 'assistant', event_type: 'chat.final', timestamp: '2026-09-01T00:00:03Z', content: '已完成' },
+  ], 'cluster-beam-session');
+  const [execution] = history.executions;
+  const liveResult = normalizeToolResultPayload(result);
+  assert.equal(execution.status, 'completed');
+  assert.equal(execution.result.beamSearch.roundIndex, 2);
+  assert.deepEqual(execution.result.beamSearch, liveResult.beamSearch);
+  assert.equal(execution.result.mermaid, liveResult.mermaid);
+
+  const html = await renderToolGroup(execution);
   const beamIndex = html.indexOf('data-testid="chat-panel-beam-search-tree"');
   const toolTreeIndex = html.indexOf('data-testid="chat-panel-tool-tree"');
   const flowchartIndex = html.indexOf('data-testid="chat-panel-tool-result-mermaid"');
@@ -115,11 +130,13 @@ test('renders the Beam search tree before the flowchart tool result', async () =
 });
 
 async function renderExpandedResult({ name = 'ask_user', args, result, success = true, pending = false }) {
+  let status = success ? 'completed' : 'error';
+  if (pending) status = 'pending';
   const execution = {
     toolCallId: 'redaction-test',
     toolCall: { id: 'redaction-test', name, arguments: args },
     result: { toolName: name, result, success, pending },
-    status: pending ? 'pending' : success ? 'completed' : 'error',
+    status,
   };
   const before = JSON.stringify(execution);
   const i18n = createInstance();

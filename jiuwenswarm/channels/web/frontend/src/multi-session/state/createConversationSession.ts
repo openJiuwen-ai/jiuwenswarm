@@ -49,7 +49,12 @@ export interface CreatedConversationSession {
   project_dir?: string;
   work_mode?: WorkMode;
   persist_session: boolean;
-  session_equipment?: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] };
+  session_equipment?: {
+    agent_template_name?: string;
+    plugin_names?: string[];
+    mcp?: string[];
+    preset_mcp_applied?: string[];
+  };
 }
 
 export interface CreateConversationSessionOptions {

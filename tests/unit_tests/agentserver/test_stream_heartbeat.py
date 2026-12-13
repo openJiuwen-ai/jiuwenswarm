@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from multiprocessing import Pipe
 import os
 import threading
 import time
@@ -31,7 +32,11 @@ pytestmark = pytest.mark.asyncio
 
 @asynccontextmanager
 async def _pair(transport, tmp_path):
-    if transport in {"unix", "resident"}:
+    if transport == "native_pipe":
+        worker_native, peer_native = Pipe()
+        worker, peer = stream.PipeConnection(worker_native), stream.PipeConnection(peer_native)
+        server = source = None
+    elif transport in {"unix", "resident"}:
         if transport == "unix" and os.name == "nt":
             pytest.skip("asyncio Unix domain sockets require POSIX")
         server = IpcServer(f"/tmp/jw-hb-{os.getpid()}-{time.time_ns()}.sock")
@@ -57,7 +62,8 @@ async def _pair(transport, tmp_path):
         await peer.close()
         if source is not None:
             await source.close()
-        await server.close()
+        if server is not None:
+            await server.close()
         if isinstance(worker, stream.StreamConnection):
             assert worker._reader_task is None or worker._reader_task.done()
 
@@ -410,15 +416,37 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
             await front.send(request)
             assert await worker.recv() == request
         if case == "stale":
+            # Windows/Python 3.11 monotonic ticks can compare equal across
+            # distinct round trips. Require a strictly later cutoff.
+            cutoff = time.monotonic()
+            while time.monotonic() == cutoff:
+                await asyncio.sleep(0.001)
             since = time.monotonic()
         if case == "duplicate":
             await worker.send(done)
             assert await front.recv() == done
             # The original matching completion is valid recent evidence. Only
             # the duplicate arriving after this new cutoff must be rejected.
+            cutoff = time.monotonic()
+            while time.monotonic() == cutoff:
+                await asyncio.sleep(0.001)
             since = time.monotonic()
 
-        owner = front._loop if isinstance(front, stream.StreamConnection) else asyncio.get_running_loop()
+        if case == "disconnected":
+            await worker.send(done)
+            assert await front.recv() == done
+            await worker.close()
+            async with asyncio.timeout(1):
+                while front._reader_error is None:
+                    await asyncio.sleep(0.005)
+            # A known EOF beats cached completion evidence. Starting the probe
+            # before close races a valid result against a future disconnection.
+            result = await front.probe_heartbeat(0.15, correlated=True, request_since=since,
+                                                 generation=generation)
+            assert result.state == "connection_closed" and result.frame is None
+            return
+
+        owner = front._loop
         await stream.on_loop(owner, front._write_lock.acquire())
         reader = asyncio.create_task(front.recv())
         probe = asyncio.create_task(front.probe_heartbeat(
@@ -439,11 +467,6 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                 reader = asyncio.create_task(front.recv())
             await worker.send(done)
             assert await asyncio.wait_for(reader, 1) == done
-            if case == "disconnected":
-                await worker.close()
-                async with asyncio.timeout(1):
-                    while front._reader_error is None:
-                        await asyncio.sleep(0.005)
             result = await asyncio.wait_for(probe, 1)
             if case in {"fresh", "legacy_heartbeat_first"}:
                 assert result.state == "business_reply" and result.frame == done
@@ -454,8 +477,6 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                         await asyncio.sleep(0.001)
                 again = await front.probe_heartbeat(0.04, correlated=True, request_since=since, generation=generation)
                 assert again.state == "write_timeout"
-            elif case == "disconnected":
-                assert result.state == "connection_closed" and result.frame is None
             else:
                 assert result.state == "write_timeout" and result.frame is None
         finally:
@@ -473,6 +494,10 @@ async def test_proven_native_pipe_write_does_not_queue_another_probe_or_outlive_
     writes = []
 
     class NativePipe:
+        def poll(self, timeout):
+            release.wait(min(timeout, 0.01))
+            return False
+
         def send_bytes(self, frame):
             writes.append(frame)
             if len(writes) > 1:
@@ -502,7 +527,10 @@ async def test_proven_native_pipe_write_does_not_queue_another_probe_or_outlive_
         assert len(writes) == 2
         await front.close()
         async with asyncio.timeout(1):
-            await asyncio.gather(native_write, return_exceptions=True)
+            async def wait_native():
+                await asyncio.gather(native_write, return_exceptions=True)
+
+            await stream.on_loop(front._loop, wait_native())
         assert front._probe_write is None and front._closed and release.is_set()
     finally:
         release.set()
@@ -625,7 +653,7 @@ async def test_probe_does_not_extend_an_unanswered_successful_write(transport, t
 @pytest.mark.parametrize("transport", ["tcp", "resident"])
 async def test_cancelling_probe_queued_in_grace_preserves_connection(transport, tmp_path):
     async with _pair(transport, tmp_path) as (worker, front):
-        owner = front._loop if isinstance(front, stream.StreamConnection) else asyncio.get_running_loop()
+        owner = front._loop
         await stream.on_loop(owner, front._write_lock.acquire())
         first = asyncio.create_task(front.probe_heartbeat(0.05, correlated=True, write_grace=2))
         try:

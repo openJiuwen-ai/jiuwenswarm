@@ -59,6 +59,14 @@ _PUBLIC_METHODS = (
     "remove_bundle",
 )
 
+# Fields Swarm already shares while the pinned Gateway copy (d9017d00) predates
+# them. This is a temporary pin gap, not a contract: once the pin is bumped the
+# filtered comparison above fails and this entry must be removed.
+_PINNED_GATEWAY_MISSING_FIELDS: dict[type, set[str]] = {
+    ExtensionInstallRecord: {"update_time"},
+    ExtensionBundleRecord: {"update_time"},
+}
+
 
 @pytest.mark.parametrize(
     ("local", "shared"),
@@ -71,7 +79,16 @@ _PUBLIC_METHODS = (
 )
 def test_shared_install_state_types_match(local, shared) -> None:
     if inspect.isclass(local) and hasattr(local, "__dataclass_fields__"):
-        assert [field.name for field in fields(local)] == [field.name for field in fields(shared)]
+        local_fields = [field.name for field in fields(local)]
+        shared_fields = [field.name for field in fields(shared)]
+        pending = _PINNED_GATEWAY_MISSING_FIELDS.get(local, set())
+        assert pending <= set(local_fields)
+        assert [
+            name for name in local_fields if name not in pending
+        ] == shared_fields, (
+            "install state drifted beyond the pinned Gateway gap; bump the "
+            "agent-gateway pin and drop the matching _PINNED_GATEWAY_MISSING_FIELDS entry"
+        )
     else:
         for name in _PUBLIC_METHODS:
             assert inspect.signature(getattr(local, name)) == inspect.signature(getattr(shared, name))

@@ -440,6 +440,7 @@ class OAuthFlowManager:
             "redirect_uri": flow.redirect_uri,
             "client_id": flow.client_id,
             "code_verifier": flow.code_verifier,
+            "resource": flow.provider["mcp_url"],
         }
         try:
             with self._client() as client:

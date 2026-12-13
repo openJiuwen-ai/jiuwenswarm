@@ -2,6 +2,28 @@
 
 A resident Worker keeps Runtime loaded across Front restarts for desktop and ordinary services. The application or service owner controls final shutdown. HarmonyOS defaults to `front_loopback`: its Worker exits when the Front disconnects and does not use resident endpoint election or reattachment. Both modes verify actual process exit at final shutdown.
 
+## IPC control traffic during business stalls
+
+Front and Worker schedule IPC heartbeats, receive credits, and delivery acknowledgements on an independent I/O loop. When both peers support receive credits, a full business handoff makes the sender wait for capacity; it does not stop the reader or its heartbeat responder. The handoff retains its 256-message / 64-MiB bounds and preserves message order. Receipt credits do not replace confirmation that a reply reached the Gateway.
+
+Before encoding, each connection limits ordinary pending sends to 256 producers and 64 MiB. Front also bounds admitted request count and payload weight. Overload returns `RUNTIME_QUEUE_FULL`; a request known to be unwritten does not restart the Worker or resubmit execution. These limits do not bound all process memory.
+
+The default receive window reserves eight messages and 1 MiB for cancellation/shutdown, leaving 248 messages and 63 MiB for ordinary sends. Front and transport send admission separately reserve eight producers and 1 MiB for cancellation, and the Worker retains bounded cancellation dispatch/record slots. Requests keep arrival order so cancellation cannot overtake an unregistered original request. Actual cancellation still runs on the Worker business loop and cannot execute immediately while that loop is blocked.
+
+A capacity wait closes its current IPC connection after 180 seconds without consumer progress or after a single send reaches its 600-second capacity-wait budget. Positive credits prove consumption; heartbeats and zero-credit grants cannot extend the wait. Timing and retirement remain on the independent I/O loop. Resident Workers retain accepted replayable output for reconnection; HarmonyOS Front-attached mode keeps its existing exit-on-disconnect behavior. Gateway forwarding still fails on queue overflow and retains its 10-second forwarding timeout.
+
+Windows named pipes, ordinary POSIX Unix sockets, and HarmonyOS loopback share this isolation. Loopback starts its persistent reader after the one-use authentication exchange. Process identity checks, Worker log routing, and each platform's reconnect or exit behavior retain their existing rules. Older peers without the optional capability retain their bounded receive-overload behavior.
+
+The transport timeout remains 30 seconds, and a continuously stalled Worker business loop can still be recovered after 180 seconds. Independent Python threads cannot answer when the whole process cannot schedule them or the transport is unavailable.
+
+Once a Worker reports its business-loop beat, buffered output and I/O-generated pings cannot erase stall context or prove business recovery. Older Workers without beat fields retain legacy liveness behavior. Failure, timeout, or cancellation after a native write begins closes that connection and renegotiates capacity, avoiding a duplicate credit refund when delivery is uncertain. Cancelling a capacity or write-lock wait before writing preserves the healthy connection.
+
+An accepted stream that finishes while disconnected remains recoverable in the same resident Worker until the Front consumes its completion and receives reclamation confirmation. Lost confirmations are retried after reconnecting; ordinary queries cannot reclaim the record early. Recovery keeps the original dispatch_id without repeating Runtime, model, or tool execution. Unknown requests, replaced Worker instances, and expired replay windows still fail explicitly.
+
+After the Front ends a request because its forwarding queue is full, forwarding times out, or sending fails, completion receipts use a separate coalesced sender. This sender bypasses the Gateway forwarding queue and retries missing confirmations over a healthy IPC connection, so completed records cannot permanently exhaust Worker admission capacity. Successful requests still wait for preceding output before acknowledging completion, and a later completion cannot change a failed result to success.
+
+The bounded completion-reply queue, sender, and native-write deadline also belong to the independent I/O loop. Waiting for business capacity or a shared business write lock does not count as a native-write timeout, and these replies do not prove business-loop recovery. Normal shutdown still drains replies within its existing budget.
+
 ## Startup and configuration readiness
 
 Front prepares control-plane configuration reads first. The Web application dismisses its loading-config notification after `config.get` succeeds for the current connection and the configuration is applied. Model discovery and execution resources can continue preparing; configuration readiness does not imply Agent execution readiness. Reconnection refreshes the configuration, and a failed read exposes an error and retry action.
@@ -28,6 +50,8 @@ Endpoints are scoped by installation, Python environment, data directory, and ru
 When a HarmonyOS sandbox denies access to global `/proc/stat`, the Worker and Supervisor can validate process identity using the start counter in `/proc/<pid>/stat`, transmitted separately from the creation timestamp. If neither source is readable, startup fails with a HELLO log containing the PID, stage, and traceback. Cleanup also refuses to terminate an unverified target based on its PID alone.
 
 Successful shutdown requires a successful acknowledgement and observed PID exit. Forced termination, missing acknowledgements, and negative acknowledgements report failure. Install helpers also require this update attempt's successful shutdown receipt before replacing backend files. Legacy peers without acknowledgement support use verified process exit as their compatibility condition.
+
+Replacing a resident Worker after a fingerprint mismatch requires validated process ownership, observed exit, and release of the IPC lifetime lease. Once these are confirmed, forced termination or a missing or unsuccessful acknowledgement produces a persistence warning and the Supervisor starts a new Worker. Unconfirmed ownership, exit, or lease release still blocks replacement; a held-lease error still names the shutdown failure, such as forced termination or a missing or unsuccessful acknowledgement. Final application shutdown and shutdown before an upgrade continue to require complete success, including validation of the shutdown result and installer receipt.
 
 On macOS, both native desktop builds and wheel installations may observe clock drift when retiring an older Worker that reports only a wall-clock creation time. Shutdown may proceed over the existing Unix socket if the kernel reports the same peer PID and the usual deployment, user, executable, and socket checks pass.
 
@@ -87,6 +111,16 @@ The 90-second budget applies to transport recovery, not normal execution time. C
 
 If both IPC send and close fail, Front retains the original recovery waiters. A failed recovery subscription retires that connection before all preserved streams resume. Service stop cleans up waiters and background tasks even when IPC close raises.
 
+### Worker failure messages in conversations
+
+When Front observes that a chat request in an existing conversation failed because the Worker closed or became unstable, it saves the error in conversation history and records an error summary for the sidebar. Live failure delivery does not wait for disk persistence; immediately following history and session-list queries wait for the relevant commit. Switching conversations, refreshing the page, or automatic Worker recovery preserves the failure message and red session indicator. An unopened conversation can restore its indicator from the session list. Starting the next user turn clears the current indicator while retaining the failure message in history.
+
+Repeated delivery of the same request failure does not append another error. Business refusals returned by a live Worker (such as another live AgentServer owning the session), requests with an existing completion boundary, output-only subscriptions, and intentional Front shutdown do not create Worker crash records. If storage is unavailable or the enterprise workspace quota is exhausted, the live error is still returned, but restoration after refresh cannot be guaranteed. A retained failure message does not mean that the interrupted request resumes automatically.
+
+When rewind or partial compaction removes a failed turn, its error summary is rebuilt from the retained history. An earlier retained failure can still restore its indicator. A metadata update queued before rewind cannot restore the user timestamp of a removed turn and hide a retained failure indicator. A new user turn after rewind still clears the current indicator. A delayed error write cannot recreate a removed turn, including when its background thread continues after a timeout. New requests after rewind can still persist their failure messages.
+
+Failures inherited from a parent session remain historical context in a fork. Rewind or partial compaction does not turn them into the fork's current error. New failures in the fork still display their normal error indicators.
+
 ## Process identity
 
 IPC protocol 2 HELLO messages must include a valid creation timestamp or process start counter. Missing or null values for both fields reject the handshake. Protocol 1 retains compatibility with missing birth fields and still requires OS ownership checks. Timestamps and start counters retain separate units; booleans and nonpositive values are invalid.
@@ -97,7 +131,21 @@ When debug service identity cannot be verified, an explicit `--legacy-worker-pid
 
 develop also sends the optional native `process_started` marker to tolerate clock-correction differences between observers. If that API is unavailable, the marker is null and valid ticks remain usable. It cannot replace the creation time or ticks required by protocol 2, or relax legacy timestamp identity checks. Comparable ticks still take priority.
 
-## Worker output logs
+## Automatic continuation of persistent Teams
+
+Normal persistent Teams record execution intent in the existing Session lifecycle resource when work starts. After a Worker exits, its replacement Runtime acquires only orphaned intents for its own deployment that should still execute. No browser connection or user “continue” message is required. Historical busy rows alone never authorize recovery.
+
+Recovery preserves the session, Team and checkpoint through the SDK's no-input start API. A replacement does not impersonate an old dispatch, replay the original Query or tools, or answer approvals. Missing checkpoints or bindings fail instead of creating a new Team.
+
+After `team.recovered`, an executing leader continues and an interrupted approval remains waiting. If the restored leader is idle, the application sends at most one attributed Runtime recovery notice per generation, quoting original human instructions from the existing transcript and asking it to reconcile saved context, tasks, files and effects before continuing. Missing instructions or an exceeded context budget fail explicitly rather than silently losing the task. This is not a new user task or a guarantee of exactly-once arbitrary effects. Unknown results require reconciliation or an explicit boundary.
+
+The Session Coordinator owns recovered work as `TEAM_BACKGROUND` for normal cancellation and close. Paused, cancelled, archived, deleted or ended work is not resurrected. Lifecycle locks, process creation times and recovery tokens fence ownership and wakeups. At most three consecutive admissions are attempted, with 10 and 20 seconds of backoff after the first two failures. Tool activity after ten stable minutes resets the failure count; exhaustion records `recovery_failed`.
+
+`team.snapshot.recovery` and `team.recovery` expose queryable and live facts. `restored` means the runtime was rebuilt; new tool activity is separate progress evidence. Worker `agent_ready` alone is not Team recovery. Pre-upgrade tasks without intent need one normal same-session submission to arm this mechanism. Bounded jobs and organization/group-chat recovery remain outside this scanner.
+
+A recovery stream that ends before emitting an admission event fails explicitly and releases its waiter; it does not imply successful recovery. A final recovery-snapshot read failure does not skip terminal notifications or runtime cleanup.
+
+## Worker output logs and incident evidence
 
 For both resident and `front_loopback` Workers, stdout inherits the launching process's output, while stderr is appended directly to a separate `runtime-worker-<UUID>[-<owner>].stderr.log` for each launch. Set `JIUWEN_WORKER_LOG_DIR` before starting the application or Supervisor to select its directory. If unset or empty, logs use `worker-logs` under the parent of the current Worker's socket path. A custom socket path therefore changes the default log directory; `front_loopback` also uses the supplied socket path to select this default. This setting does not change the IPC endpoint.
 
@@ -122,3 +170,9 @@ The Worker maintenance thread cleans up historical files on its first run and ev
 - Files modified within the last 60 seconds are temporarily protected. Windows probes file delete sharing to protect inherited stderr handles without enumerating system processes. POSIX matches numeric real, effective, and saved UIDs before inspecting open files, so unresolved usernames and inaccessible files in other users' processes do not block cleanup. If process ownership or handles remain inaccessible, or the scan exceeds two seconds, base logs are retained with a warning; a partial scan is never treated as proof of closure. Completed archives can still be pruned. Archives that cannot be deleted while open in a viewer are retried later without blocking active-file rotation.
 
 Copy/truncate follows the application logger's existing policy; writes concurrent with the interval between the copied snapshot and truncation can be lost. Maintenance runs outside the business event loop, failures produce warnings, and shutdown waits at most 0.2 seconds for the maintenance thread. When a configured stderr file cannot be validated at startup, rotation stays disabled and emits a warning; missing parent configuration remains an expected silent skip. Limits reuse `_LOG_FILE_MAX_BYTES` and `_LOG_FILE_BACKUP_COUNT` in `common/utils.py`; no `config.yaml` option is added.
+
+Real Workers also write fatal and stalled-loop Python stacks to `get_agent_logs_dir()/runtime_diagnostics/worker-<pid>-<time>.fault.log`, separate from stderr. Eight files are retained; healthy heartbeats truncate the current stall log above 5 MiB, with a fatal stack potentially appending more data. These are not native OS minidumps and cannot replace native access-violation stack analysis.
+
+The Worker process owns the fault file. Repeated enabling does not reopen it. Normal exit disables diagnostic timers and handlers before closing the file; failed enabling also releases any opened file.
+
+Supervisor incidents include observation time, Worker instance, available exit code, RSS, thread count and available system memory. No command lines, model inputs or queued business payloads are collected. Evidence failures do not block recovery; these improvements do not prove the underlying heartbeat or crash cause is fixed.

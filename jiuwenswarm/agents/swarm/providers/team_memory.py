@@ -78,14 +78,23 @@ class TeamMemoryPluginMount(DeepAgentRail):
         self._context = context
         self._rail: Any = None
         self._lock = asyncio.Lock()
+        self._close_pending = False
 
     def _enabled(self) -> bool:
         return team_memory_plugin_enabled(self._context.session_id, self._context.config or {})
 
     async def before_invoke(self, ctx: Any) -> None:
         async with self._lock:
-            if not self._enabled():
-                await self._close_rail()
+            try:
+                if not self._enabled():
+                    await self._close_rail()
+                    return
+                if self._close_pending or getattr(self._rail, "closing", False):
+                    await self._close_rail()
+                    if self._rail is not None or not self._enabled():
+                        return
+            except Exception as exc:
+                logger.warning("[TeamMemory] plugin selection failed: %s", type(exc).__name__)
                 return
             try:
                 if self._rail is None or self._rail.closed:
@@ -102,12 +111,14 @@ class TeamMemoryPluginMount(DeepAgentRail):
     async def _close_rail(self) -> None:
         if self._rail is None:
             return
+        self._close_pending = True
         try:
             await self._rail.aclose()
         except Exception as exc:
             logger.warning("[TeamMemory] plugin cleanup failed: %s", type(exc).__name__)
         else:
             self._rail = None
+            self._close_pending = False
 
 
 @harness_element(kind=ElementKind.RAIL, name=TEAM_MEMORY,

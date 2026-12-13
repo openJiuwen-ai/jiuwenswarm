@@ -108,3 +108,72 @@ test('a config edit still performs a full save', async () => {
   store.reset();
 });
 
+test('disconnect, reconnect and save keep compose inputs consistent with audio wires', async () => {
+  const saved = [];
+  designerGraphClient.save = async (sent) => {
+    saved.push(sent);
+    return { graph: sent };
+  };
+  const store = useDesignerStore.getState();
+  store.applyGraph({
+    graph_id: 'g_music_edges',
+    nodes: [
+      { id: 'clip', type: 'video', config: {} },
+      { id: 'clip2', type: 'video', config: {} },
+      { id: 'music', type: 'audio', config: {} },
+      { id: 'film', type: 'video', config: { pipeline: 'compose', inputs: ['clip2', 'clip', 'music'] } },
+      { id: 'other', type: 'video', config: {} },
+    ],
+    edges: [
+      { id: 'clip-film', source: 'clip', target: 'film' },
+      { id: 'clip2-film', source: 'clip2', target: 'film' },
+      { id: 'music-film', source: 'music', target: 'film' },
+    ],
+    metadata: {},
+  });
+  const inputs = (g, id) => g.nodes.find((node) => node.id === id).config.inputs;
+
+  store.removeEdges(['music-film']);
+  assert.deepEqual(inputs(useDesignerStore.getState().domainGraph, 'film'), ['clip2', 'clip']);
+  await store.flushSave();
+  assert.deepEqual(inputs(saved.at(-1), 'film'), ['clip2', 'clip']);
+
+  store.addEdge({ source: 'music', target: 'other' });
+  await store.flushSave();
+  assert.deepEqual(inputs(saved.at(-1), 'other'), ['music']);
+  assert.deepEqual(inputs(saved.at(-1), 'film'), ['clip2', 'clip']);
+
+  store.addEdge({ source: 'music', target: 'film' });
+  await store.flushSave();
+  assert.deepEqual(inputs(saved.at(-1), 'film'), ['clip2', 'clip', 'music']);
+  store.removeNodes(['music']);
+  await store.flushSave();
+  assert.deepEqual(inputs(saved.at(-1), 'film'), ['clip2', 'clip']);
+  assert.deepEqual(inputs(saved.at(-1), 'other'), []);
+  store.reset();
+});
+
+test('removing one duplicate edge keeps the remaining audio dependency', async () => {
+  designerGraphClient.save = async (graph) => ({ graph });
+  const store = useDesignerStore.getState();
+  store.applyGraph({
+    graph_id: 'g_parallel_audio_edges',
+    nodes: [
+      { id: 'music', type: 'audio', config: {} },
+      { id: 'film', type: 'video', config: { inputs: ['music'] } },
+    ],
+    edges: [
+      { id: 'first', source: 'music', target: 'film' },
+      { id: 'second', source: 'music', target: 'film', kind: 'data' },
+    ],
+    metadata: {},
+  });
+  store.removeEdges(['first']);
+  await store.flushSave();
+  assert.deepEqual(useDesignerStore.getState().domainGraph.nodes[1].config.inputs, ['music']);
+  store.removeEdges(['second']);
+  await store.flushSave();
+  assert.deepEqual(useDesignerStore.getState().domainGraph.nodes[1].config.inputs, []);
+  store.reset();
+});
+

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import enum
+import hashlib
+import os
 import re
 import uuid
 from datetime import datetime
@@ -42,9 +44,65 @@ JOB_ID_FORMAT_MESSAGE = (
 
 
 
+ENV_WORKER_INDEX = "JIUWENBOX_WORKER_INDEX"
+ENV_WORKER_COUNT = "JIUWENBOX_WORKERS"
+_WORKER_PREFIX_RE = re.compile(r"^w(\d+)-")
+
+
+def configured_worker_count() -> int:
+    """How many server processes share this host. Unset means one."""
+    raw = os.environ.get(ENV_WORKER_COUNT, "")
+    if not raw.strip():
+        return 1
+    try:
+        return max(1, int(raw.strip()))
+    except ValueError:
+        return 1
+
+
+def configured_worker_index() -> int | None:
+    """This process's index, or None when it is not one of a worker group."""
+    raw = os.environ.get(ENV_WORKER_INDEX, "")
+    if not raw.strip():
+        return None
+    try:
+        index = int(raw.strip())
+    except ValueError:
+        return None
+    if index < 0:
+        return None
+    return index
+
+
 def generate_sandbox_id() -> str:
-    """Generate a sandbox id using the existing uuid4[:12] scheme."""
-    return str(uuid.uuid4())[:12]
+    """Generate a sandbox id using the existing uuid4[:12] scheme.
+
+    A worker process prefixes ``w{index}-`` so a router can send later
+    requests back to the process that created the sandbox.
+    """
+    body = str(uuid.uuid4())[:12]
+    index = configured_worker_index()
+    if index is None:
+        return body
+    return f"w{index}-{body}"
+
+
+def worker_for_sandbox_id(sandbox_id: str, worker_count: int) -> int:
+    """Pick the process that owns ``sandbox_id``.
+
+    Generated ids carry ``w{index}-``. Any other id, including a custom id,
+    uses a stable hash so every router agrees without storing a map.
+    """
+    count = max(1, worker_count)
+    if count == 1:
+        return 0
+    match = _WORKER_PREFIX_RE.match(sandbox_id)
+    if match:
+        index = int(match.group(1))
+        if 0 <= index < count:
+            return index
+    digest = hashlib.sha256(sandbox_id.encode()).digest()
+    return int.from_bytes(digest[:8], "big") % count
 
 
 def validate_custom_sandbox_id(value: str) -> str:

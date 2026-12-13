@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   isDepartedTeamMemberStatus,
   isReachableTeamMemberStatus,
+  readSnapshotRoster,
   reconcileSnapshotRoster,
 } from '../node_modules/.cache/team-member-departure/teamMemberDeparture.mjs';
 
@@ -95,4 +96,53 @@ test('a non-authoritative snapshot keeps members it does not list', () => {
     ['worker', 'ready'],
     ['front-only', 'ready'],
   ]);
+});
+
+test('a database snapshot fills the current member before considering its older departed identity', () => {
+  const live = { id: 'live', member_id: 'writer', name: 'Current writer', status: 'busy', timestamp: 2 };
+  const retired = { ...live, id: 'retired', name: 'Former writer', status: 'shut_down', timestamp: 1 };
+  const roster = readSnapshotRoster(
+    { members_source: 'db', members: [{ member_id: 'writer', status: 'ready' }] },
+    [live],
+    [retired],
+  );
+  assert.deepEqual(roster.members.map(member => [member.id, member.name, member.status]), [
+    ['live', 'Current writer', 'busy'],
+  ]);
+  assert.deepEqual(roster.departedMembers, []);
+});
+
+test('a legacy database row and an explicit departure produce one directory entry', () => {
+  const snapshot = {
+    members_source: 'live+db',
+    members: [{ member_id: 'writer', name: 'Writer', status: 'shut_down' }],
+    departed_members: [{ member_id: 'writer', status: 'shut_down' }],
+  };
+  const roster = readSnapshotRoster(snapshot, [], []);
+  assert.deepEqual(roster.departedMembers.map(member => [member.member_id, member.name]), [['writer', 'Writer']]);
+  assert.deepEqual(roster.reportedDepartedIds, ['writer']);
+});
+
+test('missing status preserves known activity while a live execution update still applies', () => {
+  const writer = { id: 'w', member_id: 'writer', status: 'busy', execution_status: 'running', timestamp: 1 };
+  const roster = readSnapshotRoster({
+    members_source: 'live',
+    members: [{ member_id: 'writer', execution_status: 'idle' }, { member_id: 'new', status: 42 }],
+  }, [writer], []);
+
+  assert.deepEqual(roster.members.map(member => [member.member_id, member.status, member.execution_status]), [
+    ['writer', 'busy', 'idle'], ['new', '', undefined],
+  ]);
+  assert.equal(roster.source, 'live');
+});
+
+test('an unreadable member identity makes a live roster additive', () => {
+  const roster = readSnapshotRoster({
+    members_source: 'live-scoped', members: [{ member_id: 'writer', status: 'ready' }, { member_id: 42 }],
+  }, [], []);
+  assert.deepEqual(ids(roster.members), ['writer']);
+  assert.equal(roster.source, 'db');
+  for (const source of ['empty', undefined]) {
+    assert.equal(readSnapshotRoster({ members_source: source, members: [member('writer')] }, [], []), null);
+  }
 });

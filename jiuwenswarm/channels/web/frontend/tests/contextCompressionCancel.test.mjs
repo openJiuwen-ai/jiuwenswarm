@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import {
   clearMemberCompressionEntriesForSession,
   contextCompressionInterruptedText,
+  contextCompressionTeamTitle,
+  contextCompressionTerminalText,
   memberCompressionKey,
   nextMemberCompressionSummary,
 } from '../node_modules/.cache/context-compression-cancel/contextCompression.mjs';
 
 /** i18n 桩：原样回显 key，断言只关心命中的词条。 */
-const t = (key) => `i18n:${key}`;
+const t = (key, opts) => (opts ? `i18n:${key}:${JSON.stringify(opts)}` : `i18n:${key}`);
 
 test('cancelled and paused map to interrupted copy', () => {
   assert.equal(
@@ -26,6 +28,82 @@ test('other statuses fall back to null so callers keep the backend summary', () 
   for (const status of ['completed', 'failed', 'running', 'unchanged', 'skipped', '', undefined]) {
     assert.equal(contextCompressionInterruptedText(t, status), null, String(status));
   }
+});
+
+test('terminal text localizes interrupted, failed/error, and busy-skipped states', () => {
+  assert.equal(
+    contextCompressionTerminalText(t, 'cancelled'),
+    'i18n:chat.contextCompressionCancelled',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'paused'),
+    'i18n:chat.contextCompressionPaused',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'failed'),
+    'i18n:chat.contextCompressionFailed',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'error'),
+    'i18n:chat.contextCompressionFailed',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'skipped', 'busy'),
+    'i18n:chat.contextCompressionBusy',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'unchanged', 'busy'),
+    'i18n:chat.contextCompressionBusy',
+  );
+});
+
+test('terminal text returns null for completed, running, and non-busy unchanged/skipped states', () => {
+  assert.equal(contextCompressionTerminalText(t, 'completed'), null);
+  assert.equal(contextCompressionTerminalText(t, 'running'), null);
+  assert.equal(contextCompressionTerminalText(t, 'unchanged'), null);
+  assert.equal(contextCompressionTerminalText(t, 'unchanged', 'processor_noop'), null);
+  assert.equal(contextCompressionTerminalText(t, 'skipped', 'threshold_not_met'), null);
+  assert.equal(contextCompressionTerminalText(t, ''), null);
+  assert.equal(contextCompressionTerminalText(t, undefined), null);
+});
+
+test('team panel title localizes running, failed, busy, paused, cancelled, and completed states', () => {
+  assert.equal(
+    contextCompressionTeamTitle(t, 'running'),
+    'i18n:team.contextCompression.running',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'failed'),
+    'i18n:team.contextCompression.failed',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'error'),
+    'i18n:team.contextCompression.failed',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'unchanged', 'busy', 2),
+    'i18n:team.contextCompression.busy',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'skipped', ' BUSY '),
+    'i18n:team.contextCompression.busy',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'paused'),
+    'i18n:team.contextCompression.paused',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'cancelled'),
+    'i18n:team.contextCompression.cancelled',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'completed', undefined, 3),
+    'i18n:team.contextCompression.completed:{"count":3}',
+  );
+  assert.equal(
+    contextCompressionTeamTitle(t, 'unchanged', 'processor_noop'),
+    'i18n:team.contextCompression.completed:{"count":1}',
+  );
 });
 
 test('member compression key embeds the session id behind a NUL separator', () => {

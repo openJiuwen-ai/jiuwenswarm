@@ -28,6 +28,7 @@ taking its stdout as the value. The contract:
 from __future__ import annotations
 
 import concurrent.futures
+import locale
 import logging
 import os
 import shlex
@@ -195,6 +196,29 @@ def _build_exec_command(command: str) -> str | list[str]:
     return shlex.split(command)
 
 
+def _platform_stdout_encoding() -> str:
+    """Encoding a CLI uses when its own stdout is not UTF-8."""
+    return "mbcs" if os.name == "nt" else locale.getpreferredencoding(False)
+
+
+def _decode_secret_stdout(data: bytes) -> str | None:
+    """Decode secret-manager stdout without losing non-UTF-8 values.
+
+    Windows CLIs may print in the ANSI code page while the process runs in
+    UTF-8 mode; decoding with the locale alone raises ``UnicodeDecodeError``
+    and the secret degraded to an empty value. Both attempts decode strictly:
+    replacing a byte would turn a damaged secret into a value the caller
+    accepts, and the ``undecodable stdout`` failure could never be reported.
+    ``utf-8-sig`` drops a BOM that PowerShell/WMI output may prepend.
+    """
+    for encoding in ("utf-8-sig", _platform_stdout_encoding()):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return None
+
+
 def _exec_secret_command(ref: str) -> tuple[str | None, str]:
     """Run the command; return ``(stdout_value, failure_reason)``.
 
@@ -214,7 +238,6 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
         completed = subprocess.run(
             argv,
             capture_output=True,
-            text=True,
             timeout=_EXEC_TIMEOUT_SECONDS,
             shell=False,
         )
@@ -225,7 +248,10 @@ def _exec_secret_command(ref: str) -> tuple[str | None, str]:
         return None, f"spawn failed ({type(exc).__name__})"
     if completed.returncode != 0:
         return None, f"exit={completed.returncode}"
-    stdout_value = completed.stdout.strip()
+    stdout_value = _decode_secret_stdout(completed.stdout or b"")
+    if stdout_value is None:
+        return None, "undecodable stdout"
+    stdout_value = stdout_value.strip()
     if not stdout_value:
         return None, "empty stdout"
     return stdout_value, ""

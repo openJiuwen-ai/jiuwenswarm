@@ -41,6 +41,7 @@ from jiuwenbox.enclio import (
     SandboxPolicy,
 )
 from jiuwenbox.models.policy import SecurityPolicy
+from jiuwenbox.supervisor.visible_proc import ensure_visible_proc
 from jiuwenbox.models.sandbox import (
     BackgroundExecResult,
     BackgroundJobStatus,
@@ -180,12 +181,18 @@ class LiteRuntime(RuntimeAdapter):
         sandbox_id: str,
         policy_path: Path,
         env: dict[str, str] | None = None,
+        stdout: str = "",
+        stderr: str = "",
     ) -> int | None:
         """Translate the jiuwenbox YAML into an engine policy and open intake.
 
         No process is started and no directory is created — a fresh sandbox is
         built by ``engine.run()`` per command. Returns ``None`` (no pid).
+        The manager always passes the host redirect paths; Lite has nowhere
+        to attach them.
         """
+        if stdout or stderr:
+            raise ValueError("Lite does not support host stdout/stderr redirects")
         spec = SecurityPolicy.model_validate(
             yaml.safe_load(Path(policy_path).read_text(encoding="utf-8"))
         )
@@ -273,6 +280,9 @@ class LiteRuntime(RuntimeAdapter):
             state.cancel = ev
             state.inflight += 1
             try:
+                # Ubuntu 5.15 blocks bwrap's fresh proc mount when the
+                # container /proc carries runtime masks. Mirror process.py.
+                ensure_visible_proc()
                 result = await self._engine_for(sandbox_id).run(
                     self._policies[sandbox_id],
                     CommandRequest(

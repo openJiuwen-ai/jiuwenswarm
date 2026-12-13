@@ -13,6 +13,10 @@ import time
 import uuid
 from pathlib import Path
 
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 
 logger = logging.getLogger(__name__)
@@ -257,6 +261,7 @@ class WorkerProcess:
             worker_env = os.environ.copy()
             worker_env["JIUWEN_WORKER_DIAGNOSTIC_PATH"] = str(self._diagnostic_path)
             worker_env[STDERR_LOG_ENV] = str(self._stderr_path.resolve())
+            command = resolve_python_command(command, worker_env)
             if self._recorder is not None:
                 handle = self._recorder.start(
                     "worker.spawn",
@@ -275,12 +280,19 @@ class WorkerProcess:
                         # The Worker's startup root becomes a child of this spawn.
                         worker_env["TRACEPARENT"] = traceparent
             with open_worker_stderr(self._stderr_path) as stderr:
+                creation_kwargs = (
+                    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+                    if os.name == "nt"
+                    and worker_env.get(HEADLESS_PROCESS_ENV_VAR) == "1"
+                    else {}
+                )
                 self._proc = subprocess.Popen(
                     command,
                     env=worker_env,
                     start_new_session=self._ipc_listener is None,
                     stdin=subprocess.PIPE,
                     stderr=stderr,
+                    **creation_kwargs,
                 )
         except BaseException as exc:
             if handle is not None:

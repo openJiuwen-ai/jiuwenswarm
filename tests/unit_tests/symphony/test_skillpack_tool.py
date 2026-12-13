@@ -815,6 +815,144 @@ async def test_first_skillpack_query_reads_and_hashes_evidence_off_event_loop(
 
 
 @pytest.mark.asyncio
+async def test_evidence_hashing_runs_off_event_loop_before_trace_write(environment, monkeypatch):
+    from threading import current_thread
+
+    from jiuwenswarm.runtime.symphony import service as service_module
+
+    service, source, skills = environment
+    event_loop_thread = current_thread()
+    threads: dict[str, list] = {"annotate": [], "snapshot": [], "record": []}
+    annotate = service_module.annotate_member_types
+    snapshot = service_module.member_snapshot
+    record = CandidateScopeStore.record_trace
+
+    def spy_annotate(*args):
+        threads["annotate"].append(current_thread())
+        return annotate(*args)
+
+    def spy_snapshot(*args):
+        threads["snapshot"].append(current_thread())
+        return snapshot(*args)
+
+    def spy_record(self, *args):
+        threads["record"].append(current_thread())
+        return record(self, *args)
+
+    monkeypatch.setattr(service_module, "annotate_member_types", spy_annotate)
+    monkeypatch.setattr(service_module, "member_snapshot", spy_snapshot)
+    monkeypatch.setattr(CandidateScopeStore, "record_trace", spy_record)
+
+    await service.submit_evolution_and_notify(
+        None, _execution("trace-0"), session_id="session-a", capture_mode="agent", channel_id="web",
+    )
+
+    assert all(len(items) == 1 for items in threads.values())
+    assert threads["annotate"][0] is not event_loop_thread
+    assert threads["snapshot"][0] is not event_loop_thread
+    # The small ownership write stays on the loop, serialized as on develop.
+    assert threads["record"][0] is event_loop_thread
+    ownership = CandidateScopeStore(source.store.root).trace_ownership()
+    assert ownership["trace-0"]["session_id"] == "session-a"
+    assert set(ownership["trace-0"]["members"]) == {"search", "writer"}
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_off_loop_snapshot_still_records_evidence_before_offer(environment):
+    service, source, skills = environment
+    recorded_at_offer = []
+
+    async def notify(*_args, **_kwargs):
+        recorded_at_offer.append(set(CandidateScopeStore(source.store.root).trace_ownership()))
+
+    service._notify_candidate.side_effect = notify
+
+    await _collect(service)
+
+    assert recorded_at_offer == [{"trace-0", "trace-1", "trace-2"}]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_member_snapshot_records_no_trace_and_offers_nothing(environment, monkeypatch):
+    from jiuwenswarm.runtime.symphony import service as service_module
+
+    service, source, skills = environment
+
+    def broken_snapshot(*_args):
+        raise OSError("member unreadable")
+
+    monkeypatch.setattr(service_module, "member_snapshot", broken_snapshot)
+
+    await _collect(service)
+
+    assert CandidateScopeStore(source.store.root).trace_ownership() == {}
+    service._notify_candidate.assert_not_awaited()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_off_loop_snapshot_records_no_trace(environment, monkeypatch):
+    import threading
+
+    from jiuwenswarm.runtime.symphony import service as service_module
+
+    service, source, skills = environment
+    entered = threading.Event()
+    release = threading.Event()
+    snapshot = service_module.member_snapshot
+
+    def blocking_snapshot(*args):
+        entered.set()
+        release.wait(10)
+        return snapshot(*args)
+
+    monkeypatch.setattr(service_module, "member_snapshot", blocking_snapshot)
+    task = asyncio.create_task(service.submit_evolution_and_notify(
+        None, _execution("trace-0"), session_id="session-a", capture_mode="agent", channel_id="web",
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        # The worker thread finishes its hash, but the cancelled run never records it.
+        release.set()
+    await asyncio.sleep(0.05)
+
+    assert CandidateScopeStore(source.store.root).trace_ownership() == {}
+    service._notify_candidate.assert_not_awaited()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_automatic_offer_uses_the_owner_recorded_with_the_trace(environment, monkeypatch):
+    from jiuwenswarm.runtime.symphony import service as service_module
+
+    service, source, skills = environment
+    owners = iter(["alice"])
+    monkeypatch.setattr(service_module, "trusted_session_user", lambda _session: next(owners, "mallory"))
+    resolved = []
+    resolve = service_module.CandidateEvidenceScope.resolve
+
+    def spy_resolve(session_id, user_id, *args, **kwargs):
+        resolved.append(user_id)
+        return resolve(session_id, user_id, *args, **kwargs)
+
+    monkeypatch.setattr(service_module.CandidateEvidenceScope, "resolve", spy_resolve)
+
+    await service.submit_evolution_and_notify(
+        None, _execution("trace-0"), session_id="session-a", capture_mode="agent", channel_id="web",
+    )
+
+    # The owner is read once with the snapshot; a later change does not re-scope this trace's offer.
+    assert resolved[0] == "alice"
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_install_with_missing_candidate_store_and_unreadable_evidence_requires_reconfirmation(
     environment, local_web_sessions, monkeypatch, tmp_path,
 ):

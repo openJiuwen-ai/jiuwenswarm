@@ -12,7 +12,9 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_KEY = "jiuwenswarm_context_snapshot_v1"
 MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 MAX_COVERED_REQUESTS = 8192
+_SNAPSHOT_REUSE_BYTES = 256 * 1024
 _NAME = re.compile(r"[0-9a-f]{16}-[0-9a-f]{32}\.json")
 
 
@@ -139,9 +142,26 @@ def _read_cursor(session_id: str, value: dict[str, Any]) -> HistoryReplayCursor 
     return HistoryReplayCursor(path, generation, identity, offset)
 
 
+def _reusable_snapshot_bytes(previous: Any, owner: str) -> int | None:
+    """Return the previous snapshot size when its reference can be reused."""
+    if not isinstance(previous, dict) or previous.get("version") != 1:
+        return None
+    file_name = previous.get("file")
+    if not isinstance(file_name, str) or not _NAME.fullmatch(file_name):
+        return None
+    if not file_name.startswith(owner + "-"):
+        return None
+    size = previous.get("bytes")
+    if type(size) is not int:
+        return None
+    if not 0 < size <= min(_SNAPSHOT_REUSE_BYTES, MAX_SNAPSHOT_BYTES):
+        return None
+    return size
+
+
 def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryReplayCursor,
                     covered: set[str], owner: str, voice_cursor: HistoryReplayCursor | None,
-                    voice_ids: set[str]) -> dict[str, Any]:
+                    voice_ids: set[str], previous: Any = None) -> dict[str, Any]:
     """Stage immutable bytes outside the Session fence, then validate and publish."""
     with lc.resource_lock("session", session_id):
         lc.write_guard(session_id)
@@ -153,6 +173,22 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
                  "covered_requests": sorted(covered), "contexts": states, "voice_ids": sorted(voice_ids)}
         if voice_cursor is not None:
             value["voice_source"] = _cursor_payload(voice_cursor)
+
+    reuse_bytes = _reusable_snapshot_bytes(previous, owner)
+    chunks = iter(json_chunks(value))
+    if reuse_bytes is not None:
+        # Buffer only up to the previous file's size. Changed or large windows
+        # still stream once through the regular publication path.
+        prefix = bytearray()
+        for chunk in chunks:
+            if len(prefix) + len(chunk) > reuse_bytes:
+                chunks = chain((prefix, chunk), chunks)
+                break
+            prefix.extend(chunk)
+        else:
+            if _matches_snapshot_file(session_id, value, previous, prefix):
+                return previous
+            chunks = iter((prefix,))
 
     # Stage beside Session directories on the sessions mount, even when its
     # parent is read-only or on another volume. Open handles stay outside each
@@ -167,7 +203,7 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
     size = 0
     try:
         with temporary.open("xb") as stream:
-            for chunk in json_chunks(value):
+            for chunk in chunks:
                 size += len(chunk)
                 if size > MAX_SNAPSHOT_BYTES:
                     raise HistoryReplayError(
@@ -190,6 +226,19 @@ def _write_snapshot(session_id: str, states: dict[str, Any], cursor: HistoryRepl
     finally:
         temporary.unlink(missing_ok=True)
         hint.unlink(missing_ok=True)
+
+
+def _matches_snapshot_file(session_id: str, value: dict[str, Any],
+                           reference: dict[str, Any], encoded: bytearray) -> bool:
+    if len(encoded) != reference["bytes"] or hashlib.sha256(encoded).hexdigest() != reference.get("sha256"):
+        return False
+    with lc.resource_lock("session", session_id):
+        _validate_snapshot_publication(session_id, value)
+        try:
+            with (snapshot_directory(session_id) / reference["file"]).open("rb") as stream:
+                return stream.read(len(encoded) + 1) == encoded
+        except OSError:
+            return False
 
 
 def _validate_snapshot_publication(session_id: str, value: dict[str, Any]) -> None:
@@ -346,37 +395,60 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
 
 
 async def save_context_snapshot(*, context_engine: Any, session: Any,
-                                 consumed_request_ids: set[str] | None = None) -> bool:
+                                 consumed_request_ids: set[str] | None = None,
+                                 finish_agent_steps: bool = False,
+                                 prepare_commit: Callable[[], None] | None = None) -> bool:
     """Commit the actual window and its consumed boundary with native HITL state."""
     session_id = str(session.get_session_id())
     context = context_engine.get_context(session_id=session_id)
     if context is None:
         return False
     from jiuwenswarm.runtime.context_checkpointer import (
-        bind_context_checkpoint, context_checkpoint_lock, prepared_context_checkpoint,
+        ContextCheckpointer, bind_context_checkpoint, context_checkpoint_lock, prepared_context_checkpoint,
     )
 
     binding = bind_context_checkpoint(context_engine, session)
     from jiuwenswarm.runtime.checkpoint_budget import admit_context_checkpoint
 
-    async with admit_context_checkpoint(), context_checkpoint_lock(binding), context_snapshot_lock(context):
-        covered = set(getattr(context, "history_recovery_covered", ()))
-        covered.update(consumed_request_ids or ())
-        context.history_recovery_covered = covered
-        previous_reference = session.get_state(SNAPSHOT_KEY)
-        previous_context = session.get_state("context")
-        try:
-            states = await context_engine.save_contexts(session)
-            states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
-            session.update_state({"context": None})
-            session.update_state({"context": states})
-            with prepared_context_checkpoint(binding):
-                await session.commit()
-        except BaseException:
-            session.update_state({SNAPSHOT_KEY: None, "context": None})
-            session.update_state({SNAPSHOT_KEY: previous_reference, "context": previous_context})
-            raise
-        reference = session.get_state(SNAPSHOT_KEY)
+    async with context_checkpoint_lock(binding), context_snapshot_lock(context):
+        async with admit_context_checkpoint(session_id):
+            covered = set(getattr(context, "history_recovery_covered", ()))
+            covered.update(consumed_request_ids or ())
+            context.history_recovery_covered = covered
+            previous_reference = session.get_state(SNAPSHOT_KEY)
+            previous_context = session.get_state("context")
+            try:
+                states = await context_engine.save_contexts(session)
+                states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
+                session.update_state({"context": None})
+                session.update_state({"context": states})
+                if prepare_commit is not None:
+                    prepare_commit()
+                if finish_agent_steps:
+                    # Only the stopped, wholly aborted round may be finalized here.
+                    # Its final step must include the prepared snapshot and proof.
+                    native = session._inner  # pylint: disable=protected-access
+                    checkpointer = native.checkpointer()
+                    if isinstance(checkpointer, ContextCheckpointer):
+                        # Checkpointer's inherited no-op masks __getattr__ here.
+                        # Finalize only this explicitly aborted round on the actual
+                        # delegate, without changing ordinary wrapper step behavior.
+                        await checkpointer.delegate.end_agent_steps(native, interrupted=False)
+                    else:
+                        await session.end_agent_steps(interrupted=False)
+                    if prepare_commit is not None:
+                        prepare_commit()
+                with prepared_context_checkpoint(binding):
+                    await session.commit()
+            except BaseException:
+                session.update_state({SNAPSHOT_KEY: None, "context": None})
+                session.update_state({SNAPSHOT_KEY: previous_reference, "context": previous_context})
+                raise
+            reference = session.get_state(SNAPSHOT_KEY)
+        # Retention needs same-Session ordering only. It must not hold the
+        # process-wide slot while another Session is ready to publish, but
+        # it stays under the snapshot lock so a concurrent save of the same
+        # Session cannot publish a file that this cleanup then deletes.
         try:
             await run_history_io(_prune_snapshots, session_id, reference, previous_reference)
         except (OSError, TypeError, KeyError):
@@ -466,8 +538,8 @@ async def _prepare_context_snapshot_locked(*, context_engine: Any, session: Any,
             voice_ids.add(identity)
         if len(voice_ids) > 8192:
             raise HistoryReplayError("Voice identities exceed the snapshot budget", code="HISTORY_RESTORE_LIMIT")
-    reference = await run_history_io(_write_snapshot, session_id, states, next_cursor,
-                                     covered, owner, voice_cursor, voice_ids)
+    reference = await run_history_io(_write_snapshot, session_id, states, next_cursor, covered,
+                                     owner, voice_cursor, voice_ids, session.get_state(SNAPSHOT_KEY))
     session.update_state({SNAPSHOT_KEY: None})
     session.update_state({SNAPSHOT_KEY: reference})
     bind_recovery_boundary(context, next_cursor, covered)

@@ -16,12 +16,19 @@ def test_code_and_work_share_todo_registration():
     assert "selected_model_id" in item["properties"]
 
 
-def test_code_guidance_uses_the_shared_todo_protocol():
+def test_code_todo_protocol_is_described_on_tool_card():
     from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import build_code_system_prompt
+    from openjiuwen.harness.prompts.tools.todo import TodoWriteMetadataProvider
 
-    text = build_code_system_prompt() + CodeTaskPlanningRail._build_task_reminder_content()
-    assert "todo_write" in text
-    assert "todo_snapshot" in text
-    assert "revision" in text
+    tool = TodoWriteMetadataProvider()
+    assert "Skip simple single-step tasks" in tool.get_description("en")
+    assert "verification" in tool.get_description("en")
+    assert "todo_snapshot" in tool.get_input_params("en")["properties"]["revision"]["description"]
+    text = build_code_system_prompt()
+    for moved in ("todo_write", "todo_snapshot", "todo_create", "todo_list", "todo_get", "todo_modify"):
+        assert moved not in text
+    reminder = CodeTaskPlanningRail._build_task_reminder_content()
+    for current in ("todo_write", "todo_snapshot", "revision"):
+        assert current in reminder
     for retired in ("todo_create", "todo_list", "todo_get", "todo_modify"):
-        assert retired not in text
+        assert retired not in reminder

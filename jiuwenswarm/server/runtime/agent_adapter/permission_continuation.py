@@ -108,9 +108,11 @@ async def discard_permission_continuation(
     target_sid: str,
     loop_session_id: str | None,
     frozen_keys: tuple[ToolInvocationKeyV1, ...],
+    *,
+    session: Any | None = None,
 ) -> bool:
-    """Discard one exact Core permission continuation and balance its context."""
-    loop_session = getattr(instance, "_loop_session", None)
+    """Discard an exact continuation in a persistent or caller-restored Session."""
+    loop_session = session if session is not None else getattr(instance, "_loop_session", None)
     if (
         loop_session is None
         or loop_session_id != target_sid

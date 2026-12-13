@@ -91,6 +91,7 @@ async def _relay_upstream_to_browser(websocket: WebSocket, upstream: object, api
 PROVIDER_MODULES = {
     "qwen_omni": ".qwen_omni_gateway",
     "doubao": ".doubao_realtime",
+    "vllm_omni_ws": ".duplex_session_bridge",
 }
 
 

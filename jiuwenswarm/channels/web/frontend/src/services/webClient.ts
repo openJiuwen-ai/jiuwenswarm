@@ -24,6 +24,7 @@ import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
+import { createRequestIdGenerator } from './requestId';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -55,7 +56,7 @@ export const PAUSABLE_STREAM_EVENTS = new Set([
   'chat.tool_call', 'chat.tool_result', 'chat.tool_update',
   'chat.reasoning',
   'todo.updated', 'context.compressed', 'context.usage',
-  'chat.subtask_update', 'chat.subagent_activity', 'chat.usage_summary',
+  'chat.subtask_update', 'chat.subagent_activity', 'chat.ptc_activity', 'chat.usage_summary',
 ]);
 
 export interface PauseBufferHook {
@@ -170,7 +171,7 @@ class WebClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private readonly sessionEventGate = createSessionEventGate((event) => {
     this.dispatchEventNow(event);
   });
@@ -431,6 +432,14 @@ class WebClient {
       });
       try {
         options.onRequestId?.(id);
+        if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+          console.info('[WebClient] request.sent', JSON.stringify({
+            session_id: params?.session_id, request_id: id, method,
+            cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+            target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+            intent: params?.intent,
+          }));
+        }
         this.ws!.send(JSON.stringify(message));
       } catch (error) {
         window.clearTimeout(timeoutId);
@@ -438,7 +447,8 @@ class WebClient {
         reject(error);
       }
     }).then(async (value) => {
-      if (method === 'session.get_metadata' && !params?.runtime_resume && typeof params?.session_id === 'string') {
+      if (method === 'session.get_metadata' && !options.skipExecutionRecovery &&
+          !params?.runtime_resume && typeof params?.session_id === 'string') {
         const metadata = value as RuntimeRecoveryMetadata | null;
         const runtime = metadata?.runtime;
         if (
@@ -723,17 +733,18 @@ class WebClient {
     const socket = this.ws;
     const owner = this.resumeOwner;
     const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    const settlementEpoch = useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? null;
     const isCurrent = () =>
       this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
       (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
     const shouldRetry = () =>
       isCurrent() && useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing;
-    const retry = () => {
-      if (!shouldRetry()) return;
+    const retry = (serverPending = false) => {
+      if (!isCurrent() || (!serverPending && !shouldRetry())) return;
       const delay = retryDelayMs === 0 ? MIN_RECOVERY_RETRY_MS : Math.min(retryDelayMs * 2, MAX_RECOVERY_RETRY_MS);
       const timer = window.setTimeout(() => {
         this.resumeRetryTimers.delete(sessionId);
-        if (!shouldRetry()) return;
+        if (!isCurrent() || (!serverPending && !shouldRetry())) return;
         const latest = this.runtimeResume.queries().find((item) => item.session_id === sessionId);
         void this.resumeExecutions([latest ?? query], delay);
       }, delay);
@@ -749,10 +760,21 @@ class WebClient {
         if (!isCurrent()) return;
         const runtime = metadata?.runtime;
         if (!runtime) return metadata;
+        console.info('[WebClient] recovery.snapshot', JSON.stringify({
+          session_id: sessionId, turn_revision: turnRevision,
+          worker_instance: runtime.worker_instance, is_processing: runtime.is_processing,
+          recovery_pending: runtime.recovery_pending, history_required: runtime.history_required,
+          local_processing: useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing,
+          attempt, after: query.runtime_resume.after,
+        }));
         this.dispatchEvent({
           type: 'event',
           event: 'runtime.snapshot',
-          payload: { session_id: query.session_id, ...runtime },
+          payload: {
+            ...runtime, session_id: query.session_id,
+            runtime_recovery_revision: turnRevision,
+            runtime_recovery_settlement: settlementEpoch,
+          },
         });
         if (runtime.recovery_pending === true) {
           // An unfinished snapshot cannot clear a running task. Retry only the
@@ -765,27 +787,10 @@ class WebClient {
             await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
             continue;
           }
-          retry();
+          retry(true);
           return metadata;
         }
         const localRuntime = useChatStore.getState().getRuntime(sessionId);
-        const missingTerminal = runtime.is_processing === false && localRuntime?.foregroundIsProcessing === true;
-        const segments = localRuntime?.reasoningSegments;
-        const lastReasoning = segments?.[segments.length - 1];
-        if (typeof runtime.is_processing === 'boolean') {
-          this.dispatchEvent({
-            type: 'event',
-            event: 'chat.processing_status',
-            payload: {
-              session_id: sessionId,
-              is_processing: runtime.is_processing,
-              runtime_recovery_revision: turnRevision,
-              ...(missingTerminal && lastReasoning && !lastReasoning.closed
-                ? { timestamp: lastReasoning.updatedAt }
-                : {}),
-            },
-          });
-        }
         const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
         // A worker-instance mismatch invalidates the resume cursor and requires
         // a history reload, but an idle session was not interrupted. Treat the
@@ -820,7 +825,12 @@ class WebClient {
             }
           }
         }
-        if (runtime.history_required === true || missingTerminal) {
+        if (runtime.history_required === true) {
+          console.info('[WebClient] history.refresh_requested', JSON.stringify({
+            session_id: sessionId, turn_revision: turnRevision,
+            reason: 'replay_expired_or_worker_changed',
+            worker_instance: runtime.worker_instance,
+          }));
           this.dispatchEvent({
             type: 'event',
             event: 'runtime.history_required',
@@ -993,9 +1003,7 @@ class WebClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    const stamp = Date.now().toString(36);
-    return `req_${stamp}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(

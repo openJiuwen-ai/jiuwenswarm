@@ -211,8 +211,11 @@ async def test_connector_connect_handler_does_not_load_into_agent() -> None:
                            params={"name": "baidu"})
     with patch("jiuwenswarm.server.runtime.mcp.registry.connect_mcp",
                return_value={"name": "baidu", "transport": "sse", "url": "https://x"}), \
-         patch.object(mcp_hub, "_mask_sensitive_fields", lambda i: i):
-        await mcp_hub.handle_mcp_connect(
+         patch(
+             "jiuwenswarm.server.runtime.mcp.connection_ops._mask_sensitive_fields",
+             lambda i: i,
+         ):
+        await mcp_hub.handle_mcp_request(
             build_ws_request_context(server, ws, request, asyncio.Lock())
         )
 

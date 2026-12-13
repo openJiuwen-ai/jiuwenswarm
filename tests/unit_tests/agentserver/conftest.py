@@ -47,7 +47,7 @@ def _stub_voice_history_sync_for_mocked_adapters(request, monkeypatch):
     if path != "test_image_fallback_notice_nonstreaming.py":
         return
     monkeypatch.setattr(
-        "jiuwenswarm.extensions.video_duplex.backend.conversation_context.sync_conversation_context",
+        "jiuwenswarm.server.runtime.session.conversation_context.sync_conversation_context",
         AsyncMock(return_value=None),
     )
 

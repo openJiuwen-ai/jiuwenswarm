@@ -214,6 +214,75 @@ def test_agent_group_rejects_windows_absolute_member_reference(tmp_path):
     assert error.value.field == "persona.dir"
 
 
+def _agent_group_with_leader(tmp_path, *, instruction):
+    root = package(
+        tmp_path,
+        "agent_group",
+        instruction=instruction,
+        agents=["leader"],
+    )
+    write(
+        root,
+        "agents/leader/manifest.json",
+        {
+            "package_type": "agent_template",
+            "name": "Team Lead",
+            "description": "Leads the work",
+            "persona": {"dir": "."},
+        },
+    )
+    (root / "agents/leader/AGENT.md").write_text("# Lead")
+    return root
+
+
+def test_agent_group_accepts_bilingual_instruction_map(tmp_path):
+    instruction = {
+        "zh": "团长协调成员完成交付。",
+        "en": "The leader coordinates members to deliver.",
+    }
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    result = run(
+        root,
+        "agent_group",
+        {"display_name": "Bilingual Team", "description": "Published team"},
+    )
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["instruction"] == instruction
+    assert result["wrapper"] is None
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        {"zh": "只有中文"},
+        {"en": "English only"},
+        {"cn": "legacy cn key"},
+    ],
+)
+def test_agent_group_accepts_single_slot_instruction_map(tmp_path, instruction):
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    run(root, "agent_group", {"description": "Published team"})
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["instruction"] == instruction
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        {"fr": "bonjour"},
+        {"zh": ""},
+        {"zh": "ok", "en": 1},
+        [],
+        12,
+    ],
+)
+def test_agent_group_rejects_invalid_instruction_shapes(tmp_path, instruction):
+    root = _agent_group_with_leader(tmp_path, instruction=instruction)
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "agent_group", {"description": "Published team"})
+    assert error.value.field == "instruction"
+
+
 def mcp(tmp_path, server):
     root = package(
         tmp_path,

@@ -467,6 +467,8 @@ async def test_access_lost_during_approval_resume_has_a_durable_notice_even_when
     from tests.unit_tests.server.jiuwenmate.test_dingtalk_production_wiring import NOW as HOST_NOW
 
     approval, _, resumed = await pause(host, monkeypatch, group=True)
+    # Inspect the durable failure before the delivery guard can replace its notice.
+    await host.deliveries.aclose()
     attached, release = asyncio.Event(), asyncio.Event()
     original = execution_driver.ExecutionHandle.attach
 
@@ -504,6 +506,10 @@ async def test_access_lost_during_approval_resume_has_a_durable_notice_even_when
     assert PermissionApprovalRepository(host.db).get(approval.approval_id).status == "consumed"
     await host.deliveries.dispatch_pending()
     assert sender.await_count >= 1
+    if change == "history_boundary":
+        from jiuwenswarm.server.jiuwenmate.delivery_notices import SHARING_NOTICE
+
+        assert sender.call_args.args[0]["text"] == SHARING_NOTICE
     assert len(host.repository.result_deliveries("local", approval.request_id)) == 1
     assert host.repository.result_deliveries("local", approval.request_id)[0]["status"] == "pending"
 

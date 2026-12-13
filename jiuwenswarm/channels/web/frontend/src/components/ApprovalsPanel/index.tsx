@@ -423,10 +423,10 @@ export function ApprovalsPanel() {
       setResubmitError(t('agent.quota.expandMustIncrease'));
       return;
     }
-    const jiuwenclawId = String(resubmitItem.cluster_id || '').trim();
+    const clusterId = String(resubmitItem.cluster_id || '').trim();
     const groupId = String(resubmitItem.group_id || '').trim();
     const botId = String(resubmitItem.bot_id || '').trim();
-    if (!jiuwenclawId || !botId) {
+    if (!clusterId || !botId) {
       setResubmitError(t('agent.quota.expandContextRequired'));
       return;
     }
@@ -435,7 +435,7 @@ export function ApprovalsPanel() {
     setResubmitError(null);
     try {
       await createWorkspaceExpandRequest({
-        jiuwenclawId,
+        clusterId,
         groupId,
         botId,
         requestedLimitBytes: requested,

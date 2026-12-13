@@ -39,7 +39,9 @@ def main() -> None:
             from dotenv import load_dotenv
             from jiuwenswarm.common.utils import get_env_file
 
-            load_dotenv(dotenv_path=get_env_file(), override=False)
+            load_dotenv(
+                dotenv_path=get_env_file(), override=False, encoding="utf-8-sig"
+            )
         except ImportError:
             pass
         except KeyboardInterrupt:

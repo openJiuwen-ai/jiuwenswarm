@@ -170,6 +170,31 @@ def test_file_api_get_valid_encoding_returns_200(tmp_path: Path, monkeypatch: py
     assert status == 200
 
 
+def test_file_api_get_auto_undecodable_returns_500(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """encoding=auto 且探测与全部 CJK 回退失败 → 500 而不是断连。
+
+    回归：_decode_bytes_auto 曾在 except 块外引用 decode_exc（Python 在
+    except 块结束自动删除该变量），此路径抛 UnboundLocalError，handler
+    无响应、连接直接断开（客户端收到空回复 + 网关 traceback）。
+    """
+    monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
+    data = b"\x9e\x1b\xfa\xf7\x8e\xc6\x00\n" * 20
+    for enc in ("utf-8", "gbk", "gb2312", "big5", "shift_jis", "euc_kr"):
+        with pytest.raises(UnicodeDecodeError):
+            data.decode(enc)
+    (tmp_path / "note.md").write_bytes(data)
+    handler = _make_handler(tmp_path, "/file-api/file-content?path=note.md&encoding=auto")
+
+    handler.do_GET()
+
+    status, payload = _last(handler)
+    assert status == 500
+    assert payload is not None
+    assert payload["error"] == "Unable to decode file with any known encoding"
+
+
 def test_file_api_post_invalid_content_length_returns_400(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_web, "_uses_agentos_routing", lambda: False)
     handler = _make_handler(

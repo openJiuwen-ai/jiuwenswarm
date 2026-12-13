@@ -216,6 +216,23 @@ def test_macos_documents_dir_defaults_to_home_documents(tmp_path, monkeypatch):
     )
 
 
+def test_unwritable_documents_dir_falls_back_to_default_project_workspace(
+    tmp_path, monkeypatch
+):
+    from jiuwenswarm.common import utils
+
+    monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    blocked_docs = tmp_path / "BlockedDocuments"
+    fallback_dir = tmp_path / "data" / "profile" / "agent" / "workspace" / "projects"
+
+    monkeypatch.setattr(projectless_workspace, "_get_documents_dir", lambda: blocked_docs)
+    monkeypatch.setattr(projectless_workspace, "_is_writable_tasks_dir", lambda _p: False)
+    monkeypatch.setattr(utils, "get_default_project_workspace_dir", lambda: fallback_dir)
+
+    assert projectless_workspace.get_projectless_tasks_dir() == fallback_dir.resolve()
+
+
 def test_runtime_workspace_resolver_uses_same_projectless_layout_for_agent_and_code(
     tmp_path, monkeypatch
 ):
@@ -340,18 +357,17 @@ async def test_runtime_prompt_describes_projectless_agent_task_dirs(
 
     await rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "# Directory and File-Operation Boundaries" in prompt
-    assert "Task root, temporary workdir and final outputs: see runtime.setting." in prompt
-    assert f"Current task root: `{task_root}`" in prompt
-    assert f"Temporary working directory: `{work_dir}`" in prompt
-    assert f"Final deliverables directory: `{outputs_dir}`" in prompt
-    assert (
-        "Resolve relative paths and default bash workdir to the temporary workdir;"
-        in prompt
-    )
-    assert "Project/workspace and cwd paths:" not in prompt
-    assert str(agent_dir) in prompt
+    prompt = builder.build()
+    assert "# Directory Boundaries" in prompt
+    assert "Resolve relative paths from the cwd in runtime.paths" in prompt
+    assert str(task_root) not in prompt
+    sections = await agent.prompt_attachment_manager.collect_for_session("session-1")
+    paths = next(section.content for section in sections if section.section == "runtime.paths")
+    assert f"task_root: `{task_root}`" in paths
+    assert f"cwd / work: `{work_dir}`" in paths
+    assert f"outputs: `{outputs_dir}`" in paths
+    assert "project_root:" not in paths
+    assert str(agent_dir) in paths
 
 
 @pytest.mark.asyncio

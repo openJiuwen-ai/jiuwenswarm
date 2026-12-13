@@ -154,3 +154,43 @@ test('Hopper probing and component verification allow the backend probe budget',
   assert.equal(calls[1][0], 'rea.component.configure');
   assert.deepEqual(calls[1][2], { timeoutMs: 600000 });
 });
+
+test('concurrent path picker calls share one native dialog request', async () => {
+  let resolveFile;
+  let fileCalls = 0;
+  let directoryCalls = 0;
+  globalThis.__reaSelectLocalFiles = () => {
+    fileCalls += 1;
+    return new Promise((resolve) => {
+      resolveFile = resolve;
+    });
+  };
+  globalThis.__reaSelectProjectDirectory = async () => {
+    directoryCalls += 1;
+    return { ok: true, path: 'C:\\fixtures\\jdk', name: 'jdk' };
+  };
+
+  const first = reaSetupApi.selectFile('IDA JSON');
+  const repeated = reaSetupApi.selectFile('IDA JSON');
+  const crossType = reaSetupApi.selectDirectory('JDK');
+
+  assert.equal(fileCalls, 1);
+  assert.equal(directoryCalls, 0);
+  assert.strictEqual(repeated, first);
+  assert.deepEqual(await crossType, { path: null, cancelled: true });
+
+  resolveFile({
+    ok: true,
+    files: [{ path: 'C:\\fixtures\\ida-mcp.json', filename: 'ida-mcp.json', size: 12, kind: 'document' }],
+  });
+  const expected = { path: 'C:\\fixtures\\ida-mcp.json', cancelled: false };
+  assert.deepEqual(await first, expected);
+  assert.deepEqual(await repeated, expected);
+
+  assert.deepEqual(await reaSetupApi.selectDirectory('JDK'), {
+    path: 'C:\\fixtures\\jdk',
+    cancelled: false,
+  });
+  assert.equal(fileCalls, 1);
+  assert.equal(directoryCalls, 1);
+});

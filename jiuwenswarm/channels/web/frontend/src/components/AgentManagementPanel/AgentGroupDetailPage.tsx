@@ -39,7 +39,7 @@ type AgentGroupDetailPageProps = {
   onSelectFile: (path: string) => void;
   onUse: (id: string) => void;
   onUsePrompt?: (id: string, prompt: string) => void;
-  onInstall: (id: string) => void;
+  onInstall: (id: string, displayName: string) => void;
   onUninstall: (id: string) => void;
 };
 
@@ -243,7 +243,7 @@ export function AgentGroupDetailPage({
                       data-variant="install"
                       disabled={busy}
                       aria-busy={busy}
-                      onClick={() => onInstall(detail.id)}
+                      onClick={() => onInstall(detail.id, detail.displayName)}
                     >
                       {busy
                         ? t('agentManagement.group.actions.installing')

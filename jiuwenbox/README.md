@@ -123,7 +123,12 @@ Run with the default policy:
 sudo ./run_docker.sh
 ```
 
-### Lite container image
+### Lite container image (local verification only)
+
+> The commands below are a single-machine manual recipe for **local verification
+> only**, not an engineering deployment. On OpenShift/OCP, set
+> `SANDBOX_TYPE=jiuwenbox-lite` in the deployment package instead; the package
+> injects the policy path and a non-privileged sidecar automatically.
 
 For `runtime: lite`, use the standard image built by `docker/Dockerfile`: it
 already includes the `bubblewrap` toolchain and installs Python dependencies
@@ -137,10 +142,8 @@ cd jiuwenswarm/jiuwenbox
 docker build -t jiuwenbox:lite .
 ```
 
-This adapter requires the enclio engine from !11101. Until !11101 is merged
-into `develop`, build the image from a working tree that also contains enclio
-(for example a local test branch that merges !11101); otherwise the image
-starts but Lite commands fail at import time.
+The Lite adapter and the enclio engine are both on `develop`; use the official
+released image directly — no local test branch is needed.
 
 Prepare a policy with `runtime: lite` at the top level (see
 [Enabling it](#enabling-it)), then run over HTTP:
@@ -233,7 +236,9 @@ sudo env \
 `run_docker.sh` skips the management-API TCP port mapping under UDS mode and
 bind-mounts the host socket directory into the container; **the proxy port
 `${JIUWENBOX_PROXY_PORT:-8322}` is still mapped as TCP** because the
-Inference Privacy Proxy is an independent TCP listener.
+Inference Privacy Proxy is an independent TCP listener. Both TCP ports bind to
+`127.0.0.1` by default. Set `JIUWENBOX_HOST_BIND_IP=0.0.0.0` only for an
+intentional remote deployment, and enable `JIUWENBOX_API_TOKEN` in that case.
 
 Reach the server:
 
@@ -251,8 +256,9 @@ UDS-related env vars:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
+| `JIUWENBOX_HOST_BIND_IP` | `127.0.0.1` | Host address used by `run_docker.sh` for both published TCP ports. Set `0.0.0.0` explicitly for remote access and configure `JIUWENBOX_API_TOKEN`; do not expose an unauthenticated management API on an untrusted network. |
 | `JIUWENBOX_LISTEN` | `http://<HTTP_IP_ADDRESS>:<PORT>` | Management API listen URI; accepts `http://host:port` or `unix:///abs/socket/path`. |
-| `JIUWENBOX_UDS_MODE` | `0666` | UDS socket file permissions (octal string). The Docker default is permissive so a non-root host user can connect; for multi-tenant / hardened deployments set `0660` and pass `docker run --user $(id -u):$(id -g)`. |
+| `JIUWENBOX_UDS_MODE` | `0600` | UDS socket file permissions (octal string). Default is owner-only. To let another uid connect, set a wider mode (for example `0660`) and align the server uid/gid with `docker run --user $(id -u):$(id -g)`. |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | Container-side mount point; must match the directory in `JIUWENBOX_LISTEN`'s socket path. |
 
@@ -400,6 +406,17 @@ not enabled.
 | `name` | `"default"` | Human-readable name shown by the policy API. |
 | `runtime` | `process` | Execution backend: `process` (default, long-lived daemon per sandbox) or `lite` (fresh one-shot process per command). See [Lite runtime](#lite-runtime). |
 | `environment` | `{}` | Environment variables injected into every process inside the sandbox. |
+
+#### Bundled Lite policy
+
+`lite-policy.yaml` is the bundled policy for the OCP Lite validation channel: a
+full copy of `enterprise-policy.yaml` with `name: server-lite`, top-level
+`runtime: lite`, and `network.mode: host`. In host mode the sandbox shares the
+pod network and the Lite engine installs no egress/ingress firewall rules (see
+[Network modes](#network-policy)), so isolation relies on the container
+boundary. Keep `cgroup` empty. Deployment packages select this file with
+`SANDBOX_TYPE=jiuwenbox-lite`; user namespaces, non-root UID permissions and
+bwrap still require on-site validation.
 
 #### `filesystem_policy`
 
@@ -674,7 +691,10 @@ and you prefer a smaller, shorter-lived process footprint.
 Add `runtime: lite` to the **top level of the effective policy file** — the file
 you pass via `JIUWENBOX_POLICY_PATH`, or the one resolved from
 `sandbox.policy_file` when jiuwenswarm spawns the server. There is no CLI flag or
-environment variable for this switch.
+environment variable for this switch. For package-based OCP deployment,
+`SANDBOX_TYPE=jiuwenbox-lite` selects the lite policy file indirectly via the
+deployment package; when running jiuwenbox directly, the switch
+is still the top-level `runtime: lite` in the effective policy file.
 
 ```yaml
 version: 1
@@ -823,7 +843,7 @@ sandbox:
 
 Under this mode agent-server **does not** try to spawn jiuwenbox, and `sandbox.policy_file` has **no effect** (the policy is whatever you passed to `jiuwenbox-server` via `JIUWENBOX_DEFAULT_POLICY_PATH`). See [`Start The Server`](#start-the-server) and [`Unix Domain Socket Deployment`](#unix-domain-socket-deployment) above for how to start jiuwenbox-server in TCP or UDS mode.
 
-For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `HEARTBEAT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
+For cross-host setups, the jiuwenbox host has to be able to reach jiuwenswarm's intrinsic agent files on the same host paths: `preserve_file_sharing_mode` is now fixed to `mount`, so jiuwenswarm bind-mounts the intrinsic files (`AGENT.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`, `memory/daily_memory/`) and `project_dir` into the sandbox. Make the relevant directories visible on the jiuwenbox machine (via shared filesystem, container volume, etc.) and confirm the policy allows writes into them (the bundled `jiuwenbox/configs/code-agent-policy.yaml` already does).
 
 
 ## Remote MCP

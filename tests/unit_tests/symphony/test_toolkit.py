@@ -66,6 +66,53 @@ def enabled_symphony_config(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("language", "guidance"), [
+    ("zh", "建议使用团队技能（SwarmSkill）分工"),
+    ("en", "dividing the work with a swarm skill"),
+])
+async def test_team_leader_expert_compose_recommends_swarm_skill(monkeypatch, language, guidance):
+    from jiuwenswarm.agents.swarm.providers.tools import build_symphony_toolkit
+
+    planned_types = []
+
+    async def plan(query, *, capability_type, **kwargs):
+        planned_types.append(capability_type)
+        return {"success": True, "planned_graph": _minimal_planned_graph()}
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.tools.symphony_toolkits.get_swarm_symphony_service",
+        lambda: SimpleNamespace(plan=plan),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.tools.symphony_toolkits.resolve_preferred_language",
+        lambda: language,
+    )
+    config = {"symphony": {"orchestration": {"enabled": True}}}
+    context = SimpleNamespace(role="leader", config=config)
+    team_compose = next(tool for tool in build_symphony_toolkit({}, context)
+                        if tool.card.name == "symphony_compose_graph")
+
+    result = await team_compose.invoke({
+        "query": "Divide the work",
+        "type": "expert",
+        "inputs": [{"name": "source", "kind": "file", "value": "missing.md"}],
+    })
+    assert result["success"] is False
+    assert result["reason"] == "team_expert_planning_unsupported"
+    assert result["retryable"] is False
+    assert guidance in result["detail"]
+    assert guidance in team_compose.render_for_llm(result)
+    assert "planned_graph" not in result
+    assert planned_types == []
+
+    standalone_compose = next(tool for tool in SymphonyToolkit().get_tools(config)
+                              if tool.card.name == "symphony_compose_graph")
+    assert "planned_graph" in await team_compose.invoke({"query": "Combine Skills", "type": "skill"})
+    assert "planned_graph" in await standalone_compose.invoke({"query": "Divide the work", "type": "expert"})
+    assert planned_types == ["skill", "expert"]
+
+
+@pytest.mark.asyncio
 async def test_plan_calls_process_service_once_without_language():
     calls = []
 

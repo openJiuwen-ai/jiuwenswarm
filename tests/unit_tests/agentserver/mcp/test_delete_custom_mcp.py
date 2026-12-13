@@ -119,6 +119,30 @@ def test_delete_builtin_raises_value_error() -> None:
     mock_remove.assert_not_called()
 
 
+def test_delete_uploaded_local_package_delegates_to_package_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Uploaded mcp_local packages use the package deleter, not the built-in gate."""
+    root = tmp_path / "mcp" / registry._LOCAL_PACKAGES_SUBDIR / "contents"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(
+        registry,
+        "_resolve_package",
+        lambda _name: type("Package", (), {"root": root})(),
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(
+        registry,
+        "delete_local_mcp_package",
+        lambda name: calls.append(name) or {"name": name, "removed": True},
+    )
+
+    result = registry.delete_custom_mcp("contents")
+
+    assert result == {"name": "contents", "removed": True}
+    assert calls == ["contents"]
+
+
 def test_delete_unknown_raises_key_error() -> None:
     """No state.json record -> KeyError (handler maps to MCP_NOT_FOUND)."""
     with patch("jiuwenswarm.server.runtime.mcp.registry._packages_dir", _no_packages_dir), \

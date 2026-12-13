@@ -18,7 +18,7 @@ export function providerDiscoveryPlugin(omitProviders = []) {
     builder.onLoad({ filter: /[\\/]realtimeProtocol\.ts$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
       if (source.includes('import.meta.glob<ProviderModule>')) {
-        const providers = ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts']
+        const providers = ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts', './vllmOmniDuplexProtocol.ts']
           .filter(name => existsSync(resolve(dirname(path), name)) && !omitProviders.includes(name));
         const imports = providers.map((name, index) => `import * as adapter${index} from ${JSON.stringify(name)};`);
         source = imports.join('\n') + '\n' + source.replace(
@@ -32,7 +32,7 @@ export function providerDiscoveryPlugin(omitProviders = []) {
 }
 
 /** Compile actual sources together so consumers share their stores and module identity. */
-export async function loadModules(paths, { plugins = [], alias = { react: require.resolve('react') }, omitProviders = [] } = {}) {
+export async function loadModules(paths, { plugins = [], alias = { 'react/jsx-runtime': require.resolve('react/jsx-runtime'), react: require.resolve('react') }, omitProviders = [] } = {}) {
   const contents = paths.map(path => `export * from ${JSON.stringify(fileURLToPath(
     path instanceof URL ? path : new URL(path, frontend),
   ))};`).join('\n');

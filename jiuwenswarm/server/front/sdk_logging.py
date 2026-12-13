@@ -12,6 +12,21 @@ _lock = threading.Lock()
 _configured = False
 
 
+def _harness_root_level() -> str | None:
+    """Return a valid enterprise harness level, or None to keep YAML / INFO.
+
+    A missing column, an empty value, an invalid value, and a failed cold load
+    all return None. Standalone never records a level.
+    """
+    try:
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
+            explicit_harness_log_level,
+        )
+    except Exception:  # noqa: BLE001 - logging setup must not block Front
+        return None
+    return explicit_harness_log_level()
+
+
 def ensure_configured() -> None:
     global _configured
     with _lock:
@@ -37,11 +52,17 @@ def _configure_openjiuwen_logging() -> None:
     The fallback config keeps OpenJiuwen at ``INFO``; do not silence its
     loggers here, or control-plane failures (``history.get`` included) would
     disappear from Front's logs.
+
+    When enterprise cold load stored a valid ``logging_config.harness`` value,
+    that value is the root level and ``logging.yaml`` is not read. The log
+    directory stays the Front workspace path. An empty or invalid column keeps
+    the branches below.
     """
     from jiuwenswarm.common.utils import get_config_dir, get_logs_dir
 
+    core_level = _harness_root_level()
     logging_yaml = get_config_dir() / "logging.yaml"
-    if logging_yaml.exists():
+    if core_level is None and logging_yaml.exists():
         try:
             from openjiuwen.core.common.logging.log_config import configure_log
 
@@ -59,7 +80,7 @@ def _configure_openjiuwen_logging() -> None:
 
         configure_log_config({
             "backend": "default",
-            "level": "INFO",
+            "level": core_level or "INFO",
             "log_path": f"{get_logs_dir() / 'core'}/",
             "log_file": "run/jiuwen.log",
             "output": ["file"],

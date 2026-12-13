@@ -4,9 +4,12 @@ import { selectProjectDirectory } from '../workspace/projectDirectoryPicker';
 import type { ReaComponentConfigureResult, ReaSetupJob, ReaSetupScan } from './types';
 
 type ReaPathSelection = { path: string | null; cancelled: boolean };
+type ReaPathPickerKind = 'file' | 'directory';
 
-let activeFileSelection: Promise<ReaPathSelection> | null = null;
-let activeDirectorySelection: Promise<ReaPathSelection> | null = null;
+let activePathSelection: {
+  kind: ReaPathPickerKind;
+  promise: Promise<ReaPathSelection>;
+} | null = null;
 
 function pickerError(
   result: { reason: 'unsupported' | 'cancelled' | 'failed'; message?: string },
@@ -14,26 +17,24 @@ function pickerError(
   return new Error(result.message || result.reason);
 }
 
-async function selectFileOnce(): Promise<ReaPathSelection> {
-  const result = await selectLocalFiles(false);
-  if (result.ok) {
-    return { path: result.files[0]?.path ?? null, cancelled: false };
+function selectPathOnce(
+  kind: ReaPathPickerKind,
+  select: () => Promise<ReaPathSelection>,
+): Promise<ReaPathSelection> {
+  if (activePathSelection) {
+    return activePathSelection.kind === kind
+      ? activePathSelection.promise
+      : Promise.resolve({ path: null, cancelled: true });
   }
-  if (result.reason === 'cancelled') {
-    return { path: null, cancelled: true };
-  }
-  throw pickerError(result);
-}
-
-async function selectDirectoryOnce(): Promise<ReaPathSelection> {
-  const result = await selectProjectDirectory();
-  if (result.ok) {
-    return { path: result.path, cancelled: false };
-  }
-  if (result.reason === 'cancelled') {
-    return { path: null, cancelled: true };
-  }
-  throw pickerError(result);
+  const pending = (async () => {
+    try {
+      return await select();
+    } finally {
+      activePathSelection = null;
+    }
+  })();
+  activePathSelection = { kind, promise: pending };
+  return pending;
 }
 
 export const reaSetupApi = {
@@ -70,28 +71,24 @@ export const reaSetupApi = {
       { id },
       { timeoutMs: 30000 },
     ),
-  selectFile: (_title: string): Promise<ReaPathSelection> => {
-    if (activeFileSelection) return activeFileSelection;
-    const pending = (async () => {
-      try {
-        return await selectFileOnce();
-      } finally {
-        activeFileSelection = null;
-      }
-    })();
-    activeFileSelection = pending;
-    return pending;
-  },
-  selectDirectory: (_title: string): Promise<ReaPathSelection> => {
-    if (activeDirectorySelection) return activeDirectorySelection;
-    const pending = (async () => {
-      try {
-        return await selectDirectoryOnce();
-      } finally {
-        activeDirectorySelection = null;
-      }
-    })();
-    activeDirectorySelection = pending;
-    return pending;
-  },
+  selectFile: (_title: string) => selectPathOnce('file', async () => {
+    const result = await selectLocalFiles(false);
+    if (result.ok) {
+      return { path: result.files[0]?.path ?? null, cancelled: false };
+    }
+    if (result.reason === 'cancelled') {
+      return { path: null, cancelled: true };
+    }
+    throw pickerError(result);
+  }),
+  selectDirectory: (_title: string) => selectPathOnce('directory', async () => {
+    const result = await selectProjectDirectory();
+    if (result.ok) {
+      return { path: result.path, cancelled: false };
+    }
+    if (result.reason === 'cancelled') {
+      return { path: null, cancelled: true };
+    }
+    throw pickerError(result);
+  }),
 };

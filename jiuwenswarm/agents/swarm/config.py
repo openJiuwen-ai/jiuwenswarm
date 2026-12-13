@@ -14,9 +14,12 @@ def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, An
 
     Pass only equipment fields: the chat helper deliberately skips live Team
     follow-ups, whereas this helper runs when a Team/worker spec is assembled.
-    Explicit empty selections still clear the persisted selection.
+    Explicit empty selections still clear the persisted selection. The global
+    default MCP set is not seeded here (SDD-0030 §2.5).
     """
-    from jiuwenswarm.server.runtime.agent_adapter.interface import restore_chat_send_equipment_params
+    from jiuwenswarm.server.runtime.agent_adapter.interface import (
+        restore_chat_send_equipment_params_sync,
+    )
 
     params = getattr(request, "params", None)
     params = params if isinstance(params, dict) else {}
@@ -25,7 +28,9 @@ def resolve_team_equipment(session_id: str, request: Any = None) -> dict[str, An
         for key in ("agent_template_name", "plugin_names", "mcp") if key in params
     }
     if len(equipment) < 3:
-        equipment = restore_chat_send_equipment_params(session_id, equipment)
+        equipment = restore_chat_send_equipment_params_sync(
+            session_id, equipment, seed_defaults=False
+        )
     equipment.setdefault("agent_template_name", "")
     equipment.setdefault("plugin_names", [])
     equipment.setdefault("mcp", [])

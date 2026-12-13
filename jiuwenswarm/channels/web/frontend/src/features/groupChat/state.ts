@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { resolveAgentGroupSelectionId } from '../agentManagement/port';
 import type { AgentCatalogItem, AgentGroupCatalogItem } from '../agentManagement/types';
 import type { GroupAutoReply, GroupRoute, GroupExecution, GroupMember, GroupMessage } from './client';
@@ -70,7 +71,7 @@ export function groupTimeline(messages: GroupMessage[], executions: GroupExecuti
 }
 
 export function newMember(kind: GroupMember['kind'], id: string, displayName: string, description?: string): GroupMember {
-  return { kind, id, display_name: displayName, member_name: `member-${crypto.randomUUID()}`, ...(description ? { description } : {}) };
+  return { kind, id, display_name: displayName, member_name: `member-${generateUuidV4()}`, ...(description ? { description } : {}) };
 }
 
 /** Case-insensitive, trimmed match for one displayed member label; an empty query matches everything. */

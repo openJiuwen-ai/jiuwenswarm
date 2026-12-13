@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -577,3 +578,46 @@ def test_get_project_dir_returns_none_when_all_missing(_sessions_dir):
     """所有字段缺失时返回 None(向后兼容旧行为,不抛异常)。"""
     _write_metadata(_sessions_dir, "s3", {"channel_metadata": {}})
     assert DiffService._get_project_dir_from_metadata("s3") is None
+
+
+def _run_with_undecodable_stdout(monkeypatch, func, *args):
+    """用输出非 UTF-8 字节的进程替换 git，验证调用点不会因解码失败返回空."""
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        script = "import sys; sys.stdout.buffer.write(b'\\xd6\\xd0\\xce\\xc4\\n')"
+        return real_run([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return func(*args)
+
+
+def test_run_git_command_replaces_undecodable_output(tmp_path, monkeypatch):
+    """git 输出含非 UTF-8 字节时仍返回文本，而不是 None."""
+    output = _run_with_undecodable_stdout(
+        monkeypatch, DiffService._run_git_command, str(tmp_path), ["diff", "HEAD", "--numstat"]
+    )
+
+    assert output is not None
+    assert "\ufffd" in output
+
+
+def test_get_git_toplevel_replaces_undecodable_output(tmp_path, monkeypatch):
+    """仓库路径含非 UTF-8 字节时仍能解析出根目录."""
+    root = _run_with_undecodable_stdout(monkeypatch, DiffService._get_git_toplevel, str(tmp_path))
+
+    assert root is not None
+    assert "\ufffd" in root
+
+
+def test_is_in_transient_git_state_replaces_undecodable_output(tmp_path, monkeypatch):
+    """git-dir 路径含非 UTF-8 字节时仍能识别瞬态状态,而不是返回 False."""
+    git_dir = tmp_path / b"\xd6\xd0\xce\xc4".decode("utf-8", errors="replace")
+    git_dir.mkdir()
+    (git_dir / "MERGE_HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+
+    result = _run_with_undecodable_stdout(
+        monkeypatch, DiffService._is_in_transient_git_state, str(tmp_path)
+    )
+
+    assert result is True

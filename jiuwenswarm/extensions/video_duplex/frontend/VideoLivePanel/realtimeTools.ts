@@ -1,9 +1,9 @@
 import { TASK_OPERATION_INSTRUCTIONS, taskResultNotice } from './taskPrompts.js';
-export const QWEN_OMNI_DELEGATE_TOOL_NAME = 'jiuwen_delegate';
-const QWEN_OMNI_LEGACY_RESEARCH_TOOL_NAME = 'jiuwen_research';
+export const REALTIME_DELEGATE_TOOL_NAME = 'jiuwen_delegate';
+const REALTIME_LEGACY_RESEARCH_TOOL_NAME = 'jiuwen_research';
 export { QWEN_OMNI_TOOL_INSTRUCTIONS } from './taskPrompts.js';
 
-export interface QwenOmniFunctionCall {
+export interface RealtimeFunctionCall {
   name: string;
   callId: string;
   arguments: string;
@@ -12,7 +12,7 @@ export interface QwenOmniFunctionCall {
   inputId?: string;
 }
 
-const QWEN_OMNI_DELEGATE_ARGUMENT_NAMES = ['task', 'query', 'instruction', 'request'] as const;
+const REALTIME_DELEGATE_ARGUMENT_NAMES = ['task', 'query', 'instruction', 'request'] as const;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -20,15 +20,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function parseQwenOmniFunctionCall(event: Record<string, unknown>): QwenOmniFunctionCall | null {
+export function parseRealtimeFunctionCall(event: Record<string, unknown>): RealtimeFunctionCall | null {
   if (event.type !== 'response.function_call_arguments.done') return null;
   const name = String(event.name || '').trim();
   const callId = String(event.call_id || '').trim();
   const argumentsValue = event.arguments;
   const rawArguments =
     typeof argumentsValue === 'string' ? argumentsValue.trim() : JSON.stringify(argumentsValue || {});
-  const isDelegate = name === QWEN_OMNI_DELEGATE_TOOL_NAME;
-  const isLegacyResearch = name === QWEN_OMNI_LEGACY_RESEARCH_TOOL_NAME;
+  const isDelegate = name === REALTIME_DELEGATE_TOOL_NAME;
+  const isLegacyResearch = name === REALTIME_LEGACY_RESEARCH_TOOL_NAME;
   const isManagement = [
     'jiuwen_form_answer',
     'jiuwen_queue_manage',
@@ -76,7 +76,7 @@ export function parseQwenOmniFunctionCall(event: Record<string, unknown>): QwenO
         return null;
     }
     const argumentName = isDelegate
-      ? QWEN_OMNI_DELEGATE_ARGUMENT_NAMES.find((key) => typeof argumentsObject[key] === 'string')
+      ? REALTIME_DELEGATE_ARGUMENT_NAMES.find((key) => typeof argumentsObject[key] === 'string')
       : 'query';
     if (!argumentName || typeof argumentsObject[argumentName] !== 'string') return null;
     const task = argumentsObject[argumentName].trim();
@@ -159,3 +159,8 @@ export function createQwenOmniOperationResponseEvent(): Record<string, unknown> 
   };
 }
 import type { RealtimeBrief } from './types.js';
+
+// Compatibility exports for existing Qwen protocol consumers.
+export type QwenOmniFunctionCall = RealtimeFunctionCall;
+export const parseQwenOmniFunctionCall = parseRealtimeFunctionCall;
+export const QWEN_OMNI_DELEGATE_TOOL_NAME = REALTIME_DELEGATE_TOOL_NAME;

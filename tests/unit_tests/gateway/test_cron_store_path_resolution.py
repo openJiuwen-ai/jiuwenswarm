@@ -1,10 +1,4 @@
-"""``get_cron_jobs_path`` is pinned to ``agent/home``.
-
-历史上 getter 曾在 legacy 迁移后优先选择 ``gateway/``；现在 cron 固定读写
-``agent/home``。遗留的 ``gateway/cron_jobs.json`` 不再读取、不做迁移也不
-删除，原样留在磁盘上；旧布局目录（agent/home、agent/skills、agent/memory）
-同样既不搬迁也不清理。
-"""
+"""Swarm uses the Gateway file store and preserves legacy files during initialization."""
 
 from __future__ import annotations
 
@@ -14,7 +8,8 @@ import logging
 
 import pytest
 
-from agent_gateway.common.paths import get_cron_jobs_path
+from agent_gateway.common.paths import get_cron_jobs_path as get_gateway_cron_jobs_path
+from jiuwenswarm.common.paths import get_cron_jobs_path
 from jiuwenswarm.common.utils import prepare_workspace
 
 
@@ -24,6 +19,11 @@ def workspace(tmp_path, monkeypatch):
         "agent_gateway.common.paths.get_user_workspace_dir", lambda: tmp_path
     )
     return tmp_path
+
+
+def test_swarm_and_gateway_resolve_the_same_cron_file(workspace):
+    assert get_cron_jobs_path() == get_gateway_cron_jobs_path()
+    assert get_cron_jobs_path() == workspace / "profile" / "gateway" / "cron" / "cron_jobs.json"
 
 
 _JOB = {
@@ -44,6 +44,21 @@ def _write_job(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 1, "jobs": [_JOB]}), encoding="utf-8")
     return path
+
+
+@pytest.mark.asyncio
+async def test_swarm_file_view_does_not_rewrite_gateway_jobs(workspace, monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools.cron import cron_tools
+
+    monkeypatch.setattr(cron_tools, "is_enterprise", lambda: False)
+    monkeypatch.setattr(cron_tools, "is_agentos_runtime", lambda: False)
+    path = _write_job(get_gateway_cron_jobs_path())
+    original = path.read_bytes()
+
+    jobs = await cron_tools.CronTools()._view_jobs()
+
+    assert [job.id for job in jobs] == [_JOB["id"]]
+    assert path.read_bytes() == original
 
 
 @contextlib.contextmanager

@@ -772,7 +772,7 @@ async def test_jev_clear_gateway_route_persists_and_reloads_in_agentserver(tmp_p
     )
     assert channel.responses[-1]["ok"] is True
     await channel.methods["config.save_all"](
-        object(), "clear-key", {"config": {"jev_openrouter_api_key": "", "moa_jev_enabled": "false"}},
+        object(), "clear-key", {"config": {"jev_openrouter_api_key": ""}},
         "session", user_id="user-one",
     )
     assert channel.responses[-1]["ok"] is True
@@ -787,7 +787,7 @@ async def test_jev_clear_gateway_route_persists_and_reloads_in_agentserver(tmp_p
         "decision": {**decision, "mode": "llm", "display_name": ""},
     }
     assert saved["experimental"]["multi_model_collaboration_enabled"] is True
-    assert saved["experimental"]["multi_model_collaboration"] == {"jev_enabled": False, "verifier_interval": 5}
+    assert saved["experimental"]["multi_model_collaboration"] == {"jev_enabled": True, "verifier_interval": 5}
     assert dotenv_values(env_path) == {"OPENROUTER_API_KEY": "", "TYPESAFE_API_KEY": "synthetic-typesafe"}
     reload.assert_awaited_once()
     restart.assert_awaited_once_with(client, previous_chrome_path="/custom/chrome", previous_headless=False)
@@ -1877,6 +1877,23 @@ async def test_config_set_returns_canonical_permission_facade(
 
     assert saved == [saved_profile]
     assert channel.responses[-1]["payload"]["canonical_config"] == canonical
+
+
+
+@pytest.mark.asyncio
+async def test_config_set_persists_full_access_and_evolution_auto_save(monkeypatch, temp_config_file):
+    channel = FakeWebChannel()
+    monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
+    _register_web_handlers(WebHandlersBindParams(channel=channel, agent_client=make_config_routing_client()))
+
+    await channel.methods["config.set"](
+        object(), "req-profile", {"permissions_profile": "full_access"}, "sess-profile",
+    )
+
+    assert channel.responses[-1]["ok"] is True
+    saved = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+    assert saved["permissions"] == {"enabled": False, "mode": "manual"}
+    assert saved["react"]["evolution"] == {"skill_evolution": True, "auto_save": True}
 
 
 @pytest.mark.asyncio

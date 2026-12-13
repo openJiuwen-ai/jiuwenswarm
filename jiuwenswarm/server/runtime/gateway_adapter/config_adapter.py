@@ -135,6 +135,52 @@ class _ConfigRpcChannel:
         }
 
 
+async def overlay_swarmflow_gate(channel: Any) -> None:
+    """Overlay authoritative swarmflow gate/default keys onto a config.get response.
+
+    The web landing page (NEW_CONVERSATION_ID) has no metadata snapshot to
+    read, so the browser derives toggle visibility/default from these keys.
+    The overlay lives in the server layer: R1 (zero common backrefs) forbids
+    importing enterprise from the common config_panel, so the
+    enterprise-dependent resolution cannot live in the shared handler.
+    request=None routes with an empty OwnerIdentity (unconditional policies
+    only, same semantics as the recovery path); any resolution error fails
+    closed. Community editions never emit the keys — clients treat a missing
+    key as allowed.
+    """
+    response = getattr(channel, "response", None)
+    if response is None or not response.get("ok"):
+        return
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not is_enterprise():
+        return
+    try:
+        from jiuwenswarm.enterprise.team.swarmflow_policy import (
+            resolve_enterprise_swarmflow,
+        )
+
+        policy = await resolve_enterprise_swarmflow(None)
+    except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+        logger.warning(
+            "[config_adapter] swarmflow policy resolve failed; failing closed",
+            exc_info=True,
+        )
+        policy = None
+    payload = response.get("payload")
+    if not isinstance(payload, dict):
+        return
+    allowed = isinstance(policy, dict) and policy.get("allowed") is True
+    payload["swarmflow_allowed"] = "true" if allowed else "false"
+    # Landing-page default for the toggle: only an explicitly delivered
+    # default_enabled mirrors as "on"; an undelivered key keeps the toggle
+    # at its off default.
+    if isinstance(policy, dict) and "default_enabled" in policy:
+        payload["swarmflow_default_enabled"] = (
+            "true" if policy.get("default_enabled") is True else "false"
+        )
+
+
 
 
 class ConfigAdapter(GatewayAdapter):
@@ -348,6 +394,16 @@ class ConfigAdapter(GatewayAdapter):
                 channel,
                 on_config_saved=self._on_config_saved,
             )
+            # swarmflow 权威门禁/缺省信号由 server 层叠加（R1 禁止 common 层
+            # import enterprise，见 overlay_swarmflow_gate docstring）。
+            _base_config_get = channel.methods.get(ReqMethod.CONFIG_GET.value)
+
+            async def _config_get_with_gate(ws, req_id, params, session_id):
+                await _base_config_get(ws, req_id, params, session_id)
+                await overlay_swarmflow_gate(channel)
+
+            if _base_config_get is not None:
+                channel.methods[ReqMethod.CONFIG_GET.value] = _config_get_with_gate
             # models/model_groups 域的写操作同样触发 server 侧 in-process reload
             # （models.replace_all / upsert / delete 改动模型配置后 agent 需热生效；
             # 原先只给 config.set/save_all 接回调，E2A 路径漏掉了模型域）

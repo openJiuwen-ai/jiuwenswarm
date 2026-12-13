@@ -30,6 +30,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
         "model_client_config": {
             "model_name": "login", "api_base": "https://example.com/v1",
             "api_key": "test-login-key", "client_provider": "OpenAI",
+            "custom_headers": {"Authorization": "test-login-header"},
         },
     }]
     monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {"defaults": [], "groups": []}})
@@ -48,6 +49,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     assert local["has_api_key"]
     assert login["api_key"] == ""
     assert login["read_only"]
+    assert "custom_headers" not in login
     assert "test-login-key" not in str(response)
 
 
@@ -90,6 +92,22 @@ def test_upsert_preserves_omitted_secret_and_encrypts_rotation(catalog_state, mo
     assert saved["model_client_config"]["api_key"] == "enc:new"
     saved = config_module.upsert_model_resource({"model_id": "mdl_a", "model_client_config": {"api_key": "enc:new"}})
     assert saved["model_client_config"]["api_key"] == "enc:new"
+
+
+def test_new_model_does_not_depend_on_config_template(catalog_state, monkeypatch):
+    def missing_template():
+        raise RuntimeError("template not found")
+
+    monkeypatch.setattr("jiuwenswarm.common.utils._find_config_template_path", missing_template)
+    saved = config_module.upsert_model_resource({
+        "model_id": "mdl_no_template", "model_client_config": {
+            "model_name": "new-model", "client_provider": "OpenAI",
+            "api_base": "https://example.com/v1", "api_key": "test-key",
+        },
+    })
+
+    assert saved["model_id"] == "mdl_no_template"
+    assert any(entry["model_id"] == "mdl_no_template" for entry in catalog_state["models"]["defaults"])
 
 
 def test_upsert_honours_explicit_non_default_on_singleton_group(catalog_state):
@@ -716,6 +734,61 @@ def test_hot_edit_recompiles_same_selection(catalog_state, monkeypatch):
     catalog_state["models"]["defaults"][0]["model_client_config"]["api_base"] = "changed"
     assert adapter._resolve_stable_model("model:mdl_a") is not first
     assert len(compiled) == 2
+
+
+def _configured_adapter(catalog_state, monkeypatch, compiled):
+    """A bare adapter whose ModelFactory already ran configure() once."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    def build(resolved):
+        compiled.append(resolved)
+        return SimpleNamespace(api_base=resolved.api_base, model_client_config={}, model_config={})
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.model_compiler_adapter.build_model_from_selection", build)
+    monkeypatch.setattr(interface_deep, "build_model_from_entry", lambda mcc, mco: SimpleNamespace(model_client_config=mcc, model_config={}))
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._create_model(deepcopy(catalog_state))
+    assert adapter._get_model_factory().configuration
+    return adapter
+
+
+def test_hot_edit_after_configure_uses_live_catalog(catalog_state, monkeypatch):
+    """C10: a configure() snapshot must not hide later personal-edition edits."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    catalog_state["models"]["defaults"][0]["model_client_config"]["api_base"] = "https://new.example/v1"
+    catalog_state["models"]["defaults"].append({
+        "model_id": "mdl_new", "alias": "N",
+        "model_client_config": {"model_name": "fresh", "client_provider": "OpenAI", "api_base": "https://n.example/v1"},
+    })
+
+    assert adapter._resolve_stable_model("model:mdl_a").api_base == "https://new.example/v1"
+    assert adapter._resolve_stable_model("model:mdl_new").api_base == "https://n.example/v1"
+
+
+def test_live_catalog_still_rejects_unknown_model_after_configure(catalog_state, monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    before = len(compiled)
+    with pytest.raises(ModelSelectionError, match="unknown model_id"):
+        adapter._resolve_stable_model("model:mdl_missing")
+    assert len(compiled) == before
+
+
+def test_enterprise_resolves_against_configured_templates(catalog_state, monkeypatch):
+    """Enterprise keeps the configure() catalog: Manager templates are absent from yaml."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    catalog_state["models"]["defaults"] = []
+
+    assert adapter._resolve_stable_model("model:mdl_b") is not None
+    assert compiled[-1].model_id == "mdl_b"
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,8 @@ from agent_gateway.extensions.sdk import (
     FrontendContribution,
     WebSocketRouteContribution,
 )
+
+from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import settings
 
 logger = logging.getLogger(__name__)
@@ -22,7 +24,6 @@ def _load_backend() -> Any:
     required = {
         f"{backend}.realtime_context": ("RealtimeContextRestorer", "ContextRestoreExpired"),
         f"{backend}.error_details": ("duplex_failure",),
-        f"{backend}.joyai_action_helper": ("select_model",),
         "agent_gateway.extensions.video_duplex.backend.tasks.bridge": ("GatewayTaskEndpoint",),
     }
     for name, attributes in required.items():
@@ -53,6 +54,9 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
     async def shutdown(self) -> None:
         manager = getattr(self, "_task_manager", None)
         if manager is not None:
+            registry = getattr(manager, "duplex_bridges", None)
+            if registry is not None:
+                await registry.close()
             await manager.close()
 
     def bind_web_channel(
@@ -92,6 +96,16 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
                 if not isinstance(clear_secrets, bool):
                     raise ValueError("clear_secrets must be a boolean")
                 settings.update_settings(values, clear_secrets=clear_secrets)
+            except MultimodalError as exc:
+                await channel.send_response(
+                    ws,
+                    req_id,
+                    ok=False,
+                    error=exc.code,
+                    code="BAD_REQUEST",
+                    payload={**exc.payload, "detail_key": exc.payload["message_key"]},
+                )
+                return
             except ValueError as exc:
                 await channel.send_response(
                     ws,
@@ -172,7 +186,9 @@ class VideoDuplexApplicationPlugin(ApplicationPluginExtension):
 
         return tuple(
             WebSocketRouteContribution(
-                path=adapter.PROXY_PATH, endpoint=adapter.serve_websocket,
+                path=adapter.PROXY_PATH,
+                endpoint=(adapter.bind_websocket(self) if hasattr(adapter, "bind_websocket")
+                          else adapter.serve_websocket),
                 available_when_disabled=True,
             )
             for adapter in available_providers().values()

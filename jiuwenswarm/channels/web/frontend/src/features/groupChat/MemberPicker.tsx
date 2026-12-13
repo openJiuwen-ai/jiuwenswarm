@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { colleaguePortrait } from '../jiuwenmate/colleaguePortraits';
 import { createJiuwenMateApi } from '../jiuwenmate/jiuwenmateApi';
@@ -90,7 +91,7 @@ export function MemberPicker({ group, onClose, onSaved }: {
         for (const member of selected) {
           let token = addTokens.current.get(member.member_name);
           if (!token) {
-            token = crypto.randomUUID();
+            token = generateUuidV4();
             addTokens.current.set(member.member_name, token);
           }
           await groupChatClient.addMember(group.group_id, member, token);
@@ -99,7 +100,7 @@ export function MemberPicker({ group, onClose, onSaved }: {
       } else {
         const signature = JSON.stringify({ name: name.trim(), members: selected });
         if (createAttempt.current?.signature !== signature) {
-          createAttempt.current = { signature, token: crypto.randomUUID() };
+          createAttempt.current = { signature, token: generateUuidV4() };
         }
         onSaved(await groupChatClient.create({
           name: name.trim(), members: selected, create_token: createAttempt.current.token,

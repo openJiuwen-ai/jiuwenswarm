@@ -33,6 +33,7 @@ export * as brandModule from '../../src/features/webui/react/appearanceBrand.tsx
 export { WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION } from '../../src/components/ChatPanel/WelcomeBrand.tsx';
 export { SidebarBrandLogo } from '../../src/components/SessionSidebar/SidebarBrandLogo.tsx';
 export { WebUISplashGate } from '../../src/features/webui/react/WebUISplashGate.tsx';
+export { SplashGateContext } from '../../src/features/webui/react/splashGateContext.ts';
 export { MediaSurfacePolicyContext } from '../../src/features/webui/renderer/adapters/webuiMediaSurface/hostPolicy.ts';
 export { WebUIProvider } from '../../src/features/webui/react/WebUIProvider.tsx';
 export { ApplicationPresentationHost } from '../../src/features/webui/presentation/ApplicationPresentationHost.tsx';

@@ -3,13 +3,15 @@ import type { SettingsSaveQueue } from './SettingsSaveQueue';
 
 export const MULTIMODAL_CAPABILITIES = ['vision', 'audio', 'video', 'visual_gen', 'video_gen'] as const;
 export type MultimodalCapability = (typeof MULTIMODAL_CAPABILITIES)[number];
-export type MultimodalPurpose = 'understanding' | 'generation';
+export type ModelCapability = MultimodalCapability | 'realtime' | 'realtime_vision';
+export type MultimodalPurpose = 'understanding' | 'generation' | 'realtime';
 export type MultimodalConnection = {
   provider: string;
   protocol: string;
   api_base: string;
   api_key: string;
   model_name: string;
+  voice?: string;
   endpoint_profile?: string;
   vendor_key?: string;
   plan?: string;
@@ -19,7 +21,7 @@ export type MultimodalModel = {
   model_id: string;
   display_name: string;
   purpose: MultimodalPurpose;
-  capabilities: MultimodalCapability[];
+  capabilities: ModelCapability[];
   connection: MultimodalConnection;
 };
 export type PublicMultimodalModel = Omit<MultimodalModel, 'connection'> & {
@@ -68,7 +70,8 @@ export function multimodalProviderLabel(model: Pick<PublicMultimodalModel, 'prov
   return String(model.protocol ?? '').trim().toLowerCase() === 'vllm-omni' ? 'vLLM-Omni' : model.provider;
 }
 
-export function capabilitiesFor(purpose: MultimodalPurpose): MultimodalCapability[] {
+export function capabilitiesFor(purpose: MultimodalPurpose): ModelCapability[] {
+  if (purpose === 'realtime') return ['realtime', 'realtime_vision'];
   return MULTIMODAL_CAPABILITIES.filter((tool) => multimodalPurpose(tool) === purpose);
 }
 

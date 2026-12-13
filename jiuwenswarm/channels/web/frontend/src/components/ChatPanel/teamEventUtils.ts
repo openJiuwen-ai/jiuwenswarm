@@ -4,6 +4,7 @@ import { parseTeamHandoff, type TeamHandoff } from '../teamArea/groupChatTimelin
 export interface ParsedTeamEvent {
   type: string;
   messageId: string;
+  teamName?: string;
   fromMember: string;
   toMember?: string;
   content: string;
@@ -53,6 +54,7 @@ export function parseTeamEventMessage(message: Message): ParsedTeamEvent | null 
     return {
       type,
       messageId,
+      teamName: typeof event.team_name === 'string' ? event.team_name : undefined,
       fromMember,
       recipientIsHuman: event.recipient_is_human === true,
       isDisplayProjection: event.projection_source === 'send_message' || messageId.startsWith('human-delivery:'),

@@ -5,7 +5,7 @@ import pytest
 
 from openjiuwen.core.foundation.llm import UserMessage
 
-from jiuwenswarm.extensions.video_duplex.backend import conversation_context as sync
+from jiuwenswarm.server.runtime.session import conversation_context as sync
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskService
 
 

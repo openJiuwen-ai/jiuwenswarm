@@ -36,7 +36,6 @@ async def test_jobs_wait_for_execution_capacity(monkeypatch, same_session, fail_
         channel,
         None,
         log_event=lambda _: None,
-        qwen_active=lambda: True,
         max_concurrency=2 if same_session else 1,
         path=tmp_path / "tasks.sqlite",
         authorize=lambda ws, scope: ("test", scope),

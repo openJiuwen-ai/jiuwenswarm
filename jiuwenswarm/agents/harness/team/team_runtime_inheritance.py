@@ -13,32 +13,38 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.foundation.tool import ToolCard
-from openjiuwen.harness.rails import (
-    SysOperationRail,
-    SecurityRail,
-    TaskPlanningRail,
-)
-from openjiuwen.harness.rails import (
-    EvolutionInterruptRail,
-    SkillEvolutionRail,
-    TeamSkillCreateRail,
-    TeamSkillEvolutionRail,
-)
-from openjiuwen.harness.rails.evolution import EvolutionReviewRuntime
-from openjiuwen.harness.rails.context_engineer import ContextProcessorRail
 from openjiuwen.extensions.observability.demand import (
     get_trajectory_span_processor,
 )
+from openjiuwen.harness.rails import (
+    EvolutionInterruptRail,
+    SecurityRail,
+    SysOperationRail,
+    TaskPlanningRail,
+    TeamMemberSkillEvolutionRail,
+    TeamSkillCreateRail,
+    TeamSkillEvolutionRail,
+)
+from openjiuwen.harness.rails.context_engineer import ContextProcessorRail
+from openjiuwen.harness.rails.evolution import EvolutionReviewRuntime
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
 from jiuwenswarm.agents.harness.common.rails.avatar_rail import AvatarPromptRail
-from jiuwenswarm.agents.harness.common.rails.response_prompt_rail import ResponsePromptRail
-from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import RuntimePromptRail
-from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+from jiuwenswarm.agents.harness.common.rails.response_prompt_rail import (
+    ResponsePromptRail,
+)
+from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import (
+    RuntimePromptRail,
+)
+from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
+    JiuSwarmStreamEventRail,
+)
 from jiuwenswarm.agents.harness.common.rails.symphony.retrieval_context_processor import (
     symphony_retrieval_compact_processor_spec,
 )
-from jiuwenswarm.agents.harness.team.rails.team_workspace_report_path_rail import TeamWorkspaceReportPathRail
+from jiuwenswarm.agents.harness.team.rails.team_workspace_report_path_rail import (
+    TeamWorkspaceReportPathRail,
+)
 from jiuwenswarm.common.config import (
     get_config,
     get_evolution_auto_save_enabled,
@@ -197,7 +203,7 @@ def build_member_rails(
         rails_list.append(rail)
         logger.info("[TeamRuntime] RuntimePromptRail created: channel=%s", channel)
     except Exception as exc:
-        logger.warning("[TeamRuntime] RuntimePromptRail failed: %s", exc)
+        logger.warning("[TeamRuntime] RuntimePromptRail failed: %s", exc, exc_info=True)
 
     try:
         rail = ResponsePromptRail()
@@ -205,14 +211,14 @@ def build_member_rails(
         rails_list.append(rail)
         logger.info("[TeamRuntime] ResponsePromptRail created: channel=%s", channel)
     except Exception as exc:
-        logger.warning("[TeamRuntime] ResponsePromptRail failed: %s", exc)
+        logger.warning("[TeamRuntime] ResponsePromptRail failed: %s", exc, exc_info=True)
 
     try:
         rail = SysOperationRail()
         rails_list.append(rail)
         logger.info("[TeamRuntime] FileSystemRail created")
     except Exception as exc:
-        logger.warning("[TeamRuntime] FileSystemRail failed: %s", exc)
+        logger.warning("[TeamRuntime] FileSystemRail failed: %s", exc, exc_info=True)
 
     try:
         rail = JiuSwarmStreamEventRail(
@@ -222,7 +228,7 @@ def build_member_rails(
         rails_list.append(rail)
         logger.info("[TeamRuntime] JiuSwarmStreamEventRail created")
     except Exception as exc:
-        logger.warning("[TeamRuntime] JiuSwarmStreamEventRail failed: %s", exc)
+        logger.warning("[TeamRuntime] JiuSwarmStreamEventRail failed: %s", exc, exc_info=True)
 
     if role == "leader":
         try:
@@ -230,7 +236,7 @@ def build_member_rails(
             rails_list.append(rail)
             logger.info("[TeamRuntime] StructuredAskUserRail created for leader")
         except Exception as exc:
-            logger.warning("[TeamRuntime] StructuredAskUserRail failed: %s", exc)
+            logger.warning("[TeamRuntime] StructuredAskUserRail failed: %s", exc, exc_info=True)
 
     try:
         if role != "leader":
@@ -238,21 +244,21 @@ def build_member_rails(
             rails_list.append(rail)
             logger.info("[TeamRuntime] TaskPlanningRail created")
     except Exception as exc:
-        logger.warning("[TeamRuntime] TaskPlanningRail failed: %s", exc)
+        logger.warning("[TeamRuntime] TaskPlanningRail failed: %s", exc, exc_info=True)
 
     try:
         rail = SecurityRail()
         rails_list.append(rail)
         logger.info("[TeamRuntime] SecurityRail created")
     except Exception as exc:
-        logger.warning("[TeamRuntime] SecurityRail failed: %s", exc)
+        logger.warning("[TeamRuntime] SecurityRail failed: %s", exc, exc_info=True)
 
     try:
         rail = AvatarPromptRail()
         rails_list.append(rail)
         logger.info("[TeamRuntime] AvatarPromptRail created")
     except Exception as exc:
-        logger.warning("[TeamRuntime] AvatarPromptRail failed: %s", exc)
+        logger.warning("[TeamRuntime] AvatarPromptRail failed: %s", exc, exc_info=True)
 
     if team_ws_root:
         try:
@@ -268,7 +274,7 @@ def build_member_rails(
                 team_ws_root,
             )
         except Exception as exc:
-            logger.warning("[TeamRuntime] TeamWorkspaceReportPathRail failed: %s", exc)
+            logger.warning("[TeamRuntime] TeamWorkspaceReportPathRail failed: %s", exc, exc_info=True)
 
     # Leader-only: TeamSkillEvolutionRail for team skill evolution.
     if role == "leader" and skill_evolution_enabled:
@@ -346,6 +352,7 @@ def build_member_rails(
             trajectory_span_processor=team_trajectory_span_processor,
             team_id=team_id,
             review_runtime=review_runtime,
+            language=language,
         )
         if evo_rail is not None:
             rails_list.append(evo_rail)
@@ -392,7 +399,7 @@ def filter_inheritable_ability_cards(main_agent: Any) -> list[ToolCard]:
                     getattr(ability, "name", type(ability)),
                 )
     except Exception as exc:
-        logger.warning("[TeamRuntime] Failed to filter inheritable abilities: %s", exc)
+        logger.warning("[TeamRuntime] Failed to filter inheritable abilities: %s", exc, exc_info=True)
     return result
 
 
@@ -409,7 +416,7 @@ def get_default_model_name(config: dict[str, Any] | None = None) -> str:
         try:
             config = get_config()
         except Exception as exc:
-            logger.warning("[TeamRuntime] Failed to load config for default model: %s", exc)
+            logger.warning("[TeamRuntime] Failed to load config for default model: %s", exc, exc_info=True)
             return "gpt-4"
 
     try:
@@ -419,7 +426,7 @@ def get_default_model_name(config: dict[str, Any] | None = None) -> str:
         if model_name:
             return model_name
     except Exception as exc:
-        logger.warning("[TeamRuntime] Failed to resolve default model name: %s", exc)
+        logger.warning("[TeamRuntime] Failed to resolve default model name: %s", exc, exc_info=True)
 
     return "gpt-4"
 
@@ -492,7 +499,9 @@ def build_evolution_llm(
         (Model 实例, model_name 字符串) 元组.
     """
     from openjiuwen.core.foundation.llm import (
-        Model, ModelClientConfig, ModelRequestConfig,
+        Model,
+        ModelClientConfig,
+        ModelRequestConfig,
     )
 
     if config is None:
@@ -520,15 +529,18 @@ def build_skill_evolution_rail(
     trajectory_span_processor: Any | None = None,
     team_id: str | None = None,
     review_runtime: EvolutionReviewRuntime | None = None,
+    *,
+    language: str = "cn",
 ) -> Any | None:
     """为 Team member 构造 SkillEvolutionRail.
 
     Args:
         skills_dir: 全局 skill 实体库根目录（唯一实体库，不再传 team 视图目录）.
         config: 可选配置字典.
-        team_trajectory_sink: 团队轨迹注册表.
+        trajectory_span_processor: 团队轨迹处理器.
         team_id: 团队名，为空时不绑定团队轨迹.
         review_runtime: 复用的 review runtime.
+        language: 成员语言.
 
     Returns:
         SkillEvolutionRail 实例，失败返回 None.
@@ -537,11 +549,12 @@ def build_skill_evolution_rail(
         llm, model_name = build_evolution_llm(config)
         review_runtime = review_runtime or EvolutionReviewRuntime()
 
-        rail = SkillEvolutionRail(
+        rail = TeamMemberSkillEvolutionRail(
             skills_dir=skills_dir,
             llm=llm,
             model=model_name,
             review_runtime=review_runtime,
+            language=language,
             signal_trigger=True,
             auto_save=True,
             review_trigger=False,
@@ -594,9 +607,8 @@ def _build_context_processor_rail(config: dict[str, Any] | None) -> ContextProce
     same shape (the ``react`` section itself).
     """
     try:
-        from typing import List, Tuple
 
-        user_processors: List[Tuple[str, Any]] = []
+        user_processors: list[tuple[str, Any]] = []
         ctx_cfg: dict[str, Any] = {}
         if isinstance(config, dict):
             raw = config.get("context_engine_config", {})

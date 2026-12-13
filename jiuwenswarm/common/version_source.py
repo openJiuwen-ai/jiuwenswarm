@@ -178,8 +178,13 @@ def release_sort_key(version: str) -> tuple[tuple[int, ...], int, tuple[int, ...
       dev < alpha < beta < rc < pre (``0.2.3.alpha2`` < ``0.2.3.beta1``).
     - Within the same pre-release type, a larger number is newer
       (``0.2.3.beta2`` > ``0.2.3.beta1``).
+
+    Build suffixes name the artifact, not the release
+    (``0.2.3.beta2.dev20261119`` is still a beta2), so they are dropped before
+    the pre-release type is detected. Reading the ``dev`` inside the suffix as
+    the channel would rank a daily build below earlier betas of the same base.
     """
-    normalized = (version or "").strip().lstrip("vV")
+    normalized = strip_build_suffix((version or "").strip().lstrip("vV"))
     base = strip_prerelease_suffix(normalized)
     base_key = tuple(int(n) for n in re.findall(r"\d+", base)) or (0,)
     is_pre = is_prerelease_version(normalized)

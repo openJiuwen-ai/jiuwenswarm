@@ -132,7 +132,6 @@ async def _require_image(
     size: str = "1024x1024",
     max_tries: int = 2,
     ctx: NodeExecutionContext | None = None,
-    keep_references: bool = False,
 ) -> NodeResult:
     """Generate an image; fail closed when the image model returns nothing."""
     refs = [str(p) for p in (reference_images or []) if str(p).strip()]
@@ -190,20 +189,6 @@ async def _require_image(
         max_tries=max_tries,
         save_dir=save_dir,
     )
-    err = str((generated or {}).get("error") or "")
-    # DashScope often rejects ref uploads ("Cannot determine file type") — retry T2I-only.
-    # Reference-led stills fail closed instead of dropping the file.
-    refs_rejected = not (generated or {}).get("image_path") and (
-        "file type" in err.lower() or "InvalidParameter" in err or "181001" in err
-    )
-    if not keep_references and clean_refs and refs_rejected:
-        generated = await handler_io.generate_designer_image(
-            prompt + " Match the described architecture and cast from text alone.",
-            size=size,
-            reference_images=None,
-            max_tries=max(2, max_tries // 2),
-            save_dir=save_dir,
-        )
     if generated and generated.get("image_path"):
         path = Path(generated["image_path"])
         return NodeResult(
@@ -232,19 +217,15 @@ def _aligned_source(ctx: NodeExecutionContext, node: DesignerGraphNode) -> str:
 
 def _references_for_paths(graph: object, paths: list[str]) -> list[dict]:
     """Roster entries for the upload files this node actually received."""
-    wanted: set[str] = set()
-    for raw in paths:
-        candidate = Path(str(raw))
-        if candidate.is_file():
-            wanted.add(str(candidate.resolve()))
-    if not wanted or not isinstance(graph, dict):
+    if not isinstance(graph, dict):
         return []
-    kept: list[dict] = []
+    by_path: dict[Path, dict] = {}
     for item in graph_user_references(graph):
         candidate = Path(str(item.get("path") or item.get("uri") or ""))
-        if candidate.is_file() and str(candidate.resolve()) in wanted:
-            kept.append(item)
-    return kept
+        if candidate.is_file():
+            by_path[candidate.resolve()] = item
+    ordered = [Path(raw).resolve() for raw in paths]
+    return [by_path[path] for path in ordered if path in by_path]
 
 
 def _still_user_references(ctx: NodeExecutionContext, node: DesignerGraphNode) -> list[str]:
@@ -311,7 +292,7 @@ class CharacterDesignNodeHandler:
 
             prompt = still_task_prompt(cfg)
         else:
-            roster = prompt_slot_roster(_references_for_paths(ctx.graph, user_images))
+            roster = prompt_slot_roster(_references_for_paths(ctx.graph, user_images), character_node=node)
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
                     resolve_user_origin_prompt,
@@ -351,7 +332,6 @@ class CharacterDesignNodeHandler:
             max_tries=max_tries,
             reference_images=user_images or None,
             ctx=ctx,
-            keep_references=bool(cfg.get("require_reference_images")),
         )
         return result
 

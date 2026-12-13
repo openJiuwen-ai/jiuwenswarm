@@ -298,14 +298,21 @@ class GroupTaskPolicyRail(DeepAgentRail):
         parts = getattr(ctx.inputs, "parts", None)
         if parts is None:
             return
+        from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
+
+        previous_turn = getattr(ctx, "extra", {}).get(TURN_KEY)
         await bind_consumed_group_turn(
             ctx, get_team_backend(self.context), self.context.session_id,
             self.context.member_name, group,
         )
         from jiuwenswarm.agents.swarm.group_org_bootstrap import note_organization_turn_started
-        from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
 
         turn = getattr(ctx, "extra", {}).get(TURN_KEY)
+        if turn is not previous_turn:
+            # A newly consumed group message starts its own turn; decisions made
+            # for the previous message in this invocation must not carry over.
+            self._delegated = False
+            self._organization_decision = False
         if turn is not None and turn.route == "organization" and turn.client_message_id:
             from jiuwenswarm.agents.swarm.group_route import candidate, set_status, owner_process_fields
 

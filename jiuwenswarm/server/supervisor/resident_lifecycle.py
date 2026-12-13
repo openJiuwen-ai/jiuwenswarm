@@ -336,7 +336,7 @@ async def retire_unresponsive_worker(
 
 async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: float,
                         allow_legacy: bool = False, expected_pid: int | None = None) -> dict:
-    """Send shutdown, observe actual exit and refuse incomplete persistence."""
+    """Observe exit and lease release before reporting incomplete persistence."""
     try:
         process, created = worker_process(hello, socket_path, allow_legacy=allow_legacy, expected_pid=expected_pid)
     except LegacyProcessCreationTimeMismatch:
@@ -367,6 +367,7 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
                 break
     except (OSError, RuntimeError, asyncio.IncompleteReadError) as exc:
         error = exc
+    incomplete = None
     try:
         await _wait_exit(process, created, grace)
     except TimeoutError:
@@ -386,17 +387,33 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             if _alive(process, created):
                 process.kill()
         await _wait_exit(process, created, deadline)
-        raise WorkerShutdownIncomplete("Worker forced to exit; graceful shutdown/persistence incomplete") from error
-    if outcome is not None and outcome.get("ok") is not True:
-        raise WorkerShutdownIncomplete(f"Worker reported incomplete shutdown: {outcome.get('error', '')}")
-    if outcome is None and (hello.get("protocol") != 1 or hello.get("shutdown_ack") is True):
-        raise WorkerShutdownIncomplete("Worker exited without a shutdown acknowledgement") from error
+        incomplete = "Worker forced to exit; graceful shutdown/persistence incomplete"
+    if incomplete is None:
+        if outcome is not None and outcome.get("ok") is not True:
+            incomplete = f"Worker reported incomplete shutdown: {outcome.get('error', '')}"
+        elif outcome is None and (hello.get("protocol") != 1 or hello.get("shutdown_ack") is True):
+            incomplete = "Worker exited without a shutdown acknowledgement"
     # The Worker releases this lifetime lease before exit. Hold the startup
     # lock in the caller until the replacement has also passed HELLO validation.
+    # A killed multi-threaded Worker can look exited (zombie leader) before its
+    # last thread closes the lease fd, so poll until the same deadline.
     lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
-    try:
-        lease.acquire()
-        lease.release()
-    except Timeout as exc:
-        raise RuntimeError("Worker IPC lifetime lease is still held") from exc
+    while True:
+        try:
+            lease.acquire()
+            lease.release()
+            break
+        except Timeout as exc:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(.01, remaining))
+                continue
+            # Keep the generic RuntimeError so callers still refuse replacement, but
+            # retain the shutdown failure (for example a forced exit) for operators.
+            reason = "Worker IPC lifetime lease is still held"
+            if incomplete is not None:
+                reason = f"{reason}; {incomplete}"
+            raise RuntimeError(reason) from exc
+    if incomplete is not None:
+        raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}

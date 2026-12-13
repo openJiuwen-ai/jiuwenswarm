@@ -45,7 +45,9 @@ export function resolveLocalizedText(value: string | RawLocalizedText | undefine
 }
 
 export function normalizeAgentSource(source: string | undefined): AgentSource {
-  return normalizeEquipmentSource(source, 'local');
+  // Agents have no mcp_template "preset" source; collapse it to local.
+  const normalized = normalizeEquipmentSource(source, 'local');
+  return normalized === 'preset' ? 'local' : normalized;
 }
 
 export function normalizeAgentGroupSource(source: string | undefined): AgentGroupSource {

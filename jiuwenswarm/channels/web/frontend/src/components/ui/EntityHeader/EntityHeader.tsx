@@ -153,6 +153,8 @@ export interface EntityHeaderProps {
   /** 标题元素的 data-testid（名称定位用；卡片不传） */
   titleTestId?: string;
   titleEnd?: ReactNode;
+  /** Optional control rendered before the avatar, e.g. a batch-selection checkbox. */
+  leading?: ReactNode;
   /** 标签行：字符串或结构化条目（icon/testId/variant/tooltip），统一走溢出测量结构 */
   tags?: EntityHeaderTag[];
   actions?: ReactNode;
@@ -167,6 +169,7 @@ export function EntityHeader({
   title,
   titleTestId,
   titleEnd,
+  leading,
   tags,
   actions,
   className,
@@ -181,6 +184,7 @@ export function EntityHeader({
   return (
     <div className={classes.join(' ')} data-testid={testId}>
       <div className="entity-header__identity">
+        {leading ? <div className="entity-header__leading">{leading}</div> : null}
         <div className="entity-header__avatar">{renderAvatarInner(avatar)}</div>
         <div className="entity-header__text">
           <div className="entity-header__title-row">

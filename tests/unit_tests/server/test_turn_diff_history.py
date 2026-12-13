@@ -1131,7 +1131,8 @@ def test_get_session_extra_history_roots_sanitizes_manual_session_worktree(tmp_p
     assert str(tmp_path / "team-home" / "sessions" / "sess_1_bad" / "worktrees") in roots
 
 
-def test_get_session_extra_history_roots_adds_spawned_member_workspaces(tmp_path):
+@pytest.mark.parametrize("suffix", ["jsonl", "json"])
+def test_get_session_extra_history_roots_adds_spawned_member_workspaces(tmp_path, suffix):
     history = [
         {
             "role": "assistant",
@@ -1144,6 +1145,15 @@ def test_get_session_extra_history_roots_adds_spawned_member_workspaces(tmp_path
             },
         }
     ]
+    history.append(history[0])
+    history_file = tmp_path / f"history.{suffix}"
+    if suffix == "jsonl":
+        history_file.write_text(
+            "\n".join([json.dumps(history[0]), "invalid JSON", json.dumps(history[1])]),
+            encoding="utf-8",
+        )
+    else:
+        history_file.write_text(json.dumps(history), encoding="utf-8")
     with (
         patch(
             "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
@@ -1155,8 +1165,8 @@ def test_get_session_extra_history_roots_adds_spawned_member_workspaces(tmp_path
             },
         ),
         patch(
-            "jiuwenswarm.server.runtime.session.session_history.load_history_records",
-            return_value=history,
+            "jiuwenswarm.server.runtime.session.session_history.get_read_history_path",
+            return_value=history_file,
         ),
         patch(
             "openjiuwen.agent_teams.paths.team_home",

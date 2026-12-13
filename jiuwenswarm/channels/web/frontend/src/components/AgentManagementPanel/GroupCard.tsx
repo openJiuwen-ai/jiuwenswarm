@@ -7,7 +7,7 @@ type GroupCardProps = {
   busy: boolean;
   onOpen: (id: string) => void;
   onUse: (id: string) => void;
-  onInstall: (id: string) => void;
+  onInstall: (id: string, displayName: string) => void;
 };
 
 export function GroupCard({ item, busy, onOpen, onUse, onInstall }: GroupCardProps) {
@@ -33,7 +33,7 @@ export function GroupCard({ item, busy, onOpen, onUse, onInstall }: GroupCardPro
           variant: 'install',
           disabled: busy,
           busy,
-          onClick: () => onInstall(item.id),
+          onClick: () => onInstall(item.id, item.displayName),
         }
       : undefined;
 

@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from jiuwenswarm.server.ipc.protocol import KIND_HEARTBEAT
 from tests.unit_tests.agentserver.test_ipc_backpressure import _gateway, _request, _worker
 
 
@@ -51,18 +50,21 @@ async def test_real_worker_exception_logging_avoids_slow_source_cache(tmp_path, 
                     assert final["redacted"] and final["traceback_present"]
                     if bad_notes:
                         assert final["notes_omitted"]
-                    expected = Path(__file__).resolve().parents[3] / "jiuwenswarm/common/utils.py"
+                    from jiuwenswarm.common import utils
+
+                    expected = Path(utils.__file__).resolve()
                     assert Path(final["utils_origin"]).resolve() == expected
 
                     # Observe both a fresh transport pong and a fresh business-loop beat.
-                    previous_beat = supervisor._worker_last_beat
                     await asyncio.sleep(1.1)
                     heartbeat_started = time.monotonic()
-                    await supervisor._conn.send({"kind": KIND_HEARTBEAT})
-                    async with asyncio.timeout(3):
-                        while supervisor._worker_last_beat <= previous_beat or supervisor._last_rx < heartbeat_started:
-                            await asyncio.sleep(0.01)
-                    assert supervisor._last_rx >= heartbeat_started
+                    pong = await supervisor._conn.probe_heartbeat(3, correlated=True)
+                    assert pong.state == "received" and pong.received_at >= heartbeat_started
+                    assert pong.frame["loop_beat_age"] < 1.5
+                    # Mirrored Supervisor fields update on the five-second
+                    # watchdog tick; the actual I/O snapshot is authoritative.
+                    received_at, beat = supervisor._conn.liveness_snapshot()
+                    assert received_at >= heartbeat_started and beat is not None
                     assert supervisor.worker_pid == pid and process.returncode is None
                     assert supervisor._restart_count == 0
                     (tmp_path / "acceptance.json").write_text(json.dumps({

@@ -14,6 +14,7 @@ from typing import Any
 
 from openjiuwen.harness.security import PermissionSceneHookInput
 
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.common.permission_tools import normalize_permission_tool_name
 from jiuwenswarm.agents.harness.common.rails.permissions.send_file_path_guard import (
     SEND_FILE_TOOL_NAME,
@@ -43,6 +44,8 @@ class PolicyEvaluation:
     path_result: SendFilePathGuardResult | None = None
     external_paths: tuple[str, ...] = ()
     manual_approval_required: bool = False
+    bound_internal_action: bool = False
+    action_display: ActionDisplay | None = None
 
 
 class OpenJiuwenPolicyEvaluator:
@@ -62,6 +65,10 @@ class OpenJiuwenPolicyEvaluator:
         self._path_guard_evaluator = (
             path_guard_evaluator or SendFilePathGuardEvaluator()
         )
+
+    async def permits_written_client_allow(self, invocation: Any) -> bool:
+        """A written client allow still obeys Smart's hard denials."""
+        return (await self.evaluate(invocation)).level != DENY_LEVEL
 
     async def evaluate(
         self,

@@ -137,7 +137,7 @@ def _build_story_edit_tool(spawner: StoreNodeSpawner) -> Any:
         },
         # Up to three serial service-side LLM calls (brief, cast, storyboard);
         # each call's own timeout governs, not the generic tool deadline.
-        properties={"resilience": {"timeout_s": None}},
+        call_timeout=None,
     )
     return LocalFunction(card=card, func=story_edit)
 

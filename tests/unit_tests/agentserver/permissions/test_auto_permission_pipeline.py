@@ -54,12 +54,14 @@ from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import (
     PolicyEvaluation,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionCard,
     RootPermissionQueue,
     RootPermissionQueueError,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     RootPermissionQueueRail,
     RootPermissionCompletionRail,
+    RootPermissionResume,
     ROOT_PERMISSION_WRAPPERS_KEY,
     ROOT_PERMISSION_WRAPPER_ATTRIBUTE,
     bind_root_permission_request,
@@ -551,8 +553,10 @@ async def test_admitted_manual_rejection_skips_policy_re_evaluation(
     monkeypatch.setattr(
         before_tool_module,
         "root_permission_resume_from_context",
-        lambda _ctx: SimpleNamespace(
-            card=SimpleNamespace(key=SimpleNamespace(request_id="original-request"))
+        lambda _ctx: RootPermissionResume(
+            card=RootPermissionCard(key=SimpleNamespace(request_id="original-request"),
+                                    tool_name="mcp_free_search", state="resuming"),
+            user_input={"approved": False, "auto_confirm": False, "feedback": "用户拒绝"},
         ),
     )
 
@@ -562,11 +566,7 @@ async def test_admitted_manual_rejection_skips_policy_re_evaluation(
         session_id="session-a",
         tool_call_id="rejected-call",
         request_id="original-request",
-        user_input={
-            "approved": False,
-            "auto_confirm": False,
-            "feedback": "用户拒绝",
-        },
+        user_input={"approved": True},
     )
 
     assert classify_permission_result(result) == "user_rejection"

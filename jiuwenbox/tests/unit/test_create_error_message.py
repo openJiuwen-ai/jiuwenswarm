@@ -1,4 +1,5 @@
 """Verify the public create result leaves raw runtime diagnostics in the log."""
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -31,10 +32,11 @@ async def test_create_only_marks_public_error_text(monkeypatch, tmp_path, failur
 
     response = Response()
     result = await sandbox.create_sandbox(sandbox.CreateSandboxRequest(), response)
+    body = json.loads(result.body)
 
-    assert result.phase == "error"
-    assert result.error_message == expected
-    assert "private" not in result.error_message
+    assert body["phase"] == "error"
+    assert body["error_message"] == expected
+    assert "private" not in body["error_message"]
     assert response.headers["X-Jiuwenbox-Public-Error"] == "true"
 
 

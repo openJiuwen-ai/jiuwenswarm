@@ -51,8 +51,10 @@ export function MultimodalModelsSettings({ disabled = false }: { disabled?: bool
   return <>
     <MultimodalSettingsFeedback />
     <SettingsSection separatedRows title={t('settingsPanel.multimodal.tab')} action={
-      <Button variant="primary" disabled={blocked} onClick={() => setDialog({})}
-        data-testid="settings-multimodal-add-btn">{t('settingsPanel.models.addModel')}</Button>
+      <>
+        <Button variant="primary" disabled={blocked} onClick={() => setDialog({})}
+          data-testid="settings-multimodal-add-btn">{t('settingsPanel.models.addModel')}</Button>
+      </>
     }>
       {loading && !snapshot ? <Loading /> : null}
       {error && !deletion ? <div className="settings-page__error" role="alert" data-testid="settings-multimodal-list-error">{error}</div> : null}

@@ -45,6 +45,26 @@ def _open_stderr_reader(writer: BinaryIO) -> Iterator[BinaryIO]:
         yield reader
 
 
+def _ensure_log_root(root: Path) -> None:
+    """Create a missing log directory as a private directory owned by this service."""
+    try:
+        directory = os.open(
+            root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW, mode=0o700,
+        )
+    except FileNotFoundError:
+        pass
+    else:
+        os.close(directory)
+        return
+    parent = root.parent
+    if parent != root:
+        _ensure_log_root(parent)
+    try:
+        os.mkdir(root, 0o700)
+    except FileExistsError:
+        return
+
+
 class RuntimeOutput:
     """Append to optional host files; keep unspecified streams in startup capture.
 
@@ -71,6 +91,7 @@ class RuntimeOutput:
         root = _log_root()
         if not root.is_absolute() or target.parent != root:
             raise PermissionError("runtime output must be directly under JIUWENBOX_RUNTIME_LOG_DIR")
+        _ensure_log_root(root)
         directory = os.open(
             root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW, mode=0o700,
         )

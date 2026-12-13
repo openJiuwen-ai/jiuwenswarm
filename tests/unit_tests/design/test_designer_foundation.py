@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -551,3 +552,50 @@ async def test_subagent_delegate_uses_registered_runner(
         assert text.startswith("FROM_SUBAGENT:")
     finally:
         register_designer_subagent_runner(None)
+
+
+def test_design_rename_conflict_keeps_the_stored_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """design 项目改名撞上同目录同名可见项目时保留原名,不让 project.list 失败。
+
+    设计项目也可以由用户在 design 模式下带真实 ``project_dir`` 创建,目录复用后
+    同目录出现两个可见项目即可触发 rename 冲突。此时必须走「保留原名 + debug
+    日志」的既有降级分支,异常若冒到 ``project.list`` 会让整份列表请求失败。
+    """
+    from jiuwenswarm.server.runtime.gateway_adapter import designer_adapter as adapter
+    from jiuwenswarm.server.runtime.session import project_store, session_metadata
+
+    project = project_store.Project(
+        project_id="proj_design_conflict",
+        name="旧名字",
+        project_dir=str(tmp_path),
+        work_mode="design",
+    )
+
+    def raise_conflict(project_id: str, name: str):
+        raise project_store.ProjectDirConflict(name)
+
+    monkeypatch.setattr(adapter, "_design_sessions", lambda _pid: [{
+        "session_id": "sess_design",
+        "title": "旧画布",
+        "project_id": project.project_id,
+        "work_mode": "design",
+        "created_at": 1,
+    }])
+    monkeypatch.setattr(adapter, "_store", SimpleNamespace(
+        list_graphs_for_project=lambda _pid: [{
+            "graph_id": "graph_design",
+            "project_id": project.project_id,
+            "title": "旧画布",
+            "updated_at": 2,
+            "metadata": {"session_id": "sess_design"},
+        }],
+    ))
+    monkeypatch.setattr(adapter, "_replacement_display_title", lambda *a, **k: "新名字")
+    monkeypatch.setattr(project_store, "rename_project", raise_conflict)
+    monkeypatch.setattr(session_metadata, "update_session_metadata", lambda **k: None)
+    adapter._retitled_design_projects.discard(project.project_id)
+
+    assert adapter.sync_design_display_name(project) is project
+    assert project.name == "旧名字"

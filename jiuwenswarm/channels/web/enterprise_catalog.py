@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, or_, select,
+    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, inspect, or_, select,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -104,35 +104,59 @@ class Catalog:
         metadata = MetaData(schema=schema)
         self.instances = Table(
             "user_access_instance", metadata,
-            Column("jiuwenclaw_id", String), Column("jiuwenclaw_name", String),
+            Column("cluster_id", String), Column("cluster_name", String),
             Column("gateway_http", String), Column("gateway_ws", String),
         )
         self.grants = Table(
             "user_access_instance_grant", metadata,
-            Column("jiuwenclaw_id", String), Column("subject_type", String),
+            Column("cluster_id", String), Column("subject_type", String),
             Column("subject_id", String), Column("login_policy", String),
             Column("enabled", Boolean), Column("expires_at", DateTime),
         )
         self.agents = Table(
             "user_access_agent_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("resource_name", String), Column("match_expr", JSON),
             Column("enabled", Boolean), Column("expires_at", DateTime),
             Column("ref_template_id", String),
             Column("upload_local_skill", Boolean),
-        )
-        self.agent_definitions = Table(
-            "user_access_agent_definition", metadata,
-            Column("agent_config_template_id", String),
-            Column("runtime_template_id", String), Column("agent_name", String),
+            Column("allow_custom_connector", Boolean),
+            Column("allow_skill_publish", Boolean),
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("ref_template_id", String), Column("priority", Integer),
             Column("match_expr", JSON), Column("enabled", Boolean),
             Column("expires_at", DateTime),
         )
+        self._has_publish_column: bool | None = None
+
+    def _agent_base_columns(self) -> list[Any]:
+        """Columns available in both the old and new user-access view."""
+        return [
+            column
+            for name, column in self.agents.c.items()
+            if name != "allow_skill_publish"
+        ]
+
+    async def _agent_has_publish_column(self, db: AsyncConnection) -> bool:
+        """Detect the newer flag so an old Manager view keeps working.
+
+        Missing column is a normal legacy-schema result, not an exception.
+        Introspection/connection errors are allowed to surface to the caller.
+        """
+        if self._has_publish_column is not None:
+            return self._has_publish_column
+        columns = await db.run_sync(
+            lambda sync_conn: inspect(sync_conn).get_columns(
+                self.agents.name, schema=self.agents.schema,
+            ),
+        )
+        self._has_publish_column = any(
+            column.get("name") == "allow_skill_publish" for column in columns
+        )
+        return self._has_publish_column
 
     async def _admitted(
         self, db: AsyncConnection, user: User, jid: str | None = None,
@@ -143,14 +167,14 @@ class Catalog:
             and_(grants.subject_type == "org", grants.subject_id.in_(user.orgs)),
         ))
         if jid:
-            query = query.where(grants.jiuwenclaw_id == jid)
+            query = query.where(grants.cluster_id == jid)
         allowed: set[str] = set()
         denied: set[str] = set()
         for row in await db.execute(query):
             if _active(row):
                 policy = (row.login_policy or "allow").strip().lower()
                 targets = denied if policy == "deny" else allowed
-                targets.add(row.jiuwenclaw_id)
+                targets.add(row.cluster_id)
         return allowed - denied
 
     @staticmethod
@@ -164,20 +188,21 @@ class Catalog:
     ) -> tuple[list[dict[str, Any]], int]:
         """Return ``(contexts, matched)`` for the user.
 
-        ``matched`` counts the admitted agent/group combinations before the Agent
-        template gate, so the caller can distinguish ``no_agent_template`` from
-        ``no_grant``. Agent names come from the configured Agent template; pairs
-        missing there are not exposed to the user plane.
+        The Agent resource name is the display name; every admitted
+        agent/group combination is exposed so grants alone decide what the user
+        plane can see. The management-plane Agent definition is not consulted.
         """
         admitted = await self._admitted(db, user)
         if not admitted:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        query = select(agents, instances.jiuwenclaw_name).join(
-            self.instances, agents.jiuwenclaw_id == instances.jiuwenclaw_id,
-        ).where(agents.jiuwenclaw_id.in_(admitted), agents.enabled.is_(True))
-        names = await self._configured_names(db)
+        agent_columns = list(self._agent_base_columns())
+        if await self._agent_has_publish_column(db):
+            agent_columns.append(agents.allow_skill_publish)
+        query = select(*agent_columns, instances.cluster_name).join(
+            self.instances, agents.cluster_id == instances.cluster_id,
+        ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         scopes = await self._runtime_scopes(db, admitted)
         result = []
         matched = 0
@@ -187,40 +212,33 @@ class Catalog:
                     continue
                 matched += 1
                 runtime_template_id = self._resolve_runtime(
-                    scopes.get(row.jiuwenclaw_id, []), user, group, row.resource_id,
+                    scopes.get(row.cluster_id, []), user, group, row.resource_id,
                 )
                 agent_template_id = (row.ref_template_id or "").strip()
-                configured_name = names.get((agent_template_id, runtime_template_id))
-                if not configured_name:
-                    continue
+                agent_name = (row.resource_name or "").strip() or row.resource_id
                 context = {
                     "bot_id": row.resource_id, "group_id": group, "user_id": user.user_id,
-                    "jiuwenclaw_id": row.jiuwenclaw_id,
+                    "cluster_id": row.cluster_id,
                     "runtime_template_id": runtime_template_id,
                     "agent_template_id": agent_template_id,
-                    "agent_name": configured_name,
+                    "agent_name": agent_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
-                    "group_name": name, "jiuwenclaw_name": row.jiuwenclaw_name or row.jiuwenclaw_id,
+                    "allow_skill_publish": bool(
+                        getattr(row, "allow_skill_publish", False)
+                    ),
+                    "allow_custom_connector": bool(
+                        getattr(row, "allow_custom_connector", False)
+                    ),
+                    "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
                 agent_id = _agent_id(runtime_template_id, agent_template_id)
                 if agent_id is not None:
                     context["agent_id"] = agent_id
                 result.append(context)
         return sorted(result, key=lambda item: (
-            item["agent_name"], item["group_name"], item["jiuwenclaw_name"],
-            item["bot_id"], item["group_id"], item["jiuwenclaw_id"],
+            item["agent_name"], item["group_name"], item["cluster_name"],
+            item["bot_id"], item["group_id"], item["cluster_id"],
         )), matched
-
-    async def _configured_names(
-        self, db: AsyncConnection,
-    ) -> dict[tuple[str, str], str]:
-        """``(Agent 配置模板 id, 运行时模板 id)`` → 管理面配置的 Agent 名称。"""
-        names: dict[tuple[str, str], str] = {}
-        for row in await db.execute(select(self.agent_definitions)):
-            name = (row.agent_name or "").strip()
-            if name:
-                names[(row.agent_config_template_id, row.runtime_template_id or "")] = name
-        return names
 
     async def _runtime_scopes(
         self, db: AsyncConnection, jids: set[str],
@@ -230,13 +248,13 @@ class Catalog:
         if not jids:
             return out
         resources = self.service_resources.c
-        query = select(resources).where(resources.jiuwenclaw_id.in_(jids))
+        query = select(resources).where(resources.cluster_id.in_(jids))
         for row in await db.execute(query):
             resource_id = (row.resource_id or "").strip()
             template_id = (row.ref_template_id or "").strip()
             if not _active(row) or not resource_id or not template_id:
                 continue
-            out.setdefault(row.jiuwenclaw_id, []).append({
+            out.setdefault(row.cluster_id, []).append({
                 "scope_id": _scope_id(resource_id),
                 "priority": int(row.priority or 0),
                 "ref_template_id": template_id,
@@ -254,6 +272,19 @@ class Catalog:
                 return entry["ref_template_id"]
         return ""
 
+    async def instance(self, db: AsyncConnection, jid: str) -> Any | None:
+        """Return the address row of one instance, without any admission check.
+
+        The user backend uses it to find the Gateway that serves a request. Who may
+        use the instance is decided when the instance is selected and, per request,
+        by that Gateway.
+        """
+        if not jid:
+            return None
+        return (await db.execute(select(self.instances).where(
+            self.instances.c.cluster_id == jid,
+        ))).one_or_none()
+
     async def resolve(
         self, db: AsyncConnection, user: User, jid: str, bot: str = "", group: str = "",
     ) -> Any | None:
@@ -264,17 +295,14 @@ class Catalog:
         if bot:
             if not group:
                 return None
-            agent = (await db.execute(select(self.agents).where(
-                self.agents.c.jiuwenclaw_id == jid, self.agents.c.resource_id == bot,
+            agent = (await db.execute(select(*self._agent_base_columns()).where(
+                self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):
                 return None
-        return (await db.execute(select(self.instances).where(
-            self.instances.c.jiuwenclaw_id == jid,
-        ))).one_or_none()
+        return await self.instance(db, jid)
 
     def tables(self) -> Iterable[Table]:
         return (
-            self.instances, self.grants, self.agents,
-            self.agent_definitions, self.service_resources,
+            self.instances, self.grants, self.agents, self.service_resources,
         )

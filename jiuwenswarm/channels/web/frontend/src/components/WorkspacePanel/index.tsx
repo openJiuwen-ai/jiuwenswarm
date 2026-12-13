@@ -543,10 +543,10 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
       return;
     }
     const scope = getRuntimeScope();
-    const jiuwenclawId = enterprise?.selected.jiuwenclaw_id?.trim() || '';
+    const clusterId = enterprise?.selected.cluster_id?.trim() || '';
     const groupId = enterprise?.selected.group_id ?? scope.groupId ?? '';
     const botId = enterprise?.selected.bot_id ?? scope.botId ?? '';
-    if (!jiuwenclawId || !botId) {
+    if (!clusterId || !botId) {
       setExpandError(t('agent.quota.expandContextRequired'));
       return;
     }
@@ -554,7 +554,7 @@ export function WorkspacePanel({ sessionId }: WorkspacePanelProps) {
     setExpandError(null);
     try {
       await createWorkspaceExpandRequest({
-        jiuwenclawId,
+        clusterId,
         groupId,
         botId,
         requestedLimitBytes: requested,

@@ -276,6 +276,13 @@ DATA_URL_EXPORT_SPECS = {
         allowed_parameters=frozenset(),
         file_types=("ZIP Archive (*.zip)",),
     ),
+    # Windows registry often maps .zip to this legacy alias, and the download
+    # response may carry it; treat it as the same archive format.
+    "application/x-zip-compressed": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".zip"}),
+        allowed_parameters=frozenset(),
+        file_types=("ZIP Archive (*.zip)",),
+    ),
     "application/jsonl": _DataUrlExportSpec(
         allowed_suffixes=frozenset({".jsonl"}),
         allowed_parameters=frozenset({"charset=utf-8"}),
@@ -1321,6 +1328,7 @@ class DesktopRuntime:
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.window = None
         self._lock = threading.Lock()
+        self._file_dialog_lock = threading.Lock()
         self._blob_save_lock = threading.Lock()
         self._blob_save_transfers: dict[str, _BlobSaveTransfer] = {}
         self._is_shutting_down = False
@@ -2276,7 +2284,7 @@ class DesktopRuntime:
 
         download_dir = Path.home() / "Downloads"
         download_dir.mkdir(parents=True, exist_ok=True)
-        selected_paths = self.window.create_file_dialog(
+        selected_paths = self._open_native_file_dialog(
             webview.FileDialog.SAVE,
             directory=str(download_dir),
             save_filename=self._sanitize_filename(filename),
@@ -2288,13 +2296,22 @@ class DesktopRuntime:
             return Path(selected_paths)
         return Path(selected_paths[0])
 
+    def _open_native_file_dialog(self, dialog_type: Any, **kwargs: Any) -> Any:
+        if not self._file_dialog_lock.acquire(blocking=False):
+            logger.info("[desktop] native file dialog already open; ignore duplicate request")
+            return None
+        try:
+            return self.window.create_file_dialog(dialog_type, **kwargs)
+        finally:
+            self._file_dialog_lock.release()
+
     def select_project_directory(self) -> str | None:
         if self.window is None or not hasattr(self.window, "create_file_dialog"):
             logger.error("[desktop] project directory picker unavailable")
             return None
 
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.FOLDER,
                 directory=str(Path.home()),
                 allow_multiple=False,
@@ -2523,7 +2540,7 @@ class DesktopRuntime:
 
         start_dir = resolve_file_picker_initial_dir(initial_dir)
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=start_dir,
                 allow_multiple=bool(allow_multiple),
@@ -2569,7 +2586,7 @@ class DesktopRuntime:
 
         file_types = ("Executable files (*.exe)", "All files (*.*)") if sys.platform == "win32" else ()
         try:
-            selected_paths = self.window.create_file_dialog(
+            selected_paths = self._open_native_file_dialog(
                 webview.FileDialog.OPEN,
                 directory=initial_dir,
                 allow_multiple=False,

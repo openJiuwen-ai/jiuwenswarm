@@ -278,10 +278,12 @@ class ReqMethod(Enum):
     MCP_DISCONNECT = "mcp.disconnect"
     MCP_REGISTER_CUSTOM = "mcp.register_custom"
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
+    MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
     SKILLS_LIST = "skills.list"
+    SKILLS_LIST_PAGE = "skills.list_page"
     SKILLS_INSTALLED = "skills.installed"
     SKILLS_GET = "skills.get"
     SKILLS_VERSIONS_LIST = "skills.versions.list"
@@ -307,6 +309,7 @@ class ReqMethod(Enum):
     SKILLS_MARKETPLACE_REMOVE = "skills.marketplace.remove"
     SKILLS_MARKETPLACE_TOGGLE = "skills.marketplace.toggle"
     SKILLS_UNINSTALL = "skills.uninstall"
+    SKILLS_UNINSTALL_BATCH = "skills.uninstall_batch"
     SKILLS_ONLINE_SEARCH = "skills.online_search.search"
     SKILLS_ONLINE_SEARCH_INSTALL = "skills.online_search.install"
     SKILLS_SKILLNET_SEARCH = "skills.skillnet.search"
@@ -475,6 +478,7 @@ class ReqMethod(Enum):
     PLUGIN_PACKAGES_IMPORT_LOCAL = "plugin_packages.import_local"
     PLUGIN_PACKAGES_INSTALL = "plugin_packages.install"
     PLUGIN_PACKAGES_UNINSTALL = "plugin_packages.uninstall"
+    PLUGIN_PACKAGES_UPDATE = "plugin_packages.update"
 
     HOOKS_LIST = "hooks.list"
 
@@ -502,6 +506,8 @@ class ReqMethod(Enum):
     PERMISSIONS_APPROVAL_OVERRIDES_DELETE = "permissions.approval_overrides.delete"
     PERMISSIONS_OWNER_SCOPES_GET = "permissions.owner_scopes.get"
     PERMISSIONS_OWNER_SCOPES_SET = "permissions.owner_scopes.set"
+    PERMISSIONS_POLICY_GET = "permissions.policy.get"
+    PERMISSIONS_POLICY_SET = "permissions.policy.set"
 
     MEMORY_FORBIDDEN_GET = "memory.forbidden.get"
     MEMORY_FORBIDDEN_SET = "memory.forbidden.set"
@@ -708,6 +714,10 @@ class ReqMethod(Enum):
     CLIENT_LIST = "client.list"
     CLIENT_CONVERSATION_MESSAGES = "client.conversation.messages"
     CLIENT_CONVERSATIONS = "client.conversations"
+    # Session default equipment (web): read/replace the global default MCP set
+    # that fresh sessions inherit.
+    SESSION_EQUIPMENT_DEFAULTS_GET = "session_equipment.defaults.get"
+    SESSION_EQUIPMENT_DEFAULTS_SET = "session_equipment.defaults.set"
 
 
 @dataclass

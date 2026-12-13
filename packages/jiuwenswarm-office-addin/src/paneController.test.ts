@@ -328,6 +328,19 @@ describe('chatting', () => {
     expect(controller.state()).toMatchObject({ models: ['m-new', 'm-third'], model: 'm-new' });
   });
 
+  it('reads the models again after a reconnect, which may carry another login', async () => {
+    const controller = pane();
+    await controller.open();
+    await settle();
+    gateway.answer('models.list', { active_model: 'm-active', models: [{ model_name: 'm-other' }, { model_name: 'm-free' }] });
+    gateway.connection({ kind: 'down', attempt: 1, retryAt: 1000 });
+    gateway.connection({ kind: 'open' });
+    await settle();
+
+    expect(gateway.sent('models.list')).toHaveLength(2);
+    expect(controller.state()).toMatchObject({ models: ['m-active', 'm-other', 'm-free'], model: 'm-active' });
+  });
+
   it('shows the history again after a reconnect, and the turn as ended when the server no longer runs it', async () => {
     const controller = pane();
     await controller.open();

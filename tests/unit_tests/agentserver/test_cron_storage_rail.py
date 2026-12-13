@@ -27,6 +27,10 @@ from jiuwenswarm.agents.harness.common.rails.cron_storage_rail import CronStorag
         (True, OperationMode.LOCAL, {}, "apply_patch", False),
         (True, OperationMode.LOCAL, {}, "read_file", False),
         (True, OperationMode.SANDBOX, {}, "bash", False),
+        (True, OperationMode.SANDBOX, {}, "write_file", False),
+        (True, OperationMode.SANDBOX, {"policy": {}}, "write_file", True),
+        (True, OperationMode.SANDBOX, {}, "write", True),
+        (True, OperationMode.SANDBOX, {}, "write_text_file", True),
         (True, OperationMode.SANDBOX, {"policy": {}}, "bash", True),
         (True, OperationMode.SANDBOX, {"fallback_on_failure": True}, "bash", True),
         (True, OperationMode.SANDBOX, {"excluded_commands": ["some-command"]}, "bash", True),
@@ -92,7 +96,7 @@ def test_gateway_cron_directory_is_readonly_under_writable_project(tmp_path, mon
     project = tmp_path
     monkeypatch.setattr("agent_gateway.common.paths.get_user_workspace_dir", lambda: data_root)
     policy, _ = sysop_builder.build_filesystem_policy({}, project_dir=project)
-    protected = str((data_root / "gateway" / "cron").resolve())
+    protected = str((data_root / "profile" / "gateway" / "cron").resolve())
 
     fs_policy = policy["filesystem_policy"]
     assert {"host_path": protected, "sandbox_path": protected, "mode": "ro"} in fs_policy[

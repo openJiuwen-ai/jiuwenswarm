@@ -8,9 +8,13 @@ from typing import Any
 from agent_gateway.common.mode_matrix import resolve_request_mode
 
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+    LOCAL_MEMORY_DEPENDENCY_ERROR,
     _build_security_provider,
     get_jiuwen_memory_scope,
     get_jiuwen_builtin_config,
+    local_memory_install_id,
+    resolve_jiuwen_memory_mode,
+    supports_local_memory,
 )
 from jiuwenswarm.common.config import _merge_config_dict, get_config
 from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
@@ -67,16 +71,19 @@ class HostMemoryContext:
     team_binding: Mapping[str, str] | None = None
     team_enabled: Callable[[], bool] | None = None
     team_agent: str = ""
+    unified_memory_prompt: bool = False
 
 
 def host_memory_context(
     config: dict[str, Any], *, agent_name: str | None, project_dir: str | None,
     sdk_media_globals: Callable[[dict[str, Any]], dict[str, Any]],
+    unified_memory_prompt: bool = False,
 ) -> HostMemoryContext:
     scope = get_jiuwen_memory_scope(config)
     return HostMemoryContext(
         agent_name, project_dir, lambda: _build_security_provider(scope["org"], scope["user"]),
         sdk_media_globals,
+        unified_memory_prompt=unified_memory_prompt,
     )
 
 
@@ -178,25 +185,41 @@ def resolve_memory_plugin_options(
 
     if is_enterprise():
         raise ValueError("Built-in memory HTTP is unavailable in multi-tenant deployments")
-    settings = _merge_memory_plugin_config(host_config, package_config, overrides)
+    settings = merge_memory_plugin_config(host_config, package_config, overrides)
     routing = {
         name: settings[name] for name in ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")
         if name in settings
     }
+    if plugin_uses_local_memory(settings):
+        install_id = local_memory_install_id(settings)
+        if not install_id:
+            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
+        if not supports_local_memory():
+            raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        return {
+            **routing, "connection": "local", "install_id": install_id,
+            "project": settings.get("project", ""),
+        }
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
+
+
+def plugin_uses_local_memory(settings: Mapping[str, Any]) -> bool:
+    """A connected Local installation takes precedence over legacy transport settings."""
+    return resolve_jiuwen_memory_mode(settings) == "local"
 
 
 def memory_http_server_options(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Keep legacy model configuration for the server, not client transport settings."""
-    options = _merge_memory_plugin_config(host_config, package_config, overrides)
+    options = merge_memory_plugin_config(host_config, package_config, overrides)
     return {name: options[name] for name in ("sdk", "identity_org", "user_id") if name in options}
 
 
-def _merge_memory_plugin_config(
+def merge_memory_plugin_config(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """Merge package defaults, host settings, and plugin overrides in that order."""
     options = mutable_config(package_config)
     _merge_config_dict(options, get_jiuwen_builtin_config(mutable_config(host_config)))
     _merge_config_dict(options, mutable_config(overrides))

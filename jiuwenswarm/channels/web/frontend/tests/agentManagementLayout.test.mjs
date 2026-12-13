@@ -71,6 +71,10 @@ const agentEditorSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentEditor.tsx', import.meta.url),
   'utf8',
 );
+const agentTagPickerSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/AgentTagPicker.tsx', import.meta.url),
+  'utf8',
+);
 const pageCardSource = readFileSync(new URL('../src/components/ui/PageCard/PageCard.tsx', import.meta.url), 'utf8');
 const pickerDrawerSource = readFileSync(
   new URL('../src/components/ui/PickerDrawer/PickerDrawer.tsx', import.meta.url),
@@ -159,6 +163,73 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-primary-tab"[^>]*data-variant="catalog"/);
   assert.match(markup, /data-testid="agent-management-primary-tab"[^>]*data-variant="mine"/);
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
+});
+
+test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
+  const { AgentManagementPanel, webClient } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { createRoot } = await import('react-dom/client');
+  const { Simulate } = await import('react-dom/test-utils');
+  const { act } = React;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const originalRequest = webClient.request;
+  const originalConfirm = window.confirm;
+  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const expert = {
+    id: 'local-reviewer', displayName: 'Existing reviewer', displayDescription: 'Already saved',
+    source: 'local', installed: true, capabilities: { canEdit: true },
+  };
+  webClient.request = async method => {
+    if (method === 'agent_templates.list') return { templates: [expert] };
+    if (method === 'agent_templates.show') return { template: expert };
+    return {};
+  };
+  let confirms = 0;
+  let allowSwitch = false;
+  window.confirm = () => { confirms += 1; return allowSwitch; };
+  const find = id => container.querySelector(`[data-testid="${id}"]`);
+  const click = async id => {
+    const target = find(id);
+    assert.ok(target, id);
+    await act(async () => target.click());
+  };
+  const openEditor = async () => {
+    await click('agent-card');
+    await click('agent-management-detail-edit-btn');
+  };
+  try {
+    const navigationRequest = { requestId: 1, target: 'agent' };
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'clean', navigationRequest })));
+    await openEditor();
+    assert.equal(find('agent-editor-name').value, 'Existing reviewer');
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 0);
+    assert.ok(find('agent-group-editor-form'));
+
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'dirty', navigationRequest })));
+    await openEditor();
+    const name = find('agent-editor-name');
+    await act(async () => Simulate.change(name, { target: { value: 'Unsaved reviewer' } }));
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 1);
+    assert.equal(find('agent-editor-name').value, 'Unsaved reviewer');
+    allowSwitch = true;
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 2);
+    assert.ok(find('agent-group-editor-form'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    webClient.request = originalRequest;
+    window.confirm = originalConfirm;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
 });
 
 for (const detailStatus of ['loading', 'error']) {
@@ -676,6 +747,27 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
   assert.doesNotMatch(agentDetailSource, /categoryOther/);
 });
 
+test('group install success surfaces a top-right global toast (#7803)', () => {
+  // The group install success branch surfaces the shared top-right success
+  // toast with the caller-provided display name, same light-green surface;
+  // the failure path keeps only the error feedback. Create/import call
+  // groupClient.installGroup directly, so no duplicate success toast.
+  // The display name is passed in by the caller (GroupCard/AgentGroupDetailPage)
+  // instead of a post-install lookup through the catalog/mine refs, and the
+  // toast fires after refreshAfterGroupAction so a refresh failure cannot
+  // produce a success-plus-error double prompt.
+  assert.match(panelSource, /const handleInstallGroup = async \(id: string, displayName: string\) => \{/);
+  assert.match(
+    panelSource,
+    /await refreshAfterGroupAction\(id\);\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.installSuccess', \{ name: displayName \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const installedGroup =/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('group card actions keep uninstall in the detail page and install created groups before listing', () => {
   assert.doesNotMatch(groupCardSource, /onUninstall|data-variant=\{item\.installed \? 'uninstall'/);
   assert.doesNotMatch(groupCatalogSource, /onUninstall/);
@@ -692,7 +784,7 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /importAssetFromPath\(path, kind === 'group' \? 'agent_group' : 'agent_template'\)[\s\S]*groupClient\.installGroup\(result\.id\)/,
   );
-  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id\)/);
+  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id, \{ suppressSuccessToast: true \}\)/);
   assert.match(
     panelSource,
     /importAssetFromPath\(path, kind === 'group'[\s\S]*handleInstall\(result\.id, \{\s*suppressInlineError: true,/,
@@ -705,6 +797,44 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /const issueKey = assetIssueKeyForKind\(error, kind\);[\s\S]*formatActionError\(error, t\(kind === 'group'/,
   );
+});
+
+test('install success surfaces a top-right global toast and create/import do not double-toast (#7788)', () => {
+  // The installed branch surfaces the shared top-right success toast with the
+  // user-facing display name, using the same light-green surface.
+  assert.match(
+    panelSource,
+    /if \(!options\.suppressSuccessToast\) \{\s*const installedAgent = catalogRef\.current\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.states\.installSuccess', \{ name: installedAgent\?\.displayName \?\? id \}\)\);/,
+  );
+  // Create and import flows suppress the install toast to avoid double feedback.
+  assert.match(panelSource, /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/);
+  assert.match(panelSource, /suppressInlineError: true,\s*suppressSuccessToast: true,/);
+  // Direct install entry points (card onInstall and detail onInstallAgent) do
+  // not suppress, so they surface the toast.
+  assert.match(panelSource, /onInstall=\{handleInstall\}/);
+  assert.match(panelSource, /onInstallAgent=\{\(id\) => \{ void handleInstall\(id, \{ includeTeamCompatibility: true \}\); \}\}/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('group uninstall success surfaces a top-right global toast (#7805)', () => {
+  // The group uninstall success branch surfaces the shared top-right success
+  // toast with the user-facing display name (pendingUninstallGroup.name), same
+  // light-green surface; the failure path keeps only the error feedback.
+  // The toast fires after the catalog/mine refresh and the fromDetail return
+  // logic, so a refresh failure cannot produce a success-plus-error double
+  // prompt nor leave the user on the uninstalled detail page.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallGroup;/);
+  assert.match(
+    panelSource,
+    /await Promise\.all\(\[loadGroups\('catalog'\), loadGroups\('mine'\)\]\);\s*if \(fromDetail\) \{[\s\S]*?\}\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.uninstallSuccess, /\{\{name\}\}/);
+  }
 });
 
 test('delete expert success surfaces a top-right global toast (#7061)', () => {
@@ -730,6 +860,67 @@ test('delete expert success surfaces a top-right global toast (#7061)', () => {
     assert.match(messages.agentManagement.states.deleteSuccess, /\{\{name\}\}/);
   }
 });
+
+test('manual expert create success surfaces a top-right global toast (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Manual create announces success with the user-facing display name; the
+  // edit path must not replay the create toast. The install outcome is captured
+  // and the toast is gated on a non-failed/non-uncertain install, so a failed
+  // or uncertain install never shows the create-success toast alongside the
+  // error feedback. Anchors tightened to the setView('mine') trailing fragment
+  // instead of a greedy span across the whole try block.
+  assert.match(
+    panelSource,
+    /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
+  );
+  assert.match(
+    panelSource,
+    /setView\('mine'\);\s*(?:\/\/[^\n]*\n\s*)*if \(!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain'\) \{\s*showActionSuccess\(t\('agentManagement\.states\.createSuccess', \{ name: draft\.name\.trim\(\) \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.createSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('import success surfaces a top-right global toast instead of the inline banner (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Import success (both single expert and expert team) uses the global toast
+  // rather than the inline actionNotice banner, reusing the existing
+  // uploadSuccess copy for both kinds.
+  assert.match(
+    panelSource,
+    /setGroupUploadDialogOpen\(false\);\s*\n\s*setView\('mine'\);\s*\n\s*showActionSuccess\(t\(kind === 'group' \? 'agentManagement\.group\.states\.uploadSuccess' : 'agentManagement\.states\.uploadSuccess', \{ id: result\.id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.states.uploadSuccess);
+    assert.ok(messages.agentManagement.group.states.uploadSuccess);
+  }
+});
+
 
 test('failed expert upload install rolls back the import and shows the error in the upload dialog', () => {
   assert.match(panelSource, /onError: \(message\) => \{ installErrorMessage = message; \}/);
@@ -1448,4 +1639,60 @@ test('expert catalog appends the next batch when the list is scrolled to the bot
 test('expert selection matches Hub identity or runtime package without clearing a missing catalog entry', () => {
   assert.match(inputAreaSource, /item\.id === selectedId \|\| item\.runtimePackageName === selectedId/);
   assert.match(inputAreaSource, /selectedItem &&\s*\(selectedItem\.enabled === false/);
+});
+test('custom domain tag input enforces a max length (#7061)', () => {
+  assert.match(
+    agentTagPickerSource,
+    /import \{ AGENT_CUSTOM_TAG_MAX_LENGTH \} from '\.\.\/\.\.\/features\/agentManagement\/limits';/,
+  );
+  assert.match(agentTagPickerSource, /maxLength=\{AGENT_CUSTOM_TAG_MAX_LENGTH\}/);
+  // Defense in depth: even a programmatic over-long value is rejected on add.
+  assert.match(
+    agentTagPickerSource,
+    /if \(!value \|\| value\.length > AGENT_CUSTOM_TAG_MAX_LENGTH \|\| customTags\.includes\(value\)\) return;/,
+  );
+});
+
+test('legacy over-long custom tags are preserved on display but rejected on edit save (#7061)', () => {
+  // Existing over-long tags render unchanged in the chips (no truncation).
+  assert.match(
+    agentTagPickerSource,
+    /\{customTags\.map\(\(tag\) => \([\s\S]*<span>\{tag\}<\/span>/,
+  );
+  // Edit-save path validates legacy over-long tags before calling updateAgent;
+  // the create path is untouched (new tags already capped by maxLength).
+  assert.match(
+    panelSource,
+    /const overlongTags = draft\.customTags\.filter\(tag => tag\.length > AGENT_CUSTOM_TAG_MAX_LENGTH\);/,
+  );
+  assert.match(
+    panelSource,
+    /if \(overlongTags\.length > 0\) \{\s*setCreateError\(t\('agentManagement\.form\.customTagTooLong',[\s\S]*return;\s*\}\s*await client\.updateAgent/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{max\}\}/);
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
+  }
+});
+test('uninstall success surfaces a top-right global toast (#7799)', () => {
+  // The uninstallDefinition success branch surfaces the shared top-right
+  // success toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback. The name comes from
+  // pendingUninstallAgent (requestUninstallAgent already falls back to the
+  // detail page displayName), not from a catalog lookup that would degrade to
+  // the internal id when uninstalling from the detail page of an expert that
+  // is not in the catalog list.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallAgent;/);
+  assert.match(panelSource, /await handleUninstall\(id, name\);/);
+  assert.match(panelSource, /const handleUninstall = async \(id: string, name: string\) => \{/);
+  assert.match(
+    panelSource,
+    /showActionSuccess\(t\('agentManagement\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const uninstalledAgent = catalogRef\.current\.find/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
+  }
 });

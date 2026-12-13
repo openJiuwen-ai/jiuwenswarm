@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from jiuwenswarm.common.config import (
+    coerce_config_bool,
     get_config,
     get_config_yaml_mcp_servers,
     get_mcp_server_config,
@@ -24,6 +25,7 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.server.context import RequestContext
+from jiuwenswarm.server.runtime.mcp.sanitize import _mask_sensitive_fields
 
 logger = logging.getLogger(__name__)
 
@@ -33,32 +35,6 @@ class McpUpsertTypes(NamedTuple):
 
     ok: str
     fail: str
-
-
-# 字段名里出现这些词，就当成密码、令牌一类敏感信息，回包时打码。
-_MCP_KEY_SENSITIVE_SUBSTRINGS = frozenset({
-    "api_key", "access_key", "secret_key", "project_id",
-    "auth_code", "auth_token", "amap_key", "map_ak",
-    "token", "authorization", "secret",
-})
-
-
-def _mask_sensitive_fields(payload: Any) -> Any:
-    if isinstance(payload, dict):
-        masked: dict[str, Any] = {}
-        for key, value in payload.items():
-            key_text = str(key).lower()
-            value_text = value.lower() if isinstance(value, str) else ""
-            key_sensitive = any(t in key_text for t in _MCP_KEY_SENSITIVE_SUBSTRINGS)
-            value_sensitive = any(t in value_text for t in ("bearer ", "api-key ", "secret-"))
-            if (key_sensitive or value_sensitive) and not isinstance(value, (dict, list)):
-                masked[key] = "***"
-            else:
-                masked[key] = _mask_sensitive_fields(value)
-        return masked
-    if isinstance(payload, list):
-        return [_mask_sensitive_fields(item) for item in payload]
-    return payload
 
 
 async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, str]:
@@ -104,6 +80,8 @@ async def _pre_check_mcp_server(server_payload: dict[str, Any]) -> tuple[bool, s
             return True, "skipped: no url"
         payload["server_path"] = url
         params = {}
+        if server_payload.get("server_tls_verify") is False:
+            params["server_tls_verify"] = False
         if isinstance(server_payload.get("headers"), dict):
             params["headers"] = {str(k): str(v) for k, v in server_payload["headers"].items()}
         if params:
@@ -185,7 +163,9 @@ def _normalize_mcp_payload(
 
     payload: dict[str, Any] = {
         "name": name,
-        "enabled": bool(merged.get("enabled", True)),
+        # Missing key keeps the historical default (enabled); an explicit
+        # null stays disabled, matching the old bool() semantics.
+        "enabled": coerce_config_bool(merged.get("enabled", True), False),
         "transport": transport,
     }
     if transport == "stdio":
@@ -214,6 +194,8 @@ def _normalize_mcp_payload(
         headers = merged.get("headers")
         if isinstance(headers, dict):
             payload["headers"] = {str(k): str(v) for k, v in headers.items()}
+        if "server_tls_verify" in merged:
+            payload["server_tls_verify"] = merged["server_tls_verify"] is not False
         timeout_s = merged.get("timeout_s")
         if isinstance(timeout_s, (int, float)):
             payload["timeout_s"] = int(timeout_s)
@@ -396,7 +378,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 except Exception as exc:
                     logger.debug("[command.mcp] show tool_count from ToolMgr failed: %s", exc)
                 # If ToolMgr has no data, try temporary connection
-                if tool_count == 0 and bool(item.get("enabled", True)):
+                if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
                     try:
                         tools = await _fetch_mcp_tools_from_config(item)
                         tool_count = len(tools)
@@ -413,7 +395,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
                 enabled_items = [
                     _mask_sensitive_fields(item)
                     for item in get_mcp_servers()
-                    if bool(item.get("enabled", True))
+                    if coerce_config_bool(item.get("enabled", True), False)
                 ]
                 resp = AgentResponse(
                     request_id=request.request_id,
@@ -429,7 +411,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             # cold-start corrupts the anyio task group ("restart then can't
             # chat" symptom).
             pre_check_failed = False
-            if bool(server_payload.get("enabled", True)):
+            if coerce_config_bool(server_payload.get("enabled", True), False):
                 _need_pre_check = False
                 _transport = str(server_payload.get("transport", "") or "").strip().lower()
                 if _transport == "stdio":
@@ -485,7 +467,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             try:
                 old_item = get_mcp_server_config(name)
                 if old_item is not None:
-                    old_enabled = bool(old_item.get("enabled", True))
+                    old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
             except Exception:  # noqa: BLE001
                 old_enabled = None
 
@@ -570,7 +552,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             # to upsert_mcp_server (state.json-routing) to match the
             # dynamic-loading MCP feature on the feature branch.
             pre_check_failed = False
-            if bool(normalized.get("enabled", True)):
+            if coerce_config_bool(normalized.get("enabled", True), False):
                 _transport = str(normalized.get("transport", "") or "").strip().lower()
                 if _transport in ("sse", "http", "streamable-http", "streamable_http"):
                     check_ok, check_msg = await _pre_check_mcp_http_auth(normalized)
@@ -688,7 +670,7 @@ async def handle_command_mcp(ctx: RequestContext) -> None:
             if not tools_info:
                 try:
                     config_entry = get_mcp_server_config(name)
-                    if config_entry and bool(config_entry.get("enabled", True)):
+                    if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                         tools_info = await _fetch_mcp_tools_from_config(config_entry)
                 except Exception as exc:
                     logger.warning("[command.mcp] list_tools from temp connection failed: %s", exc)

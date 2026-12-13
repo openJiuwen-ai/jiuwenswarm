@@ -14,6 +14,7 @@ import {
   estimateRemainingSeconds,
   formatProgressDuration,
   hasPendingReaCapabilityInstall,
+  isReaCapabilityManuallyConfigurable,
   isReaSetupCardsComplete,
   isReaSetupGroupComplete,
   isEnhancedResultReady,
@@ -237,6 +238,36 @@ test('configuration actions take precedence over secondary guide actions', () =>
       memberCount: 1,
     }),
     true,
+  );
+});
+
+test('non-automatic assisted setup exposes the configuration action', () => {
+  assert.equal(
+    isReaCapabilityManuallyConfigurable({
+      hasAssistedSetup: true,
+      installMode: 'rea_setup',
+      installSupported: false,
+      autoInstall: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isReaCapabilityManuallyConfigurable({
+      hasAssistedSetup: true,
+      installMode: 'rea_setup',
+      installSupported: true,
+      autoInstall: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isReaCapabilityManuallyConfigurable({
+      hasAssistedSetup: false,
+      installMode: 'manual',
+      installSupported: false,
+      autoInstall: false,
+    }),
+    false,
   );
 });
 

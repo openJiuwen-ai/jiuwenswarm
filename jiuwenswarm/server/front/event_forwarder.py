@@ -57,14 +57,33 @@ class EventForwarder:
         target_ws = ws if ws is not None else self._ws
         lock = send_lock if send_lock is not None else self._send_lock
         if target_ws is None or lock is None:
-            logger.warning("[Front] event forwarder has no Gateway connection")
+            logger.warning(
+                "[Front] response_not_sent reason=no_gateway request_id=%s session_id=%s sequence=%s",
+                payload.get("request_id"), payload.get("session_id"), payload.get("sequence"),
+            )
             return False
         started = time.monotonic()
         acquired = 0.0
         try:
             async with lock:
                 acquired = time.monotonic()
-                return await send_wire_payload(target_ws, payload)
+                delivered = await send_wire_payload(target_ws, payload)
+                streaming = bool(payload.get("is_stream") or payload.get("is_complete") is not None)
+                if not delivered or not streaming or payload.get("is_complete") is True:
+                    log = logger.info if delivered else logger.warning
+                    log("[Front] response_sent request_id=%s session_id=%s connection_id=%s "
+                        "sequence=%s is_complete=%s delivered=%s",
+                        payload.get("request_id"), payload.get("session_id"), id(target_ws),
+                        payload.get("sequence"), payload.get("is_complete"), delivered)
+                return delivered
+        except asyncio.CancelledError:
+            logger.info("[Front] response_not_sent reason=cancelled request_id=%s connection_id=%s",
+                        payload.get("request_id"), id(target_ws))
+            raise
+        except Exception as exc:
+            logger.warning("[Front] response_not_sent reason=send_failed request_id=%s connection_id=%s error_type=%s",
+                           payload.get("request_id"), id(target_ws), type(exc).__name__)
+            raise
         finally:
             finished = time.monotonic()
             self._lock_wait_seconds = (acquired or finished) - started

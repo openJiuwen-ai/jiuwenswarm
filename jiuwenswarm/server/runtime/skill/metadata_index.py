@@ -62,7 +62,7 @@ def read_metadata(path: Path, parse: Callable[..., dict | None]) -> dict | None:
         try:
             cached = json.loads(index.read_text(encoding="utf-8"))
             current_index = (
-                cached.get("schema") == 1 and cached.get("path") == absolute and cached.get("stamp") == stamp
+                cached.get("schema") == 2 and cached.get("path") == absolute and cached.get("stamp") == stamp
             )
             if current_index and isinstance(cached.get("metadata"), dict):
                 cached["metadata"].pop("body", None)
@@ -82,7 +82,12 @@ def read_metadata(path: Path, parse: Callable[..., dict | None]) -> dict | None:
             with tempfile.TemporaryDirectory(prefix=".skill-", dir=index.parent) as directory:
                 temporary = Path(directory) / "index.json"
                 with temporary.open("w", encoding="utf-8") as stream:
-                    json.dump({"schema": 1, "path": absolute, "stamp": stamp,
+                    # schema 2: scalar frontmatter fields are coerced by the
+                    # parser since schema 1 was written. Entries carrying the
+                    # old schema must miss (upgrade does not touch SKILL.md
+                    # stamps), so stale raw mapping/list descriptions from the
+                    # previous parser are re-parsed and rewritten here.
+                    json.dump({"schema": 2, "path": absolute, "stamp": stamp,
                                "metadata": metadata}, stream, ensure_ascii=False, default=str)
                 os.replace(temporary, index)
             return encoded

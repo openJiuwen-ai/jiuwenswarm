@@ -24,7 +24,7 @@
 | `title`、`slug` | 中文标题与英文主题；slug 对应目录主题 |
 | `stage` | 相对设计资产根目录的阶段：proposals / active / archive |
 | `status` | 与阶段对应的状态，见下表 |
-| `author` | 创建文档时的仓库 Git 账号，配套 author_email；历史未知作者须明确标注 |
+| `author` | 创建文档时的仓库 Git 账号，配套创建者邮箱 author_email（Git user.email）；历史未知作者须明确标注 |
 | `reviewers` | 真实参与者；进入评审时填写，未知时不得冒充已评审 |
 | `created`、`updated` | YYYY-MM-DD；updated 不早于 created |
 | 评审日期 | 正文按 YYYY-MM-DD 记录评审主题、真实参与者、结论及修改依据；同步 updated，不再递增版本 |

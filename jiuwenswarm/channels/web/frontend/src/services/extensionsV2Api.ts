@@ -1,5 +1,10 @@
 import { webRequest } from './webClient';
-import { withCatalogCache, type CatalogCacheMetadata, type CatalogItems } from '../features/catalogCache';
+import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
+import {
+  attachCatalogPageMeta,
+  type CatalogListParams,
+  type PagedCatalogItems,
+} from '../features/equipmentListParams';
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
 import { notifyPluginPackagesChanged } from '../features/settings/registry/pluginSettingsCatalog';
 import type { SystemPluginDetail, SystemPluginSummary } from '../types/systemPlugin';
@@ -19,6 +24,56 @@ export interface SystemPluginReport {
 
 export interface SystemPluginReportPayload {
   reports: SystemPluginReport[];
+}
+
+export interface SystemPluginBatchResult {
+  package_id?: string;
+  ok?: boolean;
+  skipped?: boolean;
+  code?: string;
+  error?: string;
+}
+
+interface SystemPluginCatalogPayload {
+  packages?: SystemPluginSummary[];
+  items?: SystemPluginSummary[];
+  total?: number;
+  page?: number;
+  page_size?: number;
+  has_more?: boolean;
+  degraded?: boolean;
+  truncated?: boolean;
+  categories?: Array<{ category?: string; count?: number }>;
+  cache?: CatalogCacheMetadata;
+}
+
+type RawSystemPluginSummary = SystemPluginSummary & {
+  update_time?: number;
+  publisher_name?: string;
+  install_count?: number;
+  view_count?: number;
+  like_count?: number;
+  star_count?: number;
+  hot_score?: number;
+};
+type RawSystemPluginDetail = SystemPluginDetail & { update_time?: number };
+
+function normalizeSystemPlugin(raw: RawSystemPluginSummary): SystemPluginSummary {
+  return {
+    ...raw,
+    ...(raw.category !== undefined ? { category: raw.category } : {}),
+    ...(typeof raw.update_time === 'number'
+      ? { updateTime: raw.update_time }
+      : raw.updateTime !== undefined
+        ? { updateTime: raw.updateTime }
+        : {}),
+    ...(raw.publisher_name ? { publisherName: raw.publisher_name } : {}),
+    ...(typeof raw.install_count === 'number' ? { installCount: raw.install_count } : {}),
+    ...(typeof raw.view_count === 'number' ? { viewCount: raw.view_count } : {}),
+    ...(typeof raw.like_count === 'number' ? { likeCount: raw.like_count } : {}),
+    ...(typeof raw.star_count === 'number' ? { starCount: raw.star_count } : {}),
+    ...(typeof raw.hot_score === 'number' ? { hotScore: raw.hot_score } : {}),
+  };
 }
 
 // The Gateway waits dependency_timeout (default 300s) + 30s for the AgentServer; the
@@ -104,15 +159,32 @@ function throwReportFailure(
 }
 
 export const systemPluginApi = {
-  async catalog(scope: 'catalog' | 'mine', refresh = false): Promise<CatalogItems<SystemPluginSummary>> {
+  async catalog(
+    scope: 'catalog' | 'mine',
+    refresh = false,
+    params: CatalogListParams = {},
+  ): Promise<PagedCatalogItems<SystemPluginSummary>> {
+    // sourceId is a connector-only parameter; the system catalogue rejects
+    // unknown keys outright.
+    const catalogParams: CatalogListParams = { ...params };
+    delete catalogParams.sourceId;
     const result = await readPluginState('extensions.v2.catalog', {
       scope,
+      ...catalogParams,
       ...(refresh ? { refresh: true } : {}),
     });
-    const payload = result as { packages?: SystemPluginSummary[]; cache?: CatalogCacheMetadata } | null;
-    const packages = Array.isArray(payload?.packages) ? payload.packages : null;
-    if (!packages && scope === 'mine') throw new Error('INVALID_CATALOG_RESPONSE');
-    return withCatalogCache(packages ?? [], payload?.cache);
+    const payload = result as SystemPluginCatalogPayload | null;
+    const raw = Array.isArray(payload?.packages)
+      ? payload.packages
+      : Array.isArray(payload?.items)
+        ? payload.items
+        : null;
+    if (!raw && scope === 'mine') throw new Error('INVALID_CATALOG_RESPONSE');
+    const packages = (raw ?? []).map(normalizeSystemPlugin);
+    return attachCatalogPageMeta(
+      withCatalogCache(packages, payload?.cache),
+      payload ?? {},
+    ) as PagedCatalogItems<SystemPluginSummary>;
   },
 
   async show(packageId: string, version?: string): Promise<SystemPluginDetail | null> {
@@ -120,7 +192,8 @@ export const systemPluginApi = {
       package_id: packageId,
       ...(version ? { version } : {}),
     });
-    return (result as { package?: SystemPluginDetail } | null)?.package ?? null;
+    const pkg = (result as { package?: RawSystemPluginDetail } | null)?.package;
+    return pkg ? (normalizeSystemPlugin(pkg) as SystemPluginDetail) : null;
   },
 
   async files(packageId: string, version?: string): Promise<DefinitionFileEntry[]> {
@@ -191,6 +264,20 @@ export const systemPluginApi = {
     }
   },
 
+  async uninstallMany(ids: string[]): Promise<SystemPluginBatchResult[]> {
+    try {
+      const result = (await webRequest(
+        'extensions.v2.uninstall',
+        { package_ids: ids },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as { results?: SystemPluginBatchResult[] } | null;
+      if (!Array.isArray(result?.results)) throw new Error('INVALID_MANAGEMENT_RESPONSE');
+      return result.results;
+    } finally {
+      notifyPluginPackagesChanged();
+    }
+  },
+
   async reload(packageId: string, version?: string): Promise<void> {
     try {
       const result = (await webRequest(
@@ -212,6 +299,20 @@ export const systemPluginApi = {
         { timeoutMs: INSTALL_TIMEOUT_MS },
       )) as SystemPluginReportPayload | null;
       throwReportFailure(result, 'SET_ENABLED_FAILED');
+    } finally {
+      notifyPluginPackagesChanged();
+    }
+  },
+
+  async setEnabledMany(ids: string[], enable: boolean): Promise<SystemPluginBatchResult[]> {
+    try {
+      const result = (await webRequest(
+        'extensions.v2.set_enabled',
+        { package_ids: ids, enable },
+        { timeoutMs: INSTALL_TIMEOUT_MS },
+      )) as { results?: SystemPluginBatchResult[] } | null;
+      if (!Array.isArray(result?.results)) throw new Error('INVALID_MANAGEMENT_RESPONSE');
+      return result.results;
     } finally {
       notifyPluginPackagesChanged();
     }
