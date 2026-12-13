@@ -543,6 +543,8 @@ def apply_openai_auth_reauth_patch() -> None:
             "[llm_sse_patch] auth re-auth replay patch applied: %s",
             ",".join(methods),
         )
+
+
 class ModelCredentialMissingError(RuntimeError):
     """Raised before the HTTP call when a MaaS model has no credential at all.
 
