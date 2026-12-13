@@ -4014,35 +4014,68 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   // 监听从 SkillPanel 发来的"跳转到聊天并插入技能"事件
-  const handleInsertSkillFromPage = useCallback((e: Event) => {
-    const detail = (e as CustomEvent).detail as {
-      skillName: string;
-      prefixText?: string;
-      suffixText?: string;
-      secondSkillName?: string;
-      preserveDraft?: boolean;
-    };
-    const sid = useChatStore.getState().activeSessionId;
-    if (!sid || !inputRef.current) return;
-    const runtime = useSessionStore.getState().getRuntime(sid);
-    if (
-      isAgentGroupSelected(
-        runtime?.mode,
-        runtime?.agentGroupSelectionIntent,
-        runtime?.agentGroupBinding,
-        runtime?.agentGroupBindingPending,
-      )
-    ) return;
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        skillName: string;
+        prefixText?: string;
+        suffixText?: string;
+        secondSkillName?: string;
+      };
+      const sid = useChatStore.getState().activeSessionId;
+      if (!sid || !inputRef.current) return;
+      const runtime = useSessionStore.getState().getRuntime(sid);
+      if (
+        isAgentGroupSelected(
+          runtime?.mode,
+          runtime?.agentGroupSelectionIntent,
+          runtime?.agentGroupBinding,
+          runtime?.agentGroupBindingPending,
+        )
+      ) return;
 
-    if (detail.preserveDraft) {
-      const editor = inputRef.current;
-      const alreadyInserted = Array.from(editor.querySelectorAll<HTMLElement>('[data-skill]'))
-        .some((chip) => chip.dataset.skill === detail.skillName);
-      useSessionStore.getState().addSelectedSkill(sid, detail.skillName);
-      // A saved selection from before navigation must not replace draft text.
-      if (!alreadyInserted) insertSkillChip(detail.skillName, readComposerText(editor).length);
-      return;
-    }
+      // “Try it” does not provide a guided prompt. Preserve the unsent draft
+      // that was present before navigating to Skills, then append the selected
+      // skill chip. Guided flows (such as "edit this skill") intentionally
+      // replace the composer with their supplied prompt instead.
+      const replacesDraft =
+        detail.prefixText !== undefined ||
+        detail.suffixText !== undefined ||
+        detail.secondSkillName !== undefined;
+      inputRef.current.textContent = replacesDraft
+        ? detail.prefixText || ''
+        : useChatStore.getState().getRuntime(sid)?.inputValue ?? '';
+      inputRef.current.focus();
+
+      // A direct "Try it" skill belongs before an existing draft. Guided
+      // prompts still place the chip after their supplied prefix text.
+      const range = document.createRange();
+      range.selectNodeContents(inputRef.current);
+      range.collapse(!replacesDraft);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+
+      // Returning via "Try it" has rebuilt the input DOM. Restore all skills
+      // already equipped on the unsent draft before adding the new one.
+      const existingSkills = replacesDraft ? [] : runtime?.selectedSkills ?? [];
+      existingSkills.forEach((skill) => insertSkillChip(skill));
+      if (!existingSkills.includes(detail.skillName)) {
+        useSessionStore.getState().addSelectedSkill(sid, detail.skillName);
+        insertSkillChip(detail.skillName);
+      }
+
+      // 如果有后缀文本（如"帮我修改这个技能"），追加到 chip 之后
+      if (detail.suffixText) {
+        inputRef.current.appendChild(document.createTextNode(detail.suffixText));
+        // 光标移到末尾
+        const r = document.createRange();
+        r.selectNodeContents(inputRef.current);
+        r.collapse(false);
+        const s = window.getSelection();
+        s?.removeAllRanges();
+        s?.addRange(r);
+      }
 
     // 清空输入框并插入前缀文本（如"帮我修改这个技能"）
     inputRef.current.textContent = detail.prefixText || '';

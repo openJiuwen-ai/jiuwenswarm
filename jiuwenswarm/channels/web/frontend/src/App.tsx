@@ -3945,6 +3945,12 @@ function AppContent({
       && pendingNewRuntime?.agentGroupSelectionIntent.kind === 'select'
       ? pendingNewRuntime.agentGroupSelectionIntent
       : null;
+    resetNewConversationRuntime({
+      mode: nextMode,
+      selectedModelName,
+      projectDir,
+      preserveSelectedSkills: options.preserveSelectedSkills,
+    });
     resetNewConversationRuntime({ mode: nextMode, selectedModelName, selectedModelSelection, projectDir });
     if (pendingAgentSelection) {
       useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, pendingAgentSelection);
@@ -4001,6 +4007,11 @@ function AppContent({
         prefixText?: string;
         suffixText?: string;
         secondSkillName?: string;
+        metadata?: Record<string, unknown>;
+        mode?: AgentMode;
+        preserveSelectedSkills?: boolean;
+      };
+      enterNewConversation(detail.mode, { preserveSelectedSkills: detail.preserveSelectedSkills });
         preserveDraft?: boolean;
         metadata?: Record<string, unknown>;
         mode?: AgentMode;
