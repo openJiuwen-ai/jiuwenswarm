@@ -29,3 +29,22 @@ test('rejects malformed steps and extra slash segments for all supported bases',
     }
   }
 });
+
+test('accepts month alpha aliases that croniter supports', () => {
+  assert.deepEqual(validateCronExpr('0 0 9 1 JAN ? *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 0 9 1 jan ? *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 0 9 1 JAN-MAR ? *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 0 9 1 JAN,MAR ? *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 0 9 1 DEC ? *'), { valid: true });
+});
+
+test('still rejects invalid month values after alpha normalization', () => {
+  assert.equal(validateCronExpr('0 0 9 1 JANUARY ? *').error, 'cron.errors.cronMonth');
+  assert.equal(validateCronExpr('0 0 9 1 13 ? *').error, 'cron.errors.cronMonth');
+  assert.equal(validateCronExpr('0 0 9 1 JAN-13 ? *').error, 'cron.errors.cronMonth');
+});
+
+test('accepts L inside the day list', () => {
+  assert.deepEqual(validateCronExpr('0 0 9 1,L * ? *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 0 9 L * ? *'), { valid: true });
+});
