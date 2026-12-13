@@ -132,6 +132,7 @@ _REQUEST_TOO_LARGE_MARKERS = (
     "request too large",
 )
 
+
 def _image_unsafe_error_code(message: Any) -> str | None:
     msg = str(message or "").lower()
     if all(marker in msg for marker in _IMAGE_UNSAFE_MARKERS):
