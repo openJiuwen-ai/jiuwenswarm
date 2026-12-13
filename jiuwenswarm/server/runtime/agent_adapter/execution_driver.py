@@ -23,10 +23,16 @@ class ExecutionDriver:
     """
 
     def __init__(
-        self, produce: Callable[[], AsyncIterator[Any]], *, capacity: int
+        self, produce: Callable[[], AsyncIterator[Any]], *, capacity: int,
+        hard_deadline: float | None = None,
+        on_producer_error: Callable[[BaseException], None] | None = None,
+        on_deadline: Callable[[], Any] | None = None,
     ) -> None:
         if capacity <= 0:
             raise ValueError("execution queue must be bounded")
+        self._hard_deadline = hard_deadline
+        self._on_producer_error = on_producer_error
+        self._on_deadline = on_deadline
         self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=capacity)
         self.done = asyncio.Event()
         self.cancellation: asyncio.CancelledError | None = None
@@ -40,14 +46,44 @@ class ExecutionDriver:
 
     async def _run(self) -> None:
         stream = None
+
+        async def _relay(producer_stream: AsyncIterator[Any]) -> None:
+            async for chunk in producer_stream:
+                await self.queue.put(("chunk", chunk))
+
         try:
             stream = self._produce()
-            async for chunk in stream:
-                await self.queue.put(("chunk", chunk))
+            if self._hard_deadline is not None:
+                # Hard deadline bounds whatever the producer is blocked on
+                # (model call, subprocess wait, MCP call) — the only
+                # real-time bound on an in-flight blocking batch.
+                async with asyncio.timeout_at(self._hard_deadline):
+                    await _relay(stream)
+            else:
+                await _relay(stream)
         except asyncio.CancelledError as exc:
             self.cancellation = exc
             raise
+        except (TimeoutError, asyncio.TimeoutError):
+            # The timeout context converts its own cancellation into
+            # TimeoutError after the CancelledError arm above recorded it;
+            # it is not a user cancel and must not be re-raised afterwards.
+            if self._hard_deadline is None:
+                # Deadline not armed: the TimeoutError comes from the
+                # producer's own dependency chain — never impersonate it.
+                raise
+            self.cancellation = None
+            deadline_error = self._on_deadline() if self._on_deadline else None
+            if deadline_error is None:
+                deadline_error = RuntimeError("producer hard deadline exceeded")
+            try:
+                await self.queue.put(("error", deadline_error))
+            except asyncio.CancelledError as cancel_exc:
+                self.cancellation = cancel_exc
+                raise
         except Exception as exc:
+            if self._on_producer_error is not None:
+                self._on_producer_error(exc)
             logger.exception("adapter stream producer failed")
             try:
                 await self.queue.put(("error", exc))
