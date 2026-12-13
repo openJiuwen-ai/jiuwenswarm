@@ -624,7 +624,12 @@ def _patch_sdk_session_tagging() -> None:
         def init_client(client: McpClient, config: McpServerConfig) -> None:
             client_init(client, config)
             if isinstance(client, (SseClient, StreamableHttpClient)):
-                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path, host_oauth=(config.params or {}).get("host_oauth_binding"))
+                binding = (config.params or {}).get("host_oauth_binding")
+                if binding:
+                    # SSE imports the factory locally before the authentication callback.
+                    from jiuwenswarm.common.mcp_host_oauth_transport import install_host_oauth_transport
+                    install_host_oauth_transport()
+                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path, host_oauth=binding)
 
         setattr(init_client, _TURN_TOKEN_TAGGED_ATTR, True)
         McpClient.__init__ = init_client
@@ -1283,8 +1288,6 @@ class DynamicTokenAuthStrategy:
             binding = _HOST_OAUTH_BINDING.get()
             if binding is not None:
                 from jiuwenswarm.common.external_providers import provider
-                from jiuwenswarm.common.mcp_host_oauth_transport import install_host_oauth_transport
-                install_host_oauth_transport()
                 auth = provider("mcp_credential").host_oauth_auth(binding, auth_config.config.get("auth_headers"))
                 return ToolAuthResult(success=True, auth_data={"auth_provider": auth})
             return await original().authenticate(auth_config, **kwargs)

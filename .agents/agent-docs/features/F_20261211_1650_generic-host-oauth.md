@@ -49,3 +49,7 @@ design_note: 维护者要求以原生 OAuth 为基础补齐通用能力；契约
 补齐 Gateway 与 management 配置探活的 credential resolver；OAuth 强制 TLS 校验时记录忽略 server_tls_verify=false 的诊断。当前锁定 SDK 在连接方法内导入 SSE 工厂，并在 Streamable HTTP 连接方法内读取 transport 模块，因此无需按模块顶层别名重复补丁。新增真实 SDK、回环 HTTP 服务的同源/跨源 307 测试，覆盖两种传输，不替换 transport 工厂，验证重定向目标收不到请求/凭据。
 
 13 个文件 320 项通过：上述 11 文件加 test_delete_custom_mcp.py、gateway/test_mcp_oauth_http.py。初次本地回环测试受沙箱端口限制，获准回环网络后完整重跑通过。上游静态检查失败明细尚未确认；新提交仍需上游 CI。真实生产授权、安装包及自然过期验收仍未完成。
+
+## 2026-12-13 首次连接修正
+
+更正上一轮对首次 SSE 的判断。独立运行同源 307 用例时，SDK 在认证回调之前已经导入旧工厂，前置测试安装的守卫掩盖了该问题。现在仅有宿主 OAuth 绑定的客户端在构造时提前安装守卫。四个重定向用例分别还原未包装工厂，覆盖 SSE 和 Streamable HTTP 首连。独立同源 SSE 回归修复前失败、修复后通过，以上 13 个文件 320 项通过。仅使用本机模拟服务和合成凭据。

@@ -419,6 +419,13 @@ async def test_config_precheck_resolves_host_oauth(tmp_path, monkeypatch, entryp
 @pytest.mark.parametrize('transport', ['sse', 'streamable-http'])
 @pytest.mark.parametrize('foreign_origin', [False, True])
 async def test_real_sdk_blocks_oauth_redirects(tmp_path, monkeypatch, transport, foreign_origin):
+    from mcp.client import sse, streamable_http
+    # Reproduce a cold start even after another test installed both guards.
+    for module, name in ((sse, 'sse_client'), (streamable_http, 'streamablehttp_client')):
+        factory = getattr(module, name)
+        if getattr(factory, '_host_oauth_guard', False):
+            factory = factory.__wrapped__
+        monkeypatch.setattr(module, name, factory)
     from starlette.applications import Starlette
     from starlette.responses import RedirectResponse, Response
     from starlette.routing import Route
