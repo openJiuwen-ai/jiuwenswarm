@@ -53,6 +53,11 @@ _resolve_agent_upload_base = resolve_agent_upload_base
 
 from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
 from jiuwenswarm.common.path_boundaries import is_allowed_project_dir, path_contains
+from jiuwenswarm.common.paths import (
+    LEGACY_PATH_REWRITES,
+    _legacy_data_layout_enabled,
+    is_compat_link,
+)
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -165,6 +170,145 @@ def _get_agent_sessions_dir() -> Path:
 
 def _get_logs_dir() -> Path:
     return _get_agent_root_dir() / ".logs"
+
+
+def _get_log_bucket_dir() -> Path:
+    # 日志收敛迁移的落点：<数据根>/logs/agent（与 common.paths 的
+    # get_agent_logs_dir 对齐，本模块不导入 agent 运行时）。
+    return _get_user_workspace_dir() / "logs" / "agent"
+
+
+def _resolve_log_link(path: Path) -> Path | None:
+    """path 是兼容链时返回链落点；不是链或落点不可用时返回 None。"""
+    if not is_compat_link(path):
+        return None
+    try:
+        target = path.resolve(strict=True)
+        if target.is_dir():
+            return target
+    except OSError:
+        pass
+    return None
+
+
+def _has_entries(path: Path) -> bool:
+    try:
+        return any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _effective_logs_dir() -> Path:
+    """日志面板/文件 API 实际使用的日志目录，不依赖兼容链。
+
+    日志收敛迁移的正位置是 ``<数据根>/logs/agent``，老位置
+    ``profile/agent/.logs`` 只靠兼容链（软链/junction）指回新桶。链正常时
+    两个拼写等价；Windows 无软链特权且 junction 也失败时二者是两个真实
+    目录，写入侧（_setup_logger 等）按 logs_root 直接落盘——这里按
+    "有链跟随链、无链看哪边有数据"收敛出实际目录（main() 启动期调用一次
+    并固化为 logs_root，即文件 API 白名单根与 agent/.logs 改写落点的同源
+    上游）：
+    - ``profile/agent/.logs``/``logs/agent`` 任一是链 → 链落点；
+    - 都不是链（链建不出来）→ 有数据的一边，都有/都没有则用新桶。
+    """
+    dot_logs = _get_logs_dir()
+    bucket = _get_log_bucket_dir()
+    for candidate in (dot_logs, bucket):
+        target = _resolve_log_link(candidate)
+        if target is not None:
+            return target
+    if _has_entries(dot_logs) and not _has_entries(bucket):
+        return dot_logs
+    return bucket
+
+
+def _rel_parts(rel_path: str) -> list[str] | None:
+    """相对路径切段；绝对路径、含 ``..`` 的路径返回 ``None``（不改写）。"""
+    normalized = rel_path.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
+        return None
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        return None
+    return parts
+
+
+def _match_legacy_prefix(parts: list[str]) -> tuple[list[str], list[str], list[str]] | None:
+    """返回 ``(老前缀段, 新前缀段, 剩余段)``；不匹配任何老布局根则返回 None。"""
+    for old_prefix, new_prefix in LEGACY_PATH_REWRITES:
+        old_parts = old_prefix.split("/")
+        if parts[: len(old_parts)] == old_parts:
+            return old_parts, new_prefix.split("/"), parts[len(old_parts):]
+    return None
+
+
+def _canonicalize_legacy_path(
+    rel_path: str,
+    project_root: Path | None = None,
+    logs_root: Path | None = None,
+) -> str:
+    r"""把 profile 迁移前的老布局路径重写到迁移后的新位置。
+
+    迁移后业务数据落在 ``<数据根>/profile/...``，老位置 ``<数据根>/agent``
+    等只靠兼容链（软链/junction）指向新数据。Windows 普通用户未开开发者模式
+    时软链创建会失败，而当前版本的会话文件/工作区/日志面板仍按 ``agent/...``
+    等老路径请求文件 API——不能依赖兼容链才能工作。这里在服务端统一规范化，
+    兼容链只服务回滚后的老版本。
+
+    ``agent/.logs/...`` 改写到实际日志落点：优先用调用方传入的 ``logs_root``
+    （main() 启动期固化、与文件 API 白名单根同源的那份），未提供时才回退
+    ``_effective_logs_dir()``（独立调用/测试场景）。请求期重新计算
+    ``_effective_logs_dir()`` 会与启动期白名单根分叉——启动后兼容链状态
+    变化（gateway/worker 进程执行日志吸收迁移）会让改写落点跳到固化根之外，
+    日志面板重新 403；快照目录被迁移搬空且兼容链建不出来时（``.logs``
+    不复存在）改写也跟着请求期实际落点走，白名单对两个日志候选都放行
+    （见 ``_log_allowed_roots``）。其余按改写表映射。绝对路径
+    （``C:\...``、UNC、``/...``）、含 ``..`` 的路径和其余相对路径原样返回：
+    ``..`` 交给调用方按原路径解析，避免改写后落点变化。
+    """
+    parts = _rel_parts(rel_path)
+    if parts is None:
+        return rel_path
+    matched = _match_legacy_prefix(parts)
+    if matched is None:
+        return rel_path
+    old_parts, new_parts, rest = matched
+    if old_parts == ["agent", ".logs"] and project_root is not None:
+        effective_logs = logs_root if logs_root is not None else _effective_logs_dir()
+        if logs_root is not None and not logs_root.is_dir():
+            # web 先启动把快照固化在 .logs、agent 主进程的日志吸收迁移随后
+            # 把数据搬进 logs/agent 且兼容链建不出来时，快照指向的目录已
+            # 不存在——改写落点跟着请求期实际落点走（必为两个日志候选之
+            # 一，白名单均放行），否则日志面板一直读到不存在的路径。
+            effective_logs = _effective_logs_dir()
+        rel_root = _path_rel_to_root(effective_logs, project_root)
+        if rel_root is not None:
+            return "/".join((*rel_root.split("/"), *rest)) if rest else rel_root
+    return "/".join((*new_parts, *rest))
+
+
+def _legacy_root_exists(project_root: Path, rel_path: str) -> bool:
+    """老布局根（``agent``、``workspace`` 等）在数据根上是否是真实存在的路径。
+
+    兼容链正常时它也返回 True（老路径可用，无需改写）；迁移未完成或新旧
+    版本并存时老位置是真实目录，此时必须按老路径解析，不能改写进另一棵树。
+    """
+    parts = _rel_parts(rel_path)
+    if parts is None:
+        return False
+    matched = _match_legacy_prefix(parts)
+    if matched is None:
+        return False
+    old_parts, _, _ = matched
+    return project_root.joinpath(*old_parts).exists()
+
+
+def _path_rel_to_root(path: Path, root: Path) -> str | None:
+    """path 转成相对 root 的 posix 路径；不在 root 下或异常时返回 None。"""
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 def _get_ssl_verify() -> bool:
@@ -1886,12 +2030,36 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return path_contains(root, target)
 
     @classmethod
+    def _log_allowed_roots(cls) -> tuple[Path, ...]:
+        """文件 API 白名单认的日志根：启动期快照 + 两个候选落点。
+
+        web 进程可能先于 agent 主进程的日志吸收迁移启动（桌面端 UI 优先
+        拉起的现实时序）：快照固化在 ``profile/agent/.logs``，迁移完成后
+        ``agent/.logs`` 请求 resolve 穿过兼容链落到 ``logs/agent``。白名单
+        只认快照字面会把这个时序窗口内的日志请求全部拒成 403（Issue #7394
+        的症状重现），所以两个候选落点一并放行；快照失效（目录被搬空且链
+        建不出来）时它退化为候选之一，不产生额外放行面。
+        """
+        roots: list[Path] = []
+        for root in (Path(cls.logs_root), _get_logs_dir(), _get_log_bucket_dir()):
+            try:
+                resolved = root.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved = root
+            if resolved not in roots:
+                roots.append(resolved)
+        return tuple(roots)
+
+    @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
         target_resolved = target.resolve()
         return (
             cls._is_path_under(Path(cls.workspace_root), target_resolved)
             or cls._is_path_under(Path(cls.agent_teams_root), target_resolved)
-            or cls._is_path_under(Path(cls.logs_root), target_resolved)
+            or any(
+                cls._is_path_under(root, target_resolved)
+                for root in cls._log_allowed_roots()
+            )
             or cls._is_path_under(Path(cls.auto_harness_root), target_resolved)
             or cls._is_path_under(Path(cls.organizations_root), target_resolved)
             or cls._is_path_under(Path(cls.projectless_tasks_root), target_resolved)
@@ -1919,7 +2087,25 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 # endpoint. Session uploads, team artifacts and organization
                 # summaries are legitimate absolute paths outside project roots.
                 return candidate.resolve()
-            target = (project_root / candidate).resolve()
+            # JIUWENSWARM_DATA_LAYOUT=legacy：数据保持数据根平铺布局，不存在
+            # profile 迁移，老路径就是最终路径。若继续走改写表，在 <root>/agent
+            # 尚未创建的启动窗口内，agent/... 会被映射到 <root>/profile/agent/...
+            # 而 legacy 模式的 workspace_root 是 <root>/agent，改写落点跳出白名单，
+            # 文件 API 从 develop 原行为的 404 变成 403。
+            if _legacy_data_layout_enabled():
+                target = (project_root / candidate).resolve()
+            else:
+                # 老布局路径 → 新布局：不依赖兼容链是否建成功。老布局根仍是真实
+                # 目录/文件时（迁移未完成或新旧版本并存）保持原路径，避免读错树。
+                # agent/.logs 的改写落点用启动期固化的 logs_root（与白名单根同源，
+                # 请求期重算会因链状态变化与白名单分叉；快照失效时在
+                # _canonicalize_legacy_path 内部按请求期实际落点回退）。
+                canonical = _canonicalize_legacy_path(
+                    rel_path, self.project_root, self.logs_root
+                )
+                if canonical != rel_path and _legacy_root_exists(self.project_root, rel_path):
+                    canonical = rel_path
+                target = (project_root / canonical).resolve()
             if not self._is_path_under(project_root, target):
                 raise _BadRequestError("forbidden_path")
             return target
@@ -3952,7 +4138,7 @@ def main() -> None:
     project_root = _get_user_workspace_dir()
     workspace_root = (_profile_data_root() / "agent").resolve()
     agent_teams_root = _get_agent_teams_root()
-    logs_root = _get_logs_dir().resolve()
+    logs_root = _effective_logs_dir().resolve()
     # Start with the process logger.  The file handler and diagnostic hook are
     # installed in a post-listen worker below, so static HTML/CSS/JS can be
     # served without waiting for the agent-runtime logging module to import.
