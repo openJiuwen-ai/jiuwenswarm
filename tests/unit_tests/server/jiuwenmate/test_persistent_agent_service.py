@@ -459,7 +459,35 @@ def test_placeholder_model_does_not_publish_the_default_colleague(tmp_path):
 
     assert colleague.capabilities.model is None
     assert colleague.current_version is None
+    # Nothing was published, so a model save is not reported as an unapplied refresh.
+    assert service.refresh_published(NS) is True
+    assert service.get_colleague(NS, colleague.agent_id).current_version is None
+
+
+def test_uninitialized_default_is_awaited_without_failing_the_refresh(tmp_path):
+    models = FakeModels(selections=("kimi#1",), default=None)
+    service = make_service(tmp_path, models)
+    default = service.ensure_default_colleague(NS)
+    published = service.create_colleague(NS, settings(capabilities=CapabilitySelection(model="kimi#1")))
+    models.window = 131072
+
+    assert service.refresh_published(NS) is True
+
+    assert service.get_colleague(NS, default.agent_id).current_version is None
+    refreshed = service.current_snapshot(NS, published.agent_id)
+    assert refreshed.config_version == "v2"
+    assert refreshed.load_spec().model.model_request_config.context_window == 131072
+
+
+def test_uninitialized_default_does_not_hide_a_draft_that_was_not_refreshed(tmp_path):
+    models = FakeModels(default=None)
+    service = make_service(tmp_path, models)
+    service.ensure_default_colleague(NS)
+    draft = service.create_colleague(NS, settings(name="Published"))
+    service.update_settings(NS, draft.agent_id, settings(name="Unpublished"))
+
     assert service.refresh_published(NS) is False
+    assert service.get_colleague(NS, draft.agent_id).has_unpublished_changes
 
 
 @pytest.mark.parametrize("trigger", ["refresh", "reenter"])
