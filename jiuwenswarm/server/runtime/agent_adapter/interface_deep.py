@@ -394,7 +394,10 @@ from jiuwenswarm.common.opencode_go import (
     SCOPE_AUX,
     inject_session_header,
     inject_session_into_selection,
-    resolve_scope,
+)
+from jiuwenswarm.common.session_affinity import (
+    bind_session_affinity_scope,
+    resolve_session_scope,
 )
 from jiuwenswarm.common.kv_cache_affinity_config import (
     build_kv_cache_affinity_config,
@@ -8497,8 +8500,8 @@ class JiuWenSwarmDeepAdapter:
         )
 
 
-    def _opencode_go_scope(self) -> str:
-        """Resolve the OpenCode Go session scope for this adapter instance.
+    def _session_affinity_scope(self) -> str:
+        """Resolve the product-session scope for gateway affinity headers.
 
         The parent session is the stable identity; scheduled-task runs without
         one use the runtime tool session id, and an unbound adapter falls back
@@ -8507,7 +8510,11 @@ class JiuWenSwarmDeepAdapter:
         session_id = str(getattr(self, "_parent_session_id", "") or "").strip()
         if not session_id:
             session_id = str(get_runtime_tool_session_id() or "").strip()
-        return resolve_scope(session_id or None)
+        return resolve_session_scope(session_id or None)
+
+    def _opencode_go_scope(self) -> str:
+        """Resolve the OpenCode Go session scope for this adapter instance."""
+        return self._session_affinity_scope()
 
     def _register_model_cache_entry(
         self,
@@ -19387,7 +19394,9 @@ class JiuWenSwarmDeepAdapter:
         """Bind trusted host identity and command execution for one request."""
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
-        with use_plugins(self._plugin_turn_packages(request)):
+        with bind_session_affinity_scope(
+            resolve_session_scope(request.session_id)
+        ), use_plugins(self._plugin_turn_packages(request)):
             return await self._process_message_with_plugin_reservation(request, inputs)
 
     async def _process_message_with_plugin_reservation(
@@ -20129,7 +20138,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.server.runtime.plugin_package_lifecycle import use_plugins
 
         stream = self._process_stream_with_plugin_reservation(request, inputs)
-        with use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
+        with bind_session_affinity_scope(
+            resolve_session_scope(request.session_id)
+        ), use_plugins(self._plugin_turn_packages(request), on_owner_done=stream.aclose):
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk
