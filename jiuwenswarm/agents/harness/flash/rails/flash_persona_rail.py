@@ -10,6 +10,7 @@ from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    PersonaIntroSection,
     _IDENTITY_BLOCKS_CN,
     _IDENTITY_BLOCKS_EN,
     _INTRO_NAME,
@@ -28,10 +29,8 @@ from jiuwenswarm.agents.harness.flash.prompt.registry import (
 
 logger = logging.getLogger(__name__)
 
-# 本 rail 拆分产出的全部段名（回滚用，评审 #4）：restore 时移除这些派生段、恢复原始
-# identity。含 intro（仍叫 identity@0）与 _inject_* 新增的三段。
-_PERSONA_PRODUCED_NAMES: tuple[str, ...] = (
-    "identity",              # intro @0（同名于源段，拆分后重新 add）
+# 与原始 identity 异名的派生段。回滚或重新拆分前需要清理这些段。
+_PERSONA_DERIVED_NAMES: tuple[str, ...] = (
     "execution_priority",    # 020
     "path_permission",       # 210
     "workspace_model",       # 200
@@ -46,21 +45,19 @@ _PERSONA_PRODUCED_NAMES: tuple[str, ...] = (
 class FlashPersonaRail(DeepAgentRail):
     """拆分 identity 巨石段为 000/200/210/220/400/420/460（零内容损失）。"""
 
-    # identity 段构造期一次性构建，本 rail 只需在任意一次 before_model_call 拆一次即可；
-    # 与 FlashSkillRail（每轮重做 skills 翻牌）不同，identity 不每轮重建，故取任意优先级，
-    # 只要不依赖其它 rail 对 identity 的写入。放在 RuntimePromptRail(5) 之后、audit(2) 之前。
+    # SDK 每次 invoke 重写 identity，同一 invoke 的模型调用可复用拆分结果。
+    # 放在 RuntimePromptRail(5) 之后、audit(2) 之前。
     priority = 4
     inherit_to_subagents = False
 
     def __init__(self) -> None:
         super().__init__()
         self._system_prompt_builder: Any = None
-        # 已拆分过的 builder 对象引用。按 builder 而非实例级 bool 判断：热重载会重建
-        # system_prompt_builder 并重新带入完整 identity 巨石段，实例级 flag 会阻止对新
-        # builder 再次拆分，导致闪回未拆分的巨石提示词。存引用（非 id()）防地址复用误判。
-        self._split_builder_id: Any | None = None
-        # 拆分前的原始 identity 段快照（name, priority, content），restore 用（评审 #4）。
+        # 产物与快照绑定实际 builder，热重载时不会覆盖新 builder 的 identity。
+        self._applied_builder: Any | None = None
+        # 本次拆分前的源 identity 段快照（name, priority, content），供关闭 Persona 时恢复。
         self._original_identity: tuple[str, int, Any] | None = None
+        self._fallback_language: str | None = None
 
     def init(self, agent: Any) -> None:
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
@@ -68,8 +65,9 @@ class FlashPersonaRail(DeepAgentRail):
     def uninit(self, agent: Any) -> None:
         self._system_prompt_builder = None
         # 评审 P2-2：释放 builder 引用与拆分快照，避免热重载后旧 builder/正文被强引用钉住。
-        self._split_builder_id = None
+        self._applied_builder = None
         self._original_identity = None
+        self._fallback_language = None
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = (
@@ -86,16 +84,11 @@ class FlashPersonaRail(DeepAgentRail):
         self._maybe_split_identity(builder)
 
     def _maybe_split_identity(self, builder: Any) -> None:
-        """按 builder 身份幂等拆分：同一 builder 拆一次；新 builder 重新拆分。
-
-        拆分成功后记录 builder 对象引用，避免 intro 段仍叫 ``identity``（priority 0）
-        导致每轮重复命中守卫打 warning；热重载重建 builder 后对象变化，会重新
-        走拆分流程（新 builder 的 identity 段是重新构造的完整巨石）。
-        """
-        if self._split_builder_id is builder:
-            return
+        """复用当前拆分结果，SDK 写回原始 identity 后按新内容拆分。"""
         section = self._get_section(builder, _SECTION_IDENTITY)
         if section is None:
+            return
+        if self._applied_builder is builder and isinstance(section, PersonaIntroSection):
             return
 
         content = self._extract_content(section, builder)
@@ -103,14 +96,12 @@ class FlashPersonaRail(DeepAgentRail):
         blocks = _IDENTITY_BLOCKS_CN if language == "cn" else _IDENTITY_BLOCKS_EN
         split = _split_identity(content, blocks)
         if split is None:
-            # 拆分成功后已记录 _split_builder_id，后续调用不会走到这里；
-            # 能到这里的 None 只有首轮真实守卫命中（标题缺失/乱序）——需告警并保留原生段。
-            logger.warning(
-                "[FlashPersonaRail] identity 拆分命中守卫（标题缺失/乱序），保留原生 identity 段原样"
-            )
+            self._apply_fallback(builder, language)
             return
 
-        # 保存原始 identity 段快照（name/priority/content），供 restore 回滚（评审 #4）。
+        # 新段可拆分后再替换，避免先清理静态规则再因守卫退出。
+        self.restore(builder)
+        # 保存当前源 identity 段，包括 SDK 写回的最新内容。
         self._original_identity = (
             str(section.name),
             int(getattr(section, "priority", 0) or 0),
@@ -127,7 +118,8 @@ class FlashPersonaRail(DeepAgentRail):
             elif name == "runtime_environment":
                 text = _build_env_residual_entity(text, language)
                 priority = _PRIO_ENV_RESIDUAL
-            builder.add_section(PromptSection(
+            section_type = PersonaIntroSection if name == _INTRO_NAME else PromptSection
+            builder.add_section(section_type(
                 name=name,
                 content={language: text},
                 priority=priority,
@@ -141,31 +133,38 @@ class FlashPersonaRail(DeepAgentRail):
             if self._get_section(builder, section.name) is None:
                 continue
             builder.add_section(section)
-        self._split_builder_id = builder
+        self._applied_builder = builder
+
+    def _apply_fallback(self, builder: Any, language: str) -> None:
+        """保留最新原文和独立静态规则，清掉依赖旧正文的派生段。"""
+        if self._applied_builder is builder and self._fallback_language == language:
+            return
+        self.restore(builder)
+        for section in _render_persona(PromptRenderContext(lang=language)):
+            builder.add_section(section)
+        self._applied_builder = builder
+        self._fallback_language = language
+        logger.warning(
+            "[FlashPersonaRail] identity 拆分命中守卫（标题缺失/乱序），保留原文与静态 Persona 规则"
+        )
 
     def restore(self, builder: Any) -> None:
-        """撤销本 rail 的拆分（评审 #4）：移除派生段、恢复原始 identity、重置幂等状态。
-
-        幂等：原始快照为 None（从未拆分 / 守卫回退 / 已回滚）时是 no-op——尤其不能
-        在「从未拆分」时把源 identity 段当成派生段误删（源段名与 intro 同名）。
-        快照与 builder 绑定（评审 #1）：热重载重建 builder 后，旧快照属于旧 builder，
-        不能把旧身份段写进新 builder、覆盖刚更新的身份/环境/自定义指令——此时清旧快照、
-        保留新原文。
-        """
-        if builder is None or self._original_identity is None:
+        """清掉当前 builder 的派生段，已写回的新 identity 优先于旧快照。"""
+        if builder is None:
             return
-        if self._split_builder_id is not None and self._split_builder_id is not builder:
-            # 快照来自旧 builder（热重载重建）：保留新 builder 原样，清掉旧快照。
-            self._split_builder_id = None
-            self._original_identity = None
-            return
-        for name in _PERSONA_PRODUCED_NAMES:
-            if self._get_section(builder, name) is not None:
-                builder.remove_section(name)
-        name, priority, content = self._original_identity
-        builder.add_section(PromptSection(name=name, content=content, priority=priority))
-        self._split_builder_id = None
+        if self._applied_builder is builder:
+            for name in _PERSONA_DERIVED_NAMES:
+                if self._get_section(builder, name) is not None:
+                    builder.remove_section(name)
+            section = self._get_section(builder, _SECTION_IDENTITY)
+            if self._original_identity is not None and (
+                section is None or isinstance(section, PersonaIntroSection)
+            ):
+                name, priority, content = self._original_identity
+                builder.add_section(PromptSection(name=name, content=content, priority=priority))
+        self._applied_builder = None
         self._original_identity = None
+        self._fallback_language = None
 
     @staticmethod
     def _get_section(builder: Any, name: str) -> Any | None:
