@@ -572,6 +572,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261215_1242_prefer-system-ui-font](jiuwenswarm/channels/web/frontend/B_20261215_1242_prefer-system-ui-font.md) | B | 界面字体改为系统 UI 优先并移除全局负字距 | yuhaiquan | 无独立 D：按外部字体显示优化提案与 WorkBuddy 同机对比结论直接实施，无独立设计文档；取舍决策记录于正文。 |
+| [B_20261214_1138_skill-tooltip-stale-lifecycle](jiuwenswarm/channels/web/frontend/B_20261214_1138_skill-tooltip-stale-lifecycle.md) | B | 悬停中卸载的合成按钮把 fixed tooltip 永久留在屏幕上 | gunner_heart | 无独立 D：按既定缺陷修复队列（第二轮盲区检视批7 B-L9②）执行，无新增设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components"></a>
 

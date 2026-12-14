@@ -61,7 +61,7 @@ import {
   visibleBatchUninstallableSkills,
   type BatchUninstallResultItem,
 } from './skillBatchUninstall';
-import { FilterDropdown, MySkillGoTryButton, TopAnchorTooltip } from './SkillPanelWidgets';
+import { FilterDropdown, MySkillGoTryButton } from './SkillPanelWidgets';
 import { SkillToasts } from './SkillToasts';
 import { SkillGraphTab } from './SkillGraphTab';
 import { MarketplaceView } from './MarketplaceView';
@@ -308,7 +308,6 @@ export function SkillPanel({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [exportingSkill, setExportingSkill] = useState(false);
-  const [synthesizeTooltip, setSynthesizeTooltip] = useState<{ left: number; top: number } | null>(null);
 
   // 企业版：模板未开启「上传本地Skill」时关闭已打开的上传弹窗。
   useEffect(() => {
@@ -2190,7 +2189,6 @@ export function SkillPanel({
           onClose={() => setDocToSkillModalOpen(false)}
         />
       )}
-      {synthesizeTooltip && <TopAnchorTooltip pos={synthesizeTooltip} text={t('skills.actions.synthesizeTooltip')} />}
       {batchConfirmOpen ? (
         <ConfirmDialog
           title={t('skills.batchUninstall.confirmTitle')}
@@ -2333,7 +2331,6 @@ export function SkillPanel({
           onEvolutionDeleteEntry={handleEvolutionDeleteEntry}
           rebuildLoading={rebuildLoading}
           onRebuild={handleRebuild}
-          setSynthesizeTooltip={setSynthesizeTooltip}
           onBack={handleBackOneLevel}
           onEditSkill={handleEditSkill}
           onUninstall={handleUninstall}
