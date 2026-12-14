@@ -202,3 +202,180 @@ def test_resolve_subagent_approval_works_without_agent_scope_id(monkeypatch):
     )
     assert ok is True
     assert fake.calls[0]["agent_scope_id"] == "scope-child"
+
+
+@pytest.mark.asyncio
+async def test_hosted_approval_resolve_marks_interrupt_resumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """hosted 审批应答后相位要 paused → resumed，避免下一张卡 paused -> paused。"""
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as interface_deep
+
+    monkeypatch.setattr(
+        interface_deep,
+        "_resolve_subagent_approval_answer",
+        lambda request, request_id, answers: True,
+    )
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._is_session_scoped_adapter = True
+    resumed_sources: list[str] = []
+    adapter._mark_interrupt_resumed_inmemory = lambda *, source="": resumed_sources.append(source)
+
+    request = AgentRequest(
+        request_id="resume-stream-mark-1",
+        channel_id="officeclaw",
+        session_id="officeclaw_sess",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "query": "",
+            "request_id": "subagent_tool_permission_mark1",
+            "answers": ["本次允许"],
+            "source": "subagent_tool_permission",
+        },
+        is_stream=True,
+    )
+
+    chunks = [chunk async for chunk in adapter.process_message_stream_impl(request, {"query": ""})]
+
+    assert [chunk.payload.get("event_type") if chunk.payload else None for chunk in chunks] == [
+        "runtime.accepted",
+        None,
+    ]
+    assert resumed_sources == ["subagent_tool_permission"]
+
+
+@pytest.mark.asyncio
+async def test_hosted_approval_resolve_marks_interrupt_resumed_non_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as interface_deep
+
+    monkeypatch.setattr(
+        interface_deep,
+        "_resolve_subagent_approval_answer",
+        lambda request, request_id, answers: True,
+    )
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._is_session_scoped_adapter = True
+    resumed_sources: list[str] = []
+    adapter._mark_interrupt_resumed_inmemory = lambda *, source="": resumed_sources.append(source)
+
+    request = AgentRequest(
+        request_id="resume-nostream-mark-1",
+        channel_id="web",
+        session_id="web_sess",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "query": "",
+            "request_id": "subagent_tool_permission_mark2",
+            "answers": ["本次允许"],
+            "source": "subagent_tool_permission",
+        },
+        is_stream=False,
+    )
+
+    response = await adapter.process_message_impl(request, {"query": ""})
+
+    assert response.ok is True
+    assert response.payload["event_type"] == "runtime.accepted"
+    assert resumed_sources == ["subagent_tool_permission"]
+
+
+@pytest.mark.asyncio
+async def test_chat_user_answer_resolve_marks_interrupt_resumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Legacy chat.user_answer fallback must also mark paused -> resumed."""
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as interface_deep
+
+    monkeypatch.setattr(
+        interface_deep,
+        "_resolve_subagent_approval_answer",
+        lambda request, request_id, answers: True,
+    )
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._is_session_scoped_adapter = True
+    resumed_sources: list[str] = []
+    adapter._mark_interrupt_resumed_inmemory = lambda *, source="": resumed_sources.append(source)
+
+    request = AgentRequest(
+        request_id="user-answer-mark-1",
+        channel_id="web",
+        session_id="web_sess",
+        req_method=ReqMethod.CHAT_ANSWER,
+        params={
+            "request_id": "subagent_skill_load_mark1",
+            "answers": ["本次允许"],
+            "source": "subagent_skill_load",
+        },
+        is_stream=False,
+    )
+
+    response = await adapter.handle_user_answer(request)
+
+    assert response.ok is True
+    assert response.payload["resolved"] is True
+    assert resumed_sources == ["subagent_skill_load"]
+
+
+def test_resolve_subagent_approval_source_ignores_illegal_source() -> None:
+    """Only the two legal subagent sources pass through; others fall back to the prefix."""
+    from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
+        resolve_subagent_approval_source,
+    )
+
+    assert (
+        resolve_subagent_approval_source(
+            "subagent_tool_permission_x", {"source": "subagent_tool_permission"}
+        )
+        == "subagent_tool_permission"
+    )
+    assert (
+        resolve_subagent_approval_source("subagent_skill_load_x", {"source": "bogus"})
+        == "subagent_skill_load"
+    )
+    assert (
+        resolve_subagent_approval_source("subagent_tool_permission_x", {"source": "bogus"})
+        == "subagent_tool_permission"
+    )
+    assert resolve_subagent_approval_source("custom", {}) == "subagent_tool_permission"
+
+
+@pytest.mark.asyncio
+async def test_root_adapter_marks_phase_on_session_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Root adapter has no _instance session; the phase lives on the session adapter."""
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as interface_deep
+
+    monkeypatch.setattr(
+        interface_deep,
+        "_resolve_subagent_approval_answer",
+        lambda request, request_id, answers: True,
+    )
+    root = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    root._is_session_scoped_adapter = False
+    root._session_adapters = {}
+    session_adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    resumed_sources: list[str] = []
+    session_adapter._mark_interrupt_resumed_inmemory = lambda *, source="": resumed_sources.append(source)
+    root._session_adapters["officeclaw_sess"] = session_adapter
+
+    request = AgentRequest(
+        request_id="root-resume-stream-1",
+        channel_id="officeclaw",
+        session_id="officeclaw_sess",
+        req_method=ReqMethod.CHAT_SEND,
+        params={
+            "query": "",
+            "request_id": "subagent_tool_permission_root1",
+            "answers": ["本次允许"],
+            "source": "subagent_tool_permission",
+        },
+        is_stream=True,
+    )
+
+    chunks = [chunk async for chunk in root.process_message_stream_impl(request, {"query": ""})]
+
+    assert chunks[0].payload["event_type"] == "runtime.accepted"
+    assert resumed_sources == ["subagent_tool_permission"]

@@ -526,7 +526,22 @@ class SubagentPermissionRail(ConfirmInterruptRail):
                 expiry_sender=self._approval_expiry_sender,
                 timeout=self._approval_timeout,
             )
-        except SubagentApprovalTimeout:
+        except SubagentApprovalTimeout as exc:
+            # queue/dispatch timeouts mean the card was never shown (or only
+            # partially shown); do not poison the rejected-call fingerprint, so
+            # a retry can ask again. Older agent-core pins have no phase and
+            # behave as a displayed-card response timeout.
+            if getattr(exc, "phase", "response") in {"queue", "dispatch"}:
+                logger.warning(
+                    "[skill_authorization] subagent.permission.ask_not_dispatched_timeout "
+                    "session=%s scope=%s tool=%s",
+                    session_id,
+                    agent_scope_id,
+                    tool_name,
+                )
+                return self.reject(
+                    tool_result="[PERMISSION_DENIED] 子 Agent 权限审批排队或下发超时，请重试",
+                )
             self._rejected_call_fingerprints.add(call_fingerprint)
             logger.warning(
                 "[skill_authorization] subagent.permission.ask_timeout session=%s scope=%s tool=%s",

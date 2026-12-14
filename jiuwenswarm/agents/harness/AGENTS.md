@@ -41,7 +41,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_10_input-side-guards.md` — 输入侧守卫：路径空白修复 squash 恰一匹配 / 读文件校验（二进制启发式双轨）/ 工作区配额门禁 rail
 - `docs/specs/S_11_subagent-creation-and-dispatch.md` — 子代理创建与分发：create_subagent 唯一汇聚点、类型归一化、嵌套禁止、factory 白名单、SubAgentConfig 声明契约、jiuwenswarm 装配
 - `docs/specs/S_12_subagent-runtime-and-lifecycle.md` — 子代理持久运行时：SubagentControl per-parent-session、状态机七态、容量与 LRU、超时三级、compat 类替换、镜像流与 3A 事件投影
-- `docs/specs/S_13_subagent-authorization-and-approval.md` — 子代理授权与审批：wiring 零侵入、main scope 唯一准入、审批注册表容量五重约束、执行期手工合成裁决、拒绝指纹
+- `docs/specs/S_13_subagent-authorization-and-approval.md` — 子代理授权与审批：wiring 零侵入、main scope 唯一准入、审批注册表容量与排队/超时相位约束、执行期手工合成裁决、拒绝指纹
 - `docs/specs/S_14_subagent-dispatch-channels-and-host-integration.md` — 分发通道与宿主集成：SubagentRail 三模式互斥、session spawn 任务化、AgentTool 通道、flash 变体、委托边界五道闸、debug 捕获与 perf patch
 - `docs/specs/S_15_interrupt-primitives-and-tri-state-decision.md` — 中断原语与三态决策（agent-core）：五状态键、ToolInterruptException 信号载体、BaseInterruptRail 三态封闭、Confirm/AskUser 基类、handler build→commit→resume→abandon、恢复分类四问
 - `docs/specs/S_16_permission-interception-and-authorization-memory.md` — 权限拦截与授权记忆（agent-core）：拦截一切工具的判定序、auto_confirm / batch allow 双 key、授权三级记忆、persist 三真与写盘回滚、hosted confirm 三分类
@@ -95,7 +95,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | compat 类替换 | `install_subagent_control_compat_patch` 以类属性替换 SubagentControl → CompatibleSubagentControl（registry 自行构造实例）；patch 失败 → runtime 降级 [[S_12]] |
 | 镜像流 | 子 chunk 镜像到父 session 流：白名单三类 + 剥键 + 200 字 / 300ms 合并 + 帧上限 2000；写失败只 warning，永不打断子代理 turn [[S_12]] |
 | main scope 准入 | 仅父授权 Context 为 MAIN_AGENT_SCOPE_ID 才装配子代理授权链（杜绝授权继承）；scope 恒绑定主会话，不回落子 Agent 复合 session [[S_13]] |
-| 拒绝指纹 | 同调用（skill + tool + 归一化 args 的 sha256）被拒 / 审批超时后入指纹集，重试直接拒绝；skill load / complete 时清空 [[S_13]] |
+| 拒绝指纹 | 同调用（skill + tool + 归一化 args 的 sha256）被拒 / 响应 TTL 超时后入指纹集，重试直接拒绝；排队 / 下发超时不入指纹；skill load / complete 时清空 [[S_13]] |
 | 三态决策 | `InterruptDecision` 封闭三态：Approve（可带 new_args 改写 tool_args 后继续）/ Reject（`_skip_tool` 置位 + 结果二元组完整、工具体跳过）/ Interrupt（抛 AbortError(cause=ToolInterruptException) 弹卡）[[S_15]] |
 | 五状态键 | 中断域五个固定键：INTERRUPTION_KEY（session 持久，存 ToolInterruptionState）、RESUME_USER_INPUT_KEY（replay 期 ctx.extra）、INTERRUPT_AUTO_CONFIRM_KEY（session 持久）、RESUME_START_ITERATION_KEY（ctx.extra）、RESUME_BATCH_ALLOW_KEYS（ctx.extra）；session 持久键与 ctx.extra 键不得互换存放位置 [[S_15]] |
 | batch allow | replay 级批次授权：同工具同参数指纹（`{tool}:{sha256(canonical_args)[:12]}`）的兄弟调用共享授权；只注入 ctx.extra、永不写 session、replay finally 一并弹出——全新批次必须重新询问 [[S_15]] [[S_16]] |

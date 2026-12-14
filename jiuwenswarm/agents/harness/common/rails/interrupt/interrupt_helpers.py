@@ -534,6 +534,17 @@ async def request_subagent_hosted_permission_confirmation(
     else:
         tool_args = {}
 
+    # TaskTool-created subagent sessions do not inherit parent state
+    # (ability_manager's copy only covers AgentCard abilities), so apply the
+    # parent session's remembered permission here, before any card is sent.
+    if _parent_session_remembers_permission(parent_session, req):
+        return PermissionConfirmResponse(
+            approved=True,
+            auto_confirm=True,
+            persist_allow=False,
+            feedback="",
+        )
+
     reason = str(getattr(getattr(req, "result", None), "reason", None) or "").strip()
     question = _format_hosted_permission_question(
         tool_name=tool_name,
@@ -541,13 +552,14 @@ async def request_subagent_hosted_permission_confirmation(
         reason=reason or "Operation requires approval",
         agent_scope_id=agent_scope_id,
     )
-    # Session remember is stored on the child rail session; copy must not
-    # imply parent-session scope.
+    # Session remember is written to the child rail session and, for hosted
+    # approvals, mirrored to the parent session; the hosted entry reads it back
+    # so later subagent delegations are auto-approved (S_16 N2a).
     options = []
     for opt in _default_interrupt_options():
         item = dict(opt)
         if item.get("label") in _HOSTED_SESSION_REMEMBER_LABELS:
-            item["description"] = "该子 Agent 委托内自动放行同类操作"
+            item["description"] = "本会话内自动放行同类操作（含后续子 Agent 委托）"
         options.append(item)
 
     async def _send(request: Any) -> None:
@@ -613,12 +625,93 @@ async def request_subagent_hosted_permission_confirmation(
 
     parsed = parse_hosted_permission_answer(answer)
     if parsed is not None:
+        _remember_hosted_permission_on_parent(parent_session, req, answer, parsed)
         return parsed
     return PermissionConfirmResponse(
         approved=False,
         auto_confirm=False,
         feedback="[PERMISSION_REJECTED] User rejected the request.",
     )
+
+
+def _parent_session_remembers_permission(parent_session: Any, req: Any) -> bool:
+    """Hosted 发卡前读取父会话会话记忆；命中则跳过卡片与注册表。"""
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return False
+    try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        return isinstance(config, dict) and bool(config.get(key))
+    except Exception:  # noqa: BLE001 — 读取失败回落发卡
+        logger.warning(
+            "[InterruptHelpers] parent auto_confirm read failed key=%s",
+            key,
+            exc_info=True,
+        )
+        return False
+
+
+def _remember_hosted_permission_on_parent(
+    parent_session: Any,
+    req: Any,
+    answer: Any,
+    parsed: Any,
+) -> None:
+    """把「本会话内允许」写回父会话，跨子 Agent 委托生效。
+
+    子 Agent 的 auto_confirm 只会写进本委托新建的子 session（子 session 按
+    ``<session>:<tool_call_id>`` 创建，每次委托都是新的），下一张卡仍会重问。
+    TaskTool 创建的子会话不会继承父会话 state（ability_manager 的父→子复制
+    只覆盖 AgentCard 能力分支），因此 hosted 入口在发卡前读取父会话的
+    auto_confirm_key，命中时直接放行。把同一个 key 记到父会话，才能让会话记忆
+    真正覆盖后续委托。
+
+    只回写 ``persist_allow=False`` 的 session 记忆（含企业版降级为 session 的
+    「永久记住」）；``persist_allow=True`` 的磁盘规则由 PermissionEngine 加载并
+    热同步，按 agent-core ``_should_store_auto_confirm`` 的 ``not persisted``
+    语义不重复登记，避免用户删除磁盘规则后本会话内仍静默放行。写失败不影响
+    本次应答。
+
+    已知取舍：``persist_allow=True`` 一律不回写父会话。若落盘失败，agent-core
+    会按 N9 只在子会话记录 auto_confirm；下一次子代理委托仍会重新弹卡
+    （fail-safe，多问一次而非静默放行）。
+    """
+    if not getattr(parsed, "auto_confirm", False):
+        return
+    if getattr(parsed, "persist_allow", False):
+        return
+    labels = _selected_option_labels(answer)
+    # Defensive: parse_hosted_permission_answer already implies one of these
+    # labels when auto_confirm is True, but keep the guard so a future parser
+    # change cannot silently widen the session-memory scope.
+    if not any(
+        label in _HOSTED_SESSION_REMEMBER_LABELS or label in _PERMANENT_REMEMBER_LABELS
+        for label in labels
+    ):
+        return
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return
+    try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        if not isinstance(config, dict):
+            config = {}
+        config[key] = True
+        parent_session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: config})
+        logger.info(
+            "[InterruptHelpers] hosted permission remembered on parent session key=%s",
+            key,
+        )
+    except Exception:  # noqa: BLE001 — 记住失败不阻断本次授权
+        logger.warning(
+            "[InterruptHelpers] hosted permission remember on parent failed key=%s",
+            key,
+            exc_info=True,
+        )
 
 
 @dataclass

@@ -226,6 +226,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _resolve_managed_browser_binary_from_config,
     _resolve_skill_sleep_traces_dir,
     _resolve_subagent_approval_answer,
+    resolve_subagent_approval_source,
     _restore_omitted_reload_fields,
     _run_cleanup_steps,
     _select_registered_runtime_tool_names,
@@ -1908,8 +1909,12 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_reloading_sessions().discard(sid)
 
     def _get_cached_session_adapter(self, session_id: str | None) -> "JiuWenSwarmDeepAdapter | None":
+        adapters = getattr(self, "_session_adapters", None)
+        if not isinstance(adapters, dict):
+            # __new__-built adapters in unit tests do not run __init__.
+            return None
         sid = _session_adapter_key(session_id)
-        return self._session_adapters.get(sid)
+        return adapters.get(sid)
 
     def _iter_session_adapters_for_reload(
         self,
@@ -14961,6 +14966,12 @@ class JiuWenSwarmDeepAdapter:
             # 子代理委托审批（Skill 加载/工具权限）：按 source 或 request_id 前缀
             # 路由回主会话的 SubagentApprovalRegistry pending Future。
             resolved = _resolve_subagent_approval_answer(request, request_id, answers)
+            if resolved:
+                # Legacy chat.user_answer fallback must mark the phase as well;
+                # otherwise this channel still logs paused -> paused.
+                self._mark_interrupt_resumed_inmemory(
+                    source=resolve_subagent_approval_source(request_id, request.params)
+                )
 
         return AgentResponse(
             request_id=request.request_id,
@@ -17099,6 +17110,20 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # Same as the streaming path: an accepted answer resumes the
+                # interrupted run, so mark paused -> resumed before the next card
+                # is emitted. On the root adapter the phase lives on the session
+                # adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
+                )
+                if phase_adapter is not None:
+                    phase_adapter.mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -17975,6 +18000,21 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # The hosted approval resume is ACK-only and never emits a
+                # RESUME_SIGNAL chunk, so mark the phase here: an accepted answer
+                # resumes the interrupted run (paused -> resumed). Idempotent:
+                # the helper only transitions from paused. On the root adapter the
+                # phase lives on the session adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
+                )
+                if phase_adapter is not None:
+                    phase_adapter.mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -20439,6 +20479,10 @@ class JiuWenSwarmDeepAdapter:
                 card_id,
                 exc_info=True,
             )
+
+    def mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
+        """Public phase-mark entry for peers (root adapter -> session adapter)."""
+        self._mark_interrupt_resumed_inmemory(source=source)
 
     def _mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
         """应答受理并进入重放（RESUME_SIGNAL 到达）：相位 → resumed。

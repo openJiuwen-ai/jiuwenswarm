@@ -347,6 +347,48 @@ def test_parse_hosted_permission_answer_enterprise_skips_persist(
     )
 
 
+class _SessionStateStub:
+    def __init__(self) -> None:
+        self.state: dict = {}
+
+    def get_state(self, key: str):
+        return self.state.get(key)
+
+    def update_state(self, patch: dict) -> None:
+        self.state.update(patch)
+
+
+def test_remember_hosted_permission_writes_parent_session():
+    """「本会话内允许」要写回父会话，否则下一次子代理委托会重新弹卡。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["本会话内允许"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert session.state[INTERRUPT_AUTO_CONFIRM_KEY] == {"read_file": True}
+
+
+def test_remember_hosted_permission_skips_allow_once():
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="bash")
+    answer = {"selected_options": ["本次允许"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert INTERRUPT_AUTO_CONFIRM_KEY not in session.state
+
+
 def test_resolve_subagent_permission_parent_ignores_same_session(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -581,8 +623,17 @@ async def test_hosted_permission_rail_hook_registry_emit_resolve_roundtrip(
     emitted: list[dict] = []
 
     class _ParentSession:
+        def __init__(self) -> None:
+            self.state: dict = {}
+
         def get_session_id(self) -> str:
             return "parent-sess"
+
+        def get_state(self, key: str):
+            return self.state.get(key)
+
+        def update_state(self, patch: dict) -> None:
+            self.state.update(patch)
 
         async def write_stream(self, event: object) -> None:
             payload = getattr(event, "payload", event)
@@ -1091,3 +1142,76 @@ def test_apply_permission_intent_strips_rule_line_with_embedded_backticks():
     # 参数区原文（含反引号命令）保留。
     assert "echo `id -u`" in question
 
+
+
+def test_remember_hosted_permission_skips_persisted_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """「永久记住」落盘成功后不再重复写会话记忆（用户删规则后应重新询问）。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_enterprise", lambda: False)
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["永久记住"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert INTERRUPT_AUTO_CONFIRM_KEY not in session.state
+
+
+def test_remember_hosted_permission_writes_enterprise_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """企业版「永久记住」降级为 session 记忆，仍需回写父会话。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_enterprise", lambda: True)
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["永久记住"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert session.state[INTERRUPT_AUTO_CONFIRM_KEY] == {"read_file": True}
+
+
+@pytest.mark.asyncio
+async def test_hosted_permission_uses_parent_session_memory_before_card():
+    """Parent session memory must auto-approve without sending another card."""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    class _ParentSession(_SessionStateStub):
+        def get_session_id(self) -> str:
+            return "parent-sess"
+
+    parent = _ParentSession()
+    parent.state[INTERRUPT_AUTO_CONFIRM_KEY] = {"read_file": True}
+    child = SimpleNamespace(get_session_id=lambda: "child-sess")
+    req = SimpleNamespace(
+        ctx=SimpleNamespace(session=child),
+        tool_call=SimpleNamespace(
+            name="read_file",
+            id="call-1",
+            arguments='{"file_path": "x"}',
+        ),
+        result=SimpleNamespace(reason=""),
+        auto_confirm_key="read_file",
+    )
+
+    response = await helpers.request_subagent_hosted_permission_confirmation(
+        req, parent_session=parent
+    )
+
+    assert response == PermissionConfirmResponse(
+        approved=True, auto_confirm=True, persist_allow=False, feedback=""
+    )

@@ -1465,3 +1465,47 @@ def test_update_permission_rail_disabled_rebuild_releases_stale_key(monkeypatch)
     assert adapter._permission_rail is rebuilt
     release.assert_called_once()
     assert rebuilt._static_config.get("always_on_components") == ["host_guard"]
+
+
+@pytest.mark.parametrize(
+    ("phase", "expected_resumed"),
+    [("paused", True), ("idle", False), ("resumed", False), ("cancelled", False)],
+)
+def test_mark_interrupt_resumed_only_transitions_from_paused(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    expected_resumed: bool,
+) -> None:
+    """Exercise the real phase transition: paused -> resumed, other phases unchanged."""
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._instance = SimpleNamespace(_interaction_session=object(), loop_session=None)
+    proxy = SimpleNamespace(sessions=[object()])
+    calls: list[dict] = []
+    monkeypatch.setattr(interface_deep, "build_flag_proxy", lambda *args, **kwargs: proxy)
+    monkeypatch.setattr(interface_deep, "get_interrupt_phase", lambda _proxy: {"phase": phase})
+    monkeypatch.setattr(
+        interface_deep,
+        "mark_interrupt_resumed",
+        lambda _proxy, **kwargs: calls.append(kwargs),
+    )
+
+    adapter._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
+
+    assert bool(calls) is expected_resumed
+    if expected_resumed:
+        assert calls[0] == {"source": "subagent_tool_permission"}
+
+
+def test_mark_interrupt_resumed_noops_without_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._instance = None
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        interface_deep,
+        "mark_interrupt_resumed",
+        lambda _proxy, **kwargs: calls.append(kwargs),
+    )
+
+    adapter._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
+
+    assert calls == []
