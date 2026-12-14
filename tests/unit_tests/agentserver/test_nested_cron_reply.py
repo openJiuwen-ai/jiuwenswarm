@@ -15,6 +15,10 @@ CRON_METADATA = {"cron": {"job_id": "job-1", "run_id": "run-1"}}
 NESTED_REQUEST = "每五分钟创建喝水定时任务"
 
 
+class ReachedChatExecution(Exception):
+    """Stop at the normal chat path before any model setup."""
+
+
 @pytest.fixture
 def adapter(monkeypatch):
     adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
@@ -22,7 +26,8 @@ def adapter(monkeypatch):
     adapter._instance = object()
     monkeypatch.setattr(adapter, "_ensure_enterprise_models", AsyncMock())
     monkeypatch.setattr(adapter, "_model_config_error", lambda request: None)
-    monkeypatch.setattr(adapter, "_handle_slash_command", AsyncMock(return_value={"output": "existing response"}))
+    monkeypatch.setattr(adapter, "_handle_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(adapter, "_ensure_chat_extensions", AsyncMock(side_effect=ReachedChatExecution))
     return adapter
 
 
@@ -56,7 +61,7 @@ async def test_nested_cron_returns_only_one_terminal_reply(adapter, monkeypatch,
     (reply,) = chunks
     assert reply.is_complete
     assert reply.payload == {"event_type": "chat.final", "content": expected_reply}
-    adapter._handle_slash_command.assert_not_awaited()
+    adapter._ensure_chat_extensions.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -70,9 +75,6 @@ async def test_nested_cron_returns_only_one_terminal_reply(adapter, monkeypatch,
         (f"{NESTED_REQUEST}，然后计算 27 + 15。", "agent.work.normal", CRON_METADATA),
     ],
 )
-async def test_nested_cron_guard_preserves_existing_execution(adapter, query, mode, metadata):
-    chunks = await _run(adapter, query, mode=mode, metadata=metadata)
-
-    (reply,) = chunks
-    assert reply.payload["content"] == "existing response"
-    adapter._handle_slash_command.assert_awaited_once_with(query, "test-session", mode, channel_id="web")
+async def test_nested_cron_guard_allows_normal_chat_execution(adapter, query, mode, metadata):
+    with pytest.raises(ReachedChatExecution):
+        await _run(adapter, query, mode=mode, metadata=metadata)
