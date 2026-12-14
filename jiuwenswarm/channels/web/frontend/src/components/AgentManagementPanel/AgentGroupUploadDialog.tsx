@@ -12,7 +12,7 @@ import {
   type LocalFilePick,
 } from '../../features/workspace/localFilePicker';
 import { isAgentGroupUploadFilename, isAgentUploadFilename } from '../../features/agentManagement';
-import { assetIssueKey, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
+import { assetIssueKey, discardAssetPackage, stageLocalAssetPackage, uploadAssetPackage } from '../../features/assetTransfer';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { useDialogFocusTrap } from '../ui';
 
@@ -232,6 +232,10 @@ export function DefinitionUploadDialog({
       // pickerError 优先于 error 属性）。
       await onConfirm(stagedPath, kind);
     } finally {
+      // 导入终态（成功或失败）后暂存包均不再复用：显式回收避免失败路径
+      // 残留到 TTL（#8399）；discard 自身失败静默，由服务端 TTL 兜底。
+      // 重试确认会重新上传换取新暂存路径，不影响再次导入。
+      void discardAssetPackage(stagedPath);
       setSubmitting(false);
     }
   };

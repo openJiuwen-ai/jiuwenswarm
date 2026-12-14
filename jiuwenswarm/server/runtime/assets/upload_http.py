@@ -1,9 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""``/file-api/assets/upload-temp`` HTTP 面：multipart 上传 → 本地暂存路径。
+"""``/file-api/assets`` 上传暂存 HTTP 面：multipart 上传 → 本地暂存路径，
+以及导入失败/终止后的显式回收（``/file-api/assets/upload-discard``）。
 
-前端先把资产包 POST 到这里拿到 ``{path}``，再调 ``assets.import
-{path, kind?}`` 完成导入。与技能上传（/file-api/skills/upload-temp）
+前端先把资产包 POST 到 upload-temp 拿到 ``{path}``，再调 ``assets.import
+{path, kind?}`` 完成导入；导入未消费的暂存包由前端 discard 显式回收，
+TTL 回收仅兜底（#8399）。与技能上传（/file-api/skills/upload-temp）
 同构，但按统一资产契约收敛错误码：
 
 - 只接受 ``.zip``（统一资产包格式），非法文件名按 ASSET_UNSAFE_PATH 拒绝；
@@ -19,6 +21,7 @@ multipart 解包与 HTTP 状态码映射。
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -31,13 +34,19 @@ from jiuwenswarm.server.runtime.assets.errors import (
     asset_http_error_body,
     asset_http_error_status,
 )
-from jiuwenswarm.server.runtime.assets.staging import store_staged_package
+from jiuwenswarm.server.runtime.assets.staging import (
+    discard_staged_package,
+    store_staged_package,
+)
 
 logger = logging.getLogger(__name__)
 
 # 请求体上限：zip 包上限 50MB + 2MB multipart 封装余量。HTTP 层按
 # Content-Length 预检，避免超大 body 整读进内存；handler 再按实际字节复核。
 MAX_ASSETS_UPLOAD_BYTES = ArchiveLimits().zip_bytes + 2 * 1024 * 1024
+
+# discard 请求体上限：只含一个路径，超出即拒绝。
+MAX_ASSETS_DISCARD_BYTES = 64 * 1024
 
 
 def _reject(code: str, message: str) -> tuple[int, dict[str, Any]]:
@@ -87,3 +96,22 @@ def handle_assets_upload_temp_http(
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         logger.exception("[assets_upload_http] temporary upload failed: %s", exc)
         return 500, asset_http_error_body("INTERNAL_ERROR", str(exc))
+
+
+def handle_assets_upload_discard_http(*, body: bytes) -> tuple[int, dict[str, Any]]:
+    """处理 ``POST /file-api/assets/upload-discard``，回收上传暂存子目录。
+
+    与技能上传的 discard 同构：请求体 ``{"path": ...}``，两阶段导入失败或
+    终止后由前端显式调用。路径不在受控上传根布局内按幂等未命中处理
+    （``discarded=false``），不暴露校验细节；请求体非法按 400 拒绝。
+    """
+    if len(body) > MAX_ASSETS_DISCARD_BYTES:
+        return _reject(AssetErrorCode.LIMIT_EXCEEDED, "请求体超过限制")
+    try:
+        payload = json.loads(body.decode("utf-8") or "{}")
+    except ValueError:
+        return _reject(AssetErrorCode.INVALID_PACKAGE, "请求体不是合法 JSON")
+    path_value = payload.get("path") if isinstance(payload, dict) else None
+    if not isinstance(path_value, str):
+        return _reject(AssetErrorCode.UNSAFE_PATH, "缺少 path 字段")
+    return 200, {"ok": True, "discarded": discard_staged_package(path_value)}
