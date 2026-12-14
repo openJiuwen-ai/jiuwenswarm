@@ -388,7 +388,8 @@ class SecurityGatewayCryptoProvider:
 
     supports_record_ids = True
 
-    def encrypt(self, plaintext: str, **kwargs: Any) -> str:
+    @staticmethod
+    def encrypt(plaintext: str, **kwargs: Any) -> str:
         record_id = str(kwargs.get("record_id") or "").strip()
         if not record_id:
             field_path = str(kwargs.get("field_path") or "").strip()
@@ -407,7 +408,8 @@ class SecurityGatewayCryptoProvider:
         put_secret(record_id, str(plaintext), meta=meta)
         return reference_for_record(record_id)
 
-    def decrypt(self, ciphertext: str, **kwargs: Any) -> str:
+    @staticmethod
+    def decrypt(ciphertext: str, **kwargs: Any) -> str:
         if not is_secret_reference(ciphertext):
             return ciphertext
         return resolve_secret_reference(
@@ -502,6 +504,26 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
     return reference
 
 
+def _ensure_bound_model_ids(models: Any) -> bool:
+    """Add missing ids for the sections whose references are bound."""
+    if not isinstance(models, dict):
+        return False
+    changed = False
+    for section in ("defaults", "agentos"):
+        entries = models.get(section)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and not str(entry.get("model_id") or "").strip():
+                entry["model_id"] = f"mdl_{uuid.uuid4().hex}"
+                changed = True
+    legacy = models.get("default")
+    if isinstance(legacy, dict) and not str(legacy.get("model_id") or "").strip():
+        legacy["model_id"] = f"mdl_{uuid.uuid4().hex}"
+        changed = True
+    return changed
+
+
 def _warn_uncovered_model_sections(models: Any) -> None:
     if not isinstance(models, dict):
         return
@@ -567,21 +589,16 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
         nonlocal migrated, rebound, changed
         models = data.get("models")
         _warn_uncovered_model_sections(models)
-        if isinstance(models, dict):
-            # Keep the reference stable: a missing model_id is created before
-            # the record id is derived, so later reads use the same id.
-            changed = config_module._ensure_model_business_ids(models) or changed
-            legacy = models.get("default")
-            if isinstance(legacy, dict) and not str(legacy.get("model_id") or "").strip():
-                legacy["model_id"] = config_module._new_business_id("mdl")
-                changed = True
+        # Keep the reference stable: a missing model_id is created before the
+        # record id is derived, so later reads use the same id.
+        changed = _ensure_bound_model_ids(models) or changed
         for entry in _iter_model_entries(data):
             client = entry.get("model_client_config")
             if not isinstance(client, dict):
                 continue
             model_id = str(entry.get("model_id") or "").strip()
             if not model_id:
-                model_id = config_module._new_business_id("mdl")
+                model_id = f"mdl_{uuid.uuid4().hex}"
                 entry["model_id"] = model_id
                 changed = True
             api_base = str(
@@ -655,9 +672,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = migrate_model_api_keys(dry_run=args.dry_run)
         except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
-            print(f"migration failed: {exc}")
+            sys.stderr.write(f"migration failed: {exc}\n")
             return 1
-        print(json.dumps(result, ensure_ascii=False))
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
         return 0
     if args.command == "set-model-api-key":
         key = args.key
@@ -669,9 +686,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             reference = set_model_api_key(args.model_id, key)
         except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
-            print(f"failed to set model api_key: {exc}")
+            sys.stderr.write(f"failed to set model api_key: {exc}\n")
             return 1
-        print(reference)
+        sys.stdout.write(reference + "\n")
         return 0
     return 2
 
