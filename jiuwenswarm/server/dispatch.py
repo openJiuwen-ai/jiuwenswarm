@@ -54,6 +54,7 @@ from jiuwenswarm.server.handlers.commands import (
     handle_command_workflows,
 )
 from jiuwenswarm.server.handlers.gateway_adapter_http import handle_gateway_adapter
+from jiuwenswarm.server.handlers.recommendation import handle_recommendation
 from jiuwenswarm.server.handlers.extensions import (
     handle_extensions_delete,
     handle_extensions_import,
@@ -157,6 +158,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.PERMISSIONS_RULES_DELETE: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_GET: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_SET: handle_permissions_config,
     ReqMethod.PROACTIVE_TICK: handle_proactive_tick,
     ReqMethod.PROACTIVE_FEEDBACK: handle_proactive_feedback,
     ReqMethod.BROWSER_RUNTIME_RESTART: handle_browser_runtime_restart,
@@ -193,6 +196,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.MCP_DISCONNECT: handle_mcp_request,
     ReqMethod.MCP_REGISTER_CUSTOM: handle_mcp_request,
     ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_request,
+    ReqMethod.MCP_IMPORT_LOCAL: handle_mcp_request,
     ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_request,
     # Gateway → Agent 的 cron 回执 / 快照：企业版 HTTP 专用网址与 WS 共用。
     ReqMethod.CRON_COMMAND_ACK: handle_cron_gateway_callback,
@@ -312,6 +316,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # 企业版模型下拉持久化：pod_rest_map 有路由时 HANDLERS 必须有项，
     # 否则 Gateway→Pod HTTP 会 HTTP_METHOD_NOT_HANDLED（前端表现为「请求失败」）。
     ReqMethod.SESSION_SELECTION_SET: handle_gateway_adapter,
+    # 企业版输入框推荐：pod_rest_map 有 recommendation.job 时 HANDLERS 必须有项。
+    ReqMethod.RECOMMENDATION: handle_recommendation,
     # 会话元数据和置顶都在 AgentServer 的 SessionAdapter。
     ReqMethod.SESSION_GET_METADATA: handle_gateway_adapter,
     ReqMethod.SESSION_PIN: handle_gateway_adapter,

@@ -7,6 +7,7 @@ from __future__ import annotations
 # TEST ONLY: URL fixtures use RFC-reserved ``.invalid`` names and no test
 # performs external network I/O.
 
+import asyncio
 import json
 import re
 import sys
@@ -212,6 +213,143 @@ async def test_real_fetch_callbacks_isolate_smart_and_manual_execution(monkeypat
     assert len(calls) == 2 and all(target == url for target, _ in calls)
     assert PUBLIC_HTTPS_FETCH_CONTEXT_ATTR not in parent.extra
     assert not fetch._PUBLIC_HTTPS_FETCH.get()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("binding", "review_outcome", "decision", "review_calls"),
+    [
+        pytest.param("bound", ReviewerOutcome.ALLOW_ONCE, "fetch", 0, id="exact-binding"),
+        pytest.param("missing", ReviewerOutcome.ALLOW_ONCE, "fetch", 1, id="missing-binding"),
+        pytest.param("error", ReviewerOutcome.ALLOW_ONCE, "fetch", 1, id="lookup-error-review-allow"),
+        pytest.param("error", ReviewerOutcome.DENY, "review_deny", 1, id="lookup-error-review-deny"),
+        pytest.param("error", None, "manual", 0, id="lookup-error-manual"),
+        pytest.param("error", ReviewerOutcome.ALLOW_ONCE, "policy_deny", 0, id="policy-deny"),
+        pytest.param("cancelled", ReviewerOutcome.ALLOW_ONCE, "cancelled", 0, id="lookup-cancelled"),
+    ],
+)
+async def test_registered_fetch_callbacks_preserve_approval(
+    monkeypatch, tmp_path, caplog, binding, review_outcome, decision, review_calls,
+):
+    import requests
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.runner.resources_manager.resource_manager import ResourceMgr
+    from openjiuwen.core.session.agent import create_agent_session
+    from openjiuwen.core.single_agent.agents.react_agent import ReActAgent
+    from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    from jiuwenswarm.agents.harness.common.rails.permissions import tool_binding
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
+        JiuwenSwarmPermissionInterruptRail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import ROOT_CONTEXT_KEY
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import RootContextRail
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import RootPermissionCompletionRail
+    from jiuwenswarm.agents.harness.common.tools import web_fetch_tools as fetch
+
+    url = "https://news.invalid/story"
+    ledger = SessionTrustedSearchUrls("session-1")
+    ledger.record_batch(key=_key(), urls=[url], max_results=1)
+    queue = RootPermissionQueue()
+    tool = fetch.mcp_fetch_webpage
+    policy_level = "deny" if decision == "policy_deny" else "ask"
+    config = {"enabled": True, "schema": "tiered_policy", "mode": "auto", "defaults": {"*": "ask"}}
+    if policy_level == "deny":
+        config["tools"] = {tool.card.name: "deny"}
+    steps: list[str] = []
+    reviewer = None
+    if review_outcome is not None:
+        client = StaticReviewerClient(outcome=review_outcome)
+
+        async def assess(request):
+            steps.append("review_started")
+            response = await client.assess(request)
+            steps.append("review_returned")
+            return response
+
+        reviewer = AutoReviewer(client=SimpleNamespace(assess=assess))
+
+    rail = AutoPermissionInterruptRail(
+        base_rail=JiuwenSwarmPermissionInterruptRail(config=config), permission_config=config,
+        workspace_root=tmp_path, trusted_search_urls=ledger, auto_reviewer=reviewer,
+    )
+    levels: list[str] = []
+    evaluate = rail.policy_evaluator.evaluate
+
+    async def observe_policy(invocation, **kwargs):
+        result = await evaluate(invocation, **kwargs)
+        levels.append(result.level)
+        return result
+
+    monkeypatch.setattr(rail.policy_evaluator, "evaluate", observe_policy)
+    lookup = Mock(wraps=tool_binding.resolve_tool_binding)
+    if binding == "missing":
+        lookup.return_value = None
+    elif binding == "error":
+        lookup.side_effect = RuntimeError("fetch binding unavailable")
+    elif binding == "cancelled":
+        lookup.side_effect = asyncio.CancelledError
+    monkeypatch.setattr(tool_binding, "resolve_tool_binding", lookup)
+
+    invoke = tool.invoke
+
+    async def observe_invoke(*args, **kwargs):
+        steps.append("invoke")
+        return await invoke(*args, **kwargs)
+
+    def transport(requested_url, **kwargs):
+        steps.append("transport")
+        assert requested_url == url and kwargs["allow_redirects"] is False
+        response = requests.Response()
+        response.url, response._content, response.encoding = url, b"page body", "utf-8"
+        response.status_code = 200
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(tool, "invoke", observe_invoke)
+    monkeypatch.setattr(fetch, "_http_get", transport)
+    monkeypatch.setattr(Runner, "resource_mgr", ResourceMgr())
+    agent = ReActAgent(card=AgentCard(id=f"fetch-approval-{tmp_path.name}"))
+    session = create_agent_session(session_id="session-1", card=agent.card)
+    await session.pre_run()
+    manager = agent.ability_manager
+    manager.add_ability(tool.card, tool)
+    root_context = RootContextRail(root_permission_queue=queue, sys_operation=object(), sandboxed=False)
+    for callback_rail in (RootPermissionQueueRail(queue), root_context, rail, RootPermissionCompletionRail(queue)):
+        await agent.register_rail(callback_rail)
+    intent = _effective_intent_context("Read the search result.", request_id="request-1")
+    parent = AgentCallbackContext(
+        agent=agent, session=session, extra={"run_context": {"extra": {ROOT_CONTEXT_KEY: intent.to_mapping()}}},
+    )
+    call = ToolCall(id="fetch-approval", type="function", name=tool.card.name, arguments=json.dumps({"url": url}))
+    await root_context.before_invoke(parent)
+    try:
+        [(result, message)] = await manager.execute(parent, call, session=session)
+    finally:
+        await root_context.after_invoke(parent)
+        await session.post_run()
+        manager.teardown_tools()
+
+    assert levels == [policy_level]
+    if policy_level == "deny":
+        lookup.assert_not_called()
+    else:
+        lookup.assert_called_once_with(agent, tool.card.name, type(tool))
+    expected_steps = ["review_started", "review_returned"] * review_calls
+    if decision == "fetch":
+        expected_steps += ["invoke", "transport"]
+        assert "page body" in result
+    elif decision == "manual":
+        assert isinstance(result, ToolInterruptException)
+        assert result.request.interrupt_kind == "permission"
+    elif decision == "cancelled":
+        assert result is None and "execution was cancelled" in message.content
+    else:
+        assert "[PERMISSION_DENIED]" in str(result)
+    assert steps == expected_steps
+    assert not any("Callback execution failed: before_tool_call - fetch binding unavailable" in record.getMessage()
+                   for record in caplog.records)
 
 
 @pytest.mark.asyncio

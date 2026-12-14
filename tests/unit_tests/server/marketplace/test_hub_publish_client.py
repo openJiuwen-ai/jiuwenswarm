@@ -57,6 +57,51 @@ def response_data(draft):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "setting", "expected_verify"),
+    [
+        ("skill", None, True),
+        ("skill", "true", True),
+        ("skill", " FALSE ", False),
+        ("skillpack", "off", False),
+        ("plugin", "false", True),
+    ],
+)
+async def test_upload_tls_verification(draft, monkeypatch, kind, setting, expected_verify):
+    from dataclasses import replace
+
+    if setting is None:
+        monkeypatch.delenv("TEAM_SKILLS_HUB_VERIFY_SSL", raising=False)
+    else:
+        monkeypatch.setenv("TEAM_SKILLS_HUB_VERIFY_SSL", setting)
+    draft = replace(
+        draft,
+        identity=replace(draft.identity, kind=kind),
+        transport_profile="native_skillpack_v1" if kind == "skillpack" else None,
+    )
+    data = response_data(draft)
+    if kind != "plugin":
+        data.update(asset_type="plugin", plugin_type=kind)
+    async_client = httpx.AsyncClient
+    verification = []
+
+    def capture_client(**kwargs):
+        verification.append(kwargs["verify"])
+        return async_client(**kwargs)
+
+    async def handler(request):
+        assert request.url.scheme == "https"
+        return httpx.Response(200, json={"code": 200, "data": data})
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    result = await HubPublishClient(
+        base_url="https://hub.example.test", transport=httpx.MockTransport(handler)
+    ).publish(draft, auth=PublishAuth("user-token"))
+    assert result.asset_id == "asset-1"
+    assert verification == [expected_verify]
+
+
+@pytest.mark.asyncio
 async def test_uploads_zip_with_checksum_and_user_identity(draft):
     received = []
 

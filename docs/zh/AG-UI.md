@@ -29,7 +29,11 @@
 
 应用通过 Gateway 的 `POST /api/ag-ui/run` 发送消息，以 SSE 接收文本和工具调用。Gateway 将 AG-UI 请求转换成 [E2A](E2A-protocol.md)，交给 JiuwenSwarm 执行；应用无需直接管理 AgentServer 会话。
 
-部署默认启用 AG-UI 路由的 agent-gateway，以及支持客户端工具和 `execution.status` 的 JiuwenSwarm。部署后即可调用接口，无需设置 AG-UI 专用环境变量。接口返回 `Access-Control-Allow-Origin: *`，支持浏览器跨域调用。服务端按 WebChannel 认证规则确定调用身份和权限。
+部署默认启用 AG-UI 路由的 agent-gateway，以及支持客户端工具和 `execution.status` 的 JiuwenSwarm。部署后即可调用接口，无需设置 AG-UI 专用环境变量。服务端按 WebChannel 认证规则确定调用身份和权限。
+
+Gateway 通过 `AGENT_GATEWAY_ENABLE_ORIGIN_CHECK=1` 启用 Origin 校验。[JiuwenSwarm 的 .env 模板](../../jiuwenswarm/resources/.env.template)默认通过其别名 `JIUWENSWARM_ENABLE_ORIGIN_CHECK=1` 开启校验。在 Gateway 配置 `AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS`（别名 `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS`）时，用逗号分隔应用页面的主机名，`none` 放行不带 `Origin` 的请求。
+
+关闭校验时，接口返回 `Access-Control-Allow-Origin: *`。开启时，允许的跨域请求会在 `Access-Control-Allow-Origin` 中收到回显的请求 `Origin`，响应也带有 `Vary: Origin`。允许的不带 `Origin` 的请求只带 `Vary: Origin`，省略 `Access-Control-Allow-Origin`。来源校验失败时返回 HTTP 403（`ORIGIN_NOT_ALLOWED`）。
 
 Gateway 按调用身份和 `threadId` 关联宿主会话，`runId` 标识一次运行。同一会话的后续请求继续使用原 `threadId`，每轮使用新的 `runId`。
 

@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
-import pathlib
 import ast
-import pytest
-from jiuwenswarm.clouddoc.providers.base import DocProvider
+import pathlib
 
+import pytest
+
+from jiuwenswarm.clouddoc.providers.base import DocProvider
 
 # --- from test_dark.py ---
 
@@ -34,12 +35,11 @@ PKG = "jiuwenswarm.clouddoc."
 LAYERS = {
     "wording": 0, "settings": 0,
     "providers": 1,
-    "edits": 2, "receipts": 2, "workmode": 2,
+    "edits": 2, "receipts": 2, "workmode": 2, "authority": 2, "state": 2,
     "tools": 3,
-    "authority": 4, "state": 4,
-    "watch": 5,
-    "panel": 6,
-    "host": 7,
+    "watch": 4,
+    "panel": 5,
+    "host": 6,
 }
 
 PROVIDER_SUBLAYERS = {"base": 0, "kinds": 0, "textmap": 0, "formats": 0, "google": 1, "feishu": 1, "factory": 2, "routing": 2}

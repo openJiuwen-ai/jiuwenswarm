@@ -1,6 +1,10 @@
 
 import { isEnterprise } from '../../edition';
 import {
+  PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+  usePresentationLauncherObstacle,
+} from '../../utils/presentationLauncherObstacle';
+import {
   useState,
   useRef,
   useCallback,
@@ -34,8 +38,6 @@ import {
   useWorkspaceStore,
   usePersonalContextStore,
 } from '../../stores';
-import { isConversationModelGroupBlocked } from '../../multi-session/state/conversationModelSelection';
-import { useMultiModelCollaborationEnabled } from '../../features/multiModelCollaboration/featureConfig';
 import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
@@ -54,7 +56,7 @@ import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal'
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
-import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
+import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
   AGENT_MODE_OPTIONS,
@@ -63,7 +65,7 @@ import {
   PERMISSION_OPTIONS,
   PTC_MODE_OPTION,
 } from '../../config/chatConfig';
-import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
+import { effectivePermissionProfile, getTeamPermissionSelection, permissionOptionsForMode } from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
 import ChatModelSelector from './ChatModelSelector';
@@ -122,6 +124,7 @@ import {
   type SkillSuggestion,
 } from './slashCommands/skillArgumentCompletion';
 import { withUploadDocumentBlock } from '../../utils/documentMessage';
+import { normalizePreferenceLanguage } from '../../utils/queryLanguage';
 import { planUnsentImageDiscard, type UnsentImageDraft } from './unsentImageDiscard';
 import { ExtensionPickerPanel } from './ExtensionPickerPanel';
 import { SkillPickerPanel } from './SkillPickerPanel';
@@ -133,8 +136,6 @@ import { Select } from '../ui/Select/Select';
 import { ExtensionIcon } from '../ConnectorMarket/icons';
 import {
   isLikelyAbsolutePath,
-  isProjectDirectoryPickerSupported,
-  selectProjectDirectory,
 } from '../../features/workspace/projectDirectoryPicker';
 import {
   getClipboardFilePicks,
@@ -145,6 +146,7 @@ import {
 } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
+import { findSessionProject } from '../../features/workspace/projectTypes';
 import { getInputProjectOptions, isDefaultInputProject } from './projectSelection';
 import {
   canRetryAttachmentDraft,
@@ -823,7 +825,11 @@ function readImageFile(file: File, t: TFunction): Promise<Pick<AttachmentDraft, 
   return readBinaryFileAsBase64(file);
 }
 
-function buildSubmitContent(text: string, attachments: AttachmentDraft[]): string {
+function buildSubmitContent(
+  text: string,
+  attachments: AttachmentDraft[],
+  language?: 'zh' | 'en',
+): string {
   const docs = attachments.filter((item) => item.kind === 'document' && item.status === 'ready');
   if (!docs.length) {
     return text;
@@ -838,6 +844,7 @@ function buildSubmitContent(text: string, attachments: AttachmentDraft[]): strin
       path: pickString(doc.persistedMediaItem?.path),
       originalPath: pickString(doc.persistedMediaItem?.original_path, doc.persistedMediaItem?.path),
     })),
+    language,
   );
 }
 
@@ -896,10 +903,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const [workMenuOpen, setWorkMenuOpen] = useState<'project' | null>(null);
   const [workDialogOpen, setWorkDialogOpen] = useState(false);
   const [projectNameDraft, setProjectNameDraft] = useState('');
+  const [additionalDirs, setAdditionalDirs] = useState<string[]>([]);
   const [projectDirDraft, setProjectDirDraft] = useState('');
   const [projectDirError, setProjectDirError] = useState<string | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
-  const [projectCreateMode, setProjectCreateMode] = useState<ProjectCreateMode>('blank');
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [groupRuntimeNotice, setGroupRuntimeNotice] = useState<string | null>(null);
@@ -995,8 +1002,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const extensionPanelRef = useRef<HTMLDivElement>(null);
   const composerFrameRef = useRef<HTMLDivElement>(null);
   const composerSuggestionMenuRef = useRef<HTMLDivElement>(null);
+  // Floating presentation launchers anchored to the bottom-right corner must
+  // move before they cover the send button and model picker.
+  usePresentationLauncherObstacle(composerFrameRef);
   const compactingSessionIdsRef = useRef<Set<string>>(new Set());
   const designLandingGateRef = useRef(false);
+  const [checkingDesignModels, setCheckingDesignModels] = useState(false);
   const compactStartedAtRef = useRef<Map<string, number>>(new Map());
   const skillPanelRef = useRef<HTMLDivElement>(null);
   const swarmflowConfigBtnRef = useRef<HTMLButtonElement>(null);
@@ -1026,10 +1037,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     return runs.some((run) => run.phases?.some((phase) => phase.agents?.some((agent) => agent.status === 'running')));
   });
   const workMode = useWorkspaceStore((state) => state.workMode);
-  // Design mode reuses this composer for the old DesignerLanding page. The first
+  // Design mode uses the shared landing composer. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
-  const landingSubmitting = (isDesignLanding && isProcessing) || startingFirstConversation;
+  const landingSubmitting = (isDesignLanding && (checkingDesignModels || isProcessing)) || startingFirstConversation;
   const composerDisabled =
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
@@ -1045,17 +1056,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     setSkillPanelOpen(false);
   }, [landingSubmitting]);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
-  const collaborationEnabled = useMultiModelCollaborationEnabled();
-  const selectedModelSelection = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection);
-  const selectionMetadata = useSessionStore((s) => s.currentSession?.session_id === activeSessionId
-    ? s.currentSession
-    : s.sessions.find((session) => session.session_id === activeSessionId));
-  const modelGroupSendBlocked = !isDesignLanding && !isProcessing && isConversationModelGroupBlocked({
-    mode,
-    cronId: selectionMetadata?.cron_id,
-    selectedModelSelection,
-    collaborationEnabled,
-  });
   const selectedAgentId = useSessionStore((s) => {
     const runtime = s.runtimes[activeSessionId ?? ''];
     if (runtime?.mode !== 'agent') return null;
@@ -1253,6 +1253,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  const showTeamPermissionStatus = isTeamMode && (workMode === 'work' || workMode === 'code') && !organizationTeam;
   const isPtcMode = mode === 'ptc';
   const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
   const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
@@ -1767,17 +1768,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasInputProjectOptions = useMemo(() => getInputProjectOptions(projects).length > 0, [projects]);
 
   const displayedProject = useMemo<ProjectInfo | null>(() => {
-    if (
-      activeSession?.project_id &&
-      activeSession.project_id !== 'default' &&
-      activeSession.project_id !== 'default_code'
-    ) {
-      const matched = projects.find((project) => project.project_id === activeSession.project_id);
-      if (matched && !isDefaultProject(matched)) return matched;
-    }
+    const matched = activeSession ? findSessionProject(projects, activeSession) : undefined;
+    if (matched && !isDefaultProject(matched)) return matched;
     if (activeSession?.project_dir) {
-      const matched = projects.find((project) => project.project_dir === activeSession.project_dir);
-      if (matched && !isDefaultProject(matched)) return matched;
       const path = activeSession.project_dir || '';
       return {
         project_id: activeSession.project_id || path,
@@ -2999,7 +2992,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 
   const handleSubmit = useCallback(async () => {
-    if (composerDisabled || isListening || isTranscribing || modelGroupSendBlocked) return;
+    if (composerDisabled || isListening || isTranscribing) return;
     if (
       enterprise &&
       isTeamMode &&
@@ -3061,7 +3054,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // @名称 -> 文件路径的引用笔记不在这里加：这条消息可能还在往后端落盘（欢迎页第一条消息甚至
     // 连 session 都还没建），此刻能查到的已登记素材是不完整的。真正的笔记在 useWebSocket.sendMessage
     // 里、落盘拿到路径之后统一补，同时也覆盖本会话之前已经登记过的素材。
-    const trimmed = buildSubmitContent(trimmedBase, readyDrafts);
+    const trimmed = buildSubmitContent(
+      trimmedBase,
+      readyDrafts,
+      normalizePreferenceLanguage(i18n.resolvedLanguage ?? i18n.language),
+    );
     // Materialize skill markers when the store holds a selection that the
     // editor DOM does not reflect (e.g. insertSkillChip skipped during IME
     // composition). Without this, a skill-only send produces an empty
@@ -3090,13 +3087,22 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (isDesignLanding) {
       if (designLandingGateRef.current) return;
       designLandingGateRef.current = true;
+      setCheckingDesignModels(true);
       let modelProblem: string | null = null;
       try {
         modelProblem = await designLandingModelProblem();
       } finally {
         designLandingGateRef.current = false;
+        setCheckingDesignModels(false);
       }
       if (modelProblem) return;
+      // Navigation or an external draft update can still happen while the editor is locked.
+      const stillOnDesignLanding = useChatStore.getState().activeSessionId === NEW_CONVERSATION_ID
+        && useWorkspaceStore.getState().workMode === 'design';
+      if (!stillOnDesignLanding || !inputRef.current || extractRichContent() !== richContent) return;
+      const currentAttachments = attachmentsRef.current;
+      if (currentAttachments.length !== attachments.length
+        || currentAttachments.some((item, index) => item !== attachments[index])) return;
     }
 
     const sid = useChatStore.getState().activeSessionId;
@@ -3197,7 +3203,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     isDesignLanding,
     isListening,
     isTranscribing,
-    modelGroupSendBlocked,
     isInterruptible,
     onSubmit,
     onForkSession,
@@ -3233,7 +3238,6 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     (!composerDisabled &&
       !isListening &&
       !isTranscribing &&
-      !modelGroupSendBlocked &&
       teamLiveReady &&
       (hasTextDraft || hasReadyMedia || selectedSkills.length > 0) &&
       !isLoadingHistory &&
@@ -4219,62 +4223,26 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [isModeMenuOpen]);
 
-  const openProjectCreateDialog = useCallback(
-    async (mode: ProjectCreateMode) => {
-      setProjectDirError(null);
-      setProjectCreateMode(mode);
-      setWorkMenuOpen(null);
-
-      if (mode === 'blank') {
-        setProjectNameDraft('');
-        setProjectDirDraft('');
-        setWorkDialogOpen(true);
-        return;
-      }
-
-      if (!isProjectDirectoryPickerSupported()) {
-        setProjectNameDraft('');
-        setProjectDirDraft('');
-        setWorkDialogOpen(true);
-        return;
-      }
-
-      const result = await selectProjectDirectory();
-      if (!result.ok) {
-        if (result.reason !== 'cancelled') {
-          setProjectNameDraft('');
-          setProjectDirDraft('');
-          setWorkDialogOpen(true);
-          setProjectDirError(
-            result.reason === 'unsupported'
-              ? t('multiSession.project.directoryPickerUnsupported')
-              : result.message || t('multiSession.project.directoryPickerFailed'),
-          );
-        }
-        return;
-      }
-
-      try {
-        await createProject(result.name, result.path);
-      } catch (error) {
-        const errorKey = projectCreateErrorKey(error);
-        setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
-      }
-    },
-    [createProject, t],
-  );
+  const openProjectCreateDialog = useCallback(() => {
+    setProjectDirError(null);
+    setAdditionalDirs([]);
+    setWorkMenuOpen(null);
+    setProjectNameDraft('');
+    setProjectDirDraft('');
+    setWorkDialogOpen(true);
+  }, []);
 
   const handleAddProjectDir = useCallback(async () => {
     const name = projectNameDraft.trim();
-    const projectDir = projectCreateMode === 'blank' ? '' : projectDirDraft.trim();
-    if (!name || (projectCreateMode === 'existing' && !projectDir)) return;
+    const projectDir = projectDirDraft.trim();
+    if (!name) return;
     setProjectDirError(null);
-    if (projectDir && (!isLikelyAbsolutePath(projectDir) || projectDir.startsWith('~/'))) {
+    if ([projectDir, ...additionalDirs].some((path) => path.trim() && !isLikelyAbsolutePath(path))) {
       setProjectDirError(t('multiSession.project.absolutePathError'));
       return;
     }
     try {
-      await createProject(name, projectDir);
+      await createProject(name, projectDir, additionalDirs.filter((path) => path.trim()));
       setProjectNameDraft('');
       setProjectDirDraft('');
       setWorkDialogOpen(false);
@@ -4282,7 +4250,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       const errorKey = projectCreateErrorKey(error);
       setProjectDirError(errorKey ? t(errorKey) : error instanceof Error ? error.message : String(error));
     }
-  }, [createProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
+  }, [createProject, additionalDirs, projectNameDraft, projectDirDraft, t]);
 
   const currentMode =
     modeOptions.find((item) => item.value === mode) ??
@@ -4383,6 +4351,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
             isCompactRunning && 'chat-input-container--command-pending',
           )}
           data-testid="chat-panel-input-container"
+          {...{ [PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE]: '' }}
           onDragOver={handleFileDragOver}
           onDrop={handleFileDrop}
         >
@@ -5391,33 +5360,39 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                   <span className="chat-mode-select__label">{t('swarmflow.toggleLabel')}</span>
                                 </span>
                                 <div className="chat-mode-select__option-actions">
-                                  <button
-                                    ref={swarmflowConfigBtnRef}
-                                    type="button"
-                                    className={cx(
-                                      'chat-mode-select__config-btn',
-                                      !swarmflowActive && 'chat-mode-select__config-btn--disabled',
-                                    )}
-                                    aria-haspopup="menu"
-                                    aria-expanded={swarmflowConfigPanelOpen}
-                                    data-testid="chat-panel-input-attach-menu-swarmflow-config"
-                                    title={t('swarmflow.configTitle')}
-                                    disabled={!swarmflowActive}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (!swarmflowActive) return;
-                                      if (!swarmflowConfigPanelOpen) {
-                                        if (swarmflowConfigBtnRef.current) {
-                                          setSwarmflowConfigAnchor(
-                                            swarmflowConfigBtnRef.current.getBoundingClientRect(),
-                                          );
+                                  {/* 企业版隐藏配置入口：配置面板只有 token 预算一项，
+                                      而企业部署的会话内预算上限由管理面
+                                      （team_swarmflow_policy.swarmflow_budget）下发，
+                                      用户面不配置——隐藏按钮而非面板内留白。 */}
+                                  {!enterprise && (
+                                    <button
+                                      ref={swarmflowConfigBtnRef}
+                                      type="button"
+                                      className={cx(
+                                        'chat-mode-select__config-btn',
+                                        !swarmflowActive && 'chat-mode-select__config-btn--disabled',
+                                      )}
+                                      aria-haspopup="menu"
+                                      aria-expanded={swarmflowConfigPanelOpen}
+                                      data-testid="chat-panel-input-attach-menu-swarmflow-config"
+                                      title={t('swarmflow.configTitle')}
+                                      disabled={!swarmflowActive}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!swarmflowActive) return;
+                                        if (!swarmflowConfigPanelOpen) {
+                                          if (swarmflowConfigBtnRef.current) {
+                                            setSwarmflowConfigAnchor(
+                                              swarmflowConfigBtnRef.current.getBoundingClientRect(),
+                                            );
+                                          }
                                         }
-                                      }
-                                      setSwarmflowConfigPanelOpen((open) => !open);
-                                    }}
-                                  >
-                                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                                  </button>
+                                        setSwarmflowConfigPanelOpen((open) => !open);
+                                      }}
+                                    >
+                                      <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                   <Switch
                                     checked={swarmflowActive}
                                     disabled={swarmflowToggleDisabled}
@@ -5667,17 +5642,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   </span>
                 ) : null}
                 {!enterprise && (
-                  !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                  !isTeamMode || showTeamPermissionStatus ||
+                  (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
                 ) && (
                   <PermissionSelector
+                    key={isTeamMode ? activeSessionId : undefined}
                     mode={mode}
-                    teamSmartSupported={isTeamMode && !teamEnableHitt}
-                    unsupportedReason={
-                      isTeamMode && teamEnableHitt && permissionProfile === 'automatic'
-                        ? t('chat.config.permission.teamHittFallback')
-                        : undefined
-                    }
+                    teamStatusOnly={showTeamPermissionStatus && (
+                      activeSessionId !== NEW_CONVERSATION_ID || teamDispatchScheduled || planActive
+                    )}
+                    teamSmartSupported={isTeamMode}
                     permissionProfile={permissionProfile}
+                    selectedTeamPermission={activeSessionId
+                      ? getTeamPermissionSelection(activeSessionId)
+                      : null}
                     onSavePermission={onSavePermission}
                   />
                 )}
@@ -5860,7 +5838,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   </div>
                 )}
 
-                {swarmflowActive && (
+                {/* 防御性门卫：swarmflow 是团队能力，开关入口（isTeamMode）之外
+                    不应出现标签——镜像/搬运链路漏守卫时这里兜底隐藏。 */}
+                {isTeamMode && swarmflowActive && (
                   <div className="chat-goal-tag" data-testid="chat-panel-swarmflow-tag">
                     <button
                       type="button"
@@ -6078,7 +6058,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     }
                     disabled={isWorkContextLocked}
                     data-tooltip={
-                      displayedProject?.project_dir ||
+                      activeSession?.project_dir || displayedProject?.project_dir ||
                       (isWorkContextLocked
                         ? t('multiSession.project.lockedProjectTitle')
                         : t('multiSession.project.chooseProjectDirectory'))
@@ -6154,14 +6134,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       data-testid="chat-panel-work-select-menu"
                     >
                       {!hasInputProjectOptions ? (
-                        <ProjectCreateMenu
-                          onCreate={(mode) => {
-                            void openProjectCreateDialog(mode);
-                          }}
-                          itemClassName="chat-work-select__option chat-work-select__option--compact"
-                          blankIcon={<WorkIcon name="add" />}
-                          existingIcon={<WorkIcon name="folder" />}
-                        />
+                        <ProjectCreateOption onCreate={openProjectCreateDialog} />
                       ) : (
                         <>
                           <label className="chat-work-select__search-wrap">
@@ -6204,11 +6177,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               </div>
                             ) : null}
                           </div>
-                          <ProjectAddSubmenu
-                            onCreate={(mode) => {
-                              void openProjectCreateDialog(mode);
-                            }}
-                          />
+                          <ProjectCreateOption onCreate={openProjectCreateDialog} />
                         </>
                       )}
                     </div>
@@ -6236,7 +6205,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           {workDialogOpen ? (
             <div className="chat-work-dialog-backdrop" role="presentation" data-testid="chat-panel-work-dialog">
               <form
-                className="chat-work-dialog"
+                className="chat-work-dialog project-editor"
                 data-testid="chat-panel-work-dialog-form"
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -6258,11 +6227,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <WorkIcon name="close" />
                 </button>
                 <div className="chat-work-dialog__title" data-testid="chat-panel-work-dialog-title">
-                  {projectCreateMode === 'existing'
-                    ? t('multiSession.project.selectExisting')
-                    : t('multiSession.project.createBlank')}
+                  {t('multiSession.project.createBlank')}
                 </div>
-                <input
+                <ProjectNameField id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
                   value={projectNameDraft}
@@ -6270,16 +6237,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   placeholder={t('multiSession.project.namePlaceholder')}
                   autoFocus
                 />
-                {projectCreateMode === 'existing' ? (
-                  <input
-                    className="chat-work-dialog__input"
-                    data-testid="chat-panel-work-dialog-path-input"
-                    data-variant="existing"
-                    value={projectDirDraft}
-                    onChange={(event) => setProjectDirDraft(event.target.value)}
-                    placeholder={t('multiSession.project.pathPlaceholder')}
-                  />
-                ) : null}
+                <ProjectDirectoryList primary={projectDirDraft} onPrimaryChange={setProjectDirDraft}
+                  primaryTestId="chat-panel-work-dialog-path-input"
+                  directories={additionalDirs} onChange={setAdditionalDirs} />
                 {projectDirError ? (
                   <div className="chat-work-dialog__error" data-testid="chat-panel-work-dialog-error">
                     {projectDirError}
@@ -6301,15 +6261,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                   <button
                     type="submit"
                     data-testid="chat-panel-work-dialog-confirm"
-                    disabled={!projectNameDraft.trim() || (projectCreateMode === 'existing' && !projectDirDraft.trim())}
+                    disabled={!projectNameDraft.trim()}
                   >
-                    {t('multiSession.project.confirm')}
+                    {t('multiSession.project.createBlank')}
                   </button>
                 </div>
               </form>
             </div>
           ) : null}
+          {/* 企业版不配置会话内预算：配置按钮已隐藏，面板渲染再加一道
+              兜底，防止状态残留导致空面板打开。 */}
           {swarmflowConfigPanelOpen &&
+            !enterprise &&
             swarmflowConfigAnchor &&
             activeSessionId &&
             swarmflowAllowed &&
@@ -6502,30 +6465,20 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   );
 });
 
-function ProjectAddSubmenu({ onCreate }: { onCreate: (mode: ProjectCreateMode) => void }) {
+function ProjectCreateOption({ onCreate }: { onCreate: () => void }) {
   const { t } = useTranslation();
   return (
-    <div className="chat-work-select__add" role="none" data-testid="chat-panel-work-select-add">
-      <button
-        type="button"
-        className="chat-work-select__option chat-work-select__option--compact"
-        role="menuitem"
-        data-testid="chat-panel-work-select-add-trigger"
-        aria-haspopup="menu"
-      >
-        <WorkIcon name="add" />
-        <span>{t('multiSession.project.addNewProject')}</span>
-        <WorkIcon name="arrow" className="chat-work-select__arrow" />
-      </button>
-      <div className="chat-work-select__submenu" role="menu">
-        <ProjectCreateMenu
-          onCreate={onCreate}
-          itemClassName="chat-work-select__option chat-work-select__option--compact"
-          blankIcon={<WorkIcon name="add" />}
-          existingIcon={<WorkIcon name="folder" />}
-        />
-      </div>
-    </div>
+    <button
+      type="button"
+      className="chat-work-select__option chat-work-select__option--compact"
+      role="menuitem"
+      aria-haspopup="dialog"
+      data-testid="chat-panel-work-select-add-trigger"
+      onClick={onCreate}
+    >
+      <WorkIcon name="add" />
+      <span>{t('multiSession.project.createBlank')}</span>
+    </button>
   );
 }
 
@@ -6802,13 +6755,15 @@ function ComposerSuggestionMenu({
 
 function PermissionSelector({
   teamSmartSupported = false,
-  unsupportedReason,
+  teamStatusOnly = false,
+  selectedTeamPermission = null,
   mode,
   permissionProfile,
   onSavePermission,
 }: {
   teamSmartSupported?: boolean;
-  unsupportedReason?: string;
+  teamStatusOnly?: boolean;
+  selectedTeamPermission?: Permission | null;
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
@@ -6816,8 +6771,11 @@ function PermissionSelector({
   ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
-  const permission = effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
-  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported);
+  const permission = teamStatusOnly
+    ? selectedTeamPermission
+    : effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported || teamStatusOnly);
+  const unavailableReason = teamStatusOnly ? t('chat.config.permission.teamStatusOnly') : undefined;
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -6839,22 +6797,22 @@ function PermissionSelector({
   const handleSelect = useCallback(
     (value: Permission) => {
       setIsOpen(false);
-      if (value === permission) return;
+      if (teamStatusOnly || value === permission) return;
       if (value === 'full_access') {
         setPendingPermission('full_access');
       } else {
         onSavePermission({ permissions_profile: value });
       }
     },
-    [permission, onSavePermission],
+    [permission, onSavePermission, teamStatusOnly],
   );
 
   const handleConfirm = useCallback(() => {
-    if (pendingPermission) {
+    if (pendingPermission && !teamStatusOnly) {
       onSavePermission({ permissions_profile: pendingPermission });
     }
     setPendingPermission(null);
-  }, [pendingPermission, onSavePermission]);
+  }, [pendingPermission, onSavePermission, teamStatusOnly]);
 
   const currentPerm = PERMISSION_OPTIONS.find((o) => o.value === permission) ?? PERMISSION_OPTIONS[0];
 
@@ -6872,8 +6830,8 @@ function PermissionSelector({
             permission === 'full_access' && 'chat-mode-select__trigger--danger',
           )}
           data-testid="chat-panel-permission-selector-trigger"
-          title={unsupportedReason}
-          data-variant={permission}
+          title={unavailableReason}
+          data-variant={permission ?? 'unknown'}
           onClick={() => {
             if (!isOpen && menuRef.current) {
               const rect = menuRef.current.getBoundingClientRect();
@@ -6889,7 +6847,7 @@ function PermissionSelector({
             <span className="chat-mode-select__icon" aria-hidden="true">
               <currentPerm.icon className="w-4 h-4" />
             </span>
-            <span className="chat-mode-select__label">{t(currentPerm.i18nKey)}</span>
+            <span className="chat-mode-select__label">{permission ? t(currentPerm.i18nKey) : t('chat.config.permission.teamProfileLabel')}</span>
           </span>
           <svg
             className="chat-mode-select__chevron"
@@ -6934,6 +6892,7 @@ function PermissionSelector({
                   )}
                   role="menuitemradio"
                   aria-checked={permission === opt.value}
+                  disabled={teamStatusOnly}
                   data-testid="chat-panel-permission-selector-option"
                   data-variant={opt.value}
                 >
@@ -6943,7 +6902,11 @@ function PermissionSelector({
                     </span>
                     <span className="perm-select__text">
                       <span className="chat-mode-select__label">{t(opt.i18nKey)}</span>
-                      {opt.descriptionI18nKey && <span className="perm-select__desc">{t(opt.descriptionI18nKey)}</span>}
+                      {unavailableReason ? (
+                        <span className="perm-select__desc">{unavailableReason}</span>
+                      ) : opt.descriptionI18nKey && (
+                        <span className="perm-select__desc">{t(opt.descriptionI18nKey)}</span>
+                      )}
                     </span>
                   </span>
                   {permission === opt.value && (
@@ -6965,7 +6928,7 @@ function PermissionSelector({
           )}
       </div>
 
-      {pendingPermission === 'full_access' && (
+      {pendingPermission === 'full_access' && !teamStatusOnly && (
         <PermissionWarningDialog onConfirm={handleConfirm} onCancel={() => setPendingPermission(null)} />
       )}
     </>

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import test, { after } from 'node:test';
 import { act, createElement, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -169,9 +171,9 @@ const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamS
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
-const { isMultiModelCollaborationEnabled, setMultiModelCollaborationEnabled } =
-  await import('../node_modules/.cache/input-area-permission-merge/features/multiModelCollaboration/featureConfig.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
+const { clearAttachmentDrafts } =
+  await import('../node_modules/.cache/input-area-permission-merge/features/sessionAssets/attachmentDraftRegistry.js');
 const { useGoalStore } = await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { beginPromptSubmit, endPromptSubmit, isPromptSubmitInFlight, queueActionAfterModeCommit } =
   await import('../node_modules/.cache/input-area-permission-merge/features/sessionMode/modeSwitchGate.js');
@@ -527,8 +529,6 @@ async function mount(
   useChatStore.getState().ensureRuntime(sessionId);
   useChatStore.getState().setActiveSessionId(sessionId);
   const previousWorkspace = useWorkspaceStore.getState();
-  const previousCollaboration = isMultiModelCollaborationEnabled();
-  setMultiModelCollaborationEnabled(false);
   useWorkspaceStore.setState({ workMode: 'work', projects: [], selectedProject: null });
   await i18n.changeLanguage(language);
   const saved = [];
@@ -575,7 +575,6 @@ async function mount(
     useSessionStore.getState().removeRuntime(sessionId);
     usePlanStore.getState().removeRuntime(sessionId);
     useWorkspaceStore.setState(previousWorkspace, true);
-    setMultiModelCollaborationEnabled(previousCollaboration);
   }
 }
 
@@ -1313,7 +1312,7 @@ for (const workMode of ['work', 'code']) {
       assert.deepEqual(saved, []);
     });
   });
-  test(`historical autonomous ${workMode} Team hides the global profile`, async () => {
+  test(`historical autonomous ${workMode} Team retains a read-only picker without checking the global profile`, async () => {
     await mount({ mode: 'team' }, async ({ saved, sessionId, props, render }) => {
       await act(async () => {
         useWorkspaceStore.setState({ workMode });
@@ -1322,18 +1321,48 @@ for (const workMode of ['work', 'code']) {
       for (const profile of ['default', 'automatic', 'full_access']) {
         props.permissionProfile = profile;
         await render();
-        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+        const trigger = byId('chat-panel-permission-selector-trigger');
+        assert.equal(trigger.dataset.variant, 'unknown');
+        await click(trigger);
+        const choices = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+        assert.deepEqual(choices.map((option) => option.dataset.variant), ['default', 'automatic', 'full_access']);
+        assert.ok(choices.every((option) => option.disabled && option.getAttribute('aria-checked') === 'false'));
+        await click(trigger);
       }
       assert.deepEqual(saved, []);
     });
   });
 }
 
-test('scheduled team hides the permission selector without overwriting the persisted profile', async () => {
+test('an existing Team keeps its selected profile while all choices are read-only', async () => {
+  await mount({ mode: 'team', profile: 'default' }, async ({ saved, sessionId, props, render }) => {
+    await act(async () => useWorkspaceStore.setState({ workMode: 'work' }));
+    const storageKey = 'jiuwenswarm.teamPermissionSelection.' + sessionId;
+    localStorage.setItem(storageKey, 'automatic');
+    props.permissionProfile = 'full_access';
+    try {
+      await render();
+      const trigger = byId('chat-panel-permission-selector-trigger');
+      assert.equal(trigger.dataset.variant, 'automatic');
+      await click(trigger);
+      const choices = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.ok(choices.every((option) => option.disabled));
+      assert.equal(byId('chat-panel-permission-selector-option', 'automatic').getAttribute('aria-checked'), 'true');
+      assert.deepEqual(saved, []);
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
+  });
+});
+
+test('scheduled team shows its unavailable picker without overwriting the persisted profile', async () => {
   await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId, render }) => {
     await act(async () => useSessionStore.getState().setTeamDispatchMode(sessionId, 'scheduled'));
     await render();
-    assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'unknown');
+    await click(trigger);
+    assert.ok(byId('chat-panel-permission-selector-option', 'automatic').disabled);
     await act(async () => useSessionStore.getState().setMode(sessionId, 'agent'));
     assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
     assert.deepEqual(saved, []);
@@ -1500,6 +1529,127 @@ test('composer exposes Full-duplex only when idle with no text or attachments', 
   });
 });
 
+function delayDesignModelValidation(t) {
+  const { availableModels, chatAvailableModels, defaultModelName, modelsLoaded } = useSessionStore.getState();
+  const modelPreferences = [
+    'jiuwenclaw_selected_model', 'jiuwenclaw_last_model_selection', 'jiuwenclaw_last_legacy_model',
+  ].map(key => [key, localStorage.getItem(key)]);
+  t.after(() => {
+    useSessionStore.setState({ availableModels, chatAvailableModels, defaultModelName, modelsLoaded });
+    for (const [key, value] of modelPreferences) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  });
+  const generationModels = Promise.withResolvers();
+  const request = webClient.request.bind(webClient);
+  t.mock.method(webClient, 'request', (method, ...args) => {
+    if (method === 'models.list') return Promise.resolve({ models: [{ model_name: 'chat' }] });
+    if (method === 'multimodal.models.list') return generationModels.promise;
+    return request(method, ...args);
+  });
+  return (available = true) => generationModels.resolve({ models: available ? [
+    { protocol: 'modelark', capabilities: ['visual_gen', 'video_gen'] },
+  ] : [] });
+}
+
+for (const outcome of ['ready', 'missing model', 'changed session', 'replaced draft']) {
+  test(`design landing protects the prompt during model validation: ${outcome}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = content => sent.push(content);
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('first prompt');
+      await click(byId('chat-panel-input-send'));
+      const chat = useChatStore.getState();
+      const other = 'design-validation-other-session';
+      if (outcome === 'changed session') {
+        chat.ensureRuntime(other);
+        t.after(() => chat.removeRuntime(other));
+        await act(async () => {
+          chat.setInputValue(other, 'a different draft');
+          chat.setActiveSessionId(other);
+        });
+      } else {
+        assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'false');
+        assert.equal(byId('chat-panel-input-send').dataset.variant, 'submitting');
+        assert.equal(byId('chat-panel-input').textContent, 'first prompt');
+        await click(byId('chat-panel-input-send'));
+        if (outcome === 'replaced draft') {
+          await act(async () => {
+            chat.setInputValue('new', 'a replacement draft');
+            window.dispatchEvent(new CustomEvent('chat-input-sync', {
+              detail: { sessionId: 'new', value: 'a replacement draft' },
+            }));
+          });
+        }
+      }
+      await act(async () => finishValidation(outcome !== 'missing model'));
+      assert.deepEqual(sent, outcome === 'ready' ? ['first prompt'] : []);
+      const expected = {
+        ready: '',
+        'missing model': 'first prompt',
+        'changed session': 'a different draft',
+        'replaced draft': 'a replacement draft',
+      }[outcome];
+      assert.equal(byId('chat-panel-input').textContent, expected);
+      assert.equal(chat.getRuntime(outcome === 'changed session' ? other : 'new').inputValue, expected);
+      assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'true');
+    });
+  });
+}
+
+for (const change of ['added', 'removed', 'replaced', 'cleared externally', 'unchanged']) {
+  test(`design landing protects attachments during model validation: ${change}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = (text, media) => sent.push({
+        text, files: media.map(item => Buffer.from(item.base64Data, 'base64').toString()),
+      });
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('design prompt');
+      const input = byId('chat-panel-input-file-input');
+      function chooseFile(content) {
+        const file = new dom.window.File([content], 'reference.txt', { type: 'text/plain' });
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
+      async function waitForFile() {
+        for (let i = 0; i < 50 && !document.querySelector('[data-testid="chat-panel-input-attachment-rename"]'); i++) {
+          await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+        }
+        assert.ok(byId('chat-panel-input-attachment-rename'));
+      }
+      if (change !== 'added') {
+        await act(async () => chooseFile('original'));
+        await waitForFile();
+      }
+      await click(byId('chat-panel-input-send'));
+      assert.deepEqual(sent, []);
+      await act(async () => {
+        if (change === 'removed' || change === 'replaced') byId('chat-panel-input-attachment-remove').click();
+        if (change === 'added' || change === 'replaced') chooseFile('updated');
+        if (change === 'cleared externally') clearAttachmentDrafts('new');
+        finishValidation();
+      });
+      if (change !== 'unchanged') {
+        assert.deepEqual(sent, []);
+        assert.equal(byId('chat-panel-input').textContent, 'design prompt');
+        if (change === 'added' || change === 'replaced') await waitForFile();
+        else assert.equal(document.querySelector('[data-testid="chat-panel-input-attachment-card"]'), null);
+        await click(byId('chat-panel-input-send'));
+      }
+      const files = { added: ['updated'], replaced: ['updated'], unchanged: ['original'] };
+      assert.deepEqual(sent, [{ text: 'design prompt', files: files[change] ?? [] }]);
+      assert.equal(byId('chat-panel-input').textContent, '');
+    });
+  });
+}
+
 test('design landing plus menu only offers file attachment', async () => {
   await mount({ sessionId: 'new' }, async () => {
     await act(async () => {
@@ -1550,6 +1700,50 @@ test('enterprise swarmflow gate hides the attach menu entry when denied', async 
   });
 });
 
+test('enterprise edition hides the swarmflow budget config entry', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]');
+      assert.ok(entry, 'the swarmflow toggle itself stays available in enterprise');
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+        'budget config gear is hidden in enterprise: the in-session budget cap is managed by the control plane',
+      );
+      // 拨开开关后同样没有配置入口可点。
+      await act(async () => entry.querySelector('.chat-mode-select__option-main').click());
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+      );
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('community edition keeps the swarmflow budget config panel', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    const configBtn = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]');
+    assert.ok(configBtn, 'community keeps the budget config entry');
+    assert.ok(configBtn.disabled, 'config stays disabled while the toggle is off');
+    await act(async () => {
+      document
+        .querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"] .chat-mode-select__option-main')
+        .click();
+    });
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+    await click(configBtn);
+    const panel = document.querySelector('[data-testid="chat-panel-swarmflow-config-panel"]');
+    assert.ok(panel, 'budget config panel opens after the toggle is on');
+    assert.ok(panel.querySelector('input'), 'the token budget input is rendered');
+  });
+});
+
 test('touching the swarmflow toggle marks the session as expressed', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
@@ -1587,36 +1781,24 @@ test('plan mutual exclusion turns swarmflow off while keeping the touched mark',
 });
 
 for (const workMode of ['design', 'work', 'code']) {
-  for (const enabled of [false, true]) {
-    test(`${workMode} composer respects its routing with a model group and collaboration=${enabled}`, async () => {
-      await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
-        const sent = [];
-        const selection = { type: 'model_group', id: 'saved-group' };
-        props.onSubmit = (...args) => sent.push(args);
-        await act(async () => {
-          useWorkspaceStore.setState({ workMode });
-          useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
-          setMultiModelCollaborationEnabled(enabled);
-        });
-        await render();
-        await typeInput('send this draft');
-        const blocked = workMode !== 'design' && !enabled;
-        assert.equal(byId('chat-panel-input-send').disabled, blocked);
-        await click(byId('chat-panel-input-send'));
-        if (blocked) {
-          await act(async () => byId('chat-panel-input').dispatchEvent(
-            new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-          ));
-          assert.deepEqual(sent, []);
-          assert.equal(byId('chat-panel-input').textContent, 'send this draft');
-        } else {
-          assert.equal(sent.length, 1);
-          assert.equal(sent[0][0], 'send this draft');
-        }
-        assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, selection);
+  test(`${workMode} composer submits normally with a selected model group`, async () => {
+    await mount({ sessionId: 'new' }, async ({ props, render, sessionId }) => {
+      const sent = [];
+      const selection = { type: 'model_group', id: 'saved-group' };
+      props.onSubmit = (...args) => sent.push(args);
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setSelectedModelSelection(sessionId, selection);
       });
+      await render();
+      await typeInput('send this draft');
+      assert.equal(byId('chat-panel-input-send').disabled, false);
+      await click(byId('chat-panel-input-send'));
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0][0], 'send this draft');
+      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, selection);
     });
-  }
+  });
 }
 
 test('design landing with a saved model group hides stop and refuses a follow-up prompt', async () => {
@@ -1759,9 +1941,6 @@ test('paused Owner retains its pause state while organization work exposes stop 
 
 
 test('actual Owner composer remains disabled after stop and metadata refresh while child runs', async () => {
-  const { maySnapshotRelightProcessing } = await import(
-    '../node_modules/.cache/input-area-permission-merge/features/interruptSettleGuard.js'
-  );
   const { shouldKeepLocalCronProcessing } = await import(
     '../node_modules/.cache/input-area-permission-merge/features/cron/cronProcessingGuard.js'
   );
@@ -1777,10 +1956,10 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore,
       browserClientCapabilities: { getEpoch: () => 0 },
+  dedupeSessionMetadataRequest, metadataRequestKey,
       metadataDowngradeAllowedRef: { current: new Set() },
       useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
       webClient,
-      maySnapshotRelightProcessing,
       shouldKeepLocalCronProcessing,
       request: async () => ({ session_id: sessionId, is_processing: true, status: 'processing' }),
       sessionIdRef: { current: 'other-session' },
@@ -2176,14 +2355,25 @@ test('string-valued config gate ("false") parses and converges the welcome runti
 test('enterprise default_enabled mirrors the welcome toggle on (untouched)', async () => {
   // 镜像态：enableSwarmflow=true 但不置 touched——chat.send 省略字段，
   // 后端 default_enabled 档照常生效；用户拨关才固化（touched=true）。
+  // 仅 team 模式镜像：swarmflow 是团队能力，agent（单 agent）模式不点亮，
+  // 否则管理面 default_enabled 会把「动态工作流」标签泄漏到单 agent 会话。
+  const previousMode = localStorage.getItem('jiuwenclaw_mode');
   useSessionStore.getState().setSwarmflowGate(true);
   useSessionStore.getState().setSwarmflowDefaultEnabled(true);
+  localStorage.setItem('jiuwenclaw_mode', 'team');
   useSessionStore.getState().removeRuntime('new');
   const rt = useSessionStore.getState().ensureRuntime('new');
   assert.equal(rt.swarmflowAllowed, true);
-  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on');
+  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on in team mode');
   assert.equal(rt.swarmflowTouched, undefined, 'mirror state is not a user expression');
+  // agent（单 agent）模式不镜像：开关/标签只属于 team。
+  localStorage.setItem('jiuwenclaw_mode', 'agent');
+  useSessionStore.getState().removeRuntime('new');
+  const agentRt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(agentRt.swarmflowAllowed, true);
+  assert.equal(agentRt.enableSwarmflow, false, 'agent mode never mirrors the enterprise default');
   // 门禁关时镜像不生效（gate 优先）。
+  localStorage.setItem('jiuwenclaw_mode', 'team');
   useSessionStore.getState().setSwarmflowGate(false);
   useSessionStore.getState().removeRuntime('new');
   const gated = useSessionStore.getState().ensureRuntime('new');
@@ -2196,26 +2386,28 @@ test('enterprise default_enabled mirrors the welcome toggle on (untouched)', asy
   const off = useSessionStore.getState().ensureRuntime('new');
   assert.equal(off.enableSwarmflow, false);
   useSessionStore.getState().setSwarmflowGate(null);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(false);
+  if (previousMode === null) localStorage.removeItem('jiuwenclaw_mode');
+  else localStorage.setItem('jiuwenclaw_mode', previousMode);
 });
 
-test('HITT retains ordinary approval and the global automatic preference until explicitly disabled', async () => {
-  await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+test('Team drafts allow selecting Smart Approval with HITT enabled', async () => {
+  await mount({ mode: 'team', profile: 'default', sessionId: 'new' }, async ({ saved, sessionId, props, render }) => {
     await act(async () => {
       useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
       useSessionStore.getState().setTeamEnableHitt(sessionId, true);
     });
     await render();
     const trigger = byId('chat-panel-permission-selector-trigger');
-    assert.equal(trigger.dataset.variant, 'default');
-    assert.equal(trigger.title, i18n.t('chat.config.permission.teamHittFallback'));
     await click(trigger);
-    assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-option"][data-variant="automatic"]'), null);
-    await click(byId('chat-panel-permission-selector-option', 'default'));
-    assert.deepEqual(saved, []);
+    const automatic = byId('chat-panel-permission-selector-option', 'automatic');
+    assert.equal(automatic.disabled, false);
+    await click(automatic);
+    assert.deepEqual(saved, [{ permissions_profile: 'automatic' }]);
     assert.equal(useSessionStore.getState().runtimes[sessionId].teamEnableHitt, true);
-    await act(async () => useSessionStore.getState().setTeamEnableHitt(sessionId, false));
+
+    props.permissionProfile = 'automatic';
     await render();
-    assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
-    assert.deepEqual(saved, []);
+    assert.equal(trigger.dataset.variant, 'automatic');
   });
 });

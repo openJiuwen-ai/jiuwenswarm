@@ -58,11 +58,36 @@ def test_login_models_are_appended(patched):
     assert names == ["my-gpt", "glm-5"]
 
 
-def test_configured_wins_on_name_collision(patched):
-    patched([_configured("glm-5")], [_login("glm-5")])
+def test_same_named_login_model_is_listed_under_its_own_selection_name(patched):
+    login = _login("glm-5")
+    patched([_configured("glm-5")], [login, _login("kimi-k2.6")])
+    configured, qualified, other = get_available_models(None, "sess-1")
+
+    assert configured["model_client_config"]["model_name"] == "glm-5"
+    assert configured["model_client_config"]["api_key"] == "user-key"
+    assert qualified["model_client_config"]["model_name"] == "glm-5#login"
+    assert qualified["model_client_config"]["api_key"] == "huawei-maas-session"
+    assert qualified["alias"] == "glm-5"
+    assert qualified["source"] == LOGIN_MODEL_SOURCE
+    assert other["model_client_config"]["model_name"] == "kimi-k2.6"
+    # The entry belongs to the shared login catalog and must stay as it was.
+    assert login == _login("glm-5")
+
+
+def test_login_model_named_like_a_configured_alias_is_qualified(patched):
+    patched([{**_configured("z-ai/glm-5"), "alias": "glm-5"}], [{**_login("glm-5"), "alias": "GLM 5"}])
+    configured, qualified = get_available_models(None, "sess-1")
+
+    assert configured["model_client_config"]["model_name"] == "z-ai/glm-5"
+    assert qualified["model_client_config"]["model_name"] == "glm-5#login"
+    assert qualified["alias"] == "GLM 5"
+
+
+def test_malformed_configured_entries_do_not_hide_login_models(patched):
+    patched(["not-a-model", _configured("glm-5")], [_login("glm-5")])
     models = get_available_models(None, "sess-1")
-    assert len(models) == 1
-    assert models[0]["model_client_config"]["api_key"] == "user-key"
+    assert models[0] == "not-a-model"
+    assert [e["model_client_config"]["model_name"] for e in models[1:]] == ["glm-5", "glm-5#login"]
 
 
 def test_no_login_models_is_identical_to_configured(patched):

@@ -903,6 +903,7 @@ class TeamsManagement:
             session_id=session_id,
             requested_team_name=requested_team_name,
             channel_id=channel_id,
+            message_ids=params.get("message_ids"),
             get_session_metadata_fn=get_session_metadata,
         )
 

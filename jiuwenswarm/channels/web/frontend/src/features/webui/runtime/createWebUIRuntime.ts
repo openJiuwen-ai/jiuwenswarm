@@ -62,6 +62,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   const restoreReconnect = createRestoreReconnectTracker();
   // Clear revisions outlive local instances and mounts, until the connection/request context ends.
   const clearedRevisions = new Map<string, number>();
+  const clearReasons = new Map<string, string>();
   let entryContextChanged = false;
   /** 挂载区 -> 实例键集合，范围订阅只关心成员变化。 */
   const scopeIndex = new Map<string, Set<string>>();
@@ -199,6 +200,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
+    clearReasons.delete(key);
     const existing = records.get(key);
     if (existing && frame.revision <= existing.lastRenderRevision) {
       return;
@@ -249,6 +251,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       return;
     }
     const target = existing.target;
+    clearReasons.set(key, frame.reason);
     if (target.slotId === 'application.entry') entryContextChanged = false;
     invalidateBindings(key);
     records.delete(key);
@@ -261,6 +264,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     adoptEntryContext(frame.target);
     const key = webUIInstanceKey(frame.target);
     if (frame.target.scope === 'application' && frame.revision <= (clearedRevisions.get(key) ?? -1)) return;
+    clearReasons.delete(key);
     const existing = records.get(key);
     const error = { code: frame.code, message: frame.message };
     if (existing) {
@@ -396,6 +400,8 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
           record.lastRenderRevision = -1;
         }
         clearedRevisions.clear();
+        // React may observe a clear and the whole reconnect in one update. Keep the clear
+        // reason until the instance is rebuilt or its context ends so removal stays classified.
         void reportReadyAfterReconnect().then(() => {
           if (!disposed && appearanceStale && connectionState === 'connected') {
             appearanceStale = false;
@@ -413,6 +419,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     records.clear();
     scopeIndex.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     nodeBindings.clear();
     entryContextChanged = false;
     appearanceRevision = 0;
@@ -721,6 +728,14 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
 
   function clearSession(sessionId: string): void {
     const changedScopes = new Set<string>();
+    if (sessionId) {
+      const sessionPrefix = `${sessionId}|`;
+      for (const key of clearReasons.keys()) {
+        if (key.startsWith(sessionPrefix)) {
+          clearReasons.delete(key);
+        }
+      }
+    }
     for (const [key, record] of records) {
       if (record.target.scope === 'application' || record.target.sessionId !== sessionId) {
         continue;
@@ -785,6 +800,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     }
     records.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     scopeIndex.clear();
     scopeOwners.clear();
     owners.clear();
@@ -802,6 +818,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
   function resetRequestContext(): void {
     nodeBindings.clear();
     clearedRevisions.clear();
+    clearReasons.clear();
     entryContextChanged = true;
     for (const record of [...records.values()]) {
       if (record.target.slotId === 'application.entry') continue;
@@ -896,6 +913,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     refreshContributions,
     refreshPackage,
     getConnectionState: () => connectionState,
+    getLastClearReason: (instanceKey) => clearReasons.get(instanceKey),
     getAppearance: () => appearance,
     holdAppearance,
     notifyClosed,

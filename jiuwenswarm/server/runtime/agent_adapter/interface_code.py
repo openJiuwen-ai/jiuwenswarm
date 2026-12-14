@@ -797,6 +797,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         if build_context is None:
             return code_agent_spec.CodeBuildContext(
                 adapter=self,
+                mode=getattr(self, "_session_instance_mode", None) or "code",
                 config_base=deepcopy(config_base),
                 react_config=deepcopy(react_config),
                 tool_owner_id=self._tool_owner_id(),
@@ -819,6 +820,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             context.tool_owner_id = self._tool_owner_id()
             context.session_id = str(self._parent_session_id or "")
             context.channel_id = self._channel_id
+            context.mode = (
+                getattr(self, "_session_instance_mode", None) or context.mode
+            )
             context.artifacts = code_agent_spec.CodeBuildArtifacts()
         return context
 
@@ -970,6 +974,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             session_id=str(self._parent_session_id or ""),
             channel_id=self._channel_id,
             sys_operation_card=self._sys_operation_card,
+            mode=self._session_instance_mode,
         )
         if self._uses_direct_code_base_prompt():
             build_context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY] = build_code_normal_sections(
@@ -1221,6 +1226,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # 其它会话 IO 照常处理; 下方 ensure_initialized 走 executor 针对的是
         # "同步阻塞段占住主循环线程", 本收口不含同步阻塞段, 不适用该契约
         await _await_ssas_init_tasks()
+        await self._attach_moa_product_rails()
         # Reloads never sync a caller-supplied Spec's tools, so the multimodal
         # config refresh must not track and rewrite them either.
         self._set_multimodal_runtime_state(
@@ -1921,6 +1927,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     # ─── Rails 构建 ──────────────────────────
 
+    @staticmethod
+    def _is_compact_code_prompt_mode(mode: str) -> bool:
+        """Keep Code prompt compaction enabled for both Code and PTC Code."""
+        return mode == "ptc" or deprecate_mode(mode) in (
+            NEW_AGENT_CODE_NORMAL,
+            NEW_AGENT_CODE_PLAN,
+        )
+
     def _build_agent_rails(
             self,
             config: dict[str, Any],
@@ -1954,7 +1968,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._root_permission_completion_rail = None
         # Fixed Code rails retain their existing ownership and order.
         compact_prompt = (
-            deprecate_mode(mode) in (NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN)
+            self._is_compact_code_prompt_mode(mode)
             and not getattr(self, "_code_team_member", False)
             and not getattr(self, "_custom_code_spec_active", False)
             and getattr(self, "_session_instance_agent_definition", None) is None
@@ -3158,7 +3172,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._project_memory_rail.set_language(resolved_language)
             # trusted_dirs 来自 CLI 端的 trusted_dirs / workspace-dir，
             # 包含用户项目目录（即 /init 写 JIUWENSWARM.md 的目录）
-            if runtime_config.trusted_dirs:
+            if runtime_config.trusted_dirs and runtime_config.channel_id != "web":
                 self._project_memory_rail.set_additional_directories(
                     runtime_config.trusted_dirs,
                 )
@@ -3552,7 +3566,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         tool_cards = self.build_code_tool_cards(agent_id)
         added_tools = _merge_tool_cards(agent, tool_cards)
 
-        rails = self._build_agent_rails(react_config, config_base, mode="code")
+        rail_mode = (
+            "ptc"
+            if getattr(self, "_session_instance_mode", None) == "ptc"
+            else "code"
+        )
+        rails = self._build_agent_rails(react_config, config_base, mode=rail_mode)
         # AgentSSAS backend 初始化 Task 收口(团队子代理路径): 本方法为同步契约
         # 无法 await。backend 按(事件循环, ssas 配置指纹)进程级复用, 仅首次装配
         # 派发初始化 Task; 在途初始化由 rail 的 report_event 入口 _ensure_initialized

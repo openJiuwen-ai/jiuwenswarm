@@ -11,14 +11,15 @@
  *
  * A contribution hidden only by the instance-visibility client preference keeps its tab parked:
  * the tab bar renders tabs backed by the visible discovery result, and re-enabling the
- * preference restores the parked tab without re-selecting it. Only a contribution that left both
- * the visible and the hidden discovery result is pruned.
+ * preference restores the parked tab without re-selecting it. Permanent clears prune vanished
+ * contributions; shutdown and missing discovery during recovery preserve the saved preference.
  */
 
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import PluginIcon from '../../../assets/agent-management/extension.svg?react';
 import type { PanelOpenRequest } from '../client/panelNavigation.ts';
+import { WEBUI_CLEAR_REASON_SHUTDOWN } from '../contracts/wire.ts';
 import {
   chooseWebUIPluginPanel,
   closeWebUIPluginPanelTab,
@@ -32,11 +33,15 @@ import {
   webUIPluginPanelTabKey,
 } from './pluginPanelTabs.ts';
 import { getWebUIPluginPanelTabsStore } from './pluginPanelTabsStore.ts';
+import { useSplashGateOpen } from './splashGateContext.ts';
+import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import type { WebUIPanelEntry } from './useWebUIPanels.tsx';
 import { WebUIPluginPanelHome } from './WebUIPluginPanelHome.tsx';
 import { webUIPluginPanelIcon } from './webuiPanelIcon.tsx';
 
 const noHiddenPanels: readonly WebUIPanelEntry[] = Object.freeze([]);
+const noRuntimeSubscription = (): (() => void) => () => undefined;
+const alwaysConnected = (): boolean => true;
 
 export interface WebUIPluginPanelTab {
   /** Tab key for the shared tab bar; never collides with a native tab key. */
@@ -97,47 +102,72 @@ export function useWebUIPluginPanelTabs({
   expanded = false,
 }: UseWebUIPluginPanelTabsOptions): WebUIPluginPanelTabs {
   const { t } = useTranslation();
+  const splashOpen = useSplashGateOpen();
+  const runtime = useOptionalWebUIAppContext()?.runtime;
+  const getConnectedSnapshot = useCallback(
+    () => (runtime ? runtime.getConnectionState() === 'connected' : true),
+    [runtime],
+  );
+  const connected = useSyncExternalStore(
+    runtime ? runtime.subscribe : noRuntimeSubscription,
+    getConnectedSnapshot,
+    alwaysConnected,
+  );
   const store = useMemo(() => getWebUIPluginPanelTabsStore(slotId, sessionId), [slotId, sessionId]);
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const availablePanelIds = useMemo(() => panels.map((panel) => panel.panelId), [panels]);
   const hiddenPanelIds = useMemo(() => hiddenPanels.map((panel) => panel.panelId), [hiddenPanels]);
   const sessionKey = sessionId ?? '';
   const sessionRef = useRef(sessionKey);
-  const lastKnownPanelIdsRef = useRef<readonly string[]>([]);
+  const wasConnectedRef = useRef(connected);
+  const lastKnownPanelsRef = useRef<readonly WebUIPanelEntry[]>([]);
   const activeId = state.activeId;
   const activePanelId = activeId ? webUIPluginPanelIdFromTabId(activeId) : null;
   const wasDiscovered = activePanelId !== null && sessionRef.current === sessionKey
-    && lastKnownPanelIdsRef.current.includes(activePanelId);
+    && lastKnownPanelsRef.current.some((panel) => panel.panelId === activePanelId);
   const waitingTabId = enabled && expanded && activePanelId !== null && !wasDiscovered
     && !availablePanelIds.includes(activePanelId) && !hiddenPanelIds.includes(activePanelId)
     ? activeId
     : null;
 
   useEffect(() => {
-    if (!waitingTabId) return;
+    if (!waitingTabId || !splashOpen || !connected) return;
     const timer = window.setTimeout(() => store.dismissRestore(waitingTabId), 5000);
     return () => window.clearTimeout(timer);
-  }, [store, waitingTabId]);
+  }, [connected, splashOpen, store, waitingTabId]);
 
   useEffect(() => {
+    const currentPanels = [...panels, ...hiddenPanels];
     if (sessionRef.current !== sessionKey) {
-      // A conversation switch remounts the slot; contributions that have not rendered yet are
-      // not removals, so the next discovery result becomes the new comparison baseline.
+      // Contributions that have not rendered after a conversation switch are not removals.
       sessionRef.current = sessionKey;
-      lastKnownPanelIdsRef.current = [...availablePanelIds, ...hiddenPanelIds];
+      wasConnectedRef.current = connected;
+      lastKnownPanelsRef.current = currentPanels;
       return;
     }
-    const previousPanelIds = lastKnownPanelIdsRef.current;
-    lastKnownPanelIdsRef.current = [...availablePanelIds, ...hiddenPanelIds];
-    const known = new Set(availablePanelIds);
-    for (const panelId of hiddenPanelIds) known.add(panelId);
+    const reconnected = !wasConnectedRef.current && connected;
+    wasConnectedRef.current = connected;
+    const previousPanels = lastKnownPanelsRef.current;
+    const known = new Set(currentPanels.map((panel) => panel.panelId));
+    // A reconnect establishes a new discovery baseline after known clears have been classified.
+    // While disconnected, retain the previous baseline so a later clear can still remove its tab.
+    if (connected) lastKnownPanelsRef.current = currentPanels;
     // Only a contribution that left both the visible and the hidden discovery result is truly
-    // gone (cleared or unmounted); a preference-hidden panel keeps its tab parked.
-    const removedPanelIds = previousPanelIds.filter((panelId) => !known.has(panelId));
-    if (removedPanelIds.length > 0) {
-      store.update((current) => removeWebUIPluginPanels(current, removedPanelIds));
+    // gone (cleared or unmounted); a preference-hidden panel keeps its tab parked, and a transient
+    // host shutdown keeps both the in-memory tab and persisted preference intact for reconnect/restart.
+    const removedPanels = previousPanels.filter((panel) => !known.has(panel.panelId));
+    if (removedPanels.length > 0) {
+      const permanentRemoved = removedPanels.filter((panel) => {
+        const reason = runtime?.getLastClearReason?.(panel.key);
+        if (reason !== undefined) return reason !== WEBUI_CLEAR_REASON_SHUTDOWN;
+        // Missing discovery alone is inconclusive during an outage or the first reconnect result.
+        return connected && !reconnected;
+      }).map((panel) => panel.panelId);
+      if (permanentRemoved.length > 0) {
+        store.update((current) => removeWebUIPluginPanels(current, permanentRemoved));
+      }
     }
-  }, [availablePanelIds, hiddenPanelIds, sessionKey, store]);
+  }, [connected, hiddenPanels, panels, runtime, sessionKey, store]);
 
   useEffect(() => {
     // A parked tab must not own the content area while its panel is hidden, even when this hook

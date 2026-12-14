@@ -34,9 +34,16 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     runtime_template_id: String(raw?.runtime_template_id || '').trim() || undefined,
     agent_template_id: String(raw?.agent_template_id || '').trim() || undefined,
     allow_local_skill_upload: raw?.allow_local_skill_upload === true,
+    allow_skill_publish: raw?.allow_skill_publish === true,
     allow_custom_connector: raw?.allow_custom_connector === true,
     group_name: String(raw?.group_name || '').trim(),
   };
+}
+
+async function loadAgentContexts(provider: EnterpriseAuthProvider): Promise<EnterpriseAgentContext[]> {
+  const listed = await provider.listAgentContexts();
+  const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
+  return rawContexts.map(normalizeContext).filter((item): item is EnterpriseAgentContext => item !== null);
 }
 
 function chooseAgentContext(
@@ -126,11 +133,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           setPhase('error');
           return;
         }
-        const listed = await provider.listAgentContexts();
-        const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
-        const contexts = rawContexts
-          .map((item) => normalizeContext(item))
-          .filter((item): item is EnterpriseAgentContext => item !== null);
+        const contexts = await loadAgentContexts(provider);
         if (cancelled) return;
         let selected = debug
           ? normalizeContext({
@@ -185,6 +188,21 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
     return maintainBrowserSession();
   }, [enterprise, simulateLogin]);
 
+  const refreshContexts = useCallback(async (signal: AbortSignal) => {
+    if (!provider) return;
+    try {
+      const contexts = await loadAgentContexts(provider);
+      if (!signal.aborted) {
+        setContext(current => current && { ...current, contexts });
+        setContextError('');
+      }
+    } catch (refreshError) {
+      if (!signal.aborted) {
+        setContextError(refreshError instanceof Error ? refreshError.message : t('auth.manager.contextFailed'));
+      }
+    }
+  }, [provider, t]);
+
   const contextValue = useMemo<EnterpriseContextValue | null>(() => {
     if (!context || !provider) return null;
     // Manager uses a reserved group ID for users without an organization.
@@ -198,6 +216,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       selected,
       contextError,
       contextSwitching,
+      refreshContexts,
       onContextChange: (key) => {
         if (contextSwitching) return;
         const selected = context.contexts.find((item) => agentContextKey(item) === key);
@@ -246,7 +265,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       },
       onLogout: logout,
     };
-  }, [context, contextError, contextSwitching, logout, provider, t]);
+  }, [context, contextError, contextSwitching, logout, provider, refreshContexts, t]);
 
   if (!enterprise) return <>{children}</>;
   if (phase === 'ready' && contextValue) {

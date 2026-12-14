@@ -20,6 +20,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.ws_send import send_wire_payload
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_config_yaml_mcp_servers
 from jiuwenswarm.common.config import get_mcp_server_config
@@ -246,7 +247,9 @@ class McpManagement:
             raise ValueError("transport must be one of stdio|sse|http")
         payload: dict[str, Any] = {
             "name": name,
-            "enabled": bool(merged.get("enabled", True)),
+            # Missing key keeps the historical default (enabled); an explicit
+            # null stays disabled, matching the old bool() semantics.
+            "enabled": coerce_config_bool(merged.get("enabled", True), False),
             "transport": transport,
         }
         if transport == "stdio":
@@ -475,7 +478,7 @@ class McpManagement:
                         logger.debug(
                             "[command.mcp] show tool_count from ToolMgr failed: %s", exc
                         )
-                    if tool_count == 0 and bool(item.get("enabled", True)):
+                    if tool_count == 0 and coerce_config_bool(item.get("enabled", True), False):
                         try:
                             tools = await host._fetch_mcp_tools_from_config(item)
                             tool_count = len(tools)
@@ -495,7 +498,7 @@ class McpManagement:
                     enabled_items = [
                         host._mask_sensitive_fields(item)
                         for item in get_mcp_servers()
-                        if bool(item.get("enabled", True))
+                        if coerce_config_bool(item.get("enabled", True), False)
                     ]
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -506,7 +509,7 @@ class McpManagement:
             elif action == "add":
                 server_payload = host._normalize_mcp_add_payload(params)
                 pre_check_failed = False
-                if bool(server_payload.get("enabled", True)):
+                if coerce_config_bool(server_payload.get("enabled", True), False):
                     _need_pre_check = False
                     _transport = (
                         str(server_payload.get("transport", "") or "").strip().lower()
@@ -564,7 +567,7 @@ class McpManagement:
                 try:
                     old_item = get_mcp_server_config(name)
                     if old_item is not None:
-                        old_enabled = bool(old_item.get("enabled", True))
+                        old_enabled = coerce_config_bool(old_item.get("enabled", True), False)
                 except Exception:
                     old_enabled = None
                 item = set_mcp_server_enabled(name, enabled)
@@ -637,7 +640,7 @@ class McpManagement:
             elif action == "update":
                 normalized = host._normalize_mcp_update_payload(params)
                 pre_check_failed = False
-                if bool(normalized.get("enabled", True)):
+                if coerce_config_bool(normalized.get("enabled", True), False):
                     _transport = (
                         str(normalized.get("transport", "") or "").strip().lower()
                     )
@@ -734,7 +737,7 @@ class McpManagement:
                 if not tools_info:
                     try:
                         config_entry = get_mcp_server_config(name)
-                        if config_entry and bool(config_entry.get("enabled", True)):
+                        if config_entry and coerce_config_bool(config_entry.get("enabled", True), False):
                             tools_info = await host._fetch_mcp_tools_from_config(
                                 config_entry
                             )
@@ -782,24 +785,13 @@ class McpManagement:
     async def _handle_mcp_list(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only).
-
-        filter: builtin(单机广场) | hub(企业远端广场) | local(我的)。
-        单机省略时由 marketplace 默认 builtin；企业必须显式 hub|local。
-        web 不转发此入口（网关本地已处理），保留只为语义对齐。
-        """
+        """Handle ``mcp.list`` RPC: list marketplace MCPs (read-only)."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import list_mcps_with_hub
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            params = request.params or {}
-            filter_val = str(params.get("filter") or "").strip().lower() or None
-            items = await list_mcps_with_hub(
-                filter_val,
-                cache_mode=params.get("cache_mode"),
-                refresh=params.get("refresh") is True,
-                query=str(params.get("query") or ""),
-                source_id=str(params.get("source_id") or "").strip() or None,
+            ok, payload = await marketplace_ops.execute_list(
+                request.params or {},
                 metadata=request.metadata if isinstance(request.metadata, dict) else None,
                 manager=self._enterprise_connector_manager(),
                 request=request,
@@ -807,15 +799,44 @@ class McpManagement:
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=True,
-                payload={
-                    "type": "list",
-                    "items": items,
-                    **({"cache": items.cache} if hasattr(items, "cache") else {}),
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.list failed: %s", exc)
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "type": "internal_error",
+                    "error": str(exc),
+                    "code": "MCP_INTERNAL",
+                },
+            )
+        wire = host.services.encode_response(resp, response_id=request.request_id)
+        async with send_lock:
+            await host.services.send(ws, wire)
+
+    async def _handle_mcp_import_local(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
+    ) -> None:
+        """Handle ``mcp.import_local``: validate and copy a connector package."""
+        host = self.host
+        try:
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
+
+            ok, payload = await marketplace_ops.execute_import_local(
+                request.params or {}
+            )
+            resp = AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=ok,
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.exception("[AgentWebSocketServer] mcp.import_local failed: %s", exc)
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -982,76 +1003,19 @@ class McpManagement:
     async def _handle_mcp_uninstall(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
-        """Disconnect and remove an installed Hub MCP package."""
+        """Disconnect and remove one or more connector packages."""
         host = self.host
         try:
-            from jiuwenswarm.server.runtime.mcp.marketplace import uninstall_hub_mcp
+            from jiuwenswarm.server.runtime.mcp import marketplace_ops
 
-            asset_id = str((request.params or {}).get("id") or "").strip()
-            item = await asyncio.to_thread(uninstall_hub_mcp, asset_id)
-            name = str(item.get("name") or "").strip()
-            applied = True
-            error_message = ""
-            agent_manager = getattr(host, "_agent_manager", None)
-            if item.get("removed", True) and agent_manager is not None and name:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(agent_manager.apply_mcp_change(name, "remove")),
-                        timeout=15.0,
-                    )
-                except asyncio.TimeoutError:
-                    applied = False
-                    error_message = "MCP unregister timed out (package removed; server will clear on next reload)"
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall timed out for '%s'",
-                        name,
-                    )
-                except asyncio.CancelledError:
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall CancelledError for '%s'",
-                        name,
-                    )
-                    raise
-                except Exception as reload_exc:
-                    applied = False
-                    error_message = str(reload_exc)
-                    logger.warning(
-                        "[mcp] apply_mcp_change after Hub uninstall failed: %s",
-                        reload_exc,
-                    )
-                try:
-                    agent_manager.clear_mcp_credentials(name)
-                except Exception as clear_exc:
-                    logger.warning(
-                        "[mcp] clear_mcp_credentials after Hub uninstall failed: %s",
-                        clear_exc,
-                    )
-                try:
-                    await agent_manager.refresh_skill_rails()
-                except Exception as skill_exc:
-                    logger.warning(
-                        "[mcp] refresh_skill_rails after Hub uninstall failed: %s",
-                        skill_exc,
-                    )
-            payload = {"type": "uninstalled", "item": item, "applied": applied}
-            if error_message:
-                payload["error"] = error_message
-            resp = AgentResponse(
-                request_id=request.request_id,
-                channel_id=request.channel_id,
-                ok=True,
-                payload=payload,
+            ok, payload = await marketplace_ops.execute_uninstall(
+                host, request.params or {}, request=request
             )
-        except (KeyError, ValueError) as exc:
             resp = AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                ok=False,
-                payload={
-                    "type": "uninstall_failed",
-                    "error": str(exc),
-                    "code": "MCP_NOT_FOUND",
-                },
+                ok=ok,
+                payload=payload,
             )
         except Exception as exc:
             logger.exception("[AgentWebSocketServer] mcp.uninstall failed: %s", exc)
@@ -2000,7 +1964,9 @@ class McpManagement:
                 )
                 return _ok({"record": record})
             if action == "state_set_enabled":
-                state_store.set_mcp_enabled(name, enabled=bool(params.get("enabled")))
+                state_store.set_mcp_enabled(
+                    name, enabled=coerce_config_bool(params.get("enabled"), False)
+                )
                 return _ok({})
             if action == "state_remove":
                 return _ok({"record": state_store.remove_mcp_record(name)})

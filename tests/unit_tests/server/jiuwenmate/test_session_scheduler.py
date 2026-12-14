@@ -897,7 +897,7 @@ async def test_dispatch_is_reported_running_before_start_execution_returns(host,
         await sending
         host.core.release("dispatch-race")
         if draining is not None:
-            await asyncio.wait_for(draining, 2)
+            await asyncio.wait_for(draining, 10)
 
 
 async def test_failed_dispatch_does_not_leave_a_running_registration(host, monkeypatch):

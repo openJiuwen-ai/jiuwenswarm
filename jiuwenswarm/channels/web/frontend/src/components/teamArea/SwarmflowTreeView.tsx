@@ -38,6 +38,7 @@ import {
   groupWorkflowAgentsByName,
   childPhasesOf,
   findWorkflowAgent,
+  resolveWaitingAgentQuestion,
   countWaitingForHuman,
   parseTurnFromCorrelationId,
   detectAgentLoops,
@@ -608,17 +609,11 @@ function AgentNode({
   const handleAgentClick = useCallback(() => {
     if (agent.status !== 'waiting_for_human') return;
     void (async () => {
-      let question = agent.human_prompt?.trim();
-      if (!question) {
-        // Phase summary 可能未携带 prompt——按需拉单个 agent 完整体（get_agent）。
-        await ensureAgentDetail();
-        const refreshed = findWorkflowAgent(
-          useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [],
-          runId,
-          agent.id,
-        );
-        question = refreshed?.agent.human_prompt?.trim();
-      }
+      const question = await resolveWaitingAgentQuestion(
+        agent,
+        () => findWorkflowAgent(useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [], runId, agent.id),
+        phaseId => useSessionStore.getState().loadAgentDetail(sessionId, runId, phaseId, agent.id),
+      );
       const corr = agent.correlation_id ?? agent.id;
       // Look up attribution and run name from the store (same pattern as
       // ensureAgentDetail): only the session-aggregation call site passes the
@@ -631,7 +626,7 @@ function AgentNode({
         source: 'swarmflow_human',
         questions: [
           {
-            question: question || '(SwarmFlow is waiting for your input)',
+            question: question || t('swarmflow.waitingForHumanFallback'),
             header: agent.name,
             options: [],
             multi_select: false,
@@ -650,7 +645,7 @@ function AgentNode({
       };
       useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
     })();
-  }, [agent, runId, sessionId, ensureAgentDetail]);
+  }, [agent, runId, sessionId, t]);
 
   // 刷新页面等场景会清空 pendingQuestions（后端 chat.ask_user_question 只在状态
   // 首次跳转时推一次，无快照回放）——节点挂载时若已处于 waiting_for_human，按

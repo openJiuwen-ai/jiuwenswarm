@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ if not ptc_tests_enabled() or not PTC_GATEWAY_SUPPORTED:
 
 pytestmark = pytest.mark.ptc
 from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
+from openjiuwen.harness.rails.progressive_tool_rail import _NESTED_TOOL_CALL_KEY
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SYSTEM_PROMPT_PRIORITY_REGISTRY,
@@ -35,7 +37,7 @@ from jiuwenswarm.agents.harness.ptc.declarations import (
     PTCTypeDeclarationGenerator,
 )
 from jiuwenswarm.agents.harness.ptc.rail import PTC_PROMPT_SECTION_NAME, PTCRail
-from jiuwenswarm.agents.harness.ptc.prompts import render_run_code_description
+from jiuwenswarm.agents.harness.ptc.prompts import render_ptc_prompt_section, render_run_code_description
 from jiuwenswarm.agents.harness.ptc.tools import (
     RunCodeTool,
     WaitCodeTool,
@@ -275,7 +277,7 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     assert "task_tool" not in run_code_card.description
     assert "visual_question_answering" not in run_code_card.description
     assert "filenames: string[]" in run_code_card.description
-    assert "start_line: number" in run_code_card.description
+    assert "start_line?: number" in run_code_card.description
 
     # Class C originally-DIRECT tool normalized to DEFERRED on this PTC-only instance
     mem_card = next(c for c in cards if c.name == "memory_search")
@@ -285,6 +287,38 @@ async def test_ptc_v15_rail_prompt_partition_and_11_tool_ts_signatures():
     opt_partition = PTCTypeDeclarationGenerator.partition_tools(_sample_tool_cards(optimized_search=True))
     opt_ts = PTCTypeDeclarationGenerator.render_ts_declarations(opt_partition.high_freq_direct_cards)
     assert 'operation: "list" | "get_schema";' in opt_ts
+    assert "tool_search(args: {" in opt_ts
+    assert "}): Promise<string>;" in opt_ts
+    ptc_ts = PTCTypeDeclarationGenerator.render_ts_declarations(
+        PTCTypeDeclarationGenerator.partition_tools(_sample_tool_cards()).high_freq_direct_cards
+    )
+    assert "Promise<any>" not in ptc_ts
+    for name in PTC_HIGH_FREQ_DIRECT_TOOLS:
+        assert f"{name}(" in ptc_ts
+    assert "todo_write(args?: Record<string, any>): Promise<{ revision: string | null; todos: Array<{ id: string; content: string; status: string }> }>;" in ptc_ts
+    assert "fetch_webpage(args?: Record<string, any>): Promise<string>;" in ptc_ts
+    assert "write_file(args?: Record<string, any>): Promise<{ file_path: string; bytes_written: number; type: string; created: boolean; original_file: string | null }>;" in ptc_ts
+    assert "tool_call(args: {" in ptc_ts
+    assert "}): Promise<unknown>;" in ptc_ts
+    assert (
+        "tool_search(args: {\n"
+        "      query: string;\n"
+        "      limit?: number; // default 5\n"
+        "    }): Promise<{ query: string; results: Array<{ name: string; description: string; "
+        "parameters: Record<string, unknown> }>; count: number }>;"
+    ) in ptc_ts
+    assert "use its return value according to the TypeScript signature below" in render_run_code_description(
+        opt_partition.high_freq_direct_cards, language="en"
+    )
+    assert "returns { query, results, count }" not in render_run_code_description(
+        opt_partition.high_freq_direct_cards, language="en"
+    )
+    en_prompt = render_ptc_prompt_section(cards, language="en")
+    assert "A deferred name shown in the catalogue, `ALL_TOOLS`, or model memory is not permission" in en_prompt
+    assert "call `tool_call` before discovery" in en_prompt
+    zh_prompt = render_ptc_prompt_section(cards, language="zh")
+    assert "延迟目录、`ALL_TOOLS` 或模型记忆中出现的工具名不等于已获准调用" in zh_prompt
+    assert "禁止在发现前调用 `tool_call`" in zh_prompt
 
 
 def test_ptc_v12_dual_channel_history_isolation_and_oversized_output_spill(
@@ -488,6 +522,91 @@ async def test_ptc_rail_add_ability_uninit_client_tool_and_session_isolation():
     # 6) Symmetric uninit removes run_code and wait_code via remove_ability
     rail.uninit(agent)
     assert set(removed) == {"run_code", "wait_code"}
+
+
+@pytest.mark.asyncio
+async def test_ptc_host_execution_marks_deferred_call_as_nested_progressive_call():
+    """PTC sub-calls must carry the ProgressiveToolRail nested-call marker."""
+    observed: list[bool | None] = []
+
+    class _AbilityManager:
+        def get(self, name: str) -> Any:
+            return ToolCard(
+                id=name,
+                name=name,
+                description=name,
+                input_params={},
+                exposure=ToolExposure.DEFERRED,
+            )
+
+        async def execute(self, ctx: Any, tool_call: Any, session: Any = None):
+            observed.append(ctx.extra.get(_NESTED_TOOL_CALL_KEY))
+            return [({"ok": True}, object())]
+
+    class _Agent:
+        ability_manager = _AbilityManager()
+
+    class _Session:
+        session_id = "nested-marker-session"
+
+    class _Context:
+        agent = _Agent()
+        session = _Session()
+        extra: dict[str, Any] = {}
+        inputs = type("_Inputs", (), {"tool_call": type("_ToolCall", (), {"id": "outer-call"})()})()
+
+    rail = PTCRail(profile="work", language="en")
+    rail.init(_Context.agent)
+    context = rail._build_execution_context(session=_Context.session, callback_context=_Context())
+
+    assert await context.executor("paid_search", {"query": "ptc"}) == {"ok": True}
+    assert observed == [True]
+    assert _NESTED_TOOL_CALL_KEY not in _Context.extra
+
+
+@pytest.mark.asyncio
+async def test_ptc_host_execution_keeps_nested_marker_until_all_sibling_calls_finish():
+    """Concurrent PTC sub-calls must not clear the shared marker early."""
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    started: list[int] = []
+
+    class _AbilityManager:
+        async def execute(self, ctx: Any, tool_call: Any, session: Any = None):
+            call_number = len(started) + 1
+            started.append(call_number)
+            assert ctx.extra[_NESTED_TOOL_CALL_KEY] is True
+            await (release_first if call_number == 1 else release_second).wait()
+            return [({"call": call_number}, object())]
+
+    class _Agent:
+        ability_manager = _AbilityManager()
+
+    class _Session:
+        session_id = "nested-marker-concurrency-session"
+
+    class _Context:
+        agent = _Agent()
+        session = _Session()
+        extra: dict[str, Any] = {}
+
+    rail = PTCRail(profile="work", language="en")
+    rail.init(_Context.agent)
+    context = rail._build_execution_context(session=_Context.session, callback_context=_Context())
+
+    first = asyncio.create_task(context.executor("paid_search", {"query": "first"}))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(context.executor("paid_search", {"query": "second"}))
+    await asyncio.sleep(0)
+
+    assert started == [1, 2]
+    release_first.set()
+    assert await first == {"call": 1}
+    assert _Context.extra[_NESTED_TOOL_CALL_KEY] is True
+
+    release_second.set()
+    assert await second == {"call": 2}
+    assert _NESTED_TOOL_CALL_KEY not in _Context.extra
 
 
 @pytest.mark.asyncio

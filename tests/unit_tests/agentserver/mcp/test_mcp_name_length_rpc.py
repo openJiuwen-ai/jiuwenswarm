@@ -146,7 +146,7 @@ def test_tui_add_251_byte_disabled_connector_then_web_show_and_delete(
     assert show_resp.ok is True
     assert show_resp.payload["type"] == "detail"
     assert show_resp.payload["item"]["name"] == name
-    assert show_resp.payload["item"]["source"] == "customize"
+    assert show_resp.payload["item"]["source"] == "local"
 
     del_resp = _call(
         "_handle_mcp_delete_custom",
@@ -226,7 +226,7 @@ def test_show_returns_detail_for_valid_251_byte_package_directory(
     assert resp.ok is True
     assert resp.payload["type"] == "detail"
     assert resp.payload["item"]["name"] == pkg_name
-    assert resp.payload["item"]["source"] == "built_in"
+    assert resp.payload["item"]["source"] == "builtin"
 
 
 def test_show_returns_detail_for_valid_251_byte_hub_asset_id(

@@ -13,6 +13,19 @@ export function isRunningTaskStatus(status: TeamTask['status']): boolean {
   return status === 'planning' || status === 'in_progress' || status === 'in_review';
 }
 
+/** Runtime activity controls animation; stopping a member does not cancel its tasks. */
+export function withMemberExecutionState(
+  tasks: TeamTask[],
+  members: { member_id: string; execution_status?: string | null }[],
+): TeamTask[] {
+  const inactive = new Set(members.filter(member =>
+    ['idle', 'cancelled', 'completed', 'failed', 'interrupted', 'stopped', 'timed_out'].includes((member.execution_status ?? '').toLowerCase()),
+  ).map(member => member.member_id));
+  return tasks.map(task => !task.workflow_run_id && !task.task_id.startsWith('application:') &&
+    (task.status === 'planning' || task.status === 'in_progress') && !task.progress_frozen && inactive.has(task.assignee ?? '')
+    ? { ...task, progress_frozen: true } : task);
+}
+
 export function getTaskEstimateLimit(task: TeamTask): number {
   if (task.workflow_run_id) return 0;
   if (isRunningTaskStatus(task.status)) return 0.9;
@@ -121,7 +134,7 @@ export function getExecutionProgress(
 
 export function hasRunningTask(tasks: TeamTask[], runs: WorkflowRun[], sessionActive: boolean): boolean {
   return tasks.some((task) => {
-    if (!isRunningTaskStatus(task.status)) return false;
+    if (!isRunningTaskStatus(task.status) || task.progress_frozen) return false;
     if (!task.workflow_run_id) return task.task_id.startsWith('application:') || sessionActive;
     const run = runs.find((item) => item.id === task.workflow_run_id);
     const phase = workflowPhaseForTask(task, runs)?.phase;

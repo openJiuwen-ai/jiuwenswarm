@@ -443,7 +443,16 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
                     template_id=existing_binding.template_id,
                 )
             except TeamQuotaExceeded as exc:
-                raise TeamBindingStoreError(team_quota_user_message(exc), code="QUOTA_EXCEEDED") from exc
+                from jiuwenswarm.enterprise.config.preferred_language import (
+                    resolve_team_notice_language,
+                )
+
+                raise TeamBindingStoreError(
+                    team_quota_user_message(
+                        exc, language=resolve_team_notice_language(request)
+                    ),
+                    code="QUOTA_EXCEEDED",
+                ) from exc
             binding = binding_store.bind_session(
                 team_name=team_name,
                 session_id=session_id,
@@ -593,6 +602,7 @@ async def resolve_team_snapshot(
     requested_team_name: str,
     channel_id: str,
     get_session_metadata_fn: Callable[[str], dict[str, Any] | None] | None = None,
+    message_ids: Any = None,
 ) -> tuple[dict[str, Any] | None, str, bool | None]:
     """Resolve one ``team.snapshot`` board for every transport entry point.
 
@@ -736,6 +746,15 @@ async def resolve_team_snapshot(
             snapshot = {**snapshot, "members": db_members}
             source = "live+db"
 
+    if snapshot is not None and isinstance(message_ids, list):
+        ids = list(dict.fromkeys(value for value in message_ids if isinstance(value, str) and value))[:100]
+        try:
+            snapshot["message_deliveries"] = await TeamMonitorHandler.get_message_delivery_states(
+                session_id, str(snapshot.get("team_id") or snapshot_team_name), ids,
+            ) if ids else []
+        except Exception:
+            logger.warning("[TeamSnapshot] delivery metadata unavailable for %s", session_id, exc_info=True)
+
     return snapshot, source, runtime_available
 
 
@@ -753,6 +772,7 @@ async def handle_team_snapshot(ctx: RequestContext) -> None:
         session_id=session_id,
         requested_team_name=requested_team_name,
         channel_id=channel_id,
+        message_ids=params.get("message_ids"),
     )
 
     # A replacement worker can read the old DB's busy/running rows without

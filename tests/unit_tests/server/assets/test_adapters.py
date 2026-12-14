@@ -257,7 +257,7 @@ def test_template_locate_missing_is_not_found(template_adapter):
 
 def test_template_import_roundtrip(tmp_path, template_adapter):
     pkg = _build_template_package(
-        tmp_path / "pkg", "expert.new", mcps=[{"connector": "demo-crm"}]
+        tmp_path / "expert.new", "expert.new", mcps=[{"connector": "demo-crm"}]
     )
     outcome = template_adapter.import_package(pkg)
     assert outcome.asset_id == "expert.new"
@@ -275,7 +275,7 @@ def test_template_import_roundtrip(tmp_path, template_adapter):
 
 
 def test_template_import_existing_readme_is_kept(tmp_path, template_adapter):
-    pkg = _build_template_package(tmp_path / "pkg", "expert.doc")
+    pkg = _build_template_package(tmp_path / "expert.doc", "expert.doc")
     (pkg / "README.md").write_text("# 自带说明\n", encoding="utf-8")
     template_adapter.import_package(pkg)
     installed = package_manager.get_local_root("agent_templates") / "expert.doc"
@@ -314,12 +314,16 @@ def test_template_export_keeps_existing_readme(template_adapter):
 def test_template_import_conflicts(tmp_path, template_adapter):
     _seed_template("expert.dup")
     with pytest.raises(AssetError) as excinfo:
-        template_adapter.import_package(_build_template_package(tmp_path / "p1", "expert.dup"))
+        template_adapter.import_package(
+            _build_template_package(tmp_path / "expert.dup", "expert.dup")
+        )
     assert excinfo.value.code == AssetErrorCode.ALREADY_EXISTS
 
     _seed_template("expert.bi", built_in=True)
     with pytest.raises(AssetError) as excinfo:
-        template_adapter.import_package(_build_template_package(tmp_path / "p2", "expert.bi"))
+        template_adapter.import_package(
+            _build_template_package(tmp_path / "expert.bi", "expert.bi")
+        )
     assert excinfo.value.code == AssetErrorCode.BUILTIN_READ_ONLY
 
 
@@ -440,11 +444,11 @@ def test_service_export_import_roundtrip_template(workspace, isolated_registry, 
     """编排层全链路：导出打包 → 上传暂存 → 嗅探导入。"""
     captured: dict = {}
 
-    def fake_download_info(file_path, file_name, **kwargs):
-        captured.update(file_path=file_path, file_name=file_name)
+    def fake_issue(zip_path, filename, **kwargs):
+        captured.update(file_path=zip_path, file_name=filename)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_issue)
     _seed_template("expert.rt")
 
     # 注册表被隔离清空后显式装配真实适配器（生产路径为 service 模块

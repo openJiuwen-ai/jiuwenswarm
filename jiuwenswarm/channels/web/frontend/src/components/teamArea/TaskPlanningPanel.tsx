@@ -1,3 +1,4 @@
+import { ApplicationFailureNotice } from '../../applicationPlugins/ApplicationFailureNotice';
 import { sortTasksNewestFirst } from '../../features/teamTaskOrder';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -699,7 +700,7 @@ function BoardTaskCard({
         >
           {title}
         </h3>
-        {content ? (
+        {task.failure ? <ApplicationFailureNotice failure={task.failure} /> : content ? (
           <p
             className="mt-2 line-clamp-2 text-sm leading-5 text-text-muted"
             title={content}

@@ -119,6 +119,18 @@ def test_member_runtime_prompt_rail_binds_request_identity(mode: str) -> None:
     assert rail._mode == mode
 
 
+def test_code_member_runtime_prompt_uses_own_workspace_without_project(tmp_path: Path) -> None:
+    context = SwarmBuildContext(
+        mode="code.team", workspace=SimpleNamespace(root_path=str(tmp_path)),
+    )
+
+    rail = code_rails.build_code_runtime_prompt({}, context)
+
+    assert rail._cwd == str(tmp_path)
+    assert rail._workspace_dir == str(tmp_path)
+    assert rail._project_dir is None
+
+
 def test_team_heartbeat_provider_mounts_new_job_rail_once() -> None:
     service = object()
     context = SwarmBuildContext(
@@ -2325,7 +2337,8 @@ def test_symphony_toolkit_is_leader_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
     class FakeSymphonyToolkit:
         @staticmethod
-        def get_tools(config_base):
+        def get_tools(config_base, *, team_mode: bool = False):
+            assert team_mode is True
             seen_configs.append(config_base)
             return [fake_tool] if config_base["symphony"]["enabled"] else []
 
@@ -3097,6 +3110,26 @@ def test_code_runtime_prompt_provider_carries_project_dir(tmp_path: Path) -> Non
     assert getattr(rail, "_cwd") == str(project_dir)
     assert getattr(rail, "_mode") == "code.team"
     assert getattr(rail, "_session_id") == "sess-code-team-runtime"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+@pytest.mark.parametrize("has_additional", [False, True])
+def test_web_code_team_renders_session_roots(tmp_path: Path, role: str, has_additional: bool) -> None:
+    from xml.etree import ElementTree
+
+    register_swarm_providers()
+    primary = str(tmp_path / "primary")
+    additional = [str(tmp_path / "reference")] if has_additional else []
+    ctx = SwarmBuildContext(
+        mode="team.code.normal", role=role, channel="web", project_dir=primary,
+        trusted_dirs=additional, session_id="web-code-roots",
+    )
+    rail = RailSpec(type=registry.CODE_RUNTIME_PROMPT).build(language="en", context=ctx)
+
+    assert rail._has_web_project_roots()
+    env = ElementTree.fromstring(rail._workspace_environment(primary))
+    assert env.findtext("cwd") == primary
+    assert [node.text for node in env.findall("filesystem/workspace_roots/root")] == [primary, *additional]
 
 
 def test_team_plan_approval_provider_builds_only_for_leader() -> None:

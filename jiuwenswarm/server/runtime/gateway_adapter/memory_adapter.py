@@ -47,7 +47,18 @@ class MemoryAdapter(GatewayAdapter):
         workspace = str(get_agent_workspace_dir())
         method = request.req_method
         try:
-            result = await self._dispatch(method, workspace, dict(params))
+            from jiuwenswarm.common.config import get_config
+            from jiuwenswarm.common.memory_config import get_builtin_memory_provider
+            if get_builtin_memory_provider(get_config()) == "jiuwen":
+                from jiuwenswarm.agents.harness.common.memory.document_rpc import (
+                    handle_document_memory,
+                )
+                result = await handle_document_memory(
+                    str(method.value if isinstance(method, ReqMethod) else method), workspace,
+                    {**params, "session_id": request.session_id or params.get("session_id", "")},
+                )
+            else:
+                result = await self._dispatch(method, workspace, dict(params))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MemoryAdapter] %s failed: %s", method, exc)
             return build_error_response(request, str(exc), code="INTERNAL_ERROR")

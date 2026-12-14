@@ -27,11 +27,10 @@ import { useChatStore } from '../../stores';
 import type { SkillApprovalAction, SkillApprovalCardPayload } from '../../types';
 import {
   buildSkillSourceDisplayNameMap,
-  buildSkillSourceTypeMap,
+  normalizeSkillSourceType,
   resolveSkillSourceDisplayName,
   resolveSkillTrustBadge,
   type SkillSourceDisplayNames,
-  type SkillSourceTypes,
 } from './skillApprovalPresentation';
 
 interface SkillApprovalCardProps {
@@ -51,7 +50,7 @@ const ACTION_WIRE_LABELS: Record<SkillApprovalAction, string> = {
 };
 
 const sourceDisplayNameRequests = new Map<string, Promise<SkillSourceDisplayNames>>();
-const sourceTypeRequests = new Map<string, Promise<SkillSourceTypes>>();
+const sourceTypeRequests = new Map<string, Promise<string | undefined>>();
 
 function fetchSkillSourceDisplayNames(sessionId: string): Promise<SkillSourceDisplayNames> {
   const cached = sourceDisplayNameRequests.get(sessionId);
@@ -70,23 +69,29 @@ function fetchSkillSourceDisplayNames(sessionId: string): Promise<SkillSourceDis
   return request;
 }
 
-function fetchSkillSourceTypes(sessionId: string): Promise<SkillSourceTypes> {
-  const inflight = sourceTypeRequests.get(sessionId);
+function fetchSkillSourceType(sessionId: string, skillName: string): Promise<string | undefined> {
+  const key = JSON.stringify([sessionId, skillName]);
+  const inflight = sourceTypeRequests.get(key);
   if (inflight) return inflight;
 
   const request = (async () => {
-    try {
-      const response = await webRequest<{
-        skills?: Array<{ name?: unknown; skill_name?: unknown; source_type?: unknown }>;
-      }>('skills.enterprise.list', { session_id: sessionId });
-      return buildSkillSourceTypeMap(response.skills);
-    } catch {
-      return new Map<string, string>();
-    } finally {
-      sourceTypeRequests.delete(sessionId);
-    }
-  })();
-  sourceTypeRequests.set(sessionId, request);
+    const detail = await webRequest<{ source_type?: unknown }>('skills.get', {
+      name: skillName,
+      session_id: sessionId,
+    }).catch(() => undefined);
+    const sourceType = normalizeSkillSourceType(detail?.source_type);
+    if (sourceType) return sourceType;
+
+    // Match the skill panel's fallback by name when the detail has no usable source type.
+    const list = await webRequest<{ skills?: Array<{ name: string; source_type?: unknown }> }>(
+      'skills.list',
+      { session_id: sessionId },
+    ).catch(() => undefined);
+    const skills = list?.skills;
+    const listed = Array.isArray(skills) ? skills.find(skill => skill?.name === skillName) : undefined;
+    return normalizeSkillSourceType(listed?.source_type);
+  })().finally(() => sourceTypeRequests.delete(key));
+  sourceTypeRequests.set(key, request);
   return request;
 }
 
@@ -127,13 +132,14 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
   const activeSessionId = useChatStore(s => s.activeSessionId);
   const pendingQuestion = useChatStore(s => s.runtimes[activeSessionId ?? '']?.pendingQuestions[0] ?? null);
   const approvalSkillName = card?.skill_name.trim() ?? '';
+  const enterprise = isEnterprise();
   const [submitted, setSubmitted] = useState(false);
   const [sourceDisplayName, setSourceDisplayName] = useState(card?.source ?? '');
   const [sourceTypeLookup, setSourceTypeLookup] = useState<{
+    sessionId: string;
     skillName: string;
     sourceType?: string;
-    complete: boolean;
-  }>({ skillName: '', complete: false });
+  }>();
 
   useEffect(() => {
     const sourceId = card?.source.trim() ?? '';
@@ -150,27 +156,24 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
   }, [activeSessionId, card?.source, card?.trust]);
 
   useEffect(() => {
-    const skillName = approvalSkillName;
-    setSourceTypeLookup({ skillName, complete: false });
-    if (!isEnterprise() || !skillName || !activeSessionId || card?.trust !== 'builtin') {
-      setSourceTypeLookup({ skillName, complete: true });
+    if (!enterprise || !approvalSkillName || !activeSessionId || card?.trust !== 'builtin') {
       return undefined;
     }
 
     let active = true;
-    void fetchSkillSourceTypes(activeSessionId).then(sourceTypes => {
+    void fetchSkillSourceType(activeSessionId, approvalSkillName).then(sourceType => {
       if (active) {
         setSourceTypeLookup({
-          skillName,
-          sourceType: sourceTypes.get(skillName),
-          complete: true,
+          sessionId: activeSessionId,
+          skillName: approvalSkillName,
+          sourceType,
         });
       }
     });
     return () => {
       active = false;
     };
-  }, [activeSessionId, approvalSkillName, card?.trust]);
+  }, [activeSessionId, approvalSkillName, card?.trust, enterprise]);
 
   const question = pendingQuestion?.questions[0];
   const availableActions = useMemo((): SkillApprovalAction[] => {
@@ -205,12 +208,10 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
     return null;
   }
 
-  const sourceTypeResolved =
-    !isEnterprise() ||
-    (sourceTypeLookup.skillName === approvalSkillName && sourceTypeLookup.complete);
-  const trustBadge = sourceTypeResolved
-    ? resolveSkillTrustBadge(card?.trust, sourceTypeLookup.sourceType)
-    : null;
+  const sourceType = sourceTypeLookup?.sessionId === activeSessionId && sourceTypeLookup?.skillName === approvalSkillName
+    ? sourceTypeLookup.sourceType
+    : undefined;
+  const trustBadge = resolveSkillTrustBadge(card?.trust, enterprise ? sourceType : 'builtin');
   const versionLabel = card?.version || t('chatUi.skillApproval.versionLocal');
   const cachedDecisionLabel = card?.cached_decision === 'session' ? t('chatUi.skillApproval.cachedSession') : t('chatUi.skillApproval.cachedLocal');
 
@@ -270,6 +271,7 @@ export function SkillApprovalCard({ onSubmit, card }: SkillApprovalCardProps) {
           </span>
           {card && trustBadge && (
             <span
+              data-testid="chat-panel-skill-approval-trust-badge"
               className="text-[10px] px-1.5 py-0.5 rounded"
               style={{
                 color: 'var(--color-feedback-success)',

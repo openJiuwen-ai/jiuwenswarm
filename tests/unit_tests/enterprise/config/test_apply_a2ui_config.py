@@ -40,6 +40,10 @@ def test_resolve_a2ui_config_row() -> None:
         "a2ui_enabled": True,
     }
     assert resolve_a2ui_config_row(_enterprise(a2ui=[disabled])) is None
+    # 单值槽位：多行只认第 0 行；第 0 行停用不往后找
+    second = {"template_id": "a2ui-2", "enabled": True, "a2ui_enabled": False}
+    assert resolve_a2ui_config_row(_enterprise(a2ui=[row, second])) == row
+    assert resolve_a2ui_config_row(_enterprise(a2ui=[disabled, second])) is None
 
 
 def test_apply_row_overrides_yaml_enabled_true() -> None:

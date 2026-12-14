@@ -39,7 +39,6 @@ try {
     vite.ssrLoadModule('/src/multi-session/state/conversationModelSelection.ts'),
     vite.ssrLoadModule('/src/multi-session/state/newConversationLifecycle.ts'),
     vite.ssrLoadModule('/src/features/settings/modules/models/modelGroupAdapters.ts'),
-    vite.ssrLoadModule('/src/features/multiModelCollaboration/featureConfig.ts'),
     vite.ssrLoadModule('/src/features/settings/modules/models/ModelGroupDialog.tsx'),
     vite.ssrLoadModule('/src/features/settings/services/SettingsServicesProvider'),
     vite.ssrLoadModule('/src/stores/teamSelectorStore.ts'),
@@ -72,7 +71,7 @@ const [
   { useChatStore },
   { default: CronPanel },
   { webClient },
-  { buildConversationModelPayload, isConversationModelGroupBlocked },
+  { buildConversationModelPayload },
   { registerCreatedConversation, resetNewConversationRuntime, forgetCreatedConversation },
   {
     buildModelGroupUpsertPayload,
@@ -82,7 +81,6 @@ const [
     isFreeModelEntry,
     getGroupCandidateModels,
   },
-  { setMultiModelCollaborationEnabled, isMultiModelCollaborationEnabled },
   { ModelGroupDialog },
   { SettingsServicesProvider },
   { useTeamSelectorStore },
@@ -169,8 +167,6 @@ async function withFixture(run, language = 'en') {
   const previousChat = useChatStore.getState();
   const previousAuth = useAuthStore.getState();
   const previousWorkspace = useWorkspaceStore.getState();
-  const previousCollaboration = isMultiModelCollaborationEnabled();
-  setMultiModelCollaborationEnabled(false);
   // 预置成「状态已查过、活动没开」：否则组件挂载时会真的去查登录状态，测试环境里
   // 没有后端，查询失败会起一条最长 60 秒的退避重试，整个测试文件被拖到一分半钟。
   // 需要活动开着的用例在 run 里自己改。
@@ -210,7 +206,6 @@ async function withFixture(run, language = 'en') {
     useChatStore.setState(previousChat, true);
     useAuthStore.setState(previousAuth, true);
     useWorkspaceStore.setState(previousWorkspace, true);
-    setMultiModelCollaborationEnabled(previousCollaboration);
     for (const [name, descriptor] of previousGlobals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];
@@ -246,16 +241,104 @@ test('enterprise chat model can switch among defaults but cannot add models', as
   });
 });
 
-test('Team conversations keep model-group selection enabled', () => {
-  const selectorSource = readFileSync(
-    new URL('../src/components/ChatPanel/ChatModelSelector.tsx', import.meta.url),
-    'utf8',
-  );
-  assert.doesNotMatch(selectorSource, /mode\s*!==\s*['"]team['"]/);
-  assert.doesNotMatch(selectorSource, /next\.type\s*===\s*['"]model_group['"]\)\s*return/);
-  assert.match(selectorSource, /includeModelGroups/);
-  assert.match(selectorSource, /model_selection:\s*next/);
+for (const fresh of [true, false]) {
+  for (const language of ['zh', 'en']) {
+    test(`Team ${fresh ? 'draft' : 'existing'} selects a model group and shows its name in ${language}`, async (t) => {
+      const persisted = [];
+      t.mock.method(webClient, 'request', async (method, params) => {
+        assert.equal(method, 'session.selection.set');
+        persisted.push(params);
+        return { success: true };
+      });
+      await withFixture(async ({ mount, click, byId }) => {
+        setupStableCatalog();
+        const targetId = fresh ? 'new' : sessionId;
+        const selection = { type: 'model_group', id: 'mgp-stable' };
+        if (fresh) {
+          resetNewConversationRuntime({
+            mode: 'team', selectedModelName: null, selectedModelSelection: { type: 'model', id: 'mdl-a' },
+          });
+          // Keep another chat active to verify that the selector uses its bound draft.
+          useChatStore.getState().setActiveSessionId(sessionId);
+        } else {
+          useSessionStore.getState().setMode(targetId, 'team');
+        }
+        await mount(createElement(ChatModelSelector, { sessionId: targetId }));
+        assert.equal(useSessionStore.getState().getRuntime(targetId).mode, 'team');
+        await click(byId('chat-panel-model-selector-trigger'));
+        const sections = [...byId('chat-panel-model-selector-menu')
+          .querySelectorAll('[data-testid="chat-panel-model-selector-section-header"]')]
+          .map((section) => section.dataset.variant);
+        assert.deepEqual(sections, ['configured', 'configuredGroups']);
+        await click(byId('chat-panel-model-selector-group-option'));
+        assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
+        assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(targetId), { model_selection: selection });
+        assert.deepEqual(persisted, fresh ? [] : [{ session_id: targetId, model_selection: selection }]);
+
+        if (fresh) {
+          assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection,
+            { type: 'model', id: 'mdl-a' });
+          const created = registerCreatedConversation('team-group-created', {
+            mode: 'team', selectedModelName: null,
+            selectedModelSelection: useSessionStore.getState().getRuntime(targetId).selectedModelSelection,
+          });
+          try {
+            assert.deepEqual(created.model_selection, selection);
+            assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(created.session_id),
+              { model_selection: selection });
+          } finally {
+            forgetCreatedConversation(created.session_id);
+          }
+        }
+      }, language);
+    });
+  }
+}
+
+test('Team restores a pinned model-group member and persists switching back to the whole group', async (t) => {
+  const persisted = [];
+  t.mock.method(webClient, 'request', async (method, params) => {
+    assert.equal(method, 'session.selection.set');
+    persisted.push(params);
+    return { success: true };
+  });
+  await withFixture(async ({ mount, click, byId }) => {
+    setupStableCatalog();
+    const selection = { type: 'model_group', id: 'mgp-stable', route_id: 'rte-b' };
+    const metadata = {
+      session_id: sessionId, title: 'Restored Team', mode: 'team', model_selection: selection,
+      status: 'active', message_count: 1, created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z',
+    };
+    useSessionStore.getState().removeRuntime(sessionId);
+    useSessionStore.getState().setCurrentSession(metadata);
+    await mount(createElement(ChatModelSelector, { includeModelGroups: true }));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group / Secondary connection');
+    assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), { model_selection: selection });
+    await mount();
+    await mount(createElement(ChatModelSelector, { includeModelGroups: true }));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group / Secondary connection');
+    assert.deepEqual(persisted, []);
+    await click(byId('chat-panel-model-selector-trigger'));
+    await click(byId('chat-panel-model-selector-group-option'));
+    assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
+    assert.deepEqual(persisted, [{
+      session_id: sessionId, model_selection: { type: 'model_group', id: 'mgp-stable' },
+    }]);
+  });
 });
+
+for (const props of [{ includeModelGroups: false }, { allowModelGroups: false, includeModelGroups: true }]) {
+  test(`Team honors the caller's model-group restriction ${JSON.stringify(props)}`, async () => {
+    await withFixture(async ({ mount, click, byId }) => {
+      setupStableCatalog();
+      useSessionStore.getState().setMode(sessionId, 'team');
+      await mount(createElement(ChatModelSelector, props));
+      await click(byId('chat-panel-model-selector-trigger'));
+      assert.equal(byId('chat-panel-model-selector-group-option'), null);
+      assert.ok(byId('chat-panel-model-selector-option'));
+    });
+  });
+}
 
 test('chat and scheduled tasks share the ordinary model catalog', async () => {
   await withFixture(async ({ mount, click, byId }) => {
@@ -329,6 +412,71 @@ test('限时免费模型：活动没在跑时，这一栏整个不出现', async
       ['Configured Models'],
     );
     assert.equal(byId('chat-panel-model-selector-free-cta'), null);
+  });
+});
+
+// 免费模型与自配付费模型同名：后端把免费的那条下发成 `<name>#login`，alias 保留原名。
+const sameNameCatalog = [
+  { model_id: 'mdl-paid', model_name: 'glm-5.3', alias: '', is_default: true },
+  { model_name: 'glm-5.3#login', alias: 'glm-5.3', is_free: true, source: 'huawei-maas-login' },
+];
+
+test('a free model sharing a configured model name is listed, selected and sent on its own', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    useSessionStore.getState().setAvailableModels(sameNameCatalog, 'glm-5.3');
+    useSessionStore.getState().setSelectedModelName(sessionId, 'glm-5.3');
+    await mount(createElement(ChatModelSelector));
+    const options = async () => {
+      await click(byId('chat-panel-model-selector-trigger'));
+      return [...byId('chat-panel-model-selector-menu').querySelectorAll('[role="menuitemradio"]')];
+    };
+    const checked = (items) => items.map((node) => node.getAttribute('aria-checked'));
+
+    let items = await options();
+    assert.deepEqual(items.map((node) => node.textContent), ['glm-5.3', 'glm-5.3']);
+    assert.deepEqual(checked(items), ['false', 'true']);
+
+    await click(items[0]);
+    assert.deepEqual(useSessionStore.getState().getModelSelectionPayload(sessionId), { model_name: 'glm-5.3#login' });
+    assert.doesNotMatch(byId('chat-panel-model-selector-trigger').textContent, /#login/);
+
+    items = await options();
+    assert.deepEqual(checked(items), ['true', 'false']);
+    await click(items[1]);
+    assert.deepEqual(useSessionStore.getState().getModelSelectionPayload(sessionId), {
+      model_selection: { type: 'model', id: 'mdl-paid' },
+    });
+  });
+});
+
+test('a scheduled task keeps its free model while a same-named configured model comes and goes', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const submitted = [];
+    const drawer = () => cronDrawer({
+      initial: { ...initialForm, modelName: 'glm-5.3#login' },
+      onSubmit: (value) => submitted.push(value),
+    });
+    const submit = async () => {
+      await click(byId('cron-drawer-submit-btn'));
+      return submitted.at(-1);
+    };
+    await act(async () => useSessionStore.getState().setAvailableModels(sameNameCatalog, 'glm-5.3'));
+    await mount(drawer());
+    assert.equal(byId('cron-drawer-model-unavailable-hint'), null);
+    assert.equal((await submit()).modelName, 'glm-5.3#login');
+
+    // 自配的同名模型删掉后免费条目变回裸名，任务仍指向它，且按当前选择名提交。
+    const free = { model_name: 'glm-5.3', is_free: true, source: 'huawei-maas-login' };
+    await act(async () => useSessionStore.getState().setAvailableModels([free], null));
+    assert.equal(byId('cron-drawer-model-unavailable-hint'), null);
+    assert.equal((await submit()).modelName, 'glm-5.3');
+
+    // 登录失效、只剩自配模型时提示不可用，不能换成付费的那条。
+    await act(async () => useSessionStore.getState().setAvailableModels([sameNameCatalog[0]], 'glm-5.3'));
+    const hint = byId('cron-drawer-model-unavailable-hint');
+    assert.match(hint.textContent, /glm-5\.3/);
+    assert.doesNotMatch(hint.textContent, /#login/);
+    assert.equal((await submit()).modelName, 'glm-5.3#login');
   });
 });
 
@@ -930,8 +1078,11 @@ function setupStableCatalog() {
   state.setSelectedModelSelection(sessionId, { type: 'model', id: 'mdl-a' });
 }
 
-for (const mode of ['agent', 'agent.work.normal', 'agent.code.normal', 'agent.work.plan', 'agent.code.plan']) {
-  test(`${mode} exposes shared model groups only when collaboration is enabled`, async (t) => {
+for (const mode of [
+  'agent', 'code', 'code.plan', 'agent.work.normal', 'agent.code.normal', 'agent.work.plan', 'agent.code.plan',
+  'team.work.normal', 'team.code.normal', 'team.work.plan', 'team.code.plan',
+]) {
+  test(`${mode} exposes shared model groups by default`, async (t) => {
     const persisted = [];
     t.mock.method(webClient, 'request', async (method, params) => {
       assert.equal(method, 'session.selection.set');
@@ -943,11 +1094,7 @@ for (const mode of ['agent', 'agent.work.normal', 'agent.code.normal', 'agent.wo
       useSessionStore.getState().setMode(sessionId, mode);
       await mount(createElement(ChatModelSelector));
       await click(byId('chat-panel-model-selector-trigger'));
-      assert.equal(byId('chat-panel-model-selector-group-option'), null);
       assert.equal(byId('chat-panel-model-selector-moa-option'), null);
-      await click(document.body);
-      await act(async () => setMultiModelCollaborationEnabled(true));
-      await click(byId('chat-panel-model-selector-trigger'));
       await click(byId('chat-panel-model-selector-group-option'));
       assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
       assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
@@ -959,41 +1106,12 @@ for (const mode of ['agent', 'agent.work.normal', 'agent.code.normal', 'agent.wo
       assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(sessionId), {
         model_selection: { type: 'model', id: 'mdl-a' },
       });
-      assert.equal(isMultiModelCollaborationEnabled(), true);
     });
   });
 }
 
-for (const language of ['zh', 'en']) {
-  test(`${language}: disabling collaboration preserves group and picker label without an extra warning`, async () => {
-    await withFixture(async ({ mount, click, byId }) => {
-      setupStableCatalog();
-      useSessionStore.getState().setSelectedModelSelection(sessionId, { type: 'model_group', id: 'mgp-stable' });
-      setMultiModelCollaborationEnabled(true);
-      await mount(createElement(ChatModelSelector));
-      await act(async () => setMultiModelCollaborationEnabled(false));
-      assert.equal(
-        byId('chat-panel-model-selector-label').textContent,
-        language === 'zh' ? '请选择普通模型' : 'Select an individual model',
-      );
-      assert.equal(byId('chat-panel-model-selector-group-disabled'), null);
-      assert.equal(document.querySelector('[role="status"]'), null);
-      assert.doesNotMatch(document.body.textContent, /多模型协同已关闭|Multi-model collaboration is off/);
-      await click(byId('chat-panel-model-selector-trigger'));
-      assert.equal(byId('chat-panel-model-selector-group-option'), null);
-      assert.equal(document.querySelector('[aria-checked="true"]'), null, 'no fallback model is selected');
-      assert.deepEqual(useSessionStore.getState().getRuntime(sessionId).selectedModelSelection, {
-        type: 'model_group',
-        id: 'mgp-stable',
-      });
-      await act(async () => setMultiModelCollaborationEnabled(true));
-      assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
-    }, language);
-  });
-}
-
 for (const source of ['current', 'list']) {
-  test(`scheduled ${source} metadata hides groups while ordinary team sessions retain groups`, async () => {
+  test(`scheduled ${source} metadata hides groups while ordinary single-agent sessions offer them`, async () => {
     await withFixture(async ({ mount, click, byId }) => {
       setupStableCatalog();
       const session = { session_id: sessionId, title: 'Scheduled', mode: 'agent', cron_id: 'job',
@@ -1005,7 +1123,7 @@ for (const source of ['current', 'list']) {
       assert.equal(byId('chat-panel-model-selector-group-option'), null);
       assert.equal(byId('chat-panel-model-selector-moa-option'), null);
       await click(document.body);
-      await act(async () => useSessionStore.getState().setCurrentSession({ ...session, mode: 'team', cron_id: null }));
+      await act(async () => useSessionStore.getState().setCurrentSession({ ...session, cron_id: null }));
       await mount(createElement(ChatModelSelector));
       await click(byId('chat-panel-model-selector-trigger'));
       assert.ok(byId('chat-panel-model-selector-group-option'));
@@ -1016,7 +1134,6 @@ for (const source of ['current', 'list']) {
 test('a running task locks the picker', async () => {
   await withFixture(async ({ mount, click, byId }) => {
     setupStableCatalog();
-    setMultiModelCollaborationEnabled(true);
     await mount(createElement(ChatModelSelector, { disabled: true }));
     assert.equal(byId('chat-panel-model-selector-trigger').disabled, true);
     await click(byId('chat-panel-model-selector-trigger'));
@@ -1027,7 +1144,6 @@ test('a running task locks the picker', async () => {
 test('collaboration menu supports keyboard navigation and Escape restores focus', async () => {
   await withFixture(async ({ dom, mount, click, byId }) => {
     setupStableCatalog();
-    setMultiModelCollaborationEnabled(true);
     await mount(createElement(ChatModelSelector));
     await click(byId('chat-panel-model-selector-trigger'));
     const group = byId('chat-panel-model-selector-group-option');
@@ -1047,7 +1163,6 @@ for (const mode of ['agent', 'team']) {
     await withFixture(async ({ mount, click, byId }) => {
       useSessionStore.getState().setAvailableModelGroups([]);
       useSessionStore.getState().setMode(sessionId, mode);
-      setMultiModelCollaborationEnabled(true);
       await mount(createElement(ChatModelSelector));
       assert.equal(byId('chat-panel-model-selector-create-group'), null);
       assert.equal(byId('chat-panel-model-selector-trigger').textContent, 'Configured A');
@@ -1072,7 +1187,6 @@ test('stable choices survive draft, creation, metadata restore and fork without 
     useSessionStore.getState().setSelectedModelSelection('group-fork', { type: 'model', id: 'mdl-b' });
     assert.deepEqual(useSessionStore.getState().getOutgoingModelParams('group-fork'), { model_selection: { type: 'model', id: 'mdl-b' } });
     assert.deepEqual(useSessionStore.getState().getOutgoingModelParams(created.session_id), { model_selection: selection });
-    assert.equal(isMultiModelCollaborationEnabled(), false);
     assert.equal('moaEnabled' in useSessionStore.getState().getRuntime(created.session_id), false);
     forgetCreatedConversation(created.session_id);
   });
@@ -1082,7 +1196,6 @@ test('legacy moa metadata never enables collaboration or selects a group', async
   await withFixture(async () => {
     const created = registerCreatedConversation('legacy-moa', { mode: 'agent', selectedModelName: 'configured-b' });
     useSessionStore.getState().setCurrentSession({ ...created, moa_enabled: true });
-    assert.equal(isMultiModelCollaborationEnabled(), false);
     assert.equal(useSessionStore.getState().getRuntime(created.session_id).selectedModelSelection?.type === 'model_group', false);
     assert.equal('moaEnabled' in useSessionStore.getState().getRuntime(created.session_id), false);
     forgetCreatedConversation(created.session_id);
@@ -1095,8 +1208,6 @@ test('stable model payloads contain no independent MoA state', () => {
       selectedModelSelection: { type: 'model_group', id: 'mgp-stable' } }), { model_selection: { type: 'model_group', id: 'mgp-stable' } });
     assert.deepEqual(buildConversationModelPayload({ mode, selectedModelName: 'ordinary-model' }), { model_name: 'ordinary-model' });
   }
-  assert.equal(isConversationModelGroupBlocked({ mode: 'agent', selectedModelSelection: { type: 'model_group', id: 'g' }, collaborationEnabled: false }), true);
-  assert.equal(isConversationModelGroupBlocked({ mode: 'agent', cronId: 'job', selectedModelSelection: { type: 'model_group', id: 'g' }, collaborationEnabled: false }), false);
 });
 
 test('upstream group edit retains stable route identities and order', () => {
@@ -1163,7 +1274,6 @@ for (const aliases of [true, false]) {
 test('single-agent collaboration displays the group default while retaining a legacy pinned DTO', async () => {
   await withFixture(async ({ mount, click, byId }) => {
     setupStableCatalog();
-    setMultiModelCollaborationEnabled(true);
     useSessionStore.getState().setSelectedModelSelection(sessionId, { type: 'model_group', id: 'mgp-stable', route_id: 'rte-b' });
     await mount(createElement(ChatModelSelector));
     assert.equal(byId('chat-panel-model-selector-label').textContent, 'Stable model group');
@@ -1208,7 +1318,6 @@ test('deleted model groups fall back to a default model instead of showing model
   });
   await withFixture(async ({ mount, byId }) => {
     setupStableCatalog();
-    setMultiModelCollaborationEnabled(true);
     useSessionStore.getState().setSelectedModelSelection(sessionId, { type: 'model_group', id: 'mgp-deleted' });
     await act(async () => useSessionStore.getState().setAvailableModelGroups([]));
     await mount(createElement(ChatModelSelector));

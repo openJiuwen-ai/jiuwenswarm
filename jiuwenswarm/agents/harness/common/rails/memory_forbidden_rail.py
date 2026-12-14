@@ -76,9 +76,18 @@ _MEMORY_FILE_NAMES = frozenset(
 
 _MEMORY_PATH_PARTS = frozenset({"memory", "coding_memory"})
 
-_DENIAL_MESSAGE = (
-    "[SENSITIVE_MEMORY_BLOCKED] 检测到敏感信息，已阻止写入记忆；请删除或脱敏后再保存。"
-)
+
+def _denial_message(language: object | None) -> str:
+    """Protocol code stays fixed; the sentence follows the rail language."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language, t, to_runtime_language
+
+    runtime = to_runtime_language(language) if language else None
+    if runtime is None:
+        runtime = resolved_runtime_language()
+    return (
+        "[SENSITIVE_MEMORY_BLOCKED] "
+        + t("tools.memory.sensitive_blocked", language=runtime)
+    )
 
 _PROMPT_SECTION_NAME = "sensitive_memory_policy"
 _PROMPT_PRIORITY = SystemPromptPriority.SENSITIVE_MEMORY_POLICY
@@ -236,15 +245,21 @@ class MemoryForbiddenRail(DeepAgentRail):
             for value in _new_content(tool_args)
         ):
             return
+        builder = getattr(
+            getattr(self, "_deep_agent", None) or getattr(ctx, "agent", None),
+            "system_prompt_builder",
+            None,
+        )
+        denial = _denial_message(getattr(builder, "language", None))
 
         logger.warning(
             "[MemoryForbiddenRail] blocked sensitive memory write: tool=%s",
             tool_name,
         )
-        self._reject_tool(ctx)
+        self._reject_tool(ctx, denial)
 
     @staticmethod
-    def _reject_tool(ctx: AgentCallbackContext) -> None:
+    def _reject_tool(ctx: AgentCallbackContext, denial: str) -> None:
         inputs = ctx.inputs
         tool_call = (
             inputs.get("tool_call")
@@ -254,12 +269,12 @@ class MemoryForbiddenRail(DeepAgentRail):
         tool_call_id = getattr(tool_call, "id", "") if tool_call else ""
         ctx.extra["_skip_tool"] = True
         if isinstance(inputs, dict):
-            inputs["tool_result"] = _DENIAL_MESSAGE
+            inputs["tool_result"] = denial
             inputs["tool_msg"] = ToolMessage(
-                content=_DENIAL_MESSAGE, tool_call_id=tool_call_id
+                content=denial, tool_call_id=tool_call_id
             )
         else:
-            inputs.tool_result = _DENIAL_MESSAGE
+            inputs.tool_result = denial
             inputs.tool_msg = ToolMessage(
-                content=_DENIAL_MESSAGE, tool_call_id=tool_call_id
+                content=denial, tool_call_id=tool_call_id
             )

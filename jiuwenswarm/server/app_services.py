@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from collections.abc import Awaitable, Callable
 from typing import Any
+
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +87,7 @@ class AppServices:
         self.plan_controller: Any = None
         # WebSocket 入口注册的用户业务适配器。HTTP 专用网址复用同一份。
         self.adapter_registry: Any = None
+        self.asset_publish: Callable[[AgentRequest, Any], Awaitable[AgentResponse]] | None = None
 
     def execution_runtime(self) -> Any:
         """拿出会话和对话共用的运行时。还没有，或 Agent 管理器换过了，就现造一个。"""
@@ -128,13 +132,14 @@ class AppServices:
         """按配置把能用的模型先装进缓存。"""
 
         from jiuwenswarm.common.config import get_available_models, get_config
+        from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
             build_model_from_entry,
         )
 
         config = get_config()
         for entry in get_available_models(config):
-            mcc = entry.get("model_client_config") or {}
+            mcc = apply_global_model_stream_timeouts(entry.get("model_client_config") or {}, config)
             model_name = mcc.get("model_name")
             if not model_name:
                 continue
@@ -149,6 +154,7 @@ class AppServices:
                 or react_config.get("model_client_config")
                 or {}
             )
+            mcc = apply_global_model_stream_timeouts(mcc, config)
             model_name = mcc.get("model_name") or react_config.get("model_name") or "gpt-4"
             if "model_name" not in mcc:
                 mcc["model_name"] = model_name
@@ -174,7 +180,7 @@ class AppServices:
             )
 
             for zent in get_zen_free_model_entries():
-                zmcc = zent.get("model_client_config") or {}
+                zmcc = apply_global_model_stream_timeouts(zent.get("model_client_config") or {}, config)
                 zname = zmcc.get("model_name", "")
                 if zname and zname not in self.model_cache:
                     self.model_cache[zname] = build_model_from_entry(
@@ -201,7 +207,7 @@ class AppServices:
                 ):
                     zen_default = get_zen_default_free_model_entry()
                     if zen_default is not None:
-                        zmcc = zen_default["model_client_config"]
+                        zmcc = apply_global_model_stream_timeouts(zen_default["model_client_config"], config)
                         zname = zmcc["model_name"]
                         self.model_cache[zname] = build_model_from_entry(
                             zmcc, zen_default.get("model_config_obj") or {}

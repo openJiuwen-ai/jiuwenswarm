@@ -36,11 +36,11 @@ test('chat.error 终态处理器收口思考段（防「思考中…」永久转
   assert.ok(setThinking >= 0 && close > setThinking, 'closeReasoning must follow setThinking(false)');
 });
 
-test('chat.final 兜底分支收口思考段（processing_status 丢帧时的唯一收尾信号）', () => {
+test('chat.final 结束展示段并收口思考段，不改变执行状态', () => {
   const block = handlerBlock('chat.final');
   assert.ok(
     block.includes('closeReasoning(sessionId, {'),
-    'chat.final fallback must close the reasoning segment when it was left open',
+    'chat.final must close the reasoning segment when it was left open',
   );
 });
 
@@ -52,19 +52,18 @@ test('harness.session_finished 终态处理器收口思考段', () => {
   );
 });
 
-test('chat.error 普通错误路径复位输入区 processing（防停止按钮卡在执行态）', () => {
+test('chat.error 只记录错误并收口展示，不修改会话忙碌位', () => {
   const block = handlerBlock('chat.error');
-  // GATEWAY_FORWARD_FAILED 特例分支早就复位 processing；这里钉住的是「走到错误
-  // 展示路径的普通错误」也必须复位——否则 processing_status(false) 丢帧时
-  // isProcessing 永不复位，发送按钮一直显示停止/执行态（点它只会再发中断）。
+  // 拆除阶段的新契约（D-20261207-1057 边界二 / F_20261207_1601）：chat.error 是
+  // 错误展示与思考段收口事件，不是执行终态。忙碌位只能由带 revision 的权威
+  // 状态帧与快照推进；旧代偿「错误路径本地灭灯」已删除，丢帧场景由恢复查询
+  // 返回的持久投影承接（webClientRuntimeAck 的版本化恢复用例覆盖）。
   assert.ok(
-    block.includes("setProcessing(sessionId, false)"),
-    'chat.error must reset processing on the ordinary error display path',
+    !block.includes('setProcessing(sessionId, false)'),
+    'chat.error must not reset the busy bit: only committed state frames and snapshots own it',
   );
-  // 复位必须带 chat.final 兜底同款守卫：团队模式不关（后端团队仍运行时抑制
-  // final，交给 team.completed），Goal 活跃不关（可能只是问答子轮失败）。
   assert.ok(
-    block.includes("?.mode !== 'team'") && block.includes('goalStillActive'),
-    'processing reset must carry the team-mode and goal-active guards (chat.final fallback parity)',
+    block.includes('closeReasoning(sessionId, {'),
+    'chat.error must still close the reasoning segment on the ordinary error display path',
   );
 });

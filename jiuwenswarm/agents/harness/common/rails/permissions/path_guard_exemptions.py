@@ -47,51 +47,29 @@ class PathGuardExemptions:
         if result is None or result.permission != PermissionLevel.ASK:
             return result
         asks = self.checker.collect_ask_accesses(tool_name, tool_args)
-        roots = self._roots()
-        answers: dict[tuple[str, str], bool] = {}
-        if asks and all(self._exempt(path, action, roots, answers) for path, action in asks):
-            return None
-        return result
+        return None if self._all_exempt(result, asks) else result
 
     def collect_ask_accesses(self, tool_name: str, tool_args: Mapping[str, Any]) -> list[tuple[str, str]]:
-        """The checker's questions without the exempt ones.
+        result = self.checker.evaluate(tool_name, tool_args)
+        asks = self.checker.collect_ask_accesses(tool_name, tool_args)
+        return [] if self._all_exempt(result, asks) else asks
 
-        Swarm and the SDK call ``collect_ask_accesses`` on checkers they build
-        themselves, not through this wrapper. It is kept so the wrapper answers as
-        ``evaluate`` does; without it the attribute would reach the wrapped checker
-        and list exempt accesses.
-        """
-        roots = self._roots()
-        answers: dict[tuple[str, str], bool] = {}
-        return [
-            (path, action)
-            for path, action in self.checker.collect_ask_accesses(tool_name, tool_args)
-            if not self._exempt(path, action, roots, answers)
-        ]
-
-    def _exempt(self, path: str, action: str, roots: list[str], answers: dict[tuple[str, str], bool]) -> bool:
-        if action == "write":
-            exempt = path in DISCARD_PATHS
-        elif action == "read":
-            exempt = any(path == root or path.startswith(root + "/") for root in roots)
-        else:
-            exempt = False
-        if not exempt:
+    def _all_exempt(self, result: Any, asks: list[tuple[str, str]]) -> bool:
+        if result is None or result.permission != PermissionLevel.ASK or not asks:
             return False
-        # One question about a path is checked once per tool call.
-        if (path, action) not in answers:
-            answers[(path, action)] = self._asked_by_defaults(path, action)
-        return answers[(path, action)]
-
-    def _asked_by_defaults(self, path: str, action: str) -> bool:
-        # The tool call's own result covers all its paths and names one rule, so
-        # each candidate path is checked alone to learn which rule asks about it.
-        tool = "write_file" if action == "write" else "read_file"
-        single = self.checker.evaluate(tool, {"file_path": path})
-        return (
-            single is not None
-            and single.permission == PermissionLevel.ASK
-            and single.matched_rule == _DEFAULTS_RULE
+        paths = [path for path, _ in asks]
+        rule = result.matched_rule
+        # evaluate keeps every non-ALLOW visit; collect_ask_accesses deduplicates.
+        # Require complete, unambiguous coverage before discarding any ASK.
+        if not isinstance(rule, str) or rule.split("|") != [_DEFAULTS_RULE] * len(asks):
+            return False
+        if paths != result.external_paths or len(set(paths)) != len(paths):
+            return False
+        roots = self._roots()
+        return all(
+            (action == "write" and path in DISCARD_PATHS)
+            or (action == "read" and any(path == root or path.startswith(root + "/") for root in roots))
+            for path, action in asks
         )
 
     def _roots(self) -> list[str]:

@@ -675,7 +675,9 @@ def is_subagent_runtime_enabled(config: dict[str, Any] | None = None) -> bool:
     cfg = config or get_config()
     react = cfg.get("react") if isinstance(cfg, dict) else None
     runtime_cfg = react.get("subagent_runtime") if isinstance(react, dict) else None
-    return bool(runtime_cfg.get("enabled")) if isinstance(runtime_cfg, dict) else False
+    if not isinstance(runtime_cfg, dict):
+        return False
+    return coerce_config_bool(runtime_cfg.get("enabled"), False)
 
 
 def get_progressive_tool_enabled(config: dict[str, Any] | None = None) -> bool:
@@ -2292,7 +2294,7 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
         if key in saved:
             mcc[key] = saved.pop(key)
     if "verify_ssl" in saved:
-        mcc["verify_ssl"] = bool(saved.pop("verify_ssl"))
+        mcc["verify_ssl"] = coerce_config_bool(saved.pop("verify_ssl"), False)
     for key in ("endpoint_profile", "vendor_key", "plan"):
         if key not in saved:
             continue
@@ -2789,6 +2791,53 @@ def get_default_models(config: dict[str, Any] | None = None) -> list[dict[str, A
     return entries
 
 
+def configured_selection_names(entries: list[dict[str, Any]]) -> set[str]:
+    """Return every name that picks a configured entry: its model name and its alias."""
+    names: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        names.add(str((entry.get("model_client_config") or {}).get("model_name") or "").strip())
+        names.add(str(entry.get("alias") or "").strip())
+    return names - {""}
+
+
+def selects_login_model(
+    model_name: str | None, *, has_login_auth: bool, config: dict[str, Any] | None = None
+) -> bool:
+    """Whether a requested name picks a login model instead of a configured one.
+
+    The Gateway attaches login credentials by name, so a configured model that shares
+    its name with a login model carries them too; the bare name still means that model.
+    """
+    from jiuwenswarm.common.auth.login_credentials import bare_model_name
+    from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
+
+    if is_qualified_login_model_name(model_name):
+        return True
+    bare_name = bare_model_name(model_name)
+    if not has_login_auth or not bare_name:
+        return False
+    # ``name#index`` picks a configured entry, and a configured name may itself contain ``#``.
+    requested_names = {str(model_name).strip(), bare_name}
+    return requested_names.isdisjoint(configured_selection_names(get_default_models(config)))
+
+
+def _qualified_login_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy a login entry under its ``#login`` selection name, keeping the display name."""
+    from jiuwenswarm.common.login_model_name import qualify_login_model_name
+
+    model_name = str(entry["model_client_config"]["model_name"]).strip()
+    return {
+        **entry,
+        "model_client_config": {
+            **entry["model_client_config"],
+            "model_name": qualify_login_model_name(model_name),
+        },
+        "alias": entry.get("alias") or model_name,
+    }
+
+
 def get_available_models(
     config: dict[str, Any] | None = None, session_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -2821,17 +2870,15 @@ def get_available_models(
     if not login_entries:
         return configured
 
-    # 同名以用户自配的为准。按**原样**比较，不做大小写归一：``GLM-5.2``（自配）和
-    # ``glm-5.2``（登录送的）是两个模型，归一化会把其中一个藏掉。
-    configured_names = {
-        str((entry.get("model_client_config") or {}).get("model_name") or "").strip()
-        for entry in configured
-        if isinstance(entry, dict)
-    }
+    # 与自配的模型名或别名同名时两个都要列出来：裸名归用户自配的，登录送的换成带 ``#login`` 的选择名，否则按
+    # 名字选模的各层分不清，点了免费的却走自配的 Key。按**原样**比较，不做大小写归一：
+    # ``GLM-5.2``（自配）和 ``glm-5.2``（登录送的）本来就分得开。
+    configured_names = configured_selection_names(configured)
     extra = [
-        entry
+        _qualified_login_entry(entry)
+        if str(entry["model_client_config"]["model_name"]).strip() in configured_names
+        else entry
         for entry in login_entries
-        if str(entry["model_client_config"]["model_name"]).strip() not in configured_names
     ]
     # 登录模型只能追加在配置的模型**之后**：models.list 的 origin_index 就是这里的下标，
     # 保存设置时拿它回查 models.defaults；排到前面会让配置模型的下标错开、保存时写串。
@@ -3804,6 +3851,14 @@ def update_swarmflow_budget_in_config(budget: str) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def _normalize_mcp_server_enabled(server: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy with an existing ``enabled`` field normalized to bool."""
+    normalized = dict(server)
+    if "enabled" in normalized:
+        normalized["enabled"] = coerce_config_bool(normalized["enabled"], False)
+    return normalized
+
+
 def get_mcp_servers() -> list[dict[str, Any]]:
     """合并 config.yaml mcp.servers（command.mcp/TUI 手填）+ mcp/state.json（连接器）。
 
@@ -3838,7 +3893,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
     state_names = {s["name"] for s in state_mcps}
     merged = [s for s in servers_yaml if s.get("name") not in state_names]
     merged.extend(state_mcps)
-    return merged
+    return [_normalize_mcp_server_enabled(item) for item in merged]
 
 
 def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
@@ -3887,6 +3942,14 @@ def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any],
     name = str(server.get("name", "")).strip()
     if not name:
         raise ValueError("MCP server name is required")
+    # Direct RPC/TUI updates replace the YAML entry verbatim, so parse the
+    # flag here too; otherwise a string "false" is persisted and the startup
+    # filter (which used to apply bool()) would treat it as enabled.
+    if "enabled" in server:
+        server = {
+            **server,
+            "enabled": coerce_config_bool(server.get("enabled"), False),
+        }
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
     if "mcp" not in data or not isinstance(data["mcp"], dict):
         data["mcp"] = {}
@@ -3934,7 +3997,7 @@ def set_mcp_server_enabled_in_config(name: str, enabled: bool) -> dict[str, Any]
 
 
 def get_mcp_server_config(name: str) -> dict[str, Any] | None:
-    """按名称读取单个 mcp server 配置（原始结构）。"""
+    """按名称读取单个 mcp server 配置，``enabled`` 已归一化为布尔值。"""
     target = str(name or "").strip()
     if not target:
         return None
@@ -4005,7 +4068,7 @@ def upsert_mcp_server(
     from jiuwenswarm.common.external_providers import provider
     mcp_state = provider("mcp_state")
     prior = _mcp_name_in_state(name)
-    enabled = bool(server.get("enabled", True)) if "enabled" in server else None
+    enabled = coerce_config_bool(server.get("enabled"), False) if "enabled" in server else None
     rec = mcp_state.upsert_mcp_record(name, server, state=state,
                             integration_type=_integration_type_for(server),
                             enabled=enabled)
@@ -4013,7 +4076,7 @@ def upsert_mcp_server(
     entry = dict(rec)
     entry["name"] = name
     if "enabled" not in entry:
-        entry["enabled"] = bool(server.get("enabled", True))
+        entry["enabled"] = coerce_config_bool(server.get("enabled", True), False)
     return entry, (not prior)
 
 
@@ -4952,7 +5015,7 @@ def get_sandbox_token_config() -> tuple[str, bool]:
     if not isinstance(sandbox, dict):
         sandbox = {}
     token = str(sandbox.get("token") or "").strip()
-    use_random = bool(sandbox.get("use_random_token", False))
+    use_random = coerce_config_bool(sandbox.get("use_random_token", False), False)
     return token, use_random
 
 

@@ -165,6 +165,15 @@ datas = webview_datas + [
     (os.path.join(project_root, "jiuwenswarm", "channels", "web", "frontend", "dist"), "jiuwenswarm/channels/web/frontend/dist"),
 ]
 datas += computer_use_datas
+# Bilibili's native CPU engine is prepared at build time; Tiny stays on demand.
+try:
+    _bilibili_builder = runpy.run_path(os.path.join(project_root, "scripts", "prepare_bilibili_transcription.py"))
+    _bilibili_wheel = _bilibili_builder["prepare"](Path(project_root))
+    datas.append((str(_bilibili_wheel), "jiuwenswarm/resources/bilibili-transcription"))
+except (OSError, ValueError) as _bilibili_error:
+    import logging
+
+    logging.getLogger(__name__).warning("Bilibili native runtime was not bundled: %s", _bilibili_error)
 if sys.platform in ("darwin", "win32"):
     datas += collect_data_files("computer_use", includes=["*.pyi", "py.typed"])
 if sys.platform == "darwin":
@@ -411,6 +420,20 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
 ] + openjiuwen_submodules + symphony_submodules + gateway_adapter_submodules + runtime_worker_submodules + cli_channel_submodules
 hiddenimports += gateway_submodules
 
+if sys.platform == "win32":
+    # portalocker 的 Windows 计时锁（LockFileEx 路径）在运行期延迟导入
+    # pywin32 的纯 Python 引导模块；pywintypes/winerror/win32con 经
+    # pywin32 的 .pth 路径（win32\lib\）挂载，PyInstaller 的模块图可能
+    # 无法自动发现（DLL 已由二进制收集，模块缺进 PYZ 会在迁移文件锁处
+    # 抛 ModuleNotFoundError 并导致迁移 300s 超时），显式声明兜底。
+    hiddenimports += [
+        "pywintypes",
+        "winerror",
+        "win32con",
+        "win32api",
+        "win32file",
+    ]
+
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）
 excludes = [
     "tkinter",
@@ -421,6 +444,12 @@ excludes = [
     "setuptools",
     "_distutils_hack",
     "distutils",
+    # cffi 2.x 的 distutils 垫片仅在 cffi 运行时编译路径使用（冻结应用不做
+    # 运行时编译）；其顶层 `import distutils` 会触发 PyInstaller 内置
+    # hook-distutils 的别名逻辑与上面的 excludes 冲突（ValueError: Target
+    # module "distutils" already imported as "ExcludedModule"），随 setuptools
+    # 一并排除。
+    "cffi._shimmed_dist_utils",
     "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.

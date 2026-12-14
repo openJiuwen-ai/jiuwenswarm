@@ -156,7 +156,12 @@ async def _watch_until_settled(
 # Runtime push host, which is exactly the "turn already ended" scenario this
 # watcher exists for) comes back as one of these Chinese failure strings
 # instead (see send_file_to_user.py's _send_file_with_envelope/send_file).
-_SEND_FILE_FAILURE_PREFIXES = ("发送文件失败", "提交文件失败")
+_SEND_FILE_FAILURE_PREFIXES = (
+    "发送文件失败",
+    "提交文件失败",
+    "Failed to send files",
+    "Failed to submit files",
+)
 
 
 async def _deliver_watch_result(job_id: str, result: str, context: RootDecisionContext) -> None:
@@ -183,9 +188,16 @@ async def _deliver_watch_result(job_id: str, result: str, context: RootDecisionC
                 "[generate_video] send_file_to_user failed delivering completed job %s to session %s: %s",
                 job_id, context.session_id, delivery,
             )
+            from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
             await _push_fallback_notice(
                 job_id, context,
-                f"视频已生成，但自动投递到会话失败：{delivery}\n本地文件：{local_path}",
+                t(
+                    "tools.video.delivery_failed",
+                    language=resolved_runtime_language(),
+                    delivery=delivery,
+                    path=local_path,
+                ),
             )
             return
         logger.info(
@@ -194,7 +206,18 @@ async def _deliver_watch_result(job_id: str, result: str, context: RootDecisionC
         )
         return
 
-    await _push_fallback_notice(job_id, context, f"视频生成任务 {job_id} 未能成功完成：{result}")
+    from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
+    await _push_fallback_notice(
+        job_id,
+        context,
+        t(
+            "tools.video.generation_failed",
+            language=resolved_runtime_language(),
+            job_id=job_id,
+            result=result,
+        ),
+    )
 
 
 async def _push_fallback_notice(job_id: str, context: RootDecisionContext, content: str) -> None:
