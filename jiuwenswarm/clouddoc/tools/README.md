@@ -15,6 +15,8 @@ assembled from one class per tool group on a shared base:
   refusal envelope every tool returns.
 * `reading`: reading a body (paged, and only what changed since the last read), listing
   comments and replying to one.
+* `editing`: `clouddoc_batch_edit`, the chat path's write, with the comment-scope rail,
+  the markdown check and the repaired resend.
 * `toolkit`: `CloudDocToolkit` itself, which joins the groups and builds the tool list.
 * `cards`: the tool cards the host registers.
 
@@ -22,5 +24,5 @@ assembled from one class per tool group on a shared base:
 `UNATTENDED_DENYLIST`, `UNATTENDED_FAMILIES`, `unattended_allowlist_for`,
 `EFFECT_CLASSES`.
 
-**Imports.** `providers`, `wording`. Nothing from the
+**Imports.** `providers`, `edits`, `wording`, `settings` and, lazily for the pre-write check, `authority.watch_registry`. Nothing from the
 host application.

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from typing import Any
 
 from jiuwenswarm.clouddoc.providers.base import (
     DocProvider,
     ProviderError,
+    summons,
 )
 from jiuwenswarm.clouddoc.tools.common import (
     _fail,
@@ -15,6 +17,33 @@ from jiuwenswarm.clouddoc.tools.common import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _ask_channel_available() -> bool:
+    """Whether this session has a confirmation channel at all.
+
+    The UI's Full Access maps to ``permissions.enabled: false``, and a disabled
+    permission system does not soften the rail -- **the rail is never built**. So
+    "always ask" cannot be implemented as asking there; its honest realization is a
+    refusal that names the way back. Unreadable config reads as no channel: a floor
+    that cannot verify its ground must hold, not yield.
+    """
+    try:
+        from jiuwenswarm.clouddoc.settings import (
+            deployment_config,
+        )
+
+        perms = deployment_config().get("permissions") or {}
+        return bool(perms.get("enabled", False))
+    except Exception:  # noqa: BLE001 - fail-closed: unverifiable = floor active
+        return False
+
+
+def _awaits_reply(comment: Any, me: str) -> bool:
+    """An open comment that summons ``me`` and that the bot has not answered yet."""
+    if comment.resolved or not summons(comment, me):
+        return False
+    return not any(getattr(r, "author_is_self", False) for r in (comment.replies or ()))
 
 
 class ToolkitBase:
@@ -89,6 +118,7 @@ class ToolkitBase:
         # continue it even while comments are added or resolved.
         self._comment_order: dict[str, list[str]] = {}
         self._scoped_window: tuple[int, int] | None = None
+        self._memo: dict | None = None  # fetches remembered for one write call
         # (doc_id, comment_id) -> the revision an unknown-outcome write was checked against
         self._unknown_writes: dict[tuple[str, str], str] = {}
         self._turn_doc_id = turn_doc_id or (lambda: None)
@@ -128,6 +158,80 @@ class ToolkitBase:
         self._user_text = user_text or (lambda: "")
 
     # ------------------------------------------------------------ authorization
+
+    @property
+    def _mandate(self) -> bool:
+        """True when the full harness governs this surface."""
+        return self._harness_mode == "mandate"
+
+    def _ask_channel(self) -> bool:
+        """This surface's confirmation-channel fact, override first (see __init__)."""
+        if self._ask_channel_override is not None:
+            return bool(self._ask_channel_override)
+        return _ask_channel_available()
+
+    async def _rail_cfg(self, doc_id: str) -> Any:
+        """The range-rail config for one document.
+
+        Two things are the document's rather than the deployment's. The text domain,
+        because a Feishu docx and a spreadsheet in one tenant disagree about whether an
+        asterisk is content. And the quote limit, because the provider declares where
+        its platform truncates a quote -- Google at about 418 code points -- and a
+        rail that compared against the configured default of 400 without asking would
+        refuse quotes in between that had not been truncated at all. A limit the
+        deployment set explicitly stays in force when it is the stricter one.
+
+        It is read here because here is where the rail actually runs.
+        """
+        from jiuwenswarm.clouddoc.edits.range_rail import RangeRailConfig
+
+        allowed = {"adjacent_budget", "max_quote_chars", "max_insert_chars", "max_edits"}
+        conf: dict[str, int] = {}
+        for k, v in self._rail_overrides.items():
+            if k not in allowed or v is None:
+                continue
+            try:
+                conf[k] = int(v)
+            except (TypeError, ValueError):
+                logger.warning("[clouddoc] rail override %s=%r is not a number; ignored", k, v)
+        cfg = RangeRailConfig(text_domain=await self._text_domain(doc_id), **conf)
+        try:
+            caps = await self._once("caps", doc_id)
+        except Exception:  # noqa: BLE001 - a rail that cannot ask still has a default
+            return cfg
+        measured = getattr(caps, "max_quote_chars", None)
+        if measured is None:
+            return cfg
+        from dataclasses import replace as _replace
+
+        return _replace(
+            cfg, max_quote_chars=min(int(measured), conf.get("max_quote_chars", int(measured))),
+            # Markless truncation makes length-at-limit mean "cut off": the rail must
+            # refuse those as truncated, not anchor the fragment (a silently
+            # shortened quote is a silently shortened grant).
+            quote_hard_limit=(
+                int(measured)
+                if getattr(caps, "quote_truncates_unmarked", False)
+                else None
+            ),
+        )
+
+    async def _once(self, what: str, doc_id: str) -> Any:
+        """The document's capabilities or all its comments, fetched once per write call.
+
+        Neither changes within one call, and on Google each fetch is a round trip
+        against the Drive quota. Outside a write call (``_memo`` unset) every ask goes
+        to the platform; a failure is never remembered.
+        """
+        if self._memo is not None and (what, doc_id) in self._memo:
+            return self._memo[what, doc_id]
+        if what == "caps":
+            got = await self._provider.capabilities(doc_id)
+        else:
+            got = await self._provider.list_comments(doc_id, include_resolved=True)
+        if self._memo is not None:
+            self._memo[what, doc_id] = got
+        return got
 
     async def _text_domain(self, doc_id: str) -> str:
         """This document's text domain, for the range rail's markup check.
@@ -253,6 +357,26 @@ class ToolkitBase:
             return None, _fail("缺少 comment_id")
         return comment_id, None
 
+    async def _pending_summons_refusal(self, doc_id: str) -> dict | None:
+        """Refuse a chat write while the unattended path still owes this document a turn.
+
+        Two writers on one document produce work that is thrown away. It applies only where
+        that path can run: with no live watch, or in direct mode, nothing would answer the
+        summons. The check is racy and changes no revision, so the revision pin does not
+        cover a summons that arrives right after it passes.
+        """
+        if not (self._mandate and await self._unattended_live(doc_id)):
+            return None
+        blocked = await self._summoned_open(doc_id)
+        if not blocked:
+            return None
+        return _fail(
+            f"文档里还有 {len(blocked)} 条 @ 了你、值守回合尚未处理的任务"
+            f"（{', '.join(blocked[:3])}）。现在改正文会和文档侧的处理撞车。"
+            "等值守回合处理完再改，或请用户先解决这些批注；"
+            "不要自行到批注里回复来「标记完成」。"
+        )
+
     async def _title_or_empty(self, doc_id: str) -> str:
         said = self._user_text()
         if said != self._title_cache_said:
@@ -353,6 +477,23 @@ class ToolkitBase:
             candidates=names,
         )
 
+    @staticmethod
+    async def _unattended_live(doc_id: str) -> bool:
+        """Whether the unattended path could dispatch for this document now.
+
+        The embedding host's registry answers when present; a standalone
+        deployment has no watcher at all, so the collision the mutex guards
+        against cannot happen and the answer is False.
+        """
+        try:
+            from jiuwenswarm.clouddoc.authority.watch_registry import WatchRegistry
+
+            return bool(WatchRegistry().check(doc_id).dispatchable)
+        except ImportError:
+            return False
+        except Exception:  # noqa: BLE001 - an unreadable registry must not block chat
+            return False
+
     def _address_for(self, doc_id: str | None) -> str:
         """This connection's own address for ``doc_id``.
 
@@ -370,6 +511,24 @@ class ToolkitBase:
             if found:
                 return found
         return str(self._turn_address() or "").strip()
+
+    async def _summoned_open(self, doc_id: str) -> list[str]:
+        """Comments that will produce an unattended turn and have not had one yet.
+
+        The mutex below refuses a chat write while one is outstanding, so this asks the
+        trigger gate itself: a list keyed on a signal the gate does not act on would block
+        chat forever on a turn that never comes. Handled means this agent has posted in the
+        thread, not that a person resolved it; counting open but handled comments would
+        block chat for as long as the comment lives.
+        """
+        me = self._address_for(doc_id)
+        if not me:
+            return []
+        try:
+            cs = await self._once("comments", doc_id)
+        except ProviderError:
+            return []
+        return [c.comment_id for c in cs if _awaits_reply(c, me)]
 
     async def _progress(self, key: str) -> None:
         """Say what this turn is doing, over the watcher's placeholder.

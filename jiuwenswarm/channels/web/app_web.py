@@ -3856,7 +3856,7 @@ def create_enterprise_app() -> Any:
     if not is_enterprise():
         raise RuntimeError("The enterprise user backend requires JIUWENSWARM_EDITION=enterprise")
 
-    from jiuwenswarm.channels.web.enterprise_backend import create_app
+    from jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend import create_app
 
     return create_app()
 
