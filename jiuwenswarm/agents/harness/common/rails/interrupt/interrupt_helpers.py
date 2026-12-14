@@ -642,6 +642,10 @@ def _remember_hosted_permission_on_parent(
     热同步，按 agent-core ``_should_store_auto_confirm`` 的 ``not persisted``
     语义不重复登记，避免用户删除磁盘规则后本会话内仍静默放行。写失败不影响
     本次应答。
+
+    已知取舍：``persist_allow=True`` 一律不回写父会话。若落盘失败，agent-core
+    会按 N9 只在子会话记录 auto_confirm；下一次子代理委托仍会重新弹卡
+    （fail-safe，多问一次而非静默放行）。
     """
     if not getattr(parsed, "auto_confirm", False):
         return
