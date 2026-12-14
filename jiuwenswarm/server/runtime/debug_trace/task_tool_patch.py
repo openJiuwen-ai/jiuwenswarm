@@ -56,6 +56,7 @@ def _wrap_invoke_subagent(original_dispatch: Any):
             return await run_subagent_with_timeout(
                 subagent,
                 session_id=str(subagent_inputs.get("conversation_id") or parent_session_id),
+                parent_session_id=parent_session_id,
                 call=lambda: original_dispatch(
                     self, subagent, subagent_inputs,
                     parent_session_id=parent_session_id, session=session,
