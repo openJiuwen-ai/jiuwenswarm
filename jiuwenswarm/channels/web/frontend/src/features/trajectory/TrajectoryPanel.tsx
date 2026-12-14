@@ -760,6 +760,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     hintedFrameSeqRef.current = 0;
     initialLoadProgressRef.current = null;
     setInitialLoadProgress(null);
+    setInvalidRecordSeen(false);
   }, []);
 
   const clearPublishedWindow = useCallback(() => {
@@ -957,10 +958,17 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
         ]);
         if (signal.aborted || !coordinator.isCurrent(generation)) return false;
         setError(null);
+        // An empty epoch loads no subject page, so nothing else publishes.
+        // The retained snapshot must still be replaced, or records from the
+        // previous epoch stay on screen and keep the diagnose button enabled.
+        publish(generation);
         return true;
       } catch (rebuildError) {
         if (!signal.aborted && coordinator.isCurrent(generation)) {
           setError(errorMessage(rebuildError, chinese));
+          // The reader was already reset. Publish what this rebuild holds so
+          // the previous epoch is not left on screen as the current trajectory.
+          publish(generation);
         }
         return false;
       } finally {
@@ -981,6 +989,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     chinese,
     loadCheckpoints,
     loadSummaries,
+    publish,
     refreshSessionUsage,
     resetTrajectoryReader,
     sessionId,

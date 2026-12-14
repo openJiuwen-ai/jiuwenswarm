@@ -70,7 +70,7 @@ make check-genai-semconv
   - **`data-testid` 前缀。** 页面框架、选择模式与时间轴用 `trajectory-analysis-*`，诊断内容与记录下拉用 `trajectory-diagnosis-*`，对话头部入口用 `chat-panel-*`。
 
 - **`SingleAgentSurface.tsx`** — chat / trajectory 的 tab 边界。chat 子树常驻挂载，trajectory 子树在首次显式请求前不挂载；只有 `agent` 和 `team` 模式暴露它。
-- **`TrajectoryPanel.tsx`** — session 级 transport 宿主，唯一有副作用的大文件。它持有 window state、sequence cache、v2 reducer、subject view cache，订阅 `webClient` 的 `trace.updated` 提示与终态事件（`chat.final` / `chat.error` / `harness.session_finished` 等）触发补拉，管理归档回放模式与 raw OTel inspector。同一会话因 `store_epoch` 变化而重建时只重置读取游标，已发布快照保留到下一次真正 `publish`；诊断页签下 `publish` 会推迟，不能先把快照清空，否则页头计数变成 0，「诊断轨迹」会在诊断结束后一直禁用。换会话仍立即清空已发布快照。
+- **`TrajectoryPanel.tsx`** — session 级 transport 宿主，唯一有副作用的大文件。它持有 window state、sequence cache、v2 reducer、subject view cache，订阅 `webClient` 的 `trace.updated` 提示与终态事件（`chat.final` / `chat.error` / `harness.session_finished` 等）触发补拉，管理归档回放模式与 raw OTel inspector。同一会话因 `store_epoch` 变化而重建时只重置读取游标，已发布快照保留到下一次真正 `publish`；诊断页签下 `publish` 会推迟，不能先把快照清空，否则页头计数变成 0，「诊断轨迹」会在诊断结束后一直禁用。重建成功或当前代次失败时都要 `publish` 一次：空 epoch 不会加载任何 subject，没有这次发布旧快照会一直留下。诊断页签下这次发布同样推迟，切回「轨迹」后再换成重建结果。换会话仍立即清空已发布快照。
 - **`TeamTrajectoryWorkspace.tsx`** — team 模式下的成员泳道，复用同一套原生 overview/ledger，`teamTrajectoryLanes.ts` 提供泳道读模型。
 
 挂载点在 `src/App.tsx`（`lazy(() => import('./features/trajectory/TrajectoryPanel'))`）；`featureConfig.ts` 是通过 `useSyncExternalStore` 暴露的开关，由实验设置写入。
