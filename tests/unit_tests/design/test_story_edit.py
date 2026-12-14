@@ -37,18 +37,26 @@ _APPROVED_STORYBOARD = (
 _EDIT = "把全片的女店员改成男店员"
 
 
-def _graph(*, brief: str = _APPROVED_BRIEF, storyboard: str = _APPROVED_STORYBOARD) -> dict:
+_DEFAULT_CHARACTERS = [
+    {
+        "id": "char_1",
+        "name": "店员",
+        "description": "年轻女店员，长发，围裙",
+        "identity_attrs": {"sex": "female", "wardrobe": "apron"},
+        "reference_ids": ["ref_1"],
+    },
+]
+
+
+def _graph(
+    *,
+    brief: str = _APPROVED_BRIEF,
+    storyboard: str = _APPROVED_STORYBOARD,
+    characters: list[dict] | None = None,
+) -> dict:
     metadata: dict = {
         "script_analysis": {
-            "characters": [
-                {
-                    "id": "char_1",
-                    "name": "店员",
-                    "description": "年轻女店员，长发，围裙",
-                    "identity_attrs": {"sex": "female", "wardrobe": "apron"},
-                    "reference_ids": ["ref_1"],
-                },
-            ],
+            "characters": characters if characters is not None else _DEFAULT_CHARACTERS,
         },
     }
     if brief:
@@ -247,6 +255,36 @@ async def test_story_edit_tool_is_report_only_after_a_run(workspace, llm_prompts
 
     assert await _build_story_edit_tool(spawner).invoke({"edit": _EDIT}) == REPORT_ONLY_REFUSAL
     assert llm_prompts == []
+
+
+@pytest.mark.asyncio
+async def test_story_edit_blocks_a_cast_rename_that_duplicates_another_characters_name(workspace, monkeypatch):
+    """#15016: renaming a character onto an existing name must not reach the graph;
+    the tool's error is what lets the Director ask the user for a different name."""
+    two_characters = [
+        *_DEFAULT_CHARACTERS,
+        {"id": "char_2", "name": "老板", "description": "中年男店长", "identity_attrs": {}, "reference_ids": []},
+    ]
+
+    async def complete(prompt: str, *, delegate: str = "") -> str:
+        if "\n\nCast:\n" in prompt:
+            cast = json.loads(prompt.split("\n\nCast:\n", 1)[1])
+            for character in cast:
+                if character.get("id") == "char_2":
+                    character["name"] = "店员"  # collides with char_1
+            return json.dumps(cast, ensure_ascii=False)
+        if "Approved storyboard:\n" in prompt:
+            return prompt.split("Approved storyboard:\n", 1)[1]
+        return prompt.split("Approved Brief:\n", 1)[1]
+
+    monkeypatch.setattr(story_edit, "complete_designer_node_text", complete)
+    store = DesignerGraphStore()
+    before = store.save_graph(_graph(characters=two_characters))
+
+    reply = await _build_story_edit_tool(_spawner(store)).invoke({"edit": "把老板改名叫店员"})
+
+    assert reply.startswith("error:") and "店员" in reply
+    assert store.get_graph("g_story")["metadata"] == before["metadata"]
 
 
 @pytest.mark.asyncio
