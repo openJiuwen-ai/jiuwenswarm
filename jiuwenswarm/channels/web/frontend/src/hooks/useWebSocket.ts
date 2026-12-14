@@ -5596,6 +5596,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
       }),
+      webClient.on('heartbeat.run.finished', ({ payload }) => {
+        const sessionId = getPayloadSessionId(payload);
+        if (sessionId && !shouldDropDuplicatedEvent('heartbeat.run.finished', payload)) {
+          window.dispatchEvent(new CustomEvent('heartbeat-list-refresh', { detail: { sessionId } }));
+        }
+      }),
       webClient.on('chat.processing_status', ({ payload }) => {
         const diagnosticSessionId = getPayloadSessionId(payload);
         const diagnosticRuntime = useChatStore.getState().getRuntime(diagnosticSessionId || '');

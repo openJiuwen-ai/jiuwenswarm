@@ -47,6 +47,9 @@ class _ManagedHeartbeatServer:
     def get_runtime(self):
         return self
 
+    async def push_heartbeat_run_finished(self, _request):
+        pass
+
     async def run_heartbeat(self, _request, operation, *, timeout_seconds):
         try:
             async with asyncio.timeout(timeout_seconds):
