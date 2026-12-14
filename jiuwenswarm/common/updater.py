@@ -27,7 +27,7 @@ from jiuwenswarm.common.version_source import (
     release_timestamp_key,
     strip_build_suffix,
 )
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 
 DEFAULT_RELEASE_API_GITCODE = "https://api.gitcode.com/api/v5/repos/{owner}/{repo}/releases/latest"
 DEFAULT_RELEASE_API_GITHUB = "https://api.github.com/repos/{owner}/{repo}/releases/latest"

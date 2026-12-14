@@ -54,7 +54,7 @@ from typing import Any
 
 import yaml
 
-from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.paths import get_config_file
 from jiuwenswarm.common.process_identity import ProcessIdentity, process_identity_matches, read_process_identity
 from jiuwenswarm.instance_manager import is_process_alive, stop_process_by_pid
 

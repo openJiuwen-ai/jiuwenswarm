@@ -7,6 +7,7 @@ import yaml
 
 from jiuwenswarm.common import utils
 from jiuwenswarm.common.utils import CopyDiffResult
+from jiuwenswarm.common import paths
 
 
 def _write_yaml(path: Path, value: dict) -> None:
@@ -28,7 +29,7 @@ def test_install_gateway_config_projects_legacy_values(
         "hooks": {"disable_all_hooks": True},
         "models": {"defaults": [{"api_key": "secret"}]},
     })
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     workspace = tmp_path / "workspace"
     utils._install_gateway_config(
@@ -60,7 +61,7 @@ def test_install_gateway_config_migrates_only_gateway_hooks(
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "prompt"}]}],
         },
     })
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     workspace = tmp_path / "workspace"
     utils._install_gateway_config(
@@ -104,7 +105,7 @@ def test_install_gateway_config_preserves_gateway_owned_keys(
             "external_cli_path_histories": ["/old/bin"],
         }}},
     })
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     workspace = tmp_path / "workspace"
     utils._install_gateway_config(
@@ -134,7 +135,7 @@ def test_install_gateway_config_keeps_existing_gateway_file(
 ) -> None:
     template = tmp_path / "gateway-template.yaml"
     _write_yaml(template, {"gateway": {"agent_client": {"type": "websocket"}}})
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     workspace = tmp_path / "workspace"
     existing = workspace / "config" / "config-gateway.yaml"
@@ -159,7 +160,7 @@ def test_install_gateway_config_merges_template_keys(
         "gateway": {"agent_client": {"type": "websocket"}},
         "proactive_recommendation": {"enabled": False},
     })
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     workspace = tmp_path / "workspace"
     existing = workspace / "config" / "config-gateway.yaml"
@@ -192,7 +193,7 @@ def test_ensure_gateway_config_creates_missing_file(
     })
     workspace = tmp_path / "workspace"
     _write_yaml(workspace / "config" / "config.yaml", {"models": {}})
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     assert utils.ensure_gateway_config(workspace) is True
     generated = yaml.safe_load(
@@ -213,7 +214,7 @@ def test_ensure_gateway_config_migrates_legacy_extension_dirs(
     _write_yaml(template, {"extensions": {"extension_dirs": "${EXTENSION_DIRS:-agent_gateway/extensions}"}})
     workspace = tmp_path / "workspace"
     _write_yaml(workspace / "config" / "config.yaml", {"extensions": {"extension_dirs": legacy_dirs}})
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     assert utils.ensure_gateway_config(workspace) is True
     generated = yaml.safe_load(
@@ -233,7 +234,7 @@ def test_ensure_gateway_config_merges_existing_file(
     workspace = tmp_path / "workspace"
     existing = workspace / "config" / "config-gateway.yaml"
     _write_yaml(existing, {"gateway": {"agent_client": {"type": "http"}}})
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
 
     assert utils.ensure_gateway_config(workspace) is True
     generated = yaml.safe_load(existing.read_text(encoding="utf-8"))
@@ -253,7 +254,7 @@ def test_gateway_config_file_uses_shared_config_dir(tmp_path: Path, monkeypatch)
     from jiuwenswarm.common import paths
 
     monkeypatch.setattr(paths, "get_user_workspace_dir", lambda: tmp_path)
-    assert utils.get_gateway_config_file() == tmp_path / "config" / "config-gateway.yaml"
+    assert paths.get_gateway_config_file() == tmp_path / "config" / "config-gateway.yaml"
 
 
 def test_gateway_config_dir_honors_environment_override(
@@ -262,7 +263,7 @@ def test_gateway_config_dir_honors_environment_override(
     custom = tmp_path / "custom-gateway"
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_CONFIG_DIR", str(custom))
 
-    assert utils.get_gateway_config_file() == custom / "config-gateway.yaml"
+    assert paths.get_gateway_config_file() == custom / "config-gateway.yaml"
 
 
 _UPDATER_DEFAULTS = {
@@ -291,7 +292,7 @@ def _updater_workspace(tmp_path, monkeypatch, gateway_overrides):
     })
     if gateway_overrides is not None:
         _write_yaml(gateway, {"updater": {**_UPDATER_DEFAULTS, **gateway_overrides}})
-    monkeypatch.setattr(utils, "get_gateway_config_template", lambda: template)
+    monkeypatch.setattr(paths, "get_gateway_config_template", lambda: template)
     return workspace, legacy, gateway, template
 
 

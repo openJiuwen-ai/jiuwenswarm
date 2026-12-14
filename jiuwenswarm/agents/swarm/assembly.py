@@ -79,7 +79,10 @@ from jiuwenswarm.common.mcp_config import (
     build_enabled_mcp_server_configs,
     preflight_mcp_server_reachable,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
+from jiuwenswarm.common.paths import (
+    get_agent_skills_dir,
+    get_project_skills_dirs,
+)
 
 logger = logging.getLogger(__name__)
 

@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 from jiuwenswarm.server.runtime.session.core_receipts import tool_language
 
-from jiuwenswarm.common.utils import get_env_file
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS as FIELD_DEFAULTS
 from jiuwenswarm.dotenv_early import get_parsed_dotenv
 

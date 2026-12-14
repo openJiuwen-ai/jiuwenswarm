@@ -48,7 +48,10 @@ from jiuwenswarm.agents.harness.team.rails.team_member_skill_toolkit_rail import
     MemberSkillToolkitRail,
 )
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
-from jiuwenswarm.common.utils import get_agent_workspace_dir, get_agent_skills_dir
+from jiuwenswarm.common.paths import (
+    get_agent_workspace_dir,
+    get_agent_skills_dir,
+)
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 
 logger = logging.getLogger(__name__)

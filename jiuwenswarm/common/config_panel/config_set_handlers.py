@@ -139,7 +139,7 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
 from jiuwenswarm.common.config_panel.memory_config import (
     MEMORY_FIELDS, flatten_memory_config, parse_memory_updates, save_memory_updates,
 )
-from jiuwenswarm.common.utils import get_env_file
+from jiuwenswarm.common.paths import get_env_file
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.common.external_providers import ExternalProviderUnregistered, provider
 from jiuwenswarm.common.symphony_config import (

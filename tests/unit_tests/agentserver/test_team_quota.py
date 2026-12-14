@@ -692,7 +692,7 @@ def _use_personal_volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     # session_cleanup 的 volume 读取绑定在 utils 命名空间，会话目录派生走
     # paths（profile 布局）——两个命名空间都要重定向
     monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: volume)
-    monkeypatch.setattr("jiuwenswarm.common.utils.get_user_workspace_dir", lambda: volume)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: volume)
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.tenant.tenant_paths.is_enterprise", lambda: False,
     )
@@ -794,7 +794,7 @@ def test_reconcile_skips_when_data_volume_missing(
     )
     # session_cleanup 的 volume 读取绑定在 utils 命名空间，一并重定向
     monkeypatch.setattr(
-        "jiuwenswarm.common.utils.get_user_workspace_dir",
+        "jiuwenswarm.common.paths.get_user_workspace_dir",
         lambda: tmp_path / "missing-volume",
     )
     control, svc = _bind_reconcile_stores(tmp_path)
@@ -844,7 +844,7 @@ def test_reconcile_purges_when_tenant_sessions_dir_missing(
         assert reconcile_teams_with_sessions() == 1
         assert control.get_entity(entity.team_id) is None
         assert svc.snapshot_user(ident)["teams"]["used"] == 0
-        from jiuwenswarm.common.utils import get_agent_root_dir
+        from jiuwenswarm.common.paths import get_agent_root_dir
         from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
 
         expected = get_agent_root_dir(build_tenant_key(
@@ -1235,7 +1235,8 @@ def _write_enterprise_session(
 ) -> None:
     import json
 
-    from jiuwenswarm.common.utils import build_tenant_key, get_agent_root_dir
+    from jiuwenswarm.common.paths import get_agent_root_dir
+    from jiuwenswarm.common.utils import build_tenant_key
 
     session_dir = (
         get_agent_root_dir(build_tenant_key(ident.group_id, ident.bot_id, ident.user_id))

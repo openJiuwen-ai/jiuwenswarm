@@ -377,7 +377,7 @@ def test_frozen_restore_skips_app_bootstrap_and_log_directories(tmp_path):
 
 @pytest.mark.parametrize("concurrent_change", [False, True])
 def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_changes(tmp_path, preservation_runner, monkeypatch, concurrent_change):
-    from jiuwenswarm.common import config, utils, windows_upgrade_config
+    from jiuwenswarm.common import config, windows_upgrade_config
 
     app = tmp_path / "old admin app"
     _, _, npm, _ = preservation_runner(app)
@@ -388,7 +388,7 @@ def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_change
         "# preserve user comments\nmodel:\n  api_key: fixture-secret-do-not-print\nmodes:\n  team:\n    jiuwen_team:\n      external_cli_agents:\n        claude:\n          enabled: true\n          cli_path: ''\n      external_transport:\n        port: 8765\n", encoding="utf-8",
     )
     monkeypatch.setattr(config, "CONFIG_YAML_PATH", config_file)
-    monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: data)
+    monkeypatch.setattr("jiuwenswarm.common.paths.get_user_workspace_dir", lambda: data)
     original = config.load_yaml_round_trip(config_file)
     preserved, report, _, _ = preservation_runner(app, mode="PreserveConfig")
     assert preserved.returncode == 0, report.read_text(encoding="utf-8")

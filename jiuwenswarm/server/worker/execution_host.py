@@ -18,7 +18,7 @@ from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
 from jiuwenswarm.server.worker.execution_support import _AppField
 from jiuwenswarm.common.sqlite_config import workspace_sqlite_journal_mode
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_user_workspace_dir
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.client_attachments import close_client_attachments
 from jiuwenswarm.server.client_attachments import set_conversation_access
@@ -46,7 +46,7 @@ from jiuwenswarm.server.runtime.session.session_message_store import SessionMess
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import (
     get_acp_output_manager,
 )
-from jiuwenswarm.common.utils import get_agent_root_dir
+from jiuwenswarm.common.paths import get_agent_root_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_sandbox_endpoint
 from jiuwenswarm.common.config import get_sandbox_startup_mode_explicit

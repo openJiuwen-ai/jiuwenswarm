@@ -58,7 +58,10 @@ def _configure_openjiuwen_logging() -> None:
     directory stays the Front workspace path. An empty or invalid column keeps
     the branches below.
     """
-    from jiuwenswarm.common.utils import get_config_dir, get_logs_dir
+    from jiuwenswarm.common.paths import (
+        get_config_dir,
+        get_logs_dir,
+    )
 
     core_level = _harness_root_level()
     logging_yaml = get_config_dir() / "logging.yaml"

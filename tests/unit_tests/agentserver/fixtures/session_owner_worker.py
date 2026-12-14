@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 
-from jiuwenswarm.common.utils import get_agent_sessions_dir
+from jiuwenswarm.common.paths import get_agent_sessions_dir
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session.lifecycle import release_runtime
