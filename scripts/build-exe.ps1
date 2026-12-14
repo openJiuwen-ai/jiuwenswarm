@@ -347,6 +347,9 @@ Write-Host "Build identity: $BuildDisplayName $BuildVersion" -ForegroundColor Gr
 Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # 1. Install dependencies
+Write-Host "[1/4] Refreshing JiuwenMemory from release/0.2.3..." -ForegroundColor Yellow
+uv lock --upgrade-package jiuwenmemory --default-index https://repo.huaweicloud.com/repository/pypi/simple
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "[1/4] Installing Python dependencies (uv sync --extra dev --extra cua)..." -ForegroundColor Yellow
 uv sync --extra dev --extra cua
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
