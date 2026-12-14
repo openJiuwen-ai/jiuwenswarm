@@ -520,7 +520,17 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
                 workspace=WorkspaceSpec(root_path=str(team_member_workspace_dir(base.team_name, name))),
                 rails=[RailSpec(
                     type=SKILL_USE,
-                    params={"skills_dir": [], "skill_mode": "all", "include_tools": False},
+                    # An empty skills_dir list makes SkillUseRail raise
+                    # "skills_dir is empty" on every turn's refresh. Scan the
+                    # member's own skills directory instead (it may not exist;
+                    # the scan skips missing roots): app-role agents still see
+                    # no library skills and stay isolated from the user's
+                    # skill library.
+                    params={
+                        "skills_dir": [str(team_member_workspace_dir(base.team_name, name) / "skills")],
+                        "skill_mode": "all",
+                        "include_tools": False,
+                    },
                 )],
                 enable_sys_operation=False,
             )

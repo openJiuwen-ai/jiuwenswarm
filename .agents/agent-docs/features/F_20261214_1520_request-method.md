@@ -225,7 +225,15 @@ python -m pytest tests/unit_tests/extensions_v2/test_request_method.py tests/uni
 
 验收层级为真实安装、Registry/Builder/EventBus 与宿主命令 helper 的进程内调用。没有进行浏览器、真实模型、Gateway/Worker 完整跨进程或新增外部 RPC 验证；远端 CI 单独确认。S_24 编号在 develop 既有 S_21 之后，避开在研会话状态 S_22 和标签 S_23；合入前继续核对占用，不重排旧规约。
 
-文档采用仓库工具对本次 F/S 执行限定范围同步，预检通过。根总索引与 F/S 分类索引由当前生成器重建，根索引按仓库现行规则从旧分组视图变为单文档映射视图；未改其他源文档署名或元数据。完整 `--check` 被 develop 既有的 `F_20261209_1122_mcp-api-v2.md` 阻断：该文件的空 designs 缺少 design_note，内容与基线相同。单独核对本候选与基线引用，均为 29 条既有诊断，无新增断链；不将限定范围同步写成全仓文档检查通过。
+文档采用仓库工具对本次 F/S 执行限定范围同步，预检通过。初版同步曾带入总索引布局重写，按用户要求现已撤回。当前仅从源 frontmatter 生成本特性新增索引条目，完整保留 develop 原有内容；具体差异见第 8.1 节。完整 `--check` 被 develop 既有的 `F_20261209_1122_mcp-api-v2.md` 阻断：该文件的空 designs 缺少 design_note，内容与基线相同。单独核对本候选与基线引用，均为 29 条既有诊断，无新增断链；不将限定范围同步写成全仓文档检查通过。
+
+## 8.1 收敛索引范围并同步 develop（2026-12-14）
+
+按用户要求保留目标 develop `b202a324ecdcf777564289c0520d11923bde302e` 的全部原有索引内容，只登记本 PR 的 F_20261214_1520_request-method 和 S_24_request-method。根总索引新增 12 行，F/S 分类索引各新增 9 行，三份文件均无删除行、无既有行替换。新增条目使用仓库渲染函数从源 frontmatter 生成；保留原导航、模块分组、文档映射、条目顺序及署名，不把旧索引清理夹带到本特性。
+
+同步 develop 后，相关回归 **511 项通过，无失败、错误或跳过**，覆盖 18 个测试文件；包括初版 17 个文件以及已合入的 session.state 专项。依赖版本与第 8 节相同，方法/参数/结果公共契约不变。初版 464 项保留对应旧候选的含义，不代替本轮验证。
+
+索引逐行比较确认目标分支原内容完整保留；仓库引用检查与目标基线同为 29 条既有诊断，本次新增 0 条。完整 --check 仍被目标分支既有 design_note 缺失阻断；本次按用户要求保留布局，不执行整仓重生成。证据位于原工作区 `artifacts/index-scope-correction-20261214/request/` 的 index-proof.json、verified/pytest.xml、pytest.log 及 verification.json。
 
 ## 9. 交付范围与限制
 
