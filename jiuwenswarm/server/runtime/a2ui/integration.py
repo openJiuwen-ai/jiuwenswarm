@@ -28,9 +28,7 @@ _A2UI_CONFIG_DEFAULT_PAYLOAD: dict[str, str] = {
 _A2UI_CHANNEL_ID = "web"
 
 
-def is_a2ui_channel(channel: str | None) -> bool:
-    """Return whether the channel can natively run A2UI."""
-    return str(channel or "").strip().lower() == _A2UI_CHANNEL_ID
+from jiuwenswarm.server.runtime.a2ui.channel import is_a2ui_channel as is_a2ui_channel
 
 
 def _to_bool(value: Any) -> bool:

@@ -40,6 +40,8 @@ MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级
 7. 每个会话独立持有 Agent、操作资源和请求锁。模型、目录更新与执行在会话锁内完成；宿主可查询并清理单会话运行态，保留其他会话及持久化历史。清理先等待本会话执行退出，再释放 Agent 和系统操作资源；与清理竞争的新请求重新取得有效实例。KV affinity 使用既有应用配置，默认关闭，不由模型名称推断开启。
    所有会话入口对 session_id 去除首尾空白，实例、锁、模型选择、权限队列与检查点使用同一个规范化值；不修改调用方传入的请求对象。空白 ID 拒绝创建运行态。热加载遍历会话快照，取得会话锁后再次核对实例身份，跳过已清理或替换的实例。
 
+8. Minimal 共用轻量上下文/KV 配置，不因该配置初始化完整 Work 适配器。模式已知的宿主可延迟创建 SkillManager；选定 Skill 在模型请求前校验，skill_tool 在授权通过且未被跳过后、执行前完成准备，初始化失败阻止工具执行。权限、压缩与持久化不因此省略。
+
 ## 接口与状态
 
 `MinimalAdapter` 提供 create_instance、process_message_impl、process_message_stream_impl、process_interrupt、handle_user_answer、pending_interactions、reload_agent_config、get_context_usage，以及 has_session_runtime、cancel_session_tasks、cleanup_session_adapter、cleanup。暂不支持的心跳和 SwarmFlow 请求返回 NOT_SUPPORTED。
