@@ -126,12 +126,14 @@ namespace:
   # user:
   #   true: create a new user namespace
   #   false: reuse the current user namespace
-  # Enterprise/k8s (origin/dev-stable): keep false. With user:true, bwrap's
-  # single-id userns map makes host-owned parents (/home/app) show up as
-  # root/nobody inside the sandbox and blocks traversal to bind-mounted
-  # workspaces (write_file → Permission denied / HTTP 409). Container
-  # isolation already covers the multi-tenant boundary here.
-  user: false
+  # Lite runtime needs a user namespace: without SYS_ADMIN, bwrap can only
+  # set up its sandbox by creating one. On kernels with
+  # kernel.apparmor_restrict_unprivileged_userns=1 the sidecar must use a
+  # confined AppArmor profile instead of unconfined; that profile also
+  # allows binding the container's existing /proc in place of a fresh
+  # procfs mount (see BwrapConfig.bind_proc). Container isolation already
+  # covers the multi-tenant boundary here.
+  user: true
 
   # pid:
   #   true: create a new PID namespace

@@ -143,6 +143,7 @@ class BwrapConfig:
     remount_ro: list[str] = field(default_factory=list)
     dev_path: str = "/dev"
     proc_path: str = "/proc"
+    bind_proc: bool = False  # lite runtime: bind existing /proc instead of fresh procfs
 
     # seccomp
     seccomp_fd: int | None = None
@@ -165,6 +166,12 @@ class BwrapConfig:
         cls._apply_filesystem(cfg, policy.filesystem_policy)
         cls._apply_process(cfg, policy.process)
         cls._apply_namespace(cfg, policy.namespace)
+        # A confined sidecar (no SYS_ADMIN, aa_restrict=1)
+        # cannot mount a fresh procfs inside a nested user namespace. Both
+        # exec and warm-pool paths share this constructor; decide here so
+        # bind_proc never depends on env or on which path built the config.
+        # Gate on runtime so full/process sandboxes keep their native --proc.
+        cfg.bind_proc = cfg.unshare_user and policy.runtime == "lite"
         cls._apply_capabilities(cfg, policy.capabilities)
         cls._apply_network(cfg, policy.network)
         cls._apply_environment(cfg, policy.environment)
@@ -467,7 +474,14 @@ class BwrapConfig:
             args.extend(["--bind", src, dst])
 
         # mount /proc and /dev
-        args.extend(["--proc", self.proc_path])
+        # Bind the container's existing /proc instead of a
+        # fresh procfs. A confined (non-SYS_ADMIN) sidecar cannot satisfy the
+        # kernel's masked-/proc check for a fresh proc mount in a nested userns;
+        # binding avoids that check (equivalent to weaker-nested-sandbox).
+        if self.bind_proc:
+            args.extend(["--bind", self.proc_path, self.proc_path])
+        else:
+            args.extend(["--proc", self.proc_path])
         args.extend(["--dev", self.dev_path])
 
         explicit_dir_paths = {
