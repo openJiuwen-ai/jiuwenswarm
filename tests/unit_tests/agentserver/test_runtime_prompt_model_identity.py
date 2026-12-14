@@ -51,6 +51,28 @@ async def _render(rail, manager, agent):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "current_run", "policy"),
+    [
+        ("cn", "直接输出本次提醒正文", "若收到此类请求，不要调用 ask_user 弹出澄清卡片"),
+        ("en", "send the reminder text for this occurrence", "If asked to create one, do not call ask_user"),
+    ],
+)
+async def test_nested_cron_policy_only_applies_to_scheduled_turns(runtime_state, language, current_run, policy):
+    rail, manager = _rail(language)
+    agent = SimpleNamespace()
+    rail.set_request_metadata({"cron": {"job_id": "job-1", "run_id": "run-1"}})
+    rendered = await _render(rail, manager, agent)
+    assert current_run in rendered
+    assert policy in rendered
+
+    rail.set_request_metadata(None)
+    rendered = await _render(rail, manager, agent)
+    assert current_run not in rendered
+    assert policy not in rendered
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("language", ["cn", "en"])
 async def test_resumed_images_keep_current_media_prompt_consistent(runtime_state, language):
     from openjiuwen.core.session import InteractiveInput
