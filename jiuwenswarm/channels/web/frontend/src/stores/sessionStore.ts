@@ -8,7 +8,13 @@ import type { ApplicationFailure } from '../applicationPlugins/applicationFailur
 import { create } from 'zustand';
 import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
-import { mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import {
+  createExecutionEventStore,
+  executionEventStoreFromList,
+  executionEventStoreToList,
+  upsertExecutionEventStore,
+  type ExecutionEventStore,
+} from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -556,10 +562,35 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-function dedupeTeamMemberExecutionEvents(
-  events: TeamMemberExecutionEvent[]
-): TeamMemberExecutionEvent[] {
-  return mergeRestoredExecutionEvents(events, []);
+function cloneRuntimeWithExecutionStore(
+  runtime: SessionRuntime,
+  executionStore: ExecutionEventStore,
+): SessionRuntime {
+  // Clone without invoking the lazy `teamMemberExecutionEvents` getter on `runtime`,
+  // so high-frequency streaming deltas stay O(1) instead of materializing the full array.
+  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(runtime);
+  delete descriptors.teamMemberExecutionEvents;
+  const nextRuntime = Object.create(Object.getPrototypeOf(runtime), descriptors) as SessionRuntime;
+  nextRuntime.teamMemberExecutionStore = executionStore;
+  let cachedList: TeamMemberExecutionEvent[] | null = null;
+  Object.defineProperty(nextRuntime, 'teamMemberExecutionEvents', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (cachedList === null) {
+        cachedList = executionEventStoreToList(executionStore);
+      }
+      return cachedList;
+    },
+  });
+  return nextRuntime;
+}
+
+function resolveRuntimeExecutionStore(runtime: SessionRuntime): ExecutionEventStore {
+  if (runtime.teamMemberExecutionStore) {
+    return runtime.teamMemberExecutionStore;
+  }
+  return executionEventStoreFromList(runtime.teamMemberExecutionEvents ?? []);
 }
 
 interface MemoryUsage {
@@ -756,6 +787,7 @@ export interface SessionRuntime {
   teamConnectionPresentation: TeamConnectionPresentation | null;
   teamLeaderMemberIds: string[];
   teamHumanShareCommands: HumanShareCommand[];
+  teamMemberExecutionStore: ExecutionEventStore;
   teamMemberExecutionEvents: TeamMemberExecutionEvent[];
   teamMemberContextCompression: Record<string, TeamMemberContextCompressionState>;
   teamHistoryMessages: Message[];
@@ -885,6 +917,7 @@ function createEmptyRuntime(
     teamConnectionPresentation: sessionId ? loadTeamConnectionPresentation(sessionId) : null,
     teamLeaderMemberIds: [],
     teamHumanShareCommands: [],
+    teamMemberExecutionStore: createExecutionEventStore(),
     teamMemberExecutionEvents: [],
     teamMemberContextCompression: {},
     teamHistoryMessages: [],
@@ -2541,10 +2574,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const nextStore = executionEventStoreFromList(events);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: dedupeTeamMemberExecutionEvents(events).slice(0, 300) },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
@@ -2554,13 +2588,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
+      const currentStore = resolveRuntimeExecutionStore(runtime);
+      const nextStore = upsertExecutionEventStore(currentStore, event);
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
-          },
+          [sessionId]: cloneRuntimeWithExecutionStore(runtime, nextStore),
         },
       };
     });
