@@ -9064,14 +9064,32 @@ class JiuWenSwarmDeepAdapter:
             return hint.strip()[:500]
         return "该模型需要登录华为账号后使用（未登录或登录已过期），请登录后重试"
 
+    def _trace_resource_name(self, request: AgentRequest) -> str | None:
+        """Match the user catalog using only this session's trusted resource row."""
+        from jiuwenswarm.common.request_identity import web_routing_identity
+        from jiuwenswarm.enterprise import is_enterprise
+
+        if not self._is_session_scoped_adapter or not is_enterprise():
+            return None
+        policy = getattr(self, "_enterprise_config", None)
+        bot_id = web_routing_identity(getattr(request, "metadata", None)).get("bot_id")
+        if not bot_id or getattr(policy, "resource_id", None) != bot_id:
+            return None
+        resource = getattr(policy, "instance_agent_resource", None)
+        if not isinstance(resource, Mapping) or resource.get("resource_id") != bot_id:
+            return None
+        name = resource.get("resource_name")
+        if name is not None and not isinstance(name, str):
+            return None
+        return (name or "").strip() or bot_id
+
     def _set_main_agent_trace_name(self, request: AgentRequest, run_span: Span | None) -> None:
-        """Bind the matching session snapshot's template name to this recorded turn."""
+        """Bind the matching resource name to this recorded turn."""
         try:
-            if run_span is None or not self._is_session_scoped_adapter or not run_span.is_recording():
+            if run_span is None or not run_span.is_recording():
                 return
-            policy = self._enterprise_config
             params = request.params
-            if policy is None or not isinstance(params, dict):
+            if not isinstance(params, dict):
                 return
             if not is_single_agent_mode(deprecate_mode(params.get("mode", "agent"))) or is_team_params(params):
                 return
@@ -9082,21 +9100,16 @@ class JiuWenSwarmDeepAdapter:
             ):
                 return
             from jiuwenswarm.agents.harness.agent_observability import MainAgentObservabilityRail
-            from jiuwenswarm.common.request_identity import web_routing_identity
 
-            bot_id = web_routing_identity(request.metadata).get("bot_id")
-            if not bot_id or getattr(policy, "resource_id", None) != bot_id:
-                return
-            template = getattr(policy, "agent_template", None)
-            name = template.get("template_name") if isinstance(template, dict) else None
-            if not isinstance(name, str) or not name.strip():
+            name = self._trace_resource_name(request)
+            if not name:
                 return
             for rail in self._instance.configured_rails():
                 if isinstance(rail, MainAgentObservabilityRail):
-                    rail.bind_template_name(run_span, name.strip())
+                    rail.bind_template_name(run_span, name)
                     return
         except Exception:  # Telemetry must not interrupt a chat.
-            logger.warning("Could not set the Agent template name for tracing", exc_info=True)
+            logger.warning("Could not set the Agent resource name for tracing", exc_info=True)
 
     def _model_config_error(self, request: AgentRequest) -> tuple[str, str] | None:
         if _is_attach_only_subscription(request.params):
@@ -20398,6 +20411,7 @@ class JiuWenSwarmDeepAdapter:
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
                 TEAM_PREPARED_TURN_KEY,
+                TRACE_AGENT_NAME_KEY,
                 bind_team_heartbeat_service,
                 process_team_message_stream,
                 reset_team_heartbeat_service,
@@ -20501,7 +20515,9 @@ class JiuWenSwarmDeepAdapter:
             )
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization_context)
             try:
-                team_stream = process_team_message_stream(request, inputs, self._instance)
+                # Always replace caller data, even when this turn has no matching resource.
+                team_inputs = {**inputs, TRACE_AGENT_NAME_KEY: self._trace_resource_name(request)}
+                team_stream = process_team_message_stream(request, team_inputs, self._instance)
                 async with aclosing(team_stream):
                     async for chunk in team_stream:
                         if (
