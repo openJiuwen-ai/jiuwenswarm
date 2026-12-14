@@ -29,7 +29,8 @@ from agent_gateway.common.mode_matrix import (
     is_team_plan_mode,
 )
 
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_evaluation, is_normal_mode
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
@@ -870,6 +871,9 @@ def _read_metadata(
         cache_bust: 强制跳过缓存，直接从磁盘读取（用于跨进程同步场景，如 session.list）
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
+    transient = eval_sessions.read(session_id)
+    if transient is not None:
+        return transient
     if lifecycle_state is None:
         lifecycle_state = lc.state("session", session_id)
     generation = lifecycle_state.get("generation", 0)
@@ -970,6 +974,13 @@ def _write_metadata_sync(
     session_id: str, metadata: dict[str, Any], options: _MetadataWriteOptions | None = None
 ) -> dict[str, Any]:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
+    transient = eval_sessions.update(
+        session_id, metadata, options.merge_fields if options else None,
+        expected=options.expected_fields if options else None,
+        permission_write=bool(options and options.permission_selection_write),
+    )
+    if transient is not None:
+        return transient
     project_id = lc.project_id_for(metadata)
     with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
         previous = lc.raw_metadata(session_id)
@@ -1475,6 +1486,8 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
     顶部完成,与异步路径行为一致,避免 ``init_session_metadata`` 污染缓存。
     """
     global _WRITE_REVISION
+    if eval_sessions.update(session_id, metadata, merge_fields) is not None:
+        return
     _repair_session_project_dir(metadata)
     # 立即更新缓存,确保后续读取能看到最新状态
     # 入队前捕获 rebind 版本号: worker 处理时据此判断本快照是否早于一次重绑
@@ -1557,6 +1570,15 @@ def _auto_title(content: str) -> str:
     if len(title) > _TITLE_MAX_LEN:
         title = title[:_TITLE_MAX_LEN] + "..."
     return title
+
+
+def _register_evaluation_session(session_id: str, metadata: dict[str, Any]) -> None:
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    lc.validate_id(session_id)
+    lc.guard(project_id=lc.project_id_for(metadata))
+    lc.write_guard(session_id)
+    eval_sessions.register(session_id, metadata)
 
 
 def init_session_metadata(
@@ -1687,6 +1709,9 @@ def init_session_metadata(
             )
     if permission_selection is not None:
         metadata["permission_selection"] = permission_selection
+    if is_normal_evaluation(mode):
+        _register_evaluation_session(session_id, metadata)
+        return
     if model_mode is None:
         _write_metadata_sync(
             session_id, metadata,
@@ -2107,6 +2132,8 @@ def sync_session_request_metadata(
             "work_mode": resolved_work_mode,
         }
         effective_project_dir = project_dir or None
+        if is_normal_evaluation(metadata["mode"]):
+            _register_evaluation_session(session_id, metadata)
     else:
         # persist_session：Session 创建期锁定。历史 metadata 没有该字段时允许
         # 旧式 chat.send 的 eternal_conversation_enabled 做一次迁移；字段一旦存在，
@@ -2334,6 +2361,9 @@ def get_session_metadata(
             缺 ``project_id`` 时可从 ``project_dir`` 反查补全,避免误拒)。
     """
     from jiuwenswarm.server.runtime.session import lifecycle as lc
+    transient = eval_sessions.read(session_id)
+    if transient is not None:
+        return transient
     lifecycle_state = lc.state("session", session_id)
     if lifecycle_state.get("write_blocked") or lc.session_paths(session_id)[1].exists():
         metadata = lc.raw_metadata(session_id)

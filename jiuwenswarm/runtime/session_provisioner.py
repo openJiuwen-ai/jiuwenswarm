@@ -22,7 +22,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
-from jiuwenswarm.common.eval_mode import NORMAL_MODE
+from jiuwenswarm.common import eval_sessions
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_evaluation
 from jiuwenswarm.runtime.app_role import (
     APP_ROLE_PROFILE,
     app_role_team_mode,
@@ -671,6 +672,7 @@ class RuntimeSessionProvisioner:
         external_lock: asyncio.Lock | None = None
         external_lock_acquired = False
         claimed_session_id: str | None = None
+        created_id: str | None = None
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
@@ -956,7 +958,7 @@ class RuntimeSessionProvisioner:
 
             from jiuwenswarm.common.utils import get_agent_sessions_dir
 
-            metadata_exists = (
+            metadata_exists = eval_sessions.read(session_id) is not None or (
                 get_agent_sessions_dir() / session_id / "metadata.json"
             ).is_file()
             if metadata_exists and explicit_tui_session:
@@ -997,6 +999,7 @@ class RuntimeSessionProvisioner:
 
             session_created = not metadata_exists
             if session_created:
+                created_id = session_id
                 from jiuwenswarm.agents.harness.common.memory.plugin import (
                     MEMORY_PLUGIN_ID,
                     memory_plugin_selected_by_default,
@@ -1005,7 +1008,8 @@ class RuntimeSessionProvisioner:
                 memory_params = {**params, "mode": canonical_mode}
                 initial_equipment = (
                     {"session_equipment": {"plugin_names": [MEMORY_PLUGIN_ID]}}
-                    if execution_profile == "default" and (not is_swarm or resolved.is_team)
+                    if not is_normal_evaluation(canonical_mode)
+                    and execution_profile == "default" and (not is_swarm or resolved.is_team)
                     and memory_plugin_selected_by_default(memory_params) else {}
                 )
                 permission_selection = None
@@ -1146,6 +1150,8 @@ class RuntimeSessionProvisioner:
                 previous_session_id=previous_session_id,
             )
         except BaseException as primary_error:
+            if created_id is not None:
+                eval_sessions.release(created_id)
             try:
                 if claimed_session_id is not None:
                     await self._agent_manager.release_session_prewarm_claim(
@@ -1185,6 +1191,8 @@ class RuntimeSessionProvisioner:
             nonlocal finalized
             if finalized:
                 return
+            if result.created:
+                eval_sessions.release(result.session_id)
             if claimed_session_id is not None:
                 await self._agent_manager.release_session_prewarm_claim(
                     claimed_session_id

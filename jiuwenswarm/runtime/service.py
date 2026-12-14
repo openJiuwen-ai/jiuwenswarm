@@ -30,6 +30,7 @@ from agent_gateway.common.mode_matrix import (
 )
 from agent_gateway.common.interrupt_resume import CLIENT_TOOL_INTERRUPT_SOURCE, is_client_tool_resume
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.common import eval_sessions
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.app_role import is_app_role_team, is_npc_session
@@ -2355,6 +2356,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND:
+                    eval_sessions.release(request.session_id or "")
 
             primary_error: BaseException | None = cancellation or execution_error
             if primary_error is not None:
@@ -3176,6 +3179,8 @@ class AgentRuntime:
                         request,
                         succeeded=activity_execution_succeeded,
                     )
+                if request.req_method == ReqMethod.CHAT_SEND:
+                    eval_sessions.release(request.session_id or "")
 
             if mailbox_turn and (
                 not activity_execution_succeeded or plan_error is not None
@@ -3627,6 +3632,7 @@ class AgentRuntime:
             session_id=session_id,
         )
         if reset_plan_state:
+            eval_sessions.release(session_id)
             self._plan_controller.reset_session(session_id)
         return cleaned
 

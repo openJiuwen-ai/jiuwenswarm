@@ -6644,8 +6644,10 @@ class AgentWebSocketServer:
         if not session_id:
             return None
 
-        metadata = get_session_metadata(session_id, cache_bust=True)
         raw_mode = params.get("mode")
+        if is_eval_mode() and is_normal_mode(raw_mode):
+            return None
+        metadata = get_session_metadata(session_id, cache_bust=True)
         effective_mode = (
             raw_mode
             if isinstance(raw_mode, str) and raw_mode.strip()

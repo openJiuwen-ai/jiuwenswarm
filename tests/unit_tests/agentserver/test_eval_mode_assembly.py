@@ -332,3 +332,31 @@ def test_eval_plain_text_skips_interactive_prompt_only(monkeypatch, mode, enable
     request.params["query"] = {"type": "a2ui.client_event", "event": {}}
     inputs, _, _ = facade._build_inputs(request, render_prompt=False)
     assert not inputs.get("skip_a2ui")
+
+
+@pytest.mark.parametrize("mode", ["normal", "minimal"])
+def test_eval_metadata_is_local_to_one_root_and_turn(tmp_path, monkeypatch, mode):
+    from jiuwenswarm.common import eval_sessions
+    from jiuwenswarm.common.model_selection_store import get_session_model_selection
+    from jiuwenswarm.server.runtime.session import session_metadata as store
+
+    monkeypatch.setenv(EVAL_ENV, "1")
+    root = tmp_path / "sessions"
+    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: root)
+    sid = "single-use-eval"
+    selection = {"type": "model", "id": "test-model"}
+    store.init_session_metadata(session_id=sid, mode=mode, model_selection=selection, project_dir=str(tmp_path))
+    try:
+        snapshot = store.get_session_metadata(sid, cache_bust=True)
+        snapshot["model_selection"]["id"] = "other"
+        assert get_session_model_selection(sid).id == "test-model"
+        store.sync_session_request_metadata(session_id=sid, mode=mode, explicit_mode_provided=True)
+        assert store.get_session_metadata(sid)["project_dir"] == str(tmp_path)
+        with monkeypatch.context() as other:
+            other.setattr(eval_sessions, "get_agent_sessions_dir", lambda: tmp_path / "other")
+            assert eval_sessions.read(sid) is None
+        assert not (root / sid).exists()
+    finally:
+        eval_sessions.release(sid)
+    assert eval_sessions.read(sid) is None
