@@ -67,7 +67,7 @@ async def observe_clip_audio(path: Path, cfg: dict) -> dict:
 def observe_composition(path: Path, clips: list[Path]) -> dict:
     """Measure the actual composition and cut positions without guessing audio content."""
     from ..handlers.audio_nodes import _find_ffmpeg
-    from ..handlers.compose import _media_duration_seconds, _probe_text
+    from ..handlers.compose import _media_duration_seconds, _probe_text, _VIDEO_STREAM
 
     result = {"mode": "observation", "visual_status": "unverified", "audio_content": "unverified"}
     try:
@@ -75,7 +75,11 @@ def observe_composition(path: Path, clips: list[Path]) -> dict:
         if not exe:
             return result
         probe = _probe_text(exe, path)
-        result["has_audio_stream"] = "Audio:" in probe
+        video = _VIDEO_STREAM.search(probe)
+        if video:
+            result.update(resolution=video.group(2), fps=float(video.group(3)))
+        if "Video:" in probe:
+            result["has_audio_stream"] = "Audio:" in probe
         duration = _media_duration_seconds(exe, path)
         lengths = [_media_duration_seconds(exe, Path(p)) for p in clips]
         result.update(duration=duration, clip_durations=lengths)

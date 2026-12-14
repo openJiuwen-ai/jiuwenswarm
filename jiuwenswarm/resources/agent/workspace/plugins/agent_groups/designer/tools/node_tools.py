@@ -834,8 +834,12 @@ def _submit(
             refs.append(dict(ref))
     if str(label or "").strip():
         refs[0]["label"] = str(label).strip()
+    from jiuwenswarm.common.schema.designer_graph import NODE_ROLE_COMPOSE, node_pipeline
+
     kind = _output_kind(node)
-    if kind in {"text", "table"}:
+    if node_pipeline(node) == NODE_ROLE_COMPOSE:
+        body = str(generated.message or "Composed video")
+    elif kind in {"text", "table"}:
         body = _read_text(refs[0]) or str(text or "")
     else:
         body = str(text or "").strip() or str(generated.message or "") or str(refs[0].get("label") or "")

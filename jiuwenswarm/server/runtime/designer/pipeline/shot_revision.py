@@ -22,7 +22,7 @@ def _dependencies(graph: dict, node_id: str) -> dict:
               "occupancy", "speech_line", "costume_by_id", "wardrobe_lock", "cast_states",
               "duration_sec", "reference_call_mode", "reference_image_plan", "reference_first_frame",
               "speech_by_character", "style_lock", "character_ids", "clothing_parts", "identity_attrs",
-              "approved_face_crop", "reference_file", "reference_audio", "audio_settings",
+              "approved_face_crop", "reference_file", "reference_audio", "audio_settings", "audio_policy",
               "state_beats", "blocking", "start_state", "end_state", "camera_move",
               "agent_draft_prompt", "attachment_node_order", "required_clip_ids", "video_settings")
     sources = []
@@ -46,6 +46,7 @@ def _dependencies(graph: dict, node_id: str) -> dict:
     selected = {k: cfg[k] for k in fields if k in cfg}
     identities = set(cfg.get("on_screen") or [])
     identities.update(cfg.get("character_ids") or [])
+    identities.update((cfg.get("occupancy") or {}).get("partial") or [])
     cast = [ch for ch in analysis.get("characters") or [] if isinstance(ch, dict) and ch.get("id") in identities]
     facts = [f for f in shot_facts(analysis.get("source_requirements") or {}, index)
              if not f.get("subject") or f["subject"] in {ch.get("name") for ch in cast}

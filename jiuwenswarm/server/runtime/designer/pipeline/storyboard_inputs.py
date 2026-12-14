@@ -19,6 +19,15 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
     isolate_storyboard_clips(graph)
     nodes = graph.get("nodes") or []
     analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
+    from ..audio_locks import apply_default_speech_policy, prompt_declines_music, stamp_track_policy
+
+    meta = graph.get("metadata") or {}
+    audio = analysis.get("audio") or meta.get("audio_intent") or {}
+    source = (analysis.get("source_requirements") or {}).get("source") or ""
+    if source and audio and prompt_declines_music(source):
+        audio = apply_default_speech_policy(audio, source)
+        analysis.update(audio=audio, bgm_lock={})
+        meta.update(audio_intent={**(meta.get("audio_intent") or {}), **audio}, bgm_lock={})
     people = {c["id"]: c for c in analysis.get("characters") or [] if isinstance(c, dict) and c.get("id")}
     record = resolved_source_record(analysis)
     authored_rows = []
@@ -55,6 +64,8 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
         for pos, row in enumerate(rows, 1):
             project_shot_axis(row)
             _, partial = source_cast_contract(analysis, int(row.get("clip_index") or pos), shot_config=row)
+            partial.update(cid for cid, state in (row.get("cast_states") or {}).items()
+                           if isinstance(state, dict) and state.get("visible_parts") and state.get("excluded_parts"))
             if partial:
                 mark_partial_cast(row, partial)
                 for field in ("on_screen", "character_ids"):
@@ -110,6 +121,12 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
                 cfg["irreversible"] = row.get("irreversible", "")
             cfg["axis_clause"] = format_axis_clause(row, analysis)
             cfg.update(enrich_clip_staging(row, list(people.values())))
+            from .source_requirements import shot_overrides
+
+            cfg["wardrobe_overrides"] = shot_overrides(analysis, cfg)
+            # A shorter outfit description is not evidence of a change.
+            cfg["wardrobe_changes"] = [f"{people.get(cid, {}).get('name') or cid} now wears {value}"
+                                       for cid, value in cfg["wardrobe_overrides"].items()]
             cfg["source_requirements"] = row["source_requirements"]
             if row.get("unresolved_storyboard_cast"):
                 cfg["unresolved_storyboard_cast"] = list(row["unresolved_storyboard_cast"])
@@ -117,6 +134,7 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
                 cfg.pop("unresolved_storyboard_cast", None)
             if storyboard:
                 connect(storyboard["id"], clip["id"])
+        stamp_track_policy(cfg, audio)
         authority = row or cfg
         selected, partial = source_cast_contract(analysis, index, shot_config=authority)
         has_cast = any(k in authority for k in ("on_screen", "character_ids", "occupancy"))

@@ -251,7 +251,7 @@ def _path_from_file_uri(uri: str) -> Path | None:
 
         parsed = urlparse(raw)
         try:
-            path = Path(url2pathname(unquote(parsed.path)))
+            path = Path(url2pathname(parsed.path))
         except Exception:  # noqa: BLE001
             path = Path(unquote(parsed.path.lstrip("/")))
         return path if str(path) else None
@@ -936,6 +936,10 @@ class DesignerGraphToolkit:
         from .pipeline.render_observation import observe_clip_audio
 
         path = Path(video_path)
+        if cfg.get("audio_policy") == "silent":
+            from .handlers.compose import silent_copy
+
+            path = await run_off_loop(silent_copy, path)
         cfg["submitted_request"] = result.get("submitted_request")
         cfg["render_observation"] = await observe_clip_audio(path, cfg)
         cfg["last_wan_prompt"] = str(text)

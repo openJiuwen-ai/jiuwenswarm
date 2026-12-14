@@ -273,7 +273,8 @@ def sync_shot_nodes_from_storyboard_markdown(
                 if plan_value != plan.get("action") and plan.get("action"):
                     for target in (plan, cfg):
                         for stale in ("start_state", "end_state", "state_beats", "opening_prop_owners",
-                                      "closing_prop_owners", "irreversible", "pose_holds", "seat_anchors"):
+                                      "closing_prop_owners", "opening_prop_hands", "closing_prop_hands",
+                                      "irreversible", "pose_holds", "seat_anchors"):
                             target.pop(stale, None)
                 if plan_value != plan.get("action"):
                     for target in (plan, cfg):
@@ -291,7 +292,16 @@ def sync_shot_nodes_from_storyboard_markdown(
                 value = plan_value
             if field == "camera" and plan.get("camera") and value != plan["camera"]:
                 for target in (plan, cfg):
-                    for stale in ("blocking", "screen_axis", "screen_positions", "seat_anchors", "positioning_lock"):
+                    blocking = target.get("blocking")
+                    if isinstance(blocking, dict):
+                        fixed = [{k: v for k, v in point.items() if k != "zone"}
+                                 for point in blocking.get("positions") or []
+                                 if isinstance(point, dict) and point.get("world_side")]
+                        if fixed:
+                            target["blocking"] = {"positions": fixed}
+                        else:
+                            target.pop("blocking", None)
+                    for stale in ("screen_axis", "screen_positions", "positioning_lock"):
                         target.pop(stale, None)
             if field == "camera" and value and plan.get("camera") != value and plan.get("camera_rig"):
                 from ..media_model_playbook import camera_rig_for_index

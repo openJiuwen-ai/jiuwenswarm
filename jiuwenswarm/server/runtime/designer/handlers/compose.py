@@ -153,46 +153,28 @@ def _try_concat_copy(ffmpeg: str, paths: list[Path], dest: Path) -> bool:
             "\n".join(_concat_file_line(path) for path in paths) + "\n",
             encoding="utf-8",
         )
-        # Prefer keeping in-clip audio (stream copy). Fall back to re-encode audio.
-        attempts: list[list[str]] = [
-            [
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(list_path),
-                "-c",
-                "copy",
-                str(dest),
-            ],
-            [
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(list_path),
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                str(dest),
-            ],
-        ]
-        for args in attempts:
-            copied = _run_ffmpeg(ffmpeg, args)
-            if copied.returncode == 0 and _output_ok(dest):
-                return True
-            logger.warning(
-                "ffmpeg concat copy failed: %s",
-                (copied.stderr or copied.stdout or "")[:800],
-            )
-            dest.unlink(missing_ok=True)
+        # AAC priming packets at hard cuts overlap when copied. Preserve the video,
+        # decode each audio track separately, and encode a single sample timeline.
+        args = ["-y", "-f", "concat", "-safe", "0", "-i", str(list_path)]
+        if _probe_has_audio(ffmpeg, paths[0]):
+            filters = []
+            for i, path in enumerate(paths, 1):
+                duration = _media_duration_seconds(ffmpeg, path)
+                if not duration or not _probe_has_audio(ffmpeg, path):
+                    return False
+                args.extend(["-i", str(path.resolve())])
+                filters.append(f"[{i}:a:0]aresample=48000,apad,atrim=duration={duration:.6f},asetpts=N/SR/TB[a{i}]")
+            inputs = "".join(f"[a{i}]" for i in range(1, len(paths) + 1))
+            filters.append(f"{inputs}concat=n={len(paths)}:v=0:a=1[a]")
+            args.extend(["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[a]",
+                         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
+        else:
+            args.extend(["-c", "copy"])
+        copied = _run_ffmpeg(ffmpeg, [*args, str(dest)])
+        if copied.returncode == 0 and _output_ok(dest):
+            return True
+        logger.warning("ffmpeg concat failed: %s", (copied.stderr or copied.stdout or "")[:800])
+        dest.unlink(missing_ok=True)
         return False
     finally:
         list_path.unlink(missing_ok=True)
@@ -214,7 +196,7 @@ def _concat_filter(ffmpeg: str, paths: list[Path], dest: Path) -> None:
             if has_audio[index]:
                 filters.append(
                     f"[{index}:a]aformat=sample_fmts=fltp:sample_rates=44100:"
-                    f"channel_layouts=stereo[a{index}]"
+                    f"channel_layouts=stereo,asetpts=N/SR/TB[a{index}]"
                 )
             else:
                 dur = _media_duration_seconds(ffmpeg, path) or 1.0
@@ -268,7 +250,7 @@ def concatenate_clip_videos(paths: list[Path], dest: Path) -> Path:
     ffmpeg = _find_ffmpeg()
     # Stream copy of mismatched inputs (e.g. a user upload after the shots) can exit 0 with a broken film.
     signatures = {_stream_signature(ffmpeg, path) for path in paths}
-    copy_safe = None in signatures or len(signatures) == 1
+    copy_safe = len(signatures) == 1
     if copy_safe and _try_concat_copy(ffmpeg, paths, dest):
         return dest.resolve()
     _concat_filter(ffmpeg, paths, dest)
@@ -986,10 +968,30 @@ def _verified_concat(paths: list[Path], dest: Path) -> Path:
     return merged
 
 
+def silent_copy(path: Path) -> Path:
+    """Publish a verified video-only copy while preserving the original provider file."""
+    ffmpeg = _find_ffmpeg()
+    probe = _probe_text(ffmpeg, path)
+    if "Video:" not in probe:
+        raise RuntimeError("Cannot verify the silent video stream.")
+    if "Audio:" not in probe:
+        return path
+    dest = path.with_name(f"{path.stem}-silent-{secrets.token_hex(4)}.mp4")
+    muted = _rewrite_clip_audio(ffmpeg, path, dest, ("-an",))
+    report = _probe_text(ffmpeg, muted)
+    if muted == path or "Audio:" in report or "Video:" not in report:
+        raise RuntimeError("Cannot deliver a silent video with the embedded audio removed.")
+    return muted
+
+
 def _assemble_film(
     ctx: NodeExecutionContext, paths: list[Path], dest: Path, stem: str, brief: str
 ) -> Path:
     """Concatenate ``paths`` into ``dest`` and lay the soundtrack on (blocking ffmpeg)."""
+    meta = ctx.graph.get("metadata") or {}
+    policy = ((meta.get("script_analysis") or {}).get("audio") or meta.get("audio_intent") or {}).get("policy")
+    if policy == "silent":
+        return silent_copy(_verified_concat(paths, dest))
     with tempfile.TemporaryDirectory(
         prefix="designer_compose_", ignore_cleanup_errors=True
     ) as scratch:
@@ -1113,4 +1115,15 @@ class ComposeNodeHandler:
             "label": scored.name,
         }
         finish_attempt(ctx.graph, node, cfg, output_ref)
-        return NodeResult(output_ref=output_ref, message="composed video")
+        measured = cfg["render_observation"]
+        fields = ["Composed video"]
+        if measured.get("resolution"):
+            fields.append(measured["resolution"])
+        if measured.get("fps"):
+            fields.append(f"{measured['fps']:g} fps")
+        if measured.get("duration"):
+            fields.append(f"{measured['duration']:.3f} s")
+        if "has_audio_stream" in measured:
+            fields.append("audio stream present" if measured["has_audio_stream"] else "no audio stream")
+        fields.append("visual continuity unverified")
+        return NodeResult(output_ref=output_ref, message=" · ".join(fields))

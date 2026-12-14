@@ -1047,6 +1047,9 @@ def build_smart_video_graph(
         if isinstance(analysis.get("setting_scene_names"), dict)
         else {}
     )
+    from .pipeline.scene_scope import scene_records
+
+    declared = scene_records(analysis)
     spatial_by_setting: dict[str, dict[str, Any]] = {}
     for sid, scene_text in setting_scene_names.items():
         sid_s = str(sid).strip() or "set_1"
@@ -1060,6 +1063,13 @@ def build_smart_video_graph(
                 "Same-setting edits keep this architecture; other setting_ids must look different."
             )
         spatial_by_setting[sid_s] = base
+
+    for sid, scene in declared.items():
+        if len(declared) == 1 and not scene.get("description"):
+            continue
+        scoped = default_spatial_lock(scene)
+        scoped.update(setting=sid, architecture=scene.get("description") or scene.get("name") or sid)
+        spatial_by_setting[sid] = scoped
 
     def _lock_line_for(sid: str) -> str:
         lock = spatial_by_setting.get(sid) or spatial_lock
@@ -1746,7 +1756,7 @@ def build_smart_video_graph(
     audio_plan["note"] = audio_support_note
     # Dialogue stays clip-native; the score belongs to the music node only.
     clip_embedded = bool(audio.get("policy") != "silent" and audio.get("include_speech"))
-    from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config
+    from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config, stamp_track_policy
 
     for n in nodes:
         if not isinstance(n, dict):
@@ -1770,6 +1780,7 @@ def build_smart_video_graph(
             meta={"audio_intent": audio, "audio_routing": {"can_speech": can_speech, "can_music": can_music}},
             clip_embedded=clip_embedded,
         )
+        stamp_track_policy(cfg, audio)
         n["config"] = cfg
     # Seed each clip's initial generate.prompt *after* audio_policy / sfx / speech
     # have been stamped so _sound_line renders the real audio state.

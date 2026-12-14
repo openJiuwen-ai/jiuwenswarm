@@ -466,6 +466,7 @@ class RunCoordinator:
         # Store (per-node writeback) and compile-time frozen.
         outputs = result if isinstance(result, dict) else {}
         failed_nodes = [nid for nid, text in outputs.items() if text is None]
+        _refresh_blocked_nodes(graph, run, set(failed_nodes))
         if failed_nodes:
             run["status"] = "failed"
             failed_set = set(failed_nodes)
@@ -602,6 +603,23 @@ class RunCoordinator:
                 changed = True
         if changed:
             self._store.save_graph(graph)
+
+
+def _refresh_blocked_nodes(graph: dict, run: dict, failed: set[str]) -> None:
+    """Refresh derived gate errors after a partial retry. Keep provider errors intact."""
+    states = run.get("node_states") or {}
+    for nid, state in states.items():
+        if not str(state.get("error") or "").startswith("upstream node failed:"):
+            continue
+        blocked = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == nid
+                   and (edge.get("source") in failed or
+                        (states.get(edge.get("source")) or {}).get("status") == "failed")]
+        if blocked:
+            state["error"] = "upstream node failed: " + ", ".join(dict.fromkeys(blocked)) + " — node not executed"
+        else:
+            state.pop("error", None)
+            if state.get("status") == "failed":
+                state["status"] = "pending"
 
 
 def _write_script(run_dir: Path, trigger_scope: str, source: str) -> Path:

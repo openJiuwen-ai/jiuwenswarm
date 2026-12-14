@@ -243,10 +243,41 @@ def _bind_cast_ids(facts: list[dict], people: dict[str, str]) -> None:
             fact.setdefault("member_ids", [people[n.casefold()] for n in fact["members"]])
 
 
+def _literal_requirements(source: str, people: dict[str, str]) -> list[dict]:
+    """Recover only literal, unambiguous shot sections and explicit costume changes."""
+    rows = []
+    headers = list(re.finditer(r"(?im)^\s*(?:#{1,6}\s*)?(?:shot\s+|镜头\s*)([1-9]\d*)\s*(?:[:：—–-]|$)", source))
+    for pos, header in enumerate(headers):
+        idx = int(header[1])
+        section = source[header.end():headers[pos + 1].start() if pos + 1 < len(headers) else None].strip()
+        if not section:
+            continue
+        scope = {"first_shot": idx, "last_shot": idx}
+        rows.append(dict(scope, property="shot_instruction", subject="shot", value=section, clause=section))
+        for clause in re.split(r"(?<=[.!?。！？])\s*|\n", section):
+            clause = clause.strip()
+            names = [name for name in people if _mentions_name(clause, name)]
+            if len(names) != 1:
+                continue
+            name = names[0]
+            change = re.search(rf"(?<!\w){re.escape(name)}\s+(?:has\s+)?(?:changed?|changes)\s+into\s+"
+                               r"([^.;!?]+?)(?=\s+(?:and|before|while)\s+|[.;!?]|$)", clause, re.I)
+            if change and not re.search(r"\b(?:if|never|not|unless|without)\b", clause, re.I):
+                rows.append(dict(scope, property="wardrobe", subject=name, value=change[1], clause=clause))
+            if re.search(r"\b(?:never (?:enter|appear)|remain\w* (?:completely )?outside the frame)\b", clause, re.I):
+                rows.append(dict(scope, property="visibility", subject=name, value=clause, clause=clause))
+    return rows
+
+
 def initialize_source_record(source: str, analysis: dict, rows: Any) -> None:
     """Bind the facts and cast returned by the original analysis in one pass."""
     people = cast_name_index(analysis)
     record = source_record(source, rows, people=people)
+    if record["facts"]:
+        record["extraction"] = "cited"
+    else:
+        record = source_record(source, _literal_requirements(source, people), people=people)
+        record["extraction"] = "literal" if record["facts"] else "source_only"
     cast = analysis.get("characters") or []
     record["messages"] = [source]
     record["cast_ids"] = [ch["id"] for ch in cast if ch.get("id")]
@@ -260,6 +291,12 @@ def initialize_source_record(source: str, analysis: dict, rows: Any) -> None:
 def resolved_source_record(analysis: dict) -> dict:
     """Recover cited facts from older graphs. Unmatched proposals are never generation prerequisites."""
     record = analysis.get("source_requirements") or {}
+    if record.get("source") and not record.get("extraction") and not record.get("facts") and not record.get("unresolved"):
+        people = cast_name_index(analysis)
+        recovered_rows = _literal_requirements(record["source"], people)
+        record["facts"] = source_record(record["source"], recovered_rows, people=people)["facts"]
+        _bind_cast_ids(record["facts"], people)
+        record["extraction"] = "literal" if record["facts"] else "source_only"
     unresolved = record.get("unresolved") or []
     if not unresolved:
         return record
@@ -443,6 +480,27 @@ def sheet_materials(record: dict, names: set[str], first_appearance: int | None 
     return list(dict.fromkeys(materials))
 
 
+def shot_overrides(analysis: dict, cfg: dict) -> dict[str, str]:
+    """Resolve exceptions by cast ID across translations, before image packing."""
+    index = int(cfg.get("clip_index") or 1)
+    people = cast_name_index(analysis)
+    scoped = {}
+    for fact in shot_facts(resolved_source_record(analysis), index):
+        if fact["property"] != "wardrobe" or not (fact.get("first_shot") or fact.get("last_shot")):
+            continue
+        subject = str(fact.get("subject") or "").casefold()
+        cid = fact.get("subject_id") or people.get(subject) or subject
+        if cid:
+            scoped.setdefault(cid, []).append(fact["value"])
+    for cid, state in (cfg.get("cast_states") or {}).items():
+        if not isinstance(state, dict):
+            continue
+        value = state.get("wardrobe_override")
+        if isinstance(value, str) and value.strip():
+            scoped.setdefault(cid, [value.strip()])
+    return {key: ", ".join(dict.fromkeys(values)) for key, values in scoped.items()}
+
+
 def shot_wardrobe(name: str, cfg: dict, graph: dict | None) -> str:
     analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
     record = analysis.get("source_requirements") or {}
@@ -451,6 +509,9 @@ def shot_wardrobe(name: str, cfg: dict, graph: dict | None) -> str:
     except (TypeError, ValueError):
         return ""
     aliases = cast_aliases(analysis, {name.casefold()})
+    for key, value in shot_overrides(analysis, cfg).items():
+        if key.casefold() in aliases:
+            return value
     return ", ".join(dict.fromkeys(
         fact["value"] for fact in shot_facts(record, index)
         if fact.get("property") == "wardrobe" and (

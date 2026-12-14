@@ -860,6 +860,11 @@ class ClipNodeHandler:
             path = Path(str(result["video_path"]))
             from ..pipeline.render_observation import observe_clip_audio
 
+            if cfg.get("audio_policy") == "silent":
+                from ..handlers.compose import silent_copy
+                from ..ffmpeg_runner import run_off_loop
+
+                path = await run_off_loop(silent_copy, path)
             cfg["submitted_request"] = result.get("submitted_request")
             cfg["render_observation"] = await observe_clip_audio(path, cfg)
             message = f"clip {clip_index} generated" + (" (with audio)" if want_audio else "")

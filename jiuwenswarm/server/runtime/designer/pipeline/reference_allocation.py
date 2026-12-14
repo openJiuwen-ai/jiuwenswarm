@@ -180,20 +180,16 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
         raise ClipReferenceError("Storyboard cast needs a character ID: " + ", ".join(cfg["unresolved_storyboard_cast"]))
     target = slot_settings("video")
     refs = reindex_slots(slots, overrides["reference_images"] or [])
-    from .source_requirements import shot_facts, resolved_source_record
+    from .source_requirements import shot_overrides
     from .reference_binding import covered_names
 
     analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
-    record = resolved_source_record(analysis)
-    facts = shot_facts(record, int(cfg.get("clip_index") or 1))
-    scoped: dict[str, list[str]] = {}
-    for fact in facts:
-        if fact["property"] == "wardrobe" and (fact.get("first_shot") or fact.get("last_shot")):
-            scoped.setdefault(fact.get("subject", "").casefold(), []).append(fact["value"])
+    scoped = shot_overrides(analysis, cfg)
+    cfg["wardrobe_overrides"] = scoped
     for i, slot in enumerate(refs):
         if slot.role == "character":
             wardrobe = ", ".join(dict.fromkeys(
-                value for name, values in scoped.items() if name in covered_names([slot], graph) for value in values
+                value for name, value in scoped.items() if name.casefold() in covered_names([slot], graph)
             ))
             if wardrobe:
                 annotated = replace(slot, wardrobe_override=wardrobe)

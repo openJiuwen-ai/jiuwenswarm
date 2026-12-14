@@ -295,10 +295,21 @@ _AMBIENCE_ONLY = re.compile(
 )
 
 
+_DENIED_TRACKS = re.compile(
+    r"\b(?:no|without)\s+(?P<tracks>(?:(?:(?:background\s+)?music|dialog(?:ue)?|speech|narration|"
+    r"subtitles?|voiceover|bgm|score|soundtrack)\b(?:\s*(?:,|/|and\b|or\b)\s*(?:(?:and|or)\s+)?)?)+)", re.I
+)
+
+
+def _declined_track(prompt: str, pattern: str) -> bool:
+    return any(re.search(pattern, m["tracks"], re.I) for m in _DENIED_TRACKS.finditer(prompt))
+
+
 def prompt_declines_music(prompt: str) -> bool:
     """True when the user asked for silence or explicitly for no music / BGM."""
     text = (prompt or "").lower()
     return (prompt_requests_full_silence(text) or bool(_AMBIENCE_ONLY.search(text))
+            or _declined_track(text, r"\b(?:music|bgm|score|soundtrack)\b")
             or any(marker in text for marker in _NO_MUSIC_MARKERS)
             or bool(re.search(r"\bno (?:further |other )?(?:dialogue|speech) or music\b", text)))
 
@@ -306,7 +317,10 @@ def prompt_declines_music(prompt: str) -> bool:
 def prompt_requests_full_silence(prompt: str) -> bool:
     """True when the user asked for no audio at all."""
     text = (prompt or "").lower()
-    return any(marker in _AMBIENCE_ONLY.sub("", text) for marker in _FULL_SILENCE_MARKERS)
+    text = _AMBIENCE_ONLY.sub("", text)
+    text = re.sub(r"\b(?:not|never)\s+(?:a\s+)?(?:silent|mute)\b", "", text)
+    return any(re.search(r"(?<![a-z])" + re.escape(marker) + r"(?![a-z])", text)
+               for marker in _FULL_SILENCE_MARKERS)
 
 
 def user_declined_speech(prompt: str) -> bool:
@@ -314,7 +328,8 @@ def user_declined_speech(prompt: str) -> bool:
     text = (prompt or "").lower()
     if prompt_requests_full_silence(text):
         return True
-    return bool(_AMBIENCE_ONLY.search(text)) or any(marker in text for marker in _NO_DIALOGUE_MARKERS)
+    return (bool(_AMBIENCE_ONLY.search(text)) or _declined_track(text, r"\b(?:dialog(?:ue)?|speech)\b")
+            or any(marker in text for marker in _NO_DIALOGUE_MARKERS))
 
 
 def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict[str, Any]:
@@ -326,7 +341,7 @@ def apply_default_speech_policy(audio: dict[str, Any], prompt: str = "") -> dict
     """
     out = dict(audio or {})
     if prompt_declines_music(prompt):
-        out["include_music"] = False
+        out.update(include_music=False, bgm_lock={})
     if _AMBIENCE_ONLY.search(prompt) and not prompt_requests_full_silence(prompt):
         out.update(policy="diegetic_only", include_speech=False, include_music=False)
         return out
@@ -466,9 +481,21 @@ def detect_music_request(prompt: str) -> dict[str, bool]:
         "不要背景音乐",
         "没有配乐",
     )
-    declined = any(m in text for m in declined_markers)
+    declined = prompt_declines_music(text) or any(m in text for m in declined_markers)
     requested = any(m in text for m in requested_markers) and not declined
     return {"requested": requested, "declined": declined}
+
+
+def stamp_track_policy(cfg: dict, audio: dict) -> None:
+    """Silence is an explicit policy even for shots with neither speech nor music."""
+    if not audio.get("policy"):
+        return
+    cfg["audio_policy"] = audio["policy"]
+    if audio["policy"] == "silent":
+        cfg.update(include_music=False, include_speech=False, speech_by_character={}, speech_line="",
+                   sfx=[], bgm_lock={}, clip_embedded_audio=False)
+    elif audio.get("include_music") is False:
+        cfg.update(include_music=False, bgm_lock={})
 
 
 def resolve_audio_intent_flags(meta: dict[str, Any] | None, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -671,6 +698,7 @@ def stamp_audio_fields_on_clip_config(
     include_speech = bool(audio.get("include_speech") or by_char or speech_line)
     cfg["audio_policy"] = policy
     if policy == "silent":
+        cfg["bgm_lock"] = {}
         include_speech = False
         by_char = {}
         speech_line = ""

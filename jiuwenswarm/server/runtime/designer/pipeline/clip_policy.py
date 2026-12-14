@@ -494,11 +494,23 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         }
         prev_set = sid
 
+    from .scene_scope import fixed_description, movable_names, scene_records
+
+    places = scene_records(out)
+    portable = movable_names(out)
     # Per-setting scene locks (hierarchical views) for Director / graph stamps.
     scene_locks: dict[str, dict[str, Any]] = {}
     for shot in shots:
         sid = str(shot.get("setting_id") or "set_1")
         bible = shot.get("scene_specs") if isinstance(shot.get("scene_specs"), dict) else None
+        if bible and sid in places:
+            desc = places[sid].get("description")
+            bible = dict(bible)
+            if desc:
+                bible.update(description=desc, architecture=desc)
+            bible["objects"] = [obj for obj in bible.get("objects") or []
+                                if fixed_description(str(obj), portable) == str(obj)]
+            shot["scene_specs"] = bible
         if bible and sid not in scene_locks:
             scene_locks[sid] = dict(bible)
         elif bible and sid in scene_locks:
@@ -637,6 +649,8 @@ def _expand_blocking_to_visible(
             "and seats unless storyboard moves someone."
         ),
     }
+    if blocking.get("camera_facing"):
+        out["camera_facing"] = blocking["camera_facing"]
     landmark = str(blocking.get("landmark") or "").strip()
     if landmark:
         out["landmark"] = landmark

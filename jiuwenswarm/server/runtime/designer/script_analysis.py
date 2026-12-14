@@ -828,7 +828,7 @@ def _normalize_shot_blocking(
         zone = str(pos.get("zone") or "").strip().lower()
         if zone in _BLOCKING_ZONES:
             entry["zone"] = zone
-        for key in ("facing", "pose", "landmark"):
+        for key in ("facing", "pose", "landmark", "world_side"):
             text = str(pos.get(key) or "").strip()
             if text:
                 entry[key] = text[:160]
@@ -840,6 +840,8 @@ def _normalize_shot_blocking(
     if not positions:
         return {}
     out: dict[str, Any] = {"positions": positions}
+    if raw.get("camera_facing") in ("north", "east", "south", "west"):
+        out["camera_facing"] = raw["camera_facing"]
     landmark = str(raw.get("landmark") or "").strip()
     if landmark:
         out["landmark"] = landmark[:120]
@@ -1567,6 +1569,8 @@ def _normalize_llm_analysis(
         "story_name": story_name,
         "characters": norm_chars,
         "scenes": norm_scenes,
+        "movable_props": [dict(p) for p in parsed.get("movable_props") or []
+                          if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()],
         "clips": norm_shots,
         "style_lock": style_lock,
         "audio": audio,
@@ -1783,7 +1787,18 @@ async def analyze_creative_brief(
                 payload["retry"] = True
             from .pipeline.source_requirements import EXTRACTION_RULE
 
-            sys_msg = sys_msg + language_rules + EXTRACTION_RULE
+            schema = (
+                '"source_requirements":[{"clause":"exact user sentence","property":"wardrobe",'
+                '"subject":"source name","value":"exact substring","first_shot":null,"last_shot":null}],'
+                '"movable_props":[{"id":"prop_1","name":"source noun phrase","quantity":1,'
+                '"aliases":["translated name"],"description":"appearance only"}],'
+            )
+            sys_msg = sys_msg.replace('"characters":[{', schema + '"characters":[{', 1)
+            sys_msg += language_rules + EXTRACTION_RULE + (
+                " Return both arrays at the top level. Include portable, transferred or concealed props in "
+                "movable_props. Use their IDs throughout. Keep these out of permanent scene descriptions. "
+                "Keep fixed furniture and fixtures in their own scene. Preserve the source name as source_name."
+            )
             result = await call_model_tool(
                 prompt=json.dumps(payload, ensure_ascii=False),
                 system=sys_msg,

@@ -53,6 +53,9 @@ def normalize_shot_state(raw: Any) -> dict[str, Any]:
     """Normalize start_state / end_state to a compact structured dict."""
     st = _as_state(raw)
     out: dict[str, Any] = {}
+    for key in ("prop_hands", "prop_locations", "prop_states", "visible_parts"):
+        if isinstance(st.get(key), dict):
+            out[key] = {k: v.strip() for k, v in st[key].items() if isinstance(v, str) and v.strip()}
     if isinstance(st.get("prop_owners"), dict):
         out["prop_owners"] = dict(st["prop_owners"])
     pose = (
@@ -246,6 +249,10 @@ def _normalize_cast_states(shot: dict[str, Any]) -> dict[str, dict[str, str]]:
         wardrobe = _short(str(item.get("wardrobe") or item.get("costume") or ""), limit=160)
         feeling = _short(str(item.get("emotion") or ""), limit=80)
         presence = str(item.get("presence") or "").strip().lower()
+        for field in ("wardrobe_override", "visible_parts", "excluded_parts", "position"):
+            value = _prose(item.get(field), limit=180)
+            if value:
+                entry[field] = value
         if wardrobe:
             entry["wardrobe"] = wardrobe
         if feeling:
@@ -354,11 +361,54 @@ def apply_story_curve(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return shots
 
 
+def reviewed_patch(shot: dict, suggestion: dict) -> dict:
+    """Accept an action revision only as a coherent replacement of its authored facts."""
+    fix = dict(suggestion)
+    changed = bool(fix.get("action") and shot.get("action") != fix["action"])
+    state_keys = ("state_beats", "start_state", "end_state")
+    if changed and any(shot.get(k) for k in (*state_keys, "opening_prop_owners", "closing_prop_owners")):
+        beats = fix.get("state_beats")
+        if not isinstance(beats, list) or not beats or any(
+            not isinstance(b, dict) or not b.get("action") or not str(b.get("time", "")).strip()
+            for b in beats
+        ):
+            return {}
+        for key in ("start_state", "end_state"):
+            state = fix.get(key)
+            if not isinstance(state, dict) or not normalize_shot_state(state):
+                return {}
+            prior = normalize_shot_state(shot.get(key))
+            for field in ("prop_owners", "prop_hands", "prop_states", "prop_locations", "seats", "visible_parts"):
+                required = prior.get(field) or {}
+                supplied = state.get(field)
+                if required and (not isinstance(supplied, dict) or any(not supplied.get(k) for k in required)):
+                    return {}
+        for key in ("prop_owners", "prop_hands", "visible_parts"):
+            required = {k for b in shot.get("state_beats") or []
+                        if isinstance(b, dict) and isinstance(b.get(key), dict) for k in b[key]}
+            supplied = {k for b in beats if isinstance(b.get(key), dict) for k, value in b[key].items() if value}
+            if required - supplied:
+                return {}
+    for key in ("blocking", "cast_actions"):
+        if not fix.get(key) or (key == "blocking" and isinstance(fix[key], dict) and not fix[key].get("positions")):
+            fix.pop(key, None)
+    if not changed:
+        for key in state_keys:
+            if shot.get(key):
+                fix.pop(key, None)
+    if fix.get("camera") and fix["camera"] != shot.get("camera") and shot.get("blocking"):
+        if not isinstance(fix.get("blocking"), dict) or not fix["blocking"].get("positions"):
+            fix.pop("camera", None)
+            fix.pop("blocking", None)
+    return fix
+
+
 def ensure_clip_start_end_states(
     shots: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
     """Compile shot-local states in story order, carrying only authored prop facts per thread."""
     out: list[dict[str, Any]] = []
+    hands_by_thread: dict[str, dict] = {}
     owners_by_thread: dict[str, dict] = {}
     for raw in shots or []:
         if not isinstance(raw, dict):
@@ -375,16 +425,52 @@ def ensure_clip_start_end_states(
         closing = shot.get("closing_prop_owners")
         if not isinstance(closing, dict):
             closing = shot["closing_prop_owners"] = dict(end.get("prop_owners") or {})
-        owners.update(opening)
+        hands = hands_by_thread.setdefault(thread, {})
+        for field, snapshot in (("opening_prop_hands", start), ("closing_prop_hands", end)):
+            if not isinstance(shot.get(field), dict):
+                shot[field] = dict(snapshot.get("prop_hands") or {})
+        opening_hands = shot["opening_prop_hands"]
+        closing_hands = shot["closing_prop_hands"]
+
+        def apply_transfer(new_owners: dict, new_hands: dict) -> None:
+            for prop, owner in new_owners.items():
+                if owners.get(prop) != owner:
+                    hands.pop(prop, None)
+                owners[prop] = owner
+            for prop, hand in new_hands.items():
+                if hand and prop in owners:
+                    hands[prop] = hand
+                else:
+                    hands.pop(prop, None)
+
+        beats = [b for b in shot.get("state_beats") or [] if isinstance(b, dict)]
+        # An explicit time-zero beat also describes the opening, even when the
+        # author only supplied pose prose in start_state.
+        if beats and re.fullmatch(r"0+(?:[.]0+)?\s*(?:s|秒)?", str(beats[0].get("time", "")).strip()):
+            first = beats[0]
+            owner_at_zero = first.get("prop_owners")
+            hand_at_zero = first.get("prop_hands")
+            apply_transfer(owner_at_zero if isinstance(owner_at_zero, dict) else {},
+                           hand_at_zero if isinstance(hand_at_zero, dict) else {})
+        apply_transfer(opening, opening_hands)
+        start.pop("prop_hands", None)
+        if hands:
+            start["prop_hands"] = dict(hands)
         start.pop("prop_owners", None)
         if owners:
             start["prop_owners"] = dict(owners)
-        beats = [beat for beat in shot.get("state_beats") or [] if isinstance(beat, dict)]
         # Timed transfers take precedence over the proposed closing snapshot.
-        owners.update(closing)
         for beat in beats:
-            if isinstance(beat.get("prop_owners"), dict):
-                owners.update(beat["prop_owners"])
+            apply_transfer(beat["prop_owners"] if isinstance(beat.get("prop_owners"), dict) else {},
+                           beat["prop_hands"] if isinstance(beat.get("prop_hands"), dict) else {})
+        touched = {k for b in beats if isinstance(b.get("prop_owners"), dict) for k in b["prop_owners"]}
+        apply_transfer({k: v for k, v in closing.items() if k not in touched},
+                       {k: v for k, v in closing_hands.items()
+                        if (k not in closing or closing[k] == owners.get(k))
+                        and not any(isinstance(b.get("prop_hands"), dict) and k in b["prop_hands"] for b in beats)})
+        end.pop("prop_hands", None)
+        if hands:
+            end["prop_hands"] = dict(hands)
         end.pop("prop_owners", None)
         if owners:
             end["prop_owners"] = dict(owners)
@@ -397,7 +483,10 @@ def ensure_clip_start_end_states(
             if isinstance(beat.get("visible_parts"), dict):
                 from .clip_story_state import mark_partial_cast
 
-                partial_only = set(beat["visible_parts"]) - set(shot.get("on_screen") or [])
+                partial_only = {cid for cid, part in beat["visible_parts"].items()
+                                if isinstance(part, str) and part.strip()
+                                and part.strip().lower() not in {"none", "hidden", "offscreen", "full body", "全身", "不可见"}
+                                and cid not in (shot.get("on_screen") or [])}
                 mark_partial_cast(shot, partial_only)
         # Carry seats from start into end when end omitted seats.
         if start.get("seats") and not end.get("seats"):

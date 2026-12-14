@@ -125,7 +125,15 @@ def project_shot_axis(shot: dict) -> None:
         cid = str(p.get("character_id") or "")
         if not cid:
             continue
+        # North/east coordinates are physical. A reverse camera flips their projection.
+        compass = ("north", "east", "south", "west")
+        facing = str(blk.get("camera_facing") or "").lower()
+        side = str(p.get("world_side") or "").lower()
         axis = _zone_to_axis(str(p.get("zone") or ""))
+        if facing in compass and side in compass:
+            delta = (compass.index(side) - compass.index(facing)) % 4
+            axis = {1: "screen_right", 3: "screen_left"}.get(delta, "screen_center")
+            p["zone"] = axis.removeprefix("screen_")
         if axis:
             axis_map[cid] = axis
     shot["screen_axis"] = axis_map

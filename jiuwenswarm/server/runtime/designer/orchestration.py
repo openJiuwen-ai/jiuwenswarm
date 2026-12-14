@@ -333,12 +333,24 @@ def _spatial_geography_lock_patch(graph: DesignerExecutionGraph) -> list[str]:
         for s in (analysis.get("scenes") or [])
         if isinstance(s, dict) and str(s.get("id") or "").strip()
     }
+    from .pipeline.scene_scope import scene_records
+
+    declared = scene_records(analysis)
+    if len(declared) > 1:
+        by_setting = dict(by_setting)
+        for sid, scene in declared.items():
+            scoped = dict(by_setting.get(sid) or {})
+            scoped.update(setting=sid, architecture=scene.get("description") or scene.get("name") or sid)
+            by_setting[sid] = scoped
+        meta["spatial_lock_by_setting"] = by_setting
     lock_setting_name = str(lock.get("setting") or "").strip().casefold()
 
     def _lock_for(cfg: dict[str, Any]) -> dict[str, Any]:
         sid = str(cfg.get("setting_id") or "").strip()
         if sid and isinstance(by_setting.get(sid), dict):
             return dict(by_setting[sid])
+        if sid and len(declared) > 1:
+            return {"setting": sid}
         node_scene_name = scene_name_by_id.get(sid, "").casefold() if sid else ""
         setting_known = bool(sid and node_scene_name and lock_setting_name)
         if setting_known and node_scene_name != lock_setting_name:
@@ -953,6 +965,8 @@ def _execution_graph_named_scenes(
             entry["name"] = name
             if desc:
                 entry["description"] = desc
+            if existing and existing.get("description"):
+                entry.update(description=existing["description"], name=existing.get("name") or name)
             merged[sid] = entry
     return list(merged.values())
 
@@ -1434,6 +1448,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
+                        "movable_props": analysis.get("movable_props") or [],
                         "characters": characters,
                         "scenes": scenes,
                         "clips": analysis.get("clips"),
@@ -1592,7 +1607,11 @@ class Director:
                 "Write each row as an independently filmable assignment consistent with the approved brief and original request. "
                 "For each timed change supply state_beats in chronological order with time, action, optional "
                 "prop_owners (prop ID to current owner ID), visible_parts (character ID to visible part), "
-                "and final pose. Record prop_owners at opening and closing. Use story_thread to separate "
+                "and final pose. Record prop_owners, prop_hands (anatomical left/right), prop_locations, prop_states "
+                "at opening and closing. Keep each physical prop unique. Position participants within reach for transfers. "
+                "Make openings explicit including raised objects. Never refer to another shot or use 'same as before'. "
+                "For partial visibility specify visible_parts and excluded_parts on cast_states and keep other parts out. "
+                "Set wardrobe_override only for a shot-specific costume exception. Use story_thread to separate "
                 "flashbacks or parallel action. Anchor actors to room landmarks, then describe screen positions "
                 "for THIS camera, including crosses, reverse angles and entrances. Distinguish sound cues from speech. "
                 "Exactly one shot has emotion=climax. Each shot includes irreversible "
@@ -1612,14 +1631,16 @@ class Director:
                 '"accessories":"","outfit":""}}],'
                 '"clips":[{"clip_index":1,"timeline":"<copy this shot timeline from the approved brief>",'
                 '"camera":"...","story_thread":"main","state_beats":[{"time":"2s","action":"...",'
-                '"prop_owners":{},"visible_parts":{},"pose":"..."}],'
+                '"prop_owners":{},"prop_hands":{},"visible_parts":{},"pose":"..."}],'
+                '"cast_states":{"char_1":{"wardrobe_override":"","visible_parts":"","excluded_parts":"","position":""}},'
                 '"action":"...","on_screen":["char_1"],"offscreen":["char_2"],'
                 '"featured_cast_ids":["char_1"],"cast_actions":{"char_1":"..."},'
                 '"ensemble_cast_ids":["char_1","char_2"],"setting_id":"set_1",'
                 '"crowd_spec":{"present":true,"density":"a dozen","placement":"in_frame"},'
                 '"clip_strategy":"compose_from_character_specs",'
-                '"start_state":{"pose":"...","seats":{},"facing":"..."},'
-                '"end_state":{"pose":"...","exited":[],"speech_done":"..."},'
+                '"blocking":{"camera_facing":"north","positions":[{"character_id":"char_1","world_side":"west"}]},'
+                '"start_state":{"pose":"...","seats":{},"facing":"...","prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{}},'
+                '"end_state":{"pose":"...","exited":[],"speech_done":"...","prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{}},'
                 '"continuity_lock":{"forbid":"..."},"clip_prompt":"...",'
                 '"exiting_character_ids":[],'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'
@@ -1635,6 +1656,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
+                        "movable_props": analysis.get("movable_props") or [],
                         "approved_brief": approved_brief,
                         "style_lock": analysis.get("style_lock"),
                         "characters": characters,
@@ -2052,8 +2074,9 @@ class Director:
                     continue
                 # The graph designer may return a sparse row. Preserve explicit empty decisions.
                 approved = approved_by_index.get(int(raw.get("clip_index") or i), {})
-                shot = {**approved, **raw}
-                if isinstance(raw.get("on_screen"), list) and raw["on_screen"] != approved.get("on_screen"):
+                # Execution planning fills gaps. It cannot reauthor an approved shot.
+                shot = {**raw, **approved}
+                if isinstance(raw.get("on_screen"), list) and "on_screen" not in approved:
                     _set_visible_cast(shot, raw["on_screen"])
                 shot["clip_index"] = int(shot.get("clip_index") or i)
                 if not str(shot.get("timeline") or "").strip():
@@ -2065,6 +2088,9 @@ class Director:
                     "the execution graph.",
                     code=LLM_API_ERROR,
                 )
+            if approved_by_index:
+                by_index = {row["clip_index"]: row for row in cleaned}
+                cleaned = [by_index.get(idx, row) for idx, row in approved_by_index.items()]
             shots = cleaned
             source = "llm"
             analysis["source"] = "llm"
@@ -3255,6 +3281,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
+                        "movable_props": analysis.get("movable_props") or [],
                         "brief": brief,
                         "characters": characters,
                         "clips": analysis.get("clips"),
@@ -3344,14 +3371,6 @@ class Director:
             "notes": "Storyboard continuity + duration pass.",
             "patched": [],
         }
-        # Structural continuity: mark leave/stand forbids on later shots when earlier action implies it.
-        leave_markers = ("leave", "leaves", "stood", "stands up", "gets up", "rising")
-        left_chars: list[str] = []
-        for shot in shots:
-            action = str(shot.get("action") or shot.get("clip_prompt") or "").lower()
-            if any(m in action for m in leave_markers):
-                left_chars.extend([str(x) for x in (shot.get("character_ids") or [])])
-        left_chars = list(dict.fromkeys(left_chars))
         patched: list[str] = []
         for shot in shots:
             idx = int(shot.get("clip_index") or 0)
@@ -3359,15 +3378,6 @@ class Director:
             if not timeline:
                 shot["timeline"] = f"{(idx - 1) * 5:.1f}-{idx * 5:.1f}s"
                 patched.append(f"duration:shot{idx}")
-            if left_chars and idx > 1:
-                lock = dict(shot.get("continuity_lock") or {}) if isinstance(shot.get("continuity_lock"), dict) else {}
-                lock.setdefault(
-                    "forbid",
-                    "do not reseat or re-show a character who already stood and left earlier",
-                )
-                lock.setdefault("time", "forward-only consistency with prior shots")
-                shot["continuity_lock"] = lock
-                patched.append(f"consistency:shot{idx}")
             # Never paste the full user_prompt into short actions — that injects
             # later-meet cast into early beats. Sparse actions stay sparse;
             # LLM shot_fixes below may enrich without copying the whole brief.
@@ -3418,7 +3428,10 @@ class Director:
                 + "Respond JSON only: "
                 '{"ok":true,"shot_fixes":[{"clip_index":1,"action":"...","camera":"...",'
                 '"timeline":"<copy this shot timeline from the approved brief>",'
-                '"continuity_lock":{"forbid":"..."},'
+                '"state_beats":[{"time":"0s","action":"...","prop_owners":{},"prop_hands":{},"visible_parts":{}}],'
+                '"start_state":{"pose":"...","prop_owners":{},"prop_hands":{},"seats":{}},'
+                '"end_state":{"pose":"...","prop_owners":{},"prop_hands":{}},'
+                '"blocking":{"positions":[]},"cast_actions":{},"continuity_lock":{"forbid":"..."},'
                 '"character_ids":["char_1"],'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'
                 '"language_lock":"<spoken language code, e.g. zh or en>",'
@@ -3432,6 +3445,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
+                        "movable_props": analysis.get("movable_props") or [],
                         "approved_brief": str(meta.get("approved_brief") or ""),
                         "approved_storyboard": str(
                             meta.get("approved_storyboard") or ""
@@ -3459,12 +3473,18 @@ class Director:
                 for shot in shots:
                     if int(shot.get("clip_index") or 0) != idx:
                         continue
+                    from .pipeline.storyboard_clip_state import reviewed_patch
+
+                    fix = reviewed_patch(shot, fix)
+                    if not fix:
+                        continue
                     if fix.get("action") and shot.get("action") != fix["action"]:
                         for key in ("state_beats", "start_state", "end_state", "opening_prop_owners",
-                                    "closing_prop_owners", "irreversible", "cast_actions"):
+                                    "closing_prop_owners", "opening_prop_hands", "closing_prop_hands",
+                                    "irreversible", "cast_actions", "clip_prompt", "pose_holds"):
                             shot.pop(key, None)
                     if fix.get("camera") and shot.get("camera") != fix["camera"]:
-                        for key in ("blocking", "seat_anchors", "screen_axis", "screen_positions"):
+                        for key in ("blocking", "screen_axis", "screen_positions"):
                             shot.pop(key, None)
                     for key, kind in (("state_beats", list), ("start_state", dict), ("end_state", dict),
                                       ("cast_actions", dict), ("blocking", dict)):
@@ -3472,7 +3492,7 @@ class Director:
                             shot[key] = fix[key]
                     for key in ("action", "camera", "timeline", "clip_prompt", "speech_line"):
                         if fix.get(key):
-                            shot[key] = str(fix[key])[:600]
+                            shot[key] = str(fix[key])
                     if isinstance(fix.get("continuity_lock"), dict):
                         shot["continuity_lock"] = {
                             str(k): str(v) for k, v in fix["continuity_lock"].items()

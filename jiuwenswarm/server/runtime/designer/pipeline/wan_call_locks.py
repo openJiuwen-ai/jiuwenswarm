@@ -59,6 +59,10 @@ def apply_image_call_locks(
         from .source_requirements import cast_aliases, sheet_materials, resolved_source_record
 
         record = resolved_source_record(analysis)
+        if (cfg_map.get("pipeline") or cfg_map.get("role")) == "scene" or cfg_map.get("is_scene_master"):
+            from .scene_scope import scoped_scene_prompt
+
+            text = scoped_scene_prompt(text, cfg_map, analysis)
         ids = set(cfg_map.get("character_ids") or [])
         names = {str(ch.get("name") or "").casefold() for ch in analysis.get("characters") or []
                  if isinstance(ch, dict) and ch.get("id") in ids}

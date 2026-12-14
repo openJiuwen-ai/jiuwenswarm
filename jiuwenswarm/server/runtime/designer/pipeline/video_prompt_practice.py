@@ -250,6 +250,18 @@ def _style_phrase(cfg: dict[str, Any]) -> str:
 _DOING_BLOCK_LABELS = (" Doing: ", " 动作：")
 
 
+def _local_staging(text: str) -> str:
+    """Remove relative staging pointers from generated prose while protecting quoted lines."""
+    def local(fragment: str) -> str:
+        fragment = re.sub(r"与(?:第\s*\d+\s*镜|上一镜|前一镜)(?:结束帧|末帧)?(?:完全)?一致", "固定不变", fragment)
+        fragment = re.sub(r"保持(?:第\s*\d+\s*镜|上一镜|前一镜)(?:结束|末帧)?姿态", "保持开场姿态", fragment)
+        return re.sub(r"\b(?:the )?same (pose|position|formation|wardrobe|outfit) as "
+                      r"(?:the (?:previous|prior) shot|shot \d+)\b", r"fixed \1", fragment, flags=re.I)
+
+    parts = re.split(r'("[^"]*"|“[^”]*”|‘[^’]*’)', text)
+    return "".join(part if i % 2 else local(part) for i, part in enumerate(parts))
+
+
 def _storyboard_action_text(cfg: dict[str, Any], action: str = "") -> str:
     """The storyboard's own action text for this shot, verbatim (directives rejected)."""
     text = str(action or cfg.get("clip_action") or cfg.get("character_action") or "").strip()
@@ -935,6 +947,10 @@ def _seat_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lan
         else:
             bits.append(f"near {landmark}" if landmark.lower().startswith("the ") else f"near the {landmark}")
     screen = _seat_text(anchor.get("screen"))
+    if anchor.get("world_side") and (cfg.get("blocking") or {}).get("camera_facing"):
+        projected = (cfg.get("screen_axis") or {}).get(anchor.get("character_id"))
+        if projected:
+            screen = f"{anchor['world_side']} ({projected.replace('_', ' ')})"
     if screen:
         bits.append(screen)
 
@@ -1227,18 +1243,47 @@ def compose_practice_prompt(
             sentences.append(action_sentence)
 
     def owners_line(state, label):
-        owners = (cfg.get(state) or {}).get("prop_owners") or {}
-        if owners:
-            assignments = ", ".join(f"{prop}: {_name_for_id(owner, graph) or owner}" for prop, owner in owners.items())
-            sentences.append(f"{label}: {assignments}.")
+        snapshot = cfg.get(state) or {}
+        owners = snapshot.get("prop_owners") or {}
+        assignments = []
+        cast_ids = {ch.get("id") for ch in _analysis(graph).get("characters") or [] if isinstance(ch, dict)}
+        hidden_props = set()
+        for prop, owner in owners.items():
+            if isinstance(owner, str) and owner in cast_ids and _name_for_id(owner, graph).casefold() not in visible:
+                hidden_props.add(prop)
+                continue
+            hand = (snapshot.get("prop_hands") or {}).get(prop)
+            who = _name_for_id(owner, graph) or owner
+            suffix = f" ({hand}手)" if zh else f" (anatomical {hand} hand)"
+            assignments.append(f"{prop}: {who}" + (suffix if hand else ""))
+        for key in ("prop_states", "prop_locations"):
+            assignments.extend(f"{prop}: {detail}" for prop, detail in (snapshot.get(key) or {}).items()
+                               if prop not in hidden_props)
+        if assignments:
+            sentences.append(f"{label}: {', '.join(assignments)}.")
+
+    for cid, item in (cfg.get("cast_states") or {}).items():
+        if not isinstance(item, dict) or _name_for_id(cid, graph) not in names + partial:
+            continue
+        who = _name_for_id(cid, graph) or cid
+        if item.get("position"):
+            sentences.append(sentence(f"{who}: {item['position']}", lang))
+        for field, label in (("visible_parts", "仅可见" if zh else "only visible"),
+                             ("excluded_parts", "始终在画外" if zh else "keep outside frame")):
+            if item.get(field):
+                sentences.append(sentence(f"{who} {label}: {item[field]}", lang))
 
     owners_line("start_state", "开场道具归属" if zh else "Opening prop holders")
     for beat in cfg.get("state_beats") or []:
         if not isinstance(beat, dict):
             continue
         details = [str(beat.get("action") or "")]
-        for cid, part in (beat.get("visible_parts") or {}).items():
+        for cid, part in (beat["visible_parts"] if isinstance(beat.get("visible_parts"), dict) else {}).items():
             details.append(f"{_name_for_id(cid, graph) or cid}: {part}")
+        for prop, hand in (beat["prop_hands"] if isinstance(beat.get("prop_hands"), dict) else {}).items():
+            owner = (beat.get("prop_owners") or {}).get(prop)
+            who = (_name_for_id(owner, graph) or owner) if owner else ""
+            details.append(f"{prop}: {who} {hand}" + ("手" if zh else " hand"))
         detail = ", ".join(filter(None, details))
         if detail:
             sentences.append(f"{beat.get('time') or ''} {detail}.".strip())
@@ -1325,6 +1370,7 @@ def compose_practice_prompt(
                 f"The camera {cam[0].lower() + cam[1:] if cam[:1].isupper() else cam}."
             )
 
+    sentences = [_local_staging(line) for line in sentences]
     sentences.extend(_speech_lines(cfg, graph, names + partial, lang))
     lang_sent = _language_sentence(cfg, lang)
     if lang_sent:
