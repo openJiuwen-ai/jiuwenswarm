@@ -136,6 +136,9 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
+        # A disabled or empty declaration must not advertise the historical full-deck workflow.
+        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+            entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
     for name in ambiguous:
@@ -207,7 +210,7 @@ _last_good_entries: dict[str, str] = {}
 _last_good_roots: tuple[str, ...] | None = None
 
 
-def refresh_skill_acceleration_description() -> list[str]:
+def refresh_skill_acceleration_description(*, legacy_only: bool = False) -> list[str]:
     """请求期刷新 skill_acceleration_exec 的 ToolCard.description，返回当前技能清单。
 
     - 请求级上下文（session 绑定目录 / env）此时可见，外部发现能拿到真实清单；
@@ -217,13 +220,17 @@ def refresh_skill_acceleration_description() -> list[str]:
     - 并发语义：ToolCard 为进程级共享对象，多请求并发下"最后写入生效"
       （per-user sidecar 内并发请求可见技能目录一致，无实际冲突）。
 
+    Args:
+        legacy_only: 只向整流程指南返回有效的非分段技能，工具描述仍使用完整清单。
+
     Returns:
         当前可见技能的 external_name 列表（排序后；空列表表示无加速技能）。
     """
     global _last_good_entries, _last_good_roots
     try:
-        entries, external_ok = _collect_skill_entries()
-        if external_ok:
+        snapshot = _collect_catalog_snapshot()
+        entries = snapshot.entries
+        if snapshot.ok:
             _last_good_entries = dict(entries)
             _last_good_roots = _resolve_skill_roots()
         card = globals().get("skill_turbo")
@@ -232,6 +239,11 @@ def refresh_skill_acceleration_description() -> list[str]:
             new_desc = _render_tool_description(entries) + _TEMPLATE_EXCLUSION_SUFFIX
             if card_obj.description != new_desc:
                 card_obj.description = new_desc
+        if legacy_only:
+            return sorted(
+                name for name in entries
+                if snapshot.manifest_valid.get(name, True) and not snapshot.accelerators.get(name)
+            )
         return sorted(entries)
     except Exception:
         logger.warning(
@@ -240,6 +252,9 @@ def refresh_skill_acceleration_description() -> list[str]:
         )
         try:
             if _last_good_roots == _resolve_skill_roots():
+                if legacy_only:
+                    # 仅有名称无法区分整流程和分段技能。
+                    return []
                 return sorted(_last_good_entries)
         except Exception:
             logger.warning("[ToolsLoader] skill roots recovery failed", exc_info=True)
@@ -1296,6 +1311,20 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             from .execution_contract import prepare_contract
             from .segment_inputs import SegmentInputError
             from .accelerator_registry import AcceleratorRegistry
+            if skill == 'pptx-craft' and resume_ctx is None:
+                records = [s for s in instance.environment.skills.values() if s.external_name == skill]
+                record = records[0] if len(records) == 1 else None
+                has_full_plan = record is not None and record.manifest_valid and record.full_plan_code
+                if has_full_plan and not record.manifest_source and not record.accelerators:
+                    hint = (
+                        'This version of pptx-craft only supports full decks. For a new deck, pass query only. '
+                        'For individual steps, use skill_tool.'
+                        if _resolve_stop_hint_language() == 'en'
+                        else '当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。'
+                    )
+                    return mode_result(
+                        'invalid_args', error_code='unsupported_accelerator', error=hint,
+                    )
             try:
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
@@ -1394,9 +1423,8 @@ async def skill_turbo(
 和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
         params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。完整\
-PPT新建用prep、true一次连续准备、大纲、页面和导出，同一交付物沿用一个外层todo。outline_review默认false，仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设true，此时outli\
-ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例行检查停批。用户限定范围仍须遵从；只生成大纲用显式prep/outline列表。params只给起始段。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；\
+false只执行指定单段。仅适用于已声明的分段；无分段技能仅传 query。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 

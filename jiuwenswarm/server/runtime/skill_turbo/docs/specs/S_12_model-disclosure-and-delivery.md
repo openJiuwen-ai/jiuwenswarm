@@ -42,7 +42,15 @@ export的next_steps为空表示PPT内部无后续段，更新外层todo的文字
 加载附录披露后继、三态及起始段参数语义。batch_enabled=false 时省略模式保留单段，
 实际请求工具卡同时移除 accelerators 与 auto_batch，不披露自动组批调用。
 
-完整 PPT 生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
+### PPT 入口选择
+
+Flash 与 Deep 使用当前会话可见的 `pptx-craft` 声明决定调用方式。没有声明的历史整流程包生成完整新稿时仅传 query，
+无需加速关键词，由 planner 选择根节点。显式 `__full__` 仍走原整流程入口。误传分段参数返回
+`unsupported_accelerator`，不把局部请求扩大成整套生成。只需大纲、编辑已有文件、翻译、模板包、图片转换及指定标准流程时加载标准技能。
+关闭技能、非法清单及没有启用阶段的清单均不得触发历史整流程指南。独立的 `pptx-craft-turbo` 仍遵循自身的关键词条件。
+
+分段版 PPT 的完整生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
+分段示例只在该技能分段可用时加入模型指南、工具描述和对应技能附录，其他技能声明分段不会触发 PPT 示例。
 outline_review 默认 false；仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设 true。
 内容准确性检查、让 Agent 按要求修改后直接生成不构成人工审阅请求。true 时 outline 弹卡等待，
 恢复后返回外层处理改稿或确认，不能自动把修改要求当作批准；false 时不弹卡、不返回外层。

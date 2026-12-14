@@ -8,6 +8,7 @@ import pytest
 from openjiuwen.core.runner.callback import AbortError
 
 from _segment_fixture import segment, storage, isolated
+from test_accelerator_manifest import make_skill
 from test_batch_execution import batch_fixture
 from jiuwenswarm.server.runtime.skill_turbo import agent, skill_turbo_tools as tools
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import bind_skill_turbo_context, reset_skill_turbo_context
@@ -44,6 +45,61 @@ def invoke_segment(segment, monkeypatch):
             reset_skill_turbo_context(ctx)
 
     return SimpleNamespace(invoke=invoke, writes=write, instances=instances, adapter=adapter)
+
+
+@pytest.fixture
+def legacy_ppt(segment):
+    skill, _, _ = make_skill(segment.skill.parent, internal='ppt', external='pptx-craft')
+    (skill / 'turbo/accelerators.json').unlink()
+    (skill / 'turbo/turbo_codes/ppt/ppt_gen_root.py').write_text('''from skill_turbo_runtime import PlanNode
+class Export(PlanNode):
+    async def _execute(self, inputs):
+        info = {'name': inputs['skill_name'], 'root': inputs['skill_root']}
+        return {'status': 'ok', '__artifact__': {'info': info}}
+class Deck(PlanNode):
+    async def _execute(self, inputs):
+        return await self.execute_subplan(self.sub_plans[0], inputs)
+root = Deck(plan_name='deck', instruction='full', sub_plans=[Export(plan_name='export', instruction='export')])
+''', encoding='utf-8')
+    return skill
+
+
+@pytest.mark.parametrize('selection', [{}, {'skill': 'pptx-craft', 'accelerator': '__full__'}])
+async def test_legacy_ppt_full_entry(segment, legacy_ppt, invoke_segment, selection, monkeypatch):
+    from jiuwenswarm.server.runtime.skill_turbo.planner import SkillTurboPlanner
+
+    async def route(messages, **kwargs):
+        yield SimpleNamespace(content='{"skill_name":"ppt","confidence":1}')
+
+    engine = segment.new()
+    if not selection:
+        engine._planner = SkillTurboPlanner(engine.environment)
+        engine.environment._model_client = SimpleNamespace(stream=route)
+    monkeypatch.setattr(segment, 'new', lambda: engine)
+    result = await invoke_segment.invoke({'query': '生成一份演示文稿', **selection})
+    assert '任务已结束' in str(result)
+    assert engine.artifact_holder['export']['info'] == {'name': 'pptx-craft', 'root': str(legacy_ppt.parent)}
+
+
+@pytest.mark.parametrize('selection', [
+    {'accelerator': 'prep'}, {'accelerator': 'outline', 'auto_batch': False},
+    {'accelerators': [{'id': 'prep'}]},
+])
+async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, legacy_ppt, invoke_segment, selection):
+    result = await invoke_segment.invoke({'query': '仅制作大纲', 'skill': 'pptx-craft', **selection})
+    assert result['status'] == 'invalid_args'
+    assert '仅传 query' in result['error'] and 'skill_tool' in result['error']
+    assert not invoke_segment.instances[0].artifact_holder
+
+
+@pytest.mark.parametrize('metadata', [{'language': 'en'}, {'preferred_language': 'en-US'}])
+async def test_legacy_ppt_segment_hint_in_english(legacy_ppt, invoke_segment, monkeypatch, metadata):
+    monkeypatch.setattr(tools, 'get_current_request_metadata', lambda: metadata)
+    result = await invoke_segment.invoke({'query': 'Outline only', 'skill': 'pptx-craft', 'accelerator': 'outline'})
+    assert result['status'] == 'invalid_args'
+    assert result['error_code'] == 'unsupported_accelerator'
+    assert 'query only' in result['error'] and 'skill_tool' in result['error']
+    assert not invoke_segment.instances[0].artifact_holder
 
 
 async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segment):

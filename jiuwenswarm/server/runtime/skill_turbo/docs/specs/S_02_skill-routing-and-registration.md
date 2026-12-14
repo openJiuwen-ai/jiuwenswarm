@@ -52,6 +52,7 @@
 4. **路由重试范围边界**：`_ROUTE_MAX_ATTEMPTS = 2`，仅覆盖**解析类瞬态失败**（流式空 content / 非 JSON 文本）；`confidence` 不足、`skill_name = null` 属模型正常判定，**不在重试范围**。把正常判定纳入重试会造成循环降级。
 5. **置信度阈值与未注册判定**：`_MIN_ROUTE_CONFIDENCE = 0.6`；confidence 解析失败按 0.0、clamp 到 [0,1]；`skill_name` 为空或未注册 → 返回 None。
 6. **skill_name 同步链**：路由命中 → `planner.plan` 调 `env.set_skill_name(skill)`（同步为 meta.json `external_name`，如 pptx-craft）→ `agent._sync_skill_name_to_inputs` 写入 inputs → executor `_merge_env_config_to_inputs` 以 "not in merged" 保护（resume inputs 已有值则不覆盖）。
+   当注册记录的 `turbo_codes_dir` 位于 `<root>/<external_name>/turbo/turbo_codes` 时，选中该技能后用其实际 `<root>` 解析资源。每次选择都重新确定来源，不沿用上次选择的目录。内置技能或路径与名称不匹配时沿用环境默认目录。
 7. **请求隔离与类级缓存并存**：每次 `skill_acceleration_exec` 调用新建 SkillTurbo/Environment/Executor 实例；`_scan_cache`、`_external_scan_cache`、`_tool_info_last_export` 三个类级缓存跨实例共享。
 8. **缓存命中仍须 ensure_turbo_package**：`_external_scan_cache` 命中只跳过扫盘+校验，动态包 sys.modules 注册必须幂等重做（进程内包注册状态与扫描缓存生命周期不同步）。
 9. **描述与指南双源同一次扫描**：`skill_turbo_tools.refresh_skill_acceleration_description` 在同一次 `_collect_skill_entries` 结果上重建 ToolCard.description **并**生成指南技能清单，两处永不矛盾。

@@ -331,6 +331,81 @@ async def test_bubble_progress_bypasses_delta_buffer(monkeypatch) -> None:
     assert deltas[2]["_bubble_progress"] is True
 
 
+class _LegacyRoot(PlanNode):
+    def __init__(self):
+        super().__init__(plan_name="root", instruction="root", sub_plans=[_LeafNode("stage")])
+
+    async def _execute(self, inputs):
+        raise AssertionError("expected streaming execution")
+
+    async def _execute_stream(self, inputs):
+        stage = self.sub_plans[0]
+        if await self.should_skip_subplan(stage, inputs):
+            return
+        if not await self.should_suppress_subplan_start_banner(stage, inputs):
+            yield {"status": "progress", "_bubble_progress": True}
+        async for chunk in self.execute_subplan_stream(stage, inputs):
+            yield chunk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume,status,expected", [
+    (False, "pending", ["progress", "ok"]),
+    (False, "in_progress", ["progress", "ok"]),
+    (True, "pending", ["progress", "ok"]),
+    (True, "in_progress", ["ok"]),
+    (True, "completed", []),
+])
+async def test_legacy_stage_stream(resume, status, expected):
+    ex = _make_executor()
+    ex._resume_replay = resume
+    ex._task_states_holder = {"t": {"task_content": "stage", "status": status}}
+    root = _LegacyRoot()
+    ex.fallback_stream = MagicMock(side_effect=AssertionError("unexpected fallback"))
+    ex._bind_node_callbacks(root)
+    chunks = [chunk async for chunk in root.run_stream({})]
+    assert [chunk["status"] for chunk in chunks] == expected
+    assert root.sub_plans[0].run_stream_calls == int(status != "completed")
+
+
+@pytest.mark.asyncio
+async def test_legacy_banner_query_is_optional_and_propagated():
+    root = _LegacyRoot()
+    stage = root.sub_plans[0]
+    assert not await root.should_suppress_subplan_start_banner(stage, {})
+    ex = _make_executor()
+    ex._resume_replay = True
+    ex._task_states_holder = {"t": {"task_content": "stage", "status": "in_progress"}}
+    ex._bind_node_callbacks(root)
+    assert await stage.should_suppress_subplan_start_banner(stage, {})
+    assert not await root.should_suppress_subplan_start_banner(_LeafNode("stage", depth=2), {})
+    assert not await root.should_suppress_subplan_start_banner(_LeafNode("other"), {})
+
+
+@pytest.mark.asyncio
+async def test_legacy_stream_preserves_stage_failure_fallback():
+    root = _LegacyRoot()
+    failure = RuntimeError("stage failed")
+    calls = []
+
+    async def fail(inputs):
+        yield {"status": "progress"}
+        raise failure
+
+    async def fallback(node, inputs, error):
+        calls.append((node, error))
+        yield {"status": "ok", "recovered": True}
+
+    stage = root.sub_plans[0]
+    stage._execute_stream = fail
+    ex = _make_executor()
+    ex.fallback_stream = fallback
+    ex._bind_node_callbacks(root)
+    chunks = [chunk async for chunk in root.run_stream({})]
+    assert calls == [(stage, failure)]
+    assert chunks[-1]["recovered"]
+
+
 class TestExecutorShouldSkipSubplanExecute:
     @pytest.mark.asyncio
     async def test_resume_skips_completed_depth1_only(self):

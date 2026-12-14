@@ -59,7 +59,7 @@ async def test_skill_turbo_prompt_injected_when_tool_enabled(monkeypatch):
     monkeypatch.setattr(
         skill_turbo_tools,
         "refresh_skill_acceleration_description",
-        lambda: ["pptx-craft"],
+        lambda *, legacy_only: ["pptx-craft"],
     )
 
     rail = SkillTurboPromptRail(acceleration_disabled=False)

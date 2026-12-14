@@ -23,7 +23,7 @@ from jiuwenswarm.agents.harness.flash.rails.flash_turbo_prompt_rail import Flash
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
 from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import ToolResultNormalizeRail
 from jiuwenswarm.server.runtime.skill_turbo import skill_turbo_tools as tools
-from test_accelerator_manifest import declaration
+from test_accelerator_manifest import declaration, make_skill
 
 
 @pytest.mark.parametrize('language', ['cn', 'en'])
@@ -108,8 +108,71 @@ async def test_auto_batch_disclosure_and_disabled_schema_share_same_policy(discl
 
 @pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
 @pytest.mark.parametrize('language', ['cn', 'en'])
-async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosure, rail_type, language):
-    host, _, card = disclosure
+async def test_legacy_ppt_uses_query_only_alongside_other_segments(disclosure, rail_type, language, monkeypatch):
+    host, native, card = disclosure
+    snapshot = tools.collect_accelerator_catalog()
+    snapshot.entries['pptx-craft'] = 'PPT'
+    snapshot.accelerators['pptx-craft'] = ()
+    monkeypatch.setattr(tools, 'collect_accelerator_catalog', lambda: snapshot)
+    native.get_skills_for_session.return_value.append(SimpleNamespace(name='pptx-craft'))
+    rail = rail_type()
+    rail._resolve_language = lambda: language
+    rail.init(host)
+    ctx = SimpleNamespace(agent=host, session=object(), inputs=ModelCallInputs(tools=[card]))
+    await rail.before_model_call(ctx)
+    guide = host.system_prompt_builder.get_section('skill_turbo_guide').render(language)
+    for text in (ctx.inputs.tools[0].description, guide):
+        assert 'skill_acceleration_exec(query=' in text and 'pptx-craft' in text
+        assert 'pptx-craft-turbo' not in text
+        assert 'prep→outline' not in text and '"skill":"pptx-craft"' not in text
+        assert 'native/template_fill' not in text
+        assert ('仅传 query' if language == 'cn' else 'query only') in text
+    assert 'demo-craft/prep' in ctx.inputs.tools[0].description
+
+
+@pytest.mark.parametrize('manifest', [None, 'invalid', 'disabled'])
+async def test_ppt_only_declares_legacy_if_manifest_absent(tmp_path, monkeypatch, manifest):
+    from jiuwenswarm.common import utils
+
+    skill, _, raw = make_skill(tmp_path, internal='ppt', external='pptx-craft')
+    path = skill / 'turbo/accelerators.json'
+    if manifest is None:
+        path.unlink()
+    elif manifest == 'disabled':
+        path.write_text(json.dumps({**raw, 'enabled': False}), encoding='utf-8')
+    else:
+        path.write_text('{', encoding='utf-8')
+    monkeypatch.setattr(utils, 'resolve_agent_registered_skill_dirs', lambda: [tmp_path])
+    rail = SkillAcceleratorRail()
+    rail._visible_names = lambda session: {'pptx-craft'}
+    snapshot = await rail._catalog(None)
+    assert ('pptx-craft' in snapshot.entries) == (manifest is None)
+    assert 'pptx-craft' not in snapshot.accelerators
+
+
+def test_legacy_ppt_resource_root_follows_discovered_package(tmp_path, monkeypatch):
+    from jiuwenswarm.common import utils
+    from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnvironment
+
+    skill, _, _ = make_skill(tmp_path / 'shared', internal='ppt', external='pptx-craft')
+    (skill / 'turbo/accelerators.json').unlink()
+    monkeypatch.setattr(utils, 'resolve_agent_registered_skill_dirs', lambda: [tmp_path, skill.parent])
+    env = SkillTurboEnvironment({})
+    env.set_skill_name(env.skills['ppt'])
+    assert env.skill_name == 'pptx-craft'
+    assert env.skill_root == str(skill.parent.resolve())
+
+
+@pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
+@pytest.mark.parametrize('language', ['cn', 'en'])
+async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosure, rail_type, language, monkeypatch):
+    host, native, card = disclosure
+    snapshot = tools.collect_accelerator_catalog()
+    snapshot.entries['pptx-craft'] = 'PPT'
+    snapshot.accelerators['pptx-craft'] = snapshot.accelerators['demo-craft']
+    snapshot.manifest_valid['pptx-craft'] = True
+    monkeypatch.setattr(tools, 'collect_accelerator_catalog', lambda: snapshot)
+    native.get_skills_for_session.return_value = [SimpleNamespace(name='pptx-craft')]
     rail = rail_type()
     rail._resolve_language = lambda: language
     rail.init(host)
@@ -121,7 +184,7 @@ async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosu
     rail._progress = AsyncMock(return_value={'progress': 'no_progress'})
     output = ToolOutput(success=True, data={'content': 'root body'})
     call = ToolCall(id='load', type='function', name='skill_tool',
-                    arguments=json.dumps({'skill_name': 'demo-craft', 'relative_file_path': 'SKILL.md'}))
+                    arguments=json.dumps({'skill_name': 'pptx-craft', 'relative_file_path': 'SKILL.md'}))
     loaded = SimpleNamespace(inputs=ToolCallInputs(tool_call=call, tool_name=call.name, tool_result=output,
         tool_msg=ToolMessage(content='root body', tool_call_id='load')), session=ctx.session, exception=None)
     await rail.after_tool_call(loaded)

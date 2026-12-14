@@ -3296,6 +3296,20 @@ class SkillTurboExecutor:
             "is_complete": False,
         }
 
+    def _resume_stage_state(self, subplan: PlanNode) -> tuple[str, dict[str, Any]] | None:
+        if not self._resume_replay or subplan.depth != 1:
+            return None
+        task_states = self._live_task_states()
+        if not task_states:
+            return None
+        return self._find_task_state_by_plan_name(subplan.plan_name, task_states)
+
+    async def _should_suppress_subplan_start_banner(
+        self, subplan: PlanNode, inputs: dict[str, Any]
+    ) -> bool:
+        found = self._resume_stage_state(subplan)
+        return found is not None and found[1].get("status") == "in_progress"
+
     async def _should_skip_subplan_execute(
         self,
         subplan: PlanNode,
@@ -3306,14 +3320,7 @@ class SkillTurboExecutor:
         in_progress / pending 节点仍完整重入，以便命中同一 tool_call_id 注入 answers。
         """
         del inputs  # 接口与 PlanNode 回调一致；跳过判定只依赖 task_states
-        if not self._resume_replay:
-            return False
-        if subplan.depth != 1:
-            return False
-        task_states = self._live_task_states()
-        if not task_states:
-            return False
-        found = self._find_task_state_by_plan_name(subplan.plan_name, task_states)
+        found = self._resume_stage_state(subplan)
         if found is None:
             return False
         _task_id, task_state = found
@@ -3881,6 +3888,7 @@ class SkillTurboExecutor:
             before_subplan_execute=self._before_subplan_execute,
             after_subplan_execute=self._after_subplan_execute,
             should_skip_subplan_execute=self._should_skip_subplan_execute,
+            should_suppress_subplan_start_banner=self._should_suppress_subplan_start_banner,
             batch_runtime_cache=self.batch_runtime_cache,
         )
 
