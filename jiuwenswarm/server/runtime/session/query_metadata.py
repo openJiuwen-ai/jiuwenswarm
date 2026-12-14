@@ -1,0 +1,45 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Project a bound session's stored metadata without loading or repairing the session."""
+
+from openjiuwen.core.events import SessionContext
+
+from jiuwenswarm.extensions_v2.event_types.session_queries import METADATA_FIELDS, SessionQueryError
+from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
+from jiuwenswarm.server.runtime.session.session_info import to_session_info
+
+
+def read_session_metadata_view(context: SessionContext) -> dict | None:
+    """Read only public fields from the current, non-archived session."""
+    session_id = context.session_id
+    directory, error = resolve_session_dir(session_id, create=False)
+    if error or directory is None:
+        raise SessionQueryError("METADATA_ACCESS_DENIED")
+    if not directory.is_dir():
+        return None
+    with lifecycle.resource_lock("session", session_id):
+        state = lifecycle.state("session", session_id)
+        if lifecycle.logically_deleted(state) or lifecycle.logically_archived(state):
+            return None
+        if not (directory / "metadata.json").resolve().is_relative_to(directory.resolve()):
+            raise SessionQueryError("METADATA_ACCESS_DENIED")
+        metadata, failed = session_metadata.read_metadata_with_status(
+            session_id, cache_bust=True, lifecycle_state=state, archived=False,
+        )
+    if failed:
+        raise SessionQueryError("METADATA_READ_FAILED")
+    if not metadata:
+        return None
+    if metadata.get("session_id") not in (None, "", session_id):
+        raise SessionQueryError("METADATA_BINDING_MISMATCH")
+    # Some host events bind only the session ID. Compare identities when both sides supply them.
+    for field in ("channel_id", "user_id"):
+        expected, actual = context.metadata.get(field), metadata.get(field)
+        if expected and actual and expected != actual:
+            raise SessionQueryError("METADATA_ACCESS_DENIED")
+
+    info = to_session_info(metadata)
+    info["session_id"] = session_id
+    info["tags"] = metadata.get("tags", [])
+    return {name: info[name] for name in METADATA_FIELDS}

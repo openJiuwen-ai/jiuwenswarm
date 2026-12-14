@@ -673,6 +673,7 @@ generated: true
 | [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
 | [F_20261208_1630_session-tag](F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签写入与重命名 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加、删除及用户后续追加的原子重命名共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
 | [F_20261208_1630_session-tags](F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围为当前会话标签读取、添加、删除及用户追加的原子重命名。 |
+| [F_20261214_1744_session-metadata](F_20261214_1744_session-metadata.md) | F | session.metadata 事件与会话属性查询 Ops | 刘瑜 | 无独立 D：沿用会话查询链和已有关联记录，公开当前会话的基础属性与宿主版本。 |
 
 <a id="module-jiuwenswarm-extensions_v2-webui"></a>
 
@@ -955,6 +956,7 @@ generated: true
 | [F_20261208_1650_server-memory-equivalent-changes](F_20261208_1650_server-memory-equivalent-changes.md) | F | Server 首批等价内存优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md) |
 | [F_20261209_0920_committed-history-memory](F_20261209_0920_committed-history-memory.md) | F | 已提交会话历史的读取峰值优化 | kdgmpw | [D-20261208-1641-server-memory-optimization](../designs/proposals/D_20261208_1641_server-memory-optimization/design.md) |
 | [F_20261210_1701_web-project-workspace-snapshot](F_20261210_1701_web-project-workspace-snapshot.md) | F | Web 项目多目录与聊天目录快照 | zhongxiaotian | D-20261208-1508-multi-root-workspace（非本仓或待定位） |
+| [F_20261214_1744_session-metadata](F_20261214_1744_session-metadata.md) | F | session.metadata 事件与会话属性查询 Ops | 刘瑜 | 无独立 D：沿用会话查询链和已有关联记录，公开当前会话的基础属性与宿主版本。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 

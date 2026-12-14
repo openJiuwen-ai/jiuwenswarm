@@ -9,7 +9,7 @@ they are not the methods registered in the public Handler Ops catalog.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
@@ -26,6 +26,7 @@ from openjiuwen.core.events import (
 )
 
 from agent_gateway.common.protocol_ids import is_valid_session_id
+from jiuwenswarm.common.version import VERSION, get_runtime_build_date, get_runtime_version
 from jiuwenswarm.extensions_v2.event_types.session_queries import SESSION_QUERY_EVENTS
 from jiuwenswarm.extensions_v2.handler_ops.session_queries import session_query_method
 from jiuwenswarm.server.runtime.session.model_selection_store import (
@@ -227,12 +228,27 @@ def register_session_ops(
     bus: ExtensionEventBus,
     *,
     file_service: SessionFileService | None = None,
+    surface_reader: Callable[[str], list[str]] | None = None,
     compact_service=None,
     authorization_service=None,
     tag_service=None,
     measurement_service=None,
 ) -> None:
     """Register session capabilities before Registry initializes Ops once."""
+
+    host_version = {"version": get_runtime_version(), "base": VERSION}
+    if build_date := get_runtime_build_date():
+        host_version["builtAt"] = build_date
+
+    async def session_id(ops: EventHandlerOps) -> str:
+        return _require_session(ops, "session.id").session_id
+
+    async def surfaces(ops: EventHandlerOps) -> list[str]:
+        context = _require_session(ops, "session.surfaces")
+        return surface_reader(context.session_id) if surface_reader else []
+
+    async def version(ops: EventHandlerOps) -> dict[str, str]:
+        return host_version.copy()
 
     async def files(ops: EventHandlerOps, *, expanded_paths: list[str] | None = None) -> dict[str, Any]:
         context = _require_session(ops, "session.files")
@@ -261,6 +277,9 @@ def register_session_ops(
         next_handler: EventNext,
     ) -> EventHandlerOpsBuilder:
         builder = await session_ops_build(event, ops, next_handler, bus=bus)
+        builder.add_method("session", "id", session_id)
+        builder.add_method("session", "surfaces", surfaces)
+        builder.add_method("session", "version", version)
         builder.add_method("session", "files", files)
         builder.add_method("session", "read_file", read_file)
         from jiuwenswarm.extensions_v2.handler_ops.session_authorize import add_session_authorize_method

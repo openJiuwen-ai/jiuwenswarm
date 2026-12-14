@@ -1,0 +1,100 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Read session properties from an installed command extension."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from zipfile import ZipFile
+
+import pytest
+from openjiuwen.core.events import SessionContext
+
+from jiuwenswarm.common import paths, version
+from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
+from jiuwenswarm.runtime.session_lifecycle import (
+    SessionDescriptor, SessionForegroundEvent, SessionKind, SessionLifecycleTarget,
+)
+from jiuwenswarm.server.runtime.commands.run_command_events import dispatch_server_run_command
+from jiuwenswarm.server.runtime.session import session_history, session_metadata
+from jiuwenswarm.server.runtime.session.attach_notifications import ExtensionSessionAttachParticipant
+from jiuwenswarm.server.runtime.session.query_metadata import read_session_metadata_view
+from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
+
+
+@pytest.fixture
+def saved(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    for module in (paths, session_history, session_metadata):
+        monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: root)
+    path = root / "session-a" / "metadata.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "session_id": "session-a", "title": "Review", "tags": ["review"], "user_id": "owner",
+        "channel_id": "web", "delivery_context": {"target": "private"}, "project_dir": "private",
+    }), encoding="utf-8")
+    return path
+
+
+def test_metadata_uses_bound_session_and_returns_public_copy(saved):
+    before = saved.read_bytes()
+    context = SessionContext("session-a")
+    value = read_session_metadata_view(context)
+    assert set(value) == {
+        "session_id", "title", "type", "mode", "work_mode", "project_id", "created_at",
+        "last_message_at", "last_user_message_at", "message_count", "pinned", "pin_order", "tags",
+    }
+    value["tags"].clear()
+    assert read_session_metadata_view(context)["tags"] == ["review"]
+    assert saved.read_bytes() == before
+    with pytest.raises(SessionQueryError, match="METADATA_ACCESS_DENIED"):
+        read_session_metadata_view(SessionContext("session-a", metadata={"user_id": "other"}))
+
+
+async def _properties(bus, sid):
+    result = await dispatch_server_run_command(
+        bus, SessionContext(sid), command="session_metadata", args="", origin=CommandOrigin("composer"),
+        execute=AsyncMock(), record_context=AsyncMock(),
+    )
+    return json.loads(result.output.text)
+
+
+@pytest.mark.asyncio
+async def test_installed_plugin_reads_session_properties_across_views(saved, tmp_path, monkeypatch):
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.yaml")
+    participant = ExtensionSessionAttachParticipant()
+    server = SimpleNamespace(_session_association_participant=participant)
+    server.session_surfaces = lambda sid: WorkerExecutionHost.session_surfaces(server, sid)
+    host = await assembly.install_extensions(server)
+    try:
+        source = Path(__file__).resolve().parents[3] / "examples/extensions_v2/session_metadata"
+        archive = tmp_path / "session-metadata.zip"
+        with ZipFile(archive, "w") as package:
+            for path in source.iterdir():
+                if path.is_file():
+                    package.write(path, path.name)
+        assert (await host.manager.install([archive]))[0].status == "SUCCESS"
+        descriptor = SessionDescriptor(session_id="session-a", channel_id="web", mode="agent.work.normal",
+                                       work_mode="work")
+        target = SessionLifecycleTarget(descriptor, SessionKind.AGENT)
+        for view, surface in (("one", "desktop"), ("two", "desktop"), ("cli", "terminal")):
+            participant.associations.commit(
+                SessionForegroundEvent(target, view, True), SessionContext("session-a"), surface=surface,
+            )
+        value = await _properties(host.bus, "session-a")
+        assert value["session_id"] == value["metadata"]["session_id"] == "session-a"
+        assert value["metadata"]["tags"] == ["review"]
+        assert value["surfaces"] == ["terminal", "desktop"]
+        assert value["version"]["version"] == version.get_runtime_version()
+        assert value["version"]["base"] == version.VERSION
+        participant.associations.forget_view("web", "cli")
+        assert (await _properties(host.bus, "session-a"))["surfaces"] == ["desktop"]
+        other = await _properties(host.bus, "session-b")
+        assert other["session_id"] == "session-b" and other["metadata"] is None and other["surfaces"] == []
+    finally:
+        await assembly.shutdown_extensions()
