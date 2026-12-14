@@ -293,7 +293,12 @@ class HistoryCommitter:
     ) -> None:
         await self.retry_pending_writes()
         text = "".join(self.pending_final_chunks)
-        if not text or (not self.pending_team_segment_id and text == self.final_content):
+        # AG-UI has already reconciled native finals into deltas. Equal text
+        # on opposite sides of a tool call belongs to two distinct segments.
+        duplicate_final = (
+            self.channel_id != "ag-ui" and not self.pending_team_segment_id and text == self.final_content
+        )
+        if not text or duplicate_final:
             self.reset_durable_pending_final()
             return
         extra = {
