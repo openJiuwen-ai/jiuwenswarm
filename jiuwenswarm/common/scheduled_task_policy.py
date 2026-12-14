@@ -2,7 +2,24 @@
 
 from __future__ import annotations
 
+import re
+
 SCHEDULED_TASK_UNSUPPORTED_CHANNELS: frozenset[str] = frozenset({"xiaoyi"})
+
+_CRON_CREATION_REQUESTS = (
+    re.compile(
+        r"(?:请)?(?:帮我)?(?:再)?(?:创建|新建|新增|添加)(?:一个|一条|一项)?"
+        r"(?:每(?:隔)?[\w ]{1,16}(?:提醒|通知)[\w ]{1,24}的)?"
+        r"(?:定时任务|计划任务|定时提醒)[。！!]?"
+    ),
+    re.compile(
+        r"(?:please +)?(?:create|add|set up) +(?:a |an |another )?(?:new +)?"
+        r"(?:scheduled (?:task|job)|cron job|recurring reminder)"
+        r"(?: +to +remind +me"
+        r"(?: +(?!(?:and|or|but|then|also|plus|as +well +as)\b)[\w'-]+){1,16})?[.!]?",
+        re.IGNORECASE | re.ASCII,
+    ),
+)
 
 
 def is_scheduled_task_supported(channel_id: str | None) -> bool:
@@ -11,3 +28,9 @@ def is_scheduled_task_supported(channel_id: str | None) -> bool:
     if not channel:
         return True
     return channel.split(":", 1)[0] not in SCHEDULED_TASK_UNSUPPORTED_CHANNELS
+
+
+def is_explicit_scheduled_task_creation(text: str) -> bool:
+    """Recognize standalone creation commands without guessing compound task intent."""
+    command = text.strip()
+    return any(pattern.fullmatch(command) for pattern in _CRON_CREATION_REQUESTS)
