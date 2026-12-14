@@ -2036,9 +2036,9 @@ class ExecutionRequests:
                         }
                     )
 
-    async def push_heartbeat_run_finished(self, request: AgentRequest) -> None:
+    async def push_heartbeat_run_finished(self, request: AgentRequest) -> bool:
         """Notify the Web task panel after the scheduler commits the run result."""
-        await self.send_push(
+        return await self.send_push(
             {
                 "request_id": request.request_id,
                 "channel_id": request.channel_id,
@@ -2046,6 +2046,7 @@ class ExecutionRequests:
                 "payload": {
                     "event_type": "heartbeat.run.finished",
                     "session_id": request.session_id,
+                    "request_id": request.request_id,
                 },
                 "metadata": request.metadata,
             }

@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 300.0
 DEFAULT_USER_PREEMPTION_TIMEOUT_SECONDS = 10.0
 _FINALIZATION_RETRY_SECONDS = 0.1
+_WEB_NOTIFICATION_TIMEOUT_SECONDS = 2.0
 
 
 def _consume_background_task_result(task: asyncio.Task[Any]) -> None:
@@ -693,7 +694,14 @@ class HeartbeatExecutionService:
             await self._admission.end_heartbeat(job.session_id, run_id)
             admission_ended = True
             if committed and request is not None and request.channel_id == "web":
-                await self._server.push_heartbeat_run_finished(request)
+                try:
+                    async with asyncio.timeout(_WEB_NOTIFICATION_TIMEOUT_SECONDS):
+                        delivered = await self._server.push_heartbeat_run_finished(request)
+                except Exception:  # noqa: BLE001
+                    logger.exception("[HeartbeatExecution] Web completion push failed: run=%s", run_id)
+                else:
+                    if not delivered:
+                        logger.warning("[HeartbeatExecution] Web completion push was not delivered: run=%s", run_id)
 
         while True:
             try:

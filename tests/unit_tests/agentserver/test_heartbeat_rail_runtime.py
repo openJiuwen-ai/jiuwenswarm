@@ -46,7 +46,7 @@ class _ManagedHeartbeatServer:
         return self
 
     async def push_heartbeat_run_finished(self, _request):
-        pass
+        return True
 
     async def run_heartbeat(self, _request, operation, *, timeout_seconds):
         try:
