@@ -1306,6 +1306,8 @@ async def _guard_user_stop(
     续跑）。CancelledError 被吞掉后 ReAct 循环正常收敛；会话级取消仍由
     react_agent 的外部取消处理器兜底。
     """
+    task = asyncio.current_task()
+    pending = task.cancelling() if task is not None else 0
     try:
         return await awaitable
     except asyncio.CancelledError:
@@ -1316,7 +1318,12 @@ async def _guard_user_stop(
             context.tool_call_id,
             conversation_id,
         )
-        return _stopped_result(context, state, conversation_id)
+        result = _stopped_result(context, state, conversation_id)
+        # Acknowledge only the stop translated here. Preserve earlier or repeated
+        # cancellation requests and let the AM deadline check its own expiry.
+        if task is not None and task.cancelling() == pending + 1:
+            task.uncancel()
+        return result
 
 
 def _query_matches_stopped_claim(query: str, state: Mapping[str, Any]) -> bool:

@@ -20,16 +20,21 @@ import asyncio
 import logging
 import math
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from jiuwenswarm.common.cleanup_retry import CleanupRetry, cleanup_guidance
+
 logger = logging.getLogger(__name__)
 _STATE_ATTRIBUTE = "_jiuwenswarm_delegation_state"
 _CANCEL_GRACE_SECONDS = 1.0
+_CLEANUP_RETRY_SECONDS = 30.0
 # Admission threshold, not an eviction limit: in-flight failures may add more.
 _MAX_PENDING_CLEANUP = 64
 _PENDING_CLEANUP: set[asyncio.Task[Any]] = set()
+_PENDING_PARENT_CLEANUP: dict[tuple[str, str, str], dict[asyncio.Task[Any], CleanupRetry]] = {}
 # Fixed text, so it stays safe to surface; without it the parent has to guess and redoes the work.
 _MAX_ITERATIONS_REASON = (
     "max_iterations_reached: the subagent ran out of iterations before finishing. "
@@ -144,11 +149,19 @@ def raise_for_subagent_stream_error(chunk: Any) -> None:
         raise_for_subagent_error(chunk)
 
 
-def _observe_cleanup(task: asyncio.Task[Any]) -> None:
+def _observe_cleanup(task: asyncio.Task[Any], parent_key: tuple[str, str, str]) -> None:
     _PENDING_CLEANUP.add(task)
+    _PENDING_PARENT_CLEANUP.setdefault(parent_key, {})[task] = CleanupRetry(
+        task, _CLEANUP_RETRY_SECONDS, f"subagent parent={parent_key[2]} channel={parent_key[0]}",
+    )
 
     def finished(done: asyncio.Task[Any]) -> None:
         _PENDING_CLEANUP.discard(done)
+        siblings = _PENDING_PARENT_CLEANUP.get(parent_key)
+        if siblings is not None:
+            siblings.pop(done, None)
+            if not siblings:
+                _PENDING_PARENT_CLEANUP.pop(parent_key, None)
         if not done.cancelled():
             error = done.exception()
             if error is not None:
@@ -277,7 +290,9 @@ def _recover_last_assistant_text(child: Any, session_id: str) -> str | None:
         return None
 
 
-async def _cancel_and_observe(child: Any, task: asyncio.Task[Any], session_id: str) -> str:
+async def _cancel_and_observe(
+    child: Any, task: asyncio.Task[Any], session_id: str, parent_key: tuple[str, str, str],
+) -> str:
     # Capture this child's controller before cancellation lets SDK finally blocks
     # clear it. Use public instance APIs; never enumerate another session's tasks.
     controller = getattr(child, "loop_controller", None)
@@ -295,7 +310,7 @@ async def _cancel_and_observe(child: Any, task: asyncio.Task[Any], session_id: s
     if callable(stop):
         pending.add(asyncio.create_task(stop()))
     for cleanup in pending:
-        _observe_cleanup(cleanup)
+        _observe_cleanup(cleanup, parent_key)
     if not pending:
         return "complete"
     _, unfinished = await asyncio.wait(pending, timeout=_CANCEL_GRACE_SECONDS)
@@ -310,6 +325,7 @@ async def run_subagent_with_timeout(
     *,
     session_id: str,
     call: Callable[[], Awaitable[Any]],
+    parent_session_id: str | None = None,
 ) -> Any:
     """Run one dispatch, preserving success/interrupt results and failure causes.
 
@@ -333,6 +349,36 @@ async def run_subagent_with_timeout(
         raise RuntimeError("subagent already has an active invocation")
     if sum(not task.done() for task in _PENDING_CLEANUP) >= _MAX_PENDING_CLEANUP:
         raise RuntimeError("subagent_cleanup_backlog: wait for pending cleanup before retrying")
+    from .context_vars import get_effective_request_workspace_dir, get_send_file_request_context
+
+    routing = get_send_file_request_context() or {}
+    parent_key = (
+        str(routing.get("channel_id") or ""),
+        str(get_effective_request_workspace_dir() or ""),
+        str(parent_session_id or session_id),
+    )
+    # Supervisor tasks may lose request context. Only known differences
+    # establish separate routing domains for the same parent session.
+    for (channel, workspace, parent), tasks in _PENDING_PARENT_CLEANUP.items():
+        if parent != parent_key[2]:
+            continue
+        if channel and parent_key[0] and channel != parent_key[0]:
+            continue
+        if workspace and parent_key[1] and workspace != parent_key[1]:
+            continue
+        started = None
+        for pending, retry in tasks.items():
+            if not pending.done() and not retry.released:
+                retry.retry_if_due(pending)
+                started = retry.started if started is None else min(started, retry.started)
+        if started is not None:
+            age = time.monotonic() - started
+            logger.warning("Delegation blocked: parent=%s cleanup_pending_s=%.2f", parent, age)
+            guidance = cleanup_guidance(age, "Wait for cleanup and inspect workspace progress before retrying.")
+            raise RuntimeError(
+                "subagent_cleanup_pending: previous delegation is still stopping; no new child started. "
+                f"{guidance}"
+            )
 
     config = getattr(child, "deep_config", None)
     timeout = float(getattr(config, "completion_timeout", 1800.0))
@@ -363,7 +409,7 @@ async def run_subagent_with_timeout(
             else _persistence_failure_reason(exc) or _reported_storage_reason(exc)
         )
         recovered = None if degraded is None else _recover_last_assistant_text(child, session_id)
-        cleanup = await _cancel_and_observe(child, task, session_id)
+        cleanup = await _cancel_and_observe(child, task, session_id, parent_key)
         if deadline:
             raise RuntimeError(
                 f"completion_timeout: subagent session={session_id}, "
