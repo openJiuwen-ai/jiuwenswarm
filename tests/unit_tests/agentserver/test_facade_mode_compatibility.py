@@ -338,6 +338,8 @@ async def test_resume_reaches_paused_owner_stream(
     assert request.resolved_adapter_source == "session_owner"
     assert len(routes.created) == 2
     if path in {"handler", "handler_pool"}:
+        # cache_bust reads disk, while the handler queues metadata updates.
+        await asyncio.wait_for(asyncio.to_thread(session_metadata._METADATA_QUEUE.join), timeout=5)
         metadata = session_metadata.get_session_metadata(
             "paused-session", cache_bust=True, enable_writeback=False, sessions_root=tmp_path,
         )

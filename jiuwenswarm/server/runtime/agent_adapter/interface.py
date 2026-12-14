@@ -3856,6 +3856,7 @@ class JiuWenSwarm:
         final_answer_chunks: list[str] = []
         facade_emitted_terminal_chunk = False
         durable_pending_final_chunks: list[str] = []
+        pending_answer_event = ""
         durable_pending_reasoning_chunks: list[str] = []
         durable_final_content = ""
         filled_reasoning_only_final = False
@@ -4123,6 +4124,20 @@ class JiuWenSwarm:
         last_progress_at = time.monotonic()
         hitl_waiting = False
         tool_in_flight = False
+
+        def _recover_missing_final() -> AgentResponseChunk | None:
+            if pending_answer_event != "usage" or not durable_pending_final_chunks:
+                return None
+            if hitl_waiting or suppress_a2ui_stream or facade_emitted_terminal_chunk:
+                return None
+            logger.warning("missing terminal final in adapter history request_id=%s", rid)
+            _persist_pending_final_text()
+            # The client already rendered the deltas. Keep the body only in history.
+            return AgentResponseChunk(
+                request_id=rid, channel_id=cid, payload=annotate_chat_final({"content": ""}),
+                is_complete=False,
+            )
+
         try:
             while not stream_done.is_set() or not stream_queue.empty():
                 try:
@@ -4186,6 +4201,21 @@ class JiuWenSwarm:
                     getattr(data, "payload", None), dict
                 ):
                     frame_et = str(data.payload.get("event_type") or "")
+                # A usage frame only closes a pending main-stream text segment.
+                payload = data.payload if isinstance(data, AgentResponseChunk) else data
+                if event_type == "error":
+                    pending_answer_event = ""
+                elif isinstance(payload, dict) and not _is_foreign_stream_source(payload):
+                    event = payload.get("event_type")
+                    if event == "chat.delta" and payload.get("content"):
+                        pending_answer_event = "delta"
+                    elif event in ("chat.usage_metadata", "chat.usage_summary") and pending_answer_event:
+                        pending_answer_event = "usage"
+                    elif event in (
+                        "chat.tool_call", "chat.final", "chat.error", "execution.error",
+                        "chat.ask_user_question", "plan.approval_required", "chat.invocation_paused",
+                    ) or payload.get("awaiting_user_input"):
+                        pending_answer_event = ""
                 if frame_et in ("chat.ask_user_question", "plan.approval_required"):
                     # 生产者阻塞等待人工输入，静默是预期行为，不按 stall 处理。
                     hitl_waiting = True
@@ -4213,10 +4243,9 @@ class JiuWenSwarm:
                     error_type = (
                         type(data).__name__ if isinstance(data, BaseException) else ""
                     )
-                    error_payload: dict[str, Any] = {
-                        "event_type": "chat.error",
-                        "error": str(data),
-                    }
+                    from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
+
+                    error_payload = build_chat_error_event(data, str(data))
                     if error_type:
                         error_payload["error_type"] = error_type
                     self._append_history_record(
@@ -4504,6 +4533,10 @@ class JiuWenSwarm:
                                     data.payload["content"] = ""
                                     final_answer_content = ""
                         if data.is_complete:
+                            if not _is_foreign_stream_source(data.payload):
+                                recovered = _recover_missing_final()
+                                if recovered is not None:
+                                    yield recovered
                             facade_emitted_terminal_chunk = True
                         yield data
                     elif isinstance(data, dict) and isinstance(data.get("event_type"), str):
@@ -4763,6 +4796,9 @@ class JiuWenSwarm:
             if permission_reservation is not None:
                 permission_reservation.release_if_unstarted()
 
+        recovered = _recover_missing_final()
+        if recovered is not None:
+            yield recovered
         assistant_message = final_answer_content or "".join(final_answer_chunks)
         turn_adapter = await self._resolve_turn_adapter_for_finalize(adapter, request, session_id)
         repair_call = getattr(turn_adapter, "repair_model_response", None)

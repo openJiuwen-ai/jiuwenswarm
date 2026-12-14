@@ -19999,7 +19999,7 @@ class JiuWenSwarmDeepAdapter:
                 session_id,
                 reason="task_error",
             )
-            error_event = build_chat_error_event({}, str(exc))
+            error_event = build_chat_error_event(exc, str(exc))
             error_event["error_type"] = type(exc).__name__
             yield AgentResponseChunk(
                 request_id=rid,

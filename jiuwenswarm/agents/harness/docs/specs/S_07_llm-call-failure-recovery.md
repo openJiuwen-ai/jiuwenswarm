@@ -8,7 +8,7 @@
 | 编号 / slug | S_07 / llm-call-failure-recovery |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/llm_retry_notify_rail.py`、`context_overflow_recovery_rail.py`；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_llm_retry_rail` / `_build_context_overflow_recovery_rail`）、`interface_code.py`（`_FIXED_RAIL_NAMES`）、`jiuwenswarm/server/runtime/skill_turbo/executor.py`（`_build_llm_retry_rail`）、`jiuwenswarm/agents/swarm/config_specs.py` + `providers/builtin_rails.py`（成员 rail 投影） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen/harness/rails/llm_retry_rail.py`（`LLMRetryRail` 父类：repeat 检测参数、`backoff_delay`、`_is_repeat_exception` / `_is_stream_timeout_exception` / `_is_transient_invoke_exception`）、`openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen/core/session/stream.OutputSchema` |
-| 最近一次修订日期 | 2026-12-13 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -51,6 +51,8 @@
 - **N13（冷启动水位播种）**：warmup 优先采用 Session 中已恢复的目标 context，包含显式空消息列表。目标 context 缺失时才从请求之前的历史恢复，并把该 context 同步到同一 Session，使首次模型调用的池命中重载继续使用这份状态。其他 context 和非 context 字段保留。从磁盘回灌历史（`warmup_session_context`）的消息没有 `usage_metadata`，占用计数为 0，主动预压缩会整段跳过。恢复时一次性称重并写入 `context._jiuwenswarm_warmup_prompt_tokens`：取 `request_summaries.jsonl` 最近一条有值 `bottleneck.llm[].input_tokens`（单次调用值，**不得**取累加的 `summary.tokens.input`）与本次回灌消息计数（`count_context_tokens`，restore 只算一次）的 `max`。`_last_prompt_tokens` 先读 usage，取不到才回落播种值；热路径不发生全量 tokenize。成功调用后删除该属性，回到 usage 主路径。
 - **N14（平台 MaaS 401 有界重试）**：仅当模型端点命中平台托管网关（`_resolve_api_base()` 命中 `huaweicloud-agentarts.com` / `agentarts`）且异常链中存在带 401 状态码的 `AuthenticationError` 时归 `auth_transient`。端点解析优先用构造参数 `api_base`；未传时用 `local_env_config.read_env("API_BASE" / "OPENAI_BASE_URL" / "OPENAI_API_BASE")` 读 Track B tip（与模型工厂同一平面）——不能直接读 `os.environ`：OfficeClaw sidecar 的 launchEnv 只带 Track A 键，`pop_track_b_bare_from_environ` 会把 `API_BASE` 等业务镜像键从 `os.environ` 摘除。预算固定 2 次、退避 5s/10s，独立于 `max_retries` 与其它三键；不计 jitter。重试耗尽后**不发** `llm_retry_exhausted` error 事件，异常原样上抛，由 relay-claw 归因 OA.05002008 并给出「云端鉴权临时失败，请稍后重试」——rail 自己再写一条 error 会与该终态文案竞争。第三方自配 Key 的 401、平台 403 均不重试；本单 Key 未变化时重试命中云端自愈窗口，Key 真轮换时本轮复用同一 client，重试不保证拿到新 Key。
 - **N15（轮内 401 重放优先于 auth_transient）**：模型 HTTP 出口捕获平台 MaaS 的 `AuthenticationError` 401 时，先由 `llm_sse_patch` 从 live tip（`read_default_headers_live`，绕过已封存的请求 overlay）重读 Authorization。快照确实变化且流式调用尚未产出 chunk 时，重放本次模型请求一次，成功后本 rail 不再看到异常；凭证未变（同一把 key 被网关拒）或已有 chunk 产出时不重放，仍按 N14 的 `auth_transient` 2×5s/10s 重试。详见 bugfix B_16。
+
+- **N16 首包超时**。零分片且已等满本次首包时限时，本轮停止自动重试，保留原始错误。短时连接失败、分片间超时仍按原有次数与退避策略处理。通知 Rail 优先使用 Core 的结构化耗时，旧版只识别明确包含首包时限、零分片和实际等待秒数的错误文本。
 
 ## 接口契约
 
