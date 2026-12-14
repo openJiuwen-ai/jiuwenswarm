@@ -4696,7 +4696,7 @@ class JiuWenSwarm:
 
         params = request.params if isinstance(request.params, dict) else {}
         if is_subagent_approval_answer(params, request.channel_id):
-            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            adapter = self._ensure_adapter(**self._adapter_kwargs_for_request(request))
             session_id = self._session_manager.get_session_id(request.session_id)
             response = await adapter.handle_user_answer(request)
             if response.payload.get("resolved") is True:
