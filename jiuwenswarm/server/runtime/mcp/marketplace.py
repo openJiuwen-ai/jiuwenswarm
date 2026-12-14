@@ -54,9 +54,33 @@ from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
     normalize_install_source_id,
 )
 from jiuwenswarm.server.runtime.mcp import registry
-from jiuwenswarm.server.runtime.mcp.package_manifest import load_mcp_package
+from jiuwenswarm.server.runtime.mcp.package_manifest import (
+    is_existing_package_dir,
+    load_mcp_package,
+    validate_package_dir_name,
+)
 
 logger = logging.getLogger(__name__)
+
+_HUB_ASSET_ID_MAX_BYTES = 512
+
+
+def _validate_remote_asset_id(asset_id: str) -> str:
+    """Validate a remote Hub asset identifier at the Hub lookup boundary."""
+    target = str(asset_id or "").strip()
+    if not target:
+        raise ValueError("Hub asset_id is required")
+    try:
+        encoded = target.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Hub asset_id must be valid UTF-8") from exc
+    if any(char in target for char in "\0\r\n"):
+        raise ValueError("Hub asset_id contains invalid control characters")
+    if len(encoded) > _HUB_ASSET_ID_MAX_BYTES:
+        raise ValueError(
+            f"Hub asset_id must be at most {_HUB_ASSET_ID_MAX_BYTES} bytes"
+        )
+    return target
 
 
 def _mcp_root() -> Path:
@@ -979,7 +1003,7 @@ async def show_mcp_with_hub(
     record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
         target
     )
-    if record is not None and (_hub_root() / record.package_id).is_dir():
+    if record is not None and is_existing_package_dir(_hub_root(), record.package_id):
         detail = registry.get_mcp(record.package_id)
         if detail is not None:
             return {
@@ -1015,6 +1039,7 @@ async def show_mcp_with_hub(
             )
         return enterprise_detail
 
+    target = _validate_remote_asset_id(target)
     port = hub_port or create_default_hub_asset_port()
     resolved_by_name = False
     try:
@@ -1062,6 +1087,7 @@ def _validate_hub_package_name(value: str) -> str:
         raise ValueError("Hub MCP package name is invalid")
     if Path(package_id).is_absolute() or PureWindowsPath(package_id).is_absolute():
         raise ValueError("Hub MCP package name is invalid")
+    validate_package_dir_name(package_id)
     return package_id
 
 

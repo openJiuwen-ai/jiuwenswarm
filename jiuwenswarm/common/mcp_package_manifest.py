@@ -9,6 +9,7 @@ path safety reject a package.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 from dataclasses import dataclass
@@ -19,8 +20,61 @@ from typing import Any
 _INTEGRATION_TYPES = frozenset({"stdio-mcp", "remote-mcp", "cli", "skill-only"})
 _CREDENTIAL_TYPES = frozenset({"token", "cli-oauth", "oauth"})
 MCP_PACKAGE_ENTRYPOINT_ARG = "${MCP_PACKAGE_ENTRYPOINT}"
+PACKAGE_DIR_NAME_MAX_BYTES = 255
+_INVALID_PACKAGE_DIR_CHARS = frozenset("/\\:\0")
+_PATH_NAME_ERROR_ERRNOS = frozenset(
+    err
+    for err in (getattr(errno, "ENAMETOOLONG", None), getattr(errno, "EINVAL", None))
+    if err is not None
+)
 
 logger = logging.getLogger(__name__)
+
+
+def validate_package_dir_name(name: str) -> str:
+    """Validate that ``name`` can be a single local MCP package directory name.
+
+    Directory names carry no ``.json`` suffix, so their filesystem bound is
+    POSIX ``NAME_MAX`` (255 UTF-8 bytes), separate from the 250-byte credential
+    filename limit. Raises a controlled ``ValueError`` without any internal
+    workspace path.
+    """
+    target = str(name or "").strip()
+    if not target:
+        raise ValueError("MCP package directory name is required")
+    try:
+        encoded = target.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("MCP package directory name must be valid UTF-8") from exc
+    if len(encoded) > PACKAGE_DIR_NAME_MAX_BYTES:
+        raise ValueError(
+            f"MCP package directory name must be at most {PACKAGE_DIR_NAME_MAX_BYTES} bytes"
+        )
+    if target in {".", ".."} or any(char in target for char in _INVALID_PACKAGE_DIR_CHARS):
+        raise ValueError("MCP package directory name contains invalid path characters")
+    return target
+
+
+def is_valid_package_dir_name(name: str) -> bool:
+    """Return True when ``name`` can safely name one local package directory."""
+    try:
+        validate_package_dir_name(name)
+    except ValueError:
+        return False
+    return True
+
+
+def is_existing_package_dir(root: Path, name: str) -> bool:
+    """Return True when ``root / name`` is an existing directory, safely handling path limits."""
+    if not is_valid_package_dir_name(name):
+        return False
+    candidate = Path(root) / str(name).strip()
+    try:
+        return candidate.is_dir()
+    except OSError as exc:
+        if exc.errno in _PATH_NAME_ERROR_ERRNOS:
+            return False
+        raise
 
 
 class McpPackageError(ValueError):
@@ -142,7 +196,15 @@ def load_mcp_package(package_dir: Path, *, expected_id: str | None = None) -> Mc
     are present but undeclared do not participate in package classification.
     """
     root = Path(package_dir)
-    if not root.is_dir():
+    try:
+        is_dir = root.is_dir()
+    except OSError as exc:
+        if exc.errno in _PATH_NAME_ERROR_ERRNOS:
+            raise McpPackageError(
+                "MCP package directory path is invalid or exceeds filesystem limit"
+            ) from exc
+        raise
+    if not is_dir:
         raise McpPackageError(f"MCP package directory does not exist: {root}")
     if root.is_symlink():
         raise McpPackageError("MCP package directory must not be a symbolic link")
@@ -338,10 +400,16 @@ def resolve_mcp_package(
 ) -> McpPackageManifest | None:
     """Resolve one runtime package ID across built-in and Hub package roots."""
     target = str(package_id or "").strip()
-    if not target:
+    if not is_valid_package_dir_name(target):
         return None
     for package_root in package_roots:
         candidate = Path(package_root) / target
-        if candidate.is_dir():
+        try:
+            exists = candidate.is_dir()
+        except OSError as exc:
+            if exc.errno in _PATH_NAME_ERROR_ERRNOS:
+                continue
+            raise
+        if exists:
             return load_mcp_package(candidate, expected_id=target)
     return None

@@ -45,7 +45,24 @@ if TYPE_CHECKING:
 
 DEFAULT_HUB_BASE_URL = "https://swarmskills.openjiuwen.com"
 _DEFAULT_HUB_TIMEOUT = 60.0
+_HUB_ASSET_ID_MAX_BYTES = 512
 _TRUE_VALUES = {"1", "true", "yes", "on", "enabled"}
+
+
+def _validate_hub_asset_id(asset_id: str) -> str:
+    """Validate a remote Hub asset_id at the Hub client boundary."""
+    wanted = str(asset_id or "").strip()
+    if not wanted:
+        raise ValueError("asset_id is required")
+    try:
+        encoded = wanted.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("asset_id must be valid UTF-8") from exc
+    if any(char in wanted for char in "\0\r\n"):
+        raise ValueError("asset_id contains invalid control characters")
+    if len(encoded) > _HUB_ASSET_ID_MAX_BYTES:
+        raise ValueError(f"asset_id must be at most {_HUB_ASSET_ID_MAX_BYTES} bytes")
+    return wanted
 
 
 def _allow_insecure_http() -> bool:
@@ -266,9 +283,7 @@ class HubClient(HubAssetPort):
     async def get_plugin(
         self, asset_id: str, *, plugin_type: str = ""
     ) -> HubCatalogItem:
-        wanted = str(asset_id or "").strip()
-        if not wanted:
-            raise ValueError("asset_id is required")
+        wanted = _validate_hub_asset_id(asset_id)
         params: dict[str, Any] = {
             "asset_id": wanted,
             "page": 1,
@@ -291,9 +306,9 @@ class HubClient(HubAssetPort):
         raise HubNotFoundError(f"SkillHub asset not found: {wanted}")
 
     async def get_version(self, asset_id: str, version: str) -> HubVersionDetail:
-        wanted = str(asset_id or "").strip()
+        wanted = _validate_hub_asset_id(asset_id)
         wanted_version = str(version or "").strip()
-        if not wanted or not wanted_version:
+        if not wanted_version:
             raise ValueError("asset_id and version are required")
         payload = await self.transport.get_data(
             f"/api/v1/plugins/{quote(wanted, safe='')}/versions/"
@@ -371,9 +386,7 @@ class HubClient(HubAssetPort):
     async def get_artifact(
         self, asset_id: str, *, version: str | None = None, is_cli_download: bool = False
     ) -> HubArtifact:
-        wanted = str(asset_id or "").strip()
-        if not wanted:
-            raise ValueError("asset_id is required")
+        wanted = _validate_hub_asset_id(asset_id)
         wanted_version = str(version or "").strip()
         params: dict[str, Any] = {"is_cli_download": is_cli_download}
         if wanted_version:

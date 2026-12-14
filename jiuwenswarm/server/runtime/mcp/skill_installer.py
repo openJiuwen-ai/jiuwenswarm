@@ -27,6 +27,8 @@ from jiuwenswarm.common.utils import get_workspace_dir  # re-export for test pat
 
 from jiuwenswarm.server.runtime.mcp.paths import has_skill_file as _has_skill_file
 from jiuwenswarm.server.runtime.mcp.package_manifest import (
+    is_existing_package_dir,
+    is_valid_package_dir_name,
     load_mcp_package,
     resolve_mcp_package,
 )
@@ -144,9 +146,10 @@ def install_mcp_skills(name: str) -> dict[str, Any]:
     n = str(name or "").strip()
     if not n:
         raise ValueError("mcp name is required")
-    pkg = _mcp_pkg_dir(n)
-    if not pkg.is_dir():
+    package = resolve_mcp_package(n, _packages_dir(), _hub_packages_dir())
+    if package is None:
         raise KeyError(f"mcp '{n}' not found in marketplace")
+    pkg = package.root
 
     skills = _bundled_skills(pkg)
     installed: list[str] = []
@@ -199,8 +202,10 @@ def uninstall_mcp_skills(name: str) -> dict[str, Any]:
 
     mgr = SkillManager()
     # Remove the MCP skills dir tree (all bundled skills under it).
+    if not is_valid_package_dir_name(n):
+        return {"name": n, "removed": removed}
     skills_dir = _mcp_skills_dir(n)
-    if skills_dir.is_dir():
+    if is_existing_package_dir(_mcp_skills_root(), n):
         try:
             # Record skill names before rmtree for the result.
             for child in skills_dir.iterdir():

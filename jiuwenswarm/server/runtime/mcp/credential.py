@@ -22,6 +22,7 @@ subclass per kind) wraps these; see ``connect_mcp`` for the dispatch point.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import logging
 import os
@@ -48,6 +49,13 @@ _load_json = load_json
 
 # Encrypted credential envelope version. Bump when the on-disk format changes.
 _CRED_FORMAT_VERSION = 1
+_CREDENTIAL_NAME_MAX_BYTES = 255 - len(".json")
+_INVALID_CREDENTIAL_NAME_CHARS = frozenset("/\\:\0")
+_PATH_NAME_ERROR_ERRNOS = frozenset(
+    err
+    for err in (getattr(errno, "ENAMETOOLONG", None), getattr(errno, "EINVAL", None))
+    if err is not None
+)
 _KEY_INFO = b"jiuwenswarm-mcp-credential-v1"
 _FALLBACK_MACHINE_ID = "unknown-machine-id"
 _FALLBACK_USER_SID = "unknown-user-sid"
@@ -354,12 +362,25 @@ class CredentialStore:
         if (
             not connector_name
             or connector_name in {".", ".."}
-            or any(char in connector_name for char in "/\\:")
+            or any(char in connector_name for char in _INVALID_CREDENTIAL_NAME_CHARS)
         ):
             raise ValueError("MCP credential name must be a single filename")
+        try:
+            encoded = connector_name.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("MCP credential name must be valid UTF-8") from exc
+        if len(encoded) > _CREDENTIAL_NAME_MAX_BYTES:
+            raise ValueError(
+                f"MCP credential name must be at most {_CREDENTIAL_NAME_MAX_BYTES} bytes"
+            )
         path = self._root / f"{connector_name}.json"
-        if path.is_symlink() or path.resolve().parent != self._root.resolve():
-            raise ValueError("MCP credential path must stay inside its storage directory")
+        try:
+            if path.is_symlink() or path.resolve().parent != self._root.resolve():
+                raise ValueError("MCP credential path must stay inside its storage directory")
+        except OSError as exc:
+            if exc.errno in _PATH_NAME_ERROR_ERRNOS:
+                raise ValueError("MCP credential path exceeds filesystem limit") from exc
+            raise
         return path
 
     def _load(self, name: str) -> dict[str, str]:

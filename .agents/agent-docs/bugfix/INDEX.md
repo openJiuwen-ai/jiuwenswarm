@@ -95,6 +95,7 @@ generated: true
 | [jiuwenswarm/server/front](#module-jiuwenswarm-server-front) |
 | [jiuwenswarm/server/handlers](#module-jiuwenswarm-server-handlers) |
 | [jiuwenswarm/server/ipc](#module-jiuwenswarm-server-ipc) |
+| [jiuwenswarm/server/management](#module-jiuwenswarm-server-management) |
 | [jiuwenswarm/server/personal_context](#module-jiuwenswarm-server-personal_context) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
@@ -104,6 +105,7 @@ generated: true
 | [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
 | [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
+| [jiuwenswarm/server/runtime/mcp](#module-jiuwenswarm-server-runtime-mcp) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
@@ -126,8 +128,6 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
-| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，沿用 mcp.register_custom 既有的名称长度上限与 MCP_BAD_REQUEST 错误口径，无独立 D 文档。 |
-| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，沿用 mcp.register_custom 既有的名称长度上限与 MCP_BAD_REQUEST 错误口径，无独立 D 文档。 |
 | [B_20261124_1704_skills-uninstall-missing-name-400](extensions/B_20261124_1704_skills-uninstall-missing-name-400.md) | B | 企业版 Skill 卸载缺 name/null 返回 HTTP 500 改为 400 | meizi6 | 无独立 D：无独立 D；依据现有北向 POST /skills/actions/uninstall 与南向 DELETE /skills/{name} 契约，将路径占位符缺失归类为客户端入参错误。 |
 
 <a id="module-agent-gateway-extensions-runtime_management_extension"></a>
@@ -674,6 +674,7 @@ generated: true
 | [B_20261130_1533_team-migration-links](jiuwenswarm/common/B_20261130_1533_team-migration-links.md) | B | 团队 Skill 视图迁移兼容根内成员工作区链接 | 刘瑜 | 无独立 D：修正迁移校验与既有 Core 成员工作区链接布局的兼容性，无独立设计。 |
 | [B_20261207_1815_file-project-rail-boundaries](jiuwenswarm/B_20261207_1815_file-project-rail-boundaries.md) | B | URL 导入、项目授权根与 Rail 扩展执行边界修复 | wudawei | 无独立 D：本次依据外部 POC F-002、F-003、F-006、F-015、F-016 对现有文件与扩展入口作安全修复，无独立设计文档。 |
 | [B_20261207_2317_ptc-ci-runtime-boundaries](jiuwenswarm/B_20261207_2317_ptc-ci-runtime-boundaries.md) | B | PTC CI 回归中的适配器兼容与 Front/Runtime 边界修复 | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，在包目录、凭据文件与远程 Hub 资产各自边界施加受控校验与路径错误处理，保留既有 state.json 记录与合法长标识管理能力，无独立 D 文档。 |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -977,6 +978,14 @@ generated: true
 | [B_20261204_1057_control-thread-isolation](jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [B_20261204_1102_stream-completion-retention](jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
 
+<a id="module-jiuwenswarm-server-management"></a>
+
+## jiuwenswarm/server/management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，在包目录、凭据文件与远程 Hub 资产各自边界施加受控校验与路径错误处理，保留既有 state.json 记录与合法长标识管理能力，无独立 D 文档。 |
+
 <a id="module-jiuwenswarm-server-personal_context"></a>
 
 ## jiuwenswarm/server/personal_context
@@ -1088,6 +1097,15 @@ generated: true
 | [B_20261116_2059_hub-package-root](jiuwenswarm/server/runtime/B_20261116_2059_hub-package-root.md) | B | Hub 安装把包内子资产 manifest 误判为多个包根 | openjiuwen_ai | 无独立 D：仅修正包根识别的深度判定，不改变 Hub 包格式、安装状态机与 marketplace 契约；无独立设计。 |
 | [B_20261130_1519_app-publish-version-authority](jiuwenswarm/extensions/app_market/B_20261130_1519_app-publish-version-authority.md) | B | 应用发布版本与入口声明的归属 | kdgmpw | 无独立 D：沿用 S_03 的应用分发与安装契约，补充 #7389 的版本归属规则。 |
 | [B_20261201_1050_hub-install-state-lock](jiuwenswarm/server/runtime/marketplace/B_20261201_1050_hub-install-state-lock.md) | B | Hub 安装账本读-改-写缺乏跨进程锁导致安装记录丢失 | openjiuwen_ai | 无独立 D：复用同目录 extension_install_state 已有的事务与 portalocker 锁实现，属缺陷修复，无独立设计文档。 |
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，在包目录、凭据文件与远程 Hub 资产各自边界施加受控校验与路径错误处理，保留既有 state.json 记录与合法长标识管理能力，无独立 D 文档。 |
+
+<a id="module-jiuwenswarm-server-runtime-mcp"></a>
+
+## jiuwenswarm/server/runtime/mcp
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261209_1030_mcp-show-delete-name-length](jiuwenswarm/server/management/B_20261209_1030_mcp-show-delete-name-length.md) | B | mcp.show / mcp.delete_custom 超长 name 透传文件系统错误（MCP_INTERNAL） | zhuxiangju | 无独立 D：常规缺陷修复，在包目录、凭据文件与远程 Hub 资产各自边界施加受控校验与路径错误处理，保留既有 state.json 记录与合法长标识管理能力，无独立 D 文档。 |
 
 <a id="module-jiuwenswarm-server-runtime-session"></a>
 
