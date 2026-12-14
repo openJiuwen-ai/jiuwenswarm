@@ -2023,6 +2023,7 @@ async def test_consume_stream_with_query_holds_input_for_completed_stream(monkey
 
     async def _fake_stream(**kwargs):
         yield SimpleNamespace(payload={"event_type": "team.completed", "member_count": 1})
+        calls.append("runner_finished")
 
     async def _fake_org_finalize(**kwargs):
         calls.append("org_finalize")
@@ -2047,6 +2048,10 @@ async def test_consume_stream_with_query_holds_input_for_completed_stream(monkey
     # The hold is taken when completion is announced (before the runtime
     # markers clear) and released only after the producer popped the stream.
     assert "hold:sess-completed-hold" in calls
+    # Runner owns finalization. An early org pause lets a background turn
+    # reuse the leader before the old stream has finished.
+    assert "runner_finished" in calls
+    assert "org_finalize" not in calls
     assert calls.index("hold:sess-completed-hold") < calls.index("clear:sess-completed-hold")
     assert calls.index("pop:sess-completed-hold") < calls.index("release:sess-completed-hold")
     assert calls[-1] == "release:sess-completed-hold"
