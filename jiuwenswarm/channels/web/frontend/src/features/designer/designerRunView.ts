@@ -53,6 +53,25 @@ export function designerRunWarningMessage(
   return null;
 }
 
+/**
+ * Which warning the canvas should hold after a run snapshot arrives. A failed
+ * run reports through runError instead; a new run id means the previous
+ * trigger's fallback is over; the same run keeps what it already shows (that
+ * slot is shared with the ComfyUI import toast, which clears itself on a timer).
+ */
+export function nextRunWarning(args: {
+  runId: string | undefined;
+  priorRunId: string | undefined;
+  failureMessage: string | null;
+  warningMessage: string | null;
+  current: string | null;
+}): string | null {
+  if (args.failureMessage != null) return null;
+  if (args.warningMessage != null) return args.warningMessage;
+  if (args.runId && args.priorRunId && args.runId !== args.priorRunId) return null;
+  return args.current;
+}
+
 export function nodeStatusFromRun(
   run: DesignerExecutionRun | null | undefined,
   nodeId: string,

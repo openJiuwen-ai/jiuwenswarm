@@ -81,3 +81,25 @@ def test_clearing_a_member_error_forgets_it():
     bridge.note_member_error("n_brief", None)
 
     assert bridge.member_error_for("n_brief") is None
+
+
+async def test_member_warning_reaches_the_guarantee(monkeypatch):
+    graph = {
+        "graph_id": "graph_1",
+        "nodes": [{"id": "n_music", "type": "audio", "config": {}}],
+    }
+    run: dict[str, Any] = {"run_id": "run_1", "graph_id": "graph_1", "node_states": {}}
+    bridge = DesignEventBridge(run, None, graph=graph)
+    backend = MediaGuaranteeBackend(_ReturningInner(), graph=graph, run=run, bridge=bridge)
+    warning = "BGM generation failed: HTTP 429 - using a silent track"
+    bridge.on_node_result("n_music", {"text": "music placeholder silent 8s", "warning": warning})
+    seen: dict[str, Any] = {}
+
+    async def fake_materialize(_self, node, agent_result, ctx):
+        seen["warning"] = agent_result.warning
+
+    monkeypatch.setattr(MediaGuaranteeBackend, "_materialize_media", fake_materialize)
+
+    await backend._enforce({"label": "n_music"}, AgentResult(text=""), member_call=True)
+
+    assert seen["warning"] == warning

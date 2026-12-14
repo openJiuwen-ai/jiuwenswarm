@@ -121,6 +121,18 @@ def test_node_result_without_warning_leaves_no_run_warning():
     assert "warnings" not in saved
 
 
+def test_warnings_are_deduped_after_truncation():
+    bridge, store, _pushed = _bridge()
+    head = "BGM generation failed: " + "x" * 480
+
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " one"})
+    bridge.on_node_result("n_music", {"text": "silent", "warning": head + " two"})
+
+    saved = store.saved[-1]
+    assert len(saved["warnings"]) == 1
+    assert len(saved["warnings"][0]) == 500
+
+
 def test_restart_clears_stale_error():
     bridge, store, _pushed = _bridge()
 
