@@ -119,6 +119,10 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
                     file_service=getattr(server, "session_workspace_files", None),
                     compact_service=assembly.compact,
                     authorization_service=assembly.authorization,
+                    metadata_guard=lambda ops: (
+                        assembly.manager.registry.is_ready
+                        and assembly.manager.registry.runtime.is_active_invocation(ops)
+                    ),
                 ),
             )
             if assembly.manager.state_store is not None and assembly.manager.state_dependencies is not None:

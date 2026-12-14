@@ -15,6 +15,7 @@ generated: true
 | 模块 |
 |---|
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
@@ -68,6 +69,7 @@ generated: true
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [未分类](#module-unclassified) |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
@@ -77,6 +79,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_26_session-metadata](jiuwenswarm/extensions_v2/S_26_session-metadata.md) | S | session.metadata / ops.session.metadata 会话公开元数据查询契约 | 刘瑜 | — |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -564,6 +574,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_web-retrieval](jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
+
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_26_session-metadata](jiuwenswarm/extensions_v2/S_26_session-metadata.md) | S | session.metadata / ops.session.metadata 会话公开元数据查询契约 | 刘瑜 | — |
 
 <a id="module-unclassified"></a>
 
