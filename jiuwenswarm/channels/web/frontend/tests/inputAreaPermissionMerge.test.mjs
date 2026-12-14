@@ -2621,7 +2621,7 @@ test('a synchronous second selection cannot create a stale draft while its own c
   const saved = [];
   const target = 'permission-pending-guard';
   const save = loadCallback('App.tsx', 'savePermissionSilent', {
-    sessionIdRef: { current: target }, sessionId: target,
+    sessionIdRef: { current: target }, sessionId: target, NEW_CONVERSATION_ID: 'new', canControlPermission: true,
     permissionRequestsRef: { current: new Map([[target, Promise.resolve(true)]]) },
     setPermissionDrafts: () => assert.fail('a stale second draft must not be created'),
     commitPermissionDraft: () => assert.fail('no second control is queued'),
@@ -2631,21 +2631,30 @@ test('a synchronous second selection cannot create a stale draft while its own c
   assert.equal(saved.length, 1);
 });
 
-for (const reason of ['team_not_bound', 'team_not_ready']) {
-  test(`Team retry respects the lifecycle reason before ordinary send: ${reason}`, async () => {
-    const id = 'team-retry-after-build';
-    const sends = [], notices = [];
-    const session = { session_id: id, mode: 'team' };
+for (const [mode, transport, reason, allowed] of [
+  ['team', 'websocket', 'team_not_bound', true],
+  ['team', 'websocket', 'team_not_ready', false],
+  ['team', 'http', 'saved', true],
+  ['agent', 'http', 'saved', true],
+  ['agent', 'http', 'draft', false],
+  ['agent', 'http', 'pending', false],
+]) {
+  test(`${transport} existing ${mode} send respects permission state: ${reason}`, async () => {
+    const id = 'permission-resume';
+    const sends = [], notices = [], requests = [];
+    const session = { session_id: id, mode };
     const submit = loadCallback('App.tsx', 'handleSendMessage', {
-      normalizeComposerSkillOrder: content => content, // These lifecycle cases use plain text without skill markers.
+      normalizeComposerSkillOrder: content => content,
       sessionIdRef: { current: id }, NEW_CONVERSATION_ID: 'new', isEnterprise: () => false,
+      canControlPermission: transport === 'websocket',
       route: { kind: 'chat-session' },
       useSessionStore: { getState: () => ({ currentSession: session, sessions: [session],
-        getRuntime: () => ({ mode: 'team' }), updateSession() {},
+        getRuntime: () => ({ mode }), updateSession() {},
       }) },
-      permissionRequestsRef: { current: new Map() }, permissionDraftsRef: { current: {} },
+      permissionRequestsRef: { current: new Map(reason === 'pending' ? [[id, Promise.resolve(true)]] : []) },
+      permissionDraftsRef: { current: reason === 'draft' ? { [id]: { profile: 'automatic' } } : {} },
       request: async method => {
-        assert.equal(method, 'session.permission.get');
+        requests.push(method);
         return { permission_selection: { profile: 'automatic', revision: 0 }, ready: false, read_only: true, reason };
       },
       readSessionPermissionSelection: selection => selection,
@@ -2654,12 +2663,34 @@ for (const reason of ['team_not_bound', 'team_not_ready']) {
       useWorkspaceStore: { getState: () => ({ refreshSessionWorkspace: async () => {} }) },
       toast: { open: notice => notices.push(notice) }, t: key => key,
     });
-    assert.equal(await submit('retry the original Team build'), reason === 'team_not_bound' ? id : undefined);
-    assert.equal(sends.length, reason === 'team_not_bound' ? 1 : 0);
-    assert.equal(notices.length, reason === 'team_not_bound' ? 0 : 1);
-    if (sends.length) assert.equal(sends[0][3], undefined, 'the build retry carries no permission-control payload');
+    assert.equal(await submit('continue'), allowed ? id : undefined);
+    assert.deepEqual(requests, transport === 'http' ? [] : ['session.permission.get']);
+    assert.equal(sends.length, Number(allowed));
+    assert.equal(notices.length, Number(!allowed));
+    if (allowed) assert.deepEqual(sends[0].slice(0, 4), ['continue', id, undefined, undefined]);
   });
 }
+
+test('HTTP allows initial selection and makes saved permissions read-only', async () => {
+  const previous = window.__JIUWEN_WEB_TRANSPORT__;
+  window.__JIUWEN_WEB_TRANSPORT__ = 'http';
+  try {
+    for (const sessionId of ['new', 'saved']) {
+      await mount({ sessionId, profile: 'automatic' }, async ({ saved }) => {
+        const trigger = byId('chat-panel-permission-selector-trigger');
+        assert.equal(trigger.dataset.variant, 'automatic');
+        await click(trigger);
+        const option = byId('chat-panel-permission-selector-option', 'default');
+        assert.equal(option.disabled, sessionId === 'saved');
+        await click(option);
+        assert.deepEqual(saved, sessionId === 'new' ? [{ permissions_profile: 'default' }] : []);
+      });
+    }
+  } finally {
+    if (previous === undefined) delete window.__JIUWEN_WEB_TRANSPORT__;
+    else window.__JIUWEN_WEB_TRANSPORT__ = previous;
+  }
+});
 
 for (const accepted of [true, false]) {
   test(`queued handoff reports acceptance explicitly: ${accepted}`, async () => {

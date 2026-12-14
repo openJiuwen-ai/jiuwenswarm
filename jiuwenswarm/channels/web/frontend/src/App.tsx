@@ -1,4 +1,4 @@
-import { resolveComposerPermissionProfile } from './config/permissionProfiles';
+import { resolveComposerPermissionProfile, supportsSessionPermissionControl } from './config/permissionProfiles';
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
@@ -764,7 +764,8 @@ function AppContent({
     renderPermissionDrafts(drafts);
   }, []);
   const savedPermission = useSessionStore((state) => state.runtimes[sessionId]?.permissionSelection);
-  const boundTeamPermission = savedPermission?.bound_team_name ? savedPermission.profile : undefined;
+  const canControlPermission = supportsSessionPermissionControl(isEnterprise(), getWebTransport());
+  const httpReadOnly = !isEnterprise() && !canControlPermission && sessionId !== NEW_CONVERSATION_ID;
   const pendingPermission = permissionDrafts[sessionId];
   const permissionDraft = pendingPermission && (
     savedPermission?.profile !== pendingPermission.profile
@@ -1176,6 +1177,9 @@ function AppContent({
   } = useSessionStore.getState();
   const sessions = useSessionStore((s) => s.sessions);
   const currentSession = useSessionStore((s) => s.currentSession);
+  const teamName = currentSession?.session_id === sessionId ? currentSession.team_name : undefined;
+  const boundTeamPermission = savedPermission?.bound_team_name
+    && (!httpReadOnly || savedPermission.bound_team_name === teamName) ? savedPermission.profile : undefined;
   const routeSessionId = route.kind === 'chat-session' ? route.sessionId : null;
   useEffect(() => {
     if (activeNav !== 'chat' || !routeSessionId) return;
@@ -3119,7 +3123,7 @@ function AppContent({
 
   const savePermissionSilent = useCallback(async (updates: Record<string, string>) => {
     const profile = updates.permissions_profile;
-    if (sessionIdRef.current !== sessionId) return;
+    if (sessionIdRef.current !== sessionId || (sessionId !== NEW_CONVERSATION_ID && !canControlPermission)) return;
     if (permissionRequestsRef.current.has(sessionId)) {
       toast.open({ content: t('chat.sessionModeSwitch.uncertain'), variant: 'error' });
       return;
@@ -3130,10 +3134,10 @@ function AppContent({
       ...drafts, [sessionId]: { profile, revision: saved?.revision ?? null },
     }));
     if (sessionId !== NEW_CONVERSATION_ID) await commitPermissionDraft(sessionId);
-  }, [commitPermissionDraft, sessionId, setPermissionDrafts, t]);
+  }, [canControlPermission, commitPermissionDraft, sessionId, setPermissionDrafts, t]);
 
   useEffect(() => {
-    if (!isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
+    if (!canControlPermission || !isConnected || isProcessing || sessionId === NEW_CONVERSATION_ID) return;
     let disposed = false;
     void request<{ permission_selection?: import('./types').PermissionSelection }>(
       'session.permission.get', { session_id: sessionId },
@@ -3146,7 +3150,7 @@ function AppContent({
       }
     }).catch(() => undefined);
     return () => { disposed = true; };
-  }, [isConnected, isProcessing, mode, request, sessionId]);
+  }, [canControlPermission, isConnected, isProcessing, mode, request, sessionId]);
 
   const applyConfigSaveUiState = useCallback((appliedWithoutRestart: boolean) => {
     setConfigError(null);
@@ -4760,8 +4764,12 @@ function AppContent({
       return;
     }
     const permissionMode = useSessionStore.getState().getRuntime(currentSessionId)?.mode;
-    if (!isEnterprise() && (permissionMode === 'agent' || permissionMode === 'team')) {
-      const pending = permissionRequestsRef.current.get(currentSessionId);
+    const pending = permissionRequestsRef.current.get(currentSessionId);
+    if (!canControlPermission && (pending || permissionDraftsRef.current[currentSessionId])) {
+      toast.open({ content: t('chat.config.permission.reloadDraft'), variant: 'error' });
+      return;
+    }
+    if (canControlPermission && (permissionMode === 'agent' || permissionMode === 'team')) {
       if (pending && !(await pending)) {
         return;
       }
@@ -4799,7 +4807,10 @@ function AppContent({
       restoreUnsentInput(currentSessionId, content);
     }
     return sent === true ? currentSessionId : undefined;
-  }, [commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t]);
+  }, [
+    canControlPermission, commitPermissionDraft, permissionDraft, disposeInFlightHistoryHandles, mode,
+    navigate, request, route.kind, sendMessage, setGoalObjective, setPermissionDrafts, t,
+  ]);
 
   // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
   // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
@@ -6214,7 +6225,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                         onNavigateToAgents={handleNavigateToAgentManagement}
                         onToggleTeamArea={handleToggleDetailPanel}
                         onOpenCodeReview={handleOpenCodeReview}
-                        permissionProfile={composerPermissionProfile}
+                        permissionProfile={httpReadOnly ? savedPermission?.profile ?? null : composerPermissionProfile}
                         boundTeamPermission={boundTeamPermission}
                         pendingPermissionChange={mode === 'agent' && !!permissionDraft}
                         permissionControlPending={permissionControlsPending.has(sessionId)}

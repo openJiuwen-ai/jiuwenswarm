@@ -3247,6 +3247,8 @@
       },
       "permission": {
         "teamProfileLabel": "Profile not recorded",
+        "httpReadOnly": "Permissions are read-only over HTTP for existing sessions. Choose a profile when starting a new session.",
+        "reloadDraft": "The permission change is unconfirmed. Save your input and reload before retrying.",
         "teamStatusOnly": "Changing permissions here is unavailable for this Team.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
