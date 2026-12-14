@@ -628,15 +628,23 @@ def _remember_hosted_permission_on_parent(
     answer: Any,
     parsed: Any,
 ) -> None:
-    """把「本会话内允许 / 永久记住」写回父会话，跨子 Agent 委托生效。
+    """把「本会话内允许」写回父会话，跨子 Agent 委托生效。
 
     子 Agent 的 auto_confirm 只会写进本委托新建的子 session（子 session 按
     ``<session>:<tool_call_id>`` 创建，每次委托都是新的），下一张卡仍会重问。
     父会话的 ``__interrupt_auto_confirm__`` 会在 ability_manager 创建子 session
-    时被复制下去，因此把同一个 auto_confirm_key 记到父会话，才能让「记住」真正
-    覆盖后续委托。写失败不影响本次应答。
+    时被复制下去，因此把同一个 auto_confirm_key 记到父会话，才能让会话记忆
+    真正覆盖后续委托。
+
+    只回写 ``persist_allow=False`` 的 session 记忆（含企业版降级为 session 的
+    「永久记住」）；``persist_allow=True`` 的磁盘规则由 PermissionEngine 加载并
+    热同步，按 agent-core ``_should_store_auto_confirm`` 的 ``not persisted``
+    语义不重复登记，避免用户删除磁盘规则后本会话内仍静默放行。写失败不影响
+    本次应答。
     """
     if not getattr(parsed, "auto_confirm", False):
+        return
+    if getattr(parsed, "persist_allow", False):
         return
     labels = _selected_option_labels(answer)
     if not any(
@@ -647,9 +655,9 @@ def _remember_hosted_permission_on_parent(
     key = str(getattr(req, "auto_confirm_key", "") or "").strip()
     if not key or parent_session is None:
         return
-    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
-
     try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
         config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
         if not isinstance(config, dict):
             config = {}

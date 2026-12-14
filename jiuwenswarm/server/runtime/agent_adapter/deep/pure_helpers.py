@@ -1134,6 +1134,16 @@ def _is_subagent_approval_answer(request_id: str, params: Any) -> bool:
     )
 
 
+def resolve_subagent_approval_source(request_id: str, params: Any) -> str:
+    """Resolve the approval source for phase marking (never hardcode one kind)."""
+    source = str(params.get("source") or "").strip() if isinstance(params, dict) else ""
+    if source:
+        return source
+    if isinstance(request_id, str) and request_id.startswith("subagent_skill_load_"):
+        return "subagent_skill_load"
+    return "subagent_tool_permission"
+
+
 def _resolve_subagent_approval_answer(
     request: AgentRequest,
     request_id: str,

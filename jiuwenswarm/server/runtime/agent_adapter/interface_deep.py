@@ -226,6 +226,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
     _resolve_managed_browser_binary_from_config,
     _resolve_skill_sleep_traces_dir,
     _resolve_subagent_approval_answer,
+    resolve_subagent_approval_source,
     _restore_omitted_reload_fields,
     _run_cleanup_steps,
     _select_registered_runtime_tool_names,
@@ -14961,6 +14962,12 @@ class JiuWenSwarmDeepAdapter:
             # 子代理委托审批（Skill 加载/工具权限）：按 source 或 request_id 前缀
             # 路由回主会话的 SubagentApprovalRegistry pending Future。
             resolved = _resolve_subagent_approval_answer(request, request_id, answers)
+            if resolved:
+                # Legacy chat.user_answer fallback must mark the phase as well;
+                # otherwise this channel still logs paused -> paused.
+                self._mark_interrupt_resumed_inmemory(
+                    source=resolve_subagent_approval_source(request_id, request.params)
+                )
 
         return AgentResponse(
             request_id=request.request_id,
@@ -17100,9 +17107,11 @@ class JiuWenSwarmDeepAdapter:
                 resolved,
             )
             if resolved:
-                # 与流式路径一致：应答受理即 paused → resumed，避免下一张卡
-                # 撞上 paused -> paused。
-                self._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
+                # Same as the streaming path: an accepted answer resumes the interrupted
+                # run, so mark paused -> resumed before the next card is emitted.
+                self._mark_interrupt_resumed_inmemory(
+                    source=resolve_subagent_approval_source(_approval_id, _params)
+                )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -17980,11 +17989,13 @@ class JiuWenSwarmDeepAdapter:
                 resolved,
             )
             if resolved:
-                # 应答已受理并唤醒被中断的 run：相位 paused → resumed，避免下一张
-                # 卡发出时撞上 paused -> paused 非法转换（fail-open 但会掩盖真实
-                # 生命周期）。hosted 审批的 resume 走 ACK-only，不经过
-                # RESUME_SIGNAL chunk，因此必须在这里补标。
-                self._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
+                # The hosted approval resume is ACK-only and never emits a
+                # RESUME_SIGNAL chunk, so mark the phase here: an accepted answer
+                # resumes the interrupted run (paused -> resumed). Idempotent:
+                # the helper only transitions from paused.
+                self._mark_interrupt_resumed_inmemory(
+                    source=resolve_subagent_approval_source(_approval_id, _params)
+                )
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

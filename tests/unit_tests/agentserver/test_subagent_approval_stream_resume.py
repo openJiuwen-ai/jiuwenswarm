@@ -279,3 +279,40 @@ async def test_hosted_approval_resolve_marks_interrupt_resumed_non_stream(
     assert response.ok is True
     assert response.payload["event_type"] == "runtime.accepted"
     assert resumed_sources == ["subagent_tool_permission"]
+
+
+@pytest.mark.asyncio
+async def test_chat_user_answer_resolve_marks_interrupt_resumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Legacy chat.user_answer fallback must also mark paused -> resumed."""
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as interface_deep
+
+    monkeypatch.setattr(
+        interface_deep,
+        "_resolve_subagent_approval_answer",
+        lambda request, request_id, answers: True,
+    )
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._is_session_scoped_adapter = True
+    resumed_sources: list[str] = []
+    adapter._mark_interrupt_resumed_inmemory = lambda *, source="": resumed_sources.append(source)
+
+    request = AgentRequest(
+        request_id="user-answer-mark-1",
+        channel_id="web",
+        session_id="web_sess",
+        req_method=ReqMethod.CHAT_ANSWER,
+        params={
+            "request_id": "subagent_skill_load_mark1",
+            "answers": ["本次允许"],
+            "source": "subagent_skill_load",
+        },
+        is_stream=False,
+    )
+
+    response = await adapter.handle_user_answer(request)
+
+    assert response.ok is True
+    assert response.payload["resolved"] is True
+    assert resumed_sources == ["subagent_skill_load"]

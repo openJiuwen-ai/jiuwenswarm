@@ -1133,3 +1133,41 @@ def test_apply_permission_intent_strips_rule_line_with_embedded_backticks():
     # 参数区原文（含反引号命令）保留。
     assert "echo `id -u`" in question
 
+
+
+def test_remember_hosted_permission_skips_persisted_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """「永久记住」落盘成功后不再重复写会话记忆（用户删规则后应重新询问）。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_enterprise", lambda: False)
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["永久记住"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert INTERRUPT_AUTO_CONFIRM_KEY not in session.state
+
+
+def test_remember_hosted_permission_writes_enterprise_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """企业版「永久记住」降级为 session 记忆，仍需回写父会话。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_enterprise", lambda: True)
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["永久记住"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert session.state[INTERRUPT_AUTO_CONFIRM_KEY] == {"read_file": True}
