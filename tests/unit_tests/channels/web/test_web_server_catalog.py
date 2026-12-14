@@ -300,6 +300,21 @@ async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_fl
 
 
 @pytest.mark.asyncio
+async def test_agent_publish_flag_requires_only_select(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite://")
+    catalog = Catalog(None)
+    try:
+        async with engine.begin() as db:
+            await db.execute(text("CREATE VIEW user_access_agent_resource AS SELECT 1 AS allow_skill_publish"))
+            await db.execute(text("PRAGMA query_only = ON"))
+            # The MariaDB catalog reader can SELECT the view but cannot use SHOW VIEW.
+            monkeypatch.setattr(db.dialect, "get_columns", Mock(side_effect=AssertionError("SHOW VIEW denied")))
+            assert await catalog._agent_has_publish_column(db) is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)

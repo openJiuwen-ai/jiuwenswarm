@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, inspect, or_, select,
+    JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, and_, literal_column, or_, select,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -148,14 +148,8 @@ class Catalog:
         """
         if self._has_publish_column is not None:
             return self._has_publish_column
-        columns = await db.run_sync(
-            lambda sync_conn: inspect(sync_conn).get_columns(
-                self.agents.name, schema=self.agents.schema,
-            ),
-        )
-        self._has_publish_column = any(
-            column.get("name") == "allow_skill_publish" for column in columns
-        )
+        result = await db.execute(select(literal_column("*")).select_from(self.agents).limit(0))
+        self._has_publish_column = "allow_skill_publish" in result.keys()
         return self._has_publish_column
 
     async def _admitted(
