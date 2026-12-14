@@ -13,6 +13,7 @@ const previousGlobals = new Map();
 let dom;
 let createRoot;
 let MultimodalModelDialog;
+let MultimodalModelsSettings;
 let MultimodalSettingsFeedback;
 let SettingsServicesProvider;
 let I18nextProvider;
@@ -36,6 +37,7 @@ before(async () => {
     stdin: {
       contents: `
         export { MultimodalModelDialog } from './src/features/settings/modules/models/MultimodalModelDialog';
+        export { MultimodalModelsSettings } from './src/features/settings/modules/models/MultimodalModelsSettings';
         export { MultimodalSettingsFeedback } from './src/features/settings/modules/models/MultimodalSettingsFeedback';
         export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider';
         export { MultimodalSettingsStore } from './src/features/settings/services/multimodalSettings';
@@ -46,13 +48,20 @@ before(async () => {
     },
     bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external',
     loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl' },
+    plugins: [{
+      name: 'svg-react-stub',
+      setup(plugin) {
+        plugin.onResolve({ filter: /\.svg\?react$/ }, () => ({ path: 'svg-icon', namespace: 'svg-react-stub' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'svg-react-stub' }, () => ({ contents: 'export default () => null;' }));
+      },
+    }],
     define: { 'import.meta.glob': 'testAssetGlob', 'import.meta.env': '{}' },
     banner: { js: 'const testAssetGlob = () => ({});' },
   });
   const compiled = { exports: {} };
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
-  ({ MultimodalModelDialog, MultimodalSettingsFeedback, SettingsServicesProvider,
+  ({ MultimodalModelDialog, MultimodalModelsSettings, MultimodalSettingsFeedback, SettingsServicesProvider,
     MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
@@ -874,3 +883,43 @@ test('a shared reader cannot confirm an old snapshot while another consumer is s
   await act(async()=>{finishWrite({});await saving;});
   assert.equal(sources.writer.values.selection,'newer-draft');
 });
+
+for (const language of ['zh', 'en']) {
+  test(`multimodal model card action buttons expose localized hover tooltips (${language})`, async (t) => {
+    await i18n.changeLanguage(language);
+    const request = async (method) => {
+      if (method === 'multimodal.models.list') {
+        return {
+          schema_version: 1,
+          models: [{
+            model_id: 'mm_qwen_vl',
+            display_name: 'Qwen3-VL-235B',
+            purpose: 'understanding',
+            capabilities: ['vision'],
+            provider: 'OpenAI',
+            protocol: 'openai',
+            model_name: 'qwen3-vl-235b',
+            references: [],
+          }],
+          tools: {},
+        };
+      }
+      return {};
+    };
+    const root = createRoot(document.getElementById('root'));
+    t.after(async () => { await act(async () => root.unmount()); });
+    await act(async () => root.render(
+      createElement(I18nextProvider, { i18n },
+        createElement(SettingsServicesProvider, { isConnected: true, connectionState: 'connected', request },
+          createElement(MultimodalModelsSettings),
+        ),
+      ),
+    ));
+    const editButton = get('settings-multimodal-edit-btn');
+    const deleteButton = get('settings-multimodal-delete-btn');
+    assert.equal(editButton.getAttribute('aria-label'), i18n.t('common.modify'));
+    assert.equal(editButton.getAttribute('title'), i18n.t('common.modify'));
+    assert.equal(deleteButton.getAttribute('aria-label'), i18n.t('common.delete'));
+    assert.equal(deleteButton.getAttribute('title'), i18n.t('common.delete'));
+  });
+}
