@@ -1155,11 +1155,55 @@ def _copy_gateway_owned_config(generated: dict[str, Any], legacy: dict[str, Any]
         target[path[-1]] = deepcopy(source)
 
 
-def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> None:
-    """Add missing template defaults to an existing Gateway config."""
+def _merge_existing_gateway_config(
+    gateway_dest: Path, template_path: Path, legacy: dict[str, Any] | None = None,
+) -> None:
+    """Add missing template defaults and refresh Gateway-owned keys in an existing config.
+
+    The Gateway owns ``models.login_model_settings``; the settings page persists it
+    into the AgentServer config, so an existing Gateway config has to pick the value
+    up again instead of keeping whatever it was created with.
+    """
     from agent_gateway.common.config import migrate_config_from_template
 
     migrate_config_from_template(template_path, gateway_dest, prune=False)
+    if legacy:
+        _sync_gateway_owned_config(gateway_dest, legacy)
+
+
+def _gateway_owned_values(config: dict[str, Any]) -> dict[tuple[str, ...], Any]:
+    """Snapshot the Gateway-owned values so a no-op refresh does not rewrite the file."""
+    values: dict[tuple[str, ...], Any] = {}
+    for path in _GATEWAY_OWNED_CONFIG_PATHS:
+        source: Any = config
+        for key in path:
+            if not isinstance(source, dict) or key not in source:
+                source = None
+                break
+            source = source[key]
+        values[path] = deepcopy(source)
+    return values
+
+
+def _sync_gateway_owned_config(gateway_dest: Path, legacy: dict[str, Any]) -> None:
+    """Copy Gateway-owned keys that the template does not carry into an existing config."""
+    import portalocker
+    from ruamel.yaml.error import YAMLError
+
+    from agent_gateway.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
+
+    try:
+        with config_write_lock(config_path=gateway_dest):
+            config = load_yaml_round_trip(gateway_dest)
+            if not isinstance(config, dict):
+                return
+            before = _gateway_owned_values(config)
+            _copy_gateway_owned_config(config, legacy)
+            if _gateway_owned_values(config) == before:
+                return
+            dump_yaml_round_trip(gateway_dest, config)
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning("Could not refresh Gateway-owned config keys in %s: %s", gateway_dest, exc)
 
 
 def _include_swarm_gateway_extensions(config: Any) -> bool:
@@ -1190,7 +1234,11 @@ def _install_gateway_config(
     gateway_dest = get_gateway_config_file(workspace_dir)
     template_path = get_gateway_config_template()
     if gateway_dest.exists() and not overwrite:
-        _merge_existing_gateway_config(gateway_dest, template_path)
+        _merge_existing_gateway_config(
+            gateway_dest,
+            template_path,
+            _load_yaml_mapping(legacy_config) if legacy_config is not None else None,
+        )
         return
 
     template = _load_yaml_mapping(template_path)
@@ -1225,7 +1273,10 @@ def ensure_gateway_config(workspace_dir: Path | None = None) -> bool:
     try:
         template_path = get_gateway_config_template()
         if gateway_dest.exists():
-            _merge_existing_gateway_config(gateway_dest, template_path)
+            legacy = workspace / "config" / "config.yaml"
+            _merge_existing_gateway_config(
+                gateway_dest, template_path, _load_yaml_mapping(legacy) if legacy.is_file() else None,
+            )
             return True
 
         legacy = workspace / "config" / "config.yaml"

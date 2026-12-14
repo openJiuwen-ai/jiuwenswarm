@@ -2943,6 +2943,72 @@ def update_login_model_settings_in_config(context_windows: dict[str, int | None]
             models.pop(LOGIN_MODEL_SETTINGS_KEY, None)
         return data
     update_config(_mutate)
+    sync_login_model_settings_to_gateway_config()
+
+
+def login_model_settings_snapshot(config: dict[str, Any] | None = None) -> dict[str, dict[str, int]]:
+    """The persisted per-login-model settings as plain values."""
+    data = config if isinstance(config, dict) else get_config()
+    models = data.get("models") if isinstance(data, dict) else None
+    settings = models.get("login_model_settings") if isinstance(models, dict) else None
+    if not isinstance(settings, dict):
+        return {}
+    snapshot: dict[str, dict[str, int]] = {}
+    for name, own in settings.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(own, dict):
+            continue
+        window = parse_positive_int(own.get("context_window"))
+        if window is not None:
+            snapshot[name] = {"context_window": window}
+    return snapshot
+
+
+def sync_login_model_settings_to_gateway_config(config: dict[str, Any] | None = None) -> bool:
+    """Mirror ``models.login_model_settings`` into the config the Gateway reads.
+
+    ``agent_gateway.auth.model_catalog.login_model_settings()`` resolves login model
+    windows from the Gateway's own ``config-gateway.yaml``; a window saved only into
+    the AgentServer config never reaches the model it was saved for.  The Gateway
+    file is never created here: an install without one keeps reading the AgentServer
+    config through ``ensure_gateway_config``.
+
+    Returns whether the Gateway config was written.
+    """
+    from ruamel.yaml.error import YAMLError
+
+    from jiuwenswarm.common.paths import get_gateway_config_file
+
+    gateway_config = get_gateway_config_file()
+    if not gateway_config.is_file():
+        return False
+    desired = login_model_settings_snapshot(config)
+    try:
+        from agent_gateway.common.config import (
+            config_write_lock,
+            dump_yaml_round_trip,
+            load_yaml_round_trip,
+        )
+
+        with config_write_lock(config_path=gateway_config):
+            data = load_yaml_round_trip(gateway_config) or {}
+            models = data.get("models")
+            current = models.get("login_model_settings") if isinstance(models, dict) else None
+            if login_model_settings_snapshot({"models": {"login_model_settings": current}}) == desired:
+                return False
+            if desired:
+                if not isinstance(models, dict):
+                    models = {}
+                    data["models"] = models
+                models["login_model_settings"] = desired
+            elif isinstance(models, dict):
+                models.pop("login_model_settings", None)
+            dump_yaml_round_trip(gateway_config, data)
+            return True
+    except (OSError, YAMLError, portalocker.exceptions.LockException) as exc:
+        logger.warning(
+            "Login model windows saved without reaching the Gateway config %s: %s", gateway_config, exc
+        )
+        return False
 
 
 def update_default_model_provider_in_config(provider: str) -> bool:

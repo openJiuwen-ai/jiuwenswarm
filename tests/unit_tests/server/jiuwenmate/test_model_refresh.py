@@ -107,6 +107,25 @@ async def test_background_failure_is_reported_without_leaking_credentials(raises
 
 
 @pytest.mark.asyncio
+async def test_unconfigured_default_employee_keeps_the_refresh_applied(tmp_path):
+    from tests.unit_tests.server.jiuwenmate.test_persistent_agent_service import FakeModels, make_service
+
+    models = FakeModels(selections=(), default=None)
+    service = make_service(tmp_path, models)
+    colleague = service.ensure_default_colleague("local")
+    adapter = JiuwenMateWebAdapter(service_factory=lambda: service)
+    adapter._service = service
+    # The only configured entry is the shipped template, so no model can be chosen.
+    payload = {"models": {"defaults": [{"model_client_config": {
+        "model_name": "your-model-name", "client_provider": "OpenAI",
+        "api_base": "https://example.com/compatible-mode/v1", "api_key": "sk-xxxxxxxxx",
+    }}]}}
+
+    assert await adapter.refresh_models(payload) is True
+    assert service.get_colleague("local", colleague.agent_id).current_version is None
+
+
+@pytest.mark.asyncio
 async def test_refresh_status_does_not_open_a_store_or_runtime():
     def unavailable():
         pytest.fail("status query must not initialize Persistent data")
