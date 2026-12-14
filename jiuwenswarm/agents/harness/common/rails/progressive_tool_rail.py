@@ -106,6 +106,12 @@ _FAILURE_LOOP_EXTRA_KEY = "__progressive_tool_failure_loop__"
 _FAILURE_LOOP_TRIPPED_KEY = "__progressive_tool_failure_loop_tripped__"
 _DEFAULT_FAILURE_LOOP_THRESHOLD = 3
 _FAILURE_LOOP_ERROR_MAX_CHARS = 300
+# 用户拒绝执行不是工具执行失败：连续拒绝同一调用不应触发"同错误连续 N 次
+# 收轮"，否则用户点几次拒绝就会把本轮强制结束。失败循环守卫在这里过滤；
+# 帧 / 历史统计 / invoke_tool 仍按 status=error 记录（两层语义分离）。
+_FAILURE_LOOP_EXCLUDED_ERROR_CODES = frozenset(
+    {"permission_denied", "permission_rejected"}
+)
 # Terminal-result repeat guard. An already-satisfied tool (for example a
 # deduplicated send_file_to_user) keeps returning the same terminal result,
 # which is a *success*, so the failure-loop guard above cannot see it. Repeating
@@ -186,12 +192,16 @@ def _payload_error_text(payload: Any) -> str:
 
 
 def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
-    """Return (failed, error_text) for a tool result, unwrapping MCP envelopes.
+    """失败循环守卫视角的工具失败判定：返回 ``(failed, error_text)``。
 
-    Thin wrapper over :func:`_unwrap_tool_failure_detail`; signature kept for
-    the failure-loop detector and existing callers.
+    委托 :func:`_unwrap_tool_failure_detail`，但过滤 ``permission_denied`` /
+    ``permission_rejected``——用户拒绝是交互决策，不是工具执行错误；把它计入
+    "同工具同参数同错误连续 N 次"会让用户连续拒绝直接 force-finish 本轮。
+    帧 / 历史统计 / invoke_tool 仍按 ``status=error`` 上报，两层语义分离。
     """
-    failed, text, _ = _unwrap_tool_failure_detail(value)
+    failed, text, error_code = _unwrap_tool_failure_detail(value)
+    if failed and error_code in _FAILURE_LOOP_EXCLUDED_ERROR_CODES:
+        return False, ""
     return failed, text
 
 

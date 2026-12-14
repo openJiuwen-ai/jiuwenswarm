@@ -80,6 +80,7 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    PLAIN_TEXT_FAILURE_PREFIXES,
     business_failure_signal,
     clip_tool_text,
     plain_text_failure_signal,
@@ -417,16 +418,6 @@ def _nonzero_exit(value: Any) -> bool | None:
 
 
 _NESTED_TEXT_SCAN_MAX_CHARS = 500
-# 失败独有前缀（与 tool_result_schema.plain_text_failure_signal 同一准入表）：
-# 命中即扫描，不受 500 字符上限约束——权限拒绝文案可能带长路径 / 参数。
-_NESTED_FAILURE_PREFIXES = (
-    "MCP error",
-    "[ERROR]",
-    "[TOOL_NOT_AVAILABLE]",
-    "[PERMISSION_DENIED]",
-    "[PERMISSION_REJECTED]",
-    "[INVALID_ARGUMENT]",
-)
 
 
 def _nested_text_may_signal_error(text: str) -> bool:
@@ -442,7 +433,9 @@ def _nested_text_may_signal_error(text: str) -> bool:
         return False
     if stripped[0] in "{[":
         return True
-    if stripped.startswith(_NESTED_FAILURE_PREFIXES):
+    # 失败独有前缀命中即扫描，不受 500 字符上限约束——权限拒绝文案可能带
+    # 长路径 / 参数。准入表从 tool_result_schema 导出，避免双源漂移。
+    if stripped.startswith(PLAIN_TEXT_FAILURE_PREFIXES):
         return True
     return len(stripped) <= _NESTED_TEXT_SCAN_MAX_CHARS
 

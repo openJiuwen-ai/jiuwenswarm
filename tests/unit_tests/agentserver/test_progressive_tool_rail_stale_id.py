@@ -79,6 +79,7 @@ async def test_invoke_retries_with_refreshed_id_when_cached_id_is_stale():
         )
 
     assert result == {
+        "status": "success",
         "success": True,
         "tool_name": "office_claw_register_scheduled_task",
         "result": {"ok": True},
@@ -121,7 +122,10 @@ async def test_invoke_returns_failure_when_refreshed_id_also_missing():
         )
 
     assert result == {
+        "status": "error",
         "success": False,
+        "error_code": "tool_unavailable",
+        "error_message": "无法获取工具 'ghost_tool' 的实例。",
         "error": "无法获取工具 'ghost_tool' 的实例。",
         "tool_name": "ghost_tool",
     }
@@ -159,7 +163,12 @@ async def test_invoke_does_not_retry_when_get_tool_succeeds_first_time():
             InvokeToolInput(tool_name="healthy_tool", arguments={}),
         )
 
-    assert result == {"success": True, "tool_name": "healthy_tool", "result": "ok"}
+    assert result == {
+        "status": "success",
+        "success": True,
+        "tool_name": "healthy_tool",
+        "result": "ok",
+    }
     assert refresh_calls == 0
 
 
@@ -339,6 +348,7 @@ async def test_invoke_prefers_owned_id_when_foreign_card_still_live():
         )
 
     assert result == {
+        "status": "success",
         "success": True,
         "tool_name": "office_claw_list_schedule_templates",
         "result": {"owned": True},
@@ -507,7 +517,12 @@ async def test_invoke_owned_id_prefers_live_instance_after_lazy_open_swap():
             ),
         )
 
-    assert result == {"success": True, "tool_name": "open_pptx", "result": {"opened": True}}
+    assert result == {
+        "status": "success",
+        "success": True,
+        "tool_name": "open_pptx",
+        "result": {"opened": True},
+    }
     real_tool.invoke.assert_awaited_once()
 
 

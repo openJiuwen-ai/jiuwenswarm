@@ -52,7 +52,8 @@
 
 与四检测器不同的一条**失败专用**快停链，配置在 `execution_guard.tool_failure_loop`：
 
-- 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；指纹只剔除**顶层**重试标记键 `requestId`，嵌套字段（如 `target.clientRef`）原样保留——它可能是操作对象身份，剔除会把不同对象的同错误折叠成同一次调用；只换 `requestId` 的重试仍计同参失败；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
+- 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；指纹只剔除**顶层**重试标记键 `requestId`，嵌套字段（如 `target.clientRef`）原样保留——它可能是操作对象身份，剔除会把不同对象的同错误折叠成同一次调用；只换 `requestId` 的重试仍计同参失败；只统计**失败**结果（`_unwrap_tool_failure` 委托 `tool_failure_signal`：结构化失败 → 业务拒绝态 → 纯文本前缀 → `result` / JSON 信封逐层递归）。
+- **权限拒绝不计入本链**：`_unwrap_tool_failure` 过滤 `permission_denied` / `permission_rejected`——用户拒绝是交互决策，不是工具执行错误；否则用户连续点几次拒绝就会触发"同错误连续 N 次"force-finish。帧 / 历史统计 / `invoke_tool` 仍按 `status=error` 上报，两层语义分离。`invalid_argument` / `tool_error` / `tool_timeout` 等执行侧错误仍正常计数。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具或实质参数变化、中途成功都会重置（顶层 `requestId` 不参与指纹，见上条）。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
 - **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
@@ -113,16 +114,22 @@
 - `failures` / `errors` 列表非空；
 - `applied=false` 且非 dry-run（`dryRun` / `dry_run` 为真时 `applied:false` 是正常结果）。
 
-字符串入参先尝试 JSON 解析，解析不成走 `normalize_tool_result`（覆盖 `MCP error` / `[ERROR]` /
-`Exit code: N`）；list 与 `normalize_tool_result` 同口径——**全部单项失败才算失败**（部分
-成功是真实业务语义，见 S1/S6）；递归深度上限 4 层。**同一层显式 `success=true` 优先**
-（与 `has_failure_signal` / `_dict_has_error` 的 success 优先序一致，避免把
-`{"success": true, "errors": [...]}` 这类成功载荷误判成失败）；包装器自己的 `success`
-不掩盖内层失败——`_unwrap_tool_failure` 与 `_infer_tool_result_error` 都逐层下探同一组
-键 `result` / `data` / `raw_output` / `rawOutput`（两处必须保持一致，否则模型侧结论与
-`tool_result` 帧会分叉），且**任一键命中失败即失败**：多键载荷可能同时带一个干净的
-`result` 与一个被拒的 `data`，不能由首个非 None 结论决定。消费方是 `_unwrap_tool_failure`（模型可见的
-`invoke_tool.success`）与 `_infer_tool_result_error`（`tool_result` 帧，见 [[S_20]]）。
+字符串入参先尝试 JSON 解析，解析不成走 `normalize_tool_result`（覆盖
+`tool_result_schema.PLAIN_TEXT_FAILURE_PREFIXES` 准入表：`[TOOL_NOT_AVAILABLE]` /
+`[PERMISSION_DENIED]` / `[PERMISSION_REJECTED]` / `[INVALID_ARGUMENT]` / `MCP error` /
+`[ERROR]`，以及短 `Error:` 首行与非零 `Exit code: N`）；list 与 `normalize_tool_result`
+同口径——**全部单项失败才算失败**（部分成功是真实业务语义，见 S1/S6）；递归深度上限
+4 层。**同一层显式 `success=true` 优先**（与 `has_failure_signal` / `_dict_has_error`
+的 success 优先序一致，避免把 `{"success": true, "errors": [...]}` 这类成功载荷误判成
+失败）；**例外**：归一器按 S1 把业务 `status` 改名为 `biz_status` 并补写
+`success=true`，`biz_status ∈ {rejected, denied, blocked}` 必须在 `success` 之前判定
+——synthetic success 不得掩盖原始业务态。包装器自己的 `success` 不掩盖内层失败——
+`tool_failure_signal` / `_infer_tool_result_error` 都逐层下探同一组键 `result` /
+`data` / `raw_output` / `rawOutput`（两处必须保持一致，否则模型侧结论与 `tool_result`
+帧会分叉），且**任一键命中失败即失败**：多键载荷可能同时带一个干净的 `result` 与一个
+被拒的 `data`，不能由首个非 None 结论决定。消费方是 `tool_failure_signal`（模型可见的
+`invoke_tool.success` + 历史统计 / perf）、`_unwrap_tool_failure`（失败循环守卫，过滤
+权限拒绝后计数）与 `_infer_tool_result_error`（`tool_result` 帧，见 [[S_20]]）。
 新增业务态词表按 N10 的准入标准评估（失败独有、成功绝不出现），不要放宽成模糊匹配。
 
 `_infer_tool_result_error` 的字符串分支**JSON 解析成功即返回**：dict / list 分支已经覆盖

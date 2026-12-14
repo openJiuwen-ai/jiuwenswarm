@@ -77,6 +77,12 @@
 `progressive_tool_rail._unwrap_tool_failure_detail`、历史统计、perf 全部委托该
 函数；`_unwrap_tool_failure` 保留二元组签名供失败循环检测器使用。
 
+失败循环守卫与帧 / 统计**分层**：`_unwrap_tool_failure` 过滤
+`permission_denied` / `permission_rejected`——用户拒绝是交互决策，不是执行错误，
+不能因连续拒绝触发 `request_force_finish`；`invalid_argument` / `tool_error` /
+`tool_timeout` 等执行侧错误仍正常计数。帧 / 历史统计 / `invoke_tool` 继续按
+`status=error` 上报，两层语义不混用。
+
 同时修正归一后的业务拒绝信号：`normalize_tool_result` 按 S1 把业务 `status`
 改名为 `biz_status` 并补写 `success=true`，`business_failure_signal` 现在先看
 `biz_status` 再看 `success`，否则 deep/flash 路径（归一 rail 在 stream rail
@@ -119,15 +125,21 @@ TUI / Web 继续按既有字段消费，不在本仓改前端判定逻辑。前�
 - 新增 `tests/unit_tests/agentserver/test_tool_result_plain_text_failure.py`：
   前缀表 → 归一 → 帧 → `invoke_tool` 完整字段 → perf / 历史统计同结论。
 - `test_tool_success_stats.py` 增加 `[PERMISSION_REJECTED]` 扫描用例。
-- 定向回归 196 项通过：plain-text / business-failure / failure-loop /
-  tool-stats / normalize-rail / stream-event。
+- `test_progressive_tool_rail_failure_loop.py` 增加权限拒绝不触发收轮、
+  `invalid_argument` 仍触发收轮的对称用例。
+- perf dict 分支委托 `tool_failure_signal` 后，矛盾载荷
+  `{"success": true, "error": "x"}` 由 ok 变为 error（显式错误键优先，更安全）；
+  属有意收敛，非回归。
+- 定向回归通过：plain-text / business-failure / failure-loop / tool-stats /
+  normalize-rail / stream-event；CI 全量 UT 以流水线为准。
 - 扩展回归 724 项通过；10 项失败集中在 `rails/test_artifact_state_sync.py`、
   `test_concurrent_safe_todo_lifecycle.py`、`test_stream_rail_step_resume_todo.py`，
   错误均为本地 openjiuwen 文件系统锁版本不匹配，改动前即存在。
 
 ## 已知遗留
 
-- 熔断器仍只认 `[ERROR]:`：权限拒绝是否计入循环熔断需产品确认；当前保持
+- 熔断器仍只认 `[ERROR]:`；`tool_failure_loop` 也过滤 `permission_denied` /
+  `permission_rejected`。权限拒绝是否计入任何循环收轮需产品确认；当前保持
   "工具结果失败"与"执行错误熔断"两个层次分离。
 - relay-claw / TUI / Web 前端不在 agent server 范围；本次只保证 wire 帧
   `success/status/is_error/error_code` 正确，前端按既有字段消费。

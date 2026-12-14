@@ -135,6 +135,11 @@ _PLAIN_TEXT_FAILURE_PREFIXES: tuple[tuple[str, str], ...] = (
     ("MCP error", "mcp_tool_error"),
     ("[ERROR]", "tool_error"),
 )
+# 公开的前缀准入表（只读）：消费方（如 stream_event_rail 的嵌套扫描）从这里
+# 派生，禁止再抄一份硬编码元组。
+PLAIN_TEXT_FAILURE_PREFIXES: tuple[str, ...] = tuple(
+    prefix for prefix, _ in _PLAIN_TEXT_FAILURE_PREFIXES
+)
 
 
 def plain_text_failure_signal(text: str) -> tuple[bool, str]:
@@ -858,6 +863,7 @@ def _json_text(value: Any) -> str:
 __all__ = [
     "MAX_TOOL_DATA_TEXT_CHARS",
     "MAX_TOOL_TEXT_CHARS",
+    "PLAIN_TEXT_FAILURE_PREFIXES",
     "STATUS_CANCELLED",
     "STATUS_ERROR",
     "STATUS_SUCCESS",

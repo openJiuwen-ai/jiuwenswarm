@@ -110,10 +110,16 @@ def test_unwrap_tool_failure_carries_the_normalized_error_code(
     assert failed is True
     assert message == text.strip()
     assert code == error_code
-    assert _unwrap_tool_failure({"success": True, "result": text}) == (
-        True,
-        text.strip(),
+
+    # 失败循环守卫视角：权限拒绝是用户交互决策，不计入连续失败收轮；
+    # 其余执行侧错误仍应被守卫看到。
+    guard_failed, guard_text = _unwrap_tool_failure(
+        {"success": True, "result": text}
     )
+    if error_code in {"permission_denied", "permission_rejected"}:
+        assert (guard_failed, guard_text) == (False, "")
+    else:
+        assert (guard_failed, guard_text) == (True, text.strip())
 
 
 @pytest.mark.asyncio

@@ -319,6 +319,56 @@ async def test_different_slide_is_a_new_operation():
     assert _failure_counts(ctx) == [1, 1, 1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_code", ["permission_denied", "permission_rejected"])
+async def test_user_permission_rejection_does_not_trip_the_failure_loop(
+    error_code: str,
+) -> None:
+    """用户拒绝是交互决策，不是执行失败：连续拒绝不得 force-finish 本轮。
+
+    帧 / 历史统计 / invoke_tool 仍按 ``status=error`` 上报，守卫视角单独过滤。
+    """
+    rail = _rail()
+    ctx = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {
+            "status": "error",
+            "success": False,
+            "error_code": error_code,
+            "error_message": "[PERMISSION_DENIED] User denied the request.",
+        },
+    )
+
+    for iteration in (1, 2, 3, 4):
+        ctx.extra["_react_iteration"] = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_argument_still_trips_the_failure_loop() -> None:
+    """排除面只覆盖权限拒绝；模型反复用非法参数调用仍需收轮。"""
+    rail = _rail()
+    ctx = _fake_ctx(
+        "invoke_tool",
+        _invoke_arguments("open_pptx", requestId="copy_002"),
+        {
+            "status": "error",
+            "success": False,
+            "error_code": "invalid_argument",
+            "error_message": "[INVALID_ARGUMENT] return_json must be a boolean.",
+        },
+    )
+
+    for iteration in (1, 2, 3):
+        ctx.extra["_react_iteration"] = iteration
+        await rail.after_tool_call(ctx)
+
+    assert len(ctx.force_finish_calls) == 1
+
+
 # ---------------------------------------------------------------------------
 # terminal-result loop guard
 # ---------------------------------------------------------------------------
