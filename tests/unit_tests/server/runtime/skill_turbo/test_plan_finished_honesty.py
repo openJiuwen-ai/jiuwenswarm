@@ -23,6 +23,7 @@ from jiuwenswarm.server.runtime.skill_turbo import task_slot_guard
 from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
     _SKILL_TURBO_STOP_HINT_NEUTRAL,
     skill_turbo,
+    take_pending_ppt_delivery_summary,
 )
 
 _QUERY = "做一份关于黄仁勋GTC讲话的PPT"
@@ -196,9 +197,116 @@ async def test_chat_error_early_exit_forces_tool_failure(_skill_turbo_runtime) -
     turbo.run_stream.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_blocked_handoff_preserved_over_failure_signal(_skill_turbo_runtime) -> None:
+    """blocked standard_handoff 优先于通用失败收口，交付上下文不得丢失（B_25）。"""
+    adapter, turbo_session = _skill_turbo_runtime
+    turbo = _fake_turbo()
+    handoff = {"status": "blocked", "reason": "缺少原始文稿"}
+    turbo.artifact_holder = {"p9_delivery": {"info": {"standard_handoff": handoff}}}
+    turbo.run_stream = MagicMock(
+        side_effect=_plan_finished_failed_stream("节点执行异常")
+    )
+    with _invoke_env(adapter, turbo, turbo_session):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+    assert result.get("success") is False
+    assert result.get("status") == "blocked"
+    assert result.get("error") == "缺少原始文稿"
+    assert result.get("standard_handoff") == handoff
+    assert "standard_handoff" in str(result.get("display") or "")
+    assert "加速流水线执行失败" not in str(result.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_confirmed_delivery_wins_over_failure_signal(_skill_turbo_runtime) -> None:
+    """中途事件化失败但流水线已真实交付时，不得反向宣称"未交付"（S_07 不变量 19）。"""
+    adapter, turbo_session = _skill_turbo_runtime
+    turbo = _fake_turbo()
+    turbo.artifact_holder = {"p8_delivery": {"info": {"send_file_status": "sent"}}}
+    turbo.run_stream = MagicMock(
+        side_effect=_plan_finished_failed_stream("中间阶段异常但交付完成")
+    )
+    with _invoke_env(adapter, turbo, turbo_session):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+    assert result.get("success") is True
+    assert "加速流水线执行失败" not in str(result.get("result") or "")
+    assert "加速流水线执行失败" not in str(result.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_p10_skeleton_delivery_wins_over_failure_signal(_skill_turbo_runtime) -> None:
+    """P10 骨架已生成时，plan.finished(failed) 不得翻转成功（骨架分支守卫）。"""
+    adapter, turbo_session = _skill_turbo_runtime
+    summary = "## 交付总结\n已生成四家公司对比分析.pptx"
+    turbo = _fake_turbo()
+    turbo.artifact_holder = {
+        "p10_delivery": {
+            "delivery_summary": summary,
+            "info": {"delivery_status": "ok", "send_file_status": "sent"},
+        }
+    }
+    turbo.run_stream = MagicMock(
+        side_effect=_plan_finished_failed_stream("中间阶段异常但产物已交付")
+    )
+    with _invoke_env(adapter, turbo, turbo_session):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+    assert result.get("success") is True
+    assert "加速流水线执行失败" not in str(result.get("result") or "")
+    assert take_pending_ppt_delivery_summary() == summary
+
+
+@pytest.mark.asyncio
+async def test_chat_error_with_sent_delivery_wins_over_failure(_skill_turbo_runtime) -> None:
+    """chat.error 早退但已 send_file_status=sent 时不得报未交付（组合守卫）。"""
+    adapter, turbo_session = _skill_turbo_runtime
+    turbo = _fake_turbo()
+    turbo.artifact_holder = {"p8_delivery": {"info": {"send_file_status": "sent"}}}
+    turbo.run_stream = MagicMock(
+        side_effect=_chat_error_early_exit_stream("节点异常但文件已发送")
+    )
+    with _invoke_env(adapter, turbo, turbo_session):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+    assert result.get("success") is True
+    assert "加速流水线执行失败" not in str(result.get("result") or "")
+    assert "加速流水线执行失败" not in str(result.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_failure_closure_goes_through_finish_call(_skill_turbo_runtime) -> None:
+    """失败收口必须走 finish_call 核对剩余工作，而不是直接返回（B_25 / S_14）。"""
+    async def _passthrough(result, _policy):
+        return result
+
+    adapter, turbo_session = _skill_turbo_runtime
+    turbo = _fake_turbo()
+    turbo.run_stream = MagicMock(
+        side_effect=_plan_finished_failed_stream("节点执行异常")
+    )
+    finish = AsyncMock(side_effect=_passthrough)
+    with (
+        _invoke_env(adapter, turbo, turbo_session),
+        patch(
+            "jiuwenswarm.server.runtime.skill_turbo.execution_contract.finish_call",
+            new=finish,
+        ),
+    ):
+        result = await skill_turbo.invoke({"query": _QUERY})
+
+    assert result.get("success") is False
+    assert finish.await_count == 1
+    assert finish.await_args.args[0]["success"] is False
+
+
 def test_neutral_stop_hint_permits_skill_tool_fallback() -> None:
     """NEUTRAL 提示不得禁止 skill_tool 回退或用户显式重试（S_07 不变量 16）。"""
     assert _SKILL_TURBO_STOP_HINT_NEUTRAL, "两语言提示必须存在"
-    for text in _SKILL_TURBO_STOP_HINT_NEUTRAL.values():
-        assert "不要再次调用 skill_acceleration_exec 或 skill_tool" not in text
-        assert "skill_tool" in text
+    cn = _SKILL_TURBO_STOP_HINT_NEUTRAL["cn"]
+    en = _SKILL_TURBO_STOP_HINT_NEUTRAL["en"]
+    assert "不要再次调用 skill_acceleration_exec 或 skill_tool" not in cn
+    assert "Do NOT call skill_acceleration_exec or skill_tool" not in en
+    assert "回退 skill_tool" in cn
+    assert "fall back to skill_tool" in en

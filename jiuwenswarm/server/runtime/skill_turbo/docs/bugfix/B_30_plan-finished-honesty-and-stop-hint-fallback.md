@@ -30,7 +30,7 @@ return _wrap_skill_turbo_result(completed, artifact_holder=...)
 
 ## 修复口径
 
-1. **主循环消费失败终态**：在 SKIP 丢弃前读取 `plan.finished(status=="failed")` 与 `error`；E5/E6 无 plan.finished 时以 `chat.error` 作为等价失败信号（chat.error 照常转发前端，plan.finished 仍不转发）。循环结束后、`finish_call` 记账前返回 `success=false`（error 携带失败原因 + "可按失败阶段重试，或回退 skill_tool"），产物摘要由 `_wrap_skill_turbo_result` 失败分支照常附带。契约步不被标 completed（提前返回，不进 `finish_call` 的无条件 ok 记账）。
+1. **主循环消费失败终态**：在 SKIP 丢弃前读取 `plan.finished(status=="failed")` 与 `error`；E5/E6 无 plan.finished 时以 `chat.error` 作为等价失败信号（chat.error 照常转发前端，plan.finished 仍不转发）。收口顺序固定为：**blocked `standard_handoff` → P10 明确交付失败 → 已确认交付守卫 → 通用失败收口 → 成功分支**——blocked 交接必须原样带回 `standard_handoff`/`display`（[[B_25]]）；P10 失败文案比通用错误具体，优先；已确认交付（P10 骨架或 `send_file_status=sent`）时失败信号不得反向宣称"未交付"（否则触发 skill_tool 回退重复投递）；确认未交付时失败结果同样走 `finish_call` 核对剩余工作并携带 `next_action`。error 携带失败原因 + "可按失败阶段重试，或回退 skill_tool"，产物摘要由 `_wrap_skill_turbo_result` 失败分支照常附带。契约步不被标 completed（失败结果无 `status=ok` 的 accelerator 条目）。
 2. **NEUTRAL 提示放开回退**：保留"如实告知未交付、不要宣称已发送、不要重跑同一加速流水线"，移除对 skill_tool 回退与用户显式重试的禁止；中英两份同步修改。
 3. **不做的事**（避免反模式）：
    - 不把"无 p10 骨架"一律翻成 success=false——NEUTRAL 分支同样覆盖合法无交付确认的非 PPT 流程，全局翻转超出本单证据面；
@@ -48,5 +48,6 @@ return _wrap_skill_turbo_result(completed, artifact_holder=...)
 
 ## 验证
 
-- 复现原故障的用例（先红后绿）：`tests/unit_tests/server/runtime/skill_turbo/test_plan_finished_honesty.py`——`test_plan_finished_failed_forces_tool_failure`（修复前：success=True；修复后：success=False + error 携带原因）、`test_chat_error_early_exit_forces_tool_failure`（E5/E6 只发 chat.error 时同样 success=False）、`test_neutral_stop_hint_permits_skill_tool_fallback`（提示不得含"不要再次调用 … skill_tool"类全禁文案）。
+- 复现原故障的用例（先红后绿）：`tests/unit_tests/server/runtime/skill_turbo/test_plan_finished_honesty.py`——`test_plan_finished_failed_forces_tool_failure`（修复前：success=True；修复后：success=False + error 携带原因）、`test_chat_error_early_exit_forces_tool_failure`（E5/E6 只发 chat.error 时同样 success=False）、`test_neutral_stop_hint_permits_skill_tool_fallback`（中英两侧都不得含全禁文案，且保留回退指引）。
+- 收口优先级用例：`test_blocked_handoff_preserved_over_failure_signal`（blocked 交接优先，保留 `standard_handoff`/`display`）、`test_confirmed_delivery_wins_over_failure_signal`（`send_file_status=sent` 时不翻转失败）、`test_p10_skeleton_delivery_wins_over_failure_signal`（P10 骨架分支守卫）、`test_chat_error_with_sent_delivery_wins_over_failure`（chat.error 早退 + 已发送组合守卫）、`test_failure_closure_goes_through_finish_call`（失败结果仍走 `finish_call` 核对剩余工作）。
 - 回归：`tests/unit_tests/server/runtime/skill_turbo/test_entry_gates_and_honesty.py` 收尾诚实性用例、`tests/unit_tests/agentserver/test_skill_turbo_tools.py` 历史工具面用例全部通过。

@@ -908,6 +908,13 @@ def _generic_delivery_confirmed(artifact_holder: dict[str, Any] | None) -> bool:
     return False
 
 
+def _delivery_confirmed(artifact_holder: dict[str, Any] | None) -> bool:
+    """真实交付优先于流内失败信号：P10 骨架已生成或节点显式声明 sent。"""
+    return bool(_ppt_delivery_summary(artifact_holder)) or _generic_delivery_confirmed(
+        artifact_holder
+    )
+
+
 def visible_ppt_turbo_finish_text(
     holder: dict[str, Any] | None,
     *,
@@ -1791,25 +1798,13 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
                     )
                     continue
 
-        # 必须在 finish_call 记账前收口，否则契约步被无条件标 ok 且外层拿到 success=true。
-        if plan_failure_error is not None:
-            release_checkpoint = True
-            return _wrap_skill_turbo_result(
-                {
-                    "success": False,
-                    "error": (
-                        f"加速流水线执行失败：{plan_failure_error}。"
-                        "可按失败阶段重试，或回退 skill_tool 走标准流程。"
-                    ),
-                },
-                artifact_holder=skill_turbo_inst.artifact_holder,
-            )
-
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
         from .execution_contract import finish_call
         full_policy = inputs.get('execution_contract')
+
+        # 交付上下文优先：blocked handoff 必须原样带回，不得被通用失败收口吞掉（B_25）。
         for entry in (skill_turbo_inst.artifact_holder or {}).values():
             handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
             if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
@@ -1824,12 +1819,35 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
                     ),
                 }
                 return await finish_call(blocked_result, full_policy)
+
+        # P10 明确交付失败比通用失败信号更具体，优先给出可操作的 PPT 失败文案。
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
+
+        # 引擎可见失败在 finish_call 记账前收口，且同样走 finish_call 核对剩余工作；
+        # 已确认交付时失败信号不得反向宣称"未交付"，否则触发 skill_tool 回退重复投递。
+        if plan_failure_error is not None and not _delivery_confirmed(
+            skill_turbo_inst.artifact_holder
+        ):
+            failed = await finish_call(
+                {
+                    "success": False,
+                    "error": (
+                        f"加速流水线执行失败：{plan_failure_error}。"
+                        "可按失败阶段重试，或回退 skill_tool 走标准流程。"
+                    ),
+                },
+                full_policy,
+            )
+            return _wrap_skill_turbo_result(
+                failed,
+                artifact_holder=skill_turbo_inst.artifact_holder,
+            )
+
         completed = await finish_call({"success": True, "status": "ok",
             "result": "流程执行结束" if full_policy else "任务已完成",
             'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
