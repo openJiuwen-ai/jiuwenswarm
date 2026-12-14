@@ -746,7 +746,11 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     publish(generation);
   }, [publish, sessionId]);
 
-  const clearPublishedWindow = useCallback(() => {
+  // Drop the reader cursors so the next load starts from the new epoch.
+  // The snapshot already on screen stays. A rebuild while the diagnosis tab
+  // is showing defers publish, and blanking the snapshot first would leave
+  // the analysis header at zero and keep the diagnose button disabled.
+  const resetTrajectoryReader = useCallback(() => {
     resetTrajectoryWindowState(windowStateRef.current);
     deferredPublishRef.current = false;
     subjectViewCacheRef.current.clear();
@@ -754,9 +758,13 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     checkpointsRef.current = EMPTY_TRAJECTORY_CHECKPOINTS;
     sessionCumulativeUsageRef.current.clear();
     hintedFrameSeqRef.current = 0;
-    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     initialLoadProgressRef.current = null;
     setInitialLoadProgress(null);
+  }, []);
+
+  const clearPublishedWindow = useCallback(() => {
+    resetTrajectoryReader();
+    setPublishedWindow(EMPTY_PUBLISHED_WINDOW);
     setSelectedSubjectId(sessionTeamModeRef.current ? null : MAIN_TRAJECTORY_SUBJECT_ID);
     setLaneExpandedId(null);
     setInvalidRecordSeen(false);
@@ -766,7 +774,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     setFetchedRaw(null);
     setRawLoading(false);
     setRawError(null);
-  }, []);
+  }, [resetTrajectoryReader]);
 
   useEffect(() => {
     if (!active || !deferredPublishRef.current) return;
@@ -901,7 +909,7 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
     if (rebuildPromiseRef.current !== null) return rebuildPromiseRef.current;
     const coordinator = operationCoordinatorRef.current;
     const generation = coordinator.invalidate();
-    clearPublishedWindow();
+    resetTrajectoryReader();
     setLoading(true);
     const operation = (async () => {
       try {
@@ -971,10 +979,10 @@ export const TrajectoryPanel = memo(function TrajectoryPanel({
   }, [
     catchUpStreamFrames,
     chinese,
-    clearPublishedWindow,
     loadCheckpoints,
     loadSummaries,
     refreshSessionUsage,
+    resetTrajectoryReader,
     sessionId,
   ]);
 
