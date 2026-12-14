@@ -712,7 +712,7 @@ react:
   completion_timeout: 21600.0
   # TaskExecutionRail: 发送 task.start/task.complete/task.update 生命周期事件。
   enable_task_execution_rail: true
-  max_iterations: 100
+  max_iterations: 120
   model_name: ${MODEL_NAME}
   # 原生图片输入没有 react 级开关：是否走原生看图由每个模型条目自己的
   # modalities 是否含 image 决定（含 image 才开启，其余一律走 VQA 工具链，见 models.defaults）。
