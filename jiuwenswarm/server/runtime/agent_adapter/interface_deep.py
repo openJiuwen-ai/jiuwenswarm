@@ -19111,10 +19111,16 @@ class JiuWenSwarmDeepAdapter:
                     payload={"event_type": "runtime.accepted", "request_id": rid},
                     is_complete=False,
                 )
+                # ACK-only 收尾：输入已受理、输出租约在另一条流手里。ack_only
+                # 标记让映射层按非终态事件下发（灰度开关控制），流本身仍在此帧结束。
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,
-                    payload=None,
+                    payload={
+                        "event_type": "chat.invocation_ack",
+                        "ack_only": True,
+                        "accepted_request_id": rid,
+                    },
                     is_complete=True,
                 )
 

@@ -1832,6 +1832,53 @@ async def test_stream_html_text_in_hitl_resume_goes_to_core_attach_and_send(monk
 
 
 @pytest.mark.asyncio
+async def test_stream_hitl_resume_lease_occupied_emits_invocation_ack_only(monkeypatch):
+    """Output lease held by another stream + reattach miss: the injected resume
+    must finalize as runtime.accepted + chat.invocation_ack and never claim a
+    terminal on the wire (gray flag JIUWENSWARM_ACK_TERMINAL_EVENT on)."""
+    adapter, instance = _entry_adapter(monkeypatch)
+    instance.attach_output.return_value = None
+    reattach = AsyncMock(return_value=None)
+    monkeypatch.setattr(adapter, "_reattach_interrupt_output", reattach)
+    monkeypatch.setenv("JIUWENSWARM_ACK_TERMINAL_EVENT", "1")
+    params = {
+        "query": "生成 HTML",
+        "mode": "agent",
+        "source": "ask_user_interrupt",
+        "request_id": "pending-ask",
+        "answers": [],
+    }
+
+    chunks = [
+        chunk
+        async for chunk in adapter.process_message_stream_impl(
+            _request("生成 HTML", stream=True, params=params),
+            {"query": "生成 HTML", "conversation_id": "session-1"},
+        )
+    ]
+
+    assert [chunk.payload for chunk in chunks] == [
+        {"event_type": "runtime.accepted", "request_id": "request-1"},
+        {
+            "event_type": "chat.invocation_ack",
+            "ack_only": True,
+            "accepted_request_id": "request-1",
+        },
+    ]
+    assert chunks[-1].is_complete is True
+
+    from jiuwenswarm.common.e2a.gateway_normalize import e2a_response_from_agent_chunk
+
+    e2a_frames = [
+        e2a_response_from_agent_chunk(chunk, response_id="request-1", sequence=i)
+        for i, chunk in enumerate(chunks)
+    ]
+    assert all(frame.is_final is False for frame in e2a_frames)
+    instance.send_input.assert_awaited_once()
+    reattach.assert_awaited_once_with("session-1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("persisted", [True, False])
 async def test_stream_rewrite_fast_path_persists_before_yield_and_reports_usage(
     monkeypatch,
