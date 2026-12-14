@@ -3423,6 +3423,8 @@
     "executePrompt": "The plan is approved. Start executing it.",
     "approvalExecute": "Execute",
     "approvalSkip": "Skip",
+    "approvalDecision": "Plan approval",
+    "approvalRevise": "Request changes",
     "approvalNext": "Next",
     "approvalInputPlaceholder": "Add revision notes then click Next; leave empty and click Skip"
   },
