@@ -1405,6 +1405,12 @@ class AgentWebSocketServer:
             await self._agent_manager.cancel_all_inflight_work(reason="[agent server stopping] ")
         except Exception:
             logger.exception("[AgentWebSocketServer] shutdown cancel_all_inflight_work failed")
+        tenant_pool = TenantAgentPool.peek_instance()
+        if tenant_pool is not None:
+            try:
+                await tenant_pool.cancel_all_inflight_work(reason="[agent server stopping] ")
+            except Exception:
+                logger.exception("[AgentWebSocketServer] shutdown tenant checkpoint writers cancel failed")
         await self._stop_scheduler()
         try:
             from jiuwenswarm.agents.harness.team import cancel_all_team_stream_tasks_across_managers
@@ -1431,6 +1437,10 @@ class AgentWebSocketServer:
                 await get_hosting_service().stop()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] im hosting poll stop failed: %s", exc)
+
+        from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import close_owned_sqlite_checkpointers
+
+        await close_owned_sqlite_checkpointers()
         if not had_server:
             return
         try:

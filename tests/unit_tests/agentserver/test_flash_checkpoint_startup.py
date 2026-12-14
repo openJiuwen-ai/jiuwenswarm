@@ -108,4 +108,4 @@ async def test_flash_checkpoint_sqlite_round_trip_and_inherited_handle(tmp_path,
         await child._checkpointer.pre_agent_execute(reader, None)
         assert reader.state().get("saved_value") == "before-restart"
     finally:
-        await checkpoint._kv_store.engine.dispose()
+        await checkpoint.close()

@@ -58,6 +58,17 @@ def reasoning_only_empty_reply_fallback_text(lang: str = "zh") -> str:
     return "本轮未生成可见回复。若上方已有工具结果，请以工具结果为准。"
 
 
+def turn_stalled_fallback_text(lang: str = "zh") -> str:
+    """Fixed user-visible error when the turn made no progress for too long."""
+    normalized = str(lang or "").strip().lower()
+    if normalized.startswith("en"):
+        return (
+            "This turn made no progress for too long and was stopped automatically. "
+            "Files already generated remain available."
+        )
+    return "本轮长时间无进展，已自动停止。已生成的文件可正常使用。"
+
+
 def fill_reasoning_only_empty_final_content(
     *,
     content: str,

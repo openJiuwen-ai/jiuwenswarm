@@ -6,9 +6,9 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_08 / tool-loop-circuit-breaking |
-| 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`） |
+| 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/execution_guard/circuit_breaker_rail.py`（rail + `ToolResultErrorDetector` + 三 dataclass）；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_circuit_breaker_rail` / `_circuit_breaker_config_from_mapping` / `_coerce_circuit_breaker_threshold`）；同域快停链 `jiuwenswarm/agents/harness/common/rails/progressive_tool_rail.py`（`tool_failure_loop` / `terminal_result_loop`）与终态契约 `jiuwenswarm/agents/harness/common/tools/tool_result_contract.py`（`jiuwenswarm.terminal.v1`） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen.core.single_agent.rail.base.AgentCallbackContext / InvokeInputs`、`openjiuwen.harness.agent_ras.window.stable_result_hash`（空视图回退时的完整载荷哈希，N11）；互斥方 `agent_ras`（RAS 检测器族，`repeat_tool` / `llm_thinking_loop`） |
-| 最近一次修订日期 | 2026-12-03 |
+| 最近一次修订日期 | 2026-12-12 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -28,6 +28,7 @@
 - `agent_ras` 检测器族的算法本体（`repeat_tool` 的 ignored_tool_calls 豁免、`llm_thinking_loop` 的 L1/L2/L3 检测）——实现在 openjiuwen，本 spec 只钉死**双挂互斥**关系（N1）
 - StreamEventRail 主体（`__jiuwenswarm_session_id__` 键的生产者，circuit breaker 只读它作 sid fallback）→ 任务 7 事件流域
 - `execution_guard` 下其它节（`llm_retry_rail` 归 [[S_07]]）
+- 回合级流看门狗 `turn_stall`（facade `jiuwenswarm/server/runtime/agent_adapter/interface.py`）——不在工具结果层，仅作为本链的进程内兜底，归档见 [[B_20]]
 
 **范围排除甄别**：`execution_guard/circuit_breaker_rail.py` 是该目录下唯一件；本 spec 的 "circuit breaker" 是**循环检测断路器**（重复 / ping-pong / 未知工具打断），**不是** OPEN/HALF_CLOSED/CLOSED 恢复型熔断器（config.yaml 注释明示"不是 issue 的 OPEN/HALF_OPEN 恢复型熔断"）。做故障恢复设计时勿在此找半开逻辑。
 
@@ -45,6 +46,8 @@
 - **N10（裸前缀契约）**：`_PLAIN_ERROR_PREFIXES` 只放项目级通用约定（当前仅 `[ERROR]:`，search / image / audio / video / pdf / web_fetch 等纯文本工具的失败约定）；功能专属前缀必须经 `register_plain_error_prefix` 注册（类级共享 set，strip + upper 归一，大小写不敏感、须开头匹配）。新前缀准入标准：**失败结果独有，成功输出绝不以其开头**——一个坏前缀会同时污染所有复用方。裸错误散文（如 `"Error happened"`）不匹配，只有前缀形态算。
 - **N11（outcome 哈希须反映业务正文）**：dict 结果先取 content / output / error 业务视图；三者**全为空**（`invoke_tool` 代理信封、原生 MCP 的 `{result: ...}`、嵌套 `data` 正文）时，追加完整载荷的 `stable_result_hash` 参与哈希。只按四键计算会让内容各异的结果折叠成同一常量，使 global_breaker / ping-pong 的 no_progress 退化为"只看调用次数"；空视图回落只影响原本哈希恒定的场景，已提供业务文本的工具口径不变。
 
+- **N12（终态结果快停语义）**：`ProgressiveToolRail.terminal_result_loop` 只对 `jiuwenswarm.terminal.v1` 契约结果计数；计数键、同迭代批合并、阈值下限 2、tripped 幂等、fail-open 与 `tool_failure_loop` 同源；与失败链按"失败 / 终态成功"结果语义互斥，同一结果只会命中其中一条。
+
 ### 终态失败快停：`ProgressiveToolRail.tool_failure_loop`（默认开）
 
 与四检测器不同的一条**失败专用**快停链，配置在 `execution_guard.tool_failure_loop`：
@@ -52,7 +55,17 @@
 - 计数键 = 目标工具名 + 规范化参数（`invoke_tool` 取内层目标，直接调用取工具名）；只统计**失败**结果（`_unwrap_tool_failure` 先查 `business_failure_signal`，再经 `normalize_tool_result`，最后剥 `result` / JSON 信封，逐层递归）。
 - 错误判等用全文 sha256，展示/日志只用前 300 字符；错误变化、换工具/参数或中途成功都会重置。
 - 达到 `threshold`（默认 3）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束。守卫整体 try/except fail-open，且放在 DeepResearch binding 释放之后，永不阻断工具生命周期。
-- **与 N1 的关系**：本链只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。
+- **与 N1 的关系**：本链（`tool_failure_loop`）只对失败计数，不参与成功重复 / ping-pong / 无进展判定，通常先于 `agent_ras.repeat_tool` 的通用阈值触发并直接收轮，不构成同一循环的双重 force-finish；因此默认开，不受 N1「断路器默认关」约束。成功重复由同 rail 的 `terminal_result_loop` 单独处理（见下节），两条链按"失败 / 终态成功"结果语义互斥。
+
+### 终态结果快停：`ProgressiveToolRail.terminal_result_loop`（默认开）
+
+覆盖"工具已满足、但模型重复调用同一工具同一参数"的**成功重复**。典型形态：`send_file_to_user` 去重命中后返回终态结果，模型仍反复调用，烧尽 ReAct 迭代且不给终态帧（[[B_20]]）。
+
+- 触发条件：`inputs.tool_result` 满足 `is_terminal_tool_result`（契约 `jiuwenswarm.terminal.v1`：`success: true / retryable: false / terminal: true`）。
+- 计数键 = 目标工具名 + 规范化参数（复用 `_failure_loop_key`，`invoke_tool` 取内层目标）；同一 ReAct 迭代（`ctx.inputs.react_iteration`，缺省回退 `ctx.extra["_react_iteration"]`）内的并行批只计 1 次；跨迭代再次命中才 +1。
+- 达到 `threshold`（默认 2，配置下限 2）后 `ctx.request_force_finish({"result_type": "answer"})`，本轮结束；`_TERMINAL_LOOP_TRIPPED_KEY` 保证幂等，只触发一次。
+- 守卫整体 try/except fail-open；非终态结果（普通成功文本、失败结果）不计数。
+- **与 `tool_failure_loop` 的关系**：按结果语义互斥（失败 vs 终态成功），不会对同一结果双重 force-finish；两条链都默认开，均不受 N1 约束。
 
 ## 接口契约
 
@@ -132,18 +145,29 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 
 `enabled: false`（默认）/ `warning_threshold: 10` / `critical_threshold: 20` / `global_breaker_threshold: 30` / `unknown_tool_threshold: 10`。
 
+### 配置（`execution_guard.tool_failure_loop` / `execution_guard.terminal_result_loop`，config.yaml）
+
+- `tool_failure_loop`：`enabled: true`（默认）/ `threshold: 3`。
+- `terminal_result_loop`：`enabled: true`（默认）/ `threshold: 2`（下限 2）。`enabled: false` 时整条链不参与。
+- 两条链都在 `ProgressiveToolRail.after_tool_call` 执行，均 fail-open，互不阻断工具生命周期。
+
+### 终态契约（`tool_result_contract`）
+
+`TERMINAL_CONTRACT_ID = "jiuwenswarm.terminal.v1"`；`build_terminal_tool_result(message, links)` 产出 `{contract, success: true, retryable: false, terminal: true, message, links}`；`is_terminal_tool_result(value)` 识别 dict / JSON 字符串 / 嵌套 `content` / `output` 信封。`send_file_to_user` 的"全部去重跳过"分支使用该契约（部分跳过仍为普通文本）。
+
 ## 数据结构
 
 - `ToolCallRecord`：`tool_name` / `args_hash` / `result_hash (str | None)` / `timestamp` / `has_error`
 - `DetectionResult`：`stuck` / `level ("critical"|"warning")` / `detector` / `count` / `msg_key` / `tool_name`
 - `PingPongResult`：`no_progress_rounds` / `paired_tool` / `no_progress`
 - rail 实例：`_histories: dict[sid, list[ToolCallRecord]]` 与 `_locks: dict[sid, asyncio.Lock]` 双字典；`_MESSAGES` 文案表按语言 × 五 msg_key（`global_circuit_breaker` / `unknown_tool_repeat` / `ping_pong_critical` / `ping_pong_warning` / `generic_repeat`），占位 `{tool_name}` / `{count}`。
+- 终态快停：计数与幂等标记挂在 **rail 实例**上（`_terminal_loop_counts: dict[(sid, key), (count, iteration)]` 与 `_terminal_loop_tripped: set[(sid, key)]`），按会话隔离、`before_invoke` 清空该 sid 的条目。**不能放 `ctx.extra`**：agent-core 当前每个工具调用都新建 `AgentCallbackContext`，`extra` 是 per-call 副本，跨 ReAct 迭代写入会丢失（本条即因此修正）。`_TERMINAL_LOOP_EXTRA_KEY` / `_TERMINAL_LOOP_TRIPPED_KEY` 仅作为旧调用的兼容清理键保留。
 
 ## 执行路径全景
 
 - **P1 装配**：config 读 `execution_guard.circuit_breaker` → 默认关直接 None（N1）→ 显式开后阈值强转 + 序校验 → rail 实例。
 - **P2 invoke 开场**：`before_invoke` 取 `conversation_id`（缺省 "default"）为 sid → 写 ctx.extra + ContextVar → **清空该 sid 历史**。
-- **P3 工具后置**：`after_tool_call` → tool_call / tool_name 缺失即 return → 解析 sid → args_hash（N3）+ result_hash + has_error（N6）→ 持锁入史 + 超窗截尾 → `_detect`（N2）→ CRITICAL 走 force-finish、WARNING 走日志（N7）。
+- **P3 工具后置**：`after_tool_call` → tool_call / tool_name 缺失即 return → 解析 sid → args_hash（N3）+ result_hash + has_error（N6）→ 持锁入史 + 超窗截尾 → `_detect`（N2）→ CRITICAL 走 force-finish、WARNING 走日志（N7）。同一挂点上 `ProgressiveToolRail` 依次执行 `tool_failure_loop` 与 `terminal_result_loop`（N12）。
 - **P4 检测序**：global（尾部同工具同参同结果 streak ≥ 30）→ unknown（尾部同名全错 streak ≥ 10）→ ping-pong（N5，≥20 critical / ≥10 warning）→ generic（全窗同工具同参计数 ≥ 10）。
 - **P5 invoke 收场**：`after_invoke` 清 sid 历史 / 锁 + ContextVar 复位。
 
@@ -185,6 +209,11 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 | 前缀须开头 | 句中含 `[ERROR]:` 不匹配 | —— | `test_a_prefix_must_start_the_string` |
 | 裸错误散文 | 不匹配（N10） | 泛匹配误报 | `test_bare_error_prose_is_not_matched`（参数化） |
 | register 注册前缀 | 识别且大小写不敏感；空白注册 no-op | —— | `test_registered_prefix_is_recognised`、`test_registered_prefix_is_matched_case_insensitively`、`test_registering_a_blank_prefix_is_a_no_op` |
+| 终态结果同参同迭代并行批 | 只计 1 次，不收轮 | 批内误停 | `test_terminal_result_same_iteration_batch_counts_once` |
+| 终态结果跨迭代第 2 次 | terminal_result_loop force-finish | —— | 同上 |
+| 普通成功文本 / 失败结果重复 | 不计数 | 扩大打击面 | `test_terminal_result_ignores_plain_success_text` |
+| terminal_result_loop 阈值 3 | 第 3 次才收轮，且只触发一次 | 重复收尾 | `test_terminal_result_threshold_and_idempotent_trip` |
+| terminal_result_loop 关闭 | 不参与 | 误以为默认开 | `test_terminal_result_guard_can_be_disabled` |
 
 ## 修改检查单
 
@@ -197,6 +226,8 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 - 改文案表 `_MESSAGES` → 与 openjiuwen `SUPPORTED_LANGUAGES` 对齐；占位符 `{tool_name}` / `{count}` 保持
 - 改 force-finish payload 结构 → 前端 answer 消费方同步
 - 改 N1 互斥关系（如默认开）→ 必须同步关 agent_ras 或重叠检测器，`test_dest_agent_ras_passthrough_is_not_disabled` 重估
+- 改 `terminal_result_loop` 阈值 / 计数键 / 迭代字段 → 与 `tool_failure_loop` 的批合并语义对齐（共用 `_react_iteration_of`），4 条 terminal 用例回归
+- 改 `jiuwenswarm.terminal.v1` 契约 → `send_file_to_user` 去重分支与 `is_terminal_tool_result` 同步，避免模型侧/帧侧口径分叉
 
 ## 与其它 spec 的关系
 
@@ -205,3 +236,4 @@ list 口径三处统一（`business_failure_signal` / `_unwrap_tool_failure` /
 - openjiuwen `agent_ras`：N1 双挂互斥的另一极；`repeat_tool` 的 `ignored_tool_calls` 豁免（`invoke_tool` + `tool_name=image_get_run`）是 RAS 侧机制，本 rail 无豁免机制——若需豁免轮询工具，当前只能靠 N3 的 metadata 剥离
 - StreamEventRail（任务 7 事件流域）：`__jiuwenswarm_session_id__` 键的生产者，本 rail 只读
 - `ToolResultErrorDetector` 的复用方：任何需要"工具结果是否失败"判定的模块（含 skill_turbo 侧流检查器）都受 N10 前缀契约约束
+- [[S_20]]（事件流）：`tool_result` 帧与终态契约的模型侧/帧侧口径须一致；本链只消费 `inputs.tool_result`，不产出帧

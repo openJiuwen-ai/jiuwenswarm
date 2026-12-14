@@ -358,7 +358,7 @@ async def test_load_rejects_different_session_skill_directory(harness):
     h.native._save_session_baseline(ctx.session, [Skill(name="slides", directory=old_dir)])
     tool = native_loader(h)
     native = await tool.invoke({"skill_name": "slides"}, session=ctx.session)
-    assert native.success and native.data["skill_directory"] == str(old_dir)
+    assert native.success and native.data["skill_directory"] == old_dir.as_posix()
     assert "old instructions" in native.data["skill_content"]
 
     async def execute(_ctx, call, session, **_kwargs):
@@ -429,7 +429,7 @@ async def test_load_accepts_matching_native_skill_result(harness, style):
     result = await search(h, ctx)
     chosen = await load(h, result["search_id"], "slides", ctx)
     assert chosen["loaded"] and ctx.extra[h.rail.REUSE].loaded
-    assert chosen["instructions"]["skill_directory"] == str(path.parent)
+    assert chosen["instructions"]["skill_directory"] == path.parent.as_posix()
     if style == "media":
         assert chosen["instructions"]["content"] != chosen["instructions"]["skill_content"]
 
@@ -1069,7 +1069,7 @@ async def test_real_sdk_dispatch_preserves_native_hooks(harness, monkeypatch, po
             tool_ctx.inputs.tool_result = ToolOutput(success=False, error="permission denied")
             tool_ctx.inputs.tool_msg = ToolMessage(content="permission denied", tool_call_id="load-native")
 
-    async def native_execute(tool_call, session, tag=None):
+    async def native_execute(tool_call, session, tag=None, preparsed_tool_args=None):
         events.append(("execute", tool_call.name))
         output = (native_output(h.root / "slides") if operation == "skill"
                   else ToolOutput(success=True, data="native instructions"))
@@ -1418,12 +1418,13 @@ async def test_sdk_office_search_then_loads_both_candidates(harness, monkeypatch
         ctx.inputs.tool_call.arguments = arguments
         ctx.inputs.tool_args = arguments
 
-    async def execute(tool_call, session, tag=None):
+    async def execute(tool_call, session, tag=None, preparsed_tool_args=None):
+        args = preparsed_tool_args if preparsed_tool_args is not None else json.loads(tool_call.arguments)
         tool = h.rail._tool
         if tool_call.name == 'skill_tool':
             tool = native
-            native_calls.append(json.loads(tool_call.arguments)['skill_name'])
-        output = await tool.invoke(json.loads(tool_call.arguments), session=session)
+            native_calls.append(args['skill_name'])
+        output = await tool.invoke(args, session=session)
         return output, ToolMessage(content=str(output), tool_call_id=tool_call.id)
 
     async def invoke(args):

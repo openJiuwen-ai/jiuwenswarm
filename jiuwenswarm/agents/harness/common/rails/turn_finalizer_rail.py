@@ -406,7 +406,7 @@ _CLOSING_CHECK_SYSTEM_PROMPT = (
 
 # 证据判定「类型匹配」：待办内容关键词 ↔ 产物扩展名。
 _ARTIFACT_TYPE_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    ((".pptx", ".ppt"), ("ppt", "幻灯片", "演示文稿")),
+    ((".pptx", ".ppt"), ("pptx", "ppt", "幻灯片", "演示文稿")),
     ((".xlsx", ".xls", ".csv"), ("excel", "表格", "xlsx", "csv")),
     ((".docx", ".doc"), ("word", "docx")),
     ((".pdf",), ("pdf",)),

@@ -264,7 +264,7 @@ pending ──_before_subplan_execute──▶ in_progress ──_after_subplan_
 3. **resume_ctx 写入**：仅 E8。
 4. **task 事件 flush**：E9 是唯一不 flush task 事件的异常路径。
 
-**流式吞异常与非流式 re-raise 的语义分叉（现状，如实固化）**：E5/E6/E12 在流式入口把异常就地消费为 chat.error + complete，agent 层不包 `SkillTurboNotHandled`——外层 LLM **失去降级信号**，仅见工具"正常返回"（失败信息在文本里）；而同类异常在非流式入口（E13）re-raise 并由 agent.py 统一降级。新增退出路径必须先明确归属哪一语义（事件化吞 / 上抛降级 / 暂停），不得默认。
+**流式吞异常与非流式 re-raise 的语义分叉（现状，如实固化）**：E5/E6/E12 在流式入口把异常就地消费为 chat.error + complete（E12 另发 plan.finished(failed)），agent 层不包 `SkillTurboNotHandled`；`skill_acceleration_exec` 工具层在主循环丢弃前消费 `plan.finished(failed)` 与 `chat.error`，返回结构化 `success=false` 作为外层降级信号（[[S_07]] 不变量 19 / [[B_30]]）；非流式入口（E13）仍 re-raise 并由 agent.py 统一降级。新增退出路径必须先明确归属哪一语义（事件化吞 / 上抛降级 / 暂停），不得默认。
 
 ## 边界 case 清单
 

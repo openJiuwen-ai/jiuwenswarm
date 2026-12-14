@@ -15,19 +15,19 @@ common / code / flash——**spec 按改哪块机制切，不按目录树切**�
 
 **当前 specs 覆盖任务规划域（S_01~S_06）、可靠性域（S_07~S_10）、subagent 域
 （S_11~S_14）、中断交互域（S_15~S_19）、事件流域（S_20~S_21）与原生多模态图像输入
-（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）与用户画像刷新（S_27）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
+（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）、用户画像刷新（S_27）与 send_file 会话级去重与收尾直发（S_28）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
 只等于还没有契约文档；动这些域时
 同样遵循"机制横跨多个子树"的找代码方式（subagent 域横跨 openjiuwen SDK 机制主体与
 server 装配层；中断交互域的原语层在 agent-core `openjiuwen`、守卫与结算层在 server
 runtime——spec 关联模块按仓分列；事件流域的正向通道底层在 agent-core stream 队列、
-消费侧在 server runtime），新增 spec 从 S_28 起编（编号跨域连续，不复用）。
+消费侧在 server runtime），新增 spec 从 S_29 起编（编号跨域连续，不复用）。
 
 DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志路径、完整 stderr、
 调用关联、故障降级和跨仓收集契约；不改变研究 stdout 或交互协议。
 
 修改任何代码前先读对应 spec；改规约本身必须同步 specs（三条强制约束见文末）。
 
-## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 用户画像刷新 S_27）
+## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 用户画像刷新 S_27 + send-file 去重 S_28）
 
 - `docs/specs/S_01_todo-storage-and-toolchain.md` — todo.json 整表存储、stock 四工具行为、代际 token、todo_compat monkeypatch 装配时序
 - `docs/specs/S_02_task-execution-rail.md` — TaskExecutionRail 全景：状态→事件映射、串行顺序约束、auto_advance / lazy_start、产物检测、代际过滤
@@ -55,7 +55,8 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_24_deepresearch-sdk-diagnostics.md` — DeepResearch SDK 与 runner 日志：服务日志根、完整 stderr、调用关联、跨平台文件和故障降级。
 - `docs/specs/S_25_runtime-skill-directory-context.md` — 运行时技能目录提示：内部存储与当前加载目录的语义、实时目录提供回调、中英文说明及宿主安装工具职责。
 - `docs/specs/S_26_main-agent-report-registration.md` — 主 Agent 深度研究报告登记、版本及改写约束。
-- `docs/specs/S_27_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并。
+- `docs/specs/S_27_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并 [[S_27]]。
+- `docs/specs/S_28_send-file-dedup-and-direct-delivery.md` — send_file 会话级去重（文件身份键/同请求单次投递闸/跨请求版本三元组）与 TurnFinalizerRail 收尾直发候选集契约 [[S_28]]。
 
 ## 统一术语表
 

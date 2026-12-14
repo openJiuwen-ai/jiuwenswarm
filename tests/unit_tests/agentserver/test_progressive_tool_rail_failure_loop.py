@@ -29,6 +29,9 @@ from jiuwenswarm.agents.harness.common.rails.progressive_tool_rail import (
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
     InvokeToolInput,
 )
+from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
+    build_terminal_tool_result,
+)
 
 
 def _card(name: str = "open_pptx", tool_id: str = "pptx-mcp.open_pptx"):
@@ -209,6 +212,94 @@ async def test_false_success_wrapper_still_counts_as_failure():
 
     assert len(ctx.force_finish_calls) == 1
     assert "switch_file" in ctx.force_finish_calls[0]["output"]
+
+
+# ---------------------------------------------------------------------------
+# terminal-result loop guard
+# ---------------------------------------------------------------------------
+
+
+def _terminal_rail(enabled: bool = True, threshold: int = 2) -> ProgressiveToolRail:
+    rail = _rail()
+    rail._terminal_loop_enabled = enabled
+    rail._terminal_loop_threshold = threshold
+    return rail
+
+
+def _terminal_ctx(iteration=None, paths=("/report.md",)):
+    ctx = _fake_ctx(
+        "send_file_to_user",
+        {"paths": list(paths)},
+        build_terminal_tool_result(
+            "文件已在本次会话发送过，跳过重复投递。",
+            links=["file:///report.md"],
+        ),
+    )
+    if iteration is not None:
+        ctx.inputs.react_iteration = iteration
+    return ctx
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_same_iteration_batch_counts_once():
+    """Parallel same-args calls in one ReAct iteration are one attempt."""
+    rail = _terminal_rail()
+    ctx = _terminal_ctx(iteration=1)
+
+    await rail.after_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+    assert ctx.force_finish_calls == []
+
+    ctx.inputs.react_iteration = 2
+    await rail.after_tool_call(ctx)
+    assert len(ctx.force_finish_calls) == 1
+    payload = ctx.force_finish_calls[0]
+    assert payload["result_type"] == "answer"
+    assert "send_file_to_user" in payload["output"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_ignores_plain_success_text():
+    rail = _terminal_rail()
+    ctx = _fake_ctx("send_file_to_user", {"paths": ["/report.md"]}, "文件已发送")
+
+    for iteration in (1, 2, 3):
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
+    assert "__progressive_tool_terminal_loop__" not in ctx.extra
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_threshold_and_idempotent_trip():
+    rail = _terminal_rail(threshold=3)
+    ctx = _terminal_ctx(iteration=1)
+
+    await rail.after_tool_call(ctx)
+    ctx.inputs.react_iteration = 2
+    await rail.after_tool_call(ctx)
+    assert ctx.force_finish_calls == []
+
+    ctx.inputs.react_iteration = 3
+    await rail.after_tool_call(ctx)
+    assert len(ctx.force_finish_calls) == 1
+
+    ctx.inputs.react_iteration = 4
+    await rail.after_tool_call(ctx)
+    assert len(ctx.force_finish_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_terminal_result_guard_can_be_disabled():
+    rail = _terminal_rail(enabled=False)
+    ctx = _terminal_ctx(iteration=1)
+
+    for iteration in (1, 2, 3):
+        ctx.inputs.react_iteration = iteration
+        await rail.after_tool_call(ctx)
+
+    assert ctx.force_finish_calls == []
 
 
 @pytest.mark.asyncio

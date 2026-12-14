@@ -25,6 +25,7 @@ from openjiuwen.core.runner.callback import AbortError
 
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     build_non_retryable_tool_result,
+    build_terminal_tool_result,
 )
 from jiuwenswarm.edition import is_enterprise
 
@@ -81,6 +82,20 @@ _send_file_request_context: ContextVar[Optional[dict[str, Any]]] = ContextVar(
 # results, so the agent can re-call the same path; IM request-level dedup alone
 # cannot stop cross-turn duplicates.
 _SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, Any]] = {}
+# 与主表同键（身份键组，见 _file_keys）的伴生标记：登记首次投递发生时的请求 id。
+# 请求 id 来源取可信路由：调用方显式传参（route.request_id）> ContextVar > 会话态
+# 路由镜像（原生交互模式）。同一请求内（模型显式发送与回合收尾直发同处一个请求
+# 生命周期）同一物理文件至多投递一次，与首推后是否被系统改写无关——系统侧
+# marker/水印改写不构成"改版"。跨请求的放行按版本三元组比对。
+_SENT_FILE_DELIVERY_REQUESTS_BY_SESSION: dict[str, dict[str, str]] = {}
+# 与主表同键的伴生表：登记时按键留存原大小写 realpath。存活校验不能由小写化的键
+# 反推路径——大小写敏感文件系统上含大写字母的登记路径经小写串 exists 恒为否，
+# 挂载别名场景（B_21 生产路径）会退回双发（检视意见 CR-2，见 B_21）。
+_SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION: dict[str, dict[str, str]] = {}
+# 与主表同键的伴生表：按身份键累计已投递的显式 target_channels。跨请求同版本
+# 跳过前先比目标覆盖——同文件发往新目标（如 web 已发、再发 IM）必须放行，否则
+# 新目标端收不到文件（检视意见 CR-3）；空集 = 默认全渠道路由。
+_SENT_FILE_DELIVERY_TARGETS_BY_SESSION: dict[str, dict[str, tuple[str, ...]]] = {}
 # 请求级路由在会话态里的镜像键（见 set_send_file_request_context）。
 _SEND_FILE_ROUTE_SESSION_KEY = "send_file_request_route"
 
@@ -125,13 +140,110 @@ def get_send_file_request_context() -> dict[str, Any] | None:
     return _send_file_request_context.get()
 
 
+def _current_send_request_id(session: Any = None) -> str:
+    """当前请求 id：请求级 ContextVar 优先，缺失时回读会话态路由镜像。
+
+    原生交互模式下回合任务读不到 ContextVar（同 ``_registry_session_id`` 的
+    既有事实），同请求闸不能因此失效；两者都拿不到才返回空串（闸不生效，
+    走版本比对）。
+    """
+    ctx = get_send_file_request_context()
+    if isinstance(ctx, dict) and ctx.get("request_id"):
+        return str(ctx.get("request_id"))
+    route = _send_file_route_from_session(session)
+    if route:
+        return str(route.get("request_id") or "")
+    return ""
+
+
 def reset_send_file_request_context(token: Token) -> None:
     """Restore the previous send_file routing context binding."""
     _send_file_request_context.reset(token)
 
 
-def _normalize_sent_file_path(path: str) -> str:
-    return os.path.abspath(path).replace("\\", "/").lower()
+def _file_keys(path: str) -> tuple[str, ...]:
+    """文件身份键组：去重按物理文件归一，不按路径字符串；任一键命中即同一已登记文件。
+
+    - ``dev:{st_dev}:{st_ino}``：跨挂载别名（沙箱 /home/... 与宿主 /data/chats/...）
+      指向同一底层文件时二者一致；但"写临时文件后 os.replace 原子替换"会换 inode，
+      单靠它会漏判（检视意见，见 B_21）。
+    - ``rp:{realpath}``：同一路径的 realpath 键不随 inode 漂移，补齐替换式改写与
+      inode 复用场景；文件不存在时只剩这一键。
+    """
+    path = str(path)
+    # realpath 键先算后拼：f-string 表达式内不能含反斜杠（Python 3.11 语法限制，
+    # CI 解释器版本；3.12+ 才放开）。
+    rp = os.path.realpath(path).replace("\\", "/").lower()
+    keys = [f"rp:{rp}"]
+    try:
+        st = os.stat(path)
+        keys.append(f"dev:{st.st_dev}:ino:{st.st_ino}")
+    except OSError:
+        pass
+    return tuple(keys)
+
+
+def _registered_path_alive(path: str) -> bool:
+    """登记路径存活判定：独立出口便于测试模拟大小写敏感文件系统。"""
+    return os.path.exists(path)
+
+
+def _same_request_gate_hit(
+    request_marks: dict[str, str],
+    key_origins: dict[str, str],
+    keys: tuple[str, ...],
+    current_request: str,
+) -> bool:
+    """同请求单次投递闸：登记标记等于当前请求即命中（S_28 不变量 2）。
+
+    realpath 键命中直接成立（同路径改写，无论原地写还是替换式写）；仅 inode 键
+    命中（挂载别名访问）时须「与该 inode 键配对登记」的原大小写路径仍在盘上——
+    别名共存则命中；登记路径已删除视为 inode 复用，放行新交付物。存活校验只看
+    命中键自己的登记路径：本请求还投过其它文件时不能用它们的存活状态代替，否则
+    多文件同请求下 inode 复用会把新交付物误判成已投递（检视意见见 B_21）。
+    """
+    if not current_request:
+        return False
+    if any(k.startswith("rp:") and request_marks.get(k) == current_request for k in keys):
+        return True
+    for key in keys:
+        if key.startswith("dev:") and request_marks.get(key) == current_request:
+            origin = key_origins.get(key) or ""
+            if origin and _registered_path_alive(origin):
+                return True
+    return False
+
+
+def _version_tuple(record: dict[str, Any]) -> tuple:
+    """投递回执记录的版本三元组：内容版本比对用，路径字段不参与（别名不敏感）。"""
+    return (record.get("size"), record.get("mtime_ns"), record.get("sha256"))
+
+
+def _find_record_by_identity(files: Any, keys: tuple[str, ...]) -> dict[str, Any] | None:
+    """按文件身份键组在回执记录列表中定位对应条目；找不到返回 None（视为版本未知）。"""
+    for item in files or ():
+        if isinstance(item, dict) and set(_file_keys(str(item.get("path") or ""))) & set(keys):
+            return item
+    return None
+
+
+def _targets_covered(
+    delivered_targets: dict[str, tuple[str, ...]],
+    keys: tuple[str, ...],
+    targets: tuple[str, ...],
+) -> bool:
+    """同版本跨请求跳过的目标维度闸（S_28 不变量 3）。
+
+    显式目标非空时要求本次每个目标都已投递过，缺一个就放行——新目标端收不到
+    文件比已投递端多收一份更不可接受。未显式指定目标（默认全渠道路由）不参与
+    比对，维持既有跳过行为。
+    """
+    if not targets:
+        return True
+    delivered: set[str] = set()
+    for key in keys:
+        delivered.update(delivered_targets.get(key) or ())
+    return set(targets) <= delivered
 
 
 _MIN_XLSX_BYTES = 6000
@@ -170,24 +282,60 @@ def _partition_sent_files(
     session_id: str,
     paths: list[str],
     receipt=None,
+    request_id: str | None = None,
+    targets: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
-    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry."""
+    """Split *paths* into (new_to_send, already_sent). Does not mutate the registry.
+
+    判定顺序（契约见 harness S_28）：身份键组任一键未登记 → 新投递；同请求闸
+    命中 → 跳过（同一请求内同一物理文件至多投递一次，与首推后是否被系统改写
+    无关——原地写与替换式写都拦住，见 ``_same_request_gate_hit``）；回执缺失 →
+    保守跳过（无法验版本，沿用历史行为）；版本三元组相等且目标已覆盖 → 跳过
+    （同版本已推送，跨请求同样生效）；否则新投递（跨请求"改版后可以重发"或
+    发往新目标）。
+
+    ``request_id`` 来自调用方已解析的可信路由（``route.request_id``）；未传时
+    回退 :func:`_current_send_request_id`（ContextVar → 会话态镜像）。
+    ``targets`` 为本次显式 target_channels（已归一化）；同版本跳过前按目标覆盖
+    比对（``_targets_covered``）。
+    """
     sid = (session_id or "").strip() or "default"
     sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
+    request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(sid) or {}
+    key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(sid) or {}
+    delivered_targets = _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.get(sid) or {}
+    current_request = request_id or _current_send_request_id()
     new_paths: list[str] = []
     skipped: list[str] = []
     for path in paths:
-        key = _normalize_sent_file_path(path)
-        previous = sent.get(key)
-        same_version = receipt is None or previous is None or (
-            previous.source == receipt.source and previous.task_id == receipt.task_id
-            and next((item for item in previous.files if _normalize_sent_file_path(item['path']) == key), None)
-            == next((item for item in receipt.files if _normalize_sent_file_path(item['path']) == key), None)
-        )
-        if key in sent and same_version:
-            skipped.append(path)
-        else:
+        keys = _file_keys(path)
+        registered = next((k for k in keys if k in sent), None)
+        if registered is None:
             new_paths.append(path)
+            continue
+        if _same_request_gate_hit(request_marks, key_origins, keys, current_request):
+            skipped.append(path)
+            continue
+        if receipt is None:
+            skipped.append(path)
+            continue
+        previous = sent.get(registered)
+        if previous is None:
+            # 历史登记未携带回执，版本不可验，保守去重。
+            skipped.append(path)
+            continue
+        previous_item = _find_record_by_identity(getattr(previous, "files", None), keys)
+        current_item = _find_record_by_identity(getattr(receipt, "files", None), keys)
+        # 同版本判定与目标覆盖拆开：控制语句内布尔表达式有门禁上限（G.CTL.03）。
+        same_version = (
+            previous_item is not None
+            and current_item is not None
+            and _version_tuple(previous_item) == _version_tuple(current_item)
+        )
+        if same_version and _targets_covered(delivered_targets, keys, targets):
+            skipped.append(path)
+            continue
+        new_paths.append(path)
     return new_paths, skipped
 
 
@@ -214,11 +362,32 @@ def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> lis
     return lines
 
 
-def _mark_files_sent(session_id: str, paths: list[str], receipt=None) -> None:
+def _mark_files_sent(
+    session_id: str,
+    paths: list[str],
+    receipt=None,
+    request_id: str | None = None,
+    targets: tuple[str, ...] = (),
+) -> None:
+    """按身份键组登记回执、请求标记、原路径与投递目标（每键齐登记，闸与比对才能跨键命中）。
+
+    目标按累计并集登记：跨请求补发新目标后，同版本跳过对旧目标仍然生效。
+    """
     sid = (session_id or "").strip() or "default"
     sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, {})
+    request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.setdefault(sid, {})
+    key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.setdefault(sid, {})
+    delivered_targets = _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.setdefault(sid, {})
+    marked_request = request_id or _current_send_request_id()
     for path in paths:
-        sent[_normalize_sent_file_path(path)] = receipt
+        origin = os.path.realpath(str(path))
+        for key in _file_keys(path):
+            sent[key] = receipt
+            request_marks[key] = marked_request
+            key_origins[key] = origin
+            delivered_targets[key] = tuple(
+                dict.fromkeys((delivered_targets.get(key) or ()) + tuple(targets))
+            )
 
 
 async def _record_confirmed_delivery(paths, session_id, receipt):
@@ -237,6 +406,9 @@ def clear_sent_files_for_session(session_id: str | None) -> None:
     """Drop session dedup state when the session adapter is cleaned up."""
     sid = (session_id or "").strip() or "default"
     _SENT_FILE_PATHS_BY_SESSION.pop(sid, None)
+    _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(sid, None)
+    _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.pop(sid, None)
+    _SENT_FILE_DELIVERY_TARGETS_BY_SESSION.pop(sid, None)
 
 
 @dataclass
@@ -452,10 +624,19 @@ class SendFileToolkit:
                 len(valid_files),
             )
         else:
-            valid_files, skipped_files = _partition_sent_files(route.session_id, valid_files, receipt)
+            valid_files, skipped_files = _partition_sent_files(
+                route.session_id,
+                valid_files,
+                receipt,
+                request_id=route.request_id,
+                targets=tuple(target_channel_list),
+            )
         for path in skipped_files:
             sid = (route.session_id or "").strip() or "default"
-            previous = _SENT_FILE_PATHS_BY_SESSION[sid][_normalize_sent_file_path(path)]
+            sent_table = _SENT_FILE_PATHS_BY_SESSION[sid]
+            previous = next(
+                (sent_table[k] for k in _file_keys(path) if k in sent_table), None
+            )
             if previous is not None:
                 warning = await _record_confirmed_delivery([path], route.session_id, previous)
                 if warning:
@@ -468,9 +649,11 @@ class SendFileToolkit:
                 missing_files,
             )
             msg_parts: list[str] = []
+            skipped_links: list[str] = []
             if skipped_files:
+                skipped_links = _format_skipped_file_links(skipped_files, route.session_id)
                 msg_parts.append("文件已在本次会话发送过，跳过重复投递。可直接使用以下链接下载：")
-                msg_parts.extend(_format_skipped_file_links(skipped_files, route.session_id))
+                msg_parts.extend(skipped_links)
             if missing_files:
                 msg_parts.append("以下文件不存在，未发送：")
                 for mf in missing_files:
@@ -481,8 +664,20 @@ class SendFileToolkit:
             # 统一失败标记：本轮没有任何文件被投递（且并非"全部为重复跳过"
             # 的良性情况）时，消费端必须能识别为失败。
             all_skipped = bool(skipped_files) and not missing_files
-            if not all_skipped:
-                result = "[ERROR]: " + result
+            if all_skipped:
+                # 终态语义：文件此前已在本次会话成功投递，重复调用不会带来新信息。
+                # 返回结构化终态结果，让模型明确停止重试，并让护栏识别重复循环。
+                message = "文件已在本次会话发送过，跳过重复投递。"
+                if size_warnings:
+                    message += (
+                        "\n"
+                        + "\n".join(size_warnings)
+                        + "\n如交付记账仍未完成，可再调用一次补记账；否则请直接输出最终总结。"
+                    )
+                else:
+                    message += "无需再次调用 send_file_to_user；请直接输出最终总结。"
+                return build_terminal_tool_result(message, links=skipped_links)
+            result = "[ERROR]: " + result
             return _append_size_warnings(result, size_warnings)
 
         logger.info(
@@ -599,7 +794,13 @@ class SendFileToolkit:
 
             # 文件已通过 send_push 送达：去重标记必须先于历史记录写入，
             # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
-            _mark_files_sent(route.session_id, valid_files, receipt)
+            _mark_files_sent(
+                route.session_id,
+                valid_files,
+                receipt,
+                request_id=route.request_id,
+                targets=tuple(target_channel_list),
+            )
             warning = await _record_confirmed_delivery(valid_files, route.session_id, receipt)
             if warning:
                 size_warnings.append(warning)
@@ -777,7 +978,13 @@ class SendFileToolkit:
             )
             return f"[ERROR]: 发送文件失败：写入对话流失败（{exc}）"
 
-        _mark_files_sent(route.session_id, sent_ok, receipt)
+        _mark_files_sent(
+            route.session_id,
+            sent_ok,
+            receipt,
+            request_id=route.request_id,
+            targets=tuple(target_channel_list),
+        )
         warning = await _record_confirmed_delivery(sent_ok, route.session_id, receipt)
         _safe_emit_audit_ua(
             SUBMDL="file",
@@ -895,7 +1102,13 @@ class SendFileToolkit:
 
         warning = ''
         if sent_ok:
-            _mark_files_sent(route.session_id, sent_ok, receipt)
+            _mark_files_sent(
+                route.session_id,
+                sent_ok,
+                receipt,
+                request_id=route.request_id,
+                targets=tuple(target_channel_list),
+            )
             warning = await _record_confirmed_delivery(sent_ok, route.session_id, receipt)
 
         result_parts: list[str] = []
@@ -1042,12 +1255,15 @@ def _registry_session_id(session: Any = None) -> str:
 
 
 async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) -> list[str]:
-    """交付候选集 = 本回合产物登记 − 推送回执（按路径 + 文件版本比对）。
+    """交付候选集 = 本回合产物登记 − 推送回执（按文件身份键组 + 版本三元组比对）。
 
-    同一文件版本已推送的不进候选集；推送后被重新生成（版本变化）的仍是候选——
-    同一文件版本至多推送一次，改版后可以重发。文件已不存在的登记项跳过。
-    ``session`` 与 :func:`send_files_directly` 同源：请求级上下文读不到时用
-    会话态路由镜像解析真实会话 id。
+    同一请求内同一物理文件至多投递一次：首推后被系统改写（marker/水印，无论
+    原地写还是替换式写）不构成"改版"，同请求闸直接排除——模型显式发送与回合
+    收尾直发同处一个请求生命周期，不设该闸会把系统改写误判成内容重生成而重复
+    投递。跨请求按版本三元组（size/mtime_ns/sha256）比对：同版本不进候选集，
+    版本变化仍是候选——改版后可以重发（真实内容重生成场景）。文件已不存在的
+    登记项跳过。当前请求 id 与 :func:`_current_send_request_id` 同源（ContextVar
+    → 会话态路由镜像），原生交互模式下回合任务读不到 ContextVar 时闸不失效。
     """
     from jiuwenswarm.server.runtime.skill_turbo.execution_contract import (
         capture_delivery,
@@ -1057,14 +1273,25 @@ async def resolve_delivery_candidates(paths: list[str], *, session: Any = None) 
     receipt = await capture_delivery(unique, _registry_session_id(session))
     current = {record["path"]: record for record in receipt.files}
     sent = _SENT_FILE_PATHS_BY_SESSION.get(receipt.session_id) or {}
+    request_marks = _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.get(receipt.session_id) or {}
+    key_origins = _SENT_FILE_KEY_ORIGIN_PATHS_BY_SESSION.get(receipt.session_id) or {}
+    current_request = _current_send_request_id(session)
     candidates: list[str] = []
     for path in unique:
         record = current.get(str(Path(path).resolve()))
         if record is None:
             continue
-        previous = sent.get(_normalize_sent_file_path(path))
-        if previous is not None and any(item == record for item in previous.files):
-            continue
+        keys = _file_keys(path)
+        registered = next((k for k in keys if k in sent), None)
+        if registered is not None:
+            if _same_request_gate_hit(request_marks, key_origins, keys, current_request):
+                continue
+            previous = sent.get(registered)
+            previous_item = _find_record_by_identity(
+                getattr(previous, "files", None), keys
+            ) if previous is not None else None
+            if previous_item is not None and _version_tuple(previous_item) == _version_tuple(record):
+                continue
         candidates.append(path)
     return candidates
 
@@ -1123,10 +1350,11 @@ async def _deliver_directly(paths: list[str]) -> DirectDelivery:
     after = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
     sent: list[str] = []
     for path in paths:
-        key = _normalize_sent_file_path(path)
-        current = after.get(key)
         # 去重表在投递成功后、历史记录写入前登记；登记对象更换即本次新投递，
-        # 同版本被去重跳过的路径登记不变。
-        if current is not None and current is not before.get(key):
-            sent.append(path)
+        # 同版本被去重跳过的路径登记不变。多键登记下任一键对象更换即视为新投递。
+        for key in _file_keys(path):
+            current = after.get(key)
+            if current is not None and current is not before.get(key):
+                sent.append(path)
+                break
     return DirectDelivery(sent=sent, detail=detail)

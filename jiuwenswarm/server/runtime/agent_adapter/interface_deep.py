@@ -285,6 +285,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.stream_parse import (
     _stream_text_payload,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
+    CheckpointMigrationError,
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
@@ -295,6 +296,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     format_checkpointer_log_target,
     get_configured_checkpoint_type,
     reset_shared_checkpoint_for_tests,
+    tenant_checkpoint_location,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.parse_utils import (
     _clean_heartbeat_content,
@@ -5356,22 +5358,14 @@ class JiuWenSwarmDeepAdapter:
                 checkpoint_type = get_configured_checkpoint_type()
                 user_ws = getattr(self, "_user_workspace_dir", None)
                 if user_ws is not None:
-                    checkpoint_path = Path(user_ws) / ".checkpoint"
-                    from jiuwenswarm.server.runtime.tenant_agent_pool import (
-                        TenantAgentPool,
-                    )
-
                     env_svc = getattr(self, "_env_service_id", None)
                     svc = getattr(self, "_service_id", None)
                     env_agent = getattr(self, "_env_agent_id", None)
                     agent = getattr(self, "_agent_id", None)
-                    tenant_scope: tuple[str, str] | None = (
-                        TenantAgentPool.normalize_tenant_id(
-                            env_svc if env_svc is not None else svc
-                        ),
-                        TenantAgentPool.normalize_tenant_id(
-                            env_agent if env_agent is not None else agent
-                        ),
+                    checkpoint_path, tenant_scope = tenant_checkpoint_location(
+                        user_ws,
+                        service_id=env_svc if env_svc is not None else svc,
+                        agent_id=env_agent if env_agent is not None else agent,
                     )
                 else:
                     checkpoint_path = Path(get_checkpoint_dir())
@@ -5393,6 +5387,7 @@ class JiuWenSwarmDeepAdapter:
                 checkpointer = await create_or_reuse_checkpointer(
                     checkpoint_type,
                     conf,
+                    base_dir=checkpoint_path,
                 )
                 self._checkpointer = checkpointer
                 # Do not set process-wide default here: distinct directories keep
@@ -5404,6 +5399,9 @@ class JiuWenSwarmDeepAdapter:
                     checkpoint_type,
                     format_checkpointer_log_target(checkpoint_type, conf),
                 )
+            except CheckpointMigrationError as exc:
+                logger.error("[JiuWenSwarmDeepAdapter] tenant checkpoint migration blocked initialization: %s", exc)
+                raise
             except ValueError as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] invalid checkpointer configuration: %s",
