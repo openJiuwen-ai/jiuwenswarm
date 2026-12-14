@@ -1122,7 +1122,7 @@ async def test_openai_image_generations_and_edits(monkeypatch, tmp_path):
     assert _saved_path(gen_result).read_bytes() == _PNG
     assert str(seen[0].url) == "https://az.gptplus5.com/v1/images/generations"
     gen_body = _body(seen[0])
-    assert gen_body == {"model": "gpt-image-2", "prompt": "a fox", "n": 1, "size": "1536x1024"}
+    assert gen_body == {"model": "gpt-image-2", "prompt": "a fox", "n": 1, "size": "1424x800"}
     assert "response_format" not in gen_body
 
     ref_a = tmp_path / "a.png"
@@ -1140,6 +1140,6 @@ async def test_openai_image_generations_and_edits(monkeypatch, tmp_path):
     assert str(seen[1].url) == "https://az.gptplus5.com/v1/images/edits"
     raw_edit = seen[1].content
     assert b'name="image[]"' in raw_edit
-    assert b"1024x1536" in raw_edit
+    assert b"800x1424" in raw_edit
     assert b"response_format" not in raw_edit
 

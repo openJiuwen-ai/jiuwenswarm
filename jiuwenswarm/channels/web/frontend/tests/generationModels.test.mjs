@@ -136,3 +136,15 @@ test('MiniMax video catalog suggests the official H3 models and still surfaces a
   assert.ok(options.includes('MiniMax-H3-Lite'));
   assert.ok(options.includes('MiniMax-H3-Max'));
 });
+
+test('custom OpenAI image catalog suggests gpt-image-2 and newer without polluting OpenRouter', () => {
+  const customOptions = generationModelOptions('visual_gen', undefined, true, 'openai', '');
+  assert.equal(customOptions[0], 'gpt-image-2');
+  assert.ok(customOptions.includes('gpt-image-2.6-sunburst'));
+  assert.ok(customOptions.includes('gpt-image-2.6-flare'));
+  assert.ok(customOptions.includes('gpt-image-2.5-sunburst'));
+  assert.ok(customOptions.includes('gpt-image-2.5-flare'));
+  assert.equal(customOptions.some((id) => /^(gpt-image-1|dall-e-)/.test(id)), false);
+  const openrouterOptions = generationModelOptions('visual_gen', 'openrouter', false, 'openai', '');
+  assert.equal(openrouterOptions.includes('gpt-image-2'), false);
+});

@@ -86,7 +86,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-import mimetypes
 import os
 import re
 import secrets
@@ -96,7 +95,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 import requests
@@ -1797,74 +1796,16 @@ async def _openrouter_check_video(target: GenerationTarget, task_id: str, save_d
 
 _OPENAI_IMAGE_TIMEOUT = 600
 _OPENAI_MAX_REFERENCE_IMAGES = 16
-_GPT_IMAGE_SIZES = frozenset({"1024x1024", "1536x1024", "1024x1536"})
 _MIME_BY_EXT = {"png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}
 
 
-def _is_gpt_image_model(model: str) -> bool:
-    return "gpt-image" in (model or "").strip().lower()
-
-
-def _orientation(size: str | None, aspect_ratio: str) -> str:
-    parsed = parse_size(size)
-    if parsed is not None:
-        width, height = parsed
-        if width > height:
-            return "landscape"
-        if height > width:
-            return "portrait"
-        return "square"
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*", aspect_ratio or "")
-    if match:
-        rw, rh = float(match.group(1)), float(match.group(2))
-        if rw > rh:
-            return "landscape"
-        if rh > rw:
-            return "portrait"
-    return "square"
-
-
-def _openai_image_size(model: str, size: str | None, aspect_ratio: str) -> str:
-    raw = str(size or "").strip().lower()
-    if raw == "auto":
+def _openai_image_size(size: str | None) -> str | None:
+    """Pass through explicit ``WxH`` dimensions or ``auto``; otherwise omit."""
+    raw = str(size or "").strip()
+    if raw.lower() == "auto":
         return "auto"
-    parsed = parse_size(size)
-    explicit = f"{parsed[0]}x{parsed[1]}" if parsed is not None else None
-    orient = _orientation(size, aspect_ratio)
-    if _is_gpt_image_model(model):
-        if explicit in _GPT_IMAGE_SIZES:
-            return explicit
-        return {"landscape": "1536x1024", "portrait": "1024x1536", "square": "1024x1024"}[orient]
-    if explicit:
-        return explicit
-    model_l = (model or "").strip().lower()
-    if "dall-e-3" in model_l:
-        return {"landscape": "1792x1024", "portrait": "1024x1792", "square": "1024x1024"}[orient]
-    if "dall-e-2" in model_l:
-        return "1024x1024"
-    return {"landscape": "1536x1024", "portrait": "1024x1536", "square": "1024x1024"}[orient]
-
-
-def _openai_error_detail(resp: httpx.Response, payload: Any) -> str:
-    if isinstance(payload, dict):
-        err = payload.get("error")
-        if isinstance(err, dict):
-            msg = err.get("message") or err.get("code") or err
-            return f"{resp.status_code} {msg}"
-        if err:
-            return f"{resp.status_code} {err}"
-    return f"{resp.status_code} {resp.text[:300]}"
-
-
-def _openai_local_path(uri: str) -> Path | None:
-    if uri.startswith("file:"):
-        local = unquote(urlsplit(uri).path)
-        if len(local) >= 3 and local[0] == "/" and local[2] == ":":
-            local = local[1:]
-        candidate = Path(local)
-    else:
-        candidate = Path(uri).expanduser()
-    return candidate.resolve() if candidate.is_file() else None
+    parsed = parse_size(raw)
+    return f"{parsed[0]}x{parsed[1]}" if parsed else None
 
 
 async def _openai_upload_from_uri(
@@ -1874,10 +1815,8 @@ async def _openai_upload_from_uri(
     if not value:
         return None
     raw: bytes | None = None
-    mime_hint = ""
     if value.startswith("data:"):
-        header, _, b64_payload = value.partition(",")
-        mime_hint = header[len("data:"):].split(";")[0].strip().lower()
+        _, _, b64_payload = value.partition(",")
         try:
             raw = base64.b64decode(b64_payload)
         except ValueError:
@@ -1887,23 +1826,17 @@ async def _openai_upload_from_uri(
         if download.status_code != 200 or not download.content:
             return None
         raw = download.content
-        mime_hint = (download.headers.get("content-type") or "").split(";")[0].strip().lower()
     else:
-        local = _openai_local_path(value)
-        if local is None:
+        local = Path(value).expanduser()
+        if not local.is_file():
             return None
         try:
             raw = local.read_bytes()
         except OSError:
             return None
-        mime_hint = (mimetypes.guess_type(str(local))[0] or "").lower()
     if not raw:
         return None
     ext = _image_extension(raw)
-    if ext == "jpg" and "png" in mime_hint:
-        ext = "png"
-    elif ext == "jpg" and "webp" in mime_hint:
-        ext = "webp"
     return (f"reference_{index}.{ext}", raw, _MIME_BY_EXT[ext])
 
 
@@ -1912,7 +1845,12 @@ async def _openai_generate_image(
 ) -> str:
     base = target.api_base.strip().rstrip("/")
     headers = {"Authorization": f"Bearer {target.api_key}", "Accept": "application/json"}
-    resolved_size = _openai_image_size(target.model, options.size, aspect_ratio)
+    resolved_size = _openai_image_size(options.size)
+    prompt_text = (
+        prompt
+        if resolved_size and resolved_size != "auto"
+        else (f"{prompt}\n\n(Aspect ratio: {aspect_ratio})" if aspect_ratio else prompt)
+    )
     refs = list(options.reference_image_uris[:_OPENAI_MAX_REFERENCE_IMAGES])
     try:
         async with httpx.AsyncClient(timeout=_OPENAI_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
@@ -1925,25 +1863,27 @@ async def _openai_generate_image(
                 if not uploads:
                     return "[ERROR]: OpenAI image edit failed: reference images were provided but none could be read."
                 field_name = "image" if len(uploads) == 1 else "image[]"
-                form_data: dict[str, str] = {"model": target.model, "prompt": prompt, "n": "1"}
+                form_data: dict[str, str] = {"model": target.model, "prompt": prompt_text, "n": "1"}
                 if resolved_size:
                     form_data["size"] = resolved_size
                 files = [(field_name, upload) for upload in uploads]
                 logger.info(
                     "[generate_visual] OpenAI edit model=%s size=%s refs=%d",
-                    target.model, resolved_size, len(uploads),
+                    target.model, resolved_size or "auto", len(uploads),
                 )
                 resp = await client.post(f"{base}/images/edits", headers=headers, data=form_data, files=files)
             else:
-                body: dict[str, Any] = {"model": target.model, "prompt": prompt, "n": 1}
+                body: dict[str, Any] = {"model": target.model, "prompt": prompt_text, "n": 1}
                 if resolved_size:
                     body["size"] = resolved_size
                 logger.info(
                     "[generate_visual] OpenAI create model=%s size=%s",
-                    target.model, resolved_size,
+                    target.model, resolved_size or "auto",
                 )
                 resp = await client.post(f"{base}/images/generations", headers=headers, json=body)
 
+            if resp.status_code != 200:
+                return f"[ERROR]: OpenAI image generation failed: {_openrouter_error_detail(resp)}"
             try:
                 payload = resp.json()
             except ValueError:
@@ -1951,8 +1891,8 @@ async def _openai_generate_image(
                     "[ERROR]: OpenAI image generation returned a non-JSON response: "
                     f"{resp.status_code} {resp.text[:300]}"
                 )
-            if resp.status_code != 200 or (isinstance(payload, dict) and payload.get("error")):
-                return f"[ERROR]: OpenAI image generation failed: {_openai_error_detail(resp, payload)}"
+            if isinstance(payload, dict) and payload.get("error"):
+                return f"[ERROR]: OpenAI image generation failed: {_openrouter_error_detail(resp)}"
 
             items = payload.get("data") if isinstance(payload, dict) else None
             if not isinstance(items, list) or not items:
