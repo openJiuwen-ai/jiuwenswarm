@@ -8,7 +8,7 @@
 | 编号 / slug | S_04 / node-contract |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（主战场：plan_node.py / json_utils.py / thinking_seam.py；executor.py 的回调绑定、LLM 与 ask_user 实现侧） |
 | 最近一次修订日期 | 2026-12-14 |
-| 关联 feature | [[F_02]]（`_needs_fallback` 标志检测 + 回调槽 12→11，后由 [[B_30]] 恢复横幅查询）；[[F_04]]（python_cmd 注入契约）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
+| 关联 feature | [[F_02]]（`_needs_fallback` 标志检测 + 回调槽 12→11，后由 [[B_31]] 恢复横幅查询）；[[F_04]]（python_cmd 注入契约）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
 
 > 代码定位约定：本文一律用"文件 + 方法名"定位；随附行号必然随代码演进漂移，以方法名为准。
 

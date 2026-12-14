@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |---|---|
-| 类型 / 编号 | bugfix / B_30 |
+| 类型 / 编号 | bugfix / B_31 |
 | 日期 | 2026-12-14 |
 | 关联规约 | S_02_skill-routing-and-registration.md、S_04_node-contract.md、S_12_model-disclosure-and-delivery.md |
 
