@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
+from openjiuwen.core.context_engine.processor.forked.compressor.support.util import INTERNAL_USER_PREFIXES
+from openjiuwen.core.foundation.llm import OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER, OPENJIUWEN_MESSAGE_ORIGIN_METADATA
 from openjiuwen.core.session import InteractiveInput
 from openjiuwen.harness.prompts import resolve_language
 from openjiuwen.harness.prompts.prompt_attachment_manager import (
@@ -708,7 +710,7 @@ def _is_user_message(message: Any) -> bool:
 
 
 def latest_external_user_envelope(messages: Any) -> dict[str, Any] | None:
-    """Read the latest ordinary external user turn without inspecting attachments."""
+    """Read the latest ordinary external user turn, skipping generated context."""
     if not isinstance(messages, (list, tuple)):
         return None
 
@@ -716,9 +718,14 @@ def latest_external_user_envelope(messages: Any) -> dict[str, Any] | None:
         if not _is_user_message(message):
             continue
         metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
-        if isinstance(metadata, Mapping) and metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        if metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
             continue
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        origin = metadata.get(OPENJIUWEN_MESSAGE_ORIGIN_METADATA)
+        if origin != OPENJIUWEN_MESSAGE_ORIGIN_EXTERNAL_USER and isinstance(content, str):
+            if content.lstrip().startswith(INTERNAL_USER_PREFIXES):
+                continue
         parsed = _read_user_envelope(content) if isinstance(content, str) else None
         return parsed[0] if parsed is not None else None
     return None
