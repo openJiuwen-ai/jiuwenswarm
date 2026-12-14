@@ -132,3 +132,100 @@ test('single-agent and ordinary web browser activity keep the original behavior'
     }
   }
 });
+
+test('browser tool activity updates in O(1) via store actions and resets when cleared', async () => {
+  useSessionStore.getState().ensureRuntime('live-browser');
+  useSessionStore.getState().setMode('live-browser', 'team');
+  useSubagentStore.setState({ runtimes: {} });
+  window.jiuwenDesktop = undefined;
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(Probe, { sessionId: 'live-browser' })));
+    assert.equal(container.textContent, 'false');
+
+    await act(async () => {
+      useSessionStore.getState().addTeamMemberExecutionEvent('live-browser', {
+        id: 'ev-bash',
+        member_id: 'worker-1',
+        kind: 'tool_call',
+        timestamp: 1_000,
+        title: 'bash',
+        tool_call_id: 'tc-1',
+        tool_name: 'bash',
+      });
+    });
+    assert.equal(container.textContent, 'false');
+    assert.equal(useSessionStore.getState().runtimes['live-browser'].teamMemberExecutionStore.hasBrowserToolEvent, false);
+
+    await act(async () => {
+      useSessionStore.getState().addTeamMemberExecutionEvent('live-browser', {
+        id: 'ev-browser',
+        member_id: 'worker-1',
+        kind: 'tool_call',
+        timestamp: 2_000,
+        title: 'browser_navigate',
+        tool_call_id: 'tc-2',
+        tool_name: 'browser_navigate',
+      });
+    });
+    assert.equal(container.textContent, 'true');
+    assert.equal(useSessionStore.getState().runtimes['live-browser'].teamMemberExecutionStore.hasBrowserToolEvent, true);
+
+    await act(async () => {
+      useSessionStore.getState().setTeamMemberExecutionEvents('live-browser', []);
+    });
+    assert.equal(container.textContent, 'false');
+    assert.equal(useSessionStore.getState().runtimes['live-browser'].teamMemberExecutionStore.hasBrowserToolEvent, false);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test('sessionStore retains >300 execution events without evicting older member tool calls and preserves unrelated member refs', () => {
+  const sessionId = 'no-truncation-session';
+  const storeApi = useSessionStore.getState();
+  storeApi.ensureRuntime(sessionId);
+
+  for (let i = 0; i < 5; i += 1) {
+    storeApi.addTeamMemberExecutionEvent(sessionId, {
+      id: `alice-call-${i}`,
+      member_id: 'alice',
+      kind: 'tool_call',
+      timestamp: 1_000 + i,
+      title: 'bash',
+      tool_call_id: `a-${i}`,
+      tool_name: 'bash',
+    });
+  }
+  const aliceSliceBefore =
+    useSessionStore.getState().runtimes[sessionId].teamMemberExecutionStore.eventsByMember.alice;
+
+  for (let i = 0; i < 320; i += 1) {
+    storeApi.addTeamMemberExecutionEvent(sessionId, {
+      id: `bob-call-${i}`,
+      member_id: 'bob',
+      kind: 'tool_call',
+      timestamp: 2_000 + i,
+      title: 'bash',
+      tool_call_id: `b-${i}`,
+      tool_name: 'bash',
+    });
+  }
+
+  const runtimeAfterLive = useSessionStore.getState().runtimes[sessionId];
+  assert.equal(runtimeAfterLive.teamMemberExecutionStore.eventsByMember.alice, aliceSliceBefore);
+  assert.equal(runtimeAfterLive.teamMemberExecutionStore.toolCountByMember.alice, 5);
+  assert.equal(runtimeAfterLive.teamMemberExecutionStore.toolCountByMember.bob, 320);
+  assert.equal(runtimeAfterLive.teamMemberExecutionEvents.length, 325);
+
+  // Batch restore via setTeamMemberExecutionEvents also preserves >300 events without truncation.
+  storeApi.setTeamMemberExecutionEvents(sessionId, runtimeAfterLive.teamMemberExecutionEvents);
+  const runtimeAfterRestore = useSessionStore.getState().runtimes[sessionId];
+  assert.equal(runtimeAfterRestore.teamMemberExecutionStore.toolCountByMember.alice, 5);
+  assert.equal(runtimeAfterRestore.teamMemberExecutionStore.toolCountByMember.bob, 320);
+  assert.equal(runtimeAfterRestore.teamMemberExecutionEvents.length, 325);
+});
