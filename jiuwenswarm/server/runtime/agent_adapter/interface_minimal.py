@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -47,6 +48,7 @@ from jiuwenswarm.agents.harness.minimal.prompt import (
 from jiuwenswarm.agents.harness.minimal.spec import (
     RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec, register_minimal_spec_providers,
 )
+from jiuwenswarm.agents.harness.minimal.skill_preparation import MinimalSkillPreparationRail
 from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
 from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
 from jiuwenswarm.common.model_catalog import ModelCatalog
@@ -117,12 +119,31 @@ class MinimalAdapter:
         self._config_cache: dict[str, Any] = {}
         self._overrides: dict[str, Any] = {}
         self._skill_manager: Any = None
+        self._skill_manager_factory: Any = None
+        self._skill_manager_lock = threading.Lock()
         self._permissions_changed_notifier: Any = None
         self._instance: Any = None
         self._model_selection_can_access: Any = None
 
     def set_skill_manager(self, manager: Any) -> None:
-        self._skill_manager = manager
+        with self._skill_manager_lock:
+            self._skill_manager = manager
+            self._skill_manager_factory = None
+
+    def set_skill_manager_factory(self, factory: Any) -> None:
+        """Defer catalogue initialization until a Skill is actually requested."""
+        with self._skill_manager_lock:
+            self._skill_manager_factory = factory
+
+    def _resolve_skill_manager(self) -> Any:
+        with self._skill_manager_lock:
+            if self._skill_manager is None and self._skill_manager_factory is not None:
+                self._skill_manager = self._skill_manager_factory()
+            return self._skill_manager
+
+    async def _prepare_skill_manager(self) -> None:
+        if self._skill_manager is None and self._skill_manager_factory is not None:
+            await asyncio.to_thread(self._resolve_skill_manager)
 
     def set_permissions_changed_notifier(self, notifier: Any) -> None:
         self._permissions_changed_notifier = notifier
@@ -269,12 +290,12 @@ class MinimalAdapter:
         return inject_session_into_selection(resolved, scope), identity
 
     def _affinity_config(self, model: Any) -> Any:
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _deep_agent_kv_cache_affinity_config
+        from jiuwenswarm.server.runtime.agent_adapter.model_context_config import _deep_agent_kv_cache_affinity_config
         return _deep_agent_kv_cache_affinity_config(self._config_cache, model)
 
     def _context_config(self, model: Any) -> Any:
         # These are shared configuration functions, not a Work adapter build.
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        from jiuwenswarm.server.runtime.agent_adapter.model_context_config import (
             _ContextEngineModelState, _deep_agent_context_engine_config_for_model,
         )
         config = _deep_agent_context_engine_config_for_model(
@@ -305,11 +326,12 @@ class MinimalAdapter:
         return ContextProcessorRail(processors=processors or None, preset=True)
 
     def _skills(self, **_kwargs: Any) -> list[Skill]:
-        if self._skill_manager is None:
+        manager = self._resolve_skill_manager()
+        if manager is None:
             return []
         skills = []
-        for name in self._skill_manager.list_enabled_skill_names():
-            meta = self._skill_manager.get_skill_meta(name)
+        for name in manager.list_enabled_skill_names():
+            meta = manager.get_skill_meta(name)
             if meta:
                 skills.append(Skill(name=name, description=meta.get("description") or "",
                                     directory=Path(meta["skill_dir"])))
@@ -332,6 +354,7 @@ class MinimalAdapter:
     async def _skill_attachment(self, selectors: list[str]) -> str:
         if not selectors:
             return ""
+        await self._prepare_skill_manager()
         if self._skill_manager is None:
             raise ValueError("Selected skills are unavailable")
         available = {skill.name for skill in await asyncio.to_thread(self._skills)}
@@ -422,12 +445,14 @@ class MinimalAdapter:
                 # Evaluation runs are unattended: no approval rails or
                 # permission gate; the stream rail keeps the queue object but
                 # never has to drain it.
-                rails = [attachments, self._compression_rail(),
+                rails = [attachments, MinimalSkillPreparationRail(self._prepare_skill_manager),
+                         self._compression_rail(),
                          JiuSwarmStreamEventRail(root_permission_queue=queue,
                                                  project_interruption_snapshots=True,
                                                  checkpoint_model_steps=False)]
             else:
-                rails = [attachments, self._compression_rail(),
+                rails = [attachments, MinimalSkillPreparationRail(self._prepare_skill_manager),
+                         self._compression_rail(),
                          RootPermissionQueueRail(queue),
                          RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
                          RootPermissionCompletionRail(queue),
