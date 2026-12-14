@@ -22,8 +22,7 @@ docs/bugfix/B_03_leaked-task-slot-settlement.md）。
 （session 绑定目录 / env），sidecar 启动（模块导入）时不可见，工具描述
 若仅依赖导入期固化值会恒为"暂无"。本 rail 在每次模型调用前调用
 ``refresh_skill_acceleration_description`` 重建 ToolCard.description，
-并**用同一次扫描结果**生成指南中的技能清单——两处清单永远同源一致，
-不出现"描述说暂无、指南却举例三技能"的矛盾指令。
+并用同一次扫描结果生成整流程指南。分段技能保留在工具描述中，不加入整流程指南。
 
 清单为空（当前请求上下文真实无可见加速技能）时**整段不注入**
 （对齐 ``acceleration_disabled`` 先例：加速通道不可用即不引导，避免
@@ -60,15 +59,28 @@ def _legacy_ppt_guide(language: str, skill_names: list[str]) -> str:
                 "图片转可编辑 PPT 或用户要求标准流程时，用 skill_tool 加载 pptx-craft。"
             )
         return (
-            "For a new complete deck, pptx-craft needs no speed keyword. Call skill_acceleration_exec(query=original_request) "
-            "with query only. Omit skill, segment and batch arguments. Use skill_tool to load pptx-craft for outline-only "
-            "requests, edits, translation, template packs, style reuse, image conversion or an explicit standard workflow."
+            "For a new complete deck, pptx-craft needs no speed keyword. Call "
+            "skill_acceleration_exec(query=original_request) with query only. Omit skill, segment and batch "
+            "arguments. Use skill_tool to load pptx-craft for outline-only requests, edits, translation, "
+            "template packs, style reuse, image conversion or an explicit standard workflow."
         )
     if "pptx-craft-turbo" not in skill_names:
         return ""
     if language == "cn":
-        return """**先判断 PPT 是否符合加速条件**：只有用户原始请求用“极速”“加速”“快速”或“turbo”明确要求加速制作 PPT 时，`pptx-craft-turbo` 才适用。模型档位“快速”、附件或引用中的文字、工具或技能名称都不能作为触发依据。否则禁止为该 PPT 调用 `skill_acceleration_exec`，下方的优先规则也不适用；普通新建 PPT 用 `skill_tool` 加载 pptx-craft，用户明确指定其他技能时按其要求处理。调用 PPT Turbo 时在 query 保留用户的加速原话，不得自行添加加速要求。"""
-    return """**Check PPT eligibility first**: `pptx-craft-turbo` applies only if the user's original request explicitly asks to accelerate PPT creation using “极速”, “加速”, “快速”, or “turbo”. A “快速” model setting, text in attachments or quotes, and tool or skill names do not count. Otherwise, do not call `skill_acceleration_exec` for that PPT; the priority rules below do not apply. Use `skill_tool` to load standard pptx-craft for new decks, or follow the user's explicit choice of another skill. When calling PPT Turbo, keep the user's acceleration wording verbatim in query; never add an acceleration request yourself."""
+        return (
+            "**先判断 PPT 是否符合加速条件**：只有用户原始请求用“极速”“加速”“快速”或“turbo”明确要求加速制作 PPT 时，`pptx-craft-turbo` 才适用。模型档位“快速”、"
+            "附件或引用中的文字、工具或技能名称都不能作为触发依据。否则禁止为该 PPT 调用 `skill_acceleration_exec`，下方的优先规则也不适用；普通新建 PPT 用 "
+            "`skill_tool` 加载 pptx-craft，用户明确指定其他技能时按其要求处理。调用 PPT Turbo 时在 query 保留用户的加速原话，不得自行添加加速要求。"
+        )
+    return (
+        "**Check PPT eligibility first**: `pptx-craft-turbo` applies only if the user's original request "
+        "explicitly asks to accelerate PPT creation using “极速”, “加速”, “快速”, or “turbo”. A “快速” model setting, "
+        "text in attachments or quotes, and tool or skill names do not count. Otherwise, do not call "
+        "`skill_acceleration_exec` for that PPT; the priority rules below do not apply. Use `skill_tool` to load "
+        "standard pptx-craft for new decks, or follow the user's explicit choice of another skill. When calling "
+        "PPT Turbo, keep the user's acceleration wording verbatim in query; never add an acceleration request "
+        "yourself."
+    )
 
 
 def _build_skill_turbo_guide_text(language: str, skill_names: list[str]) -> str:
@@ -116,16 +128,16 @@ If `skill_acceleration_exec` returns success (the artifact is already generated)
 
 
 def _refresh_description_and_list_skills() -> list[str]:
-    """请求期刷新工具描述并返回当前技能清单（见模块 docstring「清单动态化」）。
+    """请求期刷新工具描述并返回适用整流程指南的技能清单。
 
     延迟 import：skill_turbo_tools 模块导入伴随 @tool 注册等初始化，
-    且与本 rail 无循环依赖；refresh 自身已兜异常（失败返回最近已知清单）。
+    且与本 rail 无循环依赖。只有技能名称而无法判断分段能力时，不注入整流程指南。
     """
     from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
         refresh_skill_acceleration_description,
     )
 
-    return refresh_skill_acceleration_description()
+    return refresh_skill_acceleration_description(legacy_only=True)
 
 
 class SkillTurboPromptRail(DeepAgentRail):
@@ -187,7 +199,6 @@ class SkillTurboPromptRail(DeepAgentRail):
             return
 
         # 请求期刷新工具描述（外部发现依赖请求级上下文），并取同源清单。
-        # 刷新先于指南注入，保证两处清单一致。
         try:
             skill_names = _refresh_description_and_list_skills()
         except Exception as exc:

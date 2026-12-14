@@ -92,6 +92,16 @@ async def test_legacy_ppt_rejects_segment_without_starting_full_deck(segment, le
     assert not invoke_segment.instances[0].artifact_holder
 
 
+@pytest.mark.parametrize('metadata', [{'language': 'en'}, {'preferred_language': 'en-US'}])
+async def test_legacy_ppt_segment_hint_in_english(legacy_ppt, invoke_segment, monkeypatch, metadata):
+    monkeypatch.setattr(tools, 'get_current_request_metadata', lambda: metadata)
+    result = await invoke_segment.invoke({'query': 'Outline only', 'skill': 'pptx-craft', 'accelerator': 'outline'})
+    assert result['status'] == 'invalid_args'
+    assert result['error_code'] == 'unsupported_accelerator'
+    assert 'query only' in result['error'] and 'skill_tool' in result['error']
+    assert not invoke_segment.instances[0].artifact_holder
+
+
 async def test_actual_tool_schema_and_intermediate_result(segment, invoke_segment):
     schema = tools.skill_turbo.card.input_params
     assert set(schema['properties']) == {'query', 'fresh_start', 'skill', 'accelerator', 'params', 'accelerators', 'auto_batch'}

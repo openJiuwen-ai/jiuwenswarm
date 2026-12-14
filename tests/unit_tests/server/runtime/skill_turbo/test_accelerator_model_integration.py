@@ -120,7 +120,8 @@ async def test_legacy_ppt_uses_query_only_alongside_other_segments(disclosure, r
     rail.init(host)
     ctx = SimpleNamespace(agent=host, session=object(), inputs=ModelCallInputs(tools=[card]))
     await rail.before_model_call(ctx)
-    for text in (ctx.inputs.tools[0].description, host.system_prompt_builder.get_section('skill_turbo_guide').render(language)):
+    guide = host.system_prompt_builder.get_section('skill_turbo_guide').render(language)
+    for text in (ctx.inputs.tools[0].description, guide):
         assert 'skill_acceleration_exec(query=' in text and 'pptx-craft' in text
         assert 'pptx-craft-turbo' not in text
         assert 'prep→outline' not in text and '"skill":"pptx-craft"' not in text
