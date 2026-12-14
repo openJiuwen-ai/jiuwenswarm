@@ -275,6 +275,7 @@ class GroupMessageTool(GroupSendMessageTool):
                 raise GroupError("CONFLICT", "private team owns result publication")
             result = await store.finish(
                 inputs["execution_id"], self.backend, inputs.get("content"), inputs.get("attachments", []),
+                expected_control_epoch=record.get("control_epoch", 0),
             )
             return ToolOutput(success=True, data=result)
         except (ValueError, OSError) as exc:
@@ -666,6 +667,8 @@ class GroupTaskPolicyRail(DeepAgentRail):
                 except ValueError:
                     arguments = None
             if isinstance(arguments, dict) and arguments.get("execution_id") == active["execution_id"]:
+                if active.get("control_epoch", 0) != ctx.extra.get(_CONTROL_EPOCH, 0):
+                    _reject_tool(ctx, "This execution has moved to another round. Do not publish the previous result.")
                 return
         if active.get("presentation", "card") != "card":
             return

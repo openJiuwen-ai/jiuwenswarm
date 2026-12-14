@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from weakref import WeakValueDictionary
 
 from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.tools.team import TeamBackend
@@ -18,7 +19,7 @@ STOPPABLE_STATUSES = frozenset({"pending", "queued", "running", "planning", "in_
 RESUMABLE_STATUSES = frozenset({"paused", "stopped"})
 RETRYABLE_STATUSES = frozenset({"failed", "timed_out", "interrupted"})
 
-_CONTROL_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_CONTROL_LOCKS: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 _PENDING_STOP_TASKS: dict[str, asyncio.Task] = {}
 _STOP_RPC_WAIT_SECONDS = 10.0
 
@@ -99,18 +100,17 @@ async def _ensure_private_worker_running(
         )
 
     worker = _execution_workers.get(execution_id)
-    if worker is not None and not worker.done():
-        if not reopening:
-            return updated, False
-        # A previous worker from a paused/failed epoch may still be winding down;
-        # wait briefly so the new worker cleanly owns the session.
-        await asyncio.wait({worker}, timeout=5.0)
+    if not reopening and worker is not None and not worker.done():
+        return updated, False
 
     tool = _private_run_tools.get(execution_id)
     child_session = updated.get("team_session_id")
     if tool is not None and child_session:
         manager = get_team_manager(group["channel_id"])
+        # Wait in the scheduled worker, outside the adjustment lock needed by queued runs.
         previous = _session_tails.get(child_session)
+        if previous is None or previous.done():
+            previous = manager.get_stream_task(child_session)
         after = previous if previous is not None and not previous.done() else None
         tool.schedule_background_run(updated, manager, after=after, query=restart_query)
         return updated, True
@@ -232,7 +232,6 @@ async def _start_team_stop(
 
     child_session = record.get("team_session_id")
     team_id = record.get("team_id")
-    previous_phase = str(record.get("phase") or "executing")
 
     # Broadcast 'pausing' + bump control_epoch BEFORE pausing the team stream so the
     # UI shows "Stopping..." (not a premature disabled "Resume") and the exiting
@@ -260,10 +259,13 @@ async def _start_team_stop(
                 async with group_lock(f"group-adjust-{lock_key}"):
                     cur = store.get(execution_id)
                     if int(cur.get("control_epoch") or 0) == stop_epoch and cur.get("status") == "pausing":
+                        # The previous worker can no longer publish. Let the user retry
+                        # explicitly instead of leaving a running card without an owner.
                         await store.reopen(
                             execution_id,
-                            status=status,
-                            phase=previous_phase,
+                            expected_status="pausing",
+                            status="interrupted",
+                            phase="interrupted",
                             clear_error=False,
                             restore_paused_subtasks=True,
                         )
@@ -281,7 +283,10 @@ async def _start_team_stop(
             async with group_lock(f"group-adjust-{lock_key}"):
                 cur = store.get(execution_id)
                 if int(cur.get("control_epoch") or 0) == stop_epoch and cur.get("status") == "pausing":
-                    return await store.update(execution_id, status="paused", phase="paused")
+                    return await store.update(
+                        execution_id, expected_status="pausing", expected_control_epoch=stop_epoch,
+                        status="paused", phase="paused",
+                    )
                 return cur
 
     stop_task = asyncio.create_task(_finish_team_stop(), name=f"group-stop-{execution_id}")

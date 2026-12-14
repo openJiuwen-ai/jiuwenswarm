@@ -395,6 +395,7 @@ generated: true
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_2247_policy-flags-per-message](jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
 | [B_20261214_1948_single-expert-pause-resume](jiuwenswarm/agents/swarm/B_20261214_1948_single-expert-pause-resume.md) | B | 单专家暂停后旧回合将群聊任务卡改为中断 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
+| [B_20261214_2013_expert-team-pause-publication](jiuwenswarm/agents/swarm/B_20261214_2013_expert-team-pause-publication.md) | B | 专家团暂停时进度回复误作最终交付 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-channels-desktop"></a>
 
@@ -1167,6 +1168,7 @@ generated: true
 | [B_20261209_0947_revert-action-text-in-page-language](jiuwenswarm/server/runtime/B_20261209_0947_revert-action-text-in-page-language.md) | B | 中文页面的撤销单和结果里动作说明、结果消息仍是英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261209_1031_revert-reason-list](jiuwenswarm/server/runtime/B_20261209_1031_revert-reason-list.md) | B | 中文页面里含分号的撤销原因仍显示英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261214_1948_single-expert-pause-resume](jiuwenswarm/agents/swarm/B_20261214_1948_single-expert-pause-resume.md) | B | 单专家暂停后旧回合将群聊任务卡改为中断 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
+| [B_20261214_2013_expert-team-pause-publication](jiuwenswarm/agents/swarm/B_20261214_2013_expert-team-pause-publication.md) | B | 专家团暂停时进度回复误作最终交付 | weichenhao | D-20261208-0953-swarmchat-subtask-control（非本仓或待定位） |
 | [B_20261215_1436_agent-group-connector-install](jiuwenswarm/server/runtime/B_20261215_1436_agent-group-connector-install.md) | B | 专家团成员缺少连接器时导入仍显示已安装 | weichenhao | 无独立 D：依据 GitCode 8164 号工单修复既有导入与安装流程。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>

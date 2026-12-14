@@ -303,7 +303,9 @@ def track_leader_reply(chunk, reply: list[str]) -> None:
 
 
 async def cancel_waiting_runs(execution_ids) -> None:
-    """Cancel runs still waiting for their private session, before a group is deleted."""
+    """Release restart handles and cancel queued runs when removing a member or group."""
+    for execution_id in execution_ids:
+        _private_run_tools.pop(execution_id, None)
     workers = [
         _execution_workers[execution_id] for execution_id in execution_ids
         if execution_id in _waiting_runs and execution_id in _execution_workers
@@ -713,10 +715,6 @@ class RunTeam(_GroupTool):
                     return ToolOutput(success=False, error="run_id was already used for a different task")
                 if execution.get("run_key") and execution.get("previous_execution_id") != previous_id:
                     return ToolOutput(success=False, error="run_id was used with another continuation")
-                if execution["status"] in TERMINAL:
-                    if execution["status"] == "completed":
-                        return ToolOutput(success=True, data=execution)
-                    return ToolOutput(success=False, error="execution ended; use a new run_id")
                 team_key = execution.get("private_team_key") or key
                 if previous is not None:
                     team_key = previous.get("private_team_key") or previous.get("run_key")
@@ -724,6 +722,16 @@ class RunTeam(_GroupTool):
                 from jiuwenswarm.server.runtime.group_service import group_lock
 
                 async with group_lock(f"group-adjust-{team_key}"):
+                    # Replaying the same run_id must not resume a stopped card.
+                    execution = store.get(execution["execution_id"])
+                    if execution["status"] in {"pausing", "paused"}:
+                        return ToolOutput(success=True, data={
+                            "execution_id": execution["execution_id"], "status": execution["status"],
+                        })
+                    if execution["status"] in TERMINAL:
+                        if execution["status"] == "completed":
+                            return ToolOutput(success=True, data=execution)
+                        return ToolOutput(success=False, error="execution ended; use a new run_id")
                     scheduled = _execution_workers.get(execution["execution_id"])
                     if scheduled is not None and not scheduled.done():
                         return ToolOutput(success=True, data={
@@ -990,7 +998,9 @@ class RunTeam(_GroupTool):
                     and int(current.get("control_epoch", 0) or 0) == my_epoch
                     and current.get("status") not in {"paused", "pausing"}
                 ):
-                    await store.update(execution["execution_id"], status="cancelled", phase="cancelled")
+                    await store.update(
+                        execution_id, expected_control_epoch=my_epoch, status="cancelled", phase="cancelled",
+                    )
             raise
         except Exception as exc:
             group = read_group(self.context.session_id)
@@ -1010,7 +1020,11 @@ class RunTeam(_GroupTool):
             logger.exception("Private group execution failed execution=%s", execution["execution_id"])
             if group is not None and group["status"] != "deleting":
                 if current is not None and current["phase"] != "publishing":
-                    await store.update(execution["execution_id"], status="failed", phase="failed")
+                    failed = await store.update(
+                        execution_id, expected_control_epoch=my_epoch, status="failed", phase="failed",
+                    )
+                    if failed["status"] != "failed":
+                        return
                     from jiuwenswarm.server.runtime.group_execution import post_member_error
 
                     error_msg_id = (
@@ -1025,15 +1039,20 @@ class RunTeam(_GroupTool):
             reset_session_id(session_token)
             if manager.get_stream_task(child_session) is current_task:
                 manager.pop_stream_task(child_session)
-            if _execution_workers.get(execution_id) is current_task:
-                del _execution_workers[execution_id]
             if _session_tails.get(child_session) is current_task:
                 del _session_tails[child_session]
-            _waiting_runs.discard(execution_id)
+            if _execution_workers.get(execution_id) is current_task:
+                del _execution_workers[execution_id]
+                _waiting_runs.discard(execution_id)
+                # Paused and retryable runs still need the original proxy to restart.
+                current = store.read().get(execution_id)
+                if current is None or current["status"] in {"completed", "cancelled"}:
+                    _private_run_tools.pop(execution_id, None)
 
     async def _run(self, key: str, task: str, *, execution=None, query: str | None = None):
         from openjiuwen.agent_teams.team_workspace.frontmatter import atomic_write
         from jiuwenswarm.agents.swarm.assembly import enrich_team_spec_for_swarm
+        from jiuwenswarm.server.runtime.group_execution import GroupExecutions
 
         conversation = await self.backend.group_conversation()
         runs_dir = group_runs_dir(self.backend.team_name)
@@ -1051,10 +1070,25 @@ class RunTeam(_GroupTool):
         def save():
             atomic_write(state_path, json.dumps(state, ensure_ascii=False))
 
+        team_key = execution.get("private_team_key", key) if execution is not None else key
+        if execution is not None:
+            store = GroupExecutions(self.context.session_id)
+            execution_id = execution["execution_id"]
+            epoch = execution.get("control_epoch", 0)
+            # A result saved just before a pause may never have reached the group.
+            if state.get("status") == "completed" and state.get("control_epoch", 0) != epoch:
+                state.pop("result", None)
+                state.pop("attachments", None)
+
+        def control_changed() -> bool:
+            if execution is None:
+                return False
+            current = store.get(execution_id)
+            return current["status"] in {"pausing", "paused"} or current.get("control_epoch", 0) != epoch
+
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
             _sync_child_model_config(child, self.backend)
-            team_key = execution.get("private_team_key", key) if execution is not None else key
             child.team_name = f"group-expert-{team_key[:24]}"
             child_session = f"group-run-{team_key[:32]}"
             child.external_transport = None
@@ -1113,12 +1147,21 @@ class RunTeam(_GroupTool):
                 leader_agent.rails = [*(leader_agent.rails or []), RailSpec(
                     type=PRIVATE_TASK_POLICY, params={"key": team_key},
                 )]
+                await store.update(
+                    execution_id, expected_control_epoch=epoch, status="running", phase="executing",
+                    team_id=child.team_name,
+                )
+                if control_changed():
+                    return ToolOutput(success=True, data={"execution_id": execution_id, "paused": True})
+            # A resume shares the original board and output window. A continuation
+            # has a separate ticket, even when it reuses the same private session.
+            started_at = state.setdefault("started_at", time.time())
             _private_runs[team_key] = {
                 "member_name": self.backend.member_name,
                 "execution_id": execution["execution_id"] if execution is not None else None,
                 "group_id": self.context.session_id if execution is not None else None,
                 "outputs_dir": getattr(child.build_context, "team_outputs_dir", None),
-                "started_at": time.time(),
+                "started_at": started_at,
             }
             child.leader = child.leader.model_copy(
                 update={
@@ -1134,12 +1177,6 @@ class RunTeam(_GroupTool):
                 status="running",
             )
             save()
-            if execution is not None:
-                from jiuwenswarm.server.runtime.group_execution import GroupExecutions
-
-                await GroupExecutions(self.context.session_id).update(
-                    execution["execution_id"], status="running", phase="executing", team_id=child.team_name,
-                )
             future = asyncio.get_running_loop().create_future()
             _results[team_key] = future
 
@@ -1178,12 +1215,10 @@ class RunTeam(_GroupTool):
                         idle_since = None
                         idle_elapsed = 0.0
                         continue
-                    if execution is not None:
-                        rec = GroupExecutions(self.context.session_id).read().get(execution["execution_id"], {})
-                        if rec.get("status") == "paused":
-                            idle_since = None
-                            idle_elapsed = 0.0
-                            continue
+                    if control_changed():
+                        idle_since = None
+                        idle_elapsed = 0.0
+                        continue
                     # Activity may have resumed while the board read was awaiting I/O.
                     if idle_since is None:
                         continue
@@ -1222,16 +1257,12 @@ class RunTeam(_GroupTool):
                     )
                     if any(str(getattr(item, "status", "")) == "paused" for item in tasks):
                         return True
-                    if execution is not None:
-                        rec = GroupExecutions(self.context.session_id).read().get(execution["execution_id"], {})
-                        if rec.get("status") == "paused":
-                            return True
-                    return False
+                    return control_changed()
 
                 def settle_with_leader_reply() -> bool:
                     # A leader that answered in plain text has answered; its words are the result.
                     text = "".join(leader_reply).strip()
-                    if not text or future.done():
+                    if not text or future.done() or control_changed():
                         return False
                     # Some providers return this interruption sentinel as normal
                     # model text instead of a structured failure frame.
@@ -1248,7 +1279,7 @@ class RunTeam(_GroupTool):
                     nonlocal reminded
                     if reminded or execution is None:
                         return False
-                    record = GroupExecutions(self.context.session_id).get(execution["execution_id"])
+                    record = store.get(execution_id)
                     if record.get("presentation") != "card":
                         return False
                     reminded = True
@@ -1268,7 +1299,7 @@ class RunTeam(_GroupTool):
                         "starting", "running", "busy", "restarting",
                     }:
                         leave_idle()
-                    await GroupExecutions(self.context.session_id).task_event(execution["execution_id"], event)
+                    await store.task_event(execution_id, event)
 
                 async def watch_progress():
                     async for event in handler.events():
@@ -1351,19 +1382,9 @@ class RunTeam(_GroupTool):
                     await idle_watcher
                 if future not in done:
                     await worker
-                    if execution is not None:
-                        from jiuwenswarm.server.runtime.group_execution import GroupExecutions
-
-                        my_epoch = int(execution.get("control_epoch", 0) or 0)
-                        current = GroupExecutions(self.context.session_id).read().get(execution["execution_id"])
-                        if current is not None and (
-                            current.get("status") in {"paused", "pausing"}
-                            or int(current.get("control_epoch", 0) or 0) != my_epoch
-                        ):
-                            return ToolOutput(
-                                success=True,
-                                data={"execution_id": execution["execution_id"], "paused": True},
-                            )
+                if control_changed():
+                    return ToolOutput(success=True, data={"execution_id": execution_id, "paused": True})
+                if future not in done:
                     raise RuntimeError("expert team ended without submitting a result")
                 submission = future.result()
                 if isinstance(submission, dict):
@@ -1371,6 +1392,8 @@ class RunTeam(_GroupTool):
                 else:
                     state["result"] = submission
                 state["status"] = "completed"
+                if execution is not None:
+                    state["control_epoch"] = epoch
                 save()
             finally:
                 idle_watcher.cancel()
@@ -1390,10 +1413,9 @@ class RunTeam(_GroupTool):
                         state["status"] = "interrupted"
                         save()
         if execution is not None:
-            from jiuwenswarm.server.runtime.group_execution import GroupExecutions
-
-            record = await GroupExecutions(self.context.session_id).finish(
-                execution["execution_id"], self.backend, state["result"], state.get("attachments", []),
+            record = await store.finish(
+                execution_id, self.backend, state["result"], state.get("attachments", []),
+                expected_control_epoch=epoch,
             )
             state.update(status="delivered", message_id=record["message_id"])
             save()

@@ -19,6 +19,13 @@ from jiuwenswarm.server.runtime import group_files
 logger = logging.getLogger(__name__)
 TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "timed_out"})
 _IN_FLIGHT_SUBTASK_STATUSES = frozenset({"pending", "queued", "running", "planning", "in_progress", "in_review"})
+_PUBLICATION_BLOCKED = TERMINAL | {"paused", "pausing"}
+
+
+def _discard_staged_result(record: dict) -> None:
+    if record["phase"] == "publishing":
+        record.update(result=None, attachments=[])
+        record.pop("attachments_published_at", None)
 
 
 def _interrupt_active_subtasks(record: dict) -> None:
@@ -463,6 +470,8 @@ class GroupExecutions:
                 return copy.deepcopy(record)
             if all(record.get(key) == value for key, value in changes.items()):
                 return copy.deepcopy(record)
+            if changes.get("status") == "paused":
+                _discard_staged_result(record)
             if "attachments" in changes and record.get("attachments") != changes["attachments"]:
                 record["attachments_published_at"] = time.time()
             record.update(changes)
@@ -495,6 +504,8 @@ class GroupExecutions:
                 raise GroupError("CONFLICT", "completed execution cannot be modified")
             if expected_status is not None and record["status"] != expected_status:
                 raise GroupError("CONFLICT", f"cannot resume execution from status '{record['status']}'")
+            if pause_subtasks:
+                _discard_staged_result(record)
             record["status"] = status
             record["phase"] = phase
             if clear_error:
@@ -532,6 +543,8 @@ class GroupExecutions:
                     record["task_details"] = details
                 completed = sum(value == "completed" for value in tasks.values())
                 record["progress"] = {"completed": completed, "total": len(tasks)}
+            if status == "interrupted":
+                _interrupt_active_subtasks(record)
             record["control_epoch"] = int(record.get("control_epoch", 0) or 0) + 1
             record["revision"] = int(record.get("revision", 0) or 0) + 1
             record["updated_at"] = time.time()
@@ -562,11 +575,15 @@ class GroupExecutions:
                 phase=status,
             )
 
-    async def finish(self, execution_id: str, backend, result: str, attachments: list) -> dict:
+    async def finish(
+        self, execution_id: str, backend, result: str, attachments: list, *, expected_control_epoch: int | None = None,
+    ) -> dict:
         if not isinstance(result, str) or not result.strip():
             raise GroupError("BAD_REQUEST", "result must be nonempty")
         if not isinstance(attachments, list) or any(not isinstance(item, dict) for item in attachments):
             raise GroupError("BAD_REQUEST", "attachments must be JSON objects")
+        if expected_control_epoch is None:
+            expected_control_epoch = self.get(execution_id).get("control_epoch", 0)
         # Publication has a separate cross-process lock; state updates still use the group lock.
         lock_key = hashlib.sha256(json.dumps([self.group_id, execution_id]).encode()).hexdigest()
         async with group_lock(f"group-result-{lock_key}"):
@@ -577,17 +594,24 @@ class GroupExecutions:
                 if (record["result"], record["attachments"]) != (result, attachments):
                     raise GroupError("CONFLICT", "execution already has another result")
                 return record
-            if record["status"] in TERMINAL:
+            if record["status"] in _PUBLICATION_BLOCKED:
                 raise GroupError("CONFLICT", "execution is no longer active")
             if record["result"] is not None:
                 if (record["result"], record["attachments"]) != (result, attachments):
                     raise GroupError("CONFLICT", "execution already has another result")
-            await self.update(execution_id, phase="publishing", result=result, attachments=attachments)
+            await self.update(
+                execution_id, expected_status=record["status"], expected_control_epoch=expected_control_epoch,
+                phase="publishing", result=result, attachments=attachments,
+            )
             async with group_lock(self.group_id):
                 records = self.read()
                 record = records[execution_id]
-                if record["status"] in TERMINAL:
+                if record["status"] in _PUBLICATION_BLOCKED or record["phase"] != "publishing":
                     raise GroupError("CONFLICT", "execution is no longer active")
+                if record.get("control_epoch", 0) != expected_control_epoch:
+                    raise GroupError("CONFLICT", "execution control changed before publication")
+                if (record["result"], record["attachments"]) != (result, attachments):
+                    raise GroupError("CONFLICT", "execution result changed before publication")
                 group = read_group(self.group_id)
                 if group is None or group["status"] == "deleting":
                     raise GroupError("GROUP_BUSY", "group is unavailable")

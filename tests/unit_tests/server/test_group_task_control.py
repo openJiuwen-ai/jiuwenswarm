@@ -262,6 +262,77 @@ async def test_resumed_expert_can_be_cancelled_when_pause_emitted_no_cancellatio
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["pausing", "paused"])
+async def test_finish_without_epoch_rejects_paused_execution(single_expert, status):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    await run.store.reopen(eid, status=status, phase=status)
+    run.backend.append_group_message = AsyncMock()
+    with pytest.raises(gs.GroupError) as error:
+        await run.store.finish(eid, run.backend, "Partial", [])
+    assert error.value.code == "CONFLICT"
+    assert run.read()["status"] == status
+    assert run.read()["result"] is None
+    run.backend.append_group_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_finish_without_epoch_cannot_publish_across_stop_and_resume(single_expert, monkeypatch):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    run.backend.append_group_message = AsyncMock()
+
+    async def pause_during_publish(record, action):
+        if record["phase"] == "publishing":
+            await run.control("stop")
+            await run.control("resume")
+
+    monkeypatch.setattr(run.store, "publish", pause_during_publish)
+    with pytest.raises(gs.GroupError) as error:
+        await run.store.finish(eid, run.backend, "Partial", [{"name": "draft"}])
+    assert error.value.code == "CONFLICT"
+    assert run.read()["status"] == "running"
+    assert run.read()["result"] is None
+    assert run.read()["attachments"] == []
+    run.backend.append_group_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_pause_restores_staged_publication(single_expert, monkeypatch):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    run.backend.pause_member.return_value = MemberOpResult.fail("pause rejected")
+    run.backend.append_group_message = AsyncMock(return_value=SimpleNamespace(message=SimpleNamespace(message_id="ok")))
+
+    async def reject_during_publish(record, action):
+        if record["phase"] == "publishing":
+            with pytest.raises(gs.GroupError, match="pause rejected"):
+                await run.control("stop")
+
+    monkeypatch.setattr(run.store, "publish", reject_during_publish)
+    await run.store.finish(eid, run.backend, "Final", [{"name": "report"}])
+    assert run.read()["status"] == "completed"
+    assert run.read()["result"] == "Final"
+    assert run.read()["attachments"] == [{"name": "report"}]
+    run.backend.append_group_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_old_single_expert_turn_cannot_deliver_after_resume(single_expert):
+    run = single_expert
+    eid = run.read()["execution_id"]
+    await run.control("stop")
+    await run.control("resume")
+    run.ctx.inputs = SimpleNamespace(
+        tool_name="group_send_message", tool_call=SimpleNamespace(id="late", arguments={"execution_id": eid}),
+    )
+    await run.rail.before_tool_call(run.ctx)
+    assert run.ctx.extra["_skip_tool"]
+    assert "another round" in run.ctx.inputs.tool_result["error"]
+    assert run.read()["status"] == "running"
+
+
+@pytest.mark.asyncio
 async def test_resumed_expert_still_requires_a_result(single_expert):
     run = single_expert
     await run.control("stop")

@@ -944,9 +944,13 @@ class GroupService:
             from jiuwenswarm.server.runtime.group_execution import GroupExecutions
             from jiuwenswarm.server.runtime.group_questions import GroupQuestions
 
-            cancelled_executions = await GroupExecutions(group_id).cancel_for_member(member_name)
+            executions = GroupExecutions(group_id)
+            cancelled_executions = await executions.cancel_for_member(member_name)
+            # Failed runs also retain a restart handle until the member leaves.
+            await cancel_waiting_runs([
+                eid for eid, record in executions.read().items() if record.get("member_name") == member_name
+            ])
             if cancelled_executions:
-                await cancel_waiting_runs([item["execution_id"] for item in cancelled_executions])
                 for execution in cancelled_executions:
                     child_session = execution.get("team_session_id")
                     if child_session:
