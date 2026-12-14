@@ -999,6 +999,7 @@ generated: true
 | [F_20261209_1537_design-dead-code-cleanup](features/F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
 | [B_20261210_1507_compose-audio-edges](bugfix/jiuwenswarm/server/runtime/designer/B_20261210_1507_compose-audio-edges.md) | B | 修复断开音乐连线后成片仍混入 BGM | 一个不留意 | 无独立 D：用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。 |
 | [S_01_compose-audio-edges](specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md) | S | 成片音频输入的连边契约 | 一个不留意 | — |
+| [B_20261214_0918_designer-mention-scroll](bugfix/jiuwenswarm/channels/web/frontend/B_20261214_0918_designer-mention-scroll.md) | B | 设计模式使用方向键时保持高亮素材可见 | xiaoxd16 | 无独立 D：恢复现有键盘选择的可见性，沿用素材过滤、排序、数量上限和插入规则。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-designer-components"></a>
 
