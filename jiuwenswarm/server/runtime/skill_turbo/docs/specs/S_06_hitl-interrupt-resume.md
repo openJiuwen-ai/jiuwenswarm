@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_06 / hitl-interrupt-resume |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（executor.py、agent.py、plan_node.py、permission_bridge.py、resume_context.py、interactive_ask.py、hitl_dedup.py、rails/ask_user_rail.py、rails/permission_rail.py、skill_turbo_tools.py、context_binding.py、node_artifact_store.py）+ `agent_adapter/interface_deep.py`、`agent_adapter/interface.py` + `agents/harness/common/rails/stream_event_rail.py` + openjiuwen harness（`ToolInterruptHandler.handle_resume`） |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-15 |
 | 关联 feature | [[F_01]]（fresh 调用产物守卫）、[[F_02]]（resume 统一走 handle_resume + 发卡去重收口）；关联 bugfix [[B_01]]（duplicate 占位不追加停止提示 + 防重三件套测试补齐）、[[B_04]]（fresh 守卫后续交付物放行，第 9 ContextVar 通道） |
 
 ## 范围 / 边界
@@ -315,7 +315,7 @@ async def resume_stream(self, *, plan_code, inputs, request_id, channel_id,
 
 1. 前置：上一步 InteractiveInput 到达外层 ReactAgent；ToolInterruptionState 存在且非"未匹配 confirm 放弃"。
 2. `ReactAgent._handle_resume` → `ToolInterruptHandler.handle_resume(resume_ctx)`：作答以 `ctx.extra[RESUME_USER_INPUT_KEY]` 暴露给 rail 链；批内 allow keys 一并注入；**deepcopy 中断 tool_call 后重放**（`tools_to_execute` → `execute_tool_call` 重跑 `skill_acceleration_exec`）。
-3. `StreamEventRail.before_tool_call`：resume 场景（skill_acceleration_exec + RESUME_USER_INPUT_KEY 存在）**跳过重复 tool_call / tool_update emit**；随后 `bind_skill_turbo_context` 把 resume_answers 绑进 ContextVar（9 通道统一 bind / reset，见 [[S_09]]）。
+3. `StreamEventRail.before_tool_call` 按当前 `tool_call_id` 提取技能回答。外层审批回执保留给权限链，首次获批正常发射工具事件。仅技能交互恢复时跳过重复的 `tool_call` 和 `tool_update`，由 `bind_skill_turbo_context` 绑定回答（见 [[S_09]]）。
 4. `SkillTurboPermissionRail.before_tool_call`：结构化 ask_user resume **短路 return**（不重弹权限卡）——`_is_ask_user_resume` 命中条件：tool_name 为 `skill_acceleration_exec` + extra 含 RESUME_USER_INPUT_KEY + 载荷为结构化 ask_user 形态（P2 协议化 dict `{"status","answers"}` 或裸 answers list；**ConfirmPayload 两形态不命中**，落回父类正常消费——外层权限中断 own the turn 的场景作答经父类权限 rail resolve）。权限在首次 `skill_acceleration_exec` 调用时已通过，重跑不二次审批。
 5. 工具体 `skill_turbo`：`get_skill_turbo_resume_answers()` 非 None → `_resolve_skill_turbo_resume_session_id`（metadata sid 优先，回退 parent session）→ 建 turbo_session + `set_skill_turbo_id`（对齐 `{card.id}__skill_turbo` 隔离键）→ `load_resume_ctx`（load 失败仅 warning，退化为 fresh `run_stream`）。
 6. **`resume_in_flight` 为 True → duplicate 提前返回**（"任务正在处理中，本次重复作答已忽略"占位——双击/网关重试作答不触发第二次 `resume_stream`，不弹错、不重跑；**裸 dict 返回且不携带 success 键**：不经 `_wrap_skill_turbo_result`（fresh 实例 artifact_holder 为空时 wrap 必然追加 NEUTRAL 停止提示"任务已结束…不要声称文件已发送"，与占位语义矛盾），且无 success 键使 `_infer_tool_result_error` 判 None → `chat.tool_result` 帧不带 success 字段，上层应用侧 `isSuccessfulPptTurboToolResult`（结构匹配 success===true）不会把占位帧误判成 PPT turbo 成功（[[B_01]]））；否则 `mark_resume_in_flight`（isolated 通道强制落盘）+ `_did_mark_in_flight` 局部标志。
@@ -410,7 +410,7 @@ P5 步 5 cancel 保留的 `node_artifacts` 需要消费方，否则"停止后继
 | 18 | **resume 时 interactive_ask 缺省** | 从 saved_inputs 恢复中断前引导模式（防 preview 类 ask_user 误判 skipped / 引导管线退化） | interactive_ask 单测；工具体 resume 分支调用 |
 | 19 | **非引导模式 + preview 类 ask_user** | 不中断不弹卡，直接 `{"status":"skipped"}` 沿用当前内容（`_should_skip_for_non_interactive`） | test_ask_user_rail_gates |
 | 20 | **user_input 形态不认识** | re-interrupt（重新中断等待）；确定性 tcid 相同 → 重问帧可能被 sidecar dedup 吞卡（注释警示） | test_ask_user_rail_gates（形态不认识 → re-interrupt 分支）；重问帧 dedup 吞卡为注释警示面，无单测 |
-| 21 | **resume 时 skill_acceleration_exec 重复工具事件** | RESUME_USER_INPUT_KEY 存在 → before_tool_call 跳过 tool_call / tool_update emit；首次调用仍 emit | test_hitl_resume_react |
+| 21 | **resume 时 skill_acceleration_exec 重复工具事件** | 仅当前调用有技能回答时跳过 tool_call / tool_update，首次获批仍发射 | test_hitl_resume_react |
 | 22 | **权限账本误吞 ask_user 应答** | ask_user continuation 不进 permission ledger；且不归一化 `#n` 后缀（防死锁）；非 ask_user source 被忽略 | test_hitl_resume_react |
 | 23 | **HITL 占位与上下文修复** | `_fix_incomplete_tool_context` 识别占位模板；STOP hint 优先于占位（防暂停被当完成） | test_hitl_resume_react |
 | 24 | **连续多卡**（同外层调用第 N 次中断） | `{id}#{n}` 序号区分；回传剥后缀还原；序号计数跨请求存续（adapter 实例） | test_hitl_resume_react |

@@ -26,6 +26,14 @@ _UNSET = object()
 _BIND_TOKENS_ATTR = "_jiuwenswarm_skill_turbo_bind_tokens"
 
 
+def skill_turbo_resume_answers(raw: Any, tool_call_id: str) -> Any:
+    """外层授权由权限链消费，技能只接收本次调用的交互回答。"""
+    user_inputs = getattr(raw, "user_inputs", None)
+    payload = user_inputs.get(tool_call_id) if isinstance(user_inputs, dict) and user_inputs else raw
+    approved = payload.get("approved") if isinstance(payload, dict) else getattr(payload, "approved", None)
+    return None if isinstance(approved, bool) else payload
+
+
 def _bind_tokens(ctx: Any) -> dict:
     """task-local token 存储（随 ctx 生命周期，不进共享 extra dict）。"""
     tokens = getattr(ctx, _BIND_TOKENS_ATTR, None)

@@ -68,7 +68,7 @@ def test_skill_turbo_message_renders_network_tools() -> None:
 
 def _resume_ctx(extra_value) -> SimpleNamespace:
     return SimpleNamespace(
-        inputs=SimpleNamespace(tool_name="skill_acceleration_exec"),
+        inputs=SimpleNamespace(tool_name="skill_acceleration_exec", tool_call=SimpleNamespace(id="call-1")),
         extra={RESUME_USER_INPUT_KEY: extra_value},
     )
 
@@ -96,6 +96,7 @@ def test_is_ask_user_resume_detects_raw_answers_list() -> None:
 def test_is_ask_user_resume_rejects_permission_confirm_payload() -> None:
     """权限审批 ConfirmPayload 不得误判为 ask_user resume（走父类正常消费）。"""
     interactive = InteractiveInput()
+    interactive.update("other", {"status": "answered", "answers": []})
     interactive.update(
         "call-1", {"approved": True, "auto_confirm": False, "feedback": ""}
     )
