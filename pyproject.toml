@@ -183,6 +183,7 @@ jiuwenswarm-init = "jiuwenswarm.init_workspace:main"
 jiuwenswarm-desktop = "jiuwenswarm.channels.desktop.desktop_app:main"
 jiuwenswarm-acp = "jiuwenswarm.acp.provider:main"
 jiuwenswarm-acp-chat = "jiuwenswarm.acp.cli:main"
+jiuwenswarm-secrets = "jiuwenswarm.common.security.security_gateway:main"
 
 [tool.setuptools]
 # 入口脚本现在是 jiuwenswarm 包内的一部分，不需要 py-modules

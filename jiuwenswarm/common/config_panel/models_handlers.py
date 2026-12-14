@@ -46,6 +46,11 @@ from jiuwenswarm.common.config import (
     update_default_models_in_config,
 )
 from jiuwenswarm.common.credentials.resolver import is_reference, resolve_credential_ref
+from jiuwenswarm.common.security.security_gateway import (
+    get_security_gateway_crypto_provider,
+    is_secret_reference,
+    record_id_for_model_api_key,
+)
 from jiuwenswarm.common.context_window import (
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     parse_positive_int,
@@ -490,11 +495,14 @@ def _merge_models_for_replace_all(
             # plaintext (would be encrypted, corrupting it) nor ciphertext.
             # Unchanged → keep raw (placeholder/ciphertext/reference);
             # changed → encrypt new plaintext value.
-            if is_reference(str(item["api_key"] or "")):
+            if is_reference(str(item["api_key"] or "")) or is_secret_reference(item["api_key"]):
                 new_mcc["api_key"] = item["api_key"]
             elif item.get("api_key_provided", True) and not _values_match(item["api_key"], resolved_mcc.get("api_key")):
-                new_mcc["api_key"] = (
-                    crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"]
+                new_mcc["api_key"] = _encrypt_model_api_key(
+                    crypto,
+                    item["api_key"],
+                    str(model_id or ""),
+                    str(item.get("api_base") or new_mcc.get("api_base") or ""),
                 )
         else:
             # New entry — frontend payload is the source of truth.
@@ -504,7 +512,13 @@ def _merge_models_for_replace_all(
                     "api_key": (
                         item["api_key"]
                         if is_reference(str(item["api_key"] or ""))
-                        else (crypto.encrypt(item["api_key"]) if (item["api_key"] and crypto) else item["api_key"])
+                        or is_secret_reference(item["api_key"])
+                        else _encrypt_model_api_key(
+                            crypto,
+                            item["api_key"],
+                            str(model_id or ""),
+                            str(item.get("api_base") or ""),
+                        )
                     ),
                     "model_name": item["model_name"],
                     "client_provider": item["model_provider"],
@@ -588,17 +602,39 @@ merge_models_for_replace_all = _merge_models_for_replace_all  # noqa: F401 — �
 
 
 def _get_crypto_provider() -> Any:
-    """经 common 钩子取 crypto provider（未注册/未就绪返回 None）。
+    """Return the model api_key provider.
 
-    gateway 进程由 ``extensions.registry`` 在 create_instance 时安装桥接；
-    AgentServer 进程无 crypto 扩展时 api_key 以明文落库（与原实现一致）。
+    A security-gateway-backed provider wins when the feature is enabled; the
+    legacy extension bridge is used otherwise.  Tests replace this function
+    directly, so the fallback chain stays local to production wiring.
     """
     try:
+        provider = get_security_gateway_crypto_provider()
+        if provider is not None:
+            return provider
         from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 
         return get_crypto_provider()
     except Exception:  # noqa: BLE001
         return None
+
+
+def _encrypt_model_api_key(
+    crypto: Any, value: str, model_id: str = "", api_base: str = ""
+) -> str:
+    """Encrypt one model api_key, preserving the stable vault record id."""
+    if crypto is None or not value:
+        return value
+    if getattr(crypto, "supports_record_ids", False) and model_id:
+        resolved_api_base = resolve_env_vars(str(api_base or "")) if api_base else ""
+        return crypto.encrypt(
+            value,
+            record_id=record_id_for_model_api_key(model_id),
+            model_id=model_id,
+            api_base=str(resolved_api_base or ""),
+            field_path="models.defaults.model_client_config.api_key",
+        )
+    return crypto.encrypt(value)
 
 
 def build_models_defaults_from_frontend(raw_models: Any) -> list[dict[str, Any]]:
