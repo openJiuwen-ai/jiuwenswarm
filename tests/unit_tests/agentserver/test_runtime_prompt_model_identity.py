@@ -56,11 +56,22 @@ async def _render(rail, manager, agent):
     [
         (
             "cn",
-            ("直接输出本次提醒正文", "不要调用 ask_user", "如果描述还包含其他独立动作，继续完成这些动作"),
+            (
+                "直接输出本次提醒正文",
+                "定时任务执行期间无法创建新的定时任务",
+                "不要调用 ask_user",
+                "也不要尝试通过其他工具创建",
+                "如果描述还包含其他独立动作，继续完成这些动作",
+            ),
         ),
         (
             "en",
-            ("send the reminder text for this occurrence", "do not call ask_user", "Continue with any other independent actions"),
+            (
+                "send the reminder text for this occurrence",
+                "A scheduled task cannot create another scheduled task during its run",
+                "do not call ask_user or try to create it with other tools",
+                "Continue with any other independent actions",
+            ),
         ),
     ],
 )
