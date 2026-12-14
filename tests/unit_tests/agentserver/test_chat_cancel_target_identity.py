@@ -436,6 +436,7 @@ async def test_stale_cancel_leaves_current_execution_running(monkeypatch):
         assert payload["event_type"] == "chat.interrupt_result"
         assert payload["success"] is False
         assert payload["code"] == "TARGET_NOT_RUNNING"
+        assert parse_agent_server_wire_unary(ctx.sink.send_wire.await_args.args[0]).ok is False
     finally:
         task_b.cancel()
         await asyncio.gather(task_b, return_exceptions=True)

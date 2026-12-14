@@ -878,6 +878,25 @@ async def _handle_unary(
         reset_incoming_request(binding)
 
 
+async def _reject_pending_cancel(ctx: RequestContext, request: AgentRequest) -> bool:
+    if request.req_method not in (ReqMethod.CHAT_SEND, ReqMethod.CHAT_RESUME):
+        return False
+
+    from jiuwenswarm.common.cleanup_retry import cleanup_guidance
+    from jiuwenswarm.server.handlers.chat import pending_cancel_age
+
+    sid = request.session_id or "default"
+    age = pending_cancel_age(ctx.services, sid)
+    if age is None:
+        return False
+    logger.warning("Chat blocked during cancellation: session=%s pending_s=%.2f", sid, age)
+    await ctx.sink.send_error(
+        request.request_id, code="CANCEL_CLEANUP_PENDING", channel_id=request.channel_id or "default",
+        message=cleanup_guidance(age, "Previous execution is still stopping; wait for cleanup before retrying"),
+    )
+    return True
+
+
 async def _handle_unary_impl(
     ctx: RequestContext, request: AgentRequest
 ) -> None:
@@ -890,6 +909,8 @@ async def _handle_unary_impl(
     )
 
     await ensure_interface_deep_and_checkpointer()
+    if await _reject_pending_cancel(ctx, request):
+        return
     channel_id = request.channel_id or "default"
 
     if _uses_tenant_pool(request):
@@ -1021,14 +1042,22 @@ async def _handle_stream_impl(
     ctx: RequestContext, request: AgentRequest
 ) -> None:
     """流式处理：调用 process_message_stream，逐条发送 E2AResponse 线 JSON。"""
+    # A previous cancellation may have exhausted its ACK wait while its stream
+    # is still unwinding. Keep the task registered and reject reuse until exit.
+    session_id = request.session_id or "default"
+
+    if await _reject_pending_cancel(ctx, request):
+        return
     # 兜底确保 checkpointer 就绪 (见 _handle_unary 同名注释)。
     from jiuwenswarm.server.agent_ws_server import (
         ensure_interface_deep_and_checkpointer,
     )
 
     await ensure_interface_deep_and_checkpointer()
+    # A cancel can arrive during initialization. Recheck before registration.
+    if await _reject_pending_cancel(ctx, request):
+        return
     channel_id = request.channel_id or "default"
-    session_id = request.session_id or "default"
     current_task = asyncio.current_task()
     stream_stop_event = asyncio.Event()
     if current_task is not None:

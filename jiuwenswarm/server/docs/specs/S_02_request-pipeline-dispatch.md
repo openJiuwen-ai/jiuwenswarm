@@ -282,3 +282,27 @@ adapter abort / `session_manager.cancel_session_task`）都是会话级的，因
 - [[S_01]] 提供子模块划分与启动链总览
 - [[S_03]] runtime/agent_manager 与默认路径 fallback 的 agent 装配链
 - [[S_04]] sandbox auto-start 条件链（agent_ws_server.start() 的最后一步）
+
+## 中断流任务的回执顺序补充
+
+2026-12-14 修订。chat.interrupt 对选中流发送取消后，原 adapter 中断返回，
+再有界等待 5 秒流收尾，然后发送回执；未退出返回 success=False、wire ok=False
+及 CANCEL_CLEANUP_PENDING。选中 Task 保留至自身退出，新流在初始化前拒绝复用
+同 session 正在取消的执行。部分取消仍限定目标，pause/resume 不取消流。业务
+拒绝也回 wire ok=False 兼容既有 Relay。5 秒不代表整条取消路径总上限。
+详见 ../bugfix/B_19_cancel-ack-after-stream-settlement.md。
+
+断连延迟清理期间和已登记流取消期间，流式及非流式 chat.send、chat.resume 均拒绝复用，放行无状态查询，
+记录会话及等待时间。未确认回执保留 original_code、original_message（如有）。
+非流式请求本身不登记为流。未退出的任务不按时间放行。
+
+团队内部中断响应的 ok 表示请求已处理，停止结果由 payload.success 表达。
+仅在 chat.interrupt 分发出口将 cancel / supplement 的业务拒绝映射为 wire ok=False，
+包括目标过期的提前返回分支。pause / resume 保留原响应语义。
+
+首次取消后 30 秒仍在执行的流会收到一次补充取消。后续显式取消可再次投递，
+间隔至少 30 秒。即使流调用 uncancel，仍按原任务登记保护，直至真实退出。
+断连时通过最后一个目标流的退出回调启动运行态清理，清理本身有 30 秒协作式期限。
+无状态查询不受影响。若任务持续吞掉取消，同会话聊天仍会被拒绝，避免并发写入。
+
+同一登记表和会话的重复断连合并未退出的流，并持有登记表引用直到清理结束。超过 5 分钟时仍返回原错误码，提示联系运维。运维确认旧执行已隔离后可按单任务解除保护，操作见 common/docs/bugfix/B_16_tool-deadline-entry-and-config-diagnostics.md。解除后旧流的回调不能再启动清理或删除后来登记的清理。仍在执行的下游清理不因解锁而终止，必须先确认其不能影响后续请求。
