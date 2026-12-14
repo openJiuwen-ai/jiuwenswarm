@@ -10,6 +10,70 @@ from typing import Iterator
 import anyio
 import pytest
 
+
+def test_am_patch_limits_already_loaded_custom_tool():
+    """Run in isolation because installing the bridge changes SDK classes."""
+    import subprocess
+    import sys
+    import textwrap
+
+    program = textwrap.dedent('''
+        import asyncio
+        from openjiuwen.core.foundation.tool import Tool, ToolCard
+        from openjiuwen.core.single_agent import ability_manager as am
+        from jiuwenswarm.common.mcp_call_timeout_patch import _patch_ability_manager_fail_after
+
+        from contextvars import ContextVar
+        observed = ContextVar("observed", default=None)
+
+        class LoadedTool(Tool):
+            def __init__(self):
+                super().__init__(ToolCard(id="loaded", name="loaded", description="test"))
+            async def invoke(self, inputs, **kwargs):
+                if inputs.get("fast"):
+                    observed.set(asyncio.current_task())
+                    return "done"
+                if inputs.get("swallow"):
+                    try:
+                        await asyncio.sleep(1)
+                    except asyncio.CancelledError:
+                        return "late"
+                await asyncio.sleep(0.1)
+                return "late"
+            async def stream(self, inputs, **kwargs):
+                yield None
+
+        async def main():
+            tool = LoadedTool()
+            _patch_ability_manager_fail_after()
+            for attempt in range(2):
+                try:
+                    with am.anyio.fail_after(0.01):
+                        await am.invoke_with_context(tool, {}, session=None, tool_call_id="call", tool_name="loaded")
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("preloaded tool escaped the AM deadline")
+                _patch_ability_manager_fail_after()
+            with am.anyio.fail_after(1):
+                await am.invoke_with_context(tool, {"fast": True}, session=None, tool_call_id="x", tool_name="loaded")
+            assert observed.get() is asyncio.current_task()
+            try:
+                with am.anyio.fail_after(0.01):
+                    await am.invoke_with_context(
+                        tool, {"swallow": True}, session=None, tool_call_id="late", tool_name="loaded",
+                    )
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("late success escaped deadline")
+            del am.invoke_with_context
+            _patch_ability_manager_fail_after()
+        asyncio.run(main())
+    ''')
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+
 import jiuwenswarm.common.mcp_call_timeout_patch as timeout_patch
 from jiuwenswarm.common.mcp_call_timeout_patch import (
     force_invalidate_mcp_client,
@@ -26,10 +90,14 @@ def _restore_after_mcp_timeout_patch() -> Iterator[None]:
     """
     am_mod = None
     orig_am_anyio = None
+    am_entry_bindings = {}
     try:
         import openjiuwen.core.single_agent.ability_manager as am_mod
 
         orig_am_anyio = am_mod.anyio
+        am_entry_bindings = {name: getattr(am_mod, name) for name in (
+            "invoke_with_context", "_jws_orig_invoke_with_context",
+        ) if hasattr(am_mod, name)}
     except Exception:
         am_mod = None
 
@@ -78,6 +146,11 @@ def _restore_after_mcp_timeout_patch() -> Iterator[None]:
     finally:
         if am_mod is not None and orig_am_anyio is not None:
             am_mod.anyio = orig_am_anyio
+            for name in ("invoke_with_context", "_jws_orig_invoke_with_context"):
+                if name in am_entry_bindings:
+                    setattr(am_mod, name, am_entry_bindings[name])
+                elif hasattr(am_mod, name):
+                    delattr(am_mod, name)
         for cls, bindings in invoke_bindings.items():
             for name in ("invoke", "_jws_orig_invoke", "__init_subclass__",
                          "_jws_am_timeout_init_subclass_hooked"):
@@ -811,3 +884,44 @@ async def test_internal_cancel_cleanup_failure_does_not_reconnect(monkeypatch, c
     assert connects["n"] == 0
     assert client._session is session
     assert client._jws_needs_reconnect is True
+
+
+@pytest.mark.asyncio
+async def test_class_fallback_rejects_late_success():
+    import asyncio
+
+    class SlowTool:
+        async def invoke(self):
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                return "late"
+
+    timeout_patch._wrap_invoke_with_am_timeout(SlowTool)
+    token = timeout_patch._am_call_timeout.set(0.01)
+    try:
+        with pytest.raises(TimeoutError):
+            await SlowTool().invoke()
+    finally:
+        timeout_patch._am_call_timeout.reset(token)
+        timeout_patch._wrapped_methods.discard((SlowTool, "am_timeout:invoke"))
+
+
+@pytest.mark.asyncio
+async def test_am_external_cancel_is_not_late_success():
+    import asyncio
+
+    started = asyncio.Event()
+
+    async def swallow():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late"
+
+    task = asyncio.create_task(timeout_patch._invoke_before_deadline(10, swallow))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

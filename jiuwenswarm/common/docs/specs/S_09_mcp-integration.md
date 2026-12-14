@@ -398,3 +398,18 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 - [[S_08]]：mcp 配置段加载、企业 fail-closed 语义（N9）、代理出站。
 - [[S_02]]：`mcp.server.*` 方法域与 ACP 工具投影。
 - [[S_10]]：`model_client_extensions` 同属"进程启动装配"，但互不依赖。
+
+## 工具调用期限补充
+
+2026-12-14 修订。AbilityManager 的两个工具调用分支经本模块绑定的
+invoke_with_context 限时入口实施一次外层期限，覆盖补丁前已创建并绑定 invoke
+的实例。进入该入口后暂清内部 AM 预算，使用同任务 asyncio.timeout，避免重复计时。原类级
+包装、MCP owner 清理、取消传播与每次调用配置语义保持。重复 apply 不叠加入口。
+相关故障见 ../bugfix/B_16_tool-deadline-entry-and-config-diagnostics.md。
+
+AM 入口与类级后备调用在同一任务中计时。工具吞掉取消并返回时，检查当前任务
+是否新增外部取消请求，再检查计时器是否触发，避免把超期结果当成成功。
+CleanupRetry 仅用于宿主已发起的清理，30 秒仍未结束时补发一次取消，
+后续由显式请求触发且间隔至少 30 秒。正常情况下由任务实际退出恢复准入。
+
+清理任务进入观察满 5 分钟仍未退出时，记录一次 ERROR，附会话或父会话、等待时间和本次任务标识。该阈值仅升级告警，不改变执行超时、重试间隔或写入权限。监控依赖所属事件循环仍能调度。 处置步骤见 ../bugfix/B_16_tool-deadline-entry-and-config-diagnostics.md。

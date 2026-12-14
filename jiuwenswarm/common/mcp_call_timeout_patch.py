@@ -61,7 +61,9 @@ _MCP_CANCEL_DRAIN_TIMEOUT_S = 1.0
 # AbilityManager 外层曾用 anyio.fail_after 包 tool.invoke；MCP 重连若落在该
 # cancel scope 内，退出时会抛 cancel scope（TC_MCP_CALL_014 第 3 轮）。
 # 补丁把 fail_after 换成「无 cancel scope + contextvar 截止时间」，再由
-# tool.invoke 包装层用 asyncio.wait_for 真正限时——效果等同改 agent-core。
+# AM 入口在当前任务内计时，类包装保留为旧版 SDK 的后备路径。
+_AM_ENTRY = "invoke_with_context"
+_AM_ORIGINAL = "_jws_orig_invoke_with_context"
 _am_call_timeout: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
     "jws_ability_manager_call_timeout", default=None
 )
@@ -506,11 +508,24 @@ def _wrap_disconnect_always_invalidate(cls: type, method_name: str) -> None:
     setattr(cls, method_name, wrapped)
 
 
+async def _invoke_before_deadline(timeout, invoke, /, *args, **kwargs):
+    # A tool may catch CancelledError and return normally after expiry.
+    current = asyncio.current_task()
+    cancelling = current.cancelling() if current is not None else 0
+    async with asyncio.timeout(timeout) as deadline:
+        result = await invoke(*args, **kwargs)
+    if current is not None and current.cancelling() > cancelling:
+        raise asyncio.CancelledError()
+    if deadline.expired():
+        raise TimeoutError("Tool returned after the AbilityManager deadline")
+    return result
+
+
 def _wrap_invoke_with_am_timeout(cls: type, method_name: str = "invoke") -> None:
-    """AbilityManager 路径下用 wait_for 限时，避免外层 fail_after 的 cancel scope。
+    """AbilityManager 路径下用 asyncio.timeout 限时，避免外层 fail_after 的 cancel scope。
 
     用 ``_jws_orig_<method>`` 记住原始方法；测试反复 ``_PATCHED=False; clear;
-    apply`` 时先还原再包一层，避免多层 ``wait_for`` 嵌套。
+    apply`` 时先还原再包一层，避免多层限时嵌套。
 
     必须只看 ``cls.__dict__``：``hasattr``/``getattr`` 会沿 MRO 找到父类已
     stash 的 ``_jws_orig_invoke``，把子类自己的 ``invoke`` 覆盖成父类空实现
@@ -541,13 +556,13 @@ def _wrap_invoke_with_am_timeout(cls: type, method_name: str = "invoke") -> None
         timeout = _am_call_timeout.get()
         if timeout is None:
             return await orig(self, *args, **kwargs)
-        return await asyncio.wait_for(orig(self, *args, **kwargs), timeout=timeout)
+        return await _invoke_before_deadline(timeout, orig, self, *args, **kwargs)
 
     setattr(cls, method_name, wrapped)
 
 
 def _install_tool_init_subclass_am_timeout_hook(tool_cls: type) -> None:
-    """Tool 子类若在自身 ``__dict__`` 定义了 ``invoke``，自动套 AM wait_for 包装。
+    """Tool 子类若在自身 ``__dict__`` 定义了 ``invoke``，自动套 AM 限时包装。
 
     必须赋 ``classmethod``：类体里写的 ``__init_subclass__`` 会被 type 自动包成
     classmethod，但事后 ``Tool.__init_subclass__ = 普通函数`` 不会。未包成
@@ -624,7 +639,31 @@ def _patch_ability_manager_fail_after() -> None:
     # 只改 ability_manager.anyio 绑定，绝不写 real_anyio.fail_after
     am_mod.anyio = _AbilityManagerAnyioProxy()  # type: ignore[assignment]
 
-    # invoke 包装：在 AM 截止时间内用 wait_for（覆盖 MCP / 普通 Tool / 请求级工具）
+    # Tool's metaclass binds invoke on each instance at construction time.
+    # Class patches cannot reach pre-existing instances. Both AM tool dispatch
+    # branches already call this module-local entry point, including host context.
+    entry = getattr(am_mod, _AM_ENTRY, None)
+    if not callable(entry):
+        logger.warning("AbilityManager.%s unavailable, retaining class-level deadlines", _AM_ENTRY)
+    else:
+        original_invoke = getattr(am_mod, _AM_ORIGINAL, entry)
+        setattr(am_mod, _AM_ORIGINAL, original_invoke)
+
+        async def invoke_with_deadline(*args, **kwargs):
+            timeout = _am_call_timeout.get()
+            if timeout is None:
+                return await original_invoke(*args, **kwargs)
+
+            # Keep host context writes and task identity, including on Python 3.11.
+            token = _am_call_timeout.set(None)
+            try:
+                return await _invoke_before_deadline(timeout, original_invoke, *args, **kwargs)
+            finally:
+                _am_call_timeout.reset(token)
+
+        setattr(am_mod, _AM_ENTRY, invoke_with_deadline)
+
+    # invoke 包装：在 AM 截止时间内调用（覆盖 MCP / 普通 Tool / 请求级工具）
     from openjiuwen.core.foundation.tool.base import Tool
     from openjiuwen.core.foundation.tool.mcp.base import MCPTool
 
@@ -653,7 +692,7 @@ def _patch_ability_manager_fail_after() -> None:
     _install_tool_init_subclass_am_timeout_hook(Tool)
 
     logger.info(
-        "[mcp-timeout] AbilityManager fail_after → wait_for bridge applied "
+        "[mcp-timeout] AbilityManager fail_after → asyncio.timeout bridge applied "
         "(module-local anyio proxy; global anyio untouched)"
     )
 
@@ -1146,7 +1185,7 @@ def apply_mcp_call_timeout_patch(default_timeout: float = DEFAULT_CALL_TIMEOUT) 
         setattr(_create_client_with_timeout, "_jws_mcp_wrapper", "toolmgr-factory")
         setattr(ToolMgr, "_create_client", staticmethod(_create_client_with_timeout))
 
-    # (C) AbilityManager 外层 fail_after → wait_for 桥（不改 agent-core）
+    # (C) AbilityManager 外层 fail_after → asyncio.timeout 桥（不改 agent-core）
     try:
         _patch_ability_manager_fail_after()
     except Exception as exc:  # noqa: BLE001 — 单测假模块环境可能无 AbilityManager
