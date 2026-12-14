@@ -178,6 +178,20 @@ export const SETTINGS_CONFIG_FIELDS: readonly ConfigFieldContract[] = [
   yamlField('comfyui_workflow_enabled', 'experimental', 'boolean', 'experimental.comfyui_workflow_enabled'),
   yamlField('team_leader_goal_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.leader.goal'),
   yamlField('team_scheduled_dispatch_enabled', 'experimental', 'boolean', 'modes.team.jiuwen_team.dispatch_mode'),
+  yamlField('team_session_control_enabled', 'experimental', 'boolean', 'experimental.team_session_control_enabled'),
+  yamlField(
+    'team_session_git_identity_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_git_identity_enabled',
+  ),
+  yamlField(
+    'team_session_leader_harness_enabled',
+    'experimental',
+    'boolean',
+    'experimental.team_session_leader_harness_enabled',
+  ),
+  yamlField('team_session_hitt_enabled', 'experimental', 'boolean', 'experimental.team_session_hitt_enabled'),
   yamlField(
     'team_task_verification_enabled',
     'experimental',
