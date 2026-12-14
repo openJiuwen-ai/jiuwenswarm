@@ -90,3 +90,40 @@ PyPI 原锁定的 JiuwenMemory 0.2.1 没有 Code 场景参数和工具，改为�
 本项定向回归 17 项通过。实际浏览器链路验证全局默认模型热更新、显式模型不被覆盖、
 恢复继承；真实模型驱动的记忆工具验证上游服务拒绝时返回安全错误，恢复后返回
 `Fact stored`，并核对文档落盘。未进行桌面打包验证。
+
+## 2026-12-14：Local 自动连接与启动修复
+
+本次续写内置插件的连接和默认模型继承决策。按明确开发需求实现首次 Local 接入，
+不新增独立设计；当前契约见 [S_04](../specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md#local-首次连接与配置修复)。
+早期“安装 ID 缺失只能手工连接”和“默认模型仅同步到托管 HTTP”的限制由本次行为替代；
+会话开关、卸载保留数据和旧 SDK／HTTP 模式继续有效。
+
+采用 JiuwenMemory `4455e918216da24173f9b88f05a33a5b13d17fc6` 的安装、凭据校验与模型更新接口，
+避免另建令牌或安装记录格式。授权仅从宿主 `memory.builtin.jiuwen.allow_capture_all: true`
+读取，不能由插件默认值扩大。连接库不直接写 Swarm 文件，宿主在连接及再次认证成功后
+通过已有配置锁合并连接字段，保持注释、其他设置和令牌存储边界。
+
+新建服务使用记忆目录内的文档根及 hashing 嵌入，避免首次连接依赖外部嵌入服务。
+目录非空而缺少 `service.yaml` 时停止，保留已有数据。初始化的跨进程锁放在目录之外，
+避免锁文件使空目录判断失真。服务故障不会作为凭据失效处理。模型更新复用串行后台队列，
+连接解析、预热 Provider、动态 Work／Code Rail 和 Portal Provider 的文件／服务工作移到线程。
+Core 的同步文件 Rail 工厂保持现有接口。
+
+验证使用 Windows、Python 3.13.9 和上述固定 JiuwenMemory 提交，临时配置及记忆目录。
+新增用例覆盖授权类型和来源、空目录初始化、已有数据保护、配置字段及注释保留、真实安装记录
+与认证门面、凭据修复、服务故障隔离、模型同步和后台线程。尚未使用用户的真实数据或模型服务验收。
+本次记忆模块、全局模型重载、开放配置映射与配置模板回归共 558 项通过，命令为
+`python -m pytest tests/unit_tests/agentserver/memory tests/unit_tests/agentserver/test_agent_reload_model_scope.py tests/unit_tests/test_config_open_ended_maps.py tests/unit_tests/test_config_template_key_coverage.py --no-cov -q`。
+其中新增 42 项单元场景。既有 TUI 身份测试将路径断言改用 `as_posix()`，修复 Windows 路径分隔符导致的测试失败。
+
+`tests/integration/test_local_memory_bootstrap.py` 的真实 Local 服务测试 1 项通过：空目录首次
+初始化、安装与配置生成、认证、未授权时拒绝替换失效令牌、获授权后修复同一安装、既有数据保留，
+以及首次和后续模型同步均通过。服务在测试进程内运行并显式关闭，模型只使用合成地址和凭据，
+没有向外部模型发送内容；独立检查 `service.yaml` 中不含明文模型密钥。
+
+`uv lock --check --offline` 通过。全仓文档索引只读检查受既有
+`F_20261209_1122_mcp-api-v2.md` 的空 `designs` 缺少 `design_note` 阻塞；未扩大修改该文档。
+
+最终复查将后台更新保存为配置副本，避免排队后被调用方改写；启动日志仅显示固定的 Local
+连接诊断，其他异常保留类型，避免泄露上游错误内容。修改后 Local 单元、默认模型同步及真实
+Local 启动集成定向重验共 51 项通过；`git diff --check` 和暂存区差异检查均通过。

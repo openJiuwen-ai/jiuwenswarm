@@ -14,7 +14,7 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 
 本文同时覆盖共用同一内置记忆服务的 Work 主 Agent。
 
-最近一次修订日期：2026-12-08。
+最近一次修订日期：2026-12-14。
 
 ## 单人 Work / Code 插件
 
@@ -30,6 +30,36 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - `modes.code.memory.enabled` 单独控制 `ProjectMemoryRail`；Code 工具不能覆盖宿主绑定的项目键。
 
 `memory.builtin.jiuwen.portal.enabled` 仅控制管理页和链接签发，不决定插件是否挂载。管理页的 Provider 选择、默认 SDK 配置和连接生命周期见 [S_03_memory-portal](../S_03_memory-portal.md)。
+
+## Local 首次连接与配置修复
+
+个人版 Local 启动由 `start_bundled_memory_http` 在线程中准备连接；插件预检复用
+`ensure_local_memory_connection`。下列约束补充并替代上文仅使用旧内置 HTTP 的连接描述，
+旧 SDK／HTTP 模式及会话插件选择契约继续有效。
+
+- LOCAL-01：缺少安装 ID 或凭据无效时，仅宿主配置 `memory.builtin.jiuwen.allow_capture_all`
+  为布尔值 `true` 才可自动创建／修复安装，明确授权保存用户 prompt 和最终回答。插件包默认值、
+  插件覆盖及字符串不授予该权限。已有有效授权的安装不要求重新授权。
+- LOCAL-02：初始化要求记忆目录不存在或完全为空。任何文件、隐藏文件或空子目录存在而
+  `service.yaml` 缺失时拒绝初始化，并提示恢复配置或选择新空目录；不删除或覆盖既有数据。
+  同进程锁和目录外文件锁串行化 Swarm 自动初始化，服务自己的锁负责连接和启动。
+- LOCAL-03：凭据有效性由 JiuwenMemory 的 `swarm_installation_credentials_valid` 对安装记录、
+  令牌及服务认证结果判定；服务不可达、权限错误等异常保留失败语义，不触发令牌替换。
+  修复通过 `connect(..., repair_token=True, write_host_config=False)` 执行，并再次校验凭据。
+- LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
+  `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
+  重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
+- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入。首次启动连接准备后及
+  全局默认模型重载时，经安装令牌认证的 `/local/swarm/model-defaults` 同步模型默认值，
+  保留服务侧显式覆盖；凭据加密保存。模型发布失败仅记录异常类型并允许后续重试。
+  连续模型更新由后台工作线程合并；会话模型选择不触发发布。
+- LOCAL-06：异步预热中的连接选项解析和 Provider 构建、Portal 自有 Provider 构建、旧入口
+  Work／Code 的动态记忆 Rail 构建通过 `asyncio.to_thread` 执行。插件预检沿用现有工作线程，
+  不改变 Core 文件 Rail 工厂的同步接口。
+
+实现入口为 `agents/harness/common/memory/local_connection.py`、`plugin.py` 和
+`server/runtime/managed_memory_http.py`；验证入口为
+`tests/unit_tests/agentserver/memory/test_local_connection.py` 及既有记忆、模型重载测试。
 
 ## 身份和存储
 

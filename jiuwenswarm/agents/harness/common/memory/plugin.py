@@ -12,7 +12,6 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     _build_security_provider,
     get_jiuwen_memory_scope,
     get_jiuwen_builtin_config,
-    local_memory_install_id,
     resolve_jiuwen_memory_mode,
     supports_local_memory,
 )
@@ -191,15 +190,11 @@ def resolve_memory_plugin_options(
         if name in settings
     }
     if plugin_uses_local_memory(settings):
-        install_id = local_memory_install_id(settings)
-        if not install_id:
-            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
-        return {
-            **routing, "connection": "local", "install_id": install_id,
-            "project": settings.get("project", ""),
-        }
+        from .local_connection import ensure_local_memory_connection
+
+        return {**routing, **ensure_local_memory_connection(host_config, settings)}
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
 
 

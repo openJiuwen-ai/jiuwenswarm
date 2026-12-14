@@ -101,6 +101,8 @@ def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, e
 @pytest.mark.parametrize("install_id", [None, "  ", "jiuwenswarm-test"])
 @pytest.mark.parametrize("supported", [False, True])
 def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install_id, supported):
+    from jiuwenswarm.agents.harness.common.memory import local_connection
+
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: supported)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: supported)
@@ -117,11 +119,14 @@ def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install
         "mode": "local", "configured": configured, "supported": supported,
     }
     if configured and supported:
+        monkeypatch.setattr(local_connection, "ensure_local_memory_connection", lambda *_: {
+            "connection": "local", "install_id": install_id, "project": "integration-project",
+        })
         assert plugin.resolve_memory_plugin_options(host, package, {}) == {
             "connection": "local", "install_id": install_id, "project": "integration-project",
         }
     else:
-        error = "does not support Swarm Local memory" if configured else "jiuwen-memory connect jiuwenswarm"
+        error = "does not support Swarm Local memory" if not supported else "jiuwen-memory connect jiuwenswarm"
         with pytest.raises(ValueError, match=error):
             plugin.resolve_memory_plugin_options(host, package, {})
 

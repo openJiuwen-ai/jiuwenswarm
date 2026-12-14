@@ -6,7 +6,7 @@
 ## 个人版默认连接
 
 安装的 JiuwenMemory 支持 Portal 时，Portal 与记忆插件共用内置 HTTP 服务和存储，即使旧入口的模式仍配置为 `sdk`，也不会另起 SDK 实例。
-当前依赖跟随 JiuwenMemory `release/0.2.3` 发布线，该版本提供 Portal 页面及其模型设置；
+当前依赖固定 JiuwenMemory 提交 `4455e918216da24173f9b88f05a33a5b13d17fc6`，提供 Portal、Local 凭据修复和模型同步。自动连接与采集授权见[编码记忆](编码记忆.md#启用与配置)。
 旧 `0.2.1` 版本仅支持通过该服务读写记忆。
 不需要另启服务、为 Portal 配置密钥或设置嵌入来源。Portal 页面、静态资源和业务请求统一经过 Swarm Web 同源代理；
 浏览器只需能访问 Swarm 的 Web 地址，不需要访问或映射 Memory 的回环端口。此方式要求 Web 服务与托管 Memory 在同一台机器。

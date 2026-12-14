@@ -8,7 +8,7 @@ existing memories are retained.
 ## Default Personal Edition connection
 
 When the installed JiuwenMemory supports the Portal, it uses the same built-in HTTP listener and store as the memory plugin, even when the legacy built-in mode is set to `sdk`.
-The dependency tracks the JiuwenMemory `release/0.2.3` release line, which provides the Portal and its model settings.
+JiuwenMemory is pinned to commit `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides the Portal, Local credential repair and model synchronization. See [Coding Memory](CodingMemory.md#configuration) for automatic Local connection and capture consent.
 Earlier `0.2.1` builds only supported memory reads and writes through that listener.
 No separate memory service, Portal API key configuration, or iframe origin list is needed. The page, assets and API calls use
 the Swarm Web same-origin proxy. The browser only needs the Swarm Web address; do not expose or map the Memory loopback port.
