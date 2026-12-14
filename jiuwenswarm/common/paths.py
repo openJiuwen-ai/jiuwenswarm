@@ -205,6 +205,9 @@ _T = TypeVar("_T")
 # 统一用户数据目录与工作空间命名（布局契约与迁移规则见模块 docstring）
 _PROFILE_DIR_NAME = "profile"
 
+# Relative to the data root before profile migration and the profile root afterwards.
+PERSONAL_SKILLS_RELATIVE_PATH = Path("agent", "workspace", "skills")
+
 # 企业版租户工作空间目录名：profile/{profile_{tk}}（tk = 租户键）
 _ENTERPRISE_TENANT_DIR_PREFIX = "profile_"
 
