@@ -958,7 +958,7 @@ async def show_mcp_with_hub(
     manager: Any | None = None,
     request: Any | None = None,
 ) -> dict[str, Any] | None:
-    target = str(identifier or "").strip()
+    target = registry.validate_mcp_name_path(identifier)
     local = registry.get_mcp(target)
     if local is not None:
         record = _state().get(target, source_id=source_id) or _state().get_by_package_id(
