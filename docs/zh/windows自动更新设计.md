@@ -60,7 +60,7 @@ https://api.gitcode.com/api/v5/repos/{owner}/{repo}/releases
 
 ## 配置
 
-更新配置放在 `config.yaml` 的 `updater` 段：
+更新配置归属 Gateway 进程，位于 `config/config-gateway.yaml`（可由 `JIUWENSWARM_GATEWAY_CONFIG_DIR` 覆盖目录）的 `updater` 段；若旧版 `config/config.yaml` 中残留 `updater` 段，启动时会自动迁移并移除：
 
 ```yaml
 updater:

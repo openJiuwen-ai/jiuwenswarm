@@ -60,7 +60,7 @@ Fields read from the release:
 
 ## Configuration
 
-Update settings are in the `updater` section of `config.yaml`:
+Update settings are owned by the Gateway process in the `updater` section of `config/config-gateway.yaml` (directory overridable via `JIUWENSWARM_GATEWAY_CONFIG_DIR`). If a legacy `updater` section remains in `config/config.yaml`, startup automatically migrates its overrides into `config-gateway.yaml` and removes the deprecated section:
 
 ```yaml
 updater:
