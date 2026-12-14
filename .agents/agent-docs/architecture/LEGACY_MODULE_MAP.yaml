@@ -969,12 +969,12 @@ documents:
         - web-ui
         reason: 仓库根名不是逻辑模块。正文及 files 已明确本篇功能，可关联既有模块；这是文档级收窄，不建立 jiuwenswarm 根目录的全局别名。
   bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261124_1717_main-agent-template-trace.md:
-    source_sha256: f31c9857f705ccbcd110f9c4b78f3d08534b5ee1588e711d3fb8d60dec6a49c6
+    source_sha256: 8176404a3c97c12c7c1d7b46d7d23b059ad6b64607e635b0be80ad7c4ab4ebfb
     references: {}
     associations:
     - targets:
       - enterprise-policy
-      reason: 企业 Agent 模板身份与展示名应用于本轮 Trace；公共观测关联保留。
+      reason: 企业 Agent 资源身份与展示名应用于本轮 Trace，保留公共观测关联。
   bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md:
     source_sha256: 2a6a7b53829ac0282377fe77949cab035f0d501e05fe9b31aa2f9251a6c55751
     references:
