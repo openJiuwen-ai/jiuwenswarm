@@ -66,7 +66,10 @@ class SDKExecutionDriver:
 
     @staticmethod
     def _observe_background_task(task: asyncio.Task) -> None:
-        if not task.cancelled() and (error := task.exception()) is not None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
             logger.error("Background notification dispatch stopped", exc_info=error)
 
     async def wait_background_output_released(self, instance: Any) -> None:
@@ -89,9 +92,10 @@ class SDKExecutionDriver:
 
         owner = self._owner
         previous = getattr(owner, "_interaction_output_handoff", None)
-        if instance is not owner._instance or (
-            previous is not None and previous.owner is instance and not previous.drained.is_set()
-        ):
+        if instance is not owner._instance:
+            yield None
+            return
+        if previous is not None and previous.owner is instance and not previous.drained.is_set():
             yield None
             return
         context = build_authorization_execution_context(
@@ -107,12 +111,11 @@ class SDKExecutionDriver:
                     stream = await instance.attach_output(background_request_id=request.request_id)
                 except Exception as exc:
                     # Core can raise after acquiring the lease. Only retry an unclaimed notice.
-                    if (
-                        instance is owner._instance and instance.interaction_started
-                        and not instance.has_output_stream() and instance.has_pending_background_notices()
-                    ):
-                        raise BackgroundOutputAttachError from exc
-                    raise
+                    if instance is not owner._instance or not instance.interaction_started:
+                        raise
+                    if instance.has_output_stream() or not instance.has_pending_background_notices():
+                        raise
+                    raise BackgroundOutputAttachError from exc
                 if stream is not None:
                     handoff = OutputHandoff(instance, stream)
                     owner._interaction_output_handoff = handoff

@@ -1218,10 +1218,11 @@ class RuntimeSessionCoordinator:
     ) -> bool:
         """Keep a background notification behind user work and pending controls."""
         record = self._sessions.get(session_id)
-        if (
-            record is None or record.generation != generation or not record.control_ready.is_set()
-            or record.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
-        ):
+        if record is None or record.generation != generation:
+            return False
+        if not record.control_ready.is_set() or record.state in {
+            RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED,
+        }:
             return False
         return not any(
             row.request_id != request_id

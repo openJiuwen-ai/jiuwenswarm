@@ -1919,28 +1919,29 @@ class ExecutionRequests:
     ) -> None:
         """Offer a low-priority, attach-only turn on the originating Web SDK session."""
         from dataclasses import replace
+        from functools import partial
 
         from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION, BackgroundOutputAttachError
-        from jiuwenswarm.runtime.session.model import RuntimeSessionState, SessionWorkKind
+        from jiuwenswarm.runtime.session.model import RuntimeSessionState
 
         sid = parent_request.session_id
         if not sid:
             return
-        coordinator = self._execution_runtime()._session_coordinator
-        snapshot = coordinator.snapshot_session(sid)
+        runtime = self._execution_runtime()
+        snapshot = runtime.get_session_snapshot(sid)
         if snapshot is None:
             return
         generation = snapshot.generation
         request_id = "bg-turn-" + uuid.uuid4().hex
         retried_attach = False
         while instance.interaction_started and instance.has_pending_background_notices():
-            snapshot = coordinator.snapshot_session(sid)
+            snapshot = runtime.get_session_snapshot(sid)
             if (
                 snapshot is None or snapshot.generation != generation
                 or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
             ):
                 return
-            if not coordinator.can_admit_background_notification(sid, generation, request_id):
+            if not runtime.can_admit_background_notification(sid, generation, request_id):
                 await asyncio.sleep(0.25)
                 continue
             try:
@@ -1958,14 +1959,11 @@ class ExecutionRequests:
                 timestamp=_dt.datetime.now(_dt.timezone.utc).timestamp(),
             )
 
-            async def run() -> bool:
-                if not coordinator.can_admit_background_notification(sid, generation, request_id):
-                    return False
-                coordinator.bind_agent(sid, request_id, driver.background_owner)
-                return await self._forward_background_notification(driver, instance, request)
-
             try:
-                consumed = await coordinator.run_unary(sid, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run)
+                consumed = await runtime.run_background_notification(
+                    sid, generation, request_id, driver.background_owner,
+                    partial(self._forward_background_notification, runtime, driver, instance, request),
+                )
             except BackgroundOutputAttachError:
                 if retried_attach:
                     logger.exception(
@@ -1974,8 +1972,6 @@ class ExecutionRequests:
                     return
                 retried_attach = True
                 consumed = False
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 logger.exception("Background notification stream failed: session_id=%s request_id=%s", sid, request_id)
                 return
@@ -1986,18 +1982,13 @@ class ExecutionRequests:
                 await asyncio.sleep(0.25)  # Retry reader races with the same request identity.
 
     async def _forward_background_notification(
-        self, driver: Any, instance: Any, request: AgentRequest,
+        self, runtime: AgentRuntime, driver: Any, instance: Any, request: AgentRequest,
     ) -> bool:
         """Use a dedicated lease and the ordinary Web event/history protocol, without user input."""
         import time
 
         from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
-        from jiuwenswarm.runtime.events import RuntimeEvent
-        from jiuwenswarm.runtime.interaction import interaction_ids
-        from jiuwenswarm.server.runtime.session.session_history import (
-            append_history_record,
-            enqueue_history_request_completion,
-        )
+        from jiuwenswarm.server.runtime.session.session_history import append_history_record
 
         rid, sid = request.request_id, request.session_id
         origin = {"message_origin": BACKGROUND_NOTIFICATION, "source": "system", "turn_request_id": rid}
@@ -2017,10 +2008,10 @@ class ExecutionRequests:
                 payload={**payload, **origin, "request_id": payload.get("request_id") or rid, "session_id": sid},
             ))
 
-        async def save(payload: dict[str, Any]) -> None:
+        async def save(payload: dict[str, Any], event_type: str) -> None:
             await asyncio.to_thread(
                 append_history_record, session_id=sid, request_id=rid, channel_id="web",
-                role="assistant", content=payload.get("content") or "", event_type=payload["event_type"],
+                role="assistant", content=payload.get("content") or "", event_type=event_type,
                 timestamp=time.time(), extra={**payload, **origin, "id": f"{rid}:background:{sequence}"},
                 mode=(request.params or {}).get("mode") or "agent", wait_for_write=True,
             )
@@ -2032,8 +2023,9 @@ class ExecutionRequests:
                 **payload, "output_phase_id": phase,
                 "output_order": {"request_id": rid, "sequence": sequence}, "timestamp": time.time() * 1000,
             }
-            if payload["event_type"] in {"chat.final", "chat.tool_call", "chat.tool_result", "chat.error"}:
-                await save(payload)
+            kind = payload.get("event_type")
+            if kind in {"chat.final", "chat.tool_call", "chat.tool_result", "chat.error"}:
+                await save(payload, kind)
             await push(payload)
 
         async with driver.background_output(instance, request) as reader:
@@ -2058,13 +2050,9 @@ class ExecutionRequests:
                         payload = {**payload, "event_type": "chat.error",
                                    "error": payload.get("error") or payload.get("message")}
                     elif event_type in USER_INTERACTION_EVENTS or event_type == "harness.activate_interaction":
-                        runtime = self._execution_runtime()
                         event = RuntimeEvent(rid, "web", sid, payload)
-                        controls = interaction_ids(event)
-                        if controls:
+                        if await runtime.record_background_interaction(event):
                             waiting_for_input = True
-                            runtime._session_coordinator.record_interaction(sid, rid, controls)
-                            await runtime._mark_pending_interaction(event)
                     elif event_type not in {
                         "chat.delta", "chat.final", "chat.reasoning", "chat.tool_call", "chat.tool_result",
                     }:
@@ -2073,15 +2061,19 @@ class ExecutionRequests:
                         continue
                     if not emitted:
                         emitted = True
-                        await push({"event_type": "chat.processing_status", "is_processing": True, "is_complete": False})
+                        await push({
+                            "event_type": "chat.processing_status", "is_processing": True, "is_complete": False,
+                        })
                         # Announce the phase before any phase-scoped output.
                         await emit(phase_marker)
-                    if event_type == "chat.delta" and isinstance(payload.get("content"), str):
-                        deltas.append(payload["content"])
+                    content = payload.get("content")
+                    if event_type == "chat.delta" and isinstance(content, str):
+                        deltas.append(content)
                     if event_type == "chat.final":
                         final_seen = True
                     await emit(payload)
-                if deltas and not final_seen and not failed and not waiting_for_input:
+                can_finalize = not final_seen and not failed and not waiting_for_input
+                if deltas and can_finalize:
                     await emit({"event_type": "chat.final", "content": "".join(deltas)})
             except asyncio.CancelledError:
                 cancelled = True
