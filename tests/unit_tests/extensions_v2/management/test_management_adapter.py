@@ -718,6 +718,29 @@ async def test_import_preview_uses_member_switches_for_bundles(
     assert not (manager.install_dir / "demo.suite").exists()
 
 
+async def test_import_defers_gateway_ui_notification_to_its_activation_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr("jiuwenswarm.extensions_v2.assembly.get_webui_runtime",
+                        lambda: SimpleNamespace(notify_packages_changed=notify))
+    root = tmp_path / "theme"
+    _write_bundle_member(root, "theme.test", "gateway")
+    source = archive_package(root)
+
+    response = await PackageManagementAdapter().handle(
+        _request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(source)})
+    )
+
+    assert response.ok
+    assert response.payload["reports"][0]["status"] == "SUCCESS"
+    assert response.payload["bundle"]["overallStatus"] == "pending"
+    assert response.payload["ui_notified"] is False
+    notify.assert_not_awaited()
+
+
 async def test_import_installs_a_bundle_and_writes_container_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

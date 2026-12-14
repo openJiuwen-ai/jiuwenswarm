@@ -299,3 +299,46 @@ test('each subscriber receives consecutive package changes, including those for 
   assert.deepEqual(received, [expected, expected]);
   subscriptions.forEach((off) => off());
 });
+
+test('package notices preserve every session, subscriber and consecutive update', () => {
+  const client = createFakeClient();
+  const received = [[], []];
+  const subscriptions = received.map((events) => createWebClientTransport(client).subscribe({
+    onRenderFrame() {},
+    onClearFrame() {},
+    onErrorFrame() {},
+    onConnectionStateChange() {},
+    onPackagesChanged: (ids, sessionId) => events.push([ids, sessionId]),
+  }));
+  const originalNow = Date.now;
+  Date.now = () => 10000;
+  try {
+    client.emit('extensions.v2.installed', { package_ids: ['pkg.updated', 'pkg.updated'], session_id: '' });
+    client.emit('extensions.v2.installed', { package_ids: ['pkg.updated'], session_id: 's1' });
+    client.emit('extensions.v2.installed', { package_ids: ['pkg.updated'], session_id: 's2' });
+    client.emit('extensions.v2.installed', { package_ids: ['pkg.updated'], session_id: 's1' });
+    const expected = [
+      [['pkg.updated'], ''], [['pkg.updated'], 's1'], [['pkg.updated'], 's2'], [['pkg.updated'], 's1'],
+    ];
+    assert.deepEqual(received[0], expected);
+    assert.deepEqual(received[1], expected);
+  } finally {
+    Date.now = originalNow;
+    subscriptions.forEach((off) => off());
+  }
+});
+
+test('package notices preserve separate activations and their session or application scope', () => {
+  const client = createFakeClient();
+  const received = [];
+  const off = createWebClientTransport(client).subscribe({
+    onPackagesChanged: (ids, sessionId) => received.push([ids, sessionId]),
+  });
+  const ids = ['pkg.theme'];
+  client.emit('extensions.v2.installed', { package_ids: ids, session_id: 's1' });
+  client.emit('extensions.v2.installed', { package_ids: [...ids, ...ids] });
+  client.emit('extensions.v2.installed', { package_ids: ids });
+  client.emit('extensions.v2.installed', { package_ids: ids, session_id: 's2' });
+  assert.deepEqual(received, [[ids, 's1'], [ids, undefined], [ids, undefined], [ids, 's2']]);
+  off();
+});

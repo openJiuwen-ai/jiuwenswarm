@@ -57,7 +57,7 @@ from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutput
 from jiuwenswarm.extensions_v2.event_types.session_surface import RenderSurface
 from jiuwenswarm.extensions_v2.management.session_start import SessionStartGate
-from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
+from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallRecord, ExtensionInstallState
 
 logger = logging.getLogger(__name__)
@@ -331,7 +331,7 @@ class ExtensionManager:
                 self._start_conflict_retry()
                 return []
             try:
-                reports = list(await self._registry.load_installed(roots))
+                reports = await self._load_startup_packages(roots)
             except BaseException:
                 self._accepted_roots.difference_update(roots)
                 self._startup_roots = None
@@ -341,6 +341,18 @@ class ExtensionManager:
                     or self._diagnostics.pending_enables().get(DOMAIN_AGENT_SERVER)):
                 self._start_conflict_retry()
             return reports
+
+    async def _load_startup_packages(self, roots: Sequence[Path]) -> list[ActivationReport]:
+        """Activate the same startup snapshot on first load and after resolving a conflict."""
+        from jiuwenswarm.extensions_v2.management.containers import load_webui_installed
+
+        backend_roots, backend_ids, webui = await asyncio.to_thread(_classify_startup_roots, roots)
+        self._accepted_roots.difference_update(root for root, _ in webui)
+        reports = list(await self._registry.load_installed(backend_roots))
+        reports.extend(await load_webui_installed(
+            self.install_dir, webui, backend_ids, recovery_dir=self.report_path.parent,
+        ))
+        return reports
 
     def _finish_startup(self) -> None:
         """Release peer registrations after both domains have entered the common plan."""
@@ -580,7 +592,7 @@ class ExtensionManager:
 
     async def _resume_conflicts_locked(self) -> None:
         if self._startup_roots is not None and not self._startup_loaded:
-            await self._registry.load_installed(tuple(
+            await self._load_startup_packages(tuple(
                 root for root in self._startup_roots if root in self._accepted_roots and has_manifest(root)
             ))
             self._finish_startup()
@@ -644,10 +656,16 @@ class ExtensionManager:
                     resume=True,
                 )
                 self._diagnostics.clear_candidates(DOMAIN_AGENT_SERVER, roots=[root])
-                installed = []
                 for outcome in outcomes:
-                    installed.extend(report.package_id for report in outcome.reports if report.status == "SUCCESS")
-                await container_management.notify_ui(installed)
+                    installed = [report.package_id for report in outcome.reports if report.status == "SUCCESS"]
+                    if not installed:
+                        continue
+                    member = outcome.members[0] if outcome.kind == "package" and outcome.members else {}
+                    if member.get("domain") == DOMAIN_WEBUI:
+                        if member.get("active"):
+                            await container_management.notify_ui(installed, domain=DOMAIN_WEBUI)
+                    else:
+                        await container_management.notify_ui(installed)
 
     def register_managed_root(self, package_id: str, version: str, root: Path) -> Path:
         """Let Core load one package root that lives inside a bundle copy."""
@@ -1593,6 +1611,27 @@ def _not_installed(
             reason=f"install store has no accepted {package_id}{suffix}",
         ),
     )
+
+
+def _classify_startup_roots(
+    roots: Sequence[Path],
+) -> tuple[list[Path], set[str], list[tuple[Path, Manifest]]]:
+    backend_roots = []
+    backend_ids = set()
+    webui = []
+    for root in roots:
+        try:
+            manifest = load_manifest(root)
+        except ExtensionFailure:
+            # Preserve Core's diagnostics for unreadable or malformed manifests.
+            backend_roots.append(root)
+            continue
+        if manifest.domain == DOMAIN_WEBUI:
+            webui.append((root, manifest))
+        else:
+            backend_roots.append(root)
+            backend_ids.add(manifest.package_id)
+    return backend_roots, backend_ids, webui
 
 
 def _record_recovery_change(
