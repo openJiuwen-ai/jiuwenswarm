@@ -308,8 +308,7 @@ class HistoryCommitter:
                 else {}
             ),
             **({"completed_at": completed_at} if completed_at is not None else {}),
-            # Cancelled streams keep already-shown body for history restore; mark
-            # so follow-up prompt assembly can skip or demote the truncated answer.
+            # Cancelled streams keep already-shown body for history restore.
             **({"partial": True} if partial else {}),
         }
         if self._inherit_request_source:
