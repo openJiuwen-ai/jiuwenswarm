@@ -52,24 +52,28 @@ async def _render(rail, manager, agent):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("language", "current_run", "policy"),
+    ("language", "policy_fragments"),
     [
-        ("cn", "直接输出本次提醒正文", "若收到此类请求，不要调用 ask_user 弹出澄清卡片"),
-        ("en", "send the reminder text for this occurrence", "If asked to create one, do not call ask_user"),
+        (
+            "cn",
+            ("直接输出本次提醒正文", "不要调用 ask_user", "如果描述还包含其他独立动作，继续完成这些动作"),
+        ),
+        (
+            "en",
+            ("send the reminder text for this occurrence", "do not call ask_user", "Continue with any other independent actions"),
+        ),
     ],
 )
-async def test_nested_cron_policy_only_applies_to_scheduled_turns(runtime_state, language, current_run, policy):
+async def test_nested_cron_policy_only_applies_to_scheduled_turns(runtime_state, language, policy_fragments):
     rail, manager = _rail(language)
     agent = SimpleNamespace()
     rail.set_request_metadata({"cron": {"job_id": "job-1", "run_id": "run-1"}})
     rendered = await _render(rail, manager, agent)
-    assert current_run in rendered
-    assert policy in rendered
+    assert all(fragment in rendered for fragment in policy_fragments)
 
     rail.set_request_metadata(None)
     rendered = await _render(rail, manager, agent)
-    assert current_run not in rendered
-    assert policy not in rendered
+    assert not any(fragment in rendered for fragment in policy_fragments)
 
 
 @pytest.mark.asyncio
