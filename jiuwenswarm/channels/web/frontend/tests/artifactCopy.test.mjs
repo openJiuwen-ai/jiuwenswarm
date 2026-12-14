@@ -24,6 +24,32 @@ test('JSONL copy pretty-prints parsed lines as an array, matching the preview', 
   assert.equal(copied, JSON.stringify([{ n: 1 }, { n: 2 }], null, 2));
 });
 
+test('JSON Lines media parameters preserve line formatting for artifacts without a JSON extension', () => {
+  for (const mimeType of ['application/x-ndjson; charset=utf-8', 'application/jsonl ; charset=UTF-8']) {
+    const kind = previewKind({ name: 'events.data', mimeType });
+    assert.equal(kind, 'jsonl');
+    assert.equal(getArtifactCopyText(kind, '{"n":1}\n{"n":2}', 'events.data'), JSON.stringify([{ n: 1 }, { n: 2 }], null, 2));
+  }
+  assert.equal(previewKind({ name: 'events.data', mimeType: 'application/json-seq; charset=utf-8' }), 'unsupported');
+});
+
+test('media parameters preserve the existing preview kind independently of the filename', () => {
+  const cases = [
+    ['text/markdown', 'markdown'],
+    ['text/html', 'html'],
+    ['application/pdf', 'pdf'],
+    ['image/png', 'image'],
+    ['application/javascript', 'code'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+    ['text/plain', 'text'],
+    ['application/octet-stream', 'unsupported'],
+  ];
+  for (const [mime, expected] of cases) {
+    assert.equal(previewKind({ name: 'briefing', mimeType: mime }), expected, mime);
+    assert.equal(previewKind({ name: 'briefing', mimeType: mime + '; charset=utf-8' }), expected, mime);
+  }
+});
+
 test('invalid JSON copy keeps the original source', () => {
   const raw = '{not json';
   assert.equal(formatArtifactPreviewText('json', raw), null);
