@@ -39,6 +39,7 @@ from jiuwenswarm.common.e2a.constants import (
     E2A_RESPONSE_STATUS_SUCCEEDED,
     E2A_SOURCE_PROTOCOL_E2A,
 )
+from jiuwenswarm.common.e2a.gateway_normalize import is_ack_only_body
 from jiuwenswarm.common.e2a.models import E2AEnvelope, E2AProvenance, E2AResponse, utc_now_iso
 from jiuwenswarm.common.schema.message import EventType, Message, Mode, ReqMethod
 from jiuwenswarm.gateway.routing.keys import DeliveryTarget
@@ -1006,6 +1007,29 @@ class AcpChannel(BaseChannel):
                 body=result_body,
             )
 
+        if msg.type == "event" and is_ack_only_body(payload):
+            # 受理帧结束本次 ACP 请求；invocation 仍在另一条流上，不能等它的终态。
+            # 网关主路径上 MessageHandler._is_terminal_stream_chunk 会先吞掉 ack
+            # chunk（不作为事件下发），prompt 由流尾补发的 processing_status=false
+            # 收口；本分支是直喂 Message 场景（如单测与后续直连路径）的防御收口。
+            ctx.sequence += 1
+            result_body = dict(payload)
+            result_body.setdefault("session_id", msg.session_id)
+            return E2AResponse(
+                response_id=f"{msg.id}:{sequence}",
+                request_id=msg.id,
+                jsonrpc_id=ctx.jsonrpc_id,
+                sequence=sequence,
+                is_final=True,
+                status=E2A_RESPONSE_STATUS_SUCCEEDED,
+                response_kind=E2A_RESPONSE_KIND_ACP_PROMPT_RESULT,
+                timestamp=ts,
+                provenance=self._provenance("chat.invocation_ack"),
+                channel=self.channel_id,
+                session_id=msg.session_id,
+                body=result_body,
+            )
+
         if msg.type == "event":
             # 辅助事件先忽略，避免把 processing_status/tool_call/todo 等中间态误判为最终失败。
             return None
@@ -1404,6 +1428,20 @@ class AcpChannel(BaseChannel):
                 ctx.jsonrpc_id,
                 -32603,
                 str(payload.get("error") or payload.get("content") or "Agent error"),
+            )
+            return True
+
+        if msg.type == "event" and is_ack_only_body(payload):
+            # 同 e2a 模式：本次 prompt 已在别处继续，先结束本请求，避免客户端挂起。
+            # 网关主路径 ack 被 MessageHandler 哨兵吞掉，prompt 靠
+            # processing_status=false 收口；本分支仅对直喂 Message 的路径生效。
+            _cancel_idle_finalize_task(ctx)
+            await self._write_jsonrpc_result(
+                ctx.jsonrpc_id,
+                build_acp_prompt_result(
+                    stop_reason="end_turn",
+                    user_message_id=ctx.user_message_id,
+                ),
             )
             return True
 

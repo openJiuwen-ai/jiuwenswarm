@@ -24,6 +24,7 @@ from jiuwenswarm.common.e2a.constants import (
     E2A_WIRE_INTERNAL_METADATA_KEYS,
     FILE_TRANSFER_EVENT_TYPES,
 )
+from jiuwenswarm.common.e2a.gateway_normalize import is_ack_only_body
 from jiuwenswarm.gateway.message_handler.file_transfer_mixin import FileTransferMixin
 from jiuwenswarm.common.config import get_evolution_auto_save_enabled
 from jiuwenswarm.common.log_context import bind_log_session, unbind_log_session
@@ -3919,6 +3920,9 @@ class MessageHandler(FileTransferMixin, ABC):
             return True
         if not isinstance(payload, dict):
             return False
+        if is_ack_only_body(payload):
+            # 受理帧只结束本次请求；它不是业务事件，不能下发到通道或写历史。
+            return True
         if payload.get("event_type"):
             return False
         if payload.get("content") not in (None, ""):
