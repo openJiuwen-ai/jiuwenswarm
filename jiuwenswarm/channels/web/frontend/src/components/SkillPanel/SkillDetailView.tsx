@@ -39,6 +39,7 @@ import {
   shouldShowSkillPublish,
 } from './skillPanelUtils';
 import { buildSkillVersionOptions } from './skillVersionOptions';
+import { SynthesizeNewVersionButton } from './SkillPanelWidgets';
 import type {
   EvolutionEntry,
   HubSkillDetail,
@@ -173,7 +174,6 @@ export interface InstalledSkillDetailViewProps extends SkillDetailCommonProps {
   onEvolutionDeleteEntry: (entryId: string) => void;
   rebuildLoading: boolean;
   onRebuild: (skillName: string, version: string | null) => void;
-  setSynthesizeTooltip: (tooltip: { left: number; top: number } | null) => void;
   onBack: () => void;
   onEditSkill: (skillName: string, skillType?: string) => void;
   onUninstall: (pluginName: string) => void;
@@ -390,7 +390,6 @@ export function SkillDetailView(props: SkillDetailViewProps) {
     onEvolutionDeleteEntry,
     rebuildLoading,
     onRebuild,
-    setSynthesizeTooltip,
     onEditSkill,
     onUninstall,
     onExportSkill,
@@ -705,21 +704,12 @@ export function SkillDetailView(props: SkillDetailViewProps) {
             ]}
           />
 
-          {/* 合成新版本按钮（仅技能经验页签时显示） */}
+          {/* 合成新版本按钮（仅技能经验页签时显示；tooltip 状态随组件卸载自动消失） */}
           {detailTab === 'experience' && selectedSkill.has_evolutions ? (
-            <button
-              onClick={() => onRebuild(selectedSkill.name, selectedSkill.version || null)}
-              disabled={rebuildLoading}
-              onMouseEnter={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setSynthesizeTooltip({ left: rect.left + rect.width / 2, top: rect.top });
-              }}
-              onMouseLeave={() => setSynthesizeTooltip(null)}
-              className="mb-1 flex items-center justify-center rounded-[16px] font-semibold text-chat-accent bg-card hover:bg-secondary/30 whitespace-nowrap disabled:opacity-50"
-              style={{ width: '118px', lineHeight: '22px', fontSize: '14px' }}
-            >
-              {rebuildLoading ? t('common.processing') : t('skills.actions.synthesizeNewVersion')}
-            </button>
+            <SynthesizeNewVersionButton
+              rebuildLoading={rebuildLoading}
+              onRebuild={() => onRebuild(selectedSkill.name, selectedSkill.version || null)}
+            />
           ) : null}
         </PageToolbar>
 
