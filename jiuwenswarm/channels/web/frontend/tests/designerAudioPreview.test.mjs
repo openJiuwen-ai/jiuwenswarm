@@ -8,6 +8,7 @@ import { JSDOM } from 'jsdom';
 
 const prev = new Map();
 let dom, createRoot, DesignerAudioPreview, withDesignerAssetCacheKey;
+let nextDesignerMediaVersion, DESIGNER_MEDIA_VERSION_START;
 
 before(async () => {
   dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' });
@@ -24,7 +25,11 @@ before(async () => {
     stdin: {
       contents: `
         export { DesignerAudioPreview } from './src/features/designer/components/nodes/DesignerAudioPreview';
-        export { withDesignerAssetCacheKey } from './src/features/designer/designerAssetUrl';
+        export {
+          withDesignerAssetCacheKey,
+          nextDesignerMediaVersion,
+          DESIGNER_MEDIA_VERSION_START,
+        } from './src/features/designer/designerAssetUrl';
       `,
       resolveDir: fileURLToPath(new URL('../', import.meta.url)),
       loader: 'ts',
@@ -34,7 +39,7 @@ before(async () => {
   });
   const mod = { exports: {} };
   new Function('require', 'module', 'exports', outputFiles[0].text)(createRequire(import.meta.url), mod, mod.exports);
-  ({ DesignerAudioPreview, withDesignerAssetCacheKey } = mod.exports);
+  ({ DesignerAudioPreview, withDesignerAssetCacheKey, nextDesignerMediaVersion, DESIGNER_MEDIA_VERSION_START } = mod.exports);
 });
 
 after(() => {
@@ -74,5 +79,61 @@ test('DesignerAudioPreview refreshes duration when cache-busted src changes', as
     await act(async () => root.unmount());
     globalThis.fetch = origFetch;
     globalThis.OfflineAudioContext = origCtx;
+  }
+});
+
+test('nextDesignerMediaVersion treats the late snapshot as baseline and bumps only on a rerun', () => {
+  const uri = '/file-api/raw-file?path=%2Ftmp%2Fbgm.m4a';
+  const fresh = nextDesignerMediaVersion(DESIGNER_MEDIA_VERSION_START, uri, 0);
+  assert.equal(fresh.shown, 0);
+
+  const baseline = nextDesignerMediaVersion(fresh, uri, 1700000000000);
+  assert.equal(baseline.shown, 0);
+  assert.equal(baseline.seen, 1700000000000);
+  assert.equal(nextDesignerMediaVersion(baseline, uri, 1700000000000), baseline);
+
+  const rerun = nextDesignerMediaVersion(baseline, uri, 1700000005000);
+  assert.equal(rerun.shown, 1700000005000);
+  assert.equal(nextDesignerMediaVersion(rerun, uri, 0), rerun);
+  assert.equal(nextDesignerMediaVersion(rerun, uri, 1700000009000).shown, 1700000009000);
+
+  const other = nextDesignerMediaVersion(rerun, '/file-api/raw-file?path=%2Ftmp%2Fother.m4a', 1700000010000);
+  assert.equal(other.shown, 0);
+  assert.equal(nextDesignerMediaVersion(other, '/file-api/raw-file?path=%2Ftmp%2Fother.m4a', 1700000011000).shown, 1700000011000);
+});
+
+test('a user play click survives the src swap a rerun triggers', async () => {
+  const proto = dom.window.HTMLMediaElement.prototype;
+  const origPlay = proto.play;
+  const origPause = proto.pause;
+  const calls = [];
+  proto.play = function () {
+    calls.push(this.getAttribute('src') || '');
+    Object.defineProperty(this, 'paused', { configurable: true, get: () => false });
+    this.dispatchEvent(new dom.window.Event('play'));
+    return Promise.resolve();
+  };
+  proto.pause = function () {
+    Object.defineProperty(this, 'paused', { configurable: true, get: () => true });
+    this.dispatchEvent(new dom.window.Event('pause'));
+  };
+  const rootEl = dom.window.document.querySelector('#root');
+  const root = createRoot(rootEl);
+  try {
+    await act(async () => root.render(createElement(DesignerAudioPreview, { src: '/file-api/raw-file?path=bgm.m4a&t=1' })));
+    const playBtn = rootEl.querySelector('[data-testid="designer-node-audio-play"]');
+    await act(async () => { playBtn.click(); });
+    assert.equal(calls.length, 1);
+
+    await act(async () => root.render(createElement(DesignerAudioPreview, { src: '/file-api/raw-file?path=bgm.m4a&t=2' })));
+    const newAudio = rootEl.querySelector('[data-testid="designer-node-uploaded-audio"]');
+    await act(async () => { newAudio.dispatchEvent(new dom.window.Event('canplay')); });
+
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].endsWith('&t=2'));
+  } finally {
+    proto.play = origPlay;
+    proto.pause = origPause;
+    await act(async () => root.unmount());
   }
 });

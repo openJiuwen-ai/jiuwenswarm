@@ -5,9 +5,12 @@ import { useTranslation } from 'react-i18next';
 import { NodeResizeControl, NodeToolbar, Position, type Node, type NodeProps } from '@xyflow/react';
 import { isComfyuiNodeConfig } from '../../comfyuiWorkflow';
 import {
+  DESIGNER_MEDIA_VERSION_START,
   designerAssetPreviewUrl,
   designerAssetTextUrl,
+  nextDesignerMediaVersion,
   withDesignerAssetCacheKey,
+  type DesignerMediaVersionState,
 } from '../../designerAssetUrl';
 import {
   DESIGNER_MATERIAL_SAVED_EVENT,
@@ -303,24 +306,13 @@ function useNodeProducedAt(nodeId: string): number {
   return useDesignerRunStore((state) => state.nodeStates[nodeId]?.completed_at ?? 0);
 }
 
-/** Holds the latest completed_at for the current uri so a rerun reloads once finished instead of mid-write. */
+/** Cache key for a media node's local file: stable until a rerun completes, then bumped once. */
 function useNodeMediaVersion(nodeId: string, uri: string | null): number {
   const producedAt = useNodeProducedAt(nodeId);
-  const [version, setVersion] = useState<{ uri: string | null; at: number }>({
-    uri,
-    at: producedAt,
-  });
-  if (version.uri !== uri) {
-    const next = { uri, at: producedAt };
-    setVersion(next);
-    return next.at;
-  }
-  if (producedAt > 0 && producedAt !== version.at) {
-    const next = { uri, at: producedAt };
-    setVersion(next);
-    return next.at;
-  }
-  return version.at;
+  const [version, setVersion] = useState<DesignerMediaVersionState>(DESIGNER_MEDIA_VERSION_START);
+  const next = nextDesignerMediaVersion(version, uri, producedAt);
+  if (next !== version) setVersion(next);
+  return next.shown;
 }
 
 function DocumentFitBody({

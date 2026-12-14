@@ -65,6 +65,47 @@ export function withDesignerAssetCacheKey(url: string | null, version: number): 
   return `${url}${url.includes('?') ? '&' : '?'}t=${version}`;
 }
 
+/**
+ * Cache-key state of one media node: the uri on screen, the latest completed_at
+ * seen for it, and the key currently rendered into its URL.
+ */
+export type DesignerMediaVersionState = {
+  uri: string | null;
+  seen: number;
+  shown: number;
+};
+
+export const DESIGNER_MEDIA_VERSION_START: DesignerMediaVersionState = {
+  uri: null,
+  seen: 0,
+  shown: 0,
+};
+
+/**
+ * Next cache-key state for a media node. The first completed_at observed for a
+ * uri is the production already on screen — the run snapshot lands after first
+ * paint — so it only records the baseline and leaves the key alone. Changing
+ * the key there would remount the <audio>/<video> element mid-playback and drop
+ * the click the user just made (#8144). A later completion belongs to a rerun
+ * that overwrote the file in place, so that one bumps the key and the player
+ * reloads the new track.
+ */
+export function nextDesignerMediaVersion(
+  state: DesignerMediaVersionState,
+  uri: string | null,
+  producedAt: number,
+): DesignerMediaVersionState {
+  if (state.uri !== uri) {
+    return { uri, seen: producedAt > 0 ? producedAt : 0, shown: 0 };
+  }
+  if (producedAt <= 0 || producedAt === state.seen) return state;
+  return {
+    uri,
+    seen: producedAt,
+    shown: state.seen > 0 ? producedAt : state.shown,
+  };
+}
+
 export async function saveDesignerTextFile(uri: string, content: string): Promise<void> {
   const filePath = fileUriToLocalPath(uri);
   if (!filePath) throw new Error('missing_file_path');

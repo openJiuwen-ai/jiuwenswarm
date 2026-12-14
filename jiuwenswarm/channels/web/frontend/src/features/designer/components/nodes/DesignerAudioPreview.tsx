@@ -76,6 +76,11 @@ type DesignerAudioPreviewProps = {
 export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
   const { t } = useTranslation();
   const audioRef = useRef<HTMLAudioElement>(null);
+  // Whether the user wants sound right now. Kept across a src swap (a rerun
+  // publishing a new track remounts the <audio key={src}>) so the click that
+  // landed just before the swap resumes on the new element instead of being
+  // swallowed by the remount (#8144).
+  const wantPlayRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -99,8 +104,16 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
     const onEnded = () => {
+      wantPlayRef.current = false;
       setPlaying(false);
       setCurrentTime(0);
+    };
+    const resumePlayback = () => {
+      if (!wantPlayRef.current) return;
+      void audio.play().catch(() => {
+        wantPlayRef.current = false;
+        setPlaying(false);
+      });
     };
 
     if (audio.readyState >= 1) syncDuration();
@@ -111,6 +124,8 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', onEnded);
+    if (audio.readyState >= 2) resumePlayback();
+    else audio.addEventListener('canplay', resumePlayback, { once: true });
     return () => {
       audio.removeEventListener('loadedmetadata', syncDuration);
       audio.removeEventListener('durationchange', syncDuration);
@@ -118,6 +133,7 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('canplay', resumePlayback);
     };
   }, [src]);
 
@@ -142,11 +158,14 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused) {
+      wantPlayRef.current = true;
       void audio.play().catch(() => {
+        wantPlayRef.current = false;
         setPlaying(false);
       });
       return;
     }
+    wantPlayRef.current = false;
     audio.pause();
   }, []);
 
