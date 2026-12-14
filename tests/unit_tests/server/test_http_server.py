@@ -60,6 +60,36 @@ def test_websocket_door_stays_open_unless_asked() -> None:
     assert resolve_websocket_enabled(env={"AGENT_WS_ENABLED": "true"}, config_section={}) is True
 
 
+@pytest.mark.parametrize(
+    ("section", "full_config_error", "env", "expected", "full_config_calls"),
+    [
+        ({}, False, None, True, 0),
+        ({"enabled": "false"}, False, None, False, 1),
+        ({"enabled": False}, True, None, True, 1),
+        ({"enabled": False}, False, "true", True, None),
+    ],
+)
+def test_websocket_config_preserves_fail_open(
+    monkeypatch, section, full_config_error, env, expected, full_config_calls,
+) -> None:
+    from jiuwenswarm.common import config
+    from jiuwenswarm.server.startup_switches import resolve_websocket_enabled, ws_server_config
+
+    monkeypatch.setattr(config, "get_config_without_symphony", lambda: {"ws_server": section})
+    full_config = Mock(return_value={"ws_server": section})
+    if full_config_error:
+        full_config.side_effect = ValueError("Invalid Symphony configuration")
+    monkeypatch.setattr(config, "get_config", full_config)
+    if env is None:
+        monkeypatch.delenv("AGENT_WS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("AGENT_WS_ENABLED", env)
+
+    assert resolve_websocket_enabled(config_section=ws_server_config()) is expected
+    if full_config_calls is not None:
+        assert full_config.call_count == full_config_calls
+
+
 def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
     """关 WebSocket 只是不听端口。Runtime/心跳由 Worker 以 bind_transport=False 启动。"""
     from pathlib import Path

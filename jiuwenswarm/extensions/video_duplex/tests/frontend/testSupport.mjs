@@ -32,7 +32,7 @@ export function providerDiscoveryPlugin(omitProviders = []) {
 }
 
 /** Compile actual sources together so consumers share their stores and module identity. */
-export async function loadModules(paths, { plugins = [], alias = { react: require.resolve('react') }, omitProviders = [] } = {}) {
+export async function loadModules(paths, { plugins = [], alias = { 'react/jsx-runtime': require.resolve('react/jsx-runtime'), react: require.resolve('react') }, omitProviders = [] } = {}) {
   const contents = paths.map(path => `export * from ${JSON.stringify(fileURLToPath(
     path instanceof URL ? path : new URL(path, frontend),
   ))};`).join('\n');

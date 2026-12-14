@@ -25,6 +25,7 @@ from jiuwenswarm.runtime.cron.models import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.utils import get_cron_jobs_path
 from jiuwenswarm.common.host_services import send_runtime_push
+from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,6 @@ def resolve_agent_cron_model(raw: Any) -> str | None:
     个人版：配置与登录模型走 :func:`validate_cron_model`；未命中再查本进程
     的 Zen 免费模型缓存。
     """
-    from jiuwenswarm.enterprise import is_enterprise
-
     if is_enterprise():
         if raw is None:
             return None
@@ -200,7 +199,7 @@ class CronTools:
         self._gateway_push = gateway_push
         # 只读视图：不落库；create/update/delete/toggle 均经 E2A 转发 Gateway 单源。
         self._local_store = CronJobStore(
-            path=get_cron_jobs_path()
+            path=get_cron_jobs_path(), persist_migration=False,
         )
         # A pending projection only exists to make multiple tool calls in the
         # *same Agent turn* coherent before Gateway has persisted the change.
@@ -414,10 +413,12 @@ class CronTools:
         # legacy shared-directory layout receives no snapshot and retains the
         # historical direct read of Gateway's shared store.
         snapshot = self._snapshot_for_route()
-        if snapshot is None:
-            jobs = {job.id: job for job in await self._local_store.list_jobs()}
-        else:
+        if snapshot is not None:
             jobs = dict(snapshot)
+        elif is_enterprise() or is_agentos_runtime():
+            jobs = {}
+        else:
+            jobs = {job.id: job for job in await self._local_store.list_jobs()}
         jobs.update(self._pending_view_for_route())
         for job_id in self._pending_deletes_for_route():
             jobs.pop(job_id, None)
@@ -438,6 +439,8 @@ class CronTools:
         snapshot = self._snapshot_for_route()
         if snapshot is not None:
             return snapshot.get(normalized_id)
+        if is_enterprise() or is_agentos_runtime():
+            return None
         return await self._local_store.get_job(normalized_id)
 
     @staticmethod
@@ -712,8 +715,6 @@ class CronTools:
             requested_model = str(normalized_patch.get("model_name") or "").strip()
             normalized_patch["model_name"] = resolve_agent_cron_model(requested_model)
             if "model_selection" not in normalized_patch:
-                from jiuwenswarm.enterprise import is_enterprise
-
                 if not is_enterprise():
                     from jiuwenswarm.common.model_catalog import ModelCatalog
 
@@ -740,6 +741,12 @@ class CronTools:
         if existing is None:
             if not remote_gateway:
                 raise KeyError("job not found")
+            if is_agentos_runtime() and {"project_id", "project_dir", "work_mode"}.intersection(normalized_patch):
+                # Without a snapshot, resolve the binding using the Gateway job's work mode.
+                stored = await self.get_job(job_id)
+                if stored is None:
+                    raise KeyError("job not found")
+                existing = CronJob.from_dict(stored)
 
         channel_id_val = self._resolve_channel_id() or "web"
         from jiuwenswarm.server.runtime.session.project_store import resolve_cron_job_patch

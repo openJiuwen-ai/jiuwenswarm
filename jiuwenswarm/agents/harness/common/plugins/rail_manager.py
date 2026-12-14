@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -31,6 +33,7 @@ class RailExtension:
     enabled: bool = True  # 是否启用
     description: str = ""  # 描述
     priority: int = 50  # 优先级
+    source_digest: str = ""  # SHA-256 of the approved source tree
 
     def to_dict(self) -> dict:
         return {
@@ -39,6 +42,7 @@ class RailExtension:
             "enabled": self.enabled,
             "description": self.description,
             "priority": self.priority,
+            "source_digest": self.source_digest,
         }
 
     @classmethod
@@ -49,6 +53,7 @@ class RailExtension:
             enabled=data.get("enabled", True),
             description=data.get("description", ""),
             priority=data.get("priority", 50),
+            source_digest=data.get("source_digest", ""),
         )
 
 
@@ -128,7 +133,12 @@ class RailManager:
                 if not isinstance(ext_data, dict):
                     raise ValueError("扩展记录不是 JSON 对象")
                 normalized = {**ext_data, "name": ext_data.get("name", name)}
-                extensions[name] = RailExtension.from_dict(normalized)
+                extension = RailExtension.from_dict(normalized)
+                if name != extension.name:
+                    raise ValueError("扩展名称必须与配置键一致")
+                if not extension.name.isidentifier() or not extension.name.isascii():
+                    raise ValueError("扩展名称必须是有效的英文标识符")
+                extensions[name] = extension
             except (KeyError, TypeError, ValueError) as e:
                 logger.warning("[RailManager] 跳过无效的扩展配置 '%s': %s", name, e)
         self._extensions = extensions
@@ -181,9 +191,27 @@ class RailManager:
             ValueError: 文件夹名称无效或结构不符合要求
             Exception: 其他错误
         """
-        source_path = Path(folder_path)
-        if not source_path.exists() or not source_path.is_dir():
+        source_path = Path(folder_path).expanduser()
+        try:
+            source_path = source_path.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError("扩展源目录必须存在且可解析") from exc
+        if not source_path.is_dir():
             raise ValueError(f"文件夹不存在或不是目录: {folder_path}")
+        workspace_root = get_agent_workspace_dir().resolve()
+        if workspace_root not in source_path.parents:
+            raise ValueError("扩展源目录必须位于当前 agent workspace 内")
+        if source_path.name == "extensions" or self._extensions_dir.resolve() in source_path.parents:
+            raise ValueError("不能从已安装扩展目录重复导入")
+        if source_path == workspace_root:
+            raise ValueError("扩展源目录必须是工作区内的独立子目录")
+        for path in source_path.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("扩展源目录不能包含符号链接或特殊文件")
+            if path.exists() and not path.is_file() and not path.is_dir():
+                raise ValueError("扩展源目录不能包含符号链接或特殊文件")
+        if (source_path / "extensions_config.json").exists():
+            raise ValueError("扩展源目录不能包含管理器配置文件")
 
         # 获取文件夹名称
         name = source_path.name
@@ -232,6 +260,7 @@ class RailManager:
             enabled=False,
             description=description,
             priority=priority,
+            source_digest=self._source_digest(dest_path),
         )
 
         self._extensions[name] = extension
@@ -251,40 +280,94 @@ class RailManager:
         Raises:
             ValueError: 文件内容无效
         """
-        # 简单验证：文件中必须包含继承自 DeepAgentRail 或 AgentRail 的类
-        required_patterns = ["DeepAgentRail", "AgentRail"]
-        has_required_import = any(pattern in file_str for pattern in required_patterns)
+        for module_name in ("openjiuwen.harness.rails.base", "openjiuwen.core.single_agent.rail.base"):
+            if importlib.util.find_spec(module_name) is None:
+                raise ValueError("Rail 框架基类模块不可导入")
 
-        if not has_required_import:
-            raise ValueError("文件必须包含对 DeepAgentRail 或 AgentRail 的导入")
+        tree = ast.parse(file_str, filename=f"{name}.py")
+        imported_bases = RailManager._imported_rail_bases(tree)
+        if not RailManager._rail_class_names(file_str, imported_bases):
+            raise ValueError("文件必须定义继承真实 DeepAgentRail 或 AgentRail 的类")
 
-        # 验证语法
-        try:
-            compile(file_str, f"{name}.py", "exec")
-        except SyntaxError as e:
-            logger.error("[RailManager] rail.py 验证失败: %s", e)
-            raise ValueError("语法错误") from e
+    @staticmethod
+    def _imported_rail_bases(tree: ast.AST) -> set[str]:
+        """Collect aliases imported from a verified OpenJiuwen Rail module."""
+        imported_bases: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if not RailManager._is_rail_base_module(node.module):
+                continue
+            for alias in node.names:
+                if alias.name in {"DeepAgentRail", "AgentRail"}:
+                    imported_bases.add(alias.asname or alias.name)
+        return imported_bases
+
+    @staticmethod
+    def _is_rail_base_module(module: str | None) -> bool:
+        """Return whether imports resolve to the real Rail base package."""
+        if module in {"openjiuwen.harness.rails.base", "openjiuwen.core.single_agent.rail.base"}:
+            return True
+        if module not in {"openjiuwen.harness.rails", "openjiuwen.core.single_agent.rail"}:
+            return False
+        return importlib.util.find_spec(module) is not None
+
+    @staticmethod
+    def _inherits_imported_rail(node: ast.ClassDef, imported_bases: set[str]) -> bool:
+        for base in node.bases:
+            if isinstance(base, ast.Name) and base.id in imported_bases:
+                return True
+        return False
+
+    @staticmethod
+    def _rail_class_names(file_str: str, imported_bases: set[str] | None = None) -> list[str]:
+        tree = ast.parse(file_str)
+        imported_bases = imported_bases or set()
+        names: list[str] = []
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef) or not node.name.endswith("Rail"):
+                continue
+            if RailManager._inherits_imported_rail(node, imported_bases):
+                names.append(node.name)
+        return names
+
+    @staticmethod
+    def _source_digest(folder: Path) -> str:
+        digest = hashlib.sha256()
+        for path in sorted(folder.rglob("*")):
+            if path.is_symlink():
+                raise ValueError("扩展目录不能包含符号链接")
+            # Python may regenerate bytecode caches between two agent loads.
+            # They are derived runtime artifacts, not approved source content.
+            if "__pycache__" in path.relative_to(folder).parts:
+                continue
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise ValueError("扩展目录只能包含普通文件")
+            digest.update(path.relative_to(folder).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+        return digest.hexdigest()
+
+    def _verify_installed_source(self, name: str) -> None:
+        extension = self._extensions[name]
+        if not extension.source_digest:
+            raise ValueError(f"扩展 '{name}' 缺少导入完整性记录，请重新导入")
+        folder = (self._extensions_dir / name).resolve()
+        if folder.parent != self._extensions_dir.resolve() or not folder.is_dir():
+            raise ValueError(f"扩展 '{name}' 目录无效")
+        if self._source_digest(folder) != extension.source_digest:
+            raise ValueError(f"扩展 '{name}' 内容在导入后发生变化，请重新导入")
 
     @staticmethod
     def _extract_class_name(file_str: str, default_name: str) -> str:
-        """从文件内容中提取 Rail 类名.
-
-        Args:
-            file_str: 文件内容字符串
-            default_name: 默认类名 (使用扩展名的首字母大写形式)
-
-        Returns:
-            提取到的类名
-        """
-        # 尝试匹配 "class XXXRail(DeepAgentRail):" 或 "class XXXRail(AgentRail):"
-        import re
-
-        pattern = r"class\s+(\w+Rail)\s*\(\s*(DeepAgentRail|AgentRail)\s*\)"
-        matches = re.findall(pattern, file_str)
+        """Return the statically validated concrete Rail class name."""
+        imported_bases = RailManager._imported_rail_bases(ast.parse(file_str))
+        matches = RailManager._rail_class_names(file_str, imported_bases)
         if matches:
-            return matches[0][0]
-
-        # 默认使用扩展名 + "Rail"
+            return matches[0]
         return default_name.capitalize() + "Rail"
 
     @staticmethod
@@ -360,7 +443,11 @@ class RailManager:
         logger.info("[RailManager] 扩展 '%s' 已从所有 agent 的注册状态中移除", name)
 
         # 删除整个文件夹
-        folder_path = self._extensions_dir / name
+        folder_path = (self._extensions_dir / name).resolve()
+        if folder_path.parent != self._extensions_dir.resolve():
+            raise ValueError(f"扩展 '{name}' 目录无效")
+        if folder_path.is_symlink():
+            raise ValueError(f"扩展 '{name}' 不能是符号链接")
         if folder_path.exists():
             try:
                 if folder_path.is_dir():
@@ -394,6 +481,8 @@ class RailManager:
         if name not in self._extensions:
             raise ValueError(f"扩展 '{name}' 不存在")
 
+        if enabled:
+            self._verify_installed_source(name)
         self._extensions[name].enabled = enabled
         self._save_config()
 
@@ -575,6 +664,7 @@ class RailManager:
         """Cache the immutable Rail recipe; each Agent constructs its own Rail."""
         from jiuwenswarm.runtime.kernel import KernelIdentity, ResourceKey, identity_reference, process_kernel
         folder = self._extensions_dir / name
+        self._verify_installed_source(name)
         # Local imports can change alongside rail.py. Fingerprint the package,
         # not only the entrypoint, before sharing its class/factory.
         sources = [(str(path.relative_to(folder)), path.read_bytes().hex())
@@ -649,6 +739,7 @@ class RailManager:
             logger.debug("[RailManager] 返回缓存的 Rail 实例: %s", name)
             return state["instances"][name]
 
+        self._verify_installed_source(name)
         rail_class = self._load_rail_class(name)
         rail_instance = rail_class()
         state["instances"][name] = rail_instance
@@ -671,6 +762,7 @@ class RailManager:
         if name not in self._extensions:
             raise ValueError(f"扩展 '{name}' 不存在")
 
+        self._verify_installed_source(name)
         rail_class = self._load_rail_class(name)
         rail_instance = rail_class()
         logger.debug("[RailManager] 创建新 Rail 实例（team 专用）: %s -> %s", name, rail_instance)

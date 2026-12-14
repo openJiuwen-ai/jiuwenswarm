@@ -3395,7 +3395,7 @@ async def test_interactive_followup_attaches_after_headless_heartbeat(monkeypatc
 async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypatch):
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
-    interacted = asyncio.Event()
+    progress = {"event_type": "chat.processing_status", "is_processing": True}
 
     class _FakeManager(TeamManager):
         aborted: tuple[str, str] | None = None
@@ -3407,7 +3407,7 @@ async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypa
             return SimpleNamespace(team_name="unit-team")
 
         async def interact(self, session_id: str, query: str, *, run_context=None):
-            interacted.set()
+            await self.broadcast_event(session_id, progress)
             return True, None
 
         async def abort_round(self, session_id: str, request_id: str) -> bool:
@@ -3432,20 +3432,20 @@ async def test_cancelled_heartbeat_followup_aborts_submitted_team_round(monkeypa
             SimpleNamespace(admission=object())
         )
         try:
-            async for _chunk in team_helpers.process_team_message_stream(
+            async for chunk in team_helpers.process_team_message_stream(
                 request,
                 {"query": "continue"},
                 object(),
             ):
-                pass
+                if chunk.payload == progress:
+                    # Cancel after the accepted round delivers its first event.
+                    task.cancel()
         finally:
             team_helpers.reset_team_heartbeat_service(heartbeat_token)
 
     task = asyncio.create_task(_consume())
-    await asyncio.wait_for(interacted.wait(), timeout=1.0)
-    task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.wait_for(task, timeout=30)
 
     assert manager.aborted == ("sess-team-cancel", "hb-run-cancel")
     assert manager.is_round_active("sess-team-cancel") is False
@@ -4321,6 +4321,107 @@ async def test_process_team_message_stream_forwards_team_migration_detail_key(
     assert [chunk.is_complete for chunk in chunks] == [False, False, True]
 
 
+@pytest.mark.parametrize(
+    ("reason", "detail_key", "error_substr"),
+    [
+        (
+            "human_agent_not_enabled",
+            "teams.errors.interact.humanAgentNotEnabled",
+            "Human members are not enabled",
+        ),
+        (
+            "unknown_human_agent",
+            "teams.errors.interact.unknownHumanAgent",
+            "$ only addresses human members",
+        ),
+        (
+            "gate_closed",
+            "teams.errors.interact.gateClosed",
+            "Team is shutting down",
+        ),
+        (
+            "totally_unknown",
+            "teams.errors.interact.sendFailed",
+            "Failed to send message",
+        ),
+    ],
+)
+def test_interact_chat_error_fields_maps_reason_to_detail_key(
+    reason: str,
+    detail_key: str,
+    error_substr: str,
+) -> None:
+    fields = team_helpers._interact_chat_error_fields(reason)
+    assert fields["detail_key"] == detail_key
+    assert fields["reason"] == reason
+    assert error_substr in fields["error"]
+
+
+@pytest.mark.anyio
+async def test_consume_stream_maps_interact_failed_to_chat_error_detail_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lock team.interact.failed -> chat.error with detail_key/reason (#7243/#7569)."""
+    broadcasted: list[dict] = []
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def clear_pending_runtime(session_id: str) -> None:
+            pass
+
+        @staticmethod
+        def clear_active_runtime(session_id: str) -> None:
+            pass
+
+        @staticmethod
+        def pop_stream_task(session_id: str, *, generation: int | None = None):
+            return None
+
+        @staticmethod
+        def resolve_team_agent(session_id: str):
+            return None
+
+        @staticmethod
+        def get_workflow_handler(session_id: str):
+            return None
+
+    async def _fake_stream(**kwargs):
+        yield SimpleNamespace(kind="interact-failed")
+
+    monkeypatch.setattr(team_helpers.Runner, "run_agent_team_streaming", _fake_stream)
+    monkeypatch.setattr(
+        team_helpers,
+        "parse_stream_chunk",
+        lambda chunk: {
+            "event_type": "team.interact.failed",
+            "reason": "human_agent_not_enabled",
+        },
+    )
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: _FakeManager())
+    monkeypatch.setattr(
+        team_helpers,
+        "_broadcast_event",
+        _broadcast_recorder(broadcasted),
+    )
+
+    await _TeamHelpersTestApi.consume_stream_with_query(
+        "web",
+        "sess-interact-failed",
+        SimpleNamespace(team_name="unit-team"),
+        "$file-writer do something",
+    )
+
+    error_events = [
+        event
+        for event in broadcasted
+        if event.get("event_type") == "chat.error"
+    ]
+    assert error_events, "team.interact.failed must surface as chat.error"
+    assert error_events[0]["detail_key"] == "teams.errors.interact.humanAgentNotEnabled"
+    assert error_events[0]["reason"] == "human_agent_not_enabled"
+    assert "Human members are not enabled" in error_events[0]["error"]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("skills_params", [{}, {"skills": []}], ids=["omitted", "empty"])
 @pytest.mark.parametrize("state", ["first-request", "followup", "cold-recovery"])
@@ -4829,6 +4930,8 @@ async def test_process_team_message_stream_surfaces_gate_closed_after_shutdown_r
     ]
     assert error_events, "gate_closed must surface as chat.error"
     assert error_events[0]["error"] == "Team is shutting down, please try again later"
+    assert error_events[0]["detail_key"] == "teams.errors.interact.gateClosed"
+    assert error_events[0]["reason"] == "gate_closed"
     assert chunks[-1].is_complete is True
 
 
@@ -9734,10 +9837,132 @@ def test_workflow_updated_to_team_events_agent_completed_changes_member_status()
     assert "team.task.completed" in types
     status_changed = next(e for e in out if e["event"]["type"] == "team.member.status_changed")
     assert status_changed["event"]["member_id"] == "run-1:researcher-1"
-    assert status_changed["event"]["new_status"] == "completed"
-    assert status_changed["event"]["old_status"] == "running"
+    assert status_changed["event"]["new_status"] == "idle"
+    assert status_changed["event"]["old_status"] == "busy"
     # already spawned -> no second spawn
     assert "team.member.spawned" not in types
+
+
+def test_workflow_updated_to_team_events_paused_agent_stays_busy_then_resume_keeps_busy():
+    """A paused swarmflow agent stays busy (suspended, not idle) and resuming
+    back to running does not emit a redundant status_changed (issue #7956).
+
+    The pause state is conveyed by the task event (progress_frozen), not the
+    member status: the member remains ``busy`` throughout because its work is
+    suspended, not finished. Only a transition that changes the mapped member
+    status (e.g. completed → idle) emits a status_changed.
+    """
+    seen_phase, seen_agent, spawned = {}, {}, set()
+    # Phase running, agent running → spawn as busy, no status_changed
+    out0 = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "running",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    spawned_event = next(e for e in out0 if e["event"]["type"] == "team.member.spawned")
+    assert spawned_event["event"]["status"] == "busy"
+    assert not any(e["event"]["type"] == "team.member.status_changed" for e in out0)
+
+    # Phase paused, agent paused → no member status_changed (busy→busy),
+    # only a task.paused event with progress_frozen=True.
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "paused",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "paused"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    member_events = [e for e in out if e["event_type"] == "team.member"]
+    assert not any(
+        e["event"]["type"] == "team.member.status_changed" for e in member_events
+    ), "paused agent should not emit a member status_changed (stays busy)"
+    task_events = [e for e in out if e["event_type"] == "team.task"]
+    assert task_events, "paused phase should emit a team.task event"
+    assert task_events[0]["event"]["type"] == "team.task.paused"
+    assert task_events[0]["event"]["status"] == "in_progress"
+    assert task_events[0]["event"]["progress_frozen"] is True
+
+    # Phase running again, agent running → no member status_changed (busy→busy),
+    # task thaws (progress_frozen=False).
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "planning-1",
+                    "name": "planning",
+                    "status": "running",
+                    "agents": [{"id": "researcher-1", "name": "researcher", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    assert not any(
+        e["event"]["type"] == "team.member.status_changed" for e in out
+    ), "resumed agent should not emit a member status_changed (stays busy)"
+    resume_task_events = [e for e in out if e["event_type"] == "team.task"]
+    assert resume_task_events, "resumed phase should emit a team.task event"
+    assert resume_task_events[0]["event"]["type"] == "team.task.claimed"
+    assert resume_task_events[0]["event"]["status"] == "in_progress"
+    assert resume_task_events[0]["event"]["progress_frozen"] is False
+
+
+def test_workflow_updated_to_team_events_failed_agent_maps_to_error():
+    """A failed swarmflow agent maps to member status ``error`` so the roster
+    shows a red dot, not ``idle`` (issue #7956 review)."""
+    seen_phase, seen_agent, spawned = {}, {}, set()
+    # Spawn as running first.
+    team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "exec-1",
+                    "name": "execution",
+                    "status": "running",
+                    "agents": [{"id": "coder-1", "name": "coder", "status": "running"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    # Agent fails → status_changed with new_status="error".
+    out = team_helpers._workflow_updated_to_team_events(
+        _wf_event(
+            [
+                {
+                    "id": "exec-1",
+                    "name": "execution",
+                    "status": "failed",
+                    "agents": [{"id": "coder-1", "name": "coder", "status": "failed"}],
+                }
+            ]
+        ),
+        "sess-wf",
+        team_helpers._WorkflowMirrorDedup(seen_phase, seen_agent, spawned),
+    )
+    status_changed = next(
+        e for e in out if e["event"]["type"] == "team.member.status_changed"
+    )
+    assert status_changed["event"]["new_status"] == "error"
+    assert status_changed["event"]["old_status"] == "busy"
 
 
 def test_workflow_updated_to_team_events_first_sight_terminal_spawns_then_status():
@@ -11077,6 +11302,65 @@ async def test_public_group_ready_skips_enterprise_occupancy_and_quota_reconcili
     actor.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_quota_notice_language_follows_current_stream_request_not_ready_closure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same Team guard after runtime_ready must track a later chat.send ui_language."""
+    from jiuwenswarm.enterprise.team import member_limits
+
+    backend = SimpleNamespace(conversation_mode="pair")
+    leader = SimpleNamespace(role=TeamRole.LEADER, team_backend=backend)
+    captured: dict[str, Any] = {}
+    emitted: list[dict[str, Any]] = []
+
+    def capture_attach(_agent: Any, **kwargs: Any) -> bool:
+        captured["on_quota_exceeded"] = kwargs.get("on_quota_exceeded")
+        return True
+
+    def capture_emit(
+        _channel_id: str | None,
+        _session_id: str,
+        *,
+        used: int,
+        limit: int,
+        member_name: str = "",
+        language: str | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        emitted.append({"language": language, "used": used, "limit": limit})
+
+    monkeypatch.setattr(team_helpers, "_current_pool_team_agent", AsyncMock(return_value=leader))
+    monkeypatch.setattr(team_helpers, "_record_session_team_occupancy", Mock())
+    monkeypatch.setattr(
+        "jiuwenswarm.infrastructure.db.team_store_actor.run_team_store",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(member_limits, "attach_teammate_limit_guard", capture_attach)
+    monkeypatch.setattr(team_helpers, "_emit_teammate_quota_notice", capture_emit)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+
+    ready_request = SimpleNamespace(params={"ui_language": "zh"})
+    await team_helpers._apply_enterprise_runtime_ready_hooks(
+        channel_id="web",
+        session_id="reuse-runtime",
+        runtime_team_name="reuse-team",
+        parsed={},
+        request=ready_request,
+    )
+    on_quota_exceeded = captured.get("on_quota_exceeded")
+    assert callable(on_quota_exceeded)
+
+    later = SimpleNamespace(params={"ui_language": "en"})
+    token = team_helpers._TEAM_STREAM_REQUEST.set(later)
+    try:
+        on_quota_exceeded(used=3, limit=3, member_name="blocked")
+    finally:
+        team_helpers._TEAM_STREAM_REQUEST.reset(token)
+
+    assert emitted == [{"language": "en", "used": 3, "limit": 3}]
+
+
 # ---------------------------------------------------------------------------
 # _resolve_request_language：会话语言跟随 query（界面语言只控制界面）
 # ---------------------------------------------------------------------------
@@ -11148,3 +11432,152 @@ def test_bare_tool_name_keeps_non_mcp_names():
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _bare_tool_name
 
     assert _bare_tool_name("team.spawn_teammate") == "team.spawn_teammate"
+
+
+@pytest.fixture(params=["team.work.normal", "team.code.normal"])
+def saved_team_session(monkeypatch, tmp_path, request):
+    """A Team session whose metadata and binding both saved the configured ``glm-5``."""
+    from jiuwenswarm.common import model_selection_store as common_selection_store
+    from jiuwenswarm.server.runtime import team_binding_store
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+
+    sessions = tmp_path / "sessions"
+    for module in (session_metadata, lifecycle, common_selection_store):
+        monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: sessions)
+    session_id = "sess-team-login"
+    path = sessions / session_id / "metadata.json"
+    path.parent.mkdir(parents=True)
+    selection = {"type": "model", "id": "mdl-paid"}
+    path.write_text(
+        json.dumps({
+            "session_id": session_id, "channel_id": "web", "mode": "team", "title": "t",
+            "team_name": "research", "model": "glm-5", "model_selection": selection,
+            "permission_selection": {"profile": "default", "revision": 1, "bound_team_name": "research"},
+        }),
+        encoding="utf-8",
+    )
+    store = team_binding_store.TeamBindingStore(tmp_path / "bindings.json")
+    store.create(team_name="research", template_id="default")
+    store.bind_session(team_name="research", session_id=session_id)
+    store.set_team_selection(team_name="research", selection=selection)
+    monkeypatch.setattr(team_binding_store, "get_team_binding_store", lambda: store)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_default_models",
+        lambda _config=None: [{"model_id": "mdl-paid", "alias": "my-glm", "model_client_config": {"model_name": "glm-5"}}],
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_routing_registry.ModelSelectionResolver.restore",
+        lambda _self, value: value,
+    )
+    mode = request.param
+    permission_reads = Mock(wraps=team_helpers.raw_metadata)
+    monkeypatch.setattr(team_helpers, "raw_metadata", permission_reads)
+    built: list[dict] = []
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def has_stream_task(session_id, *, generation: int | None = None) -> bool:
+            return False
+
+        @staticmethod
+        async def get_swarm_enriched_team_spec(**kwargs):
+            built.append(kwargs)
+            return SimpleNamespace(
+                team_name="research", workspace=SimpleNamespace(root_path=str(tmp_path / "workspace")),
+            )
+
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: _FakeManager())
+
+    async def send(**params):
+        permission_reads.reset_mock()
+        request = AgentRequest(
+            request_id="req", session_id=session_id, channel_id="web", params={"mode": mode, **params},
+        )
+        # A slash command ends the turn right after the Team spec was accepted.
+        async for _ in team_helpers.process_team_message_stream(
+            request, {"query": "/evolve_list demo-skill"}, object(),
+        ):
+            pass
+        permission_reads.assert_called_once_with(session_id)
+        return built[-1]
+
+    return SimpleNamespace(
+        send=send, store=store, selection=selection,
+        metadata=lambda: json.loads(path.read_text(encoding="utf-8")),
+    )
+
+
+_LOGIN_AUTH = {
+    "_model_auth": {"api_base": "https://apig.example.com/v1", "api_key": "token", "credential_ref": "a" * 32},
+}
+
+
+@pytest.mark.anyio
+async def test_switching_a_team_to_the_login_namesake_drops_the_saved_selection(saved_team_session) -> None:
+    from jiuwenswarm.runtime.request import _restore_login_model_name
+
+    spec_kwargs = await saved_team_session.send(model_name="glm-5#login", **_LOGIN_AUTH)
+
+    assert spec_kwargs["model_selection"] is None
+    metadata = saved_team_session.metadata()
+    assert metadata["model_selection"] is None
+    assert metadata["model"] == "glm-5#login"
+    assert saved_team_session.store.get_team_selection("research") is None
+    binding = saved_team_session.store.get("research")
+    assert (binding.template_id, binding.session_ids) == ("default", ("sess-team-login",))
+
+    # An IM follow-up only carries the bare name the Gateway filled in.
+    follow_up = {"model_name": "glm-5", **_LOGIN_AUTH}
+    _restore_login_model_name(follow_up, metadata)
+    assert follow_up["model_name"] == "glm-5#login"
+
+    # Choosing the configured model again saves it in both places.
+    await saved_team_session.send(model_selection=saved_team_session.selection)
+    assert saved_team_session.metadata()["model_selection"]["id"] == "mdl-paid"
+    assert saved_team_session.store.get_team_selection("research") == saved_team_session.selection
+
+
+@pytest.mark.anyio
+async def test_switching_a_team_to_another_login_model_drops_the_saved_selection(saved_team_session) -> None:
+    spec_kwargs = await saved_team_session.send(model_name="kimi", **_LOGIN_AUTH)
+
+    assert spec_kwargs["model_selection"] is None
+    assert spec_kwargs["login_model_entry"]["model_client_config"]["model_name"] == "kimi"
+    metadata = saved_team_session.metadata()
+    assert (metadata["model"], metadata["model_selection"]) == ("kimi", None)
+    assert saved_team_session.store.get_team_selection("research") is None
+
+    # Back to the configured model: later turns without a model stay on it.
+    await saved_team_session.send(model_selection=saved_team_session.selection)
+    spec_kwargs = await saved_team_session.send()
+    assert spec_kwargs["model_selection"]["id"] == "mdl-paid"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"model_name": "glm-5"},
+        {"model_name": "kimi"},
+        # The Gateway matches by name, so configured names can carry credentials too.
+        {"model_name": "glm-5", **_LOGIN_AUTH},
+        {"model_name": "my-glm", **_LOGIN_AUTH},
+        {"model_name": "glm-5#0", **_LOGIN_AUTH},
+    ],
+    ids=["no-model", "configured", "no-credentials", "configured-auth", "alias-auth", "index-auth"],
+)
+async def test_other_team_turns_keep_the_saved_selection(saved_team_session, params) -> None:
+    spec_kwargs = await saved_team_session.send(**params)
+
+    assert spec_kwargs["model_selection"]["id"] == "mdl-paid"
+    assert saved_team_session.metadata()["model_selection"]["id"] == "mdl-paid"
+    assert saved_team_session.store.get_team_selection("research") == saved_team_session.selection
+
+
+@pytest.mark.anyio
+async def test_login_namesake_without_credentials_clears_nothing(saved_team_session) -> None:
+    await saved_team_session.send(model_name="glm-5#login")
+
+    assert saved_team_session.metadata()["model_selection"]["id"] == "mdl-paid"
+    assert saved_team_session.store.get_team_selection("research") == saved_team_session.selection

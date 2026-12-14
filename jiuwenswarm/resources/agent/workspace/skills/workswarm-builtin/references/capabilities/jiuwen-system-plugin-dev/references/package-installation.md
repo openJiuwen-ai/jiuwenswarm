@@ -4,7 +4,7 @@
 组合包先按 [组合包安装说明](bundle-development.md#3-安装与验收) 核对入口，当前终端 CLI 不支持时，不照搬本页的单域命令或伪造根 domain。
 运行中的 Swarm 自动提供当前实例的本机管理连接，用户无需在提问中提供端口、会话 ID 或认证信息。
 
-开发前可以查询安装状态，用来定位已有系统插件和确定版本；安装、重载等写操作按用户意愿执行。
+查询当前状态时可直接按第 4 节操作，也可在开发前用来定位已有系统插件和确定版本。安装、重载等写操作按用户意愿执行。
 是否需要提问按 [主流程第 5.1 节](../SKILL.md#51-确认是否安装) 判断；用户不安装时，交付开发结果即可，不进入安装或界面效果确认。
 本文命令供智能体调用终端工具使用；README 和最终答复中的用户维护步骤使用 `/extension`，写法见 [用户维护命令](package-writing.md#2-写清安装和验证步骤)。
 
@@ -14,6 +14,8 @@
 | --- | --- |
 | 源码、Wheel | 虚拟环境已有的 `jiuwenswarm extension` |
 | EXE、DMG | `JIUWENSWARM_EXECUTABLE` 指向的现有后端程序，后接 `extension` |
+
+`extension` 是上述入口的子命令，须与对应的可执行程序一起使用。
 
 工具名 `bash` 表示终端执行能力，不要求每台机器都使用 POSIX Bash。
 Windows 可选择 PowerShell；工具支持时显式设置 `shell_type: "powershell"`，直接传 PowerShell 语句，不再套一层 `powershell -Command`。按当前终端语法引用程序路径，保留路径中的空格。
@@ -88,6 +90,16 @@ CLI 按以下步骤执行：
 
 ## 4. 查询、重载和卸载
 
+列出当前实例生效的系统插件时，使用以下不带包 ID 和 `--domain` 的命令。
+EXE 或 DMG 按第 1 节使用 `JIUWENSWARM_EXECUTABLE` 指向的后端程序，并传入 `extension query --json`。
+
+```text
+jiuwenswarm extension query --json
+```
+
+CLI 汇总 AgentServer 和 Gateway 可取得的结果。根据 `state.active` 中的 `package_id`、`version` 和 `install_path` 回答。
+用 `domains` 核对实际查询到的宿主，并说明未能核实的范围。
+
 以下示例使用源码、Wheel 入口；桌面包替换命令前缀，参数不变：
 
 ```text
@@ -102,7 +114,7 @@ Gateway 系统插件的后续操作增加 `--domain gateway`，例如：
 jiuwenswarm extension query "<package_id>" --domain gateway --json
 ```
 
-- **查询：** 按 ID 查询实际安装与活动记录；未指定 domain 时由当前 CLI 自动判断归属，不带 ID 时查询可用宿主。需要限定范围时使用 `--domain`，不把查询失败展示成空列表。
+- **查询：** 按 ID 查询实际安装与活动记录；未指定 domain 时由当前 CLI 自动判断归属，不带 ID 时查询可用宿主。显式传入 `--domain` 时只查询指定宿主。查询失败时说明原因。
 - **重载：** 读取已安装副本。修改源目录或 ZIP 后，不会自动更新安装副本。
 - **正式升级：** 上一轮已经确认或交付结束后再修改，在源码副本中递增版本、测试并生成新 ZIP，然后 install。新版本成功安装后由宿主切换启用状态，旧版目录保留；同 ID 不同时运行多个版本。启动恢复还会遵循启用状态，不能只按目录里的最大版本号推断。核对目标版本的 active 记录及实际目录，不能只看 installed。
 - **验收内调整：** 只在尚未结束的用户效果确认循环中，保持版本不变，将已测试的修改同步到当前活动安装副本并 reload。不要重新 install 同版本，也不卸载重装。

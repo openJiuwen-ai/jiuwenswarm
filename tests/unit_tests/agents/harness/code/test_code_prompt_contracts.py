@@ -3,10 +3,9 @@
 """Normal Code prompts preserve runtime paths, routing and channel constraints."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
 import pytest
 from openjiuwen.harness.prompts.builder import SystemPromptBuilder
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 
 from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import build_code_system_prompt
 from jiuwenswarm.agents.harness.common.prompt.prompt_builder import _input_prompt, _output_prompt
@@ -43,12 +42,12 @@ def test_file_delivery_metadata_is_localized_at_tool_construction():
 def test_channel_constraints_and_browser_fallback_remain_conditional() -> None:
     assert _input_prompt("cn").render("cn") == _input_prompt("cn").render("cn")
     no_files = _output_prompt("en", send_file_enabled=False).render("en")
-    assert "cannot deliver files" in no_files
-    assert "complete content inline" in no_files
+    assert "Attachments are unavailable" in no_files
+    assert "complete content or copyable source in the final reply" in no_files
     plain = build_browser_task_prompt("en")
     fallback = build_browser_task_prompt("en", search_fallback_enabled=True)
-    assert "No Search Engine Is Configured" not in plain
-    assert "No Search Engine Is Configured" in fallback
+    assert "Browser Agent Search Fallback" not in plain
+    assert "## Browser Agent Search Fallback (No Search Engine Configured)" in fallback
     assert "CAPTCHA" in fallback
     assert "checkout/order/payment still require final confirmation" in fallback
     assert "never replay acknowledged actions" in fallback
@@ -73,35 +72,38 @@ async def test_directory_paths_and_boundaries_follow_runtime(tmp_path, monkeypat
     for path in (internal, project, cwd, outputs):
         path.mkdir()
     monkeypatch.setattr(module, "get_agent_workspace_dir", lambda: internal)
+    monkeypatch.setattr(module, "get_runtime_state_path", lambda _session_id: tmp_path / "absent.yaml")
     rail = module.RuntimePromptRail(language="en", channel="tui")
     builder = SystemPromptBuilder(language="en")
-    rail.init(SimpleNamespace(system_prompt_builder=builder))
-    if attachments:
-        rail.attachment_manager = object()
+    manager = PromptAttachmentManager() if attachments else None
+    agent = SimpleNamespace(system_prompt_builder=builder, prompt_attachment_manager=manager)
+    rail.init(agent)
     rail.set_runtime_paths(
         cwd=str(cwd), project_dir=str(project) if layout == "distinct_cwd" else None,
         task_workspace_root=str(project) if layout == "projectless" else None,
         task_work_dir=str(cwd) if layout == "projectless" else None,
         task_outputs_dir=str(outputs) if layout == "projectless" else None,
     )
-    monkeypatch.setattr(rail, "_refresh_dynamic_attachments", AsyncMock(return_value={}))
-    await rail.before_model_call(AgentCallbackContext(agent=SimpleNamespace(), inputs=None, session=None))
+    session = SimpleNamespace(get_session_id=lambda: "code-path-contract")
+    await rail.before_model_call(AgentCallbackContext(agent=agent, inputs=None, session=session))
     prompt = builder.build()
-    if attachments:
-        assert "see runtime.setting" in prompt
-        lines = rail._conversation_directory_lines(cn=False)
-        assert str(cwd) in lines
-    else:
-        assert str(cwd) in prompt
-    if layout == "distinct_cwd":
-        assert str(project) in (rail._conversation_directory_lines(False) if attachments else prompt)
-        assert "do not substitute one for the other" in prompt
+    assert all(str(path) not in prompt for path in (internal, project, cwd, outputs))
+    assert "Resolve relative paths from the cwd in runtime.paths" in prompt
+    assert "Keep ordinary outputs out of internal data and startup configuration directories" in prompt
     if layout == "projectless":
-        assert str(outputs) in (rail._conversation_directory_lines(False) if attachments else prompt)
-        assert "finished user deliverables in final outputs" in prompt
-    assert str(internal) in prompt
-    assert f"skills=`{internal / 'skills' / '{skill_name}'}`" in prompt
-    assert "Installed absolute roots" in prompt
-    if layout != "projectless":
-        assert "When no save location is specified" in prompt
-    assert "Do not put ordinary task artifacts in internal/config roots" in prompt
+        assert "Put intermediate files in work. Save final deliverables in outputs" in prompt
+    if manager is None:
+        return
+
+    sections = await manager.collect_for_session("code-path-contract")
+    paths = next(section.content for section in sections if section.section == "runtime.paths")
+    assert str(cwd) in paths
+    assert str(internal) in paths
+    assert "skills/{skill_name}" in paths
+    if layout == "distinct_cwd":
+        assert f"project_root: `{project}`" in paths
+    elif layout == "projectless":
+        assert f"task_root: `{project}`" in paths
+        assert f"outputs: `{outputs}`" in paths
+    else:
+        assert "project_root:" not in paths

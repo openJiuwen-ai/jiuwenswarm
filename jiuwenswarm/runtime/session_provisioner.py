@@ -146,6 +146,7 @@ class SessionCreateInput:
     requested_session_id: str | None = None
     previous_session_id: str = ""
     create_token: str = ""
+    permissions_profile: str | None = None
     persist_session: bool = False
     persist_session_supplied: bool = False
     mode: str = "agent"
@@ -245,6 +246,7 @@ class SessionCreateResult:
     prewarm_status: str
     created: bool
     canonical_mode: str
+    permission_selection: dict[str, Any] | None = None
     explicit_id_compatibility: bool = False
     moa_enabled: bool = False
     execution_profile: str = "default"
@@ -671,7 +673,7 @@ class RuntimeSessionProvisioner:
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
-                    provision_input.execution_profile, provision_input.role_instructions, channel_id=channel_id,
+                    provision_input.execution_profile, provision_input.role_instructions,
                 )
                 npc_team: dict[str, Any] | None = None
                 if provision_input.role_tools:
@@ -725,6 +727,8 @@ class RuntimeSessionProvisioner:
                 "team": provision_input.team_hint,
                 "previous_mode": provision_input.previous_mode,
             }
+            if channel_id.lower() == "tui" and params.get("work_mode") == "work" and not params.get("project_dir"):
+                params["cwd"] = ""
             existing_metadata = (
                 get_session_metadata(requested_session_id)
                 if explicit_tui_session
@@ -751,8 +755,9 @@ class RuntimeSessionProvisioner:
                 persist_session = stored_persist
                 for field in ("project_id", "project_dir", "work_mode", "mode"):
                     value = existing_metadata.get(field)
-                    if isinstance(value, str) and value.strip():
+                    if isinstance(value, str):
                         params[field] = value.strip()
+                params["cwd"] = str(existing_metadata.get("project_dir") or "")
             elif explicit_tui_session and not self._uses_projectless_workspace(
                 params, channel_id
             ):
@@ -810,16 +815,21 @@ class RuntimeSessionProvisioner:
                 if provision_input.work_mode_explicit is not None
                 else binding.has_explicit_work_mode
             )
+            workspace_snapshot = None
             if not is_default_project_id(project_id):
                 project = project_store.get_project_by_id(
                     project_id,
                     cache_bust=True,
                 )
-                if project is None:
+                if project is None or project.hidden:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
                         code="NOT_FOUND",
                     )
+                if channel_id == "web" and project.project_dir:
+                    project_dir = project.project_dir
+                    workspace_snapshot = project_store.project_workspace_snapshot(project)
+
                 project_work_mode = project.work_mode or DEFAULT_WEB_WORK_MODE
                 if has_explicit_work_mode and project_work_mode != binding.work_mode:
                     raise SessionProvisionError(
@@ -924,6 +934,20 @@ class RuntimeSessionProvisioner:
                 create_token = str(provision_input.create_token or "").strip()
                 if not create_token:
                     raise SessionProvisionError("create_token is required")
+                from jiuwenswarm.common.permission_mode import PERMISSION_PROFILES
+                from jiuwenswarm.enterprise import is_enterprise
+
+                chosen = provision_input.permissions_profile
+                permission_session = (
+                    channel_id == "web" and final_work_mode in {"work", "code"}
+                    and execution_profile == "default" and not is_enterprise()
+                )
+                valid_profile = permission_session and isinstance(chosen, str) and chosen in PERMISSION_PROFILES
+                if chosen is not None and not valid_profile:
+                    raise SessionProvisionError("invalid permissions_profile for this session")
+                profile_claim = {
+                    "permission_create_intent": (str(provision_input.user_id or ""), chosen)
+                } if permission_session else {}
                 claim = await self._agent_manager.claim_prewarmed_session(
                     channel_id=channel_id,
                     project_id=project_id,
@@ -938,6 +962,7 @@ class RuntimeSessionProvisioner:
                     npc_team=npc_team,
                     npc_session=npc_session,
                     **({"moa_enabled": True} if moa_enabled else {}),
+                    **profile_claim,
                 )
                 session_id = claim.session_id
                 claimed_session_id = session_id
@@ -958,15 +983,9 @@ class RuntimeSessionProvisioner:
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
-                stored_instructions = stored.get("role_instructions", "")
-                if channel_id == "ag-ui" and isinstance(stored_instructions, str):
-                    stored_instructions = stored_instructions.strip()
-                    stored = {**stored, "role_instructions": stored_instructions}
                 if _stored_profile_conflicts(
                     stored, execution_profile, role_instructions, npc_team, npc_session,
                 ):
-                    if channel_id == "ag-ui" and stored_instructions != role_instructions:
-                        raise SessionProvisionError("create_token has different role instructions", code="CONFLICT")
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
@@ -982,6 +1001,7 @@ class RuntimeSessionProvisioner:
                     moa_enabled=stored.get("moa_enabled") is True,
                     execution_profile=execution_profile,
                     npc_session=npc_session,
+                    permission_selection=stored.get("permission_selection"),
                     session_equipment=get_session_equipment(session_id) or None,
                 )
                 return self._stage_create_result(
@@ -1003,6 +1023,13 @@ class RuntimeSessionProvisioner:
                     if execution_profile == "default" and (not is_swarm or resolved.is_team)
                     and memory_plugin_selected_by_default(memory_params) else {}
                 )
+                permission_selection = None
+                if not explicit_tui_session and permission_session:
+                    from jiuwenswarm.common.config import get_config
+                    from jiuwenswarm.common.permission_mode import permission_profile
+
+                    profile = chosen if chosen is not None else permission_profile(get_config().get("permissions"))
+                    permission_selection = {"profile": profile, "revision": 0}
                 channel_metadata = None
                 if channel_id.lower() == "tui":
                     workspace = str(provision_input.cwd or project_dir or "").strip()
@@ -1038,6 +1065,7 @@ class RuntimeSessionProvisioner:
                         mode=canonical_mode,
                         project_dir=project_dir,
                         project_id=project_id,
+                        workspace_snapshot=workspace_snapshot,
                         persist_session=persist_session,
                         work_mode=final_work_mode,
                         model=str(provision_input.model_name or "").strip(),
@@ -1054,6 +1082,7 @@ class RuntimeSessionProvisioner:
                         npc_team=npc_team,
                         npc_member_sessions=member_sessions,
                         npc_session=npc_session,
+                        permission_selection=permission_selection,
                         **initial_equipment,
                     )
                     if member_sessions:
@@ -1071,6 +1100,7 @@ class RuntimeSessionProvisioner:
                                 mode=canonical_mode,
                                 project_dir=project_dir,
                                 project_id=project_id,
+                                workspace_snapshot=workspace_snapshot,
                                 persist_session=False,
                                 work_mode=final_work_mode,
                                 model=leader_model,
@@ -1116,6 +1146,7 @@ class RuntimeSessionProvisioner:
                 prewarm_status=prewarm_status,
                 created=session_created,
                 canonical_mode=canonical_mode,
+                permission_selection=get_session_metadata(session_id).get("permission_selection"),
                 explicit_id_compatibility=explicit_tui_session,
                 moa_enabled=moa_enabled,
                 execution_profile=execution_profile,

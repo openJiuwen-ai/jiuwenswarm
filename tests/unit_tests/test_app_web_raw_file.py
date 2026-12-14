@@ -43,6 +43,43 @@ def test_format_ws_diagnostics_forwards_parts_and_fields():
     )
 
 
+def test_raw_file_rejects_registered_filesystem_root(tmp_path):
+    agent_root = tmp_path / "agent"
+    agent_root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (agent_root / "projects.json").write_text(
+        json.dumps({"projects": [{"project_id": "root", "project_dir": str(Path(tmp_path.anchor))}]}),
+        encoding="utf-8",
+    )
+
+    class Handler(_SpaStaticHandler):
+        project_root = agent_root / "workspace"
+        workspace_root = agent_root
+        agent_teams_root = tmp_path / "agent-teams"
+        logs_root = tmp_path / "logs"
+        auto_harness_root = tmp_path / "auto-harness"
+        api_target = ""
+        ws_target = ""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        connection = HTTPConnection("127.0.0.1", server.server_port)
+        connection.request("GET", f"/file-api/raw-file?path={quote(str(outside))}")
+        response = connection.getresponse()
+        try:
+            assert response.status == 403
+            assert response.read() != b"secret"
+        finally:
+            connection.close()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 def test_raw_file_serves_persisted_session_image(tmp_path):
     agent_root = tmp_path / "agent"
     image_path = agent_root / "sessions" / "session-1" / "uploads" / "image.png"

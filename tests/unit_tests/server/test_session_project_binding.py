@@ -78,18 +78,22 @@ def test_project_directory_write_refreshes_stale_registry_cache(tmp_path, monkey
     monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
     monkeypatch.setattr(project_store, "_projects_file", lambda: projects_path)
     monkeypatch.setattr(project_store, "_CACHE", None)
-    project = project_store.create_project("Bound", "/bound", work_mode="code")
+    project_dir = tmp_path / "bound"
+    updated_dir = tmp_path / "bound2"
+    project_dir.mkdir()
+    updated_dir.mkdir()
+    project = project_store.create_project("Bound", str(project_dir), work_mode="code")
     session_metadata.init_session_metadata(session_id="bound", project_id=project.project_id, work_mode="code")
 
     # Simulate another process without refreshing this process's project cache.
     projects = json.loads(projects_path.read_text(encoding="utf-8"))
-    projects["projects"][0]["project_dir"] = "/bound2"
+    projects["projects"][0]["project_dir"] = str(updated_dir)
     projects_path.write_text(json.dumps(projects), encoding="utf-8")
     path = sessions / "bound" / "metadata.json"
     metadata = json.loads(path.read_text(encoding="utf-8"))
-    metadata["project_dir"] = "/bound2"
+    metadata["project_dir"] = str(updated_dir)
     path.write_text(json.dumps(metadata), encoding="utf-8")
-    assert project_store.get_project_by_id(project.project_id).project_dir == "/bound"
+    assert project_store.get_project_by_id(project.project_id).project_dir == str(project_dir)
 
     if operation == "sync":
         effective = session_metadata.sync_session_request_metadata(session_id="bound")
@@ -97,9 +101,9 @@ def test_project_directory_write_refreshes_stale_registry_cache(tmp_path, monkey
         effective = session_metadata._write_metadata_sync("bound", metadata)["project_dir"]
     session_metadata._METADATA_QUEUE.join()
 
-    assert effective == "/bound2"
+    assert effective == str(updated_dir)
     persisted = json.loads(path.read_text(encoding="utf-8"))
-    assert (persisted["project_id"], persisted["project_dir"]) == (project.project_id, "/bound2")
+    assert (persisted["project_id"], persisted["project_dir"]) == (project.project_id, str(updated_dir))
 
 
 @pytest.mark.parametrize("request_dir", ["/home/agentos/workspace", None])

@@ -1,7 +1,7 @@
 /* 实体头部：PageCard 卡片与 skill/agent 详情页共用。
-   结构：[圆形头像 48px][名称行 + 可选元信息行][尾部操作区]
+   结构：[圆形头像 48px][名称行 + 可选标签行][尾部操作区]
    - variant=card：标题区固定 52px 两端对齐（标题贴顶/标签贴底）、标题 18px/28px text-primary、字母 20px/700
-   - variant=detail：整体垂直居中、标题 20px/30px text-strong、字母 14px/600、元信息行 mt-4px 可换行 */
+   - variant=detail：整体垂直居中、标题 20px/30px text-strong、字母 14px/600 */
 .entity-header {
   display: flex;
   align-items: center;
@@ -15,6 +15,12 @@
   min-width: 0;
   align-items: center;
   gap: 12px;
+}
+
+.entity-header__leading {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
 }
 
 .entity-header__avatar {

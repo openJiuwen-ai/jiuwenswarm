@@ -42,6 +42,8 @@ import {
   computeLoopStatus,
   computeSessionStatus,
   findActiveIterationIndex,
+  findWorkflowAgent,
+  resolveWaitingAgentQuestion,
   summarizeVerifyVotes,
   isForkSessionNode,
   forkParentDisplay,
@@ -876,32 +878,41 @@ export function SwarmflowGraphView({
     const agent = node.data?.agent as WorkflowAgent | undefined;
     if (!agent) return;
 
-    // waiting_for_human：转发到 ask-user
+    // waiting_for_human：转发到 ask-user。phase 骨架数据可能不带 human_prompt
+    // （历史恢复后 get_workflow 只给骨架），先懒拉该 agent 完整体再取 prompt——
+    // 与树视图 handleAgentClick 的按需补拉同款；两轮都空时用 i18n 兜底文案。
     if (agent.status === 'waiting_for_human') {
       const runId = (node.data?.runId as string) ?? '';
-      const corr = agent.correlation_id ?? agent.id;
-      const run = runs.find((candidate) => candidate.id === runId);
-      const payload: AskUserQuestionPayload = {
-        request_id: `swarmflow:${runId}:${corr}`,
-        source: 'swarmflow_human',
-        questions: [{
-          question: agent.human_prompt || '(SwarmFlow is waiting for your input)',
-          header: agent.name,
-          options: [],
-          multi_select: false,
-        }],
-        swarmflowMeta: {
-          run_id: runId,
-          correlation_id: corr,
-          agent_id: agent.id,
-          agent_name: agent.name,
-          // The attribution prefix is composed from meta at render time in
-          // InteractionPrompt (i18n); pass the data through, keep the header plain.
-          executor: run?.executor ?? null,
-          workflow_name: run?.name ?? null,
-        },
-      };
-      useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
+      void (async () => {
+        const question = await resolveWaitingAgentQuestion(
+          agent,
+          () => findWorkflowAgent(useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [], runId, agent.id),
+          phaseId => useSessionStore.getState().loadAgentDetail(sessionId, runId, phaseId, agent.id),
+        );
+        const corr = agent.correlation_id ?? agent.id;
+        const run = runs.find((candidate) => candidate.id === runId);
+        const payload: AskUserQuestionPayload = {
+          request_id: `swarmflow:${runId}:${corr}`,
+          source: 'swarmflow_human',
+          questions: [{
+            question: question || t('swarmflow.waitingForHumanFallback'),
+            header: agent.name,
+            options: [],
+            multi_select: false,
+          }],
+          swarmflowMeta: {
+            run_id: runId,
+            correlation_id: corr,
+            agent_id: agent.id,
+            agent_name: agent.name,
+            // The attribution prefix is composed from meta at render time in
+            // InteractionPrompt (i18n); pass the data through, keep the header plain.
+            executor: run?.executor ?? null,
+            workflow_name: run?.name ?? null,
+          },
+        };
+        useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
+      })();
       return;
     }
 

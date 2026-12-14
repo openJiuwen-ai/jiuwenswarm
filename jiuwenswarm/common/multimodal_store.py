@@ -80,7 +80,7 @@ class MultimodalStore:
                     # Corrupt YAML, bad credentials and invalid catalogues stay
                     # MM_CONFIG_READ_FAILED.
                     raise MultimodalError("MM_NOT_CONFIGURED")
-                persisted = dict(dotenv_values(path.with_name(".env")))
+                persisted = dict(dotenv_values(path.with_name(".env"), encoding="utf-8-sig"))
                 env = {**os.environ, **{key: value for key, value in persisted.items() if value is not None}}
                 resolved = resolve_legacy(raw, env)
                 legacy_models = {"models": {tool: model_block(resolved, tool) for tool in CAPABILITIES[:3]}}
@@ -146,8 +146,8 @@ class MultimodalStore:
             return {}
         from uuid import uuid4
 
-        env = {**os.environ, **{key: value for key, value in dotenv_values(path.with_name(".env")).items()
-                               if value is not None}}
+        stored = dotenv_values(path.with_name(".env"), encoding="utf-8-sig")
+        env = {**os.environ, **{key: value for key, value in stored.items() if value is not None}}
         prefixes = ("VIDEO_REALTIME_", "QWEN_OMNI_", "DOUBAO_REALTIME_", "VLLM_OMNI_")
         env = _credentials({key: value for key, value in env.items() if key.startswith(prefixes)}, encrypt=False)
         updates = {}

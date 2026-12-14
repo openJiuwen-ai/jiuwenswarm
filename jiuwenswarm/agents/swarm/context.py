@@ -252,7 +252,7 @@ class SwarmBuildContext(BuildContext):
             "request_metadata": metadata,
             "mode": self.mode,
             "project_dir": self.project_dir,
-            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs else None,
+            "trusted_dirs": list(self.trusted_dirs) if self.trusted_dirs is not None else None,
             "disable_teammate_worktree": self.disable_teammate_worktree,
             "team_id": self.team_id,
             "memory_agent_name": self.memory_agent_name,

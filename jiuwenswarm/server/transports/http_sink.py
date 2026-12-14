@@ -161,7 +161,9 @@ class UnaryHTTPSink:
 class SSESink:
     """把每一片放进队列，路由按 SSE 往外推。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, defer_terminal: bool = False) -> None:
+        self._defer_terminal = defer_terminal
+        self._terminal_frame: dict[str, Any] | None = None
         self._deltas: ChatDeltaWindow | None = None
         self._queue: asyncio.Queue[str | dict[str, Any] | PendingDelta | None] = asyncio.Queue(
             maxsize=_SSE_FRAME_QUEUE_LIMIT,
@@ -172,13 +174,23 @@ class SSESink:
     async def send_response(self, response: AgentResponse) -> None:
         if self._deltas is not None:
             self._deltas.finish()
-        await self._emit(response_to_dict(response))
+        if self._terminal_frame is None:
+            await self._emit(response_to_dict(response))
         await self.close()
 
     async def send_chunk(self, chunk: AgentResponseChunk, *, sequence: int) -> bool:
         if self._closed:
             return False
+        if self._terminal_frame is not None:
+            return True
         frame = chunk_to_dict(chunk, sequence=sequence)
+        if self._defer_terminal and chunk.is_complete:
+            # Gateway can close on the terminal frame. Drain Runtime's iterator
+            # first so its coordinator can commit the outstanding approval.
+            self._terminal_frame = frame
+            if self._deltas is not None:
+                self._deltas.finish()
+            return True
         if self._deltas is None:
             await self._emit(frame)
         else:
@@ -230,6 +242,8 @@ class SSESink:
     async def close(self) -> None:
         if self._closed:
             return
+        if self._terminal_frame is not None:
+            await self._queue.put(self._terminal_frame)
         self._closed = True
         if self._deltas is not None:
             self._deltas.finish()

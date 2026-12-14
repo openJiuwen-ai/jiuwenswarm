@@ -46,6 +46,9 @@ class _FakePromptBuilder:
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
 
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
+
 
 def _make_tool_card(name: str) -> ToolCard:
     return ToolCard(

@@ -663,6 +663,40 @@ class TeamMonitorHandler(BaseMonitorHandler):
         ]
 
     @staticmethod
+    async def get_message_delivery_states(session_id: str, team_name: str, message_ids: list[str]) -> list[dict]:
+        """Read the requested delivery states in the selected session and team.
+
+        A Core without the batched reader returns no states. The UI presents
+        these as unavailable; an empty response does not imply non-delivery.
+        """
+        from openjiuwen.agent_teams.context import reset_session_id, set_session_id
+
+        db = _open_team_runtime_db()
+        if db is None or not session_id or not team_name:
+            return []
+        token = set_session_id(session_id)
+        try:
+            await db.initialize()
+            reader = getattr(db.message, "get_delivery_states", None)
+            if reader is None:
+                # Older cores lack the bounded metadata query; keep the snapshot usable.
+                return []
+            rows = await reader(team_name, message_ids)
+            states = []
+            for row in rows:
+                meta = row.get("meta") or {}
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except (ValueError, TypeError):
+                        logger.warning("Invalid delivery metadata for message %s", row.get("message_id"))
+                        meta = {}
+                states.append({**row, "meta": meta if isinstance(meta, dict) else {}})
+            return states
+        finally:
+            reset_session_id(token)
+
+    @staticmethod
     async def get_team_snapshot_from_db(
         session_id: str,
         team_name: str,

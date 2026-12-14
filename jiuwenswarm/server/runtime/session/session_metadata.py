@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 import copy
+from collections.abc import Callable
 import contextvars
 from concurrent.futures import Future
 from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
@@ -28,6 +29,7 @@ from agent_gateway.common.mode_matrix import (
     deprecate_mode,
     is_new_canonical_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
@@ -62,6 +64,9 @@ class _MetadataWriteOptions:
     owns_moa_enabled: bool = False
     lifecycle_generation: int | None = None
     # Inference owns only fields that have not changed since the read snapshot.
+    permission_selection_initialize: bool = False
+    permission_selection_write: bool = False
+    expected_permission_route: tuple[Any, Any, Any] | None = None
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
@@ -370,6 +375,7 @@ def compare_and_set_session_mode(
     *,
     channel_id: str,
     user_id: str,
+    recheck_team_plan: Callable[[], None] | None = None,
 ) -> tuple[str | None, dict[str, Any], bool]:
     """Commit a mode change while keeping the Session's project index fixed."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -413,6 +419,10 @@ def compare_and_set_session_mode(
                     raise SessionModeConflictError(
                         f"session mode changed from {expected_mode!r} to {previous_mode!r}"
                     )
+            if is_team_plan_mode(target_mode):
+                if recheck_team_plan is None:
+                    raise SessionModeConflictError("Team Plan admission must be verified. Retry the request.")
+                recheck_team_plan()
             revision = _mode_revision(current.get("mode_revision")) + 1
             options = _MetadataWriteOptions(
                 merge_fields=frozenset({"mode", "mode_revision"}),
@@ -522,6 +532,15 @@ _UPLOAD_DOC_NAMED_BLOCK_RE = re.compile(
 _UPLOAD_DOC_COLLAPSED_RE = re.compile(
     r"(?:^|\s)【上传文档】\s+@[\s\S]*$"
 )
+_UPLOAD_DOC_BLOCK_EN_RE = re.compile(
+    r"(?:^|\n)\[Uploaded documents\](?:\n|$)[\s\S]*$"
+)
+_UPLOAD_DOC_COLLAPSED_EN_RE = re.compile(
+    r"(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$"
+)
+_ASSET_REF_BLOCK_RE = re.compile(
+    r"\n*\[(?:引用素材|Referenced assets)\][\s\S]*$"
+)
 _AT_PATH_RE = re.compile(r'@(?:"([^"]+)"|(\S+))')
 
 
@@ -580,6 +599,14 @@ def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     project_id = str(metadata.get("project_id") or "").strip()
     if not project_id or "project_dir" not in metadata:
         return
+    if metadata.get("channel_id") == "web" and not is_default_project_id(project_id):
+        snapshot = metadata.get("workspace_snapshot")
+        if snapshot:
+            metadata["project_dir"] = snapshot["cwd"]
+            return
+        if metadata.get("project_dir"):
+            # Legacy snapshots are inferred on read, not by unrelated partial writes.
+            return
     project_dir = ""
     if not is_default_project_id(project_id):
         project = get_project_by_id(project_id, cache_bust=True)
@@ -643,6 +670,8 @@ def _apply_metadata_defaults_with_inference(
         sanitized = _sanitize_title(metadata["title"])
         if sanitized != metadata["title"]:
             metadata["title"] = sanitized
+
+    from agent_gateway.common.work_mode import is_default_project_id
 
     # 常量默认字段:不触发写盘
     metadata.setdefault("project_dir", "")
@@ -804,6 +833,14 @@ def _apply_metadata_defaults_with_inference(
                         changed = True
                         changed_fields.add("project_id")
                         break
+
+    project_id = metadata.get("project_id")
+    bound_web_project = metadata.get("channel_id") == "web" and project_id and not is_default_project_id(project_id)
+    if bound_web_project and metadata.get("project_dir") and "workspace_snapshot" not in metadata:
+        primary = metadata["project_dir"]
+        metadata["workspace_snapshot"] = {"cwd": primary, "workspace_roots": [primary]}
+        changed = True
+        changed_fields.add("workspace_snapshot")
 
     # 确定性推断成功时异步写盘(不阻塞读路径)
     if changed and background_writeback:
@@ -1107,6 +1144,15 @@ def _write_metadata_unfenced(
                     ) from exc
                 logger.warning("failed to read metadata.json: %s", exc)
 
+        route = options.expected_permission_route
+        if route is not None and (
+            current is None or (
+                normalize_switchable_session_mode(current.get("mode")) or current.get("mode"),
+                current.get("mode_revision"), current.get("team_name"),
+            ) != (normalize_switchable_session_mode(route[0]) or route[0], *route[1:])
+        ):
+            raise RuntimeError("permission_selection_route_changed")
+
         if options.expected_fields is not None and current is None:
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
@@ -1114,6 +1160,10 @@ def _write_metadata_unfenced(
         # A tags-only payload cannot create or repair a complete Session identity.
         if options.owns_tags and not current:
             raise ValueError("existing metadata required for tag update")
+        if (options.permission_selection_write and options.expected_fields is not None
+                and any(expected != (key in current, current.get(key))
+                        for key, expected in options.expected_fields.items())):
+            raise RuntimeError("permission_selection_conflict")
         # 读路径的惰性迁移只拥有少数字段的更新权。若直接替换整份快照,
         # 异步 worker 可能把较新的 message_count 等字段回滚到读取时的旧值。
         if options.merge_fields is not None and current is not None:
@@ -1142,6 +1192,16 @@ def _write_metadata_unfenced(
                 "has no session_id, restored %d field(s) from disk: %s",
                 session_id, len(recovered), sorted(recovered),
             )
+
+        preserve_selection = not options.permission_selection_write
+        if options.permission_selection_initialize and current and "permission_selection" in current:
+            preserve_selection = True
+        if preserve_selection:
+            to_write = to_write.copy()
+            if current and "permission_selection" in current:
+                to_write["permission_selection"] = current["permission_selection"]
+            else:
+                to_write.pop("permission_selection", None)
 
         # The display snapshot is frozen at first binding. Queued metadata
         # captured before uninstall must not remove the persisted identity.
@@ -1273,6 +1333,16 @@ def _write_metadata_unfenced(
 
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
+        if current:
+            same_project = current.get("project_id") == to_write.get("project_id")
+            if same_project and options.merge_fields is None and current.get("workspace_snapshot"):
+                to_write["workspace_snapshot"] = current["workspace_snapshot"]
+            elif (
+                not same_project
+                and options.merge_fields is not None
+                and "workspace_snapshot" not in options.merge_fields
+            ):
+                to_write.pop("workspace_snapshot", None)
         _repair_session_project_dir(to_write)
 
         # A stale ordinary-chat snapshot must never downgrade a persistent group.
@@ -1296,6 +1366,39 @@ def _write_metadata_unfenced(
             tmp.unlink(missing_ok=True)
             raise
     return to_write
+
+
+def commit_session_permission_selection(
+    session_id: str, profile: str, previous: dict[str, Any] | None, metadata: dict[str, Any],
+    *, bound_team_name: str | None = None,
+) -> dict[str, Any]:
+    """CAS one selection, optionally publishing its first Team binding together."""
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    field = "permission_selection"
+    selection = {"profile": profile, "revision": previous["revision"] + 1 if previous else 1}
+    fields = {field: selection, "project_id": lc.project_id_for(metadata)}
+    expected = {field: (previous is not None, previous)}
+    for identity in ("channel_id", "user_id", "project_id", "project_dir", "work_mode"):
+        expected[identity] = (identity in metadata, metadata.get(identity))
+    if bound_team_name is not None:
+        selection["bound_team_name"] = bound_team_name
+        fields["team_name"] = bound_team_name
+        expected["team_name"] = ("team_name" in metadata, metadata.get("team_name"))
+    read_permission_selection({field: selection})
+    current = _write_metadata_sync(
+        session_id, fields,
+        _MetadataWriteOptions(
+            merge_fields=frozenset({field, "team_name"} if bound_team_name is not None else {field}),
+            expected_fields=expected, permission_selection_write=True,
+            expected_permission_route=(metadata.get("mode"), metadata.get("mode_revision"), metadata.get("team_name")),
+        ),
+    )
+    remove_session_metadata_cache(session_id)
+    if current.get(field) != selection:
+        raise RuntimeError("permission_selection_conflict")
+    return selection
 
 
 def update_session_model_selection(
@@ -1350,9 +1453,11 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     rebind。这里以磁盘当前值为准覆盖这几个字段, 其余字段仍用快照值。
     """
     merged = metadata.copy()
-    for field in ("project_id", "project_dir", "work_mode", "channel_metadata"):
+    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot"):
         if field in current:
             merged[field] = current[field]
+    if "workspace_snapshot" not in current:
+        merged.pop("workspace_snapshot", None)
     return merged
 
 
@@ -1612,12 +1717,14 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
 
 
 def _strip_upload_document_blocks_for_title(content: str) -> str:
-    """从标题候选中去掉【上传文档】提示块（含收成单行后的形态）。"""
-    if "【上传文档" not in content:
+    """从标题候选中去掉上传文档提示块（中文或英文头，含收成单行后的形态）。"""
+    if "【上传文档" not in content and "[Uploaded documents]" not in content:
         return content
     cleaned = _UPLOAD_DOC_BLOCK_RE.sub("", content)
+    cleaned = _UPLOAD_DOC_BLOCK_EN_RE.sub("", cleaned)
     cleaned = _UPLOAD_DOC_NAMED_BLOCK_RE.sub("", cleaned)
     cleaned = _UPLOAD_DOC_COLLAPSED_RE.sub("", cleaned)
+    cleaned = _UPLOAD_DOC_COLLAPSED_EN_RE.sub("", cleaned)
     return cleaned.strip()
 
 
@@ -1638,6 +1745,7 @@ def _auto_title(content: str) -> str:
     # 先剥离所有小写 XML 注入标签，
     # 避免将系统提示/文件注入/工具标签误识别为会话标题
     cleaned = _INJECTED_TAG_RE.sub("", content).strip()
+    cleaned = _ASSET_REF_BLOCK_RE.sub("", cleaned).strip()
     cleaned, _ = strip_debug_directive(cleaned)
     if not cleaned:
         return ""
@@ -1678,7 +1786,9 @@ def init_session_metadata(
     npc_member: dict[str, Any] | None = None,
     npc_member_sessions: dict[str, str] | None = None,
     npc_session: bool = False,
+    permission_selection: dict[str, Any] | None = None,
     session_equipment: dict[str, Any] | None = None,
+    workspace_snapshot: dict[str, Any] | None = None,
 ) -> None:
     """初始化会话元数据(同步写,确保创建后立即可读)
 
@@ -1733,7 +1843,7 @@ def init_session_metadata(
     from jiuwenswarm.runtime.app_role import normalize_execution_profile, normalize_npc_team
 
     execution_profile, role_instructions = normalize_execution_profile(
-        execution_profile, role_instructions, channel_id=channel_id,
+        execution_profile, role_instructions,
     )
     if npc_session or execution_profile == APP_ROLE_PROFILE:
         metadata["npc_session"] = True
@@ -1752,6 +1862,8 @@ def init_session_metadata(
             }
     if isinstance(channel_metadata, dict) and channel_metadata:
         metadata["channel_metadata"] = channel_metadata
+    if workspace_snapshot is not None:
+        metadata["workspace_snapshot"] = workspace_snapshot
     if session_equipment is not None:
         metadata["session_equipment"] = copy.deepcopy(session_equipment)
     # 配额门禁：metadata.json 落盘前检查（对齐 !7494；覆盖 designer/rename 等
@@ -1779,14 +1891,24 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
+    if permission_selection is not None:
+        metadata["permission_selection"] = permission_selection
     if model_mode is None:
-        _write_metadata_sync(session_id, metadata)
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(permission_selection_initialize=True,
+                                  permission_selection_write=permission_selection is not None),
+        )
     else:
         # Publish the full metadata on first write. If another writer has already
         # initialized it, merge only the explicitly supplied model policy.
         _write_metadata_sync(
             session_id, metadata,
-            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+            _MetadataWriteOptions(
+                merge_fields=frozenset({"model_mode", "model_selection", "permission_selection"}),
+                permission_selection_initialize=True,
+                permission_selection_write=permission_selection is not None,
+            ),
         )
 
 
@@ -2305,8 +2427,11 @@ def sync_session_request_metadata(
         if is_chat_turn:
             metadata["last_message_at"] = _current_timestamp()
 
+    changed_fields = _changed_fields(before, metadata)
+    # Commit explicit TUI role changes before a subsequent project rebind reads the disk.
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
-                   merge_fields=_changed_fields(before, metadata))
+                   sync_write=channel_id == "tui" and "mode" in changed_fields,
+                   merge_fields=changed_fields)
     # Execution fallback may come from legacy metadata rather than the request.
     if not is_agentos_workspace_fallback(
         channel_id=channel_id,
@@ -2734,8 +2859,19 @@ def rebind_session_project(
         return None
     clean_dir = (project_dir or "").strip()
     metadata["project_id"] = (project_id or "").strip()
+    if metadata.get("channel_id") == "web":
+        from jiuwenswarm.server.runtime.session import project_store
+
+        project = project_store.get_project_by_id(metadata["project_id"], cache_bust=True)
+        metadata["workspace_snapshot"] = (
+            project_store.project_workspace_snapshot(project) if project and project.project_dir else None
+        )
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
+    current_mode = normalize_switchable_session_mode(metadata.get("mode"))
+    if current_mode is not None:
+        role, _, phase = current_mode.split(".")
+        metadata["mode"] = f"{role}.{metadata['work_mode']}.{phase}"
     # 同步 channel_metadata.project_dir / cwd：/resume 的 current-dir 过滤
     # 优先读 channel_metadata（见 resolve_tui_session_project_path），只改顶层
     # project_dir 会导致会话仍被归到旧目录。
@@ -2766,7 +2902,9 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "channel_metadata"}),
+        merge_fields=frozenset({
+            "project_id", "project_dir", "work_mode", "mode", "channel_metadata", "workspace_snapshot",
+        }),
     )
     return metadata
 

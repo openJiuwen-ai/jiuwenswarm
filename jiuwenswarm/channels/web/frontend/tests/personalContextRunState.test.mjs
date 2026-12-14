@@ -33,14 +33,14 @@ await build({
           [
             '../../services/personalContextApi',
             `
-          export const PROVIDER_ORDER = ['local_files'];
-          export const PROVIDER_LABEL_KEYS = { local_files: 'local' };
+          export const PROVIDER_ORDER = ['local_files', 'bilibili'];
+          export const PROVIDER_LABEL_KEYS = { local_files: 'local', bilibili: 'bilibili' };
           export const FREQUENCY_SECONDS = { hour: 3600, day: 86400 };
           export const hasRunningFetchTask = () => false;
           export const isFetchTaskRunningError = () => false;
         `,
           ],
-          ['../../features/settings/settingsNavigation', 'export const requestSettingsModule = () => {};'],
+          ['../../features/settings/settingsNavigation', 'export const requestSettingsModule = (id) => { globalThis.__pcRequestedSettings = id; };'],
           ['../../components/ui/Toast/toastStore', 'export const toast = { open() {} };'],
           ['../Switch', 'export const Switch = () => null;'],
           ['./AddContentDrawer', 'export const AddContentDrawer = () => null;'],
@@ -73,7 +73,7 @@ const { PersonalContextServicesPanel } = await import(
   new URL('../node_modules/.cache/personal-context-run-state/ServicesPanel.mjs', import.meta.url)
 );
 
-async function renderStatus({ runState, completed = 0, failed = 0, pending = false, result = {}, config = {}, runtime = 'RUNNING', reconciling = false, serviceState = 'STOPPED', currentRun, submit = false, exercise }) {
+async function renderStatus({ runState, completed = 0, failed = 0, pending = false, result = {}, config = {}, runtime = 'RUNNING', reconciling = false, serviceState = 'STOPPED', currentRun, submit = false, exercise, provider = 'local_files', localSpeechSelected = false }) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
   const globals = {
     window: dom.window,
@@ -109,7 +109,7 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
       fetch_services: [
         {
           service_id: 'notes',
-          provider: 'local_files',
+          provider,
           enabled: false,
           interval_seconds: 3600,
         },
@@ -131,7 +131,7 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
     deleteService: async () => {},
     runOne: async () => {},
     stopRun: async () => {},
-    authByProvider: {},
+    authByProvider: { bilibili: { transcription: { local_selected: localSpeechSelected } } },
     loadAuthStatus: async () => {},
     isProviderAuthorized: () => true,
   };
@@ -182,6 +182,7 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
   } finally {
     await act(async () => root.unmount());
     delete globalThis.__pcServiceStore;
+    delete globalThis.__pcRequestedSettings;
     for (const [key, original] of originals) {
       if (original) Object.defineProperty(globalThis, key, original);
       else delete globalThis[key];
@@ -206,6 +207,20 @@ test('submitting collection displays a success status without an error alert', a
 
 test('a genuinely completed empty run still displays completion', async () => {
   assert.equal((await renderStatus({ runState: 'succeeded' })).card, 'personalContext.services.stateCompleted');
+});
+
+test('missing local Bilibili components return to PCS while external ASR keeps its voice settings', async () => {
+  for (const localSpeechSelected of [false, true]) {
+    await renderStatus({ runState: 'partial_succeeded', provider: 'bilibili', localSpeechSelected,
+      result: { collection_coverage: { speech_configuration_required: true, pending_items: 1 } },
+      exercise: async ({ document }) => {
+        const hint = document.querySelector('[data-testid="personal-context-bilibili-speech-required"]');
+        assert.ok(hint.textContent.includes(localSpeechSelected ? 'localSpeechRequired' : 'speechRequired'));
+        await act(async () => document.querySelector('[data-testid="personal-context-bilibili-speech-settings"]').click());
+        assert.equal(globalThis.__pcRequestedSettings, localSpeechSelected ? 'personalContext' : 'voice');
+      },
+    });
+  }
 });
 
 test('unchanged collections hide capacity results without overwriting collection status', async () => {
@@ -237,7 +252,7 @@ test('a partial run keeps counts and item errors in collapsed details without ho
   assert.equal(card.failureHidden, true);
   assert.equal(card.detailsExpanded, 'false');
   assert.equal(card.failureCounts, 'personalContext.services.failureCounts:20/19/1');
-  assert.equal(card.failureItems.length, 5);
+  assert.equal(card.failureItems.length, 7);
   assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
   assert.ok(card.failure);
   assert.ok(card.result.includes('personalContext.services.createdNodes:7/7'));
@@ -393,6 +408,38 @@ test('details toggle per card, survive same-run polling and reset for a new run 
         'personalContext.services.failureCounts:10/8/2');
     },
   });
+});
+
+test('local collection lists every reported relative path in live and historical failures', async () => {
+  const refs = Array.from({ length: 8 }, (_, index) => `folder-${index}/会议纪要.docx`);
+  const result = {
+    item_errors: refs.map(item_ref => ({ item_ref, code: 154002, message: 'read failed', failed_at: '2026-12-04' })),
+    omitted_item_errors: 2,
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 10, result, currentRun });
+    assert.deepEqual(card.failureItems.map(item => item.ref), refs);
+    assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:2');
+  }
+});
+
+test('local batch processing failures without item diagnostics explain the missing file attribution', async () => {
+  const card = await renderStatus({ runState: 'failed', result: { last_error_stage: 'pipeline' } });
+  assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(card.failureItems, []);
+});
+
+test('pipeline failure stays distinct from previously quarantined files', async () => {
+  const result = {
+    last_error_stage: 'pipeline',
+    item_errors: [{ item_ref: 'old/notes.md', code: 154002, message: 'read failed', failed_at: '2026-11-24' }],
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 0, result, currentRun });
+    assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+    assert.ok(card.markup.includes('personalContext.services.quarantinedFiles'));
+    assert.equal(card.failureItems[0].ref, 'old/notes.md');
+  }
 });
 
 test('a successful run renders no failure panel', async () => {

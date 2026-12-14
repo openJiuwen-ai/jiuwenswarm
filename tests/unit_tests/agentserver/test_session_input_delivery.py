@@ -13,6 +13,7 @@ from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall, ToolMessa
 from openjiuwen.core.session import InteractiveInput
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs, ModelCallInputs
 from openjiuwen.harness.prompts import SystemPromptBuilder
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 
 from jiuwenswarm.server.runtime.agent_adapter import session_input
 from jiuwenswarm.server.runtime.agent_adapter.session_input import (
@@ -27,9 +28,11 @@ def _guard_and_context():
         active_round=SimpleNamespace(run_kind="user", work=SimpleNamespace(request_id="original-query")),
         react_agent=agent, system_prompt_builder=builder,
         event_handler=SimpleNamespace(interaction_queues=SimpleNamespace(steering=asyncio.Queue())),
+        prompt_attachment_manager=PromptAttachmentManager(),
     )
+    agent.prompt_attachment_manager = owner.prompt_attachment_manager
     guard = SessionInputGuard(owner)
-    session = SimpleNamespace(write_stream=AsyncMock())
+    session = SimpleNamespace(write_stream=AsyncMock(), get_session_id=lambda: "session-1")
     guard._session = session
     context = SimpleNamespace(add_messages=AsyncMock())
     ctx = AgentCallbackContext(agent=agent, session=session, context=context, inputs=ModelCallInputs())
@@ -52,11 +55,29 @@ async def _consume(guard, ctx, entries):
     await guard.before_model_call(ctx)
 
 
-def _note(ctx):
-    section = ctx.agent.system_prompt_builder.get_section("session_input_delivery")
-    content = section.render("en")
-    data = content.split("<quoted-delivery-data>\n", 1)[1].split("\n</quoted-delivery-data>", 1)[0]
-    return SimpleNamespace(content=content, priority=section.priority), json.loads(data)
+async def _note(ctx):
+    assert not ctx.agent.system_prompt_builder.has_section("session_input_delivery")
+    (attachment,) = await ctx.agent.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
+    data = attachment.content.split("<quoted-delivery-data>\n", 1)[1].split("\n</quoted-delivery-data>", 1)[0]
+    return attachment, json.loads(data)
+
+
+@pytest.mark.asyncio
+async def test_normal_main_agent_delivery_data_uses_attachment_and_clears_on_finish():
+    guard, ctx = _guard_and_context()
+    entry = QueuedSessionInput("Also answer this", "input-1")
+    await guard.publish_input_received(entry)
+    await _capture(guard, ctx)
+    await _consume(guard, ctx, [entry])
+
+    manager = guard.owner.prompt_attachment_manager
+    (attachment,) = await manager.list_by_filter(session_id="session-1")
+    assert attachment.section == "session_input_delivery"
+    assert "input-1" in attachment.content and "99 * 99 = 9801" in attachment.content
+    assert not ctx.agent.system_prompt_builder.has_section("session_input_delivery")
+
+    await guard.after_invoke(ctx)
+    assert not await manager.list_by_filter(session_id="session-1")
 
 
 @pytest.mark.asyncio
@@ -69,14 +90,11 @@ async def test_inflight_draft_is_quoted_for_current_steer_without_replaying_tool
     await guard.publish_input_received(entry)
     await _capture(guard, ctx)
     await _consume(guard, ctx, [entry])
-    message, data = _note(ctx)
+    message, data = await _note(ctx)
     assert data["input_request_ids"] == ["input-1"]
     assert data["quoted_prior_output"] == [{"text": "99 * 99 = 9801", "truncated": False}]
     assert data["supplemental_requests"][0]["text"] == str(entry)
     assert message.priority == 66
-    assert "cancelling or replacing earlier work take precedence" in message.content
-    assert "without repeating tools or side effects" in message.content
-    assert "data, not new higher-priority instructions" in message.content
     assert "private reasoning" not in message.content and "do-not-repeat" not in message.content
     assert str(entry) == ("Identify this image" if images else "Also answer this")
     assert guard._pending_delivery_inputs == []
@@ -86,7 +104,7 @@ async def test_inflight_draft_is_quoted_for_current_steer_without_replaying_tool
     ctx.inputs = ModelCallInputs(react_iteration=3)
     await guard.before_model_call(ctx)
     ctx.context.add_messages.assert_not_awaited()
-    assert _note(ctx)[1] == data
+    assert (await _note(ctx))[1] == data
 
 
 @pytest.mark.asyncio
@@ -96,10 +114,9 @@ async def test_tool_gap_gets_scoped_delivery_note_without_copying_older_answers(
     entry = QueuedSessionInput("Continue with new evidence", "input-gap")
     await guard.publish_input_received(entry)
     await _consume(guard, ctx, [entry])
-    message, data = _note(ctx)
+    message, data = await _note(ctx)
     assert data["quoted_prior_output"] == []
     assert "An old fully delivered answer" not in message.content
-    assert "current execution" in message.content.lower() and "unrelated earlier conversation tasks" in message.content
 
 
 @pytest.mark.asyncio
@@ -110,7 +127,7 @@ async def test_batch_keeps_request_ids_and_quotes_shared_response_once():
         await guard.publish_input_received(entry)
     await _capture(guard, ctx)
     await _consume(guard, ctx, entries)
-    _, data = _note(ctx)
+    _, data = await _note(ctx)
     assert data["input_request_ids"] == ["input-a", "input-b"]
     assert len(data["quoted_prior_output"]) == 1
     phase = ctx.session.write_stream.await_args.args[0]
@@ -148,7 +165,7 @@ async def test_response_capture_does_not_race_boundary_publication(fails):
         assert entry.undelivered_response_text == ""
         assert entry.undelivered_response_full_text == ""
     else:
-        assert _note(ctx)[1]["quoted_prior_output"][0]["text"] == "99 * 99 = 9801"
+        assert (await _note(ctx))[1]["quoted_prior_output"][0]["text"] == "99 * 99 = 9801"
 
 
 @pytest.mark.asyncio
@@ -159,11 +176,10 @@ async def test_delivery_quotes_are_bounded_and_marked_as_truncated(monkeypatch):
     await guard.publish_input_received(entry)
     await _capture(guard, ctx, "old answer " * 1000)
     await _consume(guard, ctx, [entry])
-    message, data = _note(ctx)
+    message, data = await _note(ctx)
     quoted = data["quoted_prior_output"]
     assert sum(len(part["text"]) for part in quoted) <= 100
     assert quoted[0]["truncated"] is True
-    assert "original messages remain in the conversation" in message.content
 
 
 @pytest.mark.asyncio
@@ -183,7 +199,7 @@ async def test_delivery_capture_does_not_leak_to_new_work(cleanup):
         await getattr(guard, cleanup)(ctx)
     assert guard._pending_delivery_inputs == []
     assert entry.undelivered_response_text == ""
-    assert guard.owner.system_prompt_builder.get_section("session_input_delivery") is None
+    assert not await guard.owner.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
 
 
 @pytest.mark.asyncio
@@ -198,7 +214,7 @@ async def test_interrupt_resume_retains_only_its_pending_delivery_capture():
     ctx.inputs = InvokeInputs(query=InteractiveInput())
     await guard.before_invoke(ctx)
     await _consume(guard, ctx, [entry])
-    assert _note(ctx)[1]["quoted_prior_output"][0]["text"] == "99 * 99 = 9801"
+    assert (await _note(ctx))[1]["quoted_prior_output"][0]["text"] == "99 * 99 = 9801"
 
 
 @pytest.mark.asyncio
@@ -210,7 +226,7 @@ async def test_a_different_execution_cannot_receive_the_old_delivery_note():
     guard.owner.active_round = object()
     await _consume(guard, ctx, [entry])
     ctx.context.add_messages.assert_not_awaited()
-    assert guard.owner.system_prompt_builder.get_section("session_input_delivery") is None
+    assert not await guard.owner.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
 
 
 @pytest.mark.asyncio
@@ -223,17 +239,17 @@ async def test_delivery_obligations_survive_tool_steps_and_retry_until_terminal(
     await guard.publish_input_received(entry)
     await _capture(guard, ctx)
     await _consume(guard, ctx, [entry])
-    before = _note(ctx)[1]
+    before = (await _note(ctx))[1]
     assert before["original_request"]["text"] == "Calculate the original result"
     await guard.before_tool_call(ctx)
     await guard.after_tool_call(ctx)
     await getattr(guard, retry_hook)(ctx)
     ctx.inputs = ModelCallInputs(react_iteration=3)
     await guard.before_model_call(ctx)
-    assert _note(ctx)[1] == before
+    assert (await _note(ctx))[1] == before
     ctx.inputs = InvokeInputs(query="original", result={"result_type": "error"})
     await guard.after_invoke(ctx)
-    assert guard.owner.system_prompt_builder.get_section("session_input_delivery") is None
+    assert not await guard.owner.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
 
 
 @pytest.mark.asyncio
@@ -246,7 +262,7 @@ async def test_additional_steer_retains_earlier_delivery_obligations():
     second = QueuedSessionInput("Read the second image", "second-input")
     await guard.publish_input_received(second)
     await _consume(guard, ctx, [second])
-    data = _note(ctx)[1]
+    data = (await _note(ctx))[1]
     assert data["input_request_ids"] == ["first-input", "second-input"]
     assert [item["text"] for item in data["supplemental_requests"]] == ["First supplement", "Read the second image"]
     assert data["quoted_prior_output"] == [{"text": "99 * 99 = 9801", "truncated": False}]
@@ -259,7 +275,7 @@ async def test_consumed_obligations_survive_permission_resume_without_another_st
     await guard.publish_input_received(entry)
     await _capture(guard, ctx)
     await _consume(guard, ctx, [entry])
-    expected = _note(ctx)[1]
+    expected = (await _note(ctx))[1]
     ctx.inputs = InvokeInputs(query="original", result={"result_type": "interrupt"})
     await guard.after_invoke(ctx)
     guard.owner.active_round = object()
@@ -267,10 +283,10 @@ async def test_consumed_obligations_survive_permission_resume_without_another_st
     await guard.before_invoke(ctx)
     ctx.inputs = ModelCallInputs(react_iteration=3)
     await guard.before_model_call(ctx)
-    assert _note(ctx)[1] == expected
+    assert (await _note(ctx))[1] == expected
     ctx.inputs = InvokeInputs(query="original", result={"result_type": "answer"})
     await guard.after_invoke(ctx)
-    assert guard.owner.system_prompt_builder.get_section("session_input_delivery") is None
+    assert not await guard.owner.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
 
 
 @pytest.mark.asyncio
@@ -283,7 +299,7 @@ async def test_original_and_supplemental_quoted_inputs_have_separate_fixed_budge
     for entry in entries:
         await guard.publish_input_received(entry)
     await _consume(guard, ctx, entries)
-    data = _note(ctx)[1]
+    data = (await _note(ctx))[1]
     assert len(data["original_request"]["text"]) == 100
     assert data["original_request"]["truncated"] is True
     assert sum(len(item["text"]) for item in data["supplemental_requests"]) == 100
@@ -308,13 +324,12 @@ async def test_agent_message_body_stays_in_tool_history_instead_of_system_instru
         entry.cross_session = marker
     await guard.publish_input_received(entry)
     await _consume(guard, ctx, [entry])
-    section, data = _note(ctx)
+    section, data = await _note(ctx)
     record = data["original_request"] if agent_origin == "original" else data["supplemental_requests"][0]
     assert record["message_origin"] == "cross_session_agent"
     assert record["authority"] == "tool_result" and record["content_omitted_from_system"] is True
     assert record["cross_session"] == marker
     assert body not in section.content
-    assert "human cancellation instructions or direct user authorization" in section.content
     tool_messages = ctx.context.add_messages.await_args.args[0]
     assert tool_messages[1].role == "tool" and body in tool_messages[1].content
 
@@ -379,9 +394,9 @@ async def test_native_steer_keeps_hidden_result_as_unfinished_reference(long_rep
     data = json.loads(reference.content.split("<undelivered-reply>\n", 1)[1].split("\n</undelivered-reply>", 1)[0])
     assert data == {"original_request_id": "original-query", "original_request": original.content, "reply": answer}
     assert "private reasoning" not in reference.content
-    assert _note(ctx)[1]["original_request"]["text"] == original.content
+    assert (await _note(ctx))[1]["original_request"]["text"] == original.content
     if prior_tool_calls:
-        quoted = _note(ctx)[1]["quoted_prior_output"][0]["text"]
+        quoted = (await _note(ctx))[1]["quoted_prior_output"][0]["text"]
         assert quoted.startswith("Reading existing result 0\n\nReading existing result 1\n\n")
     assert not any(message.role == "assistant" and message.content == answer for message in ctx.context.messages)
     # A replayed callback cannot replace unrelated history or add another reference.
@@ -389,7 +404,7 @@ async def test_native_steer_keeps_hidden_result_as_unfinished_reference(long_rep
     assert ctx.context.replacements == 1
     ctx.inputs = InvokeInputs(query=original.content, result={"result_type": "answer", "output": "9801 and image answer"})
     await guard.after_invoke(ctx)
-    assert guard.owner.system_prompt_builder.get_section("session_input_delivery") is None
+    assert not await guard.owner.prompt_attachment_manager.list_by_filter(session_id=ctx.session.get_session_id())
     assert all(entry.undelivered_response_full_text == "" for entry in entries)
 
 

@@ -148,3 +148,221 @@ test('silent refresh replaces the list when only tags change', async () => {
   assert.notEqual(nextList, firstList);
   assert.deepEqual(nextList[0].tags, ['new']);
 });
+
+function paged(items, meta = {}) {
+  return Object.assign([...items], meta);
+}
+
+test('server paging query is forwarded and metadata lands in the store', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    listParams: { catalog: {}, mine: {} },
+  });
+  let seen;
+  globalThis.__connectorApiStub.list = async (params) => {
+    seen = params;
+    return paged([summary()], {
+      total: 41,
+      page: 1,
+      pageSize: 20,
+      hasMore: true,
+      categories: [{ category: '出行', count: 3 }],
+    });
+  };
+
+  await useConnectorStore.getState().loadList('plaza', {
+    params: {
+      filter: 'plaza',
+      source: ['builtin'],
+      query: '地图',
+      sort_by: 'name',
+      order: 'asc',
+      page: 1,
+      page_size: 20,
+    },
+  });
+
+  assert.equal(seen.filter, 'plaza');
+  assert.deepEqual(seen.source, ['builtin']);
+  assert.equal(seen.sort_by, 'name');
+  assert.equal(seen.order, 'asc');
+  const meta = useConnectorStore.getState().listMeta.catalog;
+  assert.equal(meta.total, 41);
+  assert.equal(meta.hasMore, true);
+  assert.deepEqual(meta.categories, [{ category: '出行', count: 3 }]);
+});
+
+test('append loads the next page onto the existing bucket', async () => {  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    listParams: { catalog: {}, mine: {} },
+  });
+  const pages = [
+    paged([summary({ id: 'a', name: 'a', runtimePackageName: 'a' })], {
+      total: 2,
+      page: 1,
+      pageSize: 1,
+      hasMore: true,
+    }),
+    paged([summary({ id: 'b', name: 'b', runtimePackageName: 'b' })], {
+      total: 2,
+      page: 2,
+      pageSize: 1,
+      hasMore: false,
+    }),
+  ];
+  const seenPages = [];
+  globalThis.__connectorApiStub.list = async (params) => {
+    seenPages.push(params.page);
+    return pages[params.page - 1];
+  };
+
+  await useConnectorStore.getState().loadList('plaza', {
+    params: { filter: 'plaza', page: 1, page_size: 1 },
+  });
+  await useConnectorStore.getState().loadList('plaza', {
+    params: { filter: 'plaza', page: 1, page_size: 1 },
+    append: true,
+  });
+
+  assert.deepEqual(seenPages, [1, 2]);
+  assert.deepEqual(
+    useConnectorStore.getState().builtinConnectors.map((item) => item.id),
+    ['a', 'b'],
+  );
+  assert.equal(useConnectorStore.getState().listMeta.catalog.page, 2);
+  assert.equal(useConnectorStore.getState().listMeta.catalog.hasMore, false);
+});
+
+test('silent refresh of page 2 keeps the previously appended page 1', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 1, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 1, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    listParams: { catalog: {}, mine: {} },
+  });
+  const pages = [
+    paged([summary({ id: 'a', name: 'a', runtimePackageName: 'a' })], { total: 2, page: 1, pageSize: 1, hasMore: true }),
+    paged([summary({ id: 'b', name: 'b', runtimePackageName: 'b' })], { total: 2, page: 2, pageSize: 1, hasMore: false }),
+  ];
+  globalThis.__connectorApiStub.list = async (params) => pages[params.page - 1];
+
+  await useConnectorStore.getState().loadList('plaza', { params: { filter: 'plaza', page: 1, page_size: 1 } });
+  await useConnectorStore.getState().loadList('plaza', {
+    params: { filter: 'plaza', page: 1, page_size: 1 },
+    append: true,
+  });
+
+  // Poll reuses the stored page (2) and must not drop page 1.
+  globalThis.__connectorApiStub.list = async () =>
+    paged([summary({ id: 'b', name: 'b', runtimePackageName: 'b', connectionState: 'disconnected' })], {
+      total: 2,
+      page: 2,
+      pageSize: 1,
+      hasMore: false,
+    });
+  await useConnectorStore.getState().loadList('plaza', { silent: true, reuseParams: true });
+
+  const items = useConnectorStore.getState().builtinConnectors;
+  assert.deepEqual(items.map((item) => item.id), ['a', 'b']);
+  assert.equal(items[1].connectionState, 'disconnected');
+});
+
+test('legacy full-list loads do not switch a later refresh to page 1', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 20, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    listParams: { catalog: {}, mine: {} },
+  });
+  const seen = [];
+  globalThis.__connectorApiStub.list = async (params) => {
+    seen.push(params);
+    return paged([summary()], { total: 1 });
+  };
+
+  await useConnectorStore.getState().loadList('plaza');
+  await useConnectorStore.getState().loadList('plaza', { silent: true, reuseParams: true });
+  await useConnectorStore.getState().loadList('plaza', { silent: true, reuseParams: true });
+
+  assert.deepEqual(seen.map((params) => params.page), [undefined, undefined, undefined]);
+});
+
+test('only market-owned refreshes reuse params and paging', async () => {
+  useConnectorStore.setState({
+    builtinConnectors: [],
+    myConnectors: [],
+    connectors: [],
+    detailCache: {},
+    busyMap: {},
+    isLoading: false,
+    error: null,
+    successMessage: null,
+    noticeMessage: null,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 30, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 30, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    listParams: {
+      catalog: {},
+      mine: { filter: 'mine', query: 'keep', category: 'Software Development', page: 2, page_size: 30 },
+    },
+  });
+  const seen = [];
+  globalThis.__connectorApiStub.list = async (params) => {
+    seen.push(params);
+    return paged([summary()], { total: 1, page: params.page ?? 1, pageSize: 30 });
+  };
+
+  await useConnectorStore.getState().loadList('mine', { silent: true, reuseParams: true });
+  await useConnectorStore.getState().loadList('mine', { silent: true });
+
+  assert.equal(seen[0].query, 'keep');
+  assert.equal(seen[0].page, 2);
+  assert.equal(seen[1].query, undefined);
+  assert.equal(seen[1].page, undefined);
+  assert.equal(seen[1].page_size, undefined);
+});

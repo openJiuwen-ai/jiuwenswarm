@@ -128,6 +128,8 @@ export interface WebUIRuntime {
   /** Re-send ui.ready to a single package mounted in a specific session/slot scope. */
   refreshPackage(sessionId: string, slotId: string, packageId: string): Promise<void>;
   getConnectionState(): WebUIConnectionState;
+  /** Last clear reason, retained across reconnect until the instance is rebuilt or its context ends. */
+  getLastClearReason?(instanceKey: string): string | undefined;
   /** Current appearance snapshot of the Gateway connection (S_08); null when none was received. */
   getAppearance(): WebUIAppearanceSnapshot | null;
   /**

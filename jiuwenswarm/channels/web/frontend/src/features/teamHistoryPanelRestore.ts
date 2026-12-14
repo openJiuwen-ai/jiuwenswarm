@@ -12,7 +12,8 @@ import type {
   TeamTaskStatus,
 } from '../stores/sessionStore';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
+import { normalizeToolCallPayload, normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
+import { memberToolCallFields, memberToolResultFields } from './teamMemberExecutionMerge';
 import { ownerTeamId, ownerTeamSnapshotId } from './teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import {
@@ -387,7 +388,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       status: existing?.status || 'idle',
       timestamp: Math.max(existing?.timestamp || 0, timestamp),
       name: existing?.name,
-      execution_status: existing?.execution_status || 'idle',
+      execution_status: existing?.execution_status,
       mode: existing?.mode,
       role: existing?.role,
       cli_agent: existing?.cli_agent,
@@ -627,7 +628,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
-            tool_arguments: toolCall.arguments,
+            ...memberToolCallFields({ ...record, ...payload }, normalizeToolCallPayload(payload)),
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -646,8 +647,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
-            // 与实时帧同一套判定：没有显式 success 时按状态与错误标记推断，不当作失败。
-            tool_success: normalizeToolResultPayload(payload).success,
+            ...memberToolResultFields({ ...record, ...payload }, normalizeToolResultPayload(payload)),
             ...(toolName === 'send_message' ? {
               tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
             } : {}),
@@ -792,7 +792,8 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         status: pickString(event, ['status', 'new_status']) || 'idle',
         timestamp: eventTimestamp,
         name: pickString(event, ['name']) || knownMember?.name || undefined,
-        execution_status: pickString(event, ['execution_status', 'new_status']) || 'idle',
+        execution_status: pickString(event, memberEventType === 'team.member.execution_changed'
+          ? ['execution_status', 'new_status'] : ['execution_status']) || knownMember?.execution_status || undefined,
         mode: pickString(event, ['mode']) || knownMember?.mode || undefined,
         role: pickString(event, ['role']) || knownMember?.role || undefined,
         cli_agent: pickString(event, ['cli_agent']) || knownMember?.cli_agent || undefined,

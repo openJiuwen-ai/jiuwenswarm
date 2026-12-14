@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import lib_frontmatter as lib
+from document_identity import valid_email
 
 
 class Finding:
@@ -39,7 +40,7 @@ class Finding:
         }
 
 
-def _check_doc(rec: lib.DocRecord, all_ids: set[str], findings: list[Finding]) -> None:
+def _check_doc(rec: lib.DocRecord, all_ids: set[str], findings: list[Finding], strict: bool = False) -> None:
     """对单个文档累加 findings。"""
 
     def err(code: str, msg: str) -> None:
@@ -61,7 +62,7 @@ def _check_doc(rec: lib.DocRecord, all_ids: set[str], findings: list[Finding]) -
 
     # 必填字段
     for key in lib.REQUIRED_FIELDS:
-        if key == "author" and fm.get("author") is None and fm.get("author_note"):
+        if key == "author" and fm.get("author") is None and fm.get("author_note") and not strict:
             continue
         if key not in fm or fm[key] in (None, "", []):
             err("missing-field", f"缺少必填字段 '{key}'")
@@ -121,6 +122,13 @@ def _check_doc(rec: lib.DocRecord, all_ids: set[str], findings: list[Finding]) -
         err("domain", f"domain '{domain}' 不在受控词表内（{', '.join(lib.DOMAINS)}）")
 
     # Author identifies the Git account that created the document.
+    if "author_pending" in fm:
+        err("pending-author", "请先运行文档同步，确认创建者署名并完成模板填写")
+    email = fm.get("author_email")
+    if strict and not email:
+        err("missing-author-email", "新建设计文档须填写创建者的 author_email")
+    elif email is not None and not valid_email(email):
+        err("author-email-format", "author_email 应为有效邮箱，历史未知时可留空为 null")
     author = fm.get("author")
     if author is not None and (not isinstance(author, str) or not author.strip()):
         err("author-format", "author 必须为非空 Git 账号；历史未知作者使用 null 并说明原因")
@@ -255,7 +263,7 @@ def _check_repo(records: list[lib.DocRecord], findings: list[Finding], root: Pat
                 )
 
 
-def run(root: Path | None, stage: str | None):
+def run(root: Path | None, stage: str | None, document: Path | None = None):
     # 始终基于全仓扫描计算 id 集合与跨仓校验，避免 --stage 过滤导致误判
     all_records = lib.iter_docs(root, None)
     all_ids = {
@@ -265,8 +273,11 @@ def run(root: Path | None, stage: str | None):
     }
     records = all_records if stage is None else [r for r in all_records if r.stage_dir == stage]
     findings: list[Finding] = []
+    selected = document.resolve() if document else None
+    if selected and not any(rec.path.resolve() == selected for rec in records):
+        raise ValueError(f"指定的新建设计文档未在校验范围内找到：{selected}")
     for rec in records:
-        _check_doc(rec, all_ids, findings)
+        _check_doc(rec, all_ids, findings, strict=selected == rec.path.resolve())
     _check_repo(all_records, findings, root)
     return records, findings
 
@@ -297,10 +308,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=None, help="设计资产根目录（默认 .agents/agent-docs/designs）")
     parser.add_argument("--stage", choices=lib.STAGES, default=None, help="仅校验某阶段")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
+    parser.add_argument("--document", type=Path, help="严格校验指定新建设计文档的作者和邮箱")
     args = parser.parse_args(argv)
 
     try:
-        records, findings = run(args.root, args.stage)
+        records, findings = run(args.root, args.stage, args.document)
     except Exception as exc:  # noqa: BLE001 - 顶层兜底
         print(f"内部错误：{exc}", file=sys.stderr)
         return 2

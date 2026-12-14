@@ -52,6 +52,7 @@ const { useChatStore, useSessionStore, usePlanStore } = await import('../node_mo
 const { default: i18n } = await import('../node_modules/.cache/permission-answer-transport/i18n/index.js');
 const { webClient } = await import('../node_modules/.cache/permission-answer-transport/services/webClient.js');
 const { evaluatePlanToggle, resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } = await import('../node_modules/.cache/permission-answer-transport/features/planMode/planModeGate.js');
+const { InlineQuestionCard } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/InlineQuestionCard.js');
 const sessionId = 'permission-transport';
 
 test('only enterprise cards display literal matched rules in both languages', async () => {
@@ -96,6 +97,9 @@ async function mounted(run, content = null) {
     observed.api = useWebSocket({ activeSessionId: sessionId, onError: (error) => observed.errors.push(error) });
     const pending = useChatStore((state) => state.runtimes[sessionId]?.pendingQuestions[0]);
     if (content) return content;
+    if (pending?.skill_approval_card) return createElement(InlineQuestionCard, {
+      onSubmit: (...args) => observed.api.sendUserAnswer(sessionId, ...args),
+    });
     const Prompt = pending?.request_id?.startsWith('symphony_experience_') ? InteractionPrompt : AuthorizationPrompt;
     return pending ? createElement(Prompt, {
       pending,
@@ -303,6 +307,68 @@ const assertPlanToggleAllowed = (allowed) => {
   for (const next of [false, true]) assert.equal(evaluatePlanToggle(sessionId, next).ok, allowed);
 };
 
+const probeSkillApprovalCard = {
+  kind: 'skill_approval', schema_version: 1, skill_name: 'probe', source: 'builtin',
+  version: '1', trust: 'builtin', permissions_hash: 'hash', agent_scope_id: 'main',
+  diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+  actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
+};
+
+for (const action of ['approve_once', 'approve_session', 'continue_without_overlay']) {
+  test(`Skill approval ${action}: live payload → card → existing answer transport`, async () => mounted(async ({ socket }) => {
+    await deliver(socket, { ...payload(), skill_approval_card: probeSkillApprovalCard, interrupt_id: 'intr_skill' });
+    assert.ok(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'));
+    assert.equal(prompt(), null, 'Skill gate must not render a second ordinary permission card');
+    await act(async () => document.querySelector(`[data-testid="chat-panel-skill-approval-${action}"]`).click());
+    const request = socket.requests.findLast((item) => item.method === 'chat.send');
+    assert.equal(request.params.answers[0].action, action);
+    assert.equal(request.params.interrupt_id, 'intr_skill');
+    assert.equal(request.params.source, 'permission_interrupt');
+    await respond(socket, request);
+    assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+  }));
+}
+
+for (const [scenario, detailType, listType, hasPrebuiltBadge] of [
+  ['array detail with valid list', ['prebuilt'], 'prebuilt', true],
+  ['missing detail with object in list', undefined, { type: 'prebuilt' }, false],
+  ['numeric detail with array in list', 42, ['prebuilt'], false],
+]) {
+  test(`Enterprise skill approval handles ${scenario}`, async () => {
+    const originalEdition = window.__JIUWENSWARM_EDITION__;
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    try {
+      await mounted(async ({ socket }) => {
+        await deliver(socket, { ...payload(), skill_approval_card: probeSkillApprovalCard, interrupt_id: 'intr_skill' });
+        const detail = socket.requests.findLast(item => item.method === 'skills.get');
+        assert.equal(detail.params.name, probeSkillApprovalCard.skill_name);
+        assert.equal(detail.params.session_id, sessionId);
+        await act(async () => socket.receive({ type: 'res', id: detail.id, ok: true, payload: { source_type: detailType } }));
+
+        const list = socket.requests.findLast(item => item.method === 'skills.list');
+        assert.equal(list.params.session_id, sessionId);
+        await act(async () => socket.receive({ type: 'res', id: list.id, ok: true, payload: {
+          skills: [
+            { name: 'other-skill', source_type: 'builtin' },
+            { name: probeSkillApprovalCard.skill_name, source_type: listType },
+          ],
+        } }));
+        const badge = document.querySelector('[data-testid="chat-panel-skill-approval-trust-badge"]');
+        assert.equal(badge?.textContent, hasPrebuiltBadge ? i18n.t('chatUi.skillApproval.trustPrebuilt') : undefined);
+        assert.equal(prompt(), null);
+        await act(async () => document.querySelector('[data-testid="chat-panel-skill-approval-approve_once"]').click());
+        const answer = socket.requests.findLast(item => item.method === 'chat.send');
+        assert.equal(answer.params.answers[0].action, 'approve_once');
+        await respond(socket, answer);
+        assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+      });
+    } finally {
+      if (originalEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+      else window.__JIUWENSWARM_EDITION__ = originalEdition;
+    }
+  });
+}
+
 for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
   test(`legacy ${count}-question ${action}: actual event → prompt → hook → res consumes pending`, async () => mounted(async ({ socket, observed }) => {
     await deliver(socket, payload(Array.from({ length: count }, () => question())));
@@ -326,6 +392,36 @@ for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
     assert.deepEqual(observed.errors, []);
   }));
 }
+
+test('child Skill approval answers its Future, not a new chat turn', async () => mounted(async ({ socket }) => {
+  const card = {
+    kind: 'skill_approval', schema_version: 1, skill_name: 'child-probe', source: 'installed',
+    trust: 'other', permissions_hash: 'hash', agent_scope_id: 'child-1',
+    diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+    actions: ['approve_once', 'continue_without_overlay'],
+  };
+  await deliver(socket, { ...payload(), request_id: 'subagent_skill_load_1',
+    source: 'subagent_skill_load', skill_approval_card: card });
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-approve_session"]'), null);
+  await act(async () => document.querySelector('[data-testid="chat-panel-skill-approval-approve_once"]').click());
+  const request = socket.requests.findLast((item) => item.method === 'chat.user_answer');
+  assert.equal(request.params.source, 'subagent_skill_load');
+  assert.equal(request.params.answers[0].action, 'approve_once');
+  assert.equal(socket.requests.some((item) => item.method === 'chat.send'), false);
+  await respond(socket, request);
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+}));
+
+test('child expiry consumes only the matching request and source', async () => mounted(async ({ socket }) => {
+  await deliver(socket, { ...payload(), request_id: 'subagent_tool_permission_1', source: 'subagent_tool_permission' });
+  const expiry = { type: 'event', event: 'chat.ask_user_question_expired', payload: {
+    session_id: sessionId, request_id: 'subagent_tool_permission_1', source: 'subagent_skill_load', reason: 'timeout',
+  } };
+  await act(async () => socket.receive(expiry));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+  await act(async () => socket.receive({ ...expiry, payload: { ...expiry.payload, source: 'subagent_tool_permission' } }));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 0);
+}));
 
 const automatic = {
   reviewer_status: 'approved', final_reviewer_status: 'approved', decision_source: 'auto_reviewer',

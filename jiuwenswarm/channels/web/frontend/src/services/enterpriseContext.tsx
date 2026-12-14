@@ -20,6 +20,8 @@ export type EnterpriseAgentContext = {
   agent_template_id?: string;
   /** 当前 Agent 配置模板是否允许上传本地 Skill；旧 Manager 缺省按 false */
   allow_local_skill_upload?: boolean;
+  /** 当前 Agent 配置模板是否允许发布 Skill；旧 Manager 缺省按 false */
+  allow_skill_publish?: boolean;
   /** 当前 Agent 配置模板是否允许自定义连接器；旧 Manager 缺省按 false */
   allow_custom_connector?: boolean;
   group_name: string;
@@ -34,6 +36,7 @@ export type EnterpriseContextSnapshot = {
 export type EnterpriseContextValue = EnterpriseContextSnapshot & {
   contextError: string;
   contextSwitching: boolean;
+  refreshContexts: (signal: AbortSignal) => Promise<void>;
   onContextChange: (key: string) => void;
   onCustomContextApply: (input: {
     botId: string;

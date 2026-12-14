@@ -2,8 +2,8 @@ import type { LocalizedText } from './localized';
 
 export type { LocalizedText } from './localized';
 
-/** Where the card came from: bundled/installed locally or the SkillHub marketplace. */
-export type SystemPluginSource = 'local' | 'hub';
+/** Where the card came from: bundled preset, installed locally or the SkillHub marketplace. */
+export type SystemPluginSource = 'builtin' | 'local' | 'hub';
 
 /** A standalone system plugin or a bundle that carries several members. */
 export type SystemPluginKind = 'plugin' | 'bundle';
@@ -23,6 +23,8 @@ export interface SystemPluginSummary {
   displayName: LocalizedText;
   displayDescription: LocalizedText;
   tags: LocalizedText[];
+  category?: string;
+  updateTime?: number;
   avatar: string | null;
   source?: SystemPluginSource;
   origin?: 'hub' | 'user' | 'preset';
@@ -32,6 +34,13 @@ export interface SystemPluginSummary {
   installed: boolean;
   active: boolean;
   enabled: boolean;
+  /** Hub popularity fields, reserved for future UI use. */
+  publisherName?: string;
+  installCount?: number;
+  viewCount?: number;
+  likeCount?: number;
+  starCount?: number;
+  hotScore?: number;
 }
 
 export interface SystemPluginEvent {

@@ -51,6 +51,17 @@ describe('suggestion cards', () => {
     expect(told(review, 's1')).toContain('"cap-1": undone');
   });
 
+  it('undoes an edit that adds a paragraph after the passage', async () => {
+    const added = { ...CAP, old_text: 'capped at 1M per year.', new_text: 'capped at 1M per year.\nFees are extra.' };
+    const { doc, review } = proposed();
+    await review.apply('call_1', added, 'edit');
+    expect(doc.paras.map(para => para.text)).toEqual(['Liability', 'The liability is capped at 1M per year.',
+      'Fees are extra.']);
+    await review.undo('call_1', added);
+    expect(review.card('call_1', CAP.id)?.state.status).toBe('undone');
+    expect(doc.paras.map(para => para.text)).toEqual(['Liability', 'The liability is capped at 1M per year.']);
+  });
+
   it('puts back the document\'s own quotes, and leaves words changed since or tracked changes decided in Word',
     async () => {
       const quoted = { ...CAP, old_text: 'the "cap" is 1M', new_text: 'the "cap" is 5M' };

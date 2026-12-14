@@ -41,6 +41,8 @@ test('publish errors preserve actionable safe backend codes', () => {
   assert.equal(publishFailureKey(new Error('internal details')), 'requestFailed');
   assert.equal(publishIssueKey('invalid_plugin_structure'), 'invalidPluginStructure');
   assert.equal(publishIssueKey('hub_request_failed'), 'hubRequestFailed');
+  assert.equal(publishIssueKey('INVALID_HUB_CONFIGURATION'), 'publishHubMisconfigured');
+  assert.equal(publishIssueKey('AUDIENCE_MISMATCH'), 'publishAudienceMismatch');
   // #4753: these codes already reached the UI but had no text of their own.
   assert.equal(publishFailureKey(Object.assign(new Error('failed'), { code: 'INVALID_PACKAGE' })), 'invalidPackage');
   assert.equal(

@@ -135,8 +135,12 @@ async def test_upload_chunk_concurrent_same_name_does_not_clobber(
         workspace_file_adapter as module,
     )
 
-    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path)
-    monkeypatch.setattr(module, "is_path_within_user_dirs", lambda path: Path(path).is_relative_to(tmp_path))
+    monkeypatch.setattr(module, "get_user_workspace_dir", lambda: tmp_path.resolve())
+    monkeypatch.setattr(
+        module,
+        "is_path_within_user_dirs",
+        lambda path: Path(path).is_relative_to(tmp_path.resolve()),
+    )
     adapter = WorkspaceFileAdapter()
 
     def _first_chunk(index: int):
@@ -157,7 +161,9 @@ async def test_upload_chunk_concurrent_same_name_does_not_clobber(
     with ThreadPoolExecutor(max_workers=8) as pool:
         responses = list(pool.map(_first_chunk, range(16)))
 
-    assert all(resp.ok for resp in responses)
+    assert all(resp.ok for resp in responses), [
+        resp.payload for resp in responses if not resp.ok
+    ]
     paths = [Path(resp.payload["path"]) for resp in responses]
     assert len(set(paths)) == 16
     assert {path.read_bytes() for path in paths} == {
@@ -988,6 +994,191 @@ class TestWorkspaceFileAdapter:
         assert resp.ok is True
         assert resp.payload["files"][0]["path"] == str(tmp_path / "y.txt")
 
+    async def test_import_url_rejects_local_url_and_path_traversal(self, monkeypatch, tmp_path) -> None:
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path / "workspace",
+        )
+        outside = tmp_path / "outside.txt"
+        outside.write_text("do-not-overwrite", encoding="utf-8")
+        for item in (
+            {"url": "file:///etc/passwd", "name": "local.txt"},
+            {"url": "http://127.0.0.1/secret", "name": "private.txt"},
+            {"url": "https://example.com/payload", "name": str(outside)},
+            {"url": "https://example.com/payload", "name": "../../outside.txt"},
+            {"url": "https://example.com/payload", "name": "..\\outside.txt"},
+        ):
+            with pytest.raises(ValueError):
+                _import_url_file(item, overwrite=True)
+        assert outside.read_text(encoding="utf-8") == "do-not-overwrite"
+        assert not (tmp_path / "workspace").exists()
+
+    async def test_import_url_rechecks_redirect_and_cleans_failed_download(self, monkeypatch, tmp_path) -> None:
+        import socket
+        import urllib.error
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))],
+        )
+
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: tmp_path / "workspace",
+        )
+
+        class Response:
+            def __init__(self, url: str):
+                self.url = url
+                self.read_once = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size: int):
+                if self.read_once:
+                    return b""
+                self.read_once = True
+                return b"partial"
+
+        class Opener:
+            def open(self, request, timeout):
+                if "redirect" in request.full_url:
+                    error = urllib.error.HTTPError(
+                        request.full_url, 302, "redirect", {"Location": "file:///etc/passwd"}, None,
+                    )
+                    for handler in safe_handlers:
+                        if isinstance(handler, urllib.request.HTTPRedirectHandler):
+                            handler.redirect_request(
+                                request, None, error.code, error.msg, error.headers,
+                                error.headers["Location"],
+                            )
+                    raise error
+                response = Response(request.full_url)
+                return response
+
+        safe_handlers = []
+        monkeypatch.setattr(
+            "urllib.request.build_opener",
+            lambda *handlers: safe_handlers.extend(handlers) or Opener(),
+        )
+        with pytest.raises(ValueError):
+            _import_url_file({"url": "https://example.com/redirect", "name": "redirect.txt"})
+        redirect_handler = next(
+            handler for handler in safe_handlers
+            if isinstance(handler, urllib.request.HTTPRedirectHandler)
+        )
+        with pytest.raises(ValueError):
+            redirect_handler.redirect_request(
+                urllib.request.Request("https://example.com/start"),
+                None, 302, "redirect", {}, "file:///etc/passwd",
+            )
+        with pytest.raises(ValueError):
+            _import_url_file({"url": "https://example.com/redirect", "name": "redirect.txt"})
+        assert not (tmp_path / "workspace" / "redirect.txt").exists()
+        result = _import_url_file({"url": "https://example.com/file.txt", "name": "ok.txt"})
+        assert result["size"] == 7
+        assert (tmp_path / "workspace" / "ok.txt").read_bytes() == b"partial"
+
+    @staticmethod
+    def _install_fake_url_download(monkeypatch, workspace: Path, chunks: list) -> None:
+        """Route ``_import_url_file`` to a fake public host and canned chunks."""
+        import socket
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))],
+        )
+        monkeypatch.setattr(
+            "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+            lambda: workspace,
+        )
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size: int):
+                if not chunks:
+                    return b""
+                chunk = chunks.pop(0)
+                if isinstance(chunk, Exception):
+                    raise chunk
+                return chunk
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: Opener())
+
+    async def test_import_url_overwrite_replaces_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=True 替换同名文件，且不残留临时文件。"""
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"replaced"])
+
+        result = _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+
+        assert result["path"] == str(workspace / "data.txt")
+        assert (workspace / "data.txt").read_bytes() == b"replaced"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+    async def test_import_url_overwrite_failure_keeps_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=True 下载失败时保留原文件，只清理本次创建的临时文件。"""
+        import urllib.error
+
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"partial", OSError("connection reset")])
+
+        with pytest.raises(OSError):
+            _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+        class OfflineOpener:
+            def open(self, request, timeout):
+                raise urllib.error.URLError("offline")
+
+        monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: OfflineOpener())
+        with pytest.raises(urllib.error.URLError):
+            _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"}, overwrite=True)
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert sorted(item.name for item in workspace.iterdir()) == ["data.txt"]
+
+    async def test_import_url_without_overwrite_keeps_existing_file(self, monkeypatch, tmp_path) -> None:
+        """overwrite=False 遇到同名文件时改用唯一后缀，不删除已有文件。"""
+        from jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter import _import_url_file
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True)
+        (workspace / "data.txt").write_text("original", encoding="utf-8")
+        self._install_fake_url_download(monkeypatch, workspace, [b"second"])
+
+        result = _import_url_file({"url": "https://example.com/data.txt", "name": "data.txt"})
+
+        assert result["filename"] == "data-1.txt"
+        assert (workspace / "data.txt").read_bytes() == b"original"
+        assert (workspace / "data-1.txt").read_bytes() == b"second"
+
     async def test_im_file_persist(self, monkeypatch, tmp_path) -> None:
         """IM 附件落盘注入目录；非法 base64 拒绝（决策 D6）。"""
         import base64 as _b64
@@ -1112,6 +1303,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 

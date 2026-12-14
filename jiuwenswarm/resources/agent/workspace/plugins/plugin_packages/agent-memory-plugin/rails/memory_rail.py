@@ -18,10 +18,12 @@ logger = getLogger(__name__)
 _WRITE_CLOSE_TIMEOUT = 10.0
 
 
-def _work_lifecycle(base: type) -> type:
-    from openjiuwen.harness.rails.memory.jiuwen_memory_rail import EXTERNAL_MEMORY_PREFETCH_SECTION, SectionName
+def _work_lifecycle(base: type, unified_prompt: bool = False) -> type:
+    from openjiuwen.harness.rails.memory.jiuwen_memory_rail import EXTERNAL_MEMORY_PREFETCH_SECTION
 
     class WorkPluginMemoryRail(base):
+        _unified_memory_prompt = unified_prompt
+
         async def aclose(self, *, timeout: float = 10.0, grace_timeout: float = 5.0) -> None:
             deadline = asyncio.get_running_loop().time() + timeout
             drain = getattr(self, "drain_pending_syncs", None)
@@ -57,7 +59,7 @@ def _work_lifecycle(base: type) -> type:
                     agent.ability_manager.remove_ability(name)
             self._owned_tool_cards.clear()
             if self.system_prompt_builder is not None:
-                self.system_prompt_builder.remove_section(SectionName.EXTERNAL_MEMORY)
+                self.system_prompt_builder.remove_section(self._prompt_name)
                 self.system_prompt_builder.remove_section(EXTERNAL_MEMORY_PREFETCH_SECTION)
                 self.system_prompt_builder = None
             self.attachment_manager = None
@@ -128,9 +130,9 @@ class _DocumentMemoryClose:
             self._write_close_deadline = None
 
 
-def _code_lifecycle(base: type) -> type:
+def _code_lifecycle(base: type, unified_prompt: bool = False) -> type:
     class CodePluginMemoryRail(_DocumentMemoryClose, base):
-        pass
+        _unified_memory_prompt = unified_prompt
 
     return CodePluginMemoryRail
 
@@ -216,10 +218,13 @@ class MemoryRailFactory(DeepAgentRail):
         memory_config.setdefault("builtin", {})["jiuwen"] = mutable_config(runtime.options)
         is_code = runtime.profile == "code"
         is_team = runtime.profile == "team"
-        lifecycle = _code_lifecycle if is_code else _work_lifecycle
         if is_team:
             def lifecycle(base: type) -> type:
                 return _team_lifecycle(base, host.team_enabled)
+        else:
+            def lifecycle(base: type) -> type:
+                wrap = _code_lifecycle if is_code else _work_lifecycle
+                return wrap(base, host.unified_memory_prompt)
         rail = build_jiuwen_memory_rail(
             config,
             agent_name=host.agent_name,

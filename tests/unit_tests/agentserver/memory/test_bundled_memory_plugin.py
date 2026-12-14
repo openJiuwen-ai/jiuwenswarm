@@ -4,6 +4,7 @@ import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager, closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
@@ -20,6 +21,7 @@ from openjiuwen.core.foundation.llm import AssistantMessage, Model, ModelClientC
 from openjiuwen.core.runner import Runner
 from openjiuwen.harness import create_deep_agent
 
+from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import build_code_normal_sections
 from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder, plugin, team_memory_members
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     build_jiuwen_memory_rail,
@@ -31,6 +33,7 @@ from jiuwenswarm.agents.harness.common.memory.team_memory_members import (
     revoke_expert_template_memory,
     supports_team_memory_membership,
 )
+from jiuwenswarm.agents.harness.common.prompt.prompt_builder import build_work_normal_sections
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.common import paths
 from jiuwenswarm.common.team_memory_binding import team_memory_key
@@ -350,6 +353,7 @@ async def test_bundled_plugin_recall_writeback_and_explicit_disable(
     project_dir = tmp_path / "workspace"
     project_dir.mkdir()
     adapter._parent_session_id = session_id
+    adapter._session_instance_mode = "agent.code.normal" if mode == "code" else "agent.work.normal"
     adapter._agent_workspace_dir = str(project_dir)
     adapter._workspace_dir = str(project_dir)
     adapter._project_dir = str(project_dir)
@@ -359,6 +363,7 @@ async def test_bundled_plugin_recall_writeback_and_explicit_disable(
     adapter._instance = create_deep_agent(
         model=model, workspace=str(project_dir), auto_create_workspace=False,
         enable_task_loop=False, add_general_purpose_agent=False, enable_read_image_multimodal=False,
+        system_prompt_sections=build_code_normal_sections() if mode == "code" else build_work_normal_sections("cn"),
     )
 
     async def select(*, rejected=False, **params):
@@ -391,15 +396,26 @@ async def test_bundled_plugin_recall_writeback_and_explicit_disable(
         rail = binding.runtime.resources[0]
         assert adapter._instance.find_rail_by_name(type(rail).__name__) is rail
         assert adapter._instance.ability_manager.get(tool) is not None
+        builder = adapter._instance.system_prompt_builder
+        memory_section = builder.get_section("memory_read_write")
+        assert memory_section is not None
+        assert not builder.has_section("external_memory")
+        assert not any(name.startswith("jiuwen_coding_memory.") for name in builder.get_all_sections())
 
+        adapter._instance.configure(replace(adapter._instance.deep_config, rails=[]))
+        builder = adapter._instance.system_prompt_builder
+        assert not builder.has_section("memory_read_write")
         query = "What should we remember?"
         await adapter._instance.invoke({"query": query, "conversation_id": session_id})
+        assert builder.has_section("memory_read_write")
+        assert memory_section.render(builder.language) in seen_messages[-1]
         assert marker in seen_messages[-1]
         recalled_count = seen_messages[-1].count(marker)
         await select(plugin_names=[])
         assert get_session_equipment(session_id)["plugin_names"] == []
         assert adapter._instance.find_rail_by_name(type(rail).__name__) is None
         assert adapter._instance.ability_manager.get(tool) is None
+        assert not builder.has_section("memory_read_write")
         writes = [(path, body) for path, body in requests if path in {"/v1/add", "/v1/batch_add"}]
         assert len(writes) == 1
         path, body = writes[0]
@@ -1722,3 +1738,59 @@ def test_migration_merges_distinct_legacy_data(tmp_path: Path) -> None:
     assert (new / "checkpoint.db").read_bytes() == b"new"
     assert (new / "checkpoint.db.migrated").read_bytes() == b"old"
     assert (new / "legacy.db").read_bytes() == b"legacy"
+
+
+@pytest.mark.asyncio
+async def test_group_memory_access_reaches_installed_core_callbacks(tmp_path, monkeypatch, memory_service):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    url, requests = memory_service
+    config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {"mode": "http", "base_url": url}}}}
+    prompts, results = [], []
+    async def reply(self, messages, **kwargs):
+        prompts.append("\n".join(str(message.content) for message in messages))
+        last = next(message for message in reversed(messages) if message.role in ("user", "tool"))
+        if last.role == "user":
+            return AssistantMessage(content="", tool_calls=[ToolCall(
+                id="group-write", type="function", name="agent_memory_conclude",
+                arguments=json.dumps({"conclusion": "A group-only preference."}),
+            )])
+        results.append(last.content)
+        return AssistantMessage(content="Completed.")
+    monkeypatch.setattr(Model, "invoke", reply)
+    monkeypatch.setattr("openjiuwen.harness.deep_agent.schedule_image_support_probe", lambda *args, **kwargs: None)
+    model = Model(model_client_config=ModelClientConfig(
+        client_provider="OpenAI", api_key="test", api_base="http://127.0.0.1:1",
+    ), model_config=ModelRequestConfig(model="group-memory-test"))
+    rail = build_jiuwen_memory_rail(config)
+    assert rail is not None
+    agent = create_deep_agent(
+        model=model, workspace=str(tmp_path), rails=[rail], auto_create_workspace=False,
+        enable_task_loop=False, add_general_purpose_agent=False, enable_read_image_multimodal=False,
+    )
+    owner = SimpleNamespace(_enable_auto_permission=False)
+    await Runner.start()
+    try:
+        for enabled in (False, True):
+            request = SimpleNamespace(metadata={
+                "group_digital_avatar": True, "avatar_mode": True, "enable_memory": enabled,
+            })
+            inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+                owner, request, {"query": "Remember this preference", "conversation_id": f"group-{enabled}"}, None,
+            )
+            await agent.invoke(inputs)
+            assert ("violet-otter-713" in prompts[-1]) is enabled
+            assert "false" in results[-1].lower()
+            assert not [path for path, _ in requests if path in {"/v1/add", "/v1/batch_add"}]
+            assert not rail._pending_syncs
+        # A subsequent ordinary request must retain the original read/write behavior.
+        inputs = interface_deep.JiuWenSwarmDeepAdapter._permission_inputs_for_dispatch(
+            owner, SimpleNamespace(metadata={}), {"query": "Remember my preference", "conversation_id": "direct"}, None,
+        )
+        await agent.invoke(inputs)
+        await rail.drain_pending_syncs()
+        assert [path for path, _ in requests if path == "/v1/add"]
+    finally:
+        await rail.drain_pending_syncs()
+        await rail._provider.shutdown()
+        await Runner.stop()

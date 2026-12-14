@@ -16,6 +16,8 @@ import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
 
 interface UploadFileCreateModalProps {
   error?: string | null;
+  /** Selects the copy: plugin package (default) or connector package. */
+  kind?: 'plugin' | 'mcp';
   onCancel: () => void;
   onConfirm: (filePath: string) => void | Promise<void>;
 }
@@ -53,7 +55,7 @@ function formatFileSize(bytes: number): string {
 //   OS 文件拖拽天然拿不到路径，这里跟 ChatPanel/InputArea.tsx 的 handleFileDragOver 同一个限制
 //   ——非桌面壳直接拒绝（dropEffect='none'），不做"能拖但拖了没用"的假交互。
 // 上一版（同日更早）用浏览器 File 对象 + 假路径糊弄 UI，这版整个换成上面这套真实基础设施。
-export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFileCreateModalProps) {
+export function UploadFileCreateModal({ error, kind = 'plugin', onCancel, onConfirm }: UploadFileCreateModalProps) {
   const { t } = useTranslation();
   const [filePick, setFilePick] = useState<LocalFilePick | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -135,11 +137,14 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
     try {
       if (checkConflict) {
         setSubmitPhase('checking');
-        // Keep the existing import path and its errors for other ZIPs or an unavailable check.
-        const packageId = await systemPluginApi.inspectImportPath(filePath).catch(() => null);
-        if (packageId && (await hasOtherEnabledSystemPlugin(packageId).catch(() => false))) {
-          setPendingConflictPath(filePath);
-          return;
+        // Connector packages are not system plugins; skip the extension probe entirely.
+        if (kind !== 'mcp') {
+          // Keep the existing import path and its errors for other ZIPs or an unavailable check.
+          const packageId = await systemPluginApi.inspectImportPath(filePath).catch(() => null);
+          if (packageId && (await hasOtherEnabledSystemPlugin(packageId).catch(() => false))) {
+            setPendingConflictPath(filePath);
+            return;
+          }
         }
       }
       setSubmitPhase('importing');
@@ -152,7 +157,9 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
   const displayError = error
     ? mapLocalPackageImportError(error, t, {
         readme: 'connectorMarket.upload.missingReadme',
-        manifest: 'connectorMarket.upload.missingManifest',
+        manifest: kind === 'mcp'
+          ? 'connectorMarket.upload.mcpMissingManifest'
+          : 'connectorMarket.upload.missingManifest',
         skillPathNotRelative: 'connectorMarket.upload.skillPathNotRelative',
         alreadyInstalled: 'connectorMarket.upload.alreadyInstalled',
       })
@@ -164,7 +171,9 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay-cron-dialog" data-testid="connector-market-upload-modal">
       <div className="relative w-[520px] rounded-2xl bg-card/100 p-6 shadow-xl">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[16px] font-semibold leading-6 text-text">{t('connectorMarket.create.withUpload')}</h2>
+          <h2 className="text-[16px] font-semibold leading-6 text-text">
+            {t(kind === 'mcp' ? 'connectorMarket.upload.mcpTitle' : 'connectorMarket.create.withUpload')}
+          </h2>
           <button type="button" onClick={onCancel} disabled={locked} className="text-text-muted hover:text-text" data-testid="connector-market-upload-modal-close">
             <X size={18} />
           </button>
@@ -172,7 +181,7 @@ export function UploadFileCreateModal({ error, onCancel, onConfirm }: UploadFile
 
         <div className="mb-4 flex gap-2 rounded-lg bg-accent-subtle px-3 py-2.5 text-[12px] leading-[18px] text-text" data-testid="connector-market-upload-modal-hint">
           <Info size={14} className="mt-0.5 shrink-0 text-[color:var(--color-chat-accent)]" />
-          <span>{t('connectorMarket.upload.hint')}</span>
+          <span>{t(kind === 'mcp' ? 'connectorMarket.upload.mcpHint' : 'connectorMarket.upload.hint')}</span>
         </div>
 
         <div

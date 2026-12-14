@@ -548,7 +548,7 @@ test('appearance survives a reconnect only when a provider re-applies it', async
   runtime.dispose();
 });
 
-test('webClientTransport dedupe and runtime filtering refresh both application and session slots', async () => {
+test('install and immediate reload refresh each matching application or session slot', async () => {
   const listeners = new Map();
   const requests = [];
   const fakeClient = {
@@ -595,11 +595,14 @@ test('webClientTransport dedupe and runtime filtering refresh both application a
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: '' });
   fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
   await flush();
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
+  await flush();
 
   assert.deepEqual(
     requests.map((r) => [r.params.event, r.params.session_id ?? '', r.params.target.slot_id, r.params.target.package_id]),
     [
       ['ui.ready', '', appSlotRule.id, 'pkg.probe-slot'],
+      ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
       ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
     ],
   );
@@ -640,4 +643,51 @@ test('refreshPackage dispatches targeted ui.ready only for matching session and 
   s2.release();
   optOut.release();
   runtime.dispose();
+});
+
+test('getLastClearReason survives reconnect and resets on render, error, session clear and dispose', () => {
+  const { transport, runtime } = setup();
+  const secondKey = 'sess-2|conversation.input.above|pkg.demo|main';
+  try {
+    transport.injectRenderFrame(demoRenderFrame({ revision: 1 }));
+    transport.injectClearFrame(demoClearFrame({ revision: 2, reason: 'shutdown' }));
+    assert.equal(runtime.getLastClearReason(INSTANCE_KEY), 'shutdown');
+
+    transport.injectRenderFrame(demoRenderFrame({ revision: 3 }));
+    assert.equal(runtime.getLastClearReason(INSTANCE_KEY), undefined);
+
+    transport.injectClearFrame(demoClearFrame({ revision: 4, reason: 'package_unloaded' }));
+    assert.equal(runtime.getLastClearReason(INSTANCE_KEY), 'package_unloaded');
+    transport.injectErrorFrame(demoErrorFrame({ revision: 5, code: 'ERR', message: 'boom' }));
+    assert.equal(runtime.getLastClearReason(INSTANCE_KEY), undefined);
+
+    transport.injectRenderFrame(demoRenderFrame({ revision: 6 }));
+    transport.injectRenderFrame(demoRenderFrame({ revision: 1, target: { session_id: 'sess-2' } }));
+    transport.injectClearFrame(demoClearFrame({ revision: 7, reason: 'shutdown' }));
+    transport.injectClearFrame({
+      target: { session_id: 'sess-2', slot_id: DEMO_SLOT, package_id: 'pkg.demo', instance_key: 'main' },
+      revision: 2,
+      reason: 'shutdown',
+    });
+    runtime.clearSession('sess-1');
+    assert.equal(runtime.getLastClearReason(INSTANCE_KEY), undefined);
+    assert.equal(runtime.getLastClearReason(secondKey), 'shutdown');
+
+    transport.setConnectionState('disconnected');
+    transport.setConnectionState('connected');
+    assert.equal(runtime.getLastClearReason(secondKey), 'shutdown');
+
+    transport.injectRenderFrame(demoRenderFrame({ revision: 1, target: { session_id: 'sess-2' } }));
+    assert.equal(runtime.getLastClearReason(secondKey), undefined);
+    transport.injectClearFrame({
+      target: { session_id: 'sess-2', slot_id: DEMO_SLOT, package_id: 'pkg.demo', instance_key: 'main' },
+      revision: 2,
+      reason: 'shutdown',
+    });
+    assert.equal(runtime.getLastClearReason(secondKey), 'shutdown');
+    runtime.dispose();
+    assert.equal(runtime.getLastClearReason(secondKey), undefined);
+  } finally {
+    runtime.dispose();
+  }
 });

@@ -3,10 +3,13 @@ name: jiuwen-system-plugin-dev
 description: >-
   根据已有 agent-core、JiuwenSwarm 和 Agent Gateway 事件及 Ops 能力开发、修改和测试系统插件，
   生成 ZIP，并按用户意愿通过 bash 工具调用 Swarm CLI 安装、查询激活状态和验证实际效果。
+  也可查询当前实例生效的系统插件。
   用户可直接描述希望的效果；不修改平台源码，不新增内置事件或真实业务触发点。
 ---
 
 # 系统插件开发与安装
+
+列出当前实例生效的系统插件时，直接按[查询操作](references/package-installation.md#4-查询重载和卸载)执行只读查询。
 
 新开发系统插件时，先确定运行域，只准备该域需要的仓库；再集中搜索相关目录、事件名和 Ops 关键词，
 把实现所需的命中文件和关联符号列成清单后批量读取，核对接口和实现，开发系统插件。

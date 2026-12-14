@@ -21,14 +21,11 @@ sys.dont_write_bytecode = True
 from pathlib import Path
 
 import lib_frontmatter as lib
+from document_identity import IdentitySource, author_fields, git_identity
 import yaml
 
 UNCLASSIFIED = "未分类"
 _ANCHOR_UNSAFE = re.compile(r"[^A-Za-z0-9_]+")
-
-# Generated indexes carry a fixed author so that regenerating them from another
-# Git identity does not rewrite the header; the source documents keep real authors.
-INDEX_AUTHOR = "sync_documents.py"
 
 # 索引内分组：标题 + 该组包含的 (stage, status) 过滤条件
 STAGE_GROUPS = (
@@ -53,9 +50,31 @@ def module_anchor(name: str) -> str:
     return "module-" + _ANCHOR_UNSAFE.sub("-", name).strip("-")
 
 
-def index_header(title: str) -> str:
-    """Render the frontmatter shared by every generated index."""
-    metadata = {"title": title, "author": INDEX_AUTHOR, "generated": True}
+def index_header(title: str, path: Path, identity: IdentitySource | None) -> str:
+    """Attribute a new index once and preserve historical attribution on refresh."""
+    metadata = {"title": title}
+    if path.is_file():
+        import sync_documents
+
+        try:
+            doc = sync_documents.read_document(path, path.parent)
+            metadata = {**sync_documents.migrate_attribution(doc), "title": title, "generated": True}
+            raw, _ = lib.split_frontmatter(doc.text)
+            if raw is None and doc.text.lstrip().startswith("---"):
+                raise ValueError("unterminated index frontmatter")
+            updated = sync_documents.updated_text(doc, metadata)
+            raw, _ = lib.split_frontmatter(updated)
+            if raw is None:
+                raise ValueError("missing index frontmatter")
+            return "---\n" + raw + "\n---\n"
+        except (ValueError, yaml.YAMLError) as exc:
+            raise ValueError(
+                f"{path}: cannot refresh index safely ({exc}). Restore the original attribution, "
+                "repair the header as a block YAML mapping, then regenerate this index."
+            ) from exc
+    if identity is not None:
+        metadata.update(author_fields(identity))
+    metadata["generated"] = True
     return "---\n" + yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip() + "\n---\n"
 
 
@@ -168,9 +187,9 @@ def build_index(records: list[lib.DocRecord]) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def render_design_index(records: list[lib.DocRecord]) -> str:
+def render_design_index(records: list[lib.DocRecord], path: Path, identity: IdentitySource | None) -> str:
     """Render the complete designs/INDEX.md including its fixed frontmatter."""
-    return f"{index_header('设计文档索引')}\n{build_index(records)}"
+    return f"{index_header('设计文档索引', path, identity)}\n{build_index(records)}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,8 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         root = args.root or lib.repo_root()
         records = lib.iter_docs(root, None)
-        content = render_design_index(records)
         index_path = root / lib.INDEX_FILE
+        identity = None if args.check or index_path.exists() else git_identity(root)
+        content = render_design_index(records, index_path, identity)
 
         import sync_documents
         issues = sync_documents.design_index_findings(root, content)

@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -377,3 +378,53 @@ def test_registry_callback_preserves_query_and_shared_error_identity(monkeypatch
     manager.complete.side_effect = SharedOAuthError("OAuth flow is unknown or expired")
     with pytest.raises(SharedOAuthError, match="unknown or expired"):
         registry.complete_oauth_callback(query)
+
+
+@pytest.mark.parametrize("resource", ["https://mcp.example.com/mcp", "https://mcp.example.com/team/mcp"])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("include_flow_id", [False, True])
+def test_token_exchange_preserves_authorized_resource(
+    workspace: Path, monkeypatch, resource: str, restart: bool, include_flow_id: bool
+):
+    from jiuwenswarm.server.runtime.mcp import oauth_flow
+
+    monkeypatch.setitem(oauth_flow._PROVIDERS, "example", {
+        "mcp_url": resource,
+        "client_name": "Example MCP Client",
+        "scope": "mcp:tools",
+    })
+    calls: list[tuple[str, str, dict]] = []
+    routes = {
+        "https://mcp.example.com/.well-known/oauth-protected-resource": _FakeResponse(200, {
+            "authorization_servers": ["https://auth.example.com"],
+        }),
+        "https://auth.example.com/.well-known/oauth-authorization-server": _FakeResponse(200, {
+            "authorization_endpoint": "https://auth.example.com/authorize",
+            "token_endpoint": "https://auth.example.com/token",
+            "registration_endpoint": "https://auth.example.com/register",
+            "response_types_supported": ["code"],
+            "token_endpoint_auth_methods_supported": ["none"],
+        }),
+        "https://auth.example.com/register": _FakeResponse(201, {"client_id": "example-client"}),
+        "https://auth.example.com/token": _FakeResponse(200, {"access_token": "synthetic-access"}),
+    }
+    manager = OAuthFlowManager(workspace_dir=workspace, http_client=lambda: _FakeClient(calls, routes))
+    started = manager.start("example", "http://127.0.0.1:12345/")
+    query = parse_qs(urlsplit(started["auth_url"]).query)
+    assert query["resource"] == [resource]
+    callback = {
+        "state": query["state"][0],
+        "code": "synthetic-code",
+        "resource": "https://untrusted.example.com/other",
+    }
+    if include_flow_id:
+        callback["flow"] = started["flow"]
+    if restart:
+        manager = OAuthFlowManager(workspace_dir=workspace, http_client=lambda: _FakeClient(calls, routes))
+    assert manager.complete(callback) is True
+    token_calls = [payload for method, url, payload in calls if url == "https://auth.example.com/token"]
+    assert len(token_calls) == 1
+    assert token_calls[0]["data"]["resource"] == resource
+    assert token_calls[0]["data"]["grant_type"] == "authorization_code"
+    assert token_calls[0]["data"]["redirect_uri"] == started["redirect_uri"]
+    assert token_calls[0]["data"]["code_verifier"]

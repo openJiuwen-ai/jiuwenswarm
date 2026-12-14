@@ -1,4 +1,4 @@
-﻿# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 """Regression tests for the enterprise user-plane read boundary."""
 
@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import URL, insert, update
+from sqlalchemy import URL, insert, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.websockets import WebSocketDisconnect
 
@@ -21,13 +21,15 @@ def gateway_proxy_app(monkeypatch, tmp_path):
     from openjiuwen_runtime.foundation.security import link_profile
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
-    monkeypatch.setattr(Catalog, "resolve", AsyncMock(
-        return_value=SimpleNamespace(gateway_http="http://gateway.example:19000"),
+    # Requests name their instance with the ``cluster_id`` cookie; without it no instance is found.
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(
+        side_effect=lambda db, jid: SimpleNamespace(
+            gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+        ) if jid else None,
     ))
 
     def identity(request):
-        assert request.url.path == "/v1/auth/user-session"
-        return httpx.Response(200, json={"user_id": "alice", "orgs": []})
+        pytest.fail(f"unexpected identity request: {request.url.path}")
 
     async_client = httpx.AsyncClient
     identity_transport = httpx.MockTransport(identity)
@@ -76,7 +78,8 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
         app.router.lifespan_context(app),
         setup.client(transport=httpx.ASGITransport(app=app), base_url="https://web.example") as client,
     ):
-        response = await client.get("/gateway-api/v1/events/stream?scope=alice", headers=[
+        response = await client.get(
+            "/gateway-api/v1/events/stream?scope=alice", cookies={"cluster_id": "X"}, headers=[
             ("Authorization", "Bearer fixture"),
             ("X-Jiuwenswarm-Mtls-Binding-Id", "untrusted-1"),
             ("x-jiuwenswarm-mtls-binding-id", "untrusted-2"),
@@ -98,6 +101,7 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
         assert response.text == "data: ok\n\n"
         request = setup.gateway.call_args.args[0]
         assert str(request.url) == "https://gateway.example:19000/api/v1/events/stream?scope=alice"
+        assert request.headers["authorization"] == "Bearer fixture"
         assert request.headers.get_list("x-jiuwenswarm-mtls-binding-id") == ["trusted"]
         assert request.headers.get_list("x-jiuwenswarm-mtls-binding-epoch") == ["7"]
 
@@ -166,8 +170,15 @@ def test_direct_enterprise_backend_requires_enterprise_edition(monkeypatch, edit
 
 
 @pytest.mark.asyncio
-async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch):
+@pytest.mark.parametrize("mtls_mode", ["off", "enforce"])
+async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch, mtls_mode):
+    from openjiuwen_runtime.foundation.security import link_profile
+
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    gateway_link = Mock()
+    gateway_link.client_kwargs.return_value = {}
+    monkeypatch.setattr(link_profile, "load_service_identity", Mock(return_value=gateway_link))
     cookie_name = "__Host-identity_federation_browser"
     upstream_cookies = []
 
@@ -207,6 +218,8 @@ async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch
         assert browser_a.cookies[cookie_name] == "binding-1"
         assert browser_b.cookies[cookie_name] == "binding-2"
         assert upstream_cookies == [None, None, f"{cookie_name}=binding-1"]
+        gateway_link.endpoint.assert_not_called()
+        gateway_link.headers.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -269,6 +282,140 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("stored_flag", "expected_flag"), [(True, True), (False, False), (None, False)])
+async def test_agent_catalog_reports_skill_publish_flag(stored_flag, expected_flag):
+    engine = create_async_engine("sqlite+aiosqlite://")
+    catalog = Catalog(None)
+    user = User("Alice", {"A": "Organization A"})
+    try:
+        async with engine.begin() as db:
+            await db.run_sync(catalog.instances.metadata.create_all)
+            await db.execute(insert(catalog.instances), [{
+                "cluster_id": "X", "cluster_name": "Cluster X",
+            }])
+            await db.execute(insert(catalog.grants), [{
+                "cluster_id": "X", "subject_type": "org", "subject_id": "A",
+                "login_policy": "allow", "enabled": True,
+            }])
+            await db.execute(insert(catalog.agents), [{
+                "cluster_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
+                "match_expr": "group_id in('A',)", "enabled": True,
+                "allow_skill_publish": stored_flag,
+            }])
+
+        async with engine.connect() as db:
+            contexts, matched = await catalog.contexts(db, user)
+
+        assert matched == 1
+        assert contexts[0]["allow_skill_publish"] is expected_flag
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_agent_catalog_legacy_view_defaults_publish_flag_false():
+    engine = create_async_engine("sqlite+aiosqlite://")
+    catalog = Catalog(None)
+    user = User("Alice", {"A": "Organization A"})
+    try:
+        async with engine.begin() as db:
+            await db.execute(text(
+                "CREATE TABLE user_access_instance (cluster_id VARCHAR, cluster_name VARCHAR, "
+                "gateway_http VARCHAR, gateway_ws VARCHAR)"
+            ))
+            await db.execute(text(
+                "CREATE TABLE user_access_instance_grant (cluster_id VARCHAR, subject_type VARCHAR, "
+                "subject_id VARCHAR, login_policy VARCHAR, enabled BOOLEAN, expires_at DATETIME)"
+            ))
+            await db.execute(text(
+                "CREATE TABLE user_access_instance_service_resource (cluster_id VARCHAR, "
+                "resource_id VARCHAR, ref_template_id VARCHAR, priority INTEGER, match_expr JSON, "
+                "enabled BOOLEAN, expires_at DATETIME)"
+            ))
+            # Deliberately omit allow_skill_publish: this is the pre-upgrade Manager view.
+            await db.execute(text(
+                "CREATE TABLE user_access_agent_resource (cluster_id VARCHAR, resource_id VARCHAR, "
+                "resource_name VARCHAR, match_expr JSON, enabled BOOLEAN, expires_at DATETIME, "
+                "ref_template_id VARCHAR, upload_local_skill BOOLEAN, allow_custom_connector BOOLEAN)"
+            ))
+            await db.execute(text(
+                "INSERT INTO user_access_instance (cluster_id, cluster_name) VALUES ('X', 'Cluster X')"
+            ))
+            await db.execute(text(
+                "INSERT INTO user_access_instance_grant "
+                "(cluster_id, subject_type, subject_id, login_policy, enabled) "
+                "VALUES ('X', 'org', 'A', 'allow', 1)"
+            ))
+            await db.execute(insert(catalog.agents).values(
+                cluster_id="X", resource_id="bot", ref_template_id="cfg",
+                match_expr="group_id in('A',)", enabled=True,
+            ))
+
+        async with engine.connect() as db:
+            contexts, matched = await catalog.contexts(db, user)
+
+        assert matched == 1
+        assert contexts[0]["allow_skill_publish"] is False
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_ready_probe_tolerates_legacy_agent_view(tmp_path, monkeypatch):
+    db_path = tmp_path / "ready-legacy.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    async with engine.begin() as db:
+        await db.execute(text(
+            "CREATE TABLE user_access_instance (cluster_id VARCHAR, cluster_name VARCHAR, "
+            "gateway_http VARCHAR, gateway_ws VARCHAR)"
+        ))
+        await db.execute(text(
+            "CREATE TABLE user_access_instance_grant (cluster_id VARCHAR, subject_type VARCHAR, "
+            "subject_id VARCHAR, login_policy VARCHAR, enabled BOOLEAN, expires_at DATETIME)"
+        ))
+        await db.execute(text(
+            "CREATE TABLE user_access_instance_service_resource (cluster_id VARCHAR, "
+            "resource_id VARCHAR, ref_template_id VARCHAR, priority INTEGER, match_expr JSON, "
+            "enabled BOOLEAN, expires_at DATETIME)"
+        ))
+        # Deliberately omit allow_skill_publish: the /ready probe must not select it.
+        await db.execute(text(
+            "CREATE TABLE user_access_agent_resource (cluster_id VARCHAR, resource_id VARCHAR, "
+            "resource_name VARCHAR, match_expr JSON, enabled BOOLEAN, expires_at DATETIME, "
+            "ref_template_id VARCHAR, upload_local_skill BOOLEAN, allow_custom_connector BOOLEAN)"
+        ))
+    await engine.dispose()
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    async_client = httpx.AsyncClient
+
+    def identity(request):
+        assert request.url.path == "/v1/auth/public_key"
+        return httpx.Response(200, json={"public_key": "fixture"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: async_client(
+            transport=httpx.MockTransport(identity), **kwargs,
+        ),
+    )
+    app = create_app(Settings(
+        database=URL.create("sqlite+aiosqlite", database=str(db_path)),
+        schema=None, identity="https://identity.example", manager="",
+        default_http="", default_ws="",
+    ))
+    async with app.router.lifespan_context(app):
+        async with async_client(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://web.example",
+        ) as client:
+            response = await client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 @pytest.mark.asyncio
 async def test_agent_catalog_names_context_from_resource():
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -310,6 +457,7 @@ async def test_agent_catalog_names_context_from_resource():
                 "agent_template_id": config_id, "agent_name": "Resource bot",
                 "agent_id": expected_id,
                 "allow_local_skill_upload": False,
+                "allow_skill_publish": False,
                 "allow_custom_connector": False,
                 "group_name": "Organization A", "cluster_name": "Cluster X",
             }]

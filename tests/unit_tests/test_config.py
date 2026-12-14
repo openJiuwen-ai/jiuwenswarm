@@ -115,7 +115,8 @@ def test_migrate_legacy_symphony_loads_without_changing_other_settings(tmp_path,
     assert persisted["symphony"]["orchestration"]["enabled"] is enabled
     assert persisted["symphony"]["capability"]["scan"]["max_depth"] == 1
     assert config_path.with_name("config.yaml.symphony-legacy.bak").read_bytes() == original
-    assert symphony_config_module.load_symphony_config(loaded).capability.require_single_source().type == "skill"
+    policy = symphony_config_module.load_symphony_config(loaded)
+    assert symphony_config_module.require_graph_skill_root(policy).name == "skills"
     assert migrate_config_from_template(template, config_path) is False
 
 

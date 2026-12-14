@@ -20,45 +20,41 @@ class SystemPromptPriority(IntEnum):
     """Semantic priority groups with reserved gaps for future sections."""
 
     # Identity, safety, and task policy.
-    IDENTITY = 10
-    TASK_EXECUTION = 15
-    SAFETY = 20
+    AGENT_ROLE = 10
+    TASK_EXECUTION_AND_VERIFICATION = 15
+    PRIVACY_AND_AUTHORIZATION = 20
 
     # Tool, skill, and orchestration policy.
     TOOLS = 30
-    EXTENSION_PACKAGE_MANAGEMENT = 32
     SKILLS = 40
     SYMPHONY = 42
     TTSE_FACTS_TIPS = 43
 
     # Memory and request/response contract.
-    MEMORY = 50
-    DAILY_MEMORY_CONTEXT = 52
+    MEMORY_READ_WRITE = 50
     EXTERNAL_MEMORY = 55
-    INPUT = 60
+    MESSAGE_SOURCES_AND_AUTHORITY = 60
     A2UI = 61
-    OUTPUT = 65
+    RESPONSE_DELIVERY = 65
     SESSION_INPUT_DELIVERY = 66
 
     # Workspace and tool-disclosure policy.
     WORKSPACE = 70
     TOOL_NAVIGATION = 72
     PTC_PROGRAMMATIC_TOOLS = 74
-    PROGRESSIVE_TOOL_RULES = 75
+    TOOL_SELECTION_AND_DISCOVERY = 75
     HEARTBEAT = 78
-    TASK_TOOL = 80
-    SUBAGENT_TOOLS = 81
+    SUBAGENT_DELEGATION = 80
     SESSION_TOOLS = 82
     COMPLETION_SIGNAL = 83
     MODE_INSTRUCTIONS = 84
 
     # Runtime state and context processing.
     RUNTIME = 85
-    ENV = 86
-    DIRECTORY_BOUNDARIES = 87
+    SHELL_AND_ENCODING = 86
+    FILE_ACCESS_AND_PLACEMENT = 87
     GOAL_PROTOCOL = 88
-    OFFLOAD = 90
-    GIT_STATUS = 91
+    CONTEXT_COMPRESSION_AND_RELOAD = 90
     TODO = 92
     COMPRESSION_RECALL = 93
     ETERNAL_CONVERSATION = 94
@@ -81,29 +77,26 @@ class SystemPromptPriority(IntEnum):
     AVATAR_IDENTITY = 110
     GROUP_CHAT_MEMORY_NOTICE = 111
     MEMORY_FULLY_DISABLED = 112
-    MEMORY_FORBIDDEN = 113
+    SENSITIVE_MEMORY_POLICY = 113
     INTERACTION_GUIDANCE = 114
     PROJECT_MEMORY = 115
 
 
 _SECTION_PRIORITIES = MappingProxyType({
     # Core agent-core sections.
-    "identity": SystemPromptPriority.IDENTITY,
-    "safety": SystemPromptPriority.SAFETY,
+    "agent_role": SystemPromptPriority.AGENT_ROLE,
+    "privacy_and_authorization": SystemPromptPriority.PRIVACY_AND_AUTHORIZATION,
     "tools": SystemPromptPriority.TOOLS,
-    "extension_package_management": SystemPromptPriority.EXTENSION_PACKAGE_MANAGEMENT,
     "skills": SystemPromptPriority.SKILLS,
     "ttse_facts_tips": SystemPromptPriority.TTSE_FACTS_TIPS,
-    "memory": SystemPromptPriority.MEMORY,
-    "daily_memory_context": SystemPromptPriority.DAILY_MEMORY_CONTEXT,
+    "memory_read_write": SystemPromptPriority.MEMORY_READ_WRITE,
     "external_memory": SystemPromptPriority.EXTERNAL_MEMORY,
     "workspace": SystemPromptPriority.WORKSPACE,
     "tool_navigation": SystemPromptPriority.TOOL_NAVIGATION,
     "ptc_programmatic_tools": SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS,
-    "progressive_tool_rules": SystemPromptPriority.PROGRESSIVE_TOOL_RULES,
+    "tool_selection_and_discovery": SystemPromptPriority.TOOL_SELECTION_AND_DISCOVERY,
     "heartbeat": SystemPromptPriority.HEARTBEAT,
-    "subagent_tools": SystemPromptPriority.SUBAGENT_TOOLS,
-    "task_tool": SystemPromptPriority.TASK_TOOL,
+    "subagent_delegation": SystemPromptPriority.SUBAGENT_DELEGATION,
     "session_tools": SystemPromptPriority.SESSION_TOOLS,
     "completion_signal": SystemPromptPriority.COMPLETION_SIGNAL,
     "mode_instructions": SystemPromptPriority.MODE_INSTRUCTIONS,
@@ -111,7 +104,7 @@ _SECTION_PRIORITIES = MappingProxyType({
     "context": SystemPromptPriority.CONTEXT,
     "goal_protocol": SystemPromptPriority.GOAL_PROTOCOL,
     "verification_contract": SystemPromptPriority.VERIFICATION_CONTRACT,
-    "offload": SystemPromptPriority.OFFLOAD,
+    "context_compression_and_reload": SystemPromptPriority.CONTEXT_COMPRESSION_AND_RELOAD,
     "todo": SystemPromptPriority.TODO,
     "compression_recall": SystemPromptPriority.COMPRESSION_RECALL,
     "eternal_conversation": SystemPromptPriority.ETERNAL_CONVERSATION,
@@ -124,14 +117,12 @@ _SECTION_PRIORITIES = MappingProxyType({
     "project_memory": SystemPromptPriority.PROJECT_MEMORY,
 
     # JiuwenSwarm single-agent sections.
-    "task_execution": SystemPromptPriority.TASK_EXECUTION,
-    "input": SystemPromptPriority.INPUT,
+    "task_execution_and_verification": SystemPromptPriority.TASK_EXECUTION_AND_VERIFICATION,
+    "message_sources_and_authority": SystemPromptPriority.MESSAGE_SOURCES_AND_AUTHORITY,
     "a2ui": SystemPromptPriority.A2UI,
-    "output": SystemPromptPriority.OUTPUT,
-    "session_input_delivery": SystemPromptPriority.SESSION_INPUT_DELIVERY,
-    "env": SystemPromptPriority.ENV,
-    "directory_boundaries": SystemPromptPriority.DIRECTORY_BOUNDARIES,
-    "git_status": SystemPromptPriority.GIT_STATUS,
+    "response_delivery": SystemPromptPriority.RESPONSE_DELIVERY,
+    "shell_and_encoding": SystemPromptPriority.SHELL_AND_ENCODING,
+    "file_access_and_placement": SystemPromptPriority.FILE_ACCESS_AND_PLACEMENT,
     "symphony_orchestration": SystemPromptPriority.SYMPHONY,
     "context.agent": SystemPromptPriority.CONTEXT_AGENT,
     "context.soul": SystemPromptPriority.CONTEXT_SOUL,
@@ -141,7 +132,7 @@ _SECTION_PRIORITIES = MappingProxyType({
     "avatar_identity": SystemPromptPriority.AVATAR_IDENTITY,
     "group_chat_memory_notice": SystemPromptPriority.GROUP_CHAT_MEMORY_NOTICE,
     "memory_fully_disabled": SystemPromptPriority.MEMORY_FULLY_DISABLED,
-    "memory_forbidden": SystemPromptPriority.MEMORY_FORBIDDEN,
+    "sensitive_memory_policy": SystemPromptPriority.SENSITIVE_MEMORY_POLICY,
     "interaction_guidance": SystemPromptPriority.INTERACTION_GUIDANCE,
 })
 

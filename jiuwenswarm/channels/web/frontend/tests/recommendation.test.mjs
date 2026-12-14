@@ -376,7 +376,17 @@ function dynamicSlateResponse(sessionId, tag, count = 4, projectId = null) {
 
 async function mountWelcome(
   sessionId,
-  { holdResponses = false, staleAlias = null, onSendMessage = () => {}, topicStarterProjectId = null, isConnected = true, visibility = 'visible', onRender = null, onOpenGeneralSettings = () => {} } = {},
+  {
+    holdResponses = false,
+    staleAlias = null,
+    onSendMessage = () => {},
+    topicStarterProjectId = null,
+    topicRecommendationEnabled,
+    isConnected = true,
+    visibility = 'visible',
+    onRender = null,
+    onOpenGeneralSettings = () => {},
+  } = {},
 ) {
   pageVisibility = visibility;
   sent.length = 0;
@@ -397,6 +407,9 @@ async function mountWelcome(
     onSendMessage,
     onOpenGeneralSettings,
     topicStarterProjectId,
+    ...(topicRecommendationEnabled !== undefined
+      ? { topicRecommendationEnabled }
+      : {}),
     isConnected,
   };
   function WelcomePage() {
@@ -442,7 +455,7 @@ function scopeParams(request) {
   return scope;
 }
 
-test('enterprise skips topic UI, reads, subscriptions and foreground checks', async () => {
+test('enterprise skips topic UI when recommendation template disables topics', async () => {
   const previousEdition = window.__JIUWENSWARM_EDITION__;
   const originalOn = webClient.on;
   const subscriptions = [];
@@ -453,7 +466,10 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   };
   let panel;
   try {
-    panel = await mountWelcome('enterprise-topic-disabled', { holdResponses: true });
+    panel = await mountWelcome('enterprise-topic-disabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: false,
+    });
     await panel.rerender({ isConnected: false });
     await panel.rerender({ isConnected: true });
     await setPageVisibility('hidden');
@@ -461,6 +477,32 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
     assert.equal(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'), null);
     assert.deepEqual(subscriptions.filter((event) => event.startsWith('topic_starters.')), []);
     assert.deepEqual(sent.filter((frame) => frame.method.startsWith('topic_starters.')), []);
+  } finally {
+    if (panel) await panel.unmount();
+    webClient.on = originalOn;
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
+test('enterprise shows topic UI when recommendation template enables topics', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  const originalOn = webClient.on;
+  const subscriptions = [];
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  webClient.on = function (event, handler) {
+    subscriptions.push(event);
+    return originalOn.call(this, event, handler);
+  };
+  let panel;
+  try {
+    panel = await mountWelcome('enterprise-topic-enabled', {
+      holdResponses: true,
+      topicRecommendationEnabled: true,
+    });
+    await panel.rerender({ isConnected: true });
+    assert.ok(document.querySelector('[data-testid="chat-panel-welcome-suggestions"]'));
+    assert.ok(subscriptions.some((event) => event.startsWith('topic_starters.')));
   } finally {
     if (panel) await panel.unmount();
     webClient.on = originalOn;

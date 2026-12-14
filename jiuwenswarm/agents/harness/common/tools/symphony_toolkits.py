@@ -13,7 +13,9 @@ from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard, ToolE
 from jiuwenswarm.agents.harness.common.tool_progress_context import (
     current_tool_progress,
 )
+from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.symphony_config import load_symphony_config
+from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.runtime.symphony.adapter import normalize_candidate_ids
 from jiuwenswarm.runtime.symphony.planning_inputs import (
     DISPATCH_GRAPH_ATTR,
@@ -60,7 +62,18 @@ def _coerce_compose_inputs(inputs: Any) -> Any:
 class _ComposeGraphLocalFunction(LocalFunction):
     accepts_tool_callback_context = True
 
+    def __init__(self, card: ToolCard, func: Callable, *, team_mode: bool) -> None:
+        super().__init__(card=card, func=func)
+        self._team_mode = team_mode
+
     async def invoke(self, inputs: Any, **kwargs: Any) -> Any:
+        if self._team_mode and isinstance(inputs, dict) and inputs.get("type") == "expert":
+            return {
+                "success": False,
+                "reason": "team_expert_planning_unsupported",
+                "retryable": False,
+                "detail": t("tools.symphony.team_expert_planning_unsupported", language=resolve_preferred_language()),
+            }
         args = _coerce_compose_inputs(inputs)
         if not isinstance(args, dict):
             return await super().invoke(args, **kwargs)
@@ -427,7 +440,7 @@ class SymphonyToolkit:
             logger.warning("failed to load Symphony config; tools disabled: %s", exc)
             return False
 
-    def get_tools(self, config: dict[str, Any] | None = None) -> list[Tool]:
+    def get_tools(self, config: dict[str, Any] | None = None, *, team_mode: bool = False) -> list[Tool]:
         from jiuwenswarm.agents.harness.common.tools.skillpack_toolkit import SkillPackToolkit
 
         if not self.is_enabled(config):
@@ -451,7 +464,7 @@ class SymphonyToolkit:
             if name == "symphony_compose_graph":
                 card.exposure = ToolExposure.DIRECT
                 card.set_exposure_declared(True)
-                return _ComposeGraphLocalFunction(card=card, func=func)
+                return _ComposeGraphLocalFunction(card=card, func=func, team_mode=team_mode)
             return LocalFunction(card=card, func=func)
 
         return [

@@ -657,43 +657,22 @@ async def generate_clip_video(
 
     clamped_duration = clamp_clip_duration(duration)
     resolved_model = (str(model).strip() or None) if model else None
-    tool_input = {
-        "prompt": prompt,
-        "aspect_ratio": aspect_ratio,
-        "resolution": resolution,
-        "first_frame": first_frame,
-        "reference_images": reference_images,
-        "reference_file": reference_file,
-        "duration": clamped_duration,
-        "audio": audio,
-        "model": resolved_model,
-        "force_reference_mode": force_reference_mode,
-    }
-    from jiuwenswarm.server.runtime.designer.trajectory import (
-        current_trajectory_span,
-    )
 
-    with current_trajectory_span(
-        action="tool_call",
-        tool="video_generation",
-        phase="tool",
-        detail={"input": tool_input},
-    ):
-        result = await media_generation.generate_video(
-            media_generation.DesignerVideoRequest(
-                prompt=prompt,
-                aspect_ratio=aspect_ratio,
-                resolution=resolution,
-                duration=clamped_duration,
-                first_frame=first_frame,
-                reference_images=tuple(reference_images or ()),
-                reference_file=reference_file,
-                audio=bool(audio),
-                reference_mode=force_reference_mode,
-                model=resolved_model,
-            ),
-            save_dir=save_dir,
-        )
+    result = await media_generation.generate_video(
+        media_generation.DesignerVideoRequest(
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            duration=clamped_duration,
+            first_frame=first_frame,
+            reference_images=tuple(reference_images or ()),
+            reference_file=reference_file,
+            audio=bool(audio),
+            reference_mode=force_reference_mode,
+            model=resolved_model,
+        ),
+        save_dir=save_dir,
+    )
     if "error" in result:
         raise RuntimeError(str(result["error"]))
 

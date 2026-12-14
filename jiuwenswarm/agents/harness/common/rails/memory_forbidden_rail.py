@@ -76,17 +76,26 @@ _MEMORY_FILE_NAMES = frozenset(
 
 _MEMORY_PATH_PARTS = frozenset({"memory", "coding_memory"})
 
-_DENIAL_MESSAGE = (
-    "[SENSITIVE_MEMORY_BLOCKED] 检测到敏感信息，已阻止写入记忆；请删除或脱敏后再保存。"
-)
 
-_PROMPT_SECTION_NAME = "memory_forbidden"
-_PROMPT_PRIORITY = SystemPromptPriority.MEMORY_FORBIDDEN
+def _denial_message(language: object | None) -> str:
+    """Protocol code stays fixed; the sentence follows the rail language."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language, t, to_runtime_language
+
+    runtime = to_runtime_language(language) if language else None
+    if runtime is None:
+        runtime = resolved_runtime_language()
+    return (
+        "[SENSITIVE_MEMORY_BLOCKED] "
+        + t("tools.memory.sensitive_blocked", language=runtime)
+    )
+
+_PROMPT_SECTION_NAME = "sensitive_memory_policy"
+_PROMPT_PRIORITY = SystemPromptPriority.SENSITIVE_MEMORY_POLICY
 
 # agent-core's MemoryRail and CodingMemoryRail both ship a fixed instruction
 # that sensitive information must never be saved.  The product switch owns
-# that policy, so remove only that clause from the base memory section and let
-# ``memory_forbidden`` below add the current on/off rule.  The remaining base
+# that policy, so remove only that clause from the old base memory section and
+# add the current on/off rule. The remaining base
 # memory guidance (temporary data, user opt-out, conflicts, etc.) is preserved.
 _BASE_SENSITIVE_MEMORY_RULES = (
     ("不要记录敏感信息、", "不要记录"),
@@ -196,6 +205,11 @@ class MemoryForbiddenRail(DeepAgentRail):
 
     priority: int = 100
 
+    def uninit(self, agent) -> None:
+        builder = getattr(agent, "system_prompt_builder", None)
+        if builder is not None:
+            builder.remove_section(_PROMPT_SECTION_NAME)
+
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = getattr(
             getattr(self, "_deep_agent", None) or ctx.agent,
@@ -206,6 +220,7 @@ class MemoryForbiddenRail(DeepAgentRail):
             return
 
         _remove_unconditional_sensitive_memory_rule(builder)
+        builder.remove_section("memory_forbidden")
         builder.remove_section(_PROMPT_SECTION_NAME)
         language = getattr(builder, "language", "cn") or "cn"
         content = get_forbidden_memory_prompt(language)
@@ -230,15 +245,21 @@ class MemoryForbiddenRail(DeepAgentRail):
             for value in _new_content(tool_args)
         ):
             return
+        builder = getattr(
+            getattr(self, "_deep_agent", None) or getattr(ctx, "agent", None),
+            "system_prompt_builder",
+            None,
+        )
+        denial = _denial_message(getattr(builder, "language", None))
 
         logger.warning(
             "[MemoryForbiddenRail] blocked sensitive memory write: tool=%s",
             tool_name,
         )
-        self._reject_tool(ctx)
+        self._reject_tool(ctx, denial)
 
     @staticmethod
-    def _reject_tool(ctx: AgentCallbackContext) -> None:
+    def _reject_tool(ctx: AgentCallbackContext, denial: str) -> None:
         inputs = ctx.inputs
         tool_call = (
             inputs.get("tool_call")
@@ -248,12 +269,12 @@ class MemoryForbiddenRail(DeepAgentRail):
         tool_call_id = getattr(tool_call, "id", "") if tool_call else ""
         ctx.extra["_skip_tool"] = True
         if isinstance(inputs, dict):
-            inputs["tool_result"] = _DENIAL_MESSAGE
+            inputs["tool_result"] = denial
             inputs["tool_msg"] = ToolMessage(
-                content=_DENIAL_MESSAGE, tool_call_id=tool_call_id
+                content=denial, tool_call_id=tool_call_id
             )
         else:
-            inputs.tool_result = _DENIAL_MESSAGE
+            inputs.tool_result = denial
             inputs.tool_msg = ToolMessage(
-                content=_DENIAL_MESSAGE, tool_call_id=tool_call_id
+                content=denial, tool_call_id=tool_call_id
             )

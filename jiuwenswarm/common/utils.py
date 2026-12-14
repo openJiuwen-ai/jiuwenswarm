@@ -56,13 +56,17 @@ from e2a.logging_config import (
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_exception import format_log_exception
 from jiuwenswarm.common.runtime_log_filter import install_runtime_log_filter
-from jiuwenswarm.common.windows_upgrade_config import is_windows_installer_restore
+from jiuwenswarm.common.windows_upgrade_config import (
+    is_windows_installer_restore,
+    is_windows_uninstall_helper,
+)
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.paths import (
     logger,
     migrate_profile_data_root_layout,
     _find_config_template_path,
     _find_package_root,
+    _is_migration_link,
     get_agent_home_dir,
     get_agent_root_dir,
     get_agent_sessions_dir,
@@ -764,8 +768,10 @@ def cleanup_team_files(workspace_dir: Path) -> None:
     agent_dir = workspace_dir / "agent"
 
     # 清理 {workspace_dir}/workspace/ (旧版本 team workspace)
+    # 数据根级 workspace 可能是迁移兼容链接（Windows Junction/符号链接，
+    # 指向 profile 新数据）：绝不能 rmtree 链接目标，跳过链接本身
     legacy_workspace = workspace_dir / "workspace"
-    if legacy_workspace.exists():
+    if legacy_workspace.exists() and not _is_migration_link(legacy_workspace):
         try:
             shutil.rmtree(legacy_workspace)
             logger.info(f"[Cleanup] Removed legacy workspace directory: {legacy_workspace}")
@@ -1894,7 +1900,7 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
     # Gateway reads its own dotenv file even when using the instance's YAML.
     from dotenv import dotenv_values
 
-    extension_dirs = dotenv_values(get_env_file()).get("EXTENSION_DIRS")
+    extension_dirs = dotenv_values(get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
     if extension_dirs is not None:
         env["EXTENSION_DIRS"] = extension_dirs
 
@@ -3736,8 +3742,14 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
 )
 
 # Setup reports restore failures itself. Application logs may live behind
-# a Windows junction that the installer process is not permitted to traverse.
-if not is_windows_installer_restore():
+# a Windows junction that the installer process is not permitted to traverse —
+# so the installer's restore helper never runs setup_logger (0.2.11 semantics).
+# Uninstaller helper steps (external-CLI reset / Office add-in removal) must
+# not migrate, but still initialize logging so their cleanup failures stay
+# diagnosable (lastResort-only logging is invisible in frozen exes).
+if is_windows_uninstall_helper():
+    setup_logger()
+elif not is_windows_installer_restore():
     # Migrate the legacy layout before logging creates any new directories.
     #
     # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置

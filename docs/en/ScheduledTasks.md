@@ -105,9 +105,9 @@ The task is automatically assigned to the project matching `project_dir` (falls 
 
 **Storage Location:**
 
-Scheduled task configurations are saved at:
+The personal edition’s file backend stores scheduled tasks in the following Gateway-managed file by default. The enterprise edition uses a database.
 ```
-~/.jiuwenswarm/agent/home/cron_jobs.json
+~/.jiuwenswarm/profile/gateway/cron/cron_jobs.json
 ```
 
 ### Execution Session Status

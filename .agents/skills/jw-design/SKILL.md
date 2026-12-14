@@ -48,9 +48,9 @@ description: 在 JiuwenSwarm 项目中分析需求、制定架构或特性方案
   时间使用 Asia/Singapore，精确到分钟；slug 为小写英文短横线主题，属于完整标识的一部分。
   完整名称存在时，先辨认是同一设计的续写还是不同设计；不同设计使用更具体的 slug，不覆盖、不分配递增号。
 - 每目录含 `design.md` 和可选 `assets/`，初始位置是 `designs/proposals/`。
-- `modules` 填相关模块目录列表，保留仓库相对路径，例如 `[jiuwenswarm/agents, jiuwenswarm/server/runtime]`；
-  跨仓模块保留仓库前缀。INDEX 按模块分组，模块内展示生命周期。跨模块可在多个分组检索，
-  缺失时进入“未分类”；`domain` 仍表示领域，不代替模块目录。
+- 新文档的 `modules` 填已登记的逻辑模块 ID，外仓使用 `<repository>/<module-id>`；
+  实际代码范围填 `files`。旧目录声明随对应类型批次迁移，分类索引继续兼容原有模块与生命周期展示；
+  总索引显式保留待映射及历史声明，`domain` 不代替逻辑模块。
 - 已有 SDD 编号及历史文件名保持不变。`REGISTRY.md` 仅是历史台账，新设计不登记、不取号。
 - 本阶段管理 `draft → in-review ⇄ changes-requested → approved / rejected`。
   评审与设计修订按实际日期追加记录并更新 `updated`，不维护递增 `version`；历史版本字段保留兼容。
@@ -77,3 +77,18 @@ python .agents/skills/jw-design/scripts/generate_index.py --root .agents/agent-d
 
 遵循 [作者、设计关联与索引规则](references/document-metadata.md)：受管文档以 frontmatter 标注 Git author，移除 owner；新 F 平铺在 features/，F/B 显式声明 designs。
 文档收尾遵循 [只读检查与必要同步](references/document-metadata.md#同步与索引)：只读任务使用 `--check`；仅改既有正文或链接，检查退出 0 即可收尾，不执行无变化的写入同步。新建、改名、迁移、元数据或实际过期索引仍在既有授权范围内同步；失败先定位，不扩大写入范围。技能维护本身不以资产同步为收尾前置条件。
+
+## 模块概览、架构与导航
+
+模块登记与 M 文档以 [模块规则](references/document-metadata.md#模块登记与-m-文档) 为准。
+MODULES.yaml 只定义逻辑模块名称、职责、父链及必要的跨仓 imports；代码范围在源文档 files 中维护。
+overview 与 architecture 固定维护于 architecture/<模块父链>/，不进入 D 生命周期。
+模块文档的 modules[0] 是本仓所属模块，其他项表达真实协作关系。
+总索引每篇文档只列一次，展示逻辑模块、代码路径及来源和文档的对应关系；分类索引保留既有分组。
+旧声明复用带固定 Git 来源的 LEGACY_MODULE_MAP.yaml，注明历史登记映射；仅未覆盖或有歧义时保留待映射。
+不修改原声明，不从 files 或当前目录猜测 modules；不额外生成每模块 INDEX.md。
+已核实文档可在过渡映射 documents 记录限定路径/原声明的关联或不适用结论，保留代码路径与原文指纹，不建立目录全局别名。
+混合文档的企业部分可用 associations 叠加本仓企业子模块关联，保留公共模块与原声明。外仓未登记的业务范围用 external 明示来源，不伪造逻辑模块或移转实现归属；新跨仓模块按已核实的旧登记指纹兼容分步合入。
+architecture/INDEX.md 仅导航实际存在的概览与架构文档。
+现有 D/F/S/P/B 的未迁移目录与历史元信息继续兼容，迁移随对应类型批次交付。
+模块文档写入使用 sync_documents.py --scope architecture，只读核对使用 --check。
