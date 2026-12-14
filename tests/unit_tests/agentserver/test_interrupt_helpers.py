@@ -347,6 +347,48 @@ def test_parse_hosted_permission_answer_enterprise_skips_persist(
     )
 
 
+class _SessionStateStub:
+    def __init__(self) -> None:
+        self.state: dict = {}
+
+    def get_state(self, key: str):
+        return self.state.get(key)
+
+    def update_state(self, patch: dict) -> None:
+        self.state.update(patch)
+
+
+def test_remember_hosted_permission_writes_parent_session():
+    """「本会话内允许」要写回父会话，否则下一次子代理委托会重新弹卡。"""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="read_file")
+    answer = {"selected_options": ["本会话内允许"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert session.state[INTERRUPT_AUTO_CONFIRM_KEY] == {"read_file": True}
+
+
+def test_remember_hosted_permission_skips_allow_once():
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    session = _SessionStateStub()
+    req = SimpleNamespace(auto_confirm_key="bash")
+    answer = {"selected_options": ["本次允许"]}
+    parsed = helpers.parse_hosted_permission_answer(answer)
+
+    helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
+
+    assert INTERRUPT_AUTO_CONFIRM_KEY not in session.state
+
+
 def test_resolve_subagent_permission_parent_ignores_same_session(
     monkeypatch: pytest.MonkeyPatch,
 ):

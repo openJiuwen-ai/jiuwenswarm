@@ -547,7 +547,7 @@ async def request_subagent_hosted_permission_confirmation(
     for opt in _default_interrupt_options():
         item = dict(opt)
         if item.get("label") in _HOSTED_SESSION_REMEMBER_LABELS:
-            item["description"] = "该子 Agent 委托内自动放行同类操作"
+            item["description"] = "本会话内自动放行同类操作（含后续子 Agent 委托）"
         options.append(item)
 
     async def _send(request: Any) -> None:
@@ -613,12 +613,58 @@ async def request_subagent_hosted_permission_confirmation(
 
     parsed = parse_hosted_permission_answer(answer)
     if parsed is not None:
+        _remember_hosted_permission_on_parent(parent_session, req, answer, parsed)
         return parsed
     return PermissionConfirmResponse(
         approved=False,
         auto_confirm=False,
         feedback="[PERMISSION_REJECTED] User rejected the request.",
     )
+
+
+def _remember_hosted_permission_on_parent(
+    parent_session: Any,
+    req: Any,
+    answer: Any,
+    parsed: Any,
+) -> None:
+    """把「本会话内允许 / 永久记住」写回父会话，跨子 Agent 委托生效。
+
+    子 Agent 的 auto_confirm 只会写进本委托新建的子 session（子 session 按
+    ``<session>:<tool_call_id>`` 创建，每次委托都是新的），下一张卡仍会重问。
+    父会话的 ``__interrupt_auto_confirm__`` 会在 ability_manager 创建子 session
+    时被复制下去，因此把同一个 auto_confirm_key 记到父会话，才能让「记住」真正
+    覆盖后续委托。写失败不影响本次应答。
+    """
+    if not getattr(parsed, "auto_confirm", False):
+        return
+    labels = _selected_option_labels(answer)
+    if not any(
+        label in _HOSTED_SESSION_REMEMBER_LABELS or label in _PERMANENT_REMEMBER_LABELS
+        for label in labels
+    ):
+        return
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+    try:
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        if not isinstance(config, dict):
+            config = {}
+        config[key] = True
+        parent_session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: config})
+        logger.info(
+            "[InterruptHelpers] hosted permission remembered on parent session key=%s",
+            key,
+        )
+    except Exception:  # noqa: BLE001 — 记住失败不阻断本次授权
+        logger.warning(
+            "[InterruptHelpers] hosted permission remember on parent failed key=%s",
+            key,
+            exc_info=True,
+        )
 
 
 @dataclass

@@ -17099,6 +17099,10 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # 与流式路径一致：应答受理即 paused → resumed，避免下一张卡
+                # 撞上 paused -> paused。
+                self._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -17975,6 +17979,12 @@ class JiuWenSwarmDeepAdapter:
                 _approval_id,
                 resolved,
             )
+            if resolved:
+                # 应答已受理并唤醒被中断的 run：相位 paused → resumed，避免下一张
+                # 卡发出时撞上 paused -> paused 非法转换（fail-open 但会掩盖真实
+                # 生命周期）。hosted 审批的 resume 走 ACK-only，不经过
+                # RESUME_SIGNAL chunk，因此必须在这里补标。
+                self._mark_interrupt_resumed_inmemory(source="subagent_tool_permission")
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
