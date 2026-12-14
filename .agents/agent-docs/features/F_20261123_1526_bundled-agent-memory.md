@@ -100,7 +100,8 @@ PyPI 原锁定的 JiuwenMemory 0.2.1 没有 Code 场景参数和工具，改为�
 
 采用 JiuwenMemory `4455e918216da24173f9b88f05a33a5b13d17fc6` 的安装、凭据校验与模型更新接口，
 避免另建令牌或安装记录格式。授权仅从宿主 `memory.builtin.jiuwen.allow_capture_all: true`
-读取，不能由插件默认值扩大。连接库不直接写 Swarm 文件，宿主在连接及再次认证成功后
+读取；新生成的默认配置将该值明确写为 YAML 布尔值 `true`，已有配置的值保持不变。
+连接库不直接写 Swarm 文件，宿主在连接及再次认证成功后
 通过已有配置锁合并连接字段，保持注释、其他设置和令牌存储边界。
 
 新建服务使用记忆目录内的文档根及 hashing 嵌入，避免首次连接依赖外部嵌入服务。
@@ -127,3 +128,31 @@ Core 的同步文件 Rail 工厂保持现有接口。
 最终复查将后台更新保存为配置副本，避免排队后被调用方改写；启动日志仅显示固定的 Local
 连接诊断，其他异常保留类型，避免泄露上游错误内容。修改后 Local 单元、默认模型同步及真实
 Local 启动集成定向重验共 51 项通过；`git diff --check` 和暂存区差异检查均通过。
+
+### 2026-12-14：Local 写入统一使用服务默认模型
+
+来源提交移除 Local `sync_turn` 内的逐会话模型解析及 `request_model` 注入，删除无其他调用方的
+`session_memory_model`；本分支已满足该行为，保留 Work／Code／Team 的对应回归测试。
+记忆提取模型由 Local 服务配置决定，避免每回合重复解析聊天模型和传递凭据。
+合并 provider 首次成功初始化后的默认模型同步，以及 `AgentManager.reload_agents_config`
+在模型配置变化时安排的同步；两者复用本分支既有的串行后台更新队列和当前安装的 `update_model_defaults`。
+Portal 覆盖优先级沿用 Memory 自身配置机制。
+
+来源提交的验证记录：Windows、Python 3.13.9，项目 `.venv`，运行 `python -m pytest --no-cov
+tests/unit_tests/agentserver/memory/test_default_model_sync.py
+tests/unit_tests/agentserver/test_agent_reload_model_scope.py -q -o log_cli=false`，28 项通过。
+新增覆盖 Work/Code/Team Local 写入不解析或附加会话模型、首次初始化后更新默认值、重复初始化
+不重复安排、无会话时模型配置变更更新默认值、权限配置变化不触发更新。
+Local provider 的底层初始化与服务通信使用替身，未启动用户 Local 服务，未验证安装包或真实模型写入。
+
+本次 cherry-pick 冲突合并将首次索引修复接入 `local_connection.py` 的授权后初始化入口，
+默认关闭向量索引，并移除 SQLite 索引的嵌入器注入，保留已有服务的设置。继续遵守
+目录必须完全为空的约束，包含空的 `data/`、`installs/` 或 `run/` 也拒绝自动初始化，
+不导入来源分支的重复连接／配置补全实现及空骨架重试规则。发行包收集 Local 模块和
+`service_template.yaml`，校验器验证能够渲染配置，测试中不启动用户的 Local 服务。
+
+冲突合并后，Windows、Python 3.13.9、项目 `.venv` 定向验证共 150 项通过：
+`test_local_connection.py`、`test_default_model_sync.py`、`test_bundled_memory_plugin.py`、
+`test_agent_reload_model_scope.py` 及 `tests/unit_tests/scripts/test_memory_bundle.py`，
+使用 `--no-cov -q --tb=short -o log_cli=false`。测试使用隔离目录和认证／Provider 替身，
+未执行真实 Local 服务启动或完整 PyInstaller 打包。

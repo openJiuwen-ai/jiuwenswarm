@@ -94,13 +94,33 @@ def test_first_connection_initializes_empty_home_and_merges_config(connection_en
     assert "# Keep user settings" in env.path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("entry", ["data.db", "empty-directory", ".hidden", "service.yaml"])
+def test_fresh_local_service_uses_lexical_index_and_keeps_later_vector_settings(connection_env):
+    env = connection_env
+    env.settings["allow_capture_all"] = True
+    connection = local.ensure_local_memory_connection(env.host, env.settings)
+    path = env.root / "service.yaml"
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    memory_api = settings["memory_api"]
+    assert memory_api["globals"]["vector_enabled"] is False
+    assert "embedder" not in memory_api["shadow_index"]["default"]["params"]
+    assert memory_api["embedder"]["default"]["target"] == "hashing"
+
+    memory_api["globals"]["vector_enabled"] = True
+    memory_api["shadow_index"]["default"]["params"]["embedder"] = "custom-embedder"
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    before = path.read_bytes()
+    local.ensure_local_memory_connection(env.host, connection)
+    assert path.read_bytes() == before
+    env.initialize.assert_called_once()
+
+
+@pytest.mark.parametrize("entry", ["data.db", "empty-directory", ".hidden", "service.yaml", "data", "installs", "run"])
 def test_missing_service_config_preserves_all_existing_data(connection_env, entry):
     env = connection_env
     env.settings["allow_capture_all"] = True
     env.root.mkdir()
     child = env.root / entry
-    if entry in {"empty-directory", "service.yaml"}:
+    if entry in {"empty-directory", "service.yaml", "data", "installs", "run"}:
         child.mkdir()
     else:
         child.write_bytes(b"existing-memory")
@@ -271,6 +291,17 @@ def test_local_model_failure_preserves_connection_and_redacts_logs(connection_en
     assert env.path.read_bytes() == before
     assert "RuntimeError" in caplog.text
     assert "synthetic-secret" not in caplog.text
+
+
+def test_disabled_plugin_model_update_does_not_resolve_or_start_local_service(connection_env, monkeypatch):
+    monkeypatch.setattr(plugin, "memory_plugin_default_enabled", lambda: False)
+    resolve = Mock(side_effect=AssertionError("Disabled memory must not resolve a Local connection"))
+    sync = Mock(side_effect=AssertionError("Disabled memory must not start a Local service"))
+    monkeypatch.setattr(managed, "bundled_memory_plugin_options", resolve)
+    monkeypatch.setattr(local, "sync_local_memory_default_model", sync)
+    managed._sync_bundled_local_model(connection_env.host)
+    resolve.assert_not_called()
+    sync.assert_not_called()
 
 
 def test_local_model_updates_coalesce_on_worker_thread(monkeypatch):

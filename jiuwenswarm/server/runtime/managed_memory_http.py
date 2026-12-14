@@ -791,6 +791,10 @@ def _sync_bundled_local_model(host: dict[str, Any], install_id: str = "") -> Non
 
     try:
         if not install_id:
+            from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_default_enabled
+
+            if not memory_plugin_default_enabled():
+                return
             install_id = bundled_memory_plugin_options(host)["install_id"]
         sync_local_memory_default_model(host, install_id)
     except Exception as exc:  # Model failure must not disable an otherwise valid connection.

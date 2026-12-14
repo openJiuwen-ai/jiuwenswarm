@@ -6,7 +6,7 @@ The bundled **Agent Memory** plugin provides memory for single-agent Work and Co
 
 The WorkSwarm personal-edition memory plugin defaults to the agent-memory Local service. Run `uv sync` to install dependencies. JiuwenMemory is pinned to `4455e918216da24173f9b88f05a33a5b13d17fc6`, which provides Local credential validation, connection repair and model synchronization.
 
-Explicitly set the following in your user `config.yaml` to authorize automatic connection. **This saves user prompts and final answers**, including ordinary conversations while the memory plugin is enabled. Turning off the session's memory plugin stops recall and writeback for that session.
+New user configuration files set the following YAML boolean to `true`, enabling automatic connection. **This saves user prompts and final answers**, including ordinary conversations while the memory plugin is enabled. Set it to `false` to opt out. Existing user configuration values are preserved. Turning off the session's memory plugin stops recall and writeback for that session.
 
 ```yaml
 memory:
@@ -16,11 +16,13 @@ memory:
       allow_capture_all: true
 ```
 
-`allow_capture_all` defaults to `false` and must be the YAML boolean `true`. The string `"true"` and plugin package defaults do not authorize capture. When the installation ID or valid credentials are missing, startup initializes an empty memory home, creates or repairs the JiuwenSwarm installation, and merges `connection: local`, `install_id` and `project` into the user configuration, preserving other settings and comments. Existing valid credentials need no new consent; startup still validates them and completes the connection fields. Service outages and filesystem permission errors are reported as failures and do not trigger credential replacement.
+`allow_capture_all` must be the YAML boolean `true`; the string `"true"` does not authorize capture. When the installation ID or valid credentials are missing, startup initializes an empty memory home, creates or repairs the JiuwenSwarm installation, and merges `connection: local`, `install_id` and `project` into the user configuration, preserving other settings and comments. Existing valid credentials need no new consent; startup still validates them and completes the connection fields. Service outages and filesystem permission errors are reported as failures and do not trigger credential replacement.
 
 Automatic initialization requires a nonexistent or completely empty memory home. If any file, hidden file or empty subdirectory exists but `service.yaml` is missing, initialization stops. Restore the original `service.yaml` or point `JIUWEN_MEMORY_HOME` to a new empty directory; keep existing data. The default home is `%LOCALAPPDATA%\jiuwen-memory` on Windows and `~/.jiuwen-memory` elsewhere; `JIUWEN_MEMORY_HOME` overrides it. Automatic initialization stores documents under `memory/` within that home and uses local hashing embeddings.
 
 You can also initialize agent-memory manually, run `jiuwen-memory connect jiuwenswarm`, and apply its connection settings. Set `JIUWEN_SWARM_CONFIG` to your Swarm user configuration file to let that command write it directly. The installation ID identifies the authorized memory space. Without consent or a dependency supporting Local, chat continues and startup logs and the plugin detail page explain the required setup. The plugin discovers or starts the Local service when first used and releases its connection when closed.
+
+The first automatic initialization uses a lexical index. It includes hashing embedder configuration, with vector indexing disabled and no embedder injected into the SQLite index. Existing services retain their vector settings.
 
 Local memory uses the registered installation token and project. Automatic recall, writeback, and task tools share the current conversation ID. The legacy HTTP listener uses the configured `user_id` and `session_id`.
 

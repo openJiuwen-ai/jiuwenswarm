@@ -260,6 +260,11 @@ datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml
 datas += collect_data_files("agent_gateway", include_py_files=False)
 # Portal HTML is read through importlib.resources and is not a Python import.
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# Local initialization reads this template from disk beside the frozen module.
+local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
+if not local_memory_datas:
+    raise SystemExit("PyInstaller could not collect the JiuwenMemory Local service template")
+datas += local_memory_datas
 # The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.

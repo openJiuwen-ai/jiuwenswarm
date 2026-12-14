@@ -49,7 +49,8 @@ files: [jiuwenswarm/server/runtime/agent_adapter/interface_deep.py, jiuwenswarm/
 - LOCAL-04：通过宿主 `update_config` 的跨进程配置锁合并 `connection`、`install_id` 和
   `project`，缺失项目取安装记录的项目，保留其他字段及注释；连接失败不写入这些字段。
   重复补全不重写已经一致的文件。令牌不写入 Swarm 配置。
-- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入。首次启动连接准备后及
+- LOCAL-05：自动初始化使用目录内 `memory/` 文档根和 hashing 嵌入配置，默认启用词法检索，
+  关闭向量索引并移除 SQLite 索引的嵌入器注入；已有服务的向量配置保持原值。首次启动连接准备后及
   全局默认模型重载时，经安装令牌认证的 `/local/swarm/model-defaults` 同步模型默认值，
   保留服务侧显式覆盖；凭据加密保存。模型发布失败仅记录异常类型并允许后续重试。
   连续模型更新由后台工作线程合并；会话模型选择不触发发布。

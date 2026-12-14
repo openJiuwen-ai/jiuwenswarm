@@ -31,6 +31,24 @@ def _persist_connection(connection: dict[str, str]) -> None:
     update_config(mutate)
 
 
+def _initialize_local_memory_service_home(home: Any) -> None:
+    """Render a fresh service with a lexical index requiring no vector backend."""
+    import yaml
+
+    from jiuwen_memory_entry.local.home import ModelSettings, _write_private, init_home
+
+    init_home(
+        home, document_root=home.root / "memory",
+        model=ModelSettings(use_hashing_embedder=True),
+    )
+    settings = yaml.safe_load(home.service_config.read_text(encoding="utf-8"))
+    memory_api = settings["memory_api"]
+    memory_api["globals"]["vector_enabled"] = False
+    # The SQLite index injects its embedder independently of vector_enabled.
+    memory_api["shadow_index"]["default"]["params"].pop("embedder", None)
+    _write_private(home.service_config, yaml.safe_dump(settings, sort_keys=False, allow_unicode=True))
+
+
 def ensure_local_memory_connection(
     host_config: Mapping[str, Any], settings: Mapping[str, Any],
 ) -> dict[str, str]:
@@ -40,7 +58,7 @@ def ensure_local_memory_connection(
     explicit boolean in the host's memory settings authorizes new capture grants.
     Service failures propagate; they must not be mistaken for invalid credentials.
     """
-    from jiuwen_memory_entry.local.home import ModelSettings, init_home, resolve_home
+    from jiuwen_memory_entry.local.home import resolve_home
     from jiuwen_memory_entry.local.install import (
         connect,
         select_install,
@@ -72,10 +90,7 @@ def ensure_local_memory_connection(
                             "restore service.yaml or choose an empty JIUWEN_MEMORY_HOME. "
                             "Existing data was preserved."
                         )
-                    init_home(
-                        home, document_root=home.root / "memory",
-                        model=ModelSettings(use_hashing_embedder=True),
-                    )
+                    _initialize_local_memory_service_home(home)
                 result = connect(
                     home, "jiuwenswarm", project=settings.get("project") or None,
                     confirm=lambda _prompt: True, write_host_config=False, repair_token=True,
@@ -84,7 +99,9 @@ def ensure_local_memory_connection(
                     raise LocalMemoryConnectionError("Local memory connection did not complete; " + _CONNECT_HINT)
                 install_id = result.install_id
                 if not swarm_installation_credentials_valid(home, install_id):
-                    raise LocalMemoryConnectionError("Local memory credentials are invalid after connection; " + _CONNECT_HINT)
+                    raise LocalMemoryConnectionError(
+                        "Local memory credentials are invalid after connection; " + _CONNECT_HINT
+                    )
         install = select_install(home, "jiuwenswarm", install_id=install_id)
         if install is None:
             raise LocalMemoryConnectionError("Local memory installation is unavailable; " + _CONNECT_HINT)
