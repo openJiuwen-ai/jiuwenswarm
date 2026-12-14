@@ -9,7 +9,8 @@ import os
 import re
 import stat
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from html import escape
 from pathlib import Path
 from threading import Event
@@ -26,6 +27,7 @@ _INDEX = re.compile(r"/webui/releases/[a-f0-9]{64}/index\.json")
 _DEPLOYMENT_PATH = re.compile(r"(?:/(?!\.{1,2}(?:/|$))[a-zA-Z0-9._~-]+)*")
 _ASSET = re.compile(r"/webui/releases/([a-f0-9]{64})/(index\.json|packages/[a-zA-Z0-9._-]+/"
                     r"[a-zA-Z0-9.+-]+/assets/[a-zA-Z0-9./_-]+)")
+
 
 def resolve_release_path(url: str) -> Path | None:
     """Match a published resource, rejecting decoded traversal and internal paths."""
@@ -51,8 +53,10 @@ def read_current_publication(publication: Path) -> dict:
         value = json.loads(_read_scoped_file(publication, Path("current.json")))
     except FileNotFoundError:
         return {}
-    if (not isinstance(value, dict) or value.get("schemaVersion") != 1
-            or not isinstance(value.get("indexUrl"), str) or not _INDEX.fullmatch(value["indexUrl"])):
+    if not isinstance(value, dict) or value.get("schemaVersion") != 1:
+        raise ValueError("Invalid published WebUI startup descriptor")
+    index_url = value.get("indexUrl")
+    if not isinstance(index_url, str) or not _INDEX.fullmatch(index_url):
         raise ValueError("Invalid published WebUI startup descriptor")
     return value
 
@@ -66,18 +70,24 @@ def read_publication_entries(publication: Path, index: Path) -> list[dict]:
     return [{"activation": index.parent.name, **package} for package in packages]
 
 
+@contextmanager
+def _open_readonly(path: Path | str, *, directory: bool, dir_fd: int | None = None) -> Iterator[int]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else os.O_NONBLOCK)
+    descriptor = os.open(path, flags, mode=0o600, dir_fd=dir_fd)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
 def _read_scoped_file(root: Path, relative: Path) -> bytes:
     path = root / relative
     with ExitStack() as opened:
         if os.open in os.supports_dir_fd:
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            directory = os.open(root, flags)
-            opened.callback(os.close, directory)
+            directory = opened.enter_context(_open_readonly(root, directory=True))
             for part in relative.parts[:-1]:
-                directory = os.open(part, flags, dir_fd=directory)
-                opened.callback(os.close, directory)
-            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            opened.callback(os.close, descriptor)
+                directory = opened.enter_context(_open_readonly(part, directory=True, dir_fd=directory))
+            descriptor = opened.enter_context(_open_readonly(path.name, directory=False, dir_fd=directory))
             stream = opened.enter_context(os.fdopen(descriptor, "rb", closefd=False))
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise OSError("WebUI resource is not a regular file")
@@ -115,10 +125,11 @@ def _read_package_asset(publication: Path, relative: Path) -> bytes | None:
         requested = next((item for item in entries
                           if (item.get("id"), item.get("version")) == (package_id, version)), {})
         active = next((item for item in active_entries if item.get("id") == package_id), {})
+        activation = requested.get("activation")
+        if not activation or active.get("version") != version or active.get("activation") != activation:
+            return None
         digest = _resource_hash(requested, key)
-        if (not requested.get("activation") or active.get("version") != version
-                or active.get("activation") != requested["activation"] or not digest
-                or digest != _resource_hash(active, key)):
+        if not digest or digest != _resource_hash(active, key):
             return None
         data = _read_scoped_file(install_dir, Path(package_id, version) / resource)
         return data if hashlib.sha256(data).hexdigest() == digest else None
@@ -207,9 +218,9 @@ def wait_for_webui_startup(root: Path, timeout: float) -> dict | None:
                 return
             paths = (event.src_path, event.dest_path)
             # FSEvents can report only the containing directory for a newly created subtree.
-            if str(self.entry) in paths or (
-                self.entry != pointer and str(self.entry.parent) in paths and self.entry.is_dir()
-            ):
+            if str(self.entry) in paths:
+                self.changed.set()
+            elif self.entry != pointer and str(self.entry.parent) in paths and self.entry.is_dir():
                 self.changed.set()
 
     while True:
@@ -273,8 +284,9 @@ def webui_splash_candidates(root: Path) -> bool | None:
             current = read_webui_startup(root)
         except FileNotFoundError:
             current = {}
-        if current.get("indexUrl"):
-            index = Path(current["indexUrl"].removeprefix("/webui/"))
+        index_url = current.get("indexUrl")
+        if index_url:
+            index = Path(index_url.removeprefix("/webui/"))
             packages = read_publication_entries(root.resolve() / "webui", index)
             return any(view.get("splash") for package in packages for view in package["views"])
         from jiuwenswarm.common.config import get_config_without_symphony
@@ -321,4 +333,5 @@ def inject_webui_startup(
     else:
         value = {}
     safe_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return document.replace(_STARTUP_MARKER, f'<script id="{_STARTUP_ELEMENT}" type="application/json">{safe_json}</script>', 1)
+    script = f'<script id="{_STARTUP_ELEMENT}" type="application/json">{safe_json}</script>'
+    return document.replace(_STARTUP_MARKER, script, 1)

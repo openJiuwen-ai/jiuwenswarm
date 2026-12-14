@@ -646,11 +646,7 @@ def _encode_query_state(state: QueryResult, store: ExtensionInstallState, packag
     read is reported as ``requires: null`` in the response, while ``{}`` means
     the selected copy declares no dependency.
     """
-    records = [
-        record for record in store.packages()
-        if record.domain == DOMAIN_WEBUI
-        and (not package_id or package_id == record.package_id)
-    ]
+    records = [record for record in store.packages() if containers.matches_webui_copy(record, package_id or None)]
     selected_ids = dict.fromkeys(record.package_id for record in records)
     packages = list(state.packages)
     unreadable: set[str] = set()

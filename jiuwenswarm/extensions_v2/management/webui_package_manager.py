@@ -83,7 +83,9 @@ def _localized(value: object) -> dict[str, str]:
 
 
 def _asset(value: object, resources: tuple[str, ...], suffixes: set[str] | None = None) -> str:
-    if not isinstance(value, str) or value not in resources or (suffixes and Path(value).suffix not in suffixes):
+    if not isinstance(value, str) or value not in resources:
+        raise WebUIPackageError("WebUI asset is missing or has an unsupported format")
+    if suffixes and Path(value).suffix not in suffixes:
         raise WebUIPackageError("WebUI asset is missing or has an unsupported format")
     return value
 
@@ -129,8 +131,9 @@ def read_webui_package(root: Path) -> WebUIPackage:
         scope, slot = item.get("scope"), item.get("slot")
         spec = SLOT_CATALOG.get(slot) if isinstance(slot, str) else None
         order = item.get("order", 0)
-        if (item.get("type") != "web.slot.contribution" or spec is None
-                or type(order) is not int or abs(order) > 1_000_000):
+        if item.get("type") != "web.slot.contribution" or spec is None:
+            raise WebUIPackageError("Invalid WebUI slot contribution")
+        if type(order) is not int or abs(order) > 1_000_000:
             raise WebUIPackageError("Invalid WebUI slot contribution")
         item_id = _identity(item.get("id"))
         ids.append(item_id)

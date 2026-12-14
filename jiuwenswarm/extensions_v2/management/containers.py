@@ -53,7 +53,12 @@ from openjiuwen.core.extension.versions import parse_version, specifier_matches
 
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.management.registry import _record_recovery_change
-from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI, WebUIStartupCandidates
+from jiuwenswarm.extensions_v2.manifest_io import (
+    DOMAIN_AGENT_SERVER,
+    DOMAIN_GATEWAY,
+    DOMAIN_WEBUI,
+    WebUIStartupCandidates,
+)
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
     BundleMemberRecord,
@@ -829,13 +834,7 @@ async def _install_single(
     )
     if same_version_standalone and target.is_dir():
         # The Gateway can claim the version before its runtime has loaded it.
-        if (
-            not reject_installed
-            and record is not None
-            and record.active
-            and record.enabled
-            and record.status == "active"
-        ):
+        if not reject_installed and record is not None and _is_active_record(record):
             report = _success_report(package_id)
         else:
             report = ActivationReport(
@@ -1054,6 +1053,17 @@ def _validate_webui(root: Path) -> None:
         raise ExtensionFailure(StatusCode.EXTENSION_MANIFEST_INVALID, reason=str(exc)) from exc
 
 
+def _is_active_record(record: ExtensionInstallRecord) -> bool:
+    return record.active and record.enabled and record.status == "active"
+
+
+def matches_webui_copy(item: ExtensionInstallRecord, package_id: str | None, version: str = "") -> bool:
+    """Match WebUI copies, with None selecting all IDs and an empty version selecting all versions."""
+    if item.domain != DOMAIN_WEBUI or (package_id is not None and item.package_id != package_id):
+        return False
+    return not version or item.version == version
+
+
 def _webui_install_order(records: Iterable[ExtensionInstallRecord]) -> list[str]:
     """Order IDs by their first recorded install; unrecorded discoveries come last."""
     ordered = sorted(records, key=lambda item: (not item.installed_at, item.installed_at, item.package_id))
@@ -1070,12 +1080,11 @@ def _publish_webui(
         prepare_webui_package,
     )
 
+    target = record.package_id
     records = [item for item in store.packages() if item.domain == DOMAIN_WEBUI]
     if operation == "uninstall":
-        records = [item for item in records if item.package_id != record.package_id
-                   or (uninstall_version and item.version != uninstall_version)]
-    selected = {item.package_id: item for item in records if item.active and item.enabled and item.status == "active"}
-    target = record.package_id
+        records = [item for item in records if not matches_webui_copy(item, target, uninstall_version)]
+    selected = {item.package_id: item for item in records if _is_active_record(item)}
     requires_target = operation in {"install", "enable", "reload"}
     if requires_target:
         selected[target] = record
@@ -1222,7 +1231,8 @@ def _load_webui_installed(
             continue
         prepared[package_id] = item
         updates[key] = replace(
-            discovered[key], install_path=str(root), digest=digest, active=True, enabled=True, status="active", error="",
+            discovered[key], install_path=str(root), digest=digest,
+            active=True, enabled=True, status="active", error="",
         )
 
     for key, record in existing.items():
@@ -1331,7 +1341,7 @@ def _apply_webui_action(
     package_id: str, operation: str, version: str,
 ) -> list[ActivationReport]:
     if operation in {"enable", "disable"} and not version:
-        copies = (item for item in store.packages() if item.package_id == package_id and item.domain == DOMAIN_WEBUI)
+        copies = (item for item in store.packages() if matches_webui_copy(item, package_id))
         record = max(copies, key=lambda item: (item.active, item.installed_at), default=None)
     else:
         record = store.get(package_id, version)
@@ -1356,12 +1366,13 @@ def _apply_webui_action(
 
         _publish_webui(store, record, operation, commit_selection)
     elif operation == "disable":
-        disabled = tuple(
-            replace(item, active=False, enabled=False, status="disabled", error="")
-            for item in store.packages()
-            if item.package_id == package_id and item.domain == DOMAIN_WEBUI
-            and (item.version == record.version or item.active or item.enabled or item.status == "pending")
-        )
+        disabled = []
+        for item in store.packages():
+            if not matches_webui_copy(item, package_id):
+                continue
+            pending_or_enabled = item.enabled or item.status == "pending"
+            if item.version == record.version or item.active or pending_or_enabled:
+                disabled.append(replace(item, active=False, enabled=False, status="disabled", error=""))
         _publish_webui(store, record, operation, lambda updates: store.upsert_many((*disabled, *updates)))
     else:
         _uninstall_webui(manager, store, record, version)
@@ -1375,8 +1386,7 @@ def _uninstall_webui(
 ) -> None:
     """Stage removals so the publication and managed copies can be rolled back together."""
     package_id = record.package_id
-    copies = [item for item in store.packages() if item.domain == DOMAIN_WEBUI and item.package_id == package_id
-              and (not version or item.version == version)]
+    copies = [item for item in store.packages() if matches_webui_copy(item, package_id, version)]
     package_store = PackageManager(Path(manager.install_dir))
     quarantined: list[tuple[Path, Path]] = []
 
@@ -2065,8 +2075,9 @@ def _schedule_single_retry(
     ) -> Literal["waiting", "published", "finished"]:
         async with _WEBUI_LIFECYCLE:
             current = store.get(package_id, version)
-            if (current is None or current.domain != DOMAIN_WEBUI
-                    or not current.enabled or current.status != "pending"):
+            if current is None or current.domain != DOMAIN_WEBUI:
+                return "finished"
+            if not current.enabled or current.status != "pending":
                 return "finished"
             error = "dependency timeout"
             if not expired:

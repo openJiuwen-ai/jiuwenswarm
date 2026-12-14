@@ -48,7 +48,8 @@ def main() -> None:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            print(server.server_port, flush=True)
+            sys.stdout.write(f"{server.server_port}\n")
+            sys.stdout.flush()
             sys.stdin.buffer.read(1)
         finally:
             server.shutdown()
