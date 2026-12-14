@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -250,6 +251,14 @@ async def test_app_role_team_creates_native_roster_without_independent_sessions(
     member = spec.agents["fisherman"]
     assert not member.enable_sys_operation
     assert "npc-test" in member.workspace.root_path
+    # #8313: an empty skills_dir list makes SkillUseRail raise
+    # "skills_dir is empty" on every turn's refresh. Each app-role agent
+    # scans its own workspace skills directory instead (it need not exist).
+    from openjiuwen.harness.manifest.builtin_elements import SKILL_USE
+
+    for agent_spec in (spec.agents["leader"], member):
+        skill_rail = next(rail for rail in agent_spec.rails if rail.type == SKILL_USE)
+        assert skill_rail.params["skills_dir"] == [str(Path(agent_spec.workspace.root_path) / "skills")]
     agent = spec.build()
     assert agent.harness.sys_operation is None
     await provisioner.abort_session_provision(prepared)
