@@ -17,6 +17,15 @@ from jiuwenswarm.agents.harness.common.rails.subagent_permission_rail import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_authorization_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit test has no real session context; bind a stable generation value."""
+    monkeypatch.setattr(
+        "openjiuwen.harness.security.skill_authorization.get_skill_authorization_generation",
+        lambda: 0,
+    )
+
+
 class _PhaseTimeout(SubagentApprovalTimeout):
     """Local stand-in for queue/dispatch timeout classes across agent-core pins."""
 
