@@ -269,6 +269,38 @@ def test_discard_rejects_path_outside_upload_root(workspace, tmp_path):
     assert loose.is_file()
 
 
+def test_discard_rejects_symlink_escape(workspace, tmp_path):
+    # 子目录内软链指向根外目录：必须拒绝，且不得删除根外内容
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_bytes(b"x")
+    uuid_dir = staging.assets_upload_root() / "00000000000000000000000000000001"
+    uuid_dir.mkdir(parents=True)
+    link = uuid_dir / "escape.zip"
+    try:
+        link.symlink_to(victim)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink not supported")
+
+    status, result = _discard(json.dumps({"path": str(link)}).encode("utf-8"))
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+    assert victim.is_dir() and (victim / "keep.txt").is_file()
+
+
+def test_discard_rejects_deeper_layout(workspace):
+    # 非 <uuid 子目录>/<包>.zip 两级布局：拒绝且不删除
+    deep = staging.assets_upload_root() / "00000000000000000000000000000002" / "sub"
+    deep.mkdir(parents=True)
+    nested = deep / "deep.zip"
+    nested.write_bytes(b"x")
+
+    status, result = _discard(json.dumps({"path": str(nested)}).encode("utf-8"))
+    assert status == 200
+    assert result == {"ok": True, "discarded": False}
+    assert nested.is_file()
+
+
 def test_discard_empty_and_missing_path_field(workspace):
     status, result = _discard(json.dumps({"path": ""}).encode("utf-8"))
     assert status == 200
