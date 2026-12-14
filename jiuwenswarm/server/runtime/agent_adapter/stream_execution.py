@@ -475,6 +475,15 @@ class StreamExecutionService:
                 ports.compute_chat_send_mcp_needed(params),
                 **reconcile_kwargs,
             )
+            pop_notice = getattr(adapter, "pop_skipped_mcp_notice", None)
+            skipped_notice = pop_notice(rid) if callable(pop_notice) else None
+            if isinstance(skipped_notice, dict) and str(skipped_notice.get("content") or "").strip():
+                yield AgentResponseChunk(
+                    request_id=rid,
+                    channel_id=cid,
+                    payload=skipped_notice,
+                    is_complete=False,
+                )
             # reconcile 可能换了当前 Agent 的企业快照；就地更新同一份。
             refresh_enterprise_a2ui(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。

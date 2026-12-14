@@ -88,6 +88,17 @@ class ControlInputExecutionService:
                 **({"moa_enabled": params["moa_enabled"]} if "moa_enabled" in params else {}),
                 **(adapter.moa_access_kwargs(request) if callable(getattr(adapter, "moa_access_kwargs", None)) else {}),
             )
+            pop_notice = getattr(adapter, "pop_skipped_mcp_notice", None)
+            skipped_notice = pop_notice(request.request_id) if callable(pop_notice) else None
+            if isinstance(skipped_notice, dict) and str(skipped_notice.get("content") or "").strip():
+                from jiuwenswarm.common.schema.agent import AgentResponseChunk
+
+                yield AgentResponseChunk(
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    payload=skipped_notice,
+                    is_complete=False,
+                )
             refresh_enterprise_a2ui(adapter)
             # The answered question keeps its original request id. Continuation
             # output belongs to the new envelope id and excludes resume source.
