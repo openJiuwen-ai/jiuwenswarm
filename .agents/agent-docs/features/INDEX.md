@@ -881,3 +881,27 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+
+<a id="module-agent-harness"></a>
+
+## agent-harness
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_0925_swarm-lazy-init](F_20261214_0925_swarm-lazy-init.md) | F | Swarm 按需加载与初始化 | 刘瑜 | 无独立 D：按用户明确要求拆分既有实现与验证；不增加独立设计或 Core 改动。 |
+
+<a id="module-agent-runtime"></a>
+
+## agent-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_0925_swarm-lazy-init](F_20261214_0925_swarm-lazy-init.md) | F | Swarm 按需加载与初始化 | 刘瑜 | 无独立 D：按用户明确要求拆分既有实现与验证；不增加独立设计或 Core 改动。 |
+
+<a id="module-agent-server"></a>
+
+## agent-server
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_0925_swarm-lazy-init](F_20261214_0925_swarm-lazy-init.md) | F | Swarm 按需加载与初始化 | 刘瑜 | 无独立 D：按用户明确要求拆分既有实现与验证；不增加独立设计或 Core 改动。 |

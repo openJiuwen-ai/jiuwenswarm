@@ -83,7 +83,7 @@ class ResponsePromptRail(DeepAgentRail):
         if self.system_prompt_builder is None:
             return
 
-        from jiuwenswarm.server.runtime.a2ui.integration import is_a2ui_channel
+        from jiuwenswarm.server.runtime.a2ui.channel import is_a2ui_channel
 
         language = self.system_prompt_builder.language or "cn"
         channel = self._resolve_channel(ctx)
@@ -239,17 +239,20 @@ class ResponsePromptRail(DeepAgentRail):
 
         request_id, conversation_id = identity
         try:
-            from jiuwenswarm.server.runtime.a2ui.integration import is_a2ui_channel
-            from jiuwenswarm.server.runtime.a2ui.config import get_current_a2ui_config
-            from jiuwenswarm.server.runtime.a2ui.runtime.prompt import build_a2ui_prompt_section
-
+            from jiuwenswarm.server.runtime.a2ui.channel import is_a2ui_channel
             is_web_channel = is_a2ui_channel(channel)
-            enabled = get_current_a2ui_config().enabled if is_web_channel else False
+            enabled = False
+            if is_web_channel:
+                from jiuwenswarm.server.runtime.a2ui.config import get_current_a2ui_config
+
+                enabled = get_current_a2ui_config().enabled
             injected = is_web_channel and enabled and not skip_a2ui
 
             if not injected:
                 self.system_prompt_builder.remove_section(LocalSectionName.A2UI)
             else:
+                from jiuwenswarm.server.runtime.a2ui.runtime.prompt import build_a2ui_prompt_section
+
                 self.system_prompt_builder.add_section(
                     PromptSection(
                         name=LocalSectionName.A2UI,
