@@ -52,3 +52,6 @@ class NodeResult:
     output_ref: AssetRef | None = None
     output_refs: list[AssetRef] | None = None
     message: str = ""
+    # Non-fatal fallback the canvas must surface (e.g. the BGM backend failed
+    # and a silent track stood in). Empty means the result carries no caveat.
+    warning: str = ""
