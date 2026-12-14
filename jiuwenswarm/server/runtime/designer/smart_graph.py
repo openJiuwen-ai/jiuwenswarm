@@ -946,7 +946,7 @@ def build_smart_video_graph(
             ensure_clip_start_end_states,
         )
 
-        shots = ensure_clip_start_end_states(shots)
+        shots = ensure_clip_start_end_states(shots, movable_props=analysis.get("movable_props"))
         analysis["clips"] = shots
     except Exception:  # noqa: BLE001
         pass

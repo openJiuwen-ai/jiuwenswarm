@@ -1608,7 +1608,10 @@ class Director:
                 "For each timed change supply state_beats in chronological order with time, action, optional "
                 "prop_owners (prop ID to current owner ID), visible_parts (character ID to visible part), "
                 "and final pose. Record prop_owners, prop_hands (anatomical left/right), prop_locations, prop_states "
-                "at opening and closing. Keep each physical prop unique. Position participants within reach for transfers. "
+                "at opening and closing. On every deposit, set the physical holder in prop_owners to scene "
+                "or the container ID, omit that grip from prop_hands and specify prop_locations on the beat "
+                "and closing state. Never retain a previous holder after release. Keep each physical prop unique. "
+                "Position participants within reach for transfers. "
                 "Make openings explicit including raised objects. Never refer to another shot or use 'same as before'. "
                 "For partial visibility specify visible_parts and excluded_parts on cast_states and keep other parts out. "
                 "Set wardrobe_override only for a shot-specific costume exception. Use story_thread to separate "
@@ -1631,7 +1634,7 @@ class Director:
                 '"accessories":"","outfit":""}}],'
                 '"clips":[{"clip_index":1,"timeline":"<copy this shot timeline from the approved brief>",'
                 '"camera":"...","story_thread":"main","state_beats":[{"time":"2s","action":"...",'
-                '"prop_owners":{},"prop_hands":{},"visible_parts":{},"pose":"..."}],'
+                '"prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{},"visible_parts":{},"pose":"..."}],'
                 '"cast_states":{"char_1":{"wardrobe_override":"","visible_parts":"","excluded_parts":"","position":""}},'
                 '"action":"...","on_screen":["char_1"],"offscreen":["char_2"],'
                 '"featured_cast_ids":["char_1"],"cast_actions":{"char_1":"..."},'
@@ -1794,7 +1797,7 @@ class Director:
                 validate_storyboard_state_chain,
             )
 
-            shots = ensure_clip_start_end_states(shots)
+            shots = ensure_clip_start_end_states(shots, movable_props=analysis.get("movable_props"))
             analysis["clips"] = shots
             chain_notes = validate_storyboard_state_chain(shots)
             if chain_notes:
@@ -3424,13 +3427,15 @@ class Director:
                 "each shot's action stages its own opening state (who is where, what is "
                 "already true). When changing an action, return state_beats, start_state and end_state "
                 "for the revised action. Include final pose, prop_owners and timed visible_parts. "
+                "Keep prop_locations and prop_states. After release, use scene or the container ID for "
+                "prop_owners and remove that object's grip from prop_hands. "
                 "When changing a view, return blocking for the new camera. "
                 + "Respond JSON only: "
                 '{"ok":true,"shot_fixes":[{"clip_index":1,"action":"...","camera":"...",'
                 '"timeline":"<copy this shot timeline from the approved brief>",'
-                '"state_beats":[{"time":"0s","action":"...","prop_owners":{},"prop_hands":{},"visible_parts":{}}],'
-                '"start_state":{"pose":"...","prop_owners":{},"prop_hands":{},"seats":{}},'
-                '"end_state":{"pose":"...","prop_owners":{},"prop_hands":{}},'
+                '"state_beats":[{"time":"0s","action":"...","prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{},"visible_parts":{}}],'
+                '"start_state":{"pose":"...","prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{},"seats":{}},'
+                '"end_state":{"pose":"...","prop_owners":{},"prop_hands":{},"prop_locations":{},"prop_states":{}},'
                 '"blocking":{"positions":[]},"cast_actions":{},"continuity_lock":{"forbid":"..."},'
                 '"character_ids":["char_1"],'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'

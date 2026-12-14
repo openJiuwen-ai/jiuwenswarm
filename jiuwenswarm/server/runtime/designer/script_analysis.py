@@ -1562,7 +1562,7 @@ def _normalize_llm_analysis(
         ensure_clip_start_end_states,
     )
 
-    norm_shots = ensure_clip_start_end_states(norm_shots)
+    norm_shots = ensure_clip_start_end_states(norm_shots, movable_props=parsed.get("movable_props"))
     out: dict[str, Any] = {
         "schema_version": "designer-script-analysis.v1",
         "source": "llm",
@@ -1647,7 +1647,9 @@ async def analyze_creative_brief(
             "Use one emotion curve and exactly one climax. Each shot needs emotion "
             "(setup, rise, climax, or release) and irreversible (what is newly true at the end). "
             "Each independently renderable row records opening and closing prop_owners, timed state_beats "
-            "(time, action, visible_parts, prop_owners, final pose), and story_thread for parallel action "
+            "(time, action, visible_parts, prop_owners, prop_hands, prop_locations, prop_states, final pose). "
+            "Use scene or the container ID as physical holder after release, clear the released grip, "
+            "and record the resting location. Use story_thread for parallel action "
             "or flashbacks. Set actor positions against room landmarks for this camera. cast_states may change clothing or "
             "emotion for that shot; face identity stays the character description. "
         )

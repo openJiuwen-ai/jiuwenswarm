@@ -6,7 +6,7 @@ from copy import deepcopy
 from jiuwenswarm.common.schema.designer_graph import isolate_storyboard_clips, node_pipeline, normalize_node
 
 from .clip_story_state import mark_partial_cast, on_screen_ids
-from .source_requirements import resolved_source_record, shot_facts, source_cast_contract
+from .source_requirements import delivery_facts, resolved_source_record, source_cast_contract
 from .storyboard_clip_state import ensure_clip_start_end_states, stamp_shot_states_on_clip_cfg
 
 
@@ -36,8 +36,6 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
             continue
         row = dict(raw)
         index = int(row.get("clip_index") or pos)
-        facts = shot_facts(record, index)
-        row["source_requirements"] = facts
         # Legacy boards only stored the timed action in prose. Recover ordered beats
         # when multiple shot-specific action facts occur verbatim in that same row.
         closing_state = row.get("end_state")
@@ -45,6 +43,7 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
         if row.get("beats_from_source") or (not row.get("state_beats") and not has_closing_pose
                                             and not row.get("irreversible")):
             action = str(row.get("action") or "")
+            facts = delivery_facts(analysis, index, row)
             phrases = {f["value"] for f in facts if f["property"] == "action"
                        and f.get("first_shot") == index and f.get("value") in action}
             if len(phrases) > 1:
@@ -59,7 +58,7 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
                 for key in ("state_beats", "irreversible", "end_state"):
                     row.pop(key, None)
         authored_rows.append(row)
-    rows = ensure_clip_start_end_states(authored_rows)
+    rows = ensure_clip_start_end_states(authored_rows, movable_props=analysis.get("movable_props"))
     if rows:
         for pos, row in enumerate(rows, 1):
             project_shot_axis(row)
@@ -71,6 +70,7 @@ def reconcile_storyboard_inputs(graph: dict) -> list[str]:
                 for field in ("on_screen", "character_ids"):
                     if field in row:
                         row[field] = [cid for cid in row[field] if cid not in partial]
+            row["source_requirements"] = delivery_facts(analysis, int(row.get("clip_index") or pos), row)
         analysis["clips"] = rows
     by_index = {int(row.get("clip_index") or i): row for i, row in enumerate(rows, 1)}
     sheets = {}

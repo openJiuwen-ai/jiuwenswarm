@@ -216,11 +216,11 @@ def apply_wan_call_locks(
     candidate = strip_reference_binding(candidate, cfg_map)
     if not user_text:
         candidate = strip_clip_audio_clause(candidate, cfg_map)
-    from .source_requirements import cast_aliases, shot_facts, resolved_source_record
+    from .source_requirements import cast_aliases, delivery_facts, resolved_source_record
 
     analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
     record = resolved_source_record(analysis)
-    effective = shot_facts(record, clip_index) if clip_index else []
+    effective = delivery_facts(analysis, clip_index, cfg_map) if clip_index else []
     cfg_map["continuity_source_revision"] = record.get("revision")
     cfg_map["continuity_requirements"] = effective
     prepared = prepare_video_prompt(candidate, cfg=cfg_map, graph=graph)
@@ -254,6 +254,11 @@ def apply_wan_call_locks(
                     prepared += "\n" + clause
                     seen.add(clause)
     if not user_text:
+        from .scene_scope import shot_prop_lines
+
+        for line in shot_prop_lines(analysis, cfg_map, effective):
+            if line not in prepared:
+                prepared += "\n" + line
         prepared = append_clip_audio_clause(prepared, cfg=cfg_map, graph=graph)
     if slots is not None:
         prepared = append_reference_binding(

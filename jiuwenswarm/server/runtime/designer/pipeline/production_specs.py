@@ -203,17 +203,22 @@ def leaf_lock_packet(
     shot = shot if isinstance(shot, dict) else {}
     bible = str(m.get("production_specs") or a.get("production_specs") or "").strip()
     if role == "clip" and shot:
-        from .source_requirements import resolved_source_record, shot_facts
+        from .scene_scope import shot_prop_lines
+        from .source_requirements import delivery_facts
 
+        facts = delivery_facts(a, clip_index, shot)
         sid = shot.get("setting_id")
         spatial = (m.get("spatial_lock_by_setting") or {}).get(sid) or shot.get("spatial_lock") or {}
         bible = build_production_specs({
             "clips": [shot], "style_lock": style, "spatial_lock": spatial,
-            "source_requirements": {"facts": shot_facts(resolved_source_record(a), clip_index)},
+            "source_requirements": {"facts": facts},
             "characters": [c for c in a.get("characters") or [] if c.get("id") in {
                 *(shot.get("on_screen") or shot.get("character_ids") or []),
                 *((shot.get("occupancy") or {}).get("partial") or [])}],
         })
+        objects = shot_prop_lines(a, shot, facts)
+        if objects:
+            bible += "\n" + "\n".join(objects)
     elif not bible:
         bible = build_production_specs(a, user_prompt=str(m.get("user_prompt") or ""))
     return {

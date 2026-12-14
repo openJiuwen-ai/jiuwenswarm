@@ -8,7 +8,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from .source_requirements import shot_facts
+from .scene_scope import shot_prop_lines
+from .source_requirements import delivery_facts
 
 
 def _dependencies(graph: dict, node_id: str) -> dict:
@@ -48,9 +49,9 @@ def _dependencies(graph: dict, node_id: str) -> dict:
     identities.update(cfg.get("character_ids") or [])
     identities.update((cfg.get("occupancy") or {}).get("partial") or [])
     cast = [ch for ch in analysis.get("characters") or [] if isinstance(ch, dict) and ch.get("id") in identities]
-    facts = [f for f in shot_facts(analysis.get("source_requirements") or {}, index)
-             if not f.get("subject") or f["subject"] in {ch.get("name") for ch in cast}
-             or f.get("first_shot") == index] if index else []
+    facts = delivery_facts(analysis, index, cfg) if index else []
+    if index:
+        selected["props"] = shot_prop_lines(analysis, cfg, facts)
     return {"shot settings": selected, "ordered inputs": sources, "cast": cast,
             "source requirements": facts, "video settings": meta.get("video_settings")}
 

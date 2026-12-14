@@ -40,3 +40,15 @@ The offline regression file covers partial review responses, hand transfers, fla
 ## 验证范围
 
 离线单元测试覆盖状态保留、跨场景道具、参考图拼接、静音和音频时间戳、重试错误及隐私提示。未调用模型生成新素材，画面执行效果仍需单独验证。
+
+## Follow-up on 2026-12-14
+
+The subsequent four-film run exposed three input defects. A release left stale hand assignments, a recurring seat crossed an intervening room, and video requests omitted the physical descriptions behind prop IDs.
+
+The storyboard now records the resting holder and location on deposit. Compilation clears the individual grip while preserving unrelated props. For older boards, explicit destinations and matching placement clauses can disambiguate stale grips. An empty hand map alone does not prove release. Scene and visible cast scope apply to blocking and wardrobe. Partial cast keep their exceptions. The clip packet and video prompt receive the relevant inventory, including counts and cited physical details. These steps require no rendered input or additional model call.
+
+The regression cases are in `tests/unit_tests/design/test_shot_prop_delivery.py`. Offline reconstruction used the four saved graphs and their ordered reference manifests. It checked all 11 shot packets and prompts for the reported defects. It did not generate new video or verify how a provider renders the instructions.
+
+## 2026-12-14 后续修复
+
+四部影片暴露出道具放下后手别残留、跨场景座位约束泄漏及道具外观描述缺失。分镜记录放置位置和实际持有者，只清除已放下道具的手别。旧数据可结合明确的位置和放置动作消除冲突，不能仅凭空手别映射判断已经放下。按场景和出镜角色筛选站位及服装，保留局部出镜角色的单镜服装。镜头任务和视频请求均使用本镜道具的数量及外观。离线重建四个存档项目的 11 个镜头任务和请求文本，未调用生成服务，未验证实际画面。

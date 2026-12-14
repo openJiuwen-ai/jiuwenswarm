@@ -403,19 +403,83 @@ def reviewed_patch(shot: dict, suggestion: dict) -> dict:
     return fix
 
 
+def _resting_props(snapshot: dict) -> set[str]:
+    """Recognize explicit resting destinations in legacy structured snapshots."""
+    locations = snapshot.get("prop_locations") or {}
+    states = snapshot.get("prop_states") or {}
+    resting = set()
+    for prop, place in locations.items():
+        state = states.get(prop, "")
+        if re.search(r"\b(?:hands?|palm|held|holding|grip|carried|above|over|towards?)\b|手|胸前|握|持|上方", place, re.I):
+            continue
+        if re.search(r"\b(?:held|holding|gripped|in hand|not yet|not placed)\b|仍握|握持|尚未|未放", state, re.I):
+            continue
+        if (re.search(r"^(?:on(?:to)?|inside|within)\s+(?!.*['’]s\b)|"
+                      r"^in (?:the |a |an )?(?:box|safe|case|drawer|cabinet|container|basket)\b|"
+                      r"(?:桌面|台面|栏杆上|柜内|盒内|箱内|架上|地面)", place, re.I)
+                or re.search(r"\b(?:released|deposited|resting|placed on|locked inside)\b|平放|静置|放在|锁入", state, re.I)):
+            resting.add(prop)
+    return resting
+
+
+def _physical_holders(owners: dict, hands: dict, resting: set[str], catalog: dict) -> None:
+    """A surface or container can hold an object without a character gripping it."""
+    for prop in resting:
+        hands.pop(prop, None)
+        owner = owners.get(prop)
+        if isinstance(owner, str) and not owner.startswith("prop_") and owner not in catalog:
+            owners[prop] = "scene"
+
+
+def _deposit_in_beat(beat: dict, end: dict, released: set[str], catalog: dict) -> set[str]:
+    """Recover a missing timed location only when object and final destination agree."""
+    from .scene_scope import prop_names
+    from .source_requirements import _mentions_name
+
+    deposits = set()
+    action = str(beat.get("action") or "")
+    for key in released.intersection(catalog, end.get("prop_locations") or {}):
+        item = catalog[key]
+        place = re.split(r"[,，;；。]", end["prop_locations"][key], maxsplit=1)[0].strip()
+        if not place or place.casefold() not in action.casefold():
+            continue
+        names = prop_names(item)
+        for clause in re.split(r"[,，;；。.!?]", action):
+            if re.search(r"\b(?:not|never|without|before|until|will|about to)\b|未|不|准备|即将", clause, re.I):
+                continue
+            if not re.search(r"\b(?:sets?|places?|puts?|lays?|lowers?|drops?)\b|放到|放在|放入|平放|搁在", clause, re.I):
+                continue
+            if place.casefold() in clause.casefold() and any(
+                isinstance(name, str) and _mentions_name(clause, name) for name in names
+            ):
+                deposits.add(key)
+    return deposits
+
+
 def ensure_clip_start_end_states(
     shots: list[dict[str, Any]] | None,
+    *,
+    movable_props: list[dict] | None = None,
 ) -> list[dict[str, Any]]:
     """Compile shot-local states in story order, carrying only authored prop facts per thread."""
     out: list[dict[str, Any]] = []
     hands_by_thread: dict[str, dict] = {}
     owners_by_thread: dict[str, dict] = {}
+    resting_sets: dict[str, dict] = {}
+    catalog = {item["id"]: item for item in movable_props or [] if isinstance(item, dict) and item.get("id")}
     for raw in shots or []:
         if not isinstance(raw, dict):
             continue
         shot = dict(raw)
         thread = str(shot.get("story_thread") or "main")
         owners = owners_by_thread.setdefault(thread, {})
+        setting = shot.get("setting_id")
+        places = resting_sets.setdefault(thread, {})
+
+        def local_owners() -> dict:
+            return {key: value for key, value in owners.items()
+                    if not setting or not places.get(key) or places[key] == setting}
+
         start = normalize_shot_state(shot.get("start_state")) or _infer_start_from_shot(shot)
         end = normalize_shot_state(shot.get("end_state")) or _infer_end_from_shot(shot)
         # Keep authored inputs separate from derived snapshots so an upstream edit recomputes cleanly.
@@ -437,43 +501,82 @@ def ensure_clip_start_end_states(
                 if owners.get(prop) != owner:
                     hands.pop(prop, None)
                 owners[prop] = owner
+                if owner == "scene":
+                    places[prop] = setting
+                elif isinstance(owner, str) and owner in places:
+                    places[prop] = places[owner]
+                else:
+                    places.pop(prop, None)
             for prop, hand in new_hands.items():
-                if hand and prop in owners:
+                owner = owners.get(prop)
+                if hand and isinstance(owner, str) and owner != "scene" and owner not in catalog:
                     hands[prop] = hand
                 else:
                     hands.pop(prop, None)
 
-        beats = [b for b in shot.get("state_beats") or [] if isinstance(b, dict)]
+        beats = [dict(b) for b in shot.get("state_beats") or [] if isinstance(b, dict)]
+        if beats:
+            shot["state_beats"] = beats
         # An explicit time-zero beat also describes the opening, even when the
         # author only supplied pose prose in start_state.
-        if beats and re.fullmatch(r"0+(?:[.]0+)?\s*(?:s|秒)?", str(beats[0].get("time", "")).strip()):
-            first = beats[0]
+        first = beats[0] if beats and re.fullmatch(
+            r"0+(?:[.]0+)?\s*(?:s|秒)?", str(beats[0].get("time", "")).strip()
+        ) else None
+        if first:
             owner_at_zero = first.get("prop_owners")
             hand_at_zero = first.get("prop_hands")
             apply_transfer(owner_at_zero if isinstance(owner_at_zero, dict) else {},
                            hand_at_zero if isinstance(hand_at_zero, dict) else {})
         apply_transfer(opening, opening_hands)
+        opening_rest = _resting_props(start)
+        _physical_holders(owners, hands, opening_rest, catalog)
+        places.update(dict.fromkeys(opening_rest, setting))
         start.pop("prop_hands", None)
         if hands:
             start["prop_hands"] = dict(hands)
         start.pop("prop_owners", None)
         if owners:
-            start["prop_owners"] = dict(owners)
+            start["prop_owners"] = local_owners()
         # Timed transfers take precedence over the proposed closing snapshot.
+        released = _resting_props(end)
+        destinations = {key: owner for key, owner in closing.items()
+                        if isinstance(owner, str) and (owner == "scene" or owner in catalog)}
+        released.update(destinations)
         for beat in beats:
-            apply_transfer(beat["prop_owners"] if isinstance(beat.get("prop_owners"), dict) else {},
-                           beat["prop_hands"] if isinstance(beat.get("prop_hands"), dict) else {})
+            beat_owners = dict(beat["prop_owners"]) if isinstance(beat.get("prop_owners"), dict) else {}
+            beat_hands = dict(beat["prop_hands"]) if isinstance(beat.get("prop_hands"), dict) else {}
+            resting = _resting_props(normalize_shot_state(beat))
+            resting.update(key for key, owner in beat_owners.items()
+                           if isinstance(owner, str) and (owner == "scene" or owner in catalog))
+            if beat is first:
+                resting.update(opening_rest)
+            elif beat is beats[-1]:
+                resting.update(released)
+                beat_owners.update({key: owner for key, owner in destinations.items() if key in beat_owners})
+            elif released and catalog:
+                resting.update(_deposit_in_beat(beat, end, released, catalog))
+            _physical_holders(beat_owners, beat_hands, resting, catalog)
+            if "prop_owners" in beat:
+                beat["prop_owners"] = beat_owners
+            if "prop_hands" in beat:
+                beat["prop_hands"] = beat_hands
+            apply_transfer(beat_owners, beat_hands)
+            _physical_holders(owners, hands, resting, catalog)
+            places.update(dict.fromkeys(resting, setting))
         touched = {k for b in beats if isinstance(b.get("prop_owners"), dict) for k in b["prop_owners"]}
         apply_transfer({k: v for k, v in closing.items() if k not in touched},
                        {k: v for k, v in closing_hands.items()
                         if (k not in closing or closing[k] == owners.get(k))
                         and not any(isinstance(b.get("prop_hands"), dict) and k in b["prop_hands"] for b in beats)})
+        owners.update(destinations)
+        _physical_holders(owners, hands, released, catalog)
+        places.update(dict.fromkeys(released, setting))
         end.pop("prop_hands", None)
         if hands:
             end["prop_hands"] = dict(hands)
         end.pop("prop_owners", None)
         if owners:
-            end["prop_owners"] = dict(owners)
+            end["prop_owners"] = local_owners()
         final_pose = str(next((beat["pose"] for beat in reversed(beats) if beat.get("pose")), "") or shot.get("irreversible") or "")
         if final_pose:
             end["pose"] = final_pose
