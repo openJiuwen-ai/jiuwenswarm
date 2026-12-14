@@ -96,6 +96,32 @@ def store_staged_package(
     return dest
 
 
+def discard_staged_package(path_value: str) -> bool:
+    """删除某次上传暂存的独立子目录（幂等，防误删）。
+
+    与技能上传的 discard 同构：仅接受上传暂存根内 ``<uuid 子目录>/<包>.zip``
+    布局的路径——解析符号链接后要求文件父目录就是上传根的直接子目录，
+    其余路径（根外、根直属文件、不存在）一律拒绝并返回 ``False``，避免
+    误删用户文件。子目录内仅含本次上传的包文件，整目录删除；返回是否
+    实际删除。导入失败/取消后由前端显式调用，TTL 回收仍保留兜底。
+    """
+    text = str(path_value or "").strip()
+    if not text:
+        return False
+    upload_root = assets_upload_root().resolve()
+    try:
+        resolved = Path(text).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not resolved.is_file():
+        return False
+    upload_dir = resolved.parent
+    if upload_dir.parent != upload_root:
+        return False
+    shutil.rmtree(upload_dir, ignore_errors=True)
+    return not upload_dir.exists()
+
+
 def prune_stale_entries(
     root: Path,
     *,

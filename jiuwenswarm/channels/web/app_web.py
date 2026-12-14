@@ -3103,6 +3103,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/file-api/assets/upload-temp":
             self._handle_assets_upload_temp()
             return
+        if parsed.path == "/file-api/assets/upload-discard":
+            self._handle_assets_upload_discard()
+            return
         if parsed.path == "/file-api/skills/upload-discard":
             self._handle_skills_upload_discard()
             return
@@ -3269,6 +3272,26 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             content_type=self.headers.get("Content-Type", ""),
             body=self._read_request_body(),
         )
+        self._write_json(status, payload)
+
+    def _handle_assets_upload_discard(self) -> None:
+        from jiuwenswarm.server.runtime.assets.upload_http import (
+            MAX_ASSETS_DISCARD_BYTES,
+            asset_http_error_body,
+            handle_assets_upload_discard_http,
+        )
+
+        length = self._parse_content_length()
+        if length > MAX_ASSETS_DISCARD_BYTES:
+            # 先消费请求体再应答：未读完就回包会复位连接，浏览器收不到 413 JSON
+            # （与 _handle_skills_upload_discard 同一处理）。
+            self._discard_request_body(length)
+            self._write_json(
+                413,
+                asset_http_error_body("ASSET_LIMIT_EXCEEDED", "请求体超过限制"),
+            )
+            return
+        status, payload = handle_assets_upload_discard_http(body=self._read_request_body())
         self._write_json(status, payload)
 
     def _handle_skills_upload_discard(self) -> None:

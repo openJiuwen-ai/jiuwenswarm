@@ -59,6 +59,7 @@ export class AssetTransferError extends Error {
 }
 
 const ASSET_UPLOAD_ENDPOINT = '/file-api/assets/upload-temp';
+const ASSET_DISCARD_ENDPOINT = '/file-api/assets/upload-discard';
 
 const ASSET_ERROR_KEYS = {
   ASSET_NOT_FOUND: 'assetTransfer.errors.notFound',
@@ -242,6 +243,25 @@ export async function importAssetFromPath(
   const query: Record<string, unknown> = { path };
   if (kind) query.kind = kind;
   return request<AssetImportResult>('assets.import', query);
+}
+
+/** 回收两阶段导入的暂存包（幂等）：导入成功或失败后暂存 zip 均不再复用，
+ *  服务端按受控上传根布局校验后整目录删除；请求失败由服务端 TTL 兜底，
+ *  不打断用户流程（与技能上传 discard 同规，#8399）。 */
+export async function discardAssetPackage(path: string, deps: AssetTransferDeps = {}): Promise<void> {
+  const doFetch = deps.fetchImpl ?? gatewayFetch;
+  try {
+    const response = await doFetch(ASSET_DISCARD_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    if (!response.ok) {
+      console.warn(`discard asset upload failed: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn('discard asset upload failed', error);
+  }
 }
 
 /** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。 */
