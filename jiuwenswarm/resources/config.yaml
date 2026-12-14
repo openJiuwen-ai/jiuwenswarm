@@ -1712,26 +1712,7 @@ browser:
   # true runs Chrome without a visible window; false opens a managed window.
   headless: true
 
-updater:
-  enabled: true
-  # 桌面端版本检查源类型：gitcode / github
-  desktop_release_api_type: "gitcode"
-  repo_owner: openJiuwen
-  repo_name: jiuwenswarm 
-  release_api_url: ""
-  # Windows/macOS use .exe/.dmg; multiple candidates prefer a unique WorkSwarm name.
-  # One pattern per platform, each falling back to asset_name_pattern below when
-  # empty. UpdaterService reads all four and the Web settings page writes all
-  # four, so all four are listed here: a key this template omits is deleted from
-  # the operator's config on the next service start, which silently undid a
-  # pattern set from the settings page.
-  asset_name_pattern_windows: ""
-  asset_name_pattern_macos: ""
-  asset_name_pattern_linux: "JiuwenSwarm-{version}.tar.gz"
-  # Fallback for whichever platform pattern above is left empty.
-  asset_name_pattern: ""
-  timeout_seconds: 20
-  pypi_mirror: "https://mirrors.aliyun.com/pypi/simple/"
+# 更新源由 config/config-gateway.yaml 中的 updater 配置段控制。
 
 extensions:
   # 扩展包搜索目录（字符串），用 ';' 分割多个目录：
