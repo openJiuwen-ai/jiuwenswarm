@@ -203,6 +203,18 @@ async def test_member_duration_does_not_override_the_nodes_own(
     assert {k: v for k, v in injected_by_call[0].items() if k != "prompt"} == expected
 
 
+async def test_leaf_cannot_replace_authored_five_second_timeline_with_four(node_tools, run_env, monkeypatch):
+    async def capture(env, node, injected, kind):
+        assert "duration_sec" not in injected
+        return _generated(), injected["prompt"]
+
+    next(n for n in run_env["graph"]["nodes"] if n["id"] == "n_clip")["config"]["timeline"] = "0-5s"
+    monkeypatch.setattr(node_tools, "_run_handler", capture)
+    result = await node_tools.generate_node_output(_ticket("n_clip"), member="clip", prompt="Raise the disk.",
+                                                   duration_seconds=4)
+    assert result["success"]
+
+
 async def test_rejected_submit_keeps_the_generation_error(node_tools, run_env, monkeypatch):
     async def broken(env, node, injected, kind):
         raise RuntimeError("model timeout")

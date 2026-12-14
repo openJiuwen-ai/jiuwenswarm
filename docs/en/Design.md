@@ -59,7 +59,11 @@ Generation tabs identify the **Currently bound model** and show **Configured** w
 
 An absent binding shows **Not configured**. A bound model with incomplete execution configuration shows **Missing required fields**. Display names do not affect readiness; the actual model name and API key retain their existing protocol-specific requirements.
 
-> 💡 **Tip:** Video generation uses reference-image-to-video mode. The video models tested so far are MiniMax H3, the Seedance 2.5 series, and the Wan 3.0 series. Image generation currently supports MiniMax, Volcengine / BytePlus ModelArk, Alibaba Cloud Model Studio (DashScope, e.g. the Wan series), and self-hosted vLLM-Omni. Because a reference image has to be sent along, image and video models **relayed through OpenRouter are not supported for now**.
+Image generation supports MiniMax, BytePlus ModelArk, DashScope and self-hosted vLLM-Omni.
+
+Designer uses the selected route’s reference-image budget. When individual character sheets exceed that budget, the last available character slots can each hold up to four legible panels. Scene plates, group sheets and uploads keep their own slots. The clip binds each identity to its image and panel. Routes that require one character per reference (Wan 2.6 and 2.7 R2V) require separate originals. Routes without ordinary image-reference capacity reject clips that require those images. Operators can lower the image budget with `VIDEO_GEN_MAX_REFERENCE_IMAGES`. Video resolution remains a per-canvas choice.
+
+Video clips use the selected model and provider route to determine reference-image and reference-video counts, supported clip durations and prompt length. The duration control snaps to a supported value. A clip reports an error before submission when its final references or prompt exceed the route’s budget. For native Wan, attach a local reference video so Designer can check its duration. Where the provider has no published prompt maximum, Designer applies an application budget.
 
 For Volcengine, the image and video generation dropdowns fetch the complete matching generation catalogue from the configured official regional endpoint. You can also enter a model ID. The catalogue includes retiring or discontinued models; listing does not confirm account activation or access. Discovery, generation and video task queries stay on the configured region without automatic region switching. Coding Plan endpoints do not support these generation features.
 
@@ -246,7 +250,7 @@ Click an image, video, or audio node and a toolbar appears next to it with three
 
 The toolbar also has a row of **material slots** where you can attach extra reference images to this node (for example, an extra costume reference for one shot). After changing the settings, click "Generate" or "Regenerate" to apply them.
 
-> 💡 **Tip:** The prompt you write in "Generate" mode is sent to the model together with the reference images above it; leave it empty to use the description from the storyboard.
+> 💡 **Tip:** For film shots, edit the storyboard row to change the action sent with the reference images. Standalone media nodes accept a prompt in "Generate" mode.
 
 ### 7.3 Adding and removing nodes and edges
 
@@ -328,6 +332,14 @@ Tell the assistant "add back keyframe 3 that I just deleted", or add one manuall
 Choose the default model in the bottom-right corner of the Design home page or change it in "Settings"; change image and video models under "Settings → Agent". Then click "Regenerate" on the relevant nodes.
 
 ---
+
+## Shot continuity and recovery
+
+Designer records director-written shot drafts separately from toolbar edits. For a storyboard-backed shot, the video prompt uses the approved storyboard row and the actual attached references. Shared reference panels identify subjects by their actual submitted positions, including objects and vehicles. A keyframe selects an exact frame. Ordinary reference images guide appearance elsewhere in the shot. Native Wan 2.6 and 2.7 reference-to-video require one subject per subject image.
+
+Each film shot connects directly to the composer. The storyboard defines each shot’s opening, timed action, closing state, blocking and dialogue. A shot reads its own row, character sheets and setting plate. Designer repairs missing required character sheets and connections before scheduling. Use an independently supplied video for a motion reference. Set playback order on the composer. New storyboard compositions track their required clips. A missing required clip blocks composition. An unconnected alternate take can stay on the canvas. If a running shot is superseded, its history records the changed input categories. Selecting an existing historical take by its attempt ID reuses the project's original media without a new provider render. Designer checks the master and scored MP4 by decoding them. If the scored file is corrupt, Designer rebuilds it locally from the master and the original soundtrack and verifies the rebuilt file before publishing.
+
+A partially visible character normally contributes a reference sheet. A shot can also specify exactly which character sheets to send while showing another character’s hand or sleeve. In that case the explicit list selects the sheets, and the shot’s wardrobe instruction describes the visible part. Designer checks the required sheets before submission and carries the shot-specific garment and shade into the clip prompt. The production Bible uses the final shot list. Source spellings and translated character names are bound to a shared cast ID. Designer resolves explicit card lists against the cast, preserves cast-wide identity instructions on individual sheets, and carries cited facts forward from the initial analysis without a separate review call. When a returned clip differs from its requested duration by more than a frame, Designer fits a separate copy to the shot window and retains the original.
 
 ## Back to navigation
 

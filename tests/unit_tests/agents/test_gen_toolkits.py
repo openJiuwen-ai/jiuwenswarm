@@ -278,6 +278,24 @@ async def test_minimax_video_submit_poll_download(monkeypatch, tmp_path, model, 
     assert "authorization" not in seen[-1].headers  # the pre-signed download must not carry the key
 
 
+async def test_designer_receipt_matches_normalized_minimax_http_body(monkeypatch, tmp_path):
+    import hashlib
+    from jiuwenswarm.server.runtime.designer import media_generation as mg
+
+    seen = _patch_client(monkeypatch, _mm_video_handler(["succeeded"]))
+    target = gt.GenerationTarget("minimax", "test", _MM_GLOBAL, "MiniMax-H3")
+    monkeypatch.setattr(mg, "_target", lambda *_: target)
+    request = mg.DesignerVideoRequest("Maya holds a disk.", "16:9", "480p", duration=5,
+                                      reference_images=("https://example.invalid/card.png",), capture_request=True)
+    result = await mg.generate_video(request, save_dir=str(tmp_path))
+    body = _body(seen[0])
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    receipt = result["submitted_request"]["transport"]
+    assert receipt["sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert receipt["settings"]["resolution"] == body["resolution"] == "768P"
+    assert "example.invalid" not in str(receipt)
+
+
 @pytest.mark.parametrize(
     "model,requested,expected",
     [
@@ -473,13 +491,15 @@ async def test_modelark_video_submit_poll_download(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_modelark_seedance_25_allows_duration_above_15(monkeypatch, tmp_path):
+@pytest.mark.parametrize("resolution", ["480p", "720p", "1080p", "4k"])
+async def test_modelark_seedance_25_keeps_duration_and_resolution(monkeypatch, tmp_path, resolution):
     seen = _patch_client(monkeypatch, _ark_video_handler(["succeeded"]))
     await _submit(
-        "modelark", "ak", _ARK_INTL, "doubao-seedance-2-5-260628", "fox", "16:9", "720p", 25, False,
+        "modelark", "ak", _ARK_INTL, "doubao-seedance-2-5-260628", "fox", "16:9", resolution, 25, False,
         None, str(tmp_path),
     )
     assert _body(seen[0])["duration"] == 25
+    assert _body(seen[0])["resolution"] == resolution
 
 
 @pytest.mark.asyncio
@@ -545,7 +565,7 @@ async def test_minimax_and_modelark_video_send_reference_images(monkeypatch, tmp
     assert [part.get("role") for part in _body(seen[0])["content"]] == [None, "reference_image", "reference_image"]
 
     seen = _patch_client(monkeypatch, _ark_video_handler(["succeeded"]))
-    await gt.submit_video(gt.GenerationTarget("modelark", "k", _ARK_INTL, "m"), _ref_request(), str(tmp_path))
+    await gt.submit_video(gt.GenerationTarget("modelark", "k", _ARK_INTL, "doubao-seedance-2-0"), _ref_request(), str(tmp_path))
     body = _body(seen[0])
     assert [part.get("role") for part in body["content"]] == [None, "reference_image", "reference_image"]
     assert body["ratio"] == "16:9"  # only a literal first frame makes the ratio adaptive
@@ -688,7 +708,7 @@ async def test_dashscope_wan3_reference_video(monkeypatch, tmp_path, native_base
     assert body["input"]["media"] == [
         {"type": "reference_image", "url": _REF_A}, {"type": "reference_image", "url": _REF_B},
     ]
-    assert body["parameters"] == {"duration": 5, "audio": True, "size": "1280*720", "ratio": "16:9"}
+    assert body["parameters"] == {"duration": 5, "audio": True, "resolution": "720P", "ratio": "16:9"}
     assert str(seen[1].url) == f"{native_base}/tasks/ds-1"
 
 
@@ -699,7 +719,7 @@ async def test_dashscope_wan3_reference_video(monkeypatch, tmp_path, native_base
         ("wan3.0-video-prime", "data:image/png;base64,RkY=", (), {"img_url": "data:image/png;base64,RkY="},
          {"duration": 5, "audio": False, "resolution": "720P"}),
         # wan3 text-to-video
-        ("wan3.0-video", None, (), {}, {"duration": 5, "audio": False, "size": "1280*720"}),
+        ("wan3.0-video", None, (), {}, {"duration": 5, "audio": False, "resolution": "720P", "ratio": "16:9"}),
         # wan2.x references ride reference_urls with a multi-shot layout
         ("wan2.6-r2v", None, (_REF_A,), {"reference_urls": [_REF_A]},
          {"duration": 5, "size": "1280*720", "shot_type": "multi"}),

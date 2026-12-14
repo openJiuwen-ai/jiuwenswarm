@@ -466,6 +466,7 @@ class RunCoordinator:
         # Store (per-node writeback) and compile-time frozen.
         outputs = result if isinstance(result, dict) else {}
         failed_nodes = [nid for nid, text in outputs.items() if text is None]
+        _refresh_blocked_nodes(graph, run, set(failed_nodes))
         if failed_nodes:
             run["status"] = "failed"
             failed_set = set(failed_nodes)
@@ -569,6 +570,29 @@ class RunCoordinator:
     ) -> None:
         """Persist node output refs onto the graph (canvas display)."""
         states = run.get("node_states") or {}
+        guarded = {n["id"]: (n.get("config") or {})["selected_media_attempt"]
+                   for n in graph.get("nodes") or [] if (n.get("config") or {}).get("selected_media_attempt")}
+        if guarded:
+            from ..designer.pipeline.shot_revision import current_attempt
+
+            def merge(stored):
+                changed = False
+                for n in stored.get("nodes") or []:
+                    nid = n["id"]
+                    output = (states.get(nid) or {}).get("output_ref")
+                    attempt = guarded.get(nid)
+                    if not output or n.get("output_ref") == output:
+                        continue
+                    if (n.get("config") or {}).get("selected_media_attempt") and (
+                        not attempt or not current_attempt(stored, nid, attempt)
+                    ):
+                        continue
+                    n["output_ref"] = output
+                    changed = True
+                return changed
+
+            self._store.update_existing(graph["graph_id"], merge)
+            return
         changed = False
         for node in graph.get("nodes") or []:
             node_id = str(node.get("id") or "")
@@ -579,6 +603,23 @@ class RunCoordinator:
                 changed = True
         if changed:
             self._store.save_graph(graph)
+
+
+def _refresh_blocked_nodes(graph: dict, run: dict, failed: set[str]) -> None:
+    """Refresh derived gate errors after a partial retry. Keep provider errors intact."""
+    states = run.get("node_states") or {}
+    for nid, state in states.items():
+        if not str(state.get("error") or "").startswith("upstream node failed:"):
+            continue
+        blocked = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == nid
+                   and (edge.get("source") in failed or
+                        (states.get(edge.get("source")) or {}).get("status") == "failed")]
+        if blocked:
+            state["error"] = "upstream node failed: " + ", ".join(dict.fromkeys(blocked)) + " — node not executed"
+        else:
+            state.pop("error", None)
+            if state.get("status") == "failed":
+                state["status"] = "pending"
 
 
 def _write_script(run_dir: Path, trigger_scope: str, source: str) -> Path:

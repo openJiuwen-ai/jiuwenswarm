@@ -11,6 +11,7 @@ never reaches them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -45,7 +46,7 @@ Edit:
 
 _CAST_REVISION_INSTRUCTION = """Revise the cast entries below so they follow the edit.
 Change only the values the edit asks for or directly implies (for example sex, wardrobe,
-description, name); keep every other value unchanged. Keep every "id", the same entries
+description, name). Change shared sheet wardrobe only for a film-wide edit. Keep every other value unchanged. Keep every "id", the same entries
 in the same order and the same keys. Output a JSON array only.
 
 Edit:
@@ -105,15 +106,9 @@ def _clip_prompts(node: Any) -> tuple[str, str]:
 
 
 def mark_clip_prompt_edits(before: DesignerExecutionGraph, after: DesignerExecutionGraph) -> None:
-    """Give a chat edit of a clip prompt the same authority as a toolbar edit.
-
-    Without user origin the Director rewrites the clip call from the storyboard
-    beat and stamps that text back over ``prompt`` / ``generate.prompt``, so the
-    edit is lost on every run. Mirrors ``writeMediaGeneratePatch`` in the web
-    designer (``mediaNodeConfig.ts``).
-    """
+    """Persist director drafts separately from explicit user toolbar overrides."""
     previous = {
-        str(node.get("id") or ""): _clip_prompts(node)
+        str(node.get("id") or ""): node
         for node in before.get("nodes") or []
         if isinstance(node, dict)
     }
@@ -124,22 +119,28 @@ def mark_clip_prompt_edits(before: DesignerExecutionGraph, after: DesignerExecut
         if old is None:
             continue
         prompt, generate_prompt = _clip_prompts(node)
-        if prompt and prompt != old[0]:
+        old_prompt, old_generate = _clip_prompts(old)
+        if prompt and prompt != old_prompt:
             text = prompt
-        elif generate_prompt and generate_prompt != old[1]:
+        elif generate_prompt and generate_prompt != old_generate:
             text = generate_prompt
         else:
             continue
         cfg = node_config(node)
         generate = dict(cfg["generate"]) if isinstance(cfg.get("generate"), dict) else {}
-        packet = dict(cfg["regenerate_packet"]) if isinstance(cfg.get("regenerate_packet"), dict) else {}
-        node["config"] = {
-            **cfg,
-            "prompt": text,
-            "user_edit_prompt": text[:4000],
-            "generate": {**generate, "prompt": text, "prompt_origin": "user"},
-            "regenerate_packet": {**packet, "prompt": text[:4000]},
-        }
+        # This entry point receives an agent graph patch. The toolbar owns
+        # user_edit_prompt, including on graphs saved before provenance existed.
+        node["config"] = {**cfg, "agent_draft_prompt": text, "prompt": text}
+        from .pipeline.video_prompt_practice import resolve_user_origin_prompt
+
+        user_text = resolve_user_origin_prompt(node_config(old))
+        changed = node["config"]
+        if user_text:
+            changed["user_edit_prompt"] = user_text
+            changed["generate"] = {**generate, "prompt": user_text, "prompt_origin": "user"}
+        else:
+            changed.pop("user_edit_prompt", None)
+            changed["generate"] = {**generate, "prompt": text, "prompt_origin": "agent"}
 
 
 def _clear_pending_edits(graph: DesignerExecutionGraph, roles: set[str]) -> None:
@@ -158,15 +159,16 @@ async def _complete(prompt: str, delegate: str, what: str) -> str:
     return text
 
 
-async def revise_brief(approved: str, edit: str, *, delegate: str = "") -> str:
-    return await _complete(
-        f"{_BRIEF_REVISION_INSTRUCTION}{edit}\n\nApproved Brief:\n{approved}",
+async def revise_brief(approved: str, edit: str, *, delegate: str = "", analysis: dict | None = None) -> str:
+    text = await _complete(
+        f"{_BRIEF_REVISION_INSTRUCTION}{edit}{_source_edit_context(analysis or {})}\n\nApproved Brief:\n{approved}",
         delegate,
         "brief",
     )
+    return _read_source_edit(text, edit, analysis or {})
 
 
-async def revise_storyboard(approved: str, edit: str, brief: str, *, delegate: str = "") -> str:
+async def revise_storyboard(approved: str, edit: str, brief: str, *, delegate: str = "", analysis: dict | None = None) -> str:
     """Revised storyboard table; refuses a revision that changes the shot rows."""
     from jiuwenswarm.server.runtime.designer.handlers.text_nodes import (
         parse_storyboard_shots,
@@ -178,11 +180,19 @@ async def revise_storyboard(approved: str, edit: str, brief: str, *, delegate: s
         raise RuntimeError("The approved storyboard has no shot rows to revise.")
     context = f"\n\nRevised Brief:\n{brief}" if brief else ""
     text = await _complete(
-        f"{_STORYBOARD_REVISION_INSTRUCTION}{edit}{context}\n\nApproved storyboard:\n{approved}",
+        f"{_STORYBOARD_REVISION_INSTRUCTION}{edit}{context}{_source_edit_context(analysis or {})}"
+        "\nAfter the table, include one fenced JSON object. In its shot_states array include each changed "
+        "shot's clip_index, opening and closing states, story_thread, blocking and ordered state_beats "
+        "(time, action, visible_parts by cast ID, prop_owners and final pose). Preserve source_requirements "
+        "and superseded in that same object when requested. Record unchanged world facts and exact dialogue "
+        "in the corresponding row. Current storyboard state:\n"
+        + json.dumps((analysis or {}).get("clips") or [], ensure_ascii=False)
+        + f"\n\nApproved storyboard:\n{approved}",
         delegate,
         "storyboard",
     )
-    revised = parse_storyboard_shots(text)
+    packet = re.search(r"\n```json\s*\n(.*?)\n```\s*$", text, re.S | re.I)
+    revised = parse_storyboard_shots(_read_source_edit(text, edit, analysis if analysis is not None else {}))
     if len(revised) != len(original):
         raise RuntimeError(
             f"The revised storyboard has {len(revised)} shots instead of {len(original)}; "
@@ -190,6 +200,21 @@ async def revise_storyboard(approved: str, edit: str, brief: str, *, delegate: s
         )
     for before, after in zip(original, revised):
         after["shot_no"] = before["shot_no"]
+    if packet and analysis is not None:
+        try:
+            payload = json.loads(packet[1])
+        except ValueError:
+            payload = {}
+        rows = {int(row.get("clip_index") or pos): row for pos, row in enumerate(analysis.get("clips") or [], 1)}
+        states = payload.get("shot_states") if isinstance(payload, dict) else []
+        for state in states or []:
+            if not isinstance(state, dict) or type(state.get("clip_index")) is not int:
+                continue
+            row = rows.get(state["clip_index"])
+            if row is not None:
+                row["revised_storyboard_state"] = {key: state[key] for key, kind in (
+                    ("story_thread", str), ("start_state", dict), ("end_state", dict),
+                    ("blocking", dict), ("state_beats", list)) if isinstance(state.get(key), kind)}
     return render_storyboard_shots(revised)
 
 
@@ -200,6 +225,8 @@ def _cast_view(character: dict[str, Any]) -> dict[str, Any]:
     attrs = character.get("identity_attrs")
     if isinstance(attrs, dict):
         view["identity_attrs"] = {key: value for key, value in attrs.items() if isinstance(value, str)}
+    if isinstance(character.get("clothing_parts"), dict):
+        view["clothing_parts"] = dict(character["clothing_parts"])
     return view
 
 
@@ -232,6 +259,10 @@ def _merge_cast(original: list[dict[str, Any]], revised: Any) -> list[dict[str, 
                     if isinstance(value, str) and isinstance(attrs.get(key), str)
                 },
             }
+        if isinstance(update.get("clothing_parts"), dict):
+            from .pipeline.clothing_lock import normalize_clothing_parts
+
+            out["clothing_parts"] = normalize_clothing_parts(update["clothing_parts"])
         merged.append(out)
     return merged
 
@@ -248,6 +279,51 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Chat model returned an unreadable revised cast: {exc}") from exc
     return _merge_cast(characters, revised)
+
+
+def _source_edit_context(analysis: dict) -> str:
+    from .pipeline.source_requirements import resolved_source_record
+
+    previous = resolved_source_record(analysis)
+    if not previous:
+        return ""
+    from .pipeline.source_requirements import EXTRACTION_RULE
+
+    return ("\n\nAfter the requested text, append a fenced json block with source_requirements "
+            "for literal facts added by this edit and superseded for the indices of prior facts "
+            "explicitly withdrawn by the edit. Keep unrelated facts and film defaults for shot overrides. "
+            + EXTRACTION_RULE + "\nPrior indexed facts: " + json.dumps(previous.get("facts", []), ensure_ascii=False))
+
+
+def _read_source_edit(text: str, edit: str, analysis: dict) -> str:
+    from .pipeline.source_requirements import _bind_cast_ids, cast_name_index, initialize_source_record, resolved_source_record
+
+    previous = resolved_source_record(analysis)
+    if not previous:
+        return text
+    match = re.search(r"\n```json\s*\n(.*?)\n```\s*$", text, re.S | re.I)
+    delta = {}
+    if match:
+        try:
+            candidate = json.loads(match[1])
+            if isinstance(candidate, dict):
+                delta = candidate
+        except ValueError:
+            pass
+        text = text[:match.start()].rstrip()
+    messages = [*(previous.get("messages") or [previous.get("source", "")]), edit]
+    initialize_source_record(edit, analysis, delta.get("source_requirements"))
+    record = analysis["source_requirements"]
+    record["messages"] = messages
+    record["source"] = "\n".join(messages)
+    record["revision"] = hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()
+    removed = delta.get("superseded")
+    indices = {n for n in removed if type(n) is int} if isinstance(removed, list) else set()
+    record["facts"] = [dict(f) for i, f in enumerate(previous.get("facts", [])) if i not in indices] + [
+        {**f, "message_index": len(messages) - 1} for f in record["facts"]]
+    record["cast_bindings"] = {**previous.get("cast_bindings", {}), **record["cast_bindings"]}
+    _bind_cast_ids(record["facts"], cast_name_index(analysis))
+    return text
 
 
 async def apply_story_edit(
@@ -280,16 +356,26 @@ async def apply_story_edit(
     characters = [c for c in (analysis.get("characters") or []) if isinstance(c, dict)]
 
     updates: dict[str, Any] = {}
+    from copy import deepcopy
+
+    analysis = deepcopy(analysis)
     if brief:
-        brief = await revise_brief(brief, edit, delegate=delegate)
+        brief = await revise_brief(brief, edit, delegate=delegate, analysis=analysis if not storyboard else None)
         updates["approved_brief"] = brief
     if characters:
         updates["script_analysis"] = {
             **analysis,
             "characters": await revise_cast(characters, edit, delegate=delegate),
         }
+    analysis = updates.get("script_analysis", analysis)
     if storyboard:
-        updates["approved_storyboard"] = await revise_storyboard(storyboard, edit, brief, delegate=delegate)
+        updates["approved_storyboard"] = await revise_storyboard(storyboard, edit, brief, delegate=delegate, analysis=analysis)
+    if analysis.get("source_requirements"):
+        if brief and not storyboard and characters:
+            record = analysis["source_requirements"]
+            record["sheet_wardrobes"] = {ch["id"]: dict(ch["clothing_parts"]) for ch in analysis["characters"]
+                                         if ch.get("id") and ch.get("clothing_parts")}
+        updates["script_analysis"] = analysis
 
     graph["metadata"] = {**meta, **updates}
     _clear_pending_edits(graph, {NODE_ROLE_BRIEF, NODE_ROLE_STORYBOARD})
@@ -311,10 +397,17 @@ async def apply_storyboard_edit(graph: DesignerExecutionGraph, edit: str, *, del
     if not storyboard:
         return False
     brief = str(meta.get("approved_brief") or "").strip()
-    revised = await revise_storyboard(storyboard, edit, brief, delegate=delegate)
+    analysis = dict(meta.get("script_analysis") or {})
+    revised = await revise_storyboard(storyboard, edit, brief, delegate=delegate, analysis=analysis)
+    if analysis:
+        meta["script_analysis"] = analysis
     graph["metadata"] = {**meta, "approved_storyboard": revised}
     _clear_pending_edits(graph, {NODE_ROLE_STORYBOARD})
     sync_shot_nodes_from_storyboard_markdown(graph, revised)
+    if brief:
+        from .media_model_playbook import synchronize_graph_style_from_brief
+
+        synchronize_graph_style_from_brief(graph, brief)
     return True
 
 

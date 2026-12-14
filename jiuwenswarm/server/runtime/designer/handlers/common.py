@@ -654,33 +654,6 @@ def collect_compose_reference_images(ctx: NodeExecutionContext, node: dict) -> l
     if not paths and preferred:
         paths = node_ids_output_image_paths(ctx, preferred)
 
-    handoff_id = str(
-        identity.get("scene_prompt_handoff_from")
-        or cfg.get("scene_prompt_handoff_from")
-        or identity.get("scene_master_node_id")
-        or cfg.get("scene_master_node_id")
-        or ""
-    ).strip()
-    # If master prompt was handed off onto this config, prefer it in the leaf prompt path.
-    if handoff_id and not str(cfg.get("scene_master_prompt") or "").strip():
-        master_node = next(
-            (
-                n
-                for n in (ctx.graph.get("nodes") or [])
-                if isinstance(n, dict) and str(n.get("id") or "") == handoff_id
-            ),
-            None,
-        )
-        if master_node:
-            mcfg = master_node.get("config") if isinstance(master_node.get("config"), dict) else {}
-            mgen = mcfg.get("generate") if isinstance(mcfg.get("generate"), dict) else {}
-            master_prompt = str(mgen.get("prompt") or mcfg.get("prompt") or "").strip()
-            if master_prompt:
-                cfg["scene_master_prompt"] = master_prompt[:2400]
-                if isinstance(mcfg.get("scene_specs"), dict):
-                    cfg["scene_specs"] = dict(mcfg["scene_specs"])
-                node["config"] = cfg
-
     user_paths = user_reference_image_paths(ctx.graph if isinstance(ctx.graph, dict) else None)
 
     # Do NOT pull empty NODE_ROLE_Scene specs or prior clip images into refs.

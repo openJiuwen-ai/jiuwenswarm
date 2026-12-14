@@ -251,7 +251,7 @@ def _path_from_file_uri(uri: str) -> Path | None:
 
         parsed = urlparse(raw)
         try:
-            path = Path(url2pathname(unquote(parsed.path)))
+            path = Path(url2pathname(parsed.path))
         except Exception:  # noqa: BLE001
             path = Path(unquote(parsed.path.lstrip("/")))
         return path if str(path) else None
@@ -380,7 +380,8 @@ def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
         summary["clip_order_warning"] = (
             "Each clip films the storyboard row at its config.clip_index and the final "
             "film follows that order, so patch the clip nodes again: number them 1..N "
-            "in shot order (keep their ids) and wire each clip after the previous one. "
+            "in storyboard order and keep their IDs. Connect each film shot to compose in the requested order. "
+            "Use an independent uploaded video for a motion reference. Each shot reads its own storyboard row. "
             "Problems: " + "; ".join(problems)
         )
     return summary
@@ -432,7 +433,16 @@ class DesignerGraphToolkit:
 
     def graph_get(self) -> dict[str, Any]:
         graph_id = str(self.ctx.graph.get("graph_id") or "")
-        return self.spawner.load_graph_snapshot(graph_id, self.ctx.run_id)
+        graph = self.spawner.load_graph_snapshot(graph_id, self.ctx.run_id)
+        node = _node_from_ctx(self.ctx)
+        if node_pipeline(node) != "clip":
+            return graph
+        from jiuwenswarm.common.schema.designer_graph import isolate_storyboard_clips
+
+        isolate_storyboard_clips(graph)
+        allowed = set(data_predecessors(graph).get(node["id"], [])) | {node["id"]}
+        return {"graph_id": graph_id, "nodes": [n for n in graph["nodes"] if n["id"] in allowed],
+                "edges": [e for e in graph["edges"] if e["target"] == node["id"]]}
 
     def graph_patch(self, patch: dict[str, Any]) -> dict[str, Any]:
         graph_id = str(self.ctx.graph.get("graph_id") or "")
@@ -763,8 +773,7 @@ class DesignerGraphToolkit:
         self.raise_media_error()
         _ = first_frame
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
-            attachable_slots,
-            collect_clip_reference_slots,
+            clip_reference_request,
             connected_payload_clause,
             edge_text_inputs,
             edge_video_inputs,
@@ -776,47 +785,31 @@ class DesignerGraphToolkit:
         from jiuwenswarm.common.schema.designer_graph import node_clip_index
         from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
             ClipReferenceError,
-            reindex_slots,
         )
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-            scrub_restated_speech,
-            stamp_speech_onto_next_clips,
-        )
-
         self.refresh_canvas()
         node = _node_from_ctx(self.ctx)
         graph = self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
         cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        cfg = scrub_restated_speech(dict(cfg))
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-                ensure_prior_clip_story_on_cfg,
-            )
-
-            cfg = ensure_prior_clip_story_on_cfg(cfg, graph)
-        except Exception:  # noqa: BLE001
-            pass
         node["config"] = cfg
 
         # Collect references before composing so image bindings follow attach order.
         clip_index = node_clip_index(node)
         try:
-            slots = attachable_slots(collect_clip_reference_slots(self.ctx, clip_index, node=node))
+            from .pipeline.shot_revision import begin_attempt, finish_attempt
+
+            begin_attempt(graph, node, cfg)
+            slots, overrides = await asyncio.to_thread(clip_reference_request, self.ctx, node)
         except ClipReferenceError as exc:
             self.fail_media(exc)
             raise
-        ref_files = [str(slot.path) for slot in slots]
 
         from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
             resolve_user_origin_prompt,
         )
-        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-            merge_storyboard_consistency,
-        )
+        from .handlers.clip import approved_source_shot_prompt
 
-        cfg, _ = merge_storyboard_consistency(cfg, graph=graph)
-        node["config"] = cfg
-        prompt = resolve_user_origin_prompt(cfg) or prompt
+        storyboard_prompt = approved_source_shot_prompt(graph, cfg, slots)
+        prompt = storyboard_prompt or resolve_user_origin_prompt(cfg) or prompt
         # The tool argument is authored prose. Do not reject it using semantic heuristics.
         if not isinstance(prompt, str) or not prompt.strip():
             return "call_video_model error: prompt required"
@@ -853,7 +846,6 @@ class DesignerGraphToolkit:
         except Exception:  # noqa: BLE001
             pass
         cfg = node.get("config") if isinstance(node.get("config"), dict) else cfg
-        cfg = scrub_restated_speech(dict(cfg))
         node["config"] = cfg
         cfg["prompt"] = text
         from jiuwenswarm.server.runtime.designer.audio_locks import (
@@ -864,33 +856,13 @@ class DesignerGraphToolkit:
         )
 
         meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        # Preserve the authored body; the call contract binds actual attachments.
-        from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
-            apply_regenerate_packet,
-        )
-
-        # Toolbar user edits win over leaf narration before the WAN gate.
-        user_surface = resolve_user_origin_prompt(cfg, "")
-        if user_surface:
-            text = user_surface
-        text, ref_files = apply_regenerate_packet(
-            cfg,
-            graph,
-            self.ctx.run if isinstance(self.ctx.run, dict) else {},
-            prompt=text,
-            reference_paths=ref_files,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            video_generation_overrides,
-        )
-
-        overrides = video_generation_overrides(cfg, graph, ref_files)
         text = apply_wan_call_locks(
             text,
+            from_storyboard=bool(storyboard_prompt),
             cfg=cfg,
             graph=graph,
             clip_index=clip_index,
-            slots=reindex_slots(slots, overrides["reference_images"] or []),
+            slots=slots,
         )
         cfg["prompt"] = text
         want_audio, _model_override = resolve_video_audio_request(cfg, meta)
@@ -937,13 +909,20 @@ class DesignerGraphToolkit:
                 reference_file=reference_file,
                 duration=dur,
                 audio=True if want_audio else False,
-                model=None,
+                model=overrides.get("model"),
                 force_reference_mode=overrides["force_reference_mode"],
                 aspect_ratio=video.aspect_ratio,
                 resolution=video.resolution,
                 node_label=f"designer_video_{self.ctx.run_id}_{self.ctx.node_id}",
             )
         except Exception as exc:  # noqa: BLE001
+            from .pipeline.reference_binding import rejected_reference
+
+            detail = rejected_reference(exc, slots, overrides["first_frame"])
+            if detail:
+                failure = ClipReferenceError(f"{exc} {detail}")
+                self.fail_media(failure)
+                raise failure from exc
             self.fail_media(exc)
             logger.warning("call_video_model failed: %s", exc, exc_info=True)
             raise
@@ -954,7 +933,15 @@ class DesignerGraphToolkit:
             error = RuntimeError("call_video_model returned no video file")
             self.fail_media(error)
             raise error
+        from .pipeline.render_observation import observe_clip_audio
+
         path = Path(video_path)
+        if cfg.get("audio_policy") == "silent":
+            from .handlers.compose import silent_copy
+
+            path = await run_off_loop(silent_copy, path)
+        cfg["submitted_request"] = result.get("submitted_request")
+        cfg["render_observation"] = await observe_clip_audio(path, cfg)
         cfg["last_wan_prompt"] = str(text)
         cfg["last_approved_prompt"] = str(text)
         cfg["clip_prompt_preview"] = str(text)
@@ -969,7 +956,7 @@ class DesignerGraphToolkit:
                 graph,
                 self.ctx.run if isinstance(self.ctx.run, dict) else {},
                 prompt=str(text),
-                reference_images=list(ref_files),
+                reference_images=overrides["reference_images"] or [],
             )
         except Exception:  # noqa: BLE001
             logger.debug("regenerate packet stamp failed", exc_info=True)
@@ -988,17 +975,7 @@ class DesignerGraphToolkit:
             )
         except Exception:  # noqa: BLE001
             logger.debug("call_video_model wan-prompt stamp failed", exc_info=True)
-        try:
-            stamp_speech_onto_next_clips(
-                graph,
-                completed_clip_id=str(node.get("id") or ""),
-                clip_index=clip_index,
-                speech_line=str(
-                    cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
-                ),
-            )
-        except Exception:  # noqa: BLE001
-            logger.debug("call_video_model speech handoff stamp failed", exc_info=True)
+        finish_attempt(graph, node, cfg, file_output_ref(path, kind="video", mime_type="video/mp4"))
         self.completed = NodeResult(
             output_ref=file_output_ref(path, kind="video", mime_type="video/mp4"),
             output_refs=[file_output_ref(path, kind="video", mime_type="video/mp4")],

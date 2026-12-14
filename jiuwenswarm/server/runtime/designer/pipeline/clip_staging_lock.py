@@ -68,11 +68,15 @@ def build_positioning_lock(
             continue
         cid = str(pos.get("character_id") or "").strip()
         who = str(pos.get("name") or _who(cid, names) or cid)
-        zone = str(pos.get("zone") or "").strip() or "mid"
-        facing = str(pos.get("facing") or "").strip() or "toward_action"
+        zone = str(pos.get("zone") or "").strip()
+        facing = str(pos.get("facing") or "").strip()
         pose = str(pos.get("pose") or "").strip()
-        near = str(pos.get("near") or pos.get("beside") or "").strip()
-        line = f"{who}@zone={zone} facing={facing}"
+        near = str(pos.get("landmark") or pos.get("near") or pos.get("beside") or "").strip()
+        line = who
+        if zone:
+            line += f"@zone={zone}"
+        if facing:
+            line += f" facing={facing}"
         if pose:
             line += f" pose={pose[:80]}"
         if near:
@@ -171,7 +175,7 @@ def build_relationship_lock(
 
     rel = shot.get("relationship_lock")
     if isinstance(rel, str) and rel.strip():
-        bits.append(rel.strip()[:400])
+        bits.extend(part.strip() for part in rel.split("; ") if part.strip())
     elif isinstance(rel, dict):
         for k, v in rel.items():
             if str(v).strip():
@@ -213,12 +217,13 @@ def build_relationship_lock(
     for pos in positions:
         cid = str(pos.get("character_id") or "").strip()
         who = str(pos.get("name") or _who(cid, names) or cid)
-        zone = str(pos.get("zone") or "mid").strip().lower()
+        zone = str(pos.get("zone") or "").strip().lower()
         facing = str(pos.get("facing") or "").strip()
         if facing:
             bits.append(f"{who} facing={facing[:100]}")
-        zone_people.setdefault(zone, []).append(who)
-        near = str(pos.get("near") or pos.get("beside") or "").strip()
+        if zone:
+            zone_people.setdefault(zone, []).append(who)
+        near = str(pos.get("landmark") or pos.get("near") or pos.get("beside") or "").strip()
         if near:
             bits.append(f"{who} next_to={near[:80]}")
     for zone, people in zone_people.items():

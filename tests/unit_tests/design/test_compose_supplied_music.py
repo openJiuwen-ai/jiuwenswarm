@@ -107,6 +107,8 @@ def ffmpeg_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[s
         calls.append(list(cmd))
         if len(cmd) == 3 and cmd[1] == "-i":
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=_PROBE_WITH_AUDIO)
+        if cmd[-3:] == ["-f", "null", "-"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="frame=100\nprogress=end\n", stderr="")
         Path(cmd[-1]).write_bytes(b"x" * 600)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 

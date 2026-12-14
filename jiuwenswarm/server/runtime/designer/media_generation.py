@@ -19,14 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import json
 import logging
 import mimetypes
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 
 from jiuwenswarm.agents.harness.common.tools import gen_toolkits
@@ -304,30 +306,75 @@ class DesignerVideoRequest:
     audio: bool = False
     reference_mode: bool = False
     model: str | None = None
+    capture_request: bool = False
 
 
-async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None = None) -> dict[str, str]:
+async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None = None) -> dict[str, Any]:
     """Generate one clip and wait for it; returns ``{"video_path": ...}`` or ``{"error": ...}``."""
     target = _target("video", request.model)
     if isinstance(target, str):
         return {"error": target}
+    if target.backend == gen_toolkits.VLLM_OMNI and not target.model:
+        served = await asyncio.to_thread(gen_toolkits.vllm_omni_gen.fetch_served_model_id, target.api_base, target.api_key)
+        if served:
+            target = replace(target, model=served)
     refs, error = _reference_uris(list(request.reference_images))
     if error:
         return {"error": error}
+    if len(refs) != len(request.reference_images):
+        return {"error": "[ERROR]: A clip reference is unreadable or duplicates another attachment. "
+                         "The submitted image numbers would change."}
+    from .pipeline.reference_allocation import reference_limit
+
+    limit = reference_limit(target.model, target.backend)
+    if len(refs) > limit:
+        if not limit:
+            return {"error": f"[ERROR]: No ordinary still-reference capacity is established for "
+                             f"{target.backend}/{target.model}; the clip requires {len(refs)}."}
+        return {"error": f"[ERROR]: {target.model} accepts {limit} bound reference images on "
+                         f"{target.backend}; the clip requires {len(refs)}."}
+    if request.first_frame and (refs or request.reference_mode or request.reference_file):
+        return {"error": "[ERROR]: The selected adapter would change the opening frame into a soft reference."}
     first_frame = image_uri(request.first_frame)
     if request.first_frame and not first_frame:
         return {"error": f"[ERROR]: first frame {request.first_frame!r} is not a readable image file or URL."}
+    transport = {}
+
+    def observe_payload(body: dict) -> None:
+        # Hash the adapter's final JSON or multipart description. Never persist raw URLs,
+        # headers or inline image data. Arrays retain their wire order.
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        fields = body.get("parameters") or body.get("form") or body
+        transport.update(sha256=hashlib.sha256(encoded).hexdigest(), model=body.get("model"),
+                         settings={k: fields[k] for k in ("duration", "seconds", "size", "resolution", "ratio",
+                                                          "aspect_ratio", "audio", "generate_audio", "shot_type")
+                                   if k in fields})
+        if target.backend == gen_toolkits.VLLM_OMNI and refs and body.get("model"):
+            served = str(body["model"])
+            from .pipeline.video_prompt_practice import active_video_family
+
+            if (len(refs) > reference_limit(served, target.backend)
+                    or active_video_family(served) != active_video_family(target.model)):
+                raise ValueError("The served model cannot preserve the selected image budget or binding syntax.")
+
     video_request = gen_toolkits.VideoRequest(
         prompt=request.prompt,
         aspect_ratio=request.aspect_ratio,
         resolution=request.resolution.strip().lower(),
-        duration_seconds=snap_duration(request.duration, capacity_for_model(target.model)),
+        duration_seconds=snap_duration(request.duration, capacity_for_model(target.model, target.backend)),
         generate_audio=bool(request.audio),
         first_frame_data_uri=first_frame,
         reference_image_uris=refs,
         reference_mode=request.reference_mode,
         reference_file_path=request.reference_file,
+        preserve_audio_request=True,
+        storyboard_shot=True,
+        payload_observer=observe_payload if request.capture_request else None,
     )
+    if target.backend != gen_toolkits.VLLM_OMNI:
+        problem = gen_toolkits.video_request_problem(target, video_request)
+        if problem:
+            return {"error": f"[ERROR]: {problem}"}
     logger.info(
         "Designer video generation backend=%s model=%s aspect_ratio=%s resolution=%s first_frame=%s "
         "references=%d reference_mode=%s file=%s",
@@ -349,7 +396,50 @@ async def generate_video(request: DesignerVideoRequest, *, save_dir: str | None 
             "error": f"[ERROR]: video job {pending.group(1)} did not finish within {int(timeout)}s; last={result}"
         }
     path = None if result.startswith("[ERROR]") else _saved_path(result)
-    return {"video_path": path} if path else {"error": result}
+    if not path:
+        return {"error": result}
+    from .ffmpeg_runner import run_off_loop
+    from .pipeline.delivery_duration import fit_shot_duration
+
+    original = Path(path)
+    delivered, timing = await run_off_loop(fit_shot_duration, original, video_request.duration_seconds)
+    output = {"video_path": path if delivered == original else str(delivered)}
+    if request.capture_request:
+        # Hash the serialized reference URI, including MIME, so the digest is
+        # derived from the data submitted even if a source file later changes.
+        output["submitted_request"] = {
+            "model": target.model, "backend": target.backend, "prompt": video_request.prompt,
+            "endpoint_id": hashlib.sha256(target.api_base.rstrip("/").encode()).hexdigest(),
+            "resolution": video_request.resolution, "ratio": video_request.aspect_ratio,
+            "duration": video_request.duration_seconds, "generate_audio": video_request.generate_audio,
+            "reference_mode": video_request.reference_mode,
+            "reference_sha256": [hashlib.sha256(uri.encode()).hexdigest() for uri in refs],
+            "first_frame_sha256": hashlib.sha256(first_frame.encode()).hexdigest() if first_frame else None,
+        }
+        if timing:
+            output["submitted_request"]["delivery_timing"] = timing
+        if transport:
+            output["submitted_request"]["transport"] = transport
+        if save_dir:
+            from .pipeline.request_snapshot import snapshot
+
+            try:
+                request_id = await asyncio.to_thread(snapshot, Path(save_dir), output["submitted_request"],
+                                                     refs, first_frame, request.reference_file)
+                output["submitted_request"]["id"] = request_id
+            except (OSError, ValueError) as exc:
+                output["submitted_request"]["replay_error"] = type(exc).__name__
+    return output
+
+
+async def replay_video(request_id: str, directory: Path) -> dict:
+    from .pipeline.request_snapshot import restore
+
+    target = slot_settings("video")
+    inputs = await asyncio.to_thread(restore, directory, request_id,
+                                     hashlib.sha256(target.api_base.rstrip("/").encode()).hexdigest(),
+                                     target.model, target.backend)
+    return await generate_video(DesignerVideoRequest(**inputs), save_dir=str(directory))
 
 
 def vllm_omni_endpoint(kind: Kind, api_base: str | None, model: str | None) -> tuple[str, str, str]:

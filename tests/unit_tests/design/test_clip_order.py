@@ -47,14 +47,15 @@ def test_inserted_shot_without_renumbering_is_reported() -> None:
 
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in problems
     assert "clip_index skips 4 (expected 1..4)" in problems
-    assert "n_clip_beans follows n_clip_1 (clip_index 1) but has clip_index 1" in problems
-    assert "n_clip_2 follows n_clip_beans (clip_index 1) but has clip_index 2" not in problems
+    assert len(problems) == 2
     summary = _graph_patch_summary(graph)
     assert summary["nodes"] == ["n_clip_1", "n_clip_beans", "n_clip_2", "n_clip_3"]
     assert "clip_index 1 is shared by n_clip_1, n_clip_beans" in summary["clip_order_warning"]
+    assert "wire each clip after" not in summary["clip_order_warning"]
+    assert "motion reference" in summary["clip_order_warning"]
 
 
-def test_new_id_wired_mid_chain_keeps_its_suffix_number() -> None:
+def test_explicit_video_reference_does_not_set_playback_order() -> None:
     graph = _graph(
         _clip("n_clip_1", None),
         _clip("n_clip_4", None, "n_clip_1"),
@@ -62,10 +63,8 @@ def test_new_id_wired_mid_chain_keeps_its_suffix_number() -> None:
         _clip("n_clip_3", None, "n_clip_2"),
     )
 
-    assert clip_order_problems(graph) == [
-        "n_clip_4 follows n_clip_1 (clip_index 1) but has clip_index 4",
-        "n_clip_2 follows n_clip_4 (clip_index 4) but has clip_index 2",
-    ]
+    assert clip_order_problems(graph) == []
+    assert "clip_order_warning" not in _graph_patch_summary(graph)
 
 
 def test_clip_index_beyond_the_clip_count_is_named() -> None:

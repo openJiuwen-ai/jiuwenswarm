@@ -295,6 +295,12 @@ def prune_non_contributing_nodes(graph: DesignerExecutionGraph) -> list[str]:
             preds[t].add(s)
     contributing: set[str] = set()
     stack = list(sinks)
+    # Director may still need to restore a planned shot's missing compose edge.
+    for node in nodes:
+        if node.get("id") in sinks:
+            required = (node.get("config") or {}).get("required_clip_ids")
+            if isinstance(required, list):
+                stack.extend(nid for nid in required if isinstance(nid, str) and nid in ids)
     while stack:
         cur = stack.pop()
         if cur in contributing:
@@ -440,6 +446,95 @@ _CAST_PHRASES: dict[str, dict[str, str]] = {
         "wearing": "身穿{costume}。",
     },
 }
+
+
+def character_sheet_node(sheet: dict, i: int, film_style: dict, content_language: str) -> dict:
+    """Build the same renderable solo sheet for new and repaired storyboards."""
+    from jiuwenswarm.common.schema.designer_node_labels import label_character
+
+    names = [str(n) for n in sheet.get("character_names") or []]
+    # Namecard: character display name (Director-approved via analysis cast).
+    display = (names[0] if names else str(sheet.get("label") or f"Character {i}")).strip()
+    label = label_character(i, display)
+    from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import (
+        extract_clothing_parts,
+        normalize_clothing_parts,
+    )
+    from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
+        clause_separator,
+    )
+
+    wardrobe_parts = normalize_clothing_parts(sheet.get("clothing_parts")) or extract_clothing_parts(
+        f"{sheet.get('costume_lock') or ''} {sheet.get('prompt_body') or ''}"
+    )
+    wardrobe = clause_separator(content_language).join(
+        str(v).strip() for v in wardrobe_parts.values() if str(v).strip()
+    )
+    try:
+        from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
+            compose_character_sheet_prompt,
+        )
+
+        seed_cfg = {
+            "role": NODE_ROLE_CHARACTER,
+            "character_name": names[0] if names else display,
+            "character_names": names,
+            "costume_lock": wardrobe or str(sheet.get("costume_lock") or ""),
+            "cast_form": str(sheet.get("cast_form") or ""),
+            "cast_group_size": str(sheet.get("cast_group_size") or ""),
+        }
+        prompt = compose_character_sheet_prompt(cfg=seed_cfg, graph=None, seed="")
+    except Exception:  # noqa: BLE001
+        prompt = (
+            f"One person only: {display}, as a three-view turnaround with a head close-up "
+            "— four views in one row from left to right on one continuous pure white "
+            "background: a front head-and-shoulders close-up as tall as the sheet, then "
+            "full-body front, side (facing left), and back views; open white space between "
+            "the figures; the background is one unbroken white field, borderless, with no "
+            "frames and no dividing lines. "
+            "Identity and costume only. "
+            + (f"Wearing {wardrobe}. " if wardrobe else "")
+            + "One clear image."
+        )
+    agent = label
+    return {
+        "id": sheet["node_id"],
+        "type": NODE_TYPE_IMAGE,
+        "label": label,
+        "config": {
+            "role": NODE_ROLE_CHARACTER,
+            "prompt": prompt,
+            "generate": {"prompt": prompt},
+            "character_id": (sheet["character_ids"][0] if len(sheet["character_ids"]) == 1 else None),
+            "character_ids": list(sheet["character_ids"]),
+            "character_name": (names[0] if names else display),
+            "character_names": names,
+            "combined_cast": False,
+            "identity_source": True,
+            "cast_form": str(sheet.get("cast_form") or ""),
+            "cast_group_size": str(sheet.get("cast_group_size") or ""),
+            "costume_lock": str(sheet.get("costume_lock") or ""),
+            "style_lock": dict(film_style),
+            "max_image_calls": 1,
+            "inputs": ["n_brief"],
+            "agent_name": agent,
+            "kind": "agent",
+            "skill_id": "character",
+            "tools": ["call_image_model", "read_upstream", "call_model"],
+            "delegate": "agent",
+            "director_task": (
+                f"Solo character specs for {display}. "
+                "Write a positive Qwen-ready character sheet of this one person: "
+                "four views left to right — a front head close-up as tall as the "
+                "sheet, then full-body front, side facing left, and back — on one "
+                "continuous pure white background, figures apart in open white space, one "
+                "unbroken white field with no frames and no dividing lines, from the locks "
+                "(face, clothing, style) — no LOCK banners or negatives. "
+                "Then call_image_model with that prompt only."
+            ),
+        },
+        "layout": {"x": 680, "y": float(40 + (i - 1) * 160), "width": 240, "height": 140},
+    }
 
 
 def _plan_cast_sheets(
@@ -769,6 +864,13 @@ def build_smart_video_graph(
 
     analysis = ensure_audio_locks_on_analysis(dict(analysis or {}), prompt_text)
     analysis["user_prompt"] = prompt_text
+    defaults = (analysis.get("source_requirements") or {}).get("sheet_wardrobes") or {}
+    for person in analysis.get("characters") or []:
+        if isinstance(person, dict) and person.get("id") in defaults:
+            from .pipeline.clothing_lock import enrich_character_clothing
+
+            person["clothing_parts"] = dict(defaults[person["id"]])
+            enrich_character_clothing(person)
     from jiuwenswarm.server.runtime.designer.pipeline.wan_r2v_best_practices import (
         ensure_style_lock,
     )
@@ -844,7 +946,7 @@ def build_smart_video_graph(
             ensure_clip_start_end_states,
         )
 
-        shots = ensure_clip_start_end_states(shots)
+        shots = ensure_clip_start_end_states(shots, movable_props=analysis.get("movable_props"))
         analysis["clips"] = shots
     except Exception:  # noqa: BLE001
         pass
@@ -854,16 +956,6 @@ def build_smart_video_graph(
     cast_sheets, shot_cast_nodes, cast_layout = _plan_cast_sheets(
         characters, shots, prompt=prompt_text, content_language=content_language
     )
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.production_specs import (
-            build_production_specs,
-        )
-
-        bible = build_production_specs(analysis, user_prompt=prompt_text)
-        analysis["production_specs"] = bible
-    except Exception:  # noqa: BLE001
-        pass
-
     graph_id = new_graph_id()
     now = utc_now_ms()
     graph_title = (
@@ -939,91 +1031,7 @@ def build_smart_video_graph(
         nid = str(sheet["node_id"])
         char_node_ids.append(nid)
         sheet_by_id[nid] = sheet
-        names = [str(n) for n in sheet.get("character_names") or []]
-        # Namecard: character display name (Director-approved via analysis cast).
-        display = (names[0] if names else str(sheet.get("label") or f"Character {i}")).strip()
-        label = label_character(i, display)
-        from jiuwenswarm.server.runtime.designer.pipeline.clothing_lock import (
-            extract_clothing_parts,
-            normalize_clothing_parts,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
-            clause_separator,
-        )
-
-        wardrobe_parts = normalize_clothing_parts(sheet.get("clothing_parts")) or extract_clothing_parts(
-            f"{sheet.get('costume_lock') or ''} {sheet.get('prompt_body') or ''}"
-        )
-        wardrobe = clause_separator(content_language).join(
-            str(v).strip() for v in wardrobe_parts.values() if str(v).strip()
-        )
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
-                compose_character_sheet_prompt,
-            )
-
-            seed_cfg = {
-                "role": NODE_ROLE_CHARACTER,
-                "character_name": names[0] if names else display,
-                "character_names": names,
-                "costume_lock": wardrobe or str(sheet.get("costume_lock") or ""),
-                "cast_form": str(sheet.get("cast_form") or ""),
-                "cast_group_size": str(sheet.get("cast_group_size") or ""),
-            }
-            prompt = compose_character_sheet_prompt(cfg=seed_cfg, graph=None, seed="")
-        except Exception:  # noqa: BLE001
-            prompt = (
-                f"One person only: {display}, as a three-view turnaround with a head close-up "
-                "— four views in one row from left to right on one continuous pure white "
-                "background: a front head-and-shoulders close-up as tall as the sheet, then "
-                "full-body front, side (facing left), and back views; open white space between "
-                "the figures; the background is one unbroken white field, borderless, with no "
-                "frames and no dividing lines. "
-                "Identity and costume only. "
-                + (f"Wearing {wardrobe}. " if wardrobe else "")
-                + "One clear image."
-            )
-        agent = label
-        nodes.append(
-            {
-                "id": nid,
-                "type": NODE_TYPE_IMAGE,
-                "label": label,
-                "config": {
-                    "role": NODE_ROLE_CHARACTER,
-                    "prompt": prompt,
-                    "generate": {"prompt": prompt},
-                    "character_id": (sheet["character_ids"][0] if len(sheet["character_ids"]) == 1 else None),
-                    "character_ids": list(sheet["character_ids"]),
-                    "character_name": (names[0] if names else display),
-                    "character_names": names,
-                    "combined_cast": False,
-                    "identity_source": True,
-                    "cast_form": str(sheet.get("cast_form") or ""),
-                    "cast_group_size": str(sheet.get("cast_group_size") or ""),
-                    "costume_lock": str(sheet.get("costume_lock") or ""),
-                    "style_lock": dict(film_style),
-                    "max_image_calls": 1,
-                    "inputs": ["n_brief"],
-                    "agent_name": agent,
-                    "kind": "agent",
-                    "skill_id": "character",
-                    "tools": ["call_image_model", "read_upstream", "call_model"],
-                    "delegate": "agent",
-                    "director_task": (
-                        f"Solo character specs for {display}. "
-                        "Write a positive Qwen-ready character sheet of this one person: "
-                        "four views left to right — a front head close-up as tall as the "
-                        "sheet, then full-body front, side facing left, and back — on one "
-                        "continuous pure white background, figures apart in open white space, one "
-                        "unbroken white field with no frames and no dividing lines, from the locks "
-                        "(face, clothing, style) — no LOCK banners or negatives. "
-                        "Then call_image_model with that prompt only."
-                    ),
-                },
-                "layout": {"x": 680, "y": float(40 + (i - 1) * 160), "width": 240, "height": 140},
-            }
-        )
+        nodes.append(character_sheet_node(sheet, i, film_style, content_language))
         edges.append(_edge(f"e_brief_{nid}", "n_brief", nid))
 
     # Spatial lock text (weak env hint only). Scene specs are built per setting_id;
@@ -1039,6 +1047,9 @@ def build_smart_video_graph(
         if isinstance(analysis.get("setting_scene_names"), dict)
         else {}
     )
+    from .pipeline.scene_scope import scene_records
+
+    declared = scene_records(analysis)
     spatial_by_setting: dict[str, dict[str, Any]] = {}
     for sid, scene_text in setting_scene_names.items():
         sid_s = str(sid).strip() or "set_1"
@@ -1052,6 +1063,13 @@ def build_smart_video_graph(
                 "Same-setting edits keep this architecture; other setting_ids must look different."
             )
         spatial_by_setting[sid_s] = base
+
+    for sid, scene in declared.items():
+        if len(declared) == 1 and not scene.get("description"):
+            continue
+        scoped = default_spatial_lock(scene)
+        scoped.update(setting=sid, architecture=scene.get("description") or scene.get("name") or sid)
+        spatial_by_setting[sid] = scoped
 
     def _lock_line_for(sid: str) -> str:
         lock = spatial_by_setting.get(sid) or spatial_lock
@@ -1300,11 +1318,23 @@ def build_smart_video_graph(
             by_name=_by_name_cast,
         )
         offscreen_cids = [c for c in offscreen_cids if c not in visible_cids]
-        focus_cids = list(dict.fromkeys(visible_cids))
+        from .pipeline.source_requirements import source_cast_contract
+
+        from .pipeline.clip_story_state import mark_partial_cast
+
+        selected_cards, partial_cast = source_cast_contract(analysis, idx)
+        partial_cast.update(resolve_cast_token_list(occ0.get("partial") or [], valid_ids=_valid_cast, by_name=_by_name_cast))
+        focus_cids = [cid for cid in dict.fromkeys(visible_cids) if cid not in partial_cast]
+        if partial_cast:
+            shot["offscreen"] = offscreen_cids
+            mark_partial_cast(shot, partial_cast)
+            occ0 = shot["occupancy"]
+            occ0["must_appear"] = list(focus_cids)
+            offscreen_cids = shot["offscreen"]
         featured_cids = [
             str(x)
             for x in (shot.get("featured_cast_ids") or focus_cids[:1] or [])
-            if str(x)
+            if str(x) in focus_cids
         ]
         featured_cids = resolve_cast_token_list(
             featured_cids or focus_cids[:1],
@@ -1318,7 +1348,12 @@ def build_smart_video_graph(
         )
         shot["character_ids"] = list(dict.fromkeys(focus_cids))
         shot["on_screen"] = list(shot["character_ids"])
+        for field in ("on_camera_cast_ids", "visible_cast_ids", "compose_cast_ids"):
+            if field in shot:
+                shot[field] = list(focus_cids)
+        shot["featured_cast_ids"] = featured_cids
         shot["offscreen"] = [c for c in offscreen_cids if c not in shot["character_ids"]]
+        shot["off_screen_cast_ids"] = list(shot["offscreen"])
         id_to_node: dict[str, str] = {}
         for s in cast_sheets:
             if s.get("combined_cast"):
@@ -1326,7 +1361,8 @@ def build_smart_video_graph(
             ids = [str(x) for x in (s.get("character_ids") or []) if str(x)]
             if len(ids) == 1 and s.get("node_id"):
                 id_to_node[ids[0]] = str(s["node_id"])
-        rebuilt = [id_to_node[c] for c in focus_cids if c in id_to_node]
+        reference_ids = selected_cards if selected_cards is not None else [*focus_cids, *sorted(partial_cast)]
+        rebuilt = [id_to_node[c] for c in reference_ids if c in id_to_node]
         focus_char_nodes = list(dict.fromkeys(rebuilt)) if rebuilt else []
         focus_names = [
             str(c.get("name"))
@@ -1519,10 +1555,7 @@ def build_smart_video_graph(
             "costume_lock": costume_lock,
             "scene_node_id": scene_nid or None,
             "master_scene_node_id": scene_nid or None,
-            "scene_master_node_id": None,
             "is_scene_master": False,
-            "prior_clip_node_id": None,
-            "scene_prompt_handoff_from": scene_nid or None,
             "clip_strategy": clip_strategy,
             "setting_id": setting_id,
             "view_key": view_key,
@@ -1663,7 +1696,6 @@ def build_smart_video_graph(
         }
         # Storyboard owns consistency — never wire prior shot as a schedule/data parent.
         shot_cfg.pop("continuity_clip_node_id", None)
-        shot_cfg["previous_clip_handoff_ready"] = False
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
                 stamp_shot_states_on_clip_cfg,
@@ -1724,7 +1756,7 @@ def build_smart_video_graph(
     audio_plan["note"] = audio_support_note
     # Dialogue stays clip-native; the score belongs to the music node only.
     clip_embedded = bool(audio.get("policy") != "silent" and audio.get("include_speech"))
-    from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config
+    from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config, stamp_track_policy
 
     for n in nodes:
         if not isinstance(n, dict):
@@ -1748,17 +1780,8 @@ def build_smart_video_graph(
             meta={"audio_intent": audio, "audio_routing": {"can_speech": can_speech, "can_music": can_music}},
             clip_embedded=clip_embedded,
         )
+        stamp_track_policy(cfg, audio)
         n["config"] = cfg
-    if clip_embedded:
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                chain_prior_speech_across_clips,
-            )
-
-            # nodes is a flat list; wrap briefly as a graph for the chain helper.
-            chain_prior_speech_across_clips({"nodes": nodes})
-        except Exception:  # noqa: BLE001
-            pass
     # Seed each clip's initial generate.prompt *after* audio_policy / sfx / speech
     # have been stamped so _sound_line renders the real audio state.
     from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
@@ -1796,6 +1819,7 @@ def build_smart_video_graph(
             "config": {
                 "role": NODE_ROLE_COMPOSE,
                 "inputs": compose_inputs,
+                "required_clip_ids": list(shot_ids),
                 "agent_name": label_compose(story_name),
                 "kind": "agent",
                 "skill_id": "compose",
@@ -1810,6 +1834,9 @@ def build_smart_video_graph(
     for src in compose_inputs:
         edges.append(_edge(f"e_{src}_compose", src, "n_compose"))
 
+    from .pipeline.production_specs import build_production_specs
+
+    analysis["production_specs"] = build_production_specs(analysis, user_prompt=prompt_text)
     graph: DesignerExecutionGraph = {
         "schema_version": SCHEMA_VERSION,
         "graph_id": graph_id,
@@ -1824,6 +1851,7 @@ def build_smart_video_graph(
             "scenario": "video",
             "skill_guided": True,
             "script_analysis": analysis,
+            "production_specs": analysis["production_specs"],
             "audio_intent": audio,
             "audio_routing": {
                 "clip_embedded": bool(clip_embedded),
@@ -1865,5 +1893,8 @@ def build_smart_video_graph(
         "updated_at": now,
     }
     graph = normalize_execution_graph(graph)
+    from .pipeline.storyboard_inputs import reconcile_storyboard_inputs
+
+    reconcile_storyboard_inputs(graph)
     prune_non_contributing_nodes(graph)
     return attach_skills_metadata(graph, prompt_text)

@@ -195,6 +195,7 @@ generated: true
 | [F_20261124_1130_prompt-source-consolidation](F_20261124_1130_prompt-source-consolidation.md) | F | 普通 Code 与共享英文提示词原地精简 | MengHan18 | 无独立 D：依据用户明确授权的提交版整理任务及已确认的共享英文原地精简范围，无独立仓内设计编号。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
+| [F_20261209_1745_designer-continuity](F_20261209_1745_designer-continuity.md) | F | Designer shot continuity and ordered reference inputs | BarakeelFanseuKamhoua | 无独立 D：The approved issue5468-designer-continuity-plan.md is maintained in the user's parent workspace. |
 
 <a id="module-jiuwenswarm-agents-harness-common"></a>
 
@@ -783,6 +784,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261209_1537_design-dead-code-cleanup](F_20261209_1537_design-dead-code-cleanup.md) | F | Design 废弃编排、旧入口与状态通信清理 | 一个不留意 | 无独立 D：用户明确授权分析、迭代清理 Design 死代码并推送分支；沿用现有运行契约，无独立设计。 |
+| [F_20261209_1745_designer-continuity](F_20261209_1745_designer-continuity.md) | F | Designer shot continuity and ordered reference inputs | BarakeelFanseuKamhoua | 无独立 D：The approved issue5468-designer-continuity-plan.md is maintained in the user's parent workspace. |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 
@@ -794,6 +796,7 @@ generated: true
 | [F_20261210_1050_deferred_tool_catalog_prefix](F_20261210_1050_deferred_tool_catalog_prefix.md) | F | 默认渐进式工具目录前置与短描述 | yanzhijun | 无独立 D：用户明确指定仅调整默认延迟工具的首份逐项目录，未独立建 D。 |
 | [F_20261210_1702_request-time-runtime-attachment](F_20261210_1702_request-time-runtime-attachment.md) | F | 用户请求时间移入运行时附件 | yanzhijun | 无独立 D：用户直接指定此次提示词投影调整，未单独建立设计文档。 |
 | [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
+| [F_20261209_1745_designer-continuity](F_20261209_1745_designer-continuity.md) | F | Designer shot continuity and ordered reference inputs | BarakeelFanseuKamhoua | 无独立 D：The approved issue5468-designer-continuity-plan.md is maintained in the user's parent workspace. |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

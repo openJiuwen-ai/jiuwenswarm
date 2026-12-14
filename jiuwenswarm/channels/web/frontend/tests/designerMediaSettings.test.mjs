@@ -125,3 +125,10 @@ test('the toolbar names the configured model, else the provider that needs no mo
   assert.equal(generationModelLabel({ configured_model: '', backend: 'vllm-omni' }), 'vLLM-Omni');
   assert.equal(generationModelLabel({ configured_model: '', backend: null }), '');
 });
+
+test('discrete model durations snap manual and previously stored seconds to an available value', () => {
+  const veo = { ...caps, video: { ...caps.video, min_sec: 4, max_sec: 8, supported_durations: [4, 6, 8] } };
+  assert.equal(effectiveVideoDuration('n_clip_1', 5, veo), 4);
+  assert.equal(effectiveVideoDuration('n_clip_1', 6, veo), 6);
+  assert.equal(effectiveVideoDuration('n_clip_1', null, { ...veo, video_durations: { n_clip_1: 7 } }), 6);
+});

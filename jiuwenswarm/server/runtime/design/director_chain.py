@@ -176,6 +176,7 @@ async def run_director_chain(
         )
         meta = dict(composed.get("metadata") or {})
         meta["scenario"] = "video"
+        analysis = meta.get("script_analysis") or analysis
         meta["script_analysis"] = analysis
         meta["director_composed_on_bootstrap"] = True
         meta["freeze_clip_topology"] = True

@@ -514,6 +514,7 @@ async def test_compose_handler_merges_clips_in_shot_order(
     )
     monkeypatch.setattr("jiuwenswarm.server.runtime.designer.handlers.compose._find_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr("jiuwenswarm.server.runtime.designer.handlers.compose._media_duration_seconds", lambda *args: 10.0)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.designer.handlers.compose._verify_film_decode", lambda path: None)
     monkeypatch.setattr("jiuwenswarm.server.runtime.designer.handlers.compose.mix_compose_soundtrack", lambda video, *args, **kwargs: video)
     result = await ComposeNodeHandler().execute(
         graph["nodes"][-1],
