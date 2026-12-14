@@ -1,6 +1,6 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
-import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
+import { useConnectorStore } from '../stores/connectorStore';
 import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
@@ -87,7 +87,6 @@ export function restoreSessionEquipment(
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
-  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
@@ -111,10 +110,31 @@ export function restoreSessionEquipment(
   }
 }
 
+export const ENTERPRISE_PRESET_MCP_UNAVAILABLE = 'enterprise_preset_mcp_unavailable';
+
+/**
+ * Turn off session switches named by an enterprise preset registration failure.
+ *
+ * Personal and local-config failures use the same error text without this code,
+ * so they leave the session switches unchanged.
+ */
+export function disableUnavailableEnterprisePresets(
+  sessionId: string,
+  payload: { code?: unknown; mcp_names?: unknown },
+): void {
+  if (!sessionId || payload.code !== ENTERPRISE_PRESET_MCP_UNAVAILABLE) return;
+  if (!Array.isArray(payload.mcp_names)) return;
+  const store = useSessionStore.getState();
+  for (const name of payload.mcp_names) {
+    if (typeof name !== 'string') continue;
+    const normalized = name.trim();
+    if (normalized) store.removeEnabledMcp(sessionId, normalized);
+  }
+}
+
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
-  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);
