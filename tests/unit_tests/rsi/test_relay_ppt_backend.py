@@ -43,6 +43,83 @@ def test_execution_environment_is_local_to_children(tmp_path):
     assert dict(os.environ) == before
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, target, changed, error", [
+    ("generate", None, 1, None),
+    ("revise", 1, 1, None),
+    ("original", 1, 1, None),
+    ("original", None, 1, "有效的目标页码"),
+    ("original", 3, 1, "有效的目标页码"),
+    ("original", 1, 2, "Edit Plan 范围之外"),
+])
+async def test_native_execution_with_current_core(tmp_path, monkeypatch, mode, target, changed, error):
+    """Exercise Core imports, prompt delivery and candidate validation without a live editor."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.backend import GenerateRequest, ReviseRequest
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.flow import format_repair
+    from openjiuwen.rsi.artifact_rsi.ppt_opt.schema.brief import PptTaskSpec
+    from jiuwenswarm.server.rsi import relay_ppt_backend as native
+
+    backend = native.RelayPptBackend(RelayPptConnection.load(descriptor(tmp_path)))
+    request = "除了第 2 页，其他页都改" if mode == "original" else ""
+    brief = PptTaskSpec(topic="培训", edit_request=request)
+    (tmp_path / "brief.json").write_text(brief.model_dump_json(), encoding="utf-8")
+    baseline = tmp_path / "original.pptx"
+    baseline.write_bytes(b"original")
+    review = tmp_path / "1"
+    review.mkdir()
+    saved = {}
+    pages = ["first", "second"]
+    after = pages.copy()
+    after[changed - 1] = "changed"
+    monkeypatch.setattr(native, "deck_pages", lambda path: pages if path == baseline else after)
+    monkeypatch.setattr(native, "_deck_order", lambda path: [1, 2])
+    monkeypatch.setattr(backend, "_prepare_copy", AsyncMock())
+    monkeypatch.setattr(backend, "_agent", AsyncMock(return_value=SimpleNamespace(aclose=AsyncMock())))
+
+    @asynccontextmanager
+    async def session(root):
+        host = AsyncMock()
+        host.json.side_effect = ([{}] if mode != "generate" else []) + [
+            {"features": {"snapshot": True}, "revision": 1}, saved,
+        ] * 3
+        yield host
+
+    async def author(agent, message, workspace):
+        query = message["query"]
+        output = Path(json.loads(query.splitlines()[1])["output_pptx"])
+        output.write_bytes(b"candidate")
+        saved.update(status="saved", dirty=False, workingPath=str(output), revision=1)
+        if mode != "generate":
+            if request:
+                assert request in query
+            plan = {"plan_id": "a", "base_artifact_id": "ppt-v0", "edits": [{
+                "edit_id": "1", "target": {"slide": target}, "action": "replace",
+                "instruction": "更新标题", "acceptance_criteria": ["标题已更新"],
+            }]}
+            output.with_name("edit_plan.json").write_text(json.dumps(plan), encoding="utf-8")
+
+    monkeypatch.setattr(backend, "_session", session)
+    monkeypatch.setattr(format_repair, "invoke_with_thought", author)
+    if mode == "generate":
+        candidate = await backend.generate(GenerateRequest(brief, tmp_path, None))
+        assert candidate.modified_slides == [1, 2]
+    else:
+        revision = ReviseRequest(tmp_path, SimpleNamespace(artifact_id="ppt-v0"), review, baseline, None)
+        if error:
+            with pytest.raises(ValueError, match=error):
+                await backend.revise(revision)
+            assert not (review / "edit_plan.json").exists()
+        else:
+            result = await backend.revise(revision)
+            assert result.candidate.modified_slides == [1]
+            assert result.plan.edits[0].target.slide == 1
+    assert baseline.read_bytes() == b"original"
+
+
 def test_native_page_hashes_follow_presentation_order_and_include_media(tmp_path):
     import zipfile
     from jiuwenswarm.server.rsi.relay_ppt_backend import deck_pages

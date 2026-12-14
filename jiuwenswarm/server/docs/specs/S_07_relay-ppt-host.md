@@ -6,7 +6,7 @@
 | 类型 | spec |
 | 编号 / slug | S_07 / relay-ppt-host |
 | 关联模块 | jiuwenswarm/server/rsi |
-| 最近一次修订日期 | 2026-12-11 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | F_09_relay-ppt-host.md |
 
 ## 范围 / 边界
@@ -28,7 +28,9 @@ Relay Web 可以在 `rsi.task.create` 传入已上传的 `reference_asset_ids`�
 
 `ppt.rsi.workbench.get` 的 `reference_ppts` 返回文件 ID、名称、建议用途和已确认用途。现有问卷的 `ppt.rsi.brief.answer` 接收以文件 ID 为键的 `reference_choices`。每份文件必须确认。最多一份提供版式，最多一份可选 `edit_original`，界面禁用其他文件的改稿选项，后端校验唯一性。选中原稿时同一请求提交非空的 `reference_edit_request`。可预填的修改建议必须来自用户指令原文，最终以问卷答案为准。
 
-生成新稿沿用大纲、正文和 `fill-direct` 路径。修改原稿跳过大纲和正文，把任务内归档的上传文件逐字节发布为 V0，再评估并从独立工作副本执行改稿。原稿及后续版本共用已有下载和版本对比。改稿保留原页数和页序，明确限定页码时核对计划和实际改动范围。若未能改稿，保留已登记的 V0，并单独返回 `edit_failure` 显示原因。
+生成新稿沿用大纲、正文和 `fill-direct` 路径。修改原稿跳过大纲和正文，把任务内归档的上传文件逐字节发布为 V0，再评估并从独立工作副本执行改稿。原稿及后续版本共用已有下载和版本对比。若未能改稿，保留已登记的 V0，并单独返回 `edit_failure` 显示原因。
+
+修改原稿时，模型根据问卷确认的完整 `edit_request` 判断应改和应保留的页面，为每条编辑填写从 1 开始的 `target.slide`。适配器校验页码在原稿范围内、页数和页序不变、实际变化的页面均在编辑计划中。计划是否符合自然语言要求由模型判断。详见 [B_14](../bugfix/B_14_relay-ppt-core-compatibility.md)。
 
 ## 修改检查单
 Changes to generation must cover revision, inspection, persisted backend identity, provider resume and frontend rendering. Protocol changes must preserve existing clients. Vendor changes belong to the nested Jiuwen repository, not a copied Relay override.
