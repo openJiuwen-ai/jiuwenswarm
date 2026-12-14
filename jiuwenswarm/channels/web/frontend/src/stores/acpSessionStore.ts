@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { parseConfigBoolean } from '../features/settings/services/settingsContract';
 import { webRequest } from '../services/webClient';
 import type { Session } from '../types';
 
@@ -41,6 +42,7 @@ function saveAcpView(active: boolean): void {
 }
 
 interface AcpSessionState {
+  enabled: boolean;
   /** The sidebar lists ACP sessions instead of the current work mode's projects. */
   active: boolean;
   sessions: Session[];
@@ -51,6 +53,7 @@ interface AcpSessionState {
   loading: boolean;
   error: string | null;
   setActive: (active: boolean) => void;
+  setEnabled: (value: unknown) => void;
   load: (limit?: number) => Promise<void>;
   loadMore: () => Promise<void>;
 }
@@ -58,6 +61,7 @@ interface AcpSessionState {
 let acpSessionsRequestId = 0;
 
 export const useAcpSessionStore = create<AcpSessionState>((set, get) => ({
+  enabled: false,
   active: loadAcpView(),
   sessions: [],
   total: 0,
@@ -69,6 +73,8 @@ export const useAcpSessionStore = create<AcpSessionState>((set, get) => ({
     saveAcpView(active);
     set({ active });
   },
+
+  setEnabled: (value) => set({ enabled: parseConfigBoolean(value) }),
 
   load: async (limit) => {
     const requested = Math.min(

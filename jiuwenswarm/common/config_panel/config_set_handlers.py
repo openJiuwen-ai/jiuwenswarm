@@ -88,6 +88,7 @@ from jiuwenswarm.common.config import (
     update_task_full_duplex_in_config,
     update_team_message_delivery_in_config,
     update_team_organization_ui_in_config,
+    update_acp_session_sidebar_enabled_in_config,
     update_comfyui_workflow_enabled_in_config,
     update_task_asr_in_config,
     update_team_code_todo_reminder_disabled_in_config,
@@ -427,6 +428,7 @@ CONFIG_YAML_KEYS = frozenset({
     "team_message_delivery_enabled",
     "team_organization_ui_enabled",
     "comfyui_workflow_enabled",
+    "acp_session_sidebar_enabled",
     "task_asr_enabled",
     "topic_recommendation_enabled",
     "prompt_suggestion_enabled",
@@ -468,6 +470,7 @@ RECOMMENDATION_UI_CONFIG_KEYS = frozenset({
     "prompt_suggestion_enabled",
 })
 WEB_UI_YAML_KEYS = frozenset({
+    "acp_session_sidebar_enabled",
     "task_full_duplex_enabled",
     "team_organization_ui_enabled",
     "comfyui_workflow_enabled",
@@ -1860,6 +1863,8 @@ def apply_config_payload(
                 update_team_organization_ui_in_config(parsed)
             elif param_key == "comfyui_workflow_enabled":
                 update_comfyui_workflow_enabled_in_config(parsed)
+            elif param_key == "acp_session_sidebar_enabled":
+                update_acp_session_sidebar_enabled_in_config(parsed)
             elif param_key == "task_asr_enabled":
                 update_task_asr_in_config(parsed)
             elif param_key == "topic_recommendation_enabled":
@@ -2107,6 +2112,9 @@ async def config_get_handler(
         payload["comfyui_workflow_enabled"] = (
             "true" if experimental_cfg.get("comfyui_workflow_enabled", False) else "false"
         )
+        payload["acp_session_sidebar_enabled"] = (
+            "true" if parse_config_bool(experimental_cfg.get("acp_session_sidebar_enabled")) else "false"
+        )
         payload["progressive_tool_optimize"] = (
             "true" if raw.get("progressive_tool_optimize", False) else "false"
         )
@@ -2186,6 +2194,7 @@ async def config_get_handler(
         payload.setdefault("team_message_delivery_enabled", "false")
         payload.setdefault("team_organization_ui_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
+        payload.setdefault("acp_session_sidebar_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("task_asr_enabled", "false")
         for key, (_, value_type, default) in {

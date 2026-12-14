@@ -779,6 +779,7 @@ export function ConversationSidebar({
     };
   }, [workModeMenuOpen]);
 
+  const acpEnabled = useAcpSessionStore((s) => s.enabled);
   const acpViewActive = useAcpSessionStore((s) => s.active);
   const acpSessions = useAcpSessionStore((s) => s.sessions);
   const acpSessionTotal = useAcpSessionStore((s) => s.total);
@@ -789,14 +790,15 @@ export function ConversationSidebar({
   const loadAcpSessions = useAcpSessionStore((s) => s.load);
   const loadMoreAcpSessions = useAcpSessionStore((s) => s.loadMore);
   // ACP 视图只在个人版提供：企业版没有模式切换菜单
-  const acpView = !enterprise && acpViewActive;
+  const showAcpEntry = !enterprise && acpEnabled;
+  const acpView = showAcpEntry && acpViewActive;
   // 菜单选中项：ACP 视图不改变 workMode，只替换侧边栏主体
   const selectedMode: WorkMode | 'acp' = acpView ? 'acp' : workMode;
 
   const switchWorkMode = async (nextMode: WorkMode) => {
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
-    if (acpView) setAcpViewActive(false);
+    if (acpViewActive) setAcpViewActive(false);
     if (nextMode === workMode) return;
     await setWorkMode(nextMode);
     onNew();
@@ -804,7 +806,7 @@ export function ConversationSidebar({
 
   const openAcpView = () => {
     setWorkModeMenuOpen(false);
-    if (enterprise || acpView) return;
+    if (!showAcpEntry || acpView) return;
     setAcpViewActive(true);
   };
 
@@ -1347,21 +1349,23 @@ export function ConversationSidebar({
                   </span>
                   {selectedMode === 'design' ? <Check size={16} /> : null}
                 </button>
-                <button
-                  type="button"
-                  className={selectedMode === 'acp' ? 'is-active' : ''}
-                  onClick={openAcpView}
-                  role="menuitemradio"
-                  aria-checked={selectedMode === 'acp'}
-                  data-testid="multi-session-work-mode-menu-acp"
-                >
-                  <Cable size={17} />
-                  <span>
-                    <strong>{t('multiSession.acp.label')}</strong>
-                    <small>{t('multiSession.acp.description')}</small>
-                  </span>
-                  {selectedMode === 'acp' ? <Check size={16} /> : null}
-                </button>
+                {showAcpEntry && (
+                  <button
+                    type="button"
+                    className={selectedMode === 'acp' ? 'is-active' : ''}
+                    onClick={openAcpView}
+                    role="menuitemradio"
+                    aria-checked={selectedMode === 'acp'}
+                    data-testid="multi-session-work-mode-menu-acp"
+                  >
+                    <Cable size={17} />
+                    <span>
+                      <strong>{t('multiSession.acp.label')}</strong>
+                      <small>{t('multiSession.acp.description')}</small>
+                    </span>
+                    {selectedMode === 'acp' ? <Check size={16} /> : null}
+                  </button>
+                )}
               </div>
             ) : null}
             {onToggleCollapse && !hideCollapseButton && (

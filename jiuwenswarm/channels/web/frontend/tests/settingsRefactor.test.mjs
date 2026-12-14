@@ -1203,6 +1203,7 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   assert.deepEqual(
     findSettingDefinitionKeys(parseTsx('src/features/settings/modules/experimental/definition.ts')).sort(),
     [
+      'acp_session_sidebar_enabled',
       'cua_agent_enabled',
       'symphony_evolution_enabled',
       'kv_cache_affinity_enabled',
@@ -1219,6 +1220,7 @@ test('every visible Settings control maps to an exact persistence field or RPC',
   );
   assert.deepEqual([...contractByCategory('experimental')].sort(), [
     'a2ui_enabled',
+    'acp_session_sidebar_enabled',
     'asr_api_base',
     'asr_api_key',
     'asr_model',
