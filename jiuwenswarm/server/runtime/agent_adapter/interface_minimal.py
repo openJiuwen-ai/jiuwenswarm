@@ -348,8 +348,6 @@ class MinimalAdapter:
     async def _session(
         self, request: AgentRequest, inputs: dict[str, Any] | None = None, *, restore_history: bool = True,
     ) -> _MinimalSession:
-        if str(request.channel_id or "").strip().lower() == "web":
-            raise ValueError("normal mode is only available to server evaluation clients")
         sid = _normalize_session_id(request.session_id)
         if not sid:
             raise ValueError("normal requires a session_id")

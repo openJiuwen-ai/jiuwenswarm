@@ -20,11 +20,10 @@ from agent_gateway.common.mode_matrix import (
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import Mode
-from jiuwenswarm.runtime.request import prepare_chat_turn, resolve_runtime_mode
+from jiuwenswarm.runtime.request import resolve_runtime_mode
 from jiuwenswarm.runtime.session_provisioner import (
     RuntimeSessionProvisioner,
     SessionCreateInput,
-    SessionProvisionError,
 )
 from jiuwenswarm.server.agent_ws_server import (
     _apply_resolved_mode_to_request,
@@ -51,15 +50,68 @@ def test_normal_is_an_independent_non_plan_profile(mode, work_mode):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["normal", "minimal"])
-async def test_web_cannot_create_or_run_evaluation_mode(mode):
-    provisioner = RuntimeSessionProvisioner(agent_manager=None, plan_controller=None)
-    with pytest.raises(SessionProvisionError, match="only available to server evaluation clients") as error:
-        await provisioner.prepare_session_create(SessionCreateInput(channel_id="web", mode=mode))
-    assert error.value.code == "BAD_REQUEST"
+async def test_web_can_create_evaluation_mode_sessions(monkeypatch, tmp_path, mode):
+    """Web 通道不再拦截评测模式：normal（含旧名 minimal）可在 web 创建并归一为 normal。"""
+    import json
+    from types import SimpleNamespace
 
-    request = AgentRequest(request_id="web-eval", channel_id="web", params={"mode": mode})
-    with pytest.raises(ValueError, match="only available to server evaluation clients"):
-        await prepare_chat_turn(None, request, "web")
+    from jiuwenswarm.common import utils
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    class _Manager:
+        async def claim_prewarmed_session(self, **kwargs):
+            return SimpleNamespace(
+                session_id="created-session", prewarm_hit=True, prewarm_status="ready",
+            )
+
+        def activate_session_prewarm(self, session_id):
+            return None
+
+        async def release_session_prewarm_claim(self, session_id):
+            return None
+
+    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        RuntimeSessionProvisioner, "_is_prewarm_model_eligible",
+        staticmethod(lambda _model, _selection, _config: True),
+    )
+    provisioner = RuntimeSessionProvisioner(agent_manager=_Manager(), plan_controller=None)
+
+    prepared = await provisioner.prepare_session_create(
+        SessionCreateInput(channel_id="web", create_token="token", mode=mode)
+    )
+
+    assert prepared.result.session_id == "created-session"
+    stored = json.loads(
+        (tmp_path / "created-session" / "metadata.json").read_text(encoding="utf-8")
+    )
+    assert stored["mode"] == "normal"
+
+
+@pytest.mark.asyncio
+async def test_web_can_switch_to_legacy_minimal_session(monkeypatch, tmp_path):
+    """web 恢复存量 minimal 会话不再被拒：存量元数据按 normal 解析。"""
+    import json
+
+    from jiuwenswarm.common import utils
+    from jiuwenswarm.runtime.session_provisioner import SessionSwitchInput
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    session_dir = tmp_path / "legacy-eval"
+    session_dir.mkdir()
+    (session_dir / "metadata.json").write_text(
+        json.dumps({"mode": "minimal", "work_mode": "code"}), encoding="utf-8",
+    )
+    monkeypatch.setattr(utils, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: tmp_path)
+    provisioner = RuntimeSessionProvisioner(agent_manager=None, plan_controller=None)
+
+    prepared = await provisioner.prepare_session_switch(
+        SessionSwitchInput(channel_id="web", target_session_id="legacy-eval")
+    )
+
+    assert prepared.result.mode == "normal"
 
 
 def test_request_preserves_original_mode_when_web_composition_rewrites_it():
