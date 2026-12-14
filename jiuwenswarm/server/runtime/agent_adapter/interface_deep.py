@@ -487,6 +487,35 @@ _INTERRUPT_OUTPUT_ATTACH_RETRY_INTERVAL_SECONDS = 0.05
 # chat.error / execution.error）。S3 契约 §5.2 / §11.1 J12。
 _TURN_TERMINAL_EVENT_TYPES = frozenset({"chat.final", "chat.error", ERROR_EVENT_TYPE})
 
+# ⑨-2 错误终态停流的 turn.complete 排空窗口：TurnFinalizerRail 的钩子帧在
+# 本轮收尾写入，紧跟错误终态帧（毫秒级）；复活续轮的新 chunk 要等下一轮
+# LLM 调用（秒级，含首 token 延迟）。窗口取两者之间——超时即放弃钩子帧，
+# 直接走 abort 关流，锁释放路径（B_17）不受影响。
+_ERROR_TERMINAL_TURN_COMPLETE_DRAIN_SECONDS = 1.0
+
+
+def _is_request_terminal_error_frame(parsed: Any, raw_payload: Any = None) -> bool:
+    """True when a parsed frame is a request-level terminal error that must stop the stream consumer.
+
+    口径与 B_13 error 终态出站守卫一致：``chat.error`` / ``execution.error`` 均为
+    本轮请求级终态（前端 useWebSocket 收到即清 activeRequestIdRef，skill_turbo
+    侧刻意绕开 chat.error 发 plan.finished 也锚定同一契约）。错误帧出站后消费
+    循环不得继续等待 run 自然结束——软停恢复耗尽等路径在错误帧后仍会续跑占锁
+    。子流镜像帧（stream_source_id 非 main）属于子会话的
+    终态而非父轮终态，不在此列；HITL 卡在飞的豁免由调用方按轮次状态判定。
+
+    ``raw_payload`` 是原始 chunk payload：解析层错误分支（build_chat_error_event）
+    不透传 stream_source_id，来源标记只存在于原始 payload 上，豁免判定必须
+    优先查它；parsed 自身的标记作为无原始 payload 时的兜底。
+    """
+    if not isinstance(parsed, dict):
+        return False
+    if parsed.get("event_type") not in ("chat.error", ERROR_EVENT_TYPE):
+        return False
+    if _is_foreign_stream_source(raw_payload) or _is_foreign_stream_source(parsed):
+        return False
+    return True
+
 
 # 协议化恢复信号（agent-core RESUME_SIGNAL，react_agent invoke resume 分支发出）：
 # 显式标记"runner 已进入恢复执行"，消费端据此精确清除 HITL suppress，取代
@@ -17423,6 +17452,7 @@ class JiuWenSwarmDeepAdapter:
         error_text: str | None = None
         interaction_stream = None
         interaction_stream_abort = True
+        error_terminal_stop = False
         first_byte_marked = False
         perf_summary_status = "ok"
         try:
@@ -17656,6 +17686,52 @@ class JiuWenSwarmDeepAdapter:
                             if not first_byte_marked:
                                 first_byte_marked = True
                                 mark_request_first_byte()
+                        # CR-12413-001（#8387 同族）：answer 形态错误帧
+                        # （answer + result_type="error"，事故根因形态）不带
+                        # content 键——只收 content 的旧实现取到空串，静默吞错
+                        # 且流不停，锁泄漏在非流式子场景原样残留。answer 是该
+                        # 分支里唯一能解析出错误终态的类型（llm_output 恒为
+                        # delta），补解析判定与下方 else 分支同口径。
+                        if chunk.type == "answer":
+                            parsed = _parse_stream_chunk(
+                                chunk,
+                                _parent_session_id=session_id,
+                            )
+                            if parsed is not None:
+                                event_type = str(
+                                    parsed.get("event_type") or ""
+                                ).strip()
+                                if event_type in (
+                                    "chat.error",
+                                    "error",
+                                    ERROR_EVENT_TYPE,
+                                ):
+                                    err = (
+                                        parsed.get("error")
+                                        or parsed.get("message")
+                                        or ""
+                                    )
+                                    if err:
+                                        error_text = str(err)
+                                        perf_summary_status = "error"
+                                    if _is_request_terminal_error_frame(
+                                        parsed,
+                                        raw_payload=getattr(
+                                            chunk, "payload", chunk
+                                        ),
+                                    ):
+                                        # ⑨ 非流式同口径：错误终态
+                                        # 帧后停止消费，finally close(abort)
+                                        # 终止错误帧后仍续跑的 run。
+                                        error_terminal_stop = True
+                                        logger.info(
+                                            "[JiuWenSwarmDeepAdapter] error terminal "
+                                            "stops non-stream consumer: "
+                                            "request_id=%s session_id=%s",
+                                            request.request_id,
+                                            session_id,
+                                        )
+                                        break
                     else:
                         # check for error in other typed chunks (e.g. controller_output.task_failed)
                         parsed = _parse_stream_chunk(
@@ -17664,11 +17740,27 @@ class JiuWenSwarmDeepAdapter:
                         )
                         if parsed is not None:
                             event_type = str(parsed.get("event_type") or "").strip()
-                            if event_type in ("chat.error", "error"):
+                            if event_type in ("chat.error", "error", ERROR_EVENT_TYPE):
                                 err = parsed.get("error") or parsed.get("message") or ""
                                 if err:
                                     error_text = str(err)
                                     perf_summary_status = "error"
+                                if _is_request_terminal_error_frame(
+                                    parsed,
+                                    raw_payload=getattr(chunk, "payload", chunk),
+                                ):
+                                    # ⑨ 非流式同口径：错误终态
+                                    # 帧后停止消费，finally close(abort) 终止错误帧后
+                                    # 仍续跑的 run。本路径无 HITL 卡，无暂停豁免；
+                                    # 口径对齐 B_13（execution.error 同为终态）。
+                                    error_terminal_stop = True
+                                    logger.info(
+                                        "[JiuWenSwarmDeepAdapter] error terminal stops "
+                                        "non-stream consumer: request_id=%s session_id=%s",
+                                        request.request_id,
+                                        session_id,
+                                    )
+                                    break
                 else:
                     parsed = _parse_stream_chunk(chunk)
                     if parsed is not None:
@@ -17678,7 +17770,11 @@ class JiuWenSwarmDeepAdapter:
                             if not first_byte_marked:
                                 first_byte_marked = True
                                 mark_request_first_byte()
-            interaction_stream_abort = False
+            # ⑨ 错误终态停流保持 abort=True：finally 的
+            # close(abort_active_round) 负责终止错误帧后仍续跑的 run；
+            # 正常完成才复位。
+            if not error_terminal_stop:
+                interaction_stream_abort = False
         except asyncio.CancelledError:
             perf_summary_status = "cancelled"
             logger.info(
@@ -18823,9 +18919,19 @@ class JiuWenSwarmDeepAdapter:
         _debug_trace_token = None  # reset token for the ContextVar-bound logger
         interaction_stream = None
         interaction_stream_abort = True
+        error_terminal_stop = False
         perf_summary_status = "ok"
         emitted_chat_error = False
         hitl_pending_stream = False
+        # CR-12413-002：ask_user 卡是否仍在等作答。与 hitl_pending_stream
+        # （本轮出过卡，粘性、驱动 invocation_paused 收尾帧）正交：resume
+        # 确认（suppress True→False 跳变）即复位。错误终态停流豁免与 finally
+        # abort 抑制都改用它——resume 后的错误终态帧必须停流终止 run
+        # （#8387 锁泄漏），而卡在飞时 abort 必须抑制。不能用
+        # suppress_stream_after_hitl 判定：卡片 yield 在其置位之前，
+        # GeneratorExit 打在卡片 yield 点时 finally 看到 False → abort 误清
+        # 中断，破坏 HITL 暂停保留。
+        awaiting_hitl_answer = False
         try:
             self._runtime_cron_tool_context.remember_current_binding()
             token_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
@@ -19323,6 +19429,8 @@ class JiuWenSwarmDeepAdapter:
             # chat.invocation_paused 终结帧（而非普通完成帧），避免前端把"等待用户
             # 输入"误判为"任务完成"。镜像 vendor(clowder-ai) 的 _detect_hitl_pause。
             hitl_pending_stream = False
+            # awaiting_hitl_answer 同点初始化（见函数头注释：resume 跳变复位）。
+            awaiting_hitl_answer = False
             # HITL 检测到 ask_user 后，跳过后续所有 chunk（chat.final / chat.delta /
             # chat.reasoning 等），由循环后的 chat.invocation_paused 终结帧收尾。
             # 镜像 enterprise_dev 的 suppress_stream_after_hitl 机制。
@@ -19386,11 +19494,21 @@ class JiuWenSwarmDeepAdapter:
                 # so new SDK frames cannot re-hang the stream.
                 # Only suppress is cleared (resume forwarding); hitl_pending_stream
                 # stays True to drive the chat.invocation_paused end-frame.
+                _suppress_before_clear = suppress_stream_after_hitl
                 suppress_stream_after_hitl, _skip = _apply_hitl_suppress_clear(
                     chunk,
                     suppress_stream_after_hitl=suppress_stream_after_hitl,
                     request_id=rid,
                 )
+                if _suppress_before_clear and not suppress_stream_after_hitl:
+                    # CR-12413-002：suppress True→False 跳变 = resume 已确认
+                    # （协议化信号或首个非噪声 chunk），作答已受理、重放开始。
+                    # awaiting_hitl_answer 就地复位——续跑后的错误终态帧不再
+                    # 享受 HITL 豁免（否则停流被豁免 + finally abort 被同一
+                    # 标记抑制，#8387 锁泄漏在 HITL 续跑路径原样重现）。
+                    # hitl_pending_stream 保持粘性（invocation_paused 收尾帧
+                    # 语义，见上方注释）。
+                    awaiting_hitl_answer = False
                 if _skip:
                     continue
                 # First chunk handed back by the runner: records the time to
@@ -19445,6 +19563,8 @@ class JiuWenSwarmDeepAdapter:
                             continue
                         if _is_ask_user_payload(parsed):
                             hitl_pending_stream = True
+                            # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                            awaiting_hitl_answer = True
                             await self._commit_hitl_pause_before_card(session_id, rid)
                         if accumulated_text:
                             yield AgentResponseChunk(
@@ -19476,6 +19596,23 @@ class JiuWenSwarmDeepAdapter:
                                 payload=_payload,
                                 is_complete=False,
                             )
+                        if _is_request_terminal_error_frame(
+                            parsed,
+                            raw_payload=getattr(chunk, "payload", chunk),
+                        ) and not awaiting_hitl_answer:
+                            # ⑨ 错误终态默认停：错误帧出站即
+                            # 请求级终态，停止消费；finally close(abort_active_round=True)
+                            # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 生命周期锁。
+                            # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                            # resume 确认后复位——续跑后的错误帧不再豁免）；子流
+                            # 镜像帧已在 helper 内排除（父轮未终结）。
+                            error_terminal_stop = True
+                            logger.info(
+                                "[error-terminal-stop] request_id=%s stopped consuming "
+                                "after terminal error frame; round will abort on close",
+                                rid,
+                            )
+                            break
                         if hitl_pending_stream:
                             suppress_stream_after_hitl = True
                             continue
@@ -19665,6 +19802,8 @@ class JiuWenSwarmDeepAdapter:
                                 continue
                             if _is_ask_user_payload(parsed):
                                 hitl_pending_stream = True
+                                # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                                awaiting_hitl_answer = True
                                 await self._commit_hitl_pause_before_card(session_id, rid)
                             if parsed.get("event_type") == "chat.final":
                                 self._stream_content_run_kind = None
@@ -19677,6 +19816,22 @@ class JiuWenSwarmDeepAdapter:
                                     payload=_payload,
                                     is_complete=False,
                                 )
+                            if _is_request_terminal_error_frame(
+                                parsed,
+                                raw_payload=getattr(chunk, "payload", chunk),
+                            ) and not awaiting_hitl_answer:
+                                # ⑨ 错误终态默认停：错误帧出站即
+                                # 请求级终态，停止消费；finally close(abort_active_round=True)
+                                # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                                # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                                # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                                error_terminal_stop = True
+                                logger.info(
+                                    "[error-terminal-stop] request_id=%s stopped consuming "
+                                    "after terminal error frame; round will abort on close",
+                                    rid,
+                                )
+                                break
                             if hitl_pending_stream:
                                 suppress_stream_after_hitl = True
                                 continue
@@ -19709,6 +19864,8 @@ class JiuWenSwarmDeepAdapter:
                             continue
                         if _is_ask_user_payload(parsed):
                             hitl_pending_stream = True
+                            # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                            awaiting_hitl_answer = True
                             await self._commit_hitl_pause_before_card(session_id, rid)
                         if parsed.get("event_type") == "chat.final":
                             self._stream_content_run_kind = None
@@ -19721,6 +19878,22 @@ class JiuWenSwarmDeepAdapter:
                                 payload=_payload,
                                 is_complete=False,
                             )
+                        if _is_request_terminal_error_frame(
+                            parsed,
+                            raw_payload=getattr(chunk, "payload", chunk),
+                        ) and not awaiting_hitl_answer:
+                            # ⑨ 错误终态默认停：错误帧出站即
+                            # 请求级终态，停止消费；finally close(abort_active_round=True)
+                            # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                            # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                            # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                            error_terminal_stop = True
+                            logger.info(
+                                "[error-terminal-stop] request_id=%s stopped consuming "
+                                "after terminal error frame; round will abort on close",
+                                rid,
+                            )
+                            break
                         if hitl_pending_stream:
                             suppress_stream_after_hitl = True
                             continue
@@ -19792,6 +19965,8 @@ class JiuWenSwarmDeepAdapter:
                         continue
                     if _is_ask_user_payload(parsed):
                         hitl_pending_stream = True
+                        # 卡片 yield 前置位（GeneratorExit 安全，见函数头注释）。
+                        awaiting_hitl_answer = True
                         await self._commit_hitl_pause_before_card(session_id, rid)
                     if parsed.get("event_type") == "chat.final":
                         self._stream_content_run_kind = None
@@ -19804,9 +19979,62 @@ class JiuWenSwarmDeepAdapter:
                             payload=_payload,
                             is_complete=False,
                         )
+                    if _is_request_terminal_error_frame(
+                        parsed,
+                        raw_payload=getattr(chunk, "payload", chunk),
+                    ) and not awaiting_hitl_answer:
+                        # ⑨ 错误终态默认停：错误帧出站即
+                        # 请求级终态，停止消费；finally close(abort_active_round=True)
+                        # 终止错误帧后仍续跑的 run，外层随之释放请求级 MCP 锁。
+                        # 豁免：HITL 卡在飞等作答（awaiting_hitl_answer，
+                        # resume 确认后复位）；子流镜像帧已在 helper 内排除。
+                        error_terminal_stop = True
+                        logger.info(
+                            "[error-terminal-stop] request_id=%s stopped consuming "
+                            "after terminal error frame; round will abort on close",
+                            rid,
+                        )
+                        break
                     if hitl_pending_stream:
                         suppress_stream_after_hitl = True
                         continue
+
+            # ⑨-2 错误终态停流不丢回合收尾钩子帧：turn.complete 由
+            # TurnFinalizerRail 在本轮收尾写入，可能紧跟错误帧到达（错误帧
+            # 先于钩子帧的到达顺序）。break 停流后给一个有界排空窗口，只捞
+            # turn.complete（终态已出，由下方流末补发段排在错误终态之后
+            # 出站，维持 S3 §5.2 / J12 的帧序契约）；其余残余帧照旧丢弃。
+            # 窗口无论以何种方式关闭（捞到钩子帧 / 流自然结束 / 超时），
+            # finally 的 abort 关流语义不变——复活续轮的新 chunk 在秒级之后
+            # 才到达，窗口远小于它，锁释放路径（B_17）不受影响。
+            if error_terminal_stop and pending_turn_complete is None:
+                try:
+                    async with asyncio.timeout(
+                        _ERROR_TERMINAL_TURN_COMPLETE_DRAIN_SECONDS
+                    ):
+                        async for drain_chunk in interaction_stream:
+                            drain_parsed = _parse_stream_chunk(
+                                drain_chunk,
+                                _parent_session_id=session_id,
+                            )
+                            if (
+                                isinstance(drain_parsed, dict)
+                                and drain_parsed.get("event_type")
+                                == TURN_COMPLETE_STREAM_TYPE
+                            ):
+                                pending_turn_complete = drain_parsed
+                                logger.info(
+                                    "[error-terminal-stop] request_id=%s caught "
+                                    "turn.complete in drain window",
+                                    rid,
+                                )
+                                break
+                except TimeoutError:
+                    logger.info(
+                        "[error-terminal-stop] request_id=%s turn.complete drain "
+                        "window timed out; residual frames dropped",
+                        rid,
+                    )
 
             if run_failure is not None and not emitted_chat_error:
                 error_type, error_message = run_failure
@@ -19946,7 +20174,12 @@ class JiuWenSwarmDeepAdapter:
                     )
                 else:
                     _debug_logger.end_run(status="ok")
-            interaction_stream_abort = False
+            # ⑨ 错误终态停流保持 abort=True：finally 的
+            # close(abort_active_round=True) 负责终止错误帧出站后仍续跑的 run
+            # （软停恢复耗尽路径 run 不会自然结束）；正常完成才复位。HITL 暂停
+            # 分支在 CancelledError 内自行复位，不受此处影响。
+            if not error_terminal_stop:
+                interaction_stream_abort = False
         except asyncio.CancelledError:
             if hitl_pending_stream:
                 # 调度器读到审批卡后会断开自己的流。这不是用户取消：
@@ -20019,10 +20252,16 @@ class JiuWenSwarmDeepAdapter:
                     # 审批卡已发出后，调度器 aclose 会以 GeneratorExit 收流，
                     # 不一定进 CancelledError 分支。这里必须保留暂停，否则
                     # abort 清掉中断，后面的 checkpoint 还会把落盘盖成“无暂停”。
+                    # CR-12413-002：改用 awaiting_hitl_answer（卡在飞等作答）
+                    # 而非粘性的 hitl_pending_stream——ask_user 作答复跑后
+                    # 中断已消，round 错误终态时 abort 必须放行终止续跑中的
+                    # run（释放会话 MCP 生命周期锁）；GeneratorExit 打在卡片
+                    # yield 点时 suppress 尚未置位，也只有本标志能正确抑制
+                    # abort（卡片 yield 前置位）。
                     abort_active_round = bool(interaction_stream_abort) and not bool(
-                        hitl_pending_stream
+                        awaiting_hitl_answer
                     )
-                    if hitl_pending_stream and interaction_stream_abort:
+                    if awaiting_hitl_answer and interaction_stream_abort:
                         logger.info(
                             "[JiuWenSwarmDeepAdapter] keep tool interrupt on stream close: "
                             "request_id=%s session_id=%s",
