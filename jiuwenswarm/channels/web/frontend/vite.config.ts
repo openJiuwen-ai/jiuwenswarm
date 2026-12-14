@@ -1955,12 +1955,12 @@ function devFileContentApi(): Plugin {
   }
 }
 
-/** Reuse the Python Web handlers for publication reads and system plugin recovery. */
-function devWebUIResources(): Plugin {
+/** Start app_web for the routes delegated by Vite, or reuse the launcher's Web server. */
+function devWebAccess(): Plugin {
   let stop: (() => Promise<void>) | undefined
 
   return {
-    name: 'dev-webui-resources',
+    name: 'dev-web-access',
     apply: 'serve',
     async configureServer(server) {
       const httpServer = server.httpServer
@@ -1979,7 +1979,8 @@ function devWebUIResources(): Plugin {
           throw new Error('WORKSWARM_WEB_ACCESS_PORT must be a port between 1 and 65535')
         }
       } else {
-        const child = spawn('uv', ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.webui_dev'], {
+        const webArgs = ['run', '--no-sync', 'python', '-m', 'jiuwenswarm.channels.web.app_web', '--vite']
+        const child = spawn('uv', webArgs, {
           cwd: path.resolve(__dirname, '../../../..'),
           stdio: ['pipe', 'pipe', 'inherit'],
           windowsHide: true,
@@ -2004,11 +2005,11 @@ function devWebUIResources(): Plugin {
         const output = createInterface({ input: child.stdout })
         try {
           port = await new Promise<number>((resolve, reject) => {
-            const timeout = setTimeout(() => reject(new Error('WebUI resource server startup timed out')), 15000)
+            const timeout = setTimeout(() => reject(new Error('app_web startup timed out')), 15000)
             child.once('error', reject)
             child.once('exit', (code, signal) => {
               exited = true
-              const error = new Error(`WebUI resource server exited (${signal ?? code})`)
+              const error = new Error(`app_web exited (${signal ?? code})`)
               if (!stopping) {
                 child.stdin.end()
                 if (port) server.config.logger.error(error.message)
@@ -2019,7 +2020,7 @@ function devWebUIResources(): Plugin {
               clearTimeout(timeout)
               const boundPort = Number(line)
               if (!/^\d+$/.test(line) || boundPort < 1 || boundPort > 65535) {
-                reject(new Error('Invalid WebUI resource server port'))
+                reject(new Error('Invalid app_web port'))
               } else {
                 resolve(boundPort)
               }
@@ -2078,7 +2079,7 @@ const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
 export default defineConfig({
   // Both Web editions use root URLs; Electron loads relative local assets.
   base: process.env.ELECTRON === 'true' ? './' : '/',
-  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebUIResources()],
+  plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr(), devWebAccess()],
   build: {
     rollupOptions: {
       // 双入口：主应用 + 下载气泡页（Electron 以独立 WebContentsView 悬浮加载）。

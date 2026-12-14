@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+
+const webModule = 'jiuwenswarm.channels.web.app_web';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -51,16 +56,62 @@ async function startVite(t, accessPort) {
   return { root, server, base: `http://127.0.0.1:${port}` };
 }
 
-test('Vite serves WebUI resources and retires its listener on restart and close', async (t) => {
+test('only the Vite-managed app_web can start without dist and it never serves the SPA', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'app-web-vite-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dist = join(root, 'missing-dist');
+  const launch = (...args) => spawn('uv', ['run', '--no-sync', 'python', '-m', webModule, '--dist', dist, ...args], {
+    cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
+    env: {
+      ...process.env,
+      JIUWENSWARM_DATA_DIR: root,
+      JIUWENSWARM_ELECTRON: '',
+      JIUWENSWARM_DESKTOP_TOKEN: '',
+      FRONTEND_PORT: '0',
+    },
+    timeout: 15000,
+    windowsHide: true,
+  });
+  const normal = launch();
+  let error = '';
+  normal.stderr.setEncoding('utf8').on('data', chunk => { error += chunk; });
+  const [code] = await once(normal, 'close');
+  assert.notEqual(code, 0);
+  assert.match(error, /dist directory not found/);
+
+  const managed = launch('--vite');
+  const closed = once(managed, 'close');
+  t.after(async () => {
+    managed.stdin.end();
+    await closed;
+  });
+  const output = createInterface({ input: managed.stdout });
+  const [port] = await once(output, 'line', { signal: AbortSignal.timeout(15000) });
+  const base = 'http://127.0.0.1:' + port;
+  assert.equal((await fetch(base + '/webui/current.json')).status, 200);
+  assert.equal(existsSync(dist), false);
+  mkdirSync(dist);
+  writeFileSync(join(dist, 'index.html'), 'old build');
+  assert.equal((await fetch(base + '/')).status, 404);
+  assert.equal((await fetch(base + '/chat/new')).status, 404);
+  assert.equal((await fetch(base + '/file-api/list-files?dir=agent')).status, 404);
+  assert.equal((await fetch(base + '/desktop-api/office-addins')).status, 404);
+  assert.equal(existsSync(join(root, '.updates/web_process.json')), false);
+});
+
+test('Vite serves WebUI resources through app_web and retires it on restart and close', async (t) => {
   const { root, server, base } = await startVite(t);
   const target = () => server.config.server.proxy['/webui/'].target;
   const first = target();
   assert.equal(new URL(first).hostname, '127.0.0.1');
-  assert.notEqual(new URL(first).port, '5174');
   assert.deepEqual(await (await fetch(base + '/webui/current.json')).json(), { schemaVersion: 1, indexUrl: null });
   assert.deepEqual(await (await fetch(base + '/extension-splash/hint')).json(), {
     candidates: false, appearance: false, webuiCandidates: false,
   });
+  const hint = await fetch(base + '/extension-splash/hint', { method: 'HEAD' });
+  assert.equal(hint.status, 200);
+  assert.match(hint.headers.get('content-type'), /application\/json/);
+  assert.equal((await fetch(base + '/webui/unknown')).status, 404);
   assert.equal((await fetch(first + '/api/config')).status, 404);
   assert.equal((await fetch(first + '/webui/current.json', { method: 'POST' })).status, 405);
   assert.equal((await fetch(first + '/api/config', { method: 'POST' })).status, 405);
@@ -107,6 +158,8 @@ test('Vite uses the Python Web recovery proxy for discovery, preview and same-or
   const url = base + mount;
   assert.equal((await fetch(url + '/endpoint')).status, 503);
   assert.equal((await fetch(url + '/unknown')).status, 404);
+  assert.equal((await fetch(base + '/webui' + mount + '/endpoint')).status, 404);
+  assert.equal((await fetch(base + '/webui' + mount + '/api/restore', { method: 'POST' })).status, 405);
   assert.equal((await fetch(url, { redirect: 'manual' })).status, 308);
 
   const requests = [];
@@ -140,14 +193,16 @@ test('Vite uses the Python Web recovery proxy for discovery, preview and same-or
   ]);
 });
 
-test('an exited resource server returns 503 without contacting a new port owner or broadcasting an HMR error', async (t) => {
+test('an exited app_web returns 503 without contacting a new port owner or broadcasting an HMR error', async (t) => {
   const children = [];
   const spawned = channel('child_process');
   const observe = event => children.push(event.process);
   spawned.subscribe(observe);
   const { server, base } = await startVite(t).finally(() => spawned.unsubscribe(observe));
-  const child = children.find(item => item.spawnargs.includes('jiuwenswarm.channels.web.webui_dev'));
-  assert.ok(child);
+  const processes = children.filter(item => item.spawnargs.includes(webModule));
+  assert.equal(processes.length, 1);
+  const [child] = processes;
+  assert.ok(child.spawnargs.includes('--vite'));
   const oldPort = Number(new URL(server.config.server.proxy['/webui/'].target).port);
   const broadcasts = t.mock.method(server.hot, 'send');
   const closed = once(child, 'close', { signal: AbortSignal.timeout(10000) });
@@ -162,8 +217,9 @@ test('an exited resource server returns 503 without contacting a new port owner 
   replacement.listen(oldPort, '127.0.0.1');
   await once(replacement, 'listening');
   t.after(() => new Promise(resolve => replacement.close(resolve)));
-  for (const path of ['/webui/current.json', '/webui/releases/old/index.json', '/extension-splash/hint',
-    '/system-plugin-recovery/endpoint']) {
+  for (const path of [
+    '/webui/current.json', '/webui/releases/old/index.json', '/extension-splash/hint', '/system-plugin-recovery/endpoint',
+  ]) {
     const response = await fetch(base + path);
     assert.equal(response.status, 503);
     assert.equal(response.headers.get('cache-control'), 'no-store');

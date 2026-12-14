@@ -27,6 +27,7 @@ import ssl
 import sys
 import threading
 import time
+from contextlib import closing
 from dataclasses import asdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -582,6 +583,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     api_target = ""
     ws_target = ""
     ws_disable_compress = False
+    vite_managed = False
     # (projects.json mtime, resolved project_dir list)
     _registered_project_dir_cache: tuple[float, list[Path]] | None = None
 
@@ -1536,6 +1538,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return http_target, ws_target
 
     def _dispatch_enterprise(self) -> bool:
+        if self.vite_managed:
+            # User routing stays with Vite's existing backend proxies.
+            return False
         from jiuwenswarm.enterprise import is_enterprise
 
         if not is_enterprise():
@@ -3437,6 +3442,24 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             "webuiCandidates": webui_splash_candidates(_get_user_workspace_dir()),
         })
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if not self.vite_managed:
+            return True
+        # Keep the internal listener scoped to the routes delegated by Vite.
+        path = urlparse(self.path).path
+        read = self.command in {"GET", "HEAD"}
+        recovery = self._system_plugin_recovery_route(path)
+        if recovery is not None:
+            # A prefixed recovery path must not bypass Vite's loopback check.
+            if path == self._SYSTEM_PLUGIN_RECOVERY_PATH + recovery and (read or self.command == "POST"):
+                return True
+        elif read and (path == SPLASH_HINT_PATH or path.startswith("/webui/")):
+            return True
+        self.send_error(404 if read else 405)
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
@@ -3573,6 +3596,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if self._dispatch_system_plugin_recovery(parsed):
             return
+        if self.vite_managed and parsed.path == SPLASH_HINT_PATH:
+            self._write_splash_hint()
+            return
         if self._is_share_api_route():
             self._handle_share_api_get(parsed)
             return
@@ -3699,6 +3725,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             return self._webui_current_head()
         if req_path.startswith("/webui/releases/"):
             return self._webui_resource_head(parsed.path)
+        if self.vite_managed:
+            self.send_error(404)
+            return None
 
         try:
             rel_path = req_path.lstrip("/") or "index.html"
@@ -3933,6 +3962,23 @@ def create_enterprise_app() -> Any:
     return create_app()
 
 
+def _serve_for_vite(server: ThreadingHTTPServer) -> None:
+    """Report the bound port and retire the listener when Vite closes its pipe."""
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Vite expects a single numeric line regardless of application log settings.
+            record = logging.LogRecord(__name__, logging.INFO, __file__, 0, "%d", (server.server_port,), None)
+            with closing(logging.StreamHandler(sys.stdout)) as handler:
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                handler.emit(record)
+            sys.stdin.buffer.read(1)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main() -> None:
     from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
@@ -3957,6 +4003,7 @@ def main() -> None:
     default_proxy = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{web_port}")
 
     parser = argparse.ArgumentParser(description="Serve JiuwenSwarm frontend static files.")
+    parser.add_argument("--vite", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--host", default=default_host, help="Host to bind.")
     parser.add_argument("--port", type=int, default=default_port, help="Port to bind.")
     parser.add_argument(
@@ -4009,10 +4056,11 @@ def main() -> None:
     args = parser.parse_args()
 
     dist_dir = Path(args.dist).expanduser().resolve()
-    if not dist_dir.exists():
-        raise SystemExit(f"dist directory not found: {dist_dir}")
-    if not dist_dir.is_dir():
-        raise SystemExit(f"dist path is not a directory: {dist_dir}")
+    if not args.vite:
+        if not dist_dir.exists():
+            raise SystemExit(f"dist directory not found: {dist_dir}")
+        if not dist_dir.is_dir():
+            raise SystemExit(f"dist path is not a directory: {dist_dir}")
 
     try:
         proxy_target = args.proxy_target.strip()
@@ -4033,6 +4081,7 @@ def main() -> None:
     class _ConfiguredHandler(_SpaStaticHandler):
         pass
 
+    _ConfiguredHandler.vite_managed = args.vite
     _ConfiguredHandler.api_target = api_target
     _ConfiguredHandler.ws_target = ws_target
     _ConfiguredHandler.ws_disable_compress = args.ws_disable_compress
@@ -4051,6 +4100,11 @@ def main() -> None:
     _ConfiguredHandler.logs_root = logs_root
     _ConfiguredHandler.logger = logger
     handler = partial(_ConfiguredHandler, directory=str(dist_dir))
+
+    if args.vite:
+        # Vite owns the public port. Do not register a desktop listener or an upgrade target.
+        _serve_for_vite(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+        return
 
     def _cleanup_stale_skill_uploads() -> None:
         try:
