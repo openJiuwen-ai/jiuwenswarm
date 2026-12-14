@@ -400,6 +400,7 @@ def test_ptc_v12_dual_channel_history_isolation_and_oversized_output_spill(
     assert "HEAD_MARKER" in rendered
     assert "TAIL_MARKER" in rendered
     assert str(spilled) in rendered
+    assert "Do NOT read and print the whole log verbatim" in rendered
 
     # Activity transformer format_outer_result also respects budget
     tf = PTCActivityTransformer(max_output_bytes=24_576)
@@ -669,3 +670,105 @@ async def test_ptc_rail_before_model_call_emits_valid_context_window_tool_infos(
 
     window = ContextWindow(system_messages=[], context_messages=[], tools=inputs.tools)
     assert [tool.name for tool in window.get_tools()] == names
+
+
+def test_ptc_prompts_enforce_batching_concurrency_session_discovery_and_single_run():
+    """C3/C4/C5/C6/C7: bilingual prompt & run_code contract prevent serial loops, raw dumps, duplicate searches, and parallel run_code."""
+    cards = _sample_tool_cards(optimized_search=False)
+    partition = PTCTypeDeclarationGenerator.partition_tools(cards)
+
+    en_prompt = render_ptc_prompt_section(partition.deferred_cards, language="en")
+    zh_prompt = render_ptc_prompt_section(partition.deferred_cards, language="zh")
+    en_desc = render_run_code_description(partition.high_freq_direct_cards, language="en")
+    zh_desc = render_run_code_description(partition.high_freq_direct_cards, language="zh")
+
+    # C3: Promise.all concurrency batching guidance (cap 8)
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "Promise.all" in text
+    assert "items.slice(i, i + 8)" in en_prompt
+    assert "items.slice(i, i + 8)" in zh_prompt
+
+    # C4: Coarse-grained phases & anti-raw-dump / spill extraction rules
+    assert "single-step REPL" in en_prompt
+    assert "单步 REPL" in zh_prompt
+    assert "ptc_outputs/*.log" in en_prompt
+    assert "ptc_outputs/*.log" in zh_prompt
+
+    # C5: Session-scoped discovery reuse (no mandatory same-script re-search)
+    assert "In the **same script**, first call" not in en_prompt
+    assert "必须在**同一脚本内**先调用" not in zh_prompt
+    assert "without repeating `tool_search`" in en_prompt
+    assert "无需每次重搜" in zh_prompt
+    assert "session-scoped" in en_desc
+    assert "会话级复用" in zh_desc
+
+    # C6: Single run_code per assistant turn + ACTIVE_RUN_EXISTS warning
+    for text in (en_prompt, zh_prompt, en_desc, zh_desc):
+        assert "ACTIVE_RUN_EXISTS" in text
+    assert "one run_code per turn" in build_run_code_input_params(language="en")["properties"]["code"]["description"]
+    assert "每轮仅调用 1 次 run_code" in build_run_code_input_params(language="zh")["properties"]["code"]["description"]
+
+    # C7: Sandbox module ban & no blind repo-root ls in system prompt
+    assert "`import`/`export`" in en_prompt
+    assert "`import`/`export`" in zh_prompt
+    assert "ls -la" in en_prompt
+    assert "ls -la" in zh_prompt
+
+
+@pytest.mark.asyncio
+async def test_active_run_exists_error_guides_single_script_promise_all():
+    """C6: ACTIVE_RUN_EXISTS message explicitly tells the model to batch into one run_code with Promise.all."""
+    from jiuwenswarm.agents.harness.ptc.config import PTCConfig
+    from jiuwenswarm.agents.harness.ptc.manager import (
+        ACTIVE_RUN_EXISTS,
+        PTCExecutionContext,
+        PTCScriptRunManager,
+        ScriptRunStatus,
+    )
+    from jiuwenswarm.agents.harness.ptc.runtime.base import ScriptExecutionOutcome, SessionMetrics
+
+    gate = asyncio.Event()
+
+    class _FakeSession:
+        async def start(self, request, bridge, *, console_sink=None, yield_cb=None):
+            if yield_cb is not None:
+                yield_cb(1)
+            await gate.wait()
+            return ScriptExecutionOutcome(ok=True, metrics=SessionMetrics())
+
+        async def terminate(self, reason: str, *, grace_ms: int = 1000) -> None:
+            gate.set()
+
+        async def close(self) -> None:
+            pass
+
+        def metrics(self) -> SessionMetrics:
+            return SessionMetrics()
+
+    class _FakeRuntime:
+        def create_session(self, **kwargs: Any) -> _FakeSession:
+            return _FakeSession()
+
+    async def _noop(name: str, args: dict[str, Any]) -> Any:
+        return {}
+
+    mgr = PTCScriptRunManager(runtime=_FakeRuntime())  # type: ignore[arg-type]
+    ctx = PTCExecutionContext(
+        session_id="sess-c6",
+        tool_names=("read_file",),
+        all_tools=({"name": "read_file", "category": "filesystem", "description": "read"},),
+        executor=_noop,
+        config=PTCConfig(enabled=True),
+    )
+
+    first = await mgr.start_run("sess-c6", code="await yield_control();", description="first", ctx=ctx)
+    assert first.status == ScriptRunStatus.YIELDED
+
+    second = await mgr.start_run("sess-c6", code="return 2;", description="second", ctx=ctx)
+    assert second.ok is False
+    assert second.error_code == ACTIVE_RUN_EXISTS
+    assert "Emit only ONE run_code call per turn" in second.rendered_text
+    assert "Promise.all" in second.rendered_text
+    assert "wait_code(run_id)" in second.rendered_text
+
+    await mgr.cleanup_session("sess-c6", reason="test_cleanup")

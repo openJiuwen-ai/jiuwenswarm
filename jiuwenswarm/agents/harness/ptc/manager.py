@@ -566,7 +566,9 @@ class PTCScriptRunManager:
                     status=existing.status,
                     rendered_text=(
                         f"[PTC Error: {ACTIVE_RUN_EXISTS}] Session already has an active script "
-                        f"(run_id={existing.run_id}). Call wait_code(run_id) to continue or terminate it."
+                        f"(run_id={existing.run_id}). Emit only ONE run_code call per turn "
+                        "(combine independent work inside one script with Promise.all), or call "
+                        "wait_code(run_id) to continue or terminate the active script."
                     ),
                     error_code=ACTIVE_RUN_EXISTS,
                 )

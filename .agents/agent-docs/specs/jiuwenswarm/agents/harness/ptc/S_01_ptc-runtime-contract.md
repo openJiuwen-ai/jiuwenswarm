@@ -44,7 +44,7 @@ files:
 
 # PTC 模式主进程内嵌 V8 运行时、工具面与双通道历史契约
 
-最近一次修订：2026-12-02（对应设计 `D-20261202-1105-ptc-mode` P0 阶段实施）。
+最近一次修订：2026-12-14（对应设计 `D-20261202-1105-ptc-mode` P0 阶段实施及基准评测暴露的提示词/协议优化）。
 
 ## 1. 模式矩阵与入口闸门
 
@@ -74,8 +74,9 @@ files:
   - 系统提示词段 `ptc_programmatic_tools` 优先级固定为 `74`（`SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS`），显式移除冲突的 `progressive_tool_rules` 与 `tool_retrieval` 提示段。
   - 外层工具严格四分法：仅保留 `run_code`、`wait_code` 以及 A 类直调例外（`ask_user`、`send_file_to_user`、Subagent 工具组、多模态工具组），全部业务/发现工具对模型外层隐藏。
   - `run_code` 工具描述内联锁定 11 个高频 `DIRECT` 工具（`bash`、`todo_write`、`fetch_webpage`、`read_file`、`write_file`、`edit_file`、`grep`、`glob`、`skill_tool`、`tool_search`、`tool_call`）的实时 TypeScript 声明；含连字符字段（如 `grep` 的 `"-B"`、`"-i"`）必须带双引号；`tool_search` 签名以当前实际注册卡片为单一真源自动生成。
-  - 原本标记为 `DIRECT` 但不在锁定 11 项内的非例外工具（C 类）在 PTC 实例上规范化为 `DEFERRED`，只能经由 `tools.tool_search` 发现与 `tools.tool_call` 调用。
-- `PTCScriptRunManager` 约束每会话单活跃脚本（冲突返回 `ACTIVE_RUN_EXISTS`），`wait_code` 查无运行返回 `RUN_NOT_FOUND`；使用 `PausableDeadlineTimer` 支持外部审批期间暂停/恢复计时，外层 `run_code`/`wait_code` 统一返回增量 `console` 输出。
+  - 原本标记为 `DIRECT` 但不在锁定 11 项内的非例外工具（C 类）在 PTC 实例上规范化为 `DEFERRED`，只能经由 `tools.tool_search` 发现与 `tools.tool_call` 调用；发现授权遵循底层 `ProgressiveToolRail` 的会话级持久化语义（同一会话首次发现后可在同脚本或后续脚本复用，无需每次重搜，目录更新/移除时重新校验）。
+  - 系统提示段与 `run_code` 工具描述采用中英文双语同步约束：每轮仅发 1 次 `run_code`、独立多目标 I/O 使用 `Promise.all` 分批并发（上限 8）、粗粒度单脚本完成完整阶段、禁止在 JS 内 `console.log` 原始大包/整包 Schema、显式声明无 Node `import`/`fs` 沙箱边界及不盲扫无关根目录。
+- `PTCScriptRunManager` 约束每会话单活跃脚本（冲突返回 `ACTIVE_RUN_EXISTS` 并提示单轮仅发 1 次 `run_code` / 合并为 `Promise.all` 或改调 `wait_code`），`wait_code` 查无运行返回 `RUN_NOT_FOUND`；使用 `PausableDeadlineTimer` 支持外部审批期间暂停/恢复计时，外层 `run_code`/`wait_code` 统一返回增量 `console` 输出。
 - `PTCSubCallBridge` 限制单脚本最大并行子调用并发度为 `8`（`asyncio.Semaphore(8)`），且禁止 `tools.tool_call` 重入调用 `run_code` / `wait_code` / A 类直调例外。P0 阶段子调用触发 `ASK` / `ToolInterruptException` 时 fail-closed，返回 `APPROVAL_REQUIRED_UNSUPPORTED` 并保留 P2 `PermissionFutureHolder` 扩展点。
 - `PTCRail.after_invoke` 必须在会话轮次结束/取消时强制终止活跃脚本、销毁 Isolate 并通过 shell cleanup hook 回收关联资源。
 
@@ -86,4 +87,4 @@ files:
   1. `jiuwenswarm/server/runtime/session/session_history.py::_has_persistable_assistant_payload` 允许携带 dict `ptc_activity` 的 `chat.ptc_activity` 落盘，拒绝空壳事件。
   2. `jiuwenswarm/server/wire_truncate.py::_HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES` 包含 `chat.ptc_activity`，保障前端刷新可还原活动轨迹。
   3. `jiuwenswarm/server/runtime/session/query_messages.py::_NON_MESSAGES` 包含 `chat.ptc_activity`，且 `jiuwenswarm/agents/harness/common/session_ops_service.py::_build_context_messages_from_history` 冷恢复不注入 `chat.ptc_activity`，保证子调用细节零污染主对话 LLM 上下文。
-- 外层 `run_code` / `wait_code` 输出超过 `24 KB`（`24576` 字节）时自动落盘至 `<sessions_dir>/<session_id>/ptc_outputs/<run_id>.log`，外层结果仅返回头尾预览与落盘路径指引。
+- 外层 `run_code` / `wait_code` 输出超过 `24 KB`（`24576` 字节）时自动落盘至 `<sessions_dir>/<session_id>/ptc_outputs/<run_id>.log`，外层结果仅返回头尾预览、落盘路径指引及防整文件原样回读提示（引导模型在脚本内只提取所需字段/命中行）。

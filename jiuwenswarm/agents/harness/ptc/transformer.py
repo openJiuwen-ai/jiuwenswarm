@@ -98,7 +98,11 @@ def apply_outer_output_budget(
     head = _truncate_utf8_prefix(raw, head_budget)
     tail = _truncate_utf8_suffix(raw, tail_budget)
     path_hint = str(spilled_path) if spilled_path is not None else "<unavailable>"
-    marker = f"\n... [truncated {omitted} bytes; full output saved to {path_hint}] ...\n"
+    marker = (
+        f"\n... [truncated {omitted} bytes; full output saved to {path_hint}. "
+        "Do NOT read and print the whole log verbatim; inspect it inside a script "
+        "and extract only needed fields or matched lines.] ...\n"
+    )
     return f"{head}{marker}{tail}", True, spilled_path
 
 
