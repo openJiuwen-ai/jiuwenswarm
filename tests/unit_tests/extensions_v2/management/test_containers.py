@@ -16,6 +16,7 @@ from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.events import Event
 from openjiuwen.core.extension import ExtensionFailure
 from openjiuwen.core.extension.bundle import bundle_version_dir
+from openjiuwen.core.extension.conflicts import ConflictDiagnostics
 
 from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -29,7 +30,7 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionInstallState,
 )
 
-from .support import METADATA_EXTENSION, archive_package, make_bus
+from .support import METADATA_EXTENSION, archive_package, make_bus, wait_for_state
 
 
 def _request(method: ReqMethod, params: Any) -> AgentRequest:
@@ -127,6 +128,281 @@ async def _manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Extension
     examples.mkdir()
     monkeypatch.setattr(adapter_module, "resolve_examples_dir", lambda: examples)
     return manager
+
+
+@pytest.mark.asyncio
+async def test_enabling_bundle_detects_gateway_member_conflict(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _build_bundle(tmp_path / "source")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    await containers.install_sources(manager, store, [source], origin="user")
+    await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle", "2.0.0"),
+                                            "set_enabled", enable=False)
+    installed = bundle_version_dir(manager.install_dir, "demo.bundle", "2.0.0")
+    member = installed / "plugins" / "demo.top" / "manifest.json"
+    document = json.loads(member.read_text(encoding="utf-8"))
+    document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+    member.write_text(json.dumps(document), encoding="utf-8")
+
+    result = await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle", "2.0.0"),
+                                                      "set_enabled", enable=True)
+
+    assert result["pending_conflict"]
+    issue = (await manager.conflict_snapshot())[0]
+    assert issue["options"] == ["demo.top"]
+    assert issue["domain"] == "gateway"
+    assert issue["bundles"]["demo.top"] == {
+        "id": "demo.bundle", "version": "2.0.0", "name": "Demo bundle", "staged": False,
+    }
+    await manager.resolve_conflict(issue["id"], "demo.top")
+    assert json.loads(member.read_text(encoding="utf-8"))["enable"] is False
+    assert {item.package_id for item in manager.active_packages()} == {"demo.base"}
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_bundle_while_enabling_removes_original_copy(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [("demo.problem", None)])
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    await containers.install_sources(manager, store, [source], origin="user")
+    await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle", "1.0.0"),
+                                            "set_enabled", enable=False)
+    installed = bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0")
+    member = installed / "plugins" / "demo.problem" / "manifest.json"
+    document = json.loads(member.read_text(encoding="utf-8"))
+    document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+    member.write_text(json.dumps(document), encoding="utf-8")
+    result = await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle", "1.0.0"),
+                                                      "set_enabled", enable=True)
+    assert result["pending_conflict"]
+    issue = (await manager.conflict_snapshot())[0]
+
+    response = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+        {"issue_id": issue["id"], "package_id": "demo.problem", "enable": False,
+         "conflict_action": "uninstall"},
+    ))
+
+    assert response.ok
+    assert not installed.exists()
+    assert store.get_bundle("demo.bundle", "1.0.0") is None
+    assert ConflictDiagnostics(manager.report_path).candidates("agentserver") == ()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_enabling_bundle_stages_conflict_and_keeps_only_selected_member_disabled(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [
+        ("demo.problem", None), ("demo.other", None),
+    ])
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    assert (await containers.install_sources(manager, store, [source], origin="user"))[0].overall_status == "enabled"
+    record = store.get_bundle("demo.bundle", "1.0.0")
+    await containers.apply_container_action(manager, store, record, "set_enabled", enable=False)
+    member = bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0") / "plugins" / "demo.problem"
+    document = json.loads((member / "manifest.json").read_text(encoding="utf-8"))
+    document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+    (member / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = await containers.apply_container_action(manager, store, store.get_bundle("demo.bundle", "1.0.0"),
+                                                      "set_enabled", enable=True)
+    assert result["pending_conflict"] is True
+    issue = (await manager.conflict_snapshot())[0]
+    assert issue["options"] == ["demo.problem"]
+    assert json.loads((member / "manifest.json").read_text(encoding="utf-8"))["enable"] is False
+    await manager.resolve_conflict(issue["id"], "demo.problem")
+    assert {item.package_id for item in manager.active_packages()} == {"demo.other"}
+    record = store.get_bundle("demo.bundle", "1.0.0")
+    assert record.status == "partial"
+    assert containers.bundle_overall_status(record, store) == "partial"
+    assert json.loads((member / "manifest.json").read_text(encoding="utf-8"))["enable"] is False
+    assert ConflictDiagnostics(manager.report_path).candidates("agentserver") == ()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_bundle_replay_restores_disabled_flags_on_failure_or_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        candidate = _build_bundle_with_members(tmp_path / "source", "1.0.0", [
+            ("demo.base", None), ("demo.other", None),
+        ])
+        store = ExtensionInstallState.for_install_dir(manager.install_dir)
+        await containers.install_sources(manager, store, [candidate], origin="user")
+        record = store.get_bundle("demo.bundle", "1.0.0")
+        await containers.apply_container_action(manager, store, record, "set_enabled", enable=False)
+        installed = bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0")
+
+        def enabled_flags() -> list[bool]:
+            manifests = sorted((installed / "plugins").glob("*/manifest.json"))
+            return [json.loads(path.read_text(encoding="utf-8"))["enable"] for path in manifests]
+
+        async def interrupt(*args, **kwargs):
+            assert enabled_flags() == [True, True]
+            if interrupted:
+                raise asyncio.CancelledError()
+            return containers.ContainerOutcome("demo.bundle", "1.0.0", "bundle", [], [], "failed")
+
+        assert enabled_flags() == [False, False]
+        monkeypatch.setattr(containers, "_install_bundle", interrupt)
+        with pytest.raises(asyncio.CancelledError if interrupted else ValueError):
+            await containers.resume_bundle_enable(manager, store, candidate)
+        assert enabled_flags() == [False, False]
+        assert not manager.active_packages()
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_installed_bundle_conflict_removes_whole_bundle(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    await manager.load_installed()
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [
+        ("demo.problem", None), ("demo.other", None),
+    ])
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    outcomes = await containers.install_sources(manager, store, [source], origin="user")
+    assert outcomes[0].overall_status == "enabled"
+    member = bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0") / "plugins" / "demo.problem"
+    document = json.loads((member / "manifest.json").read_text(encoding="utf-8"))
+    document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+    (member / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
+    issue = (await manager.conflict_snapshot())[0]
+    assert issue["bundles"]["demo.problem"] == {
+        "id": "demo.bundle", "version": "1.0.0", "name": "Demo bundle", "staged": False,
+    }
+
+    result = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+        {"issue_id": issue["id"], "package_id": "demo.problem", "enable": False,
+         "conflict_action": "uninstall"},
+    ))
+
+    assert result.ok
+    assert store.get_bundle("demo.bundle", "1.0.0") is None
+    assert not bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0").exists()
+    assert not manager.active_packages()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_conflict_keeps_bundle_when_member_is_in_use(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    await manager.load_installed()
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [("demo.base", None)])
+    await containers.install_sources(manager, store, [source], origin="user")
+    dependent = _write_member(tmp_path / "other", "demo.other", "agentserver", [("demo.base", ">=1.0.0")])
+    await containers.install_sources(manager, store, [dependent], origin="user")
+    root = bundle_version_dir(manager.install_dir, "demo.bundle", "1.0.0")
+    member = root / "plugins" / "demo.base" / "manifest.json"
+    document = json.loads(member.read_text(encoding="utf-8"))
+    document["requires"] = {"packages": [{"id": "missing", "version": ">=1.0.0"}]}
+    member.write_text(json.dumps(document), encoding="utf-8")
+    issue = (await manager.conflict_snapshot())[0]
+
+    with pytest.raises(ValueError, match="未能卸载组合包"):
+        await manager.resolve_conflict(issue["id"], "demo.base", action="uninstall")
+
+    assert root.is_dir()
+    assert store.get_bundle("demo.bundle", "1.0.0").active
+    assert {item.package_id for item in manager.active_packages()} == {"demo.base", "demo.other"}
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bundle_container_requirement_is_checked_before_staging_members(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [
+        ("demo.problem", [("demo.missing", ">=1.0.0")]),
+    ])
+    manifest = source / "manifest.json"
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document["requires"] = {"host": ">=9999.0.0"}
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+
+    with pytest.raises(ExtensionFailure) as error:
+        await containers.install_sources(manager, store, [source], origin="user")
+
+    assert error.value.status == StatusCode.EXTENSION_HOST_VERSION_TOO_LOW
+    assert ConflictDiagnostics(manager.report_path).candidates("agentserver") == ()
+    assert not await manager.conflict_snapshot()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_conflicting_staged_bundle_discards_whole_candidate(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _build_bundle_with_members(tmp_path / "source", "1.0.0", [
+        ("demo.problem", [("demo.missing", ">=1.0.0")]), ("demo.other", None),
+    ])
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    outcomes = await containers.install_sources(manager, store, [source], origin="user")
+    assert outcomes[0].conflict_pending
+    operation_id = outcomes[0].conflict_operation_id
+    assert operation_id
+    issue = (await manager.conflict_snapshot())[0]
+    assert issue["bundles"]["demo.problem"] == {
+        "id": "demo.bundle", "version": "1.0.0", "name": "Demo bundle", "staged": True,
+    }
+
+    result = await PackageManagementAdapter().handle(_request(
+        ReqMethod.EXTENSIONS_V2_SET_ENABLED,
+        {"issue_id": issue["id"], "package_id": "demo.problem", "enable": False,
+         "conflict_action": "uninstall"},
+    ))
+
+    assert result.ok
+    assert ConflictDiagnostics(manager.report_path).candidates("agentserver") == ()
+    assert operation_id in manager.cancelled_conflict_operations()
+    assert store.get_bundle("demo.bundle") is None
+    assert source.is_dir()
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_invalid_domain_with_missing_dependency_is_not_staged(tmp_path, monkeypatch):
+    manager = await _manager(tmp_path, monkeypatch)
+    source = _write_member(tmp_path / "source", "demo.invalid", "unknown", requires=[("missing", ">=1.0.0")])
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    with pytest.raises(ExtensionFailure):
+        await containers.install_sources(manager, store, [source], origin="user")
+    assert ConflictDiagnostics(manager.report_path).candidates("agentserver") == ()
+    assert await manager.conflict_snapshot() == []
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_paused_startup_does_not_mark_existing_bundle_members_failed(tmp_path, monkeypatch):
+    from openjiuwen.core.extension import PackageManager
+    from openjiuwen.core.extension.manifest import load_manifest
+
+    manager = await _manager(tmp_path, monkeypatch)
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    await containers.install_sources(
+        manager, store, [_build_bundle_with_members(tmp_path / "bundle", "1.0.0", [("demo.base", None)])],
+        origin="user",
+    )
+    await manager.shutdown()
+    broken = _write_member(tmp_path / "broken", "demo.broken", "agentserver", requires=[("missing", ">=1.0.0")])
+    PackageManager(manager.install_dir).copy_into_store(broken, load_manifest(broken))
+    restarted = ExtensionManager(manager.install_dir, report_path=tmp_path / "report.yaml")
+    await restarted.init(make_bus())
+    containers.register_active_managed_roots(restarted)
+    await restarted.load_installed()
+
+    await containers.recover_containers(restarted)
+
+    assert restarted.startup_pending
+    assert store.get_bundle_member("demo.bundle", "1.0.0", "demo.base").status == "active"
+    assert restarted.active_packages() == ()
+    await restarted.shutdown()
 
 
 def _member(store: ExtensionInstallState, bundle_id: str, bundle_version: str, package_id: str):
@@ -431,7 +707,7 @@ async def test_local_failure_does_not_mark_the_other_domain_member_failed(
 
 
 @pytest.mark.asyncio
-async def test_single_package_batch_rejects_a_cross_domain_cycle(
+async def test_single_package_batch_stages_a_cross_domain_cycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = await _manager(tmp_path, monkeypatch)
@@ -443,13 +719,15 @@ async def test_single_package_batch_rejects_a_cross_domain_cycle(
         tmp_path / "source-b", "demo.b", "gateway", requires=[("demo.a", ">=1.0.0")],
     )
 
-    with pytest.raises(ExtensionFailure):
-        await containers.install_sources(manager, store, [first, second], origin="user")
+    outcomes = await containers.install_sources(manager, store, [first, second], origin="user")
 
+    assert all(outcome.conflict_pending for outcome in outcomes)
     assert store.get("demo.a") is None
     assert store.get("demo.b") is None
     assert not (manager.install_dir / "demo.a").exists()
     assert not (manager.install_dir / "demo.b").exists()
+    issue = (await manager.conflict_snapshot())[0]
+    assert set(issue["options"]) == {"demo.a", "demo.b"}
 
 
 @pytest.mark.asyncio
@@ -466,13 +744,13 @@ async def test_notify_ui_reaches_the_webui_runtime(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         assembly, "get_webui_runtime", lambda: SimpleNamespace(notify_packages_changed=notify),
     )
-    await containers._notify_ui(["demo.base"])  # noqa: SLF001 - helper under test
+    await containers.notify_ui(["demo.base"])
 
     assert calls == [["demo.base"]]
 
 
 @pytest.mark.asyncio
-async def test_bundle_rejects_a_dependency_cycle_before_copying(
+async def test_bundle_cycle_stays_outside_the_install_store_until_resolved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manager = await _manager(tmp_path, monkeypatch)
@@ -494,12 +772,17 @@ async def test_bundle_rejects_a_dependency_cycle_before_copying(
     _write_member(root / "plugins/a", "demo.a", "agentserver", requires=[("demo.b", ">=1.0.0")])
     _write_member(root / "plugins/b", "demo.b", "agentserver", requires=[("demo.a", ">=1.0.0")])
 
-    with pytest.raises(ExtensionFailure):
-        await containers.install_sources(manager, store, [root], origin="user")
+    outcomes = await containers.install_sources(manager, store, [root], origin="user")
 
+    assert outcomes[0].conflict_pending
     assert store.get_bundle("demo.bundle") is None
     assert not bundle_version_dir(manager.install_dir, "demo.bundle", "2.0.0").exists()
     assert (await manager.query()).active == ()
+    first_issue = (await manager.conflict_snapshot())[0]
+    next_issue = await manager.resolve_conflict(first_issue["id"], "demo.a")
+    assert next_issue["conflicts"][0]["options"] == ["demo.b"]
+    await manager.resolve_conflict(next_issue["conflicts"][0]["id"], "demo.b")
+    assert store.get_bundle("demo.bundle") is not None
 
 
 @pytest.mark.asyncio
@@ -1122,16 +1405,27 @@ async def test_pending_standalone_newer_version_takes_over_a_bundle_member(
             tmp_path / "standalone", "demo.base", "agentserver",
             requires=[("demo.dep", ">=1.0.0")], version="1.0.1",
         )
-        await containers.install_sources(manager, store, [standalone], origin="user")
-        assert store.get("demo.base", "1.0.1").status == "pending"
-        retry = containers._RETRY_TASKS["single:demo.base@1.0.1"]
+        pending = await containers.install_sources(manager, store, [standalone], origin="user")
+        assert pending[0].conflict_pending
+        assert store.get("demo.base", "1.0.1") is None
+        assert (await manager.conflict_snapshot())[0]["id"]
 
-        await containers.install_sources(
+        dep_pending = await containers.install_sources(
             manager, store, [_write_member(tmp_path / "dep", "demo.dep", "agentserver")], origin="user",
         )
-        # A new active claim precedes the old member's final projection. Await
-        # the whole retry, including that write, rather than an intermediate state.
-        await asyncio.wait_for(asyncio.shield(retry), timeout=6.0)
+        assert dep_pending[0].conflict_pending
+        assert pending[0].conflict_operation_id and dep_pending[0].conflict_operation_id
+        assert pending[0].conflict_operation_id != dep_pending[0].conflict_operation_id
+        diagnostics = ConflictDiagnostics(manager.report_path)
+
+        def standalone_active() -> bool:
+            claim = store.active_instance("demo.base")
+            if claim is None or claim.kind != "standalone" or claim.version != "1.0.1":
+                return False
+            return store.get("demo.dep") is not None and not diagnostics.candidates("agentserver")
+
+        await wait_for_state(standalone_active, "demo.dep to install and demo.base@1.0.1 to take over")
+        assert store.get("demo.dep") is not None
         claim = store.active_instance("demo.base")
         assert claim is not None and claim.kind == "standalone" and claim.version == "1.0.1"
         member = _member(store, "demo.bundle", "1.0.0", "demo.base")
@@ -1194,21 +1488,32 @@ async def test_gateway_standalone_waiting_dependency_stays_pending(
 ) -> None:
     manager = await _manager(tmp_path, monkeypatch)
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
-    gateway = _write_member(
-        tmp_path / "gateway", "demo.gw", "gateway", requires=[("demo.dep", ">=1.0.0")],
-    )
-    await containers.install_sources(manager, store, [gateway], origin="user", timeout=5)
-    assert store.get("demo.gw").status == "pending"
+    try:
+        gateway = _write_member(
+            tmp_path / "gateway", "demo.gw", "gateway", requires=[("demo.dep", ">=1.0.0")],
+        )
+        pending = await containers.install_sources(manager, store, [gateway], origin="user", timeout=5)
+        assert pending[0].conflict_pending
+        assert store.get("demo.gw") is None
 
-    await containers.install_sources(
-        manager, store, [_write_member(tmp_path / "dep", "demo.dep", "agentserver")], origin="user",
-    )
-    await asyncio.sleep(1.0)
+        await containers.install_sources(
+            manager, store, [_write_member(tmp_path / "dep", "demo.dep", "agentserver")], origin="user",
+        )
+        diagnostics = ConflictDiagnostics(manager.report_path)
 
-    record = store.get("demo.gw")
-    assert record is not None and record.status == "pending"
-    claim = store.active_instance("demo.gw")
-    assert claim is not None and claim.kind == "standalone" and claim.version == "1.0.0"
+        def gateway_registered() -> bool:
+            record = store.get("demo.gw", "1.0.0")
+            if record is None or record.status != "pending":
+                return False
+            return store.active_instance("demo.gw") is not None and not diagnostics.candidates("agentserver")
+
+        await wait_for_state(gateway_registered, "demo.gw@1.0.0 to be registered as pending for Gateway")
+        record = store.get("demo.gw", "1.0.0")
+        assert record is not None and record.status == "pending"
+        claim = store.active_instance("demo.gw")
+        assert claim is not None and claim.kind == "standalone" and claim.version == "1.0.0"
+    finally:
+        await manager.shutdown()
 
 
 async def _answer_gateway_package(
@@ -1393,10 +1698,10 @@ async def test_batch_rejects_a_cycle_across_two_bundles(
         document["package"]["id"] = bundle_id
         (root / "manifest.json").write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises(ExtensionFailure) as error:
-        await containers.install_sources(manager, store, [first, second], origin="user")
+    pending = await containers.install_sources(manager, store, [first, second], origin="user")
 
-    assert error.value.status is StatusCode.EXTENSION_DEPENDENCY_CYCLE
+    assert all(item.conflict_pending for item in pending)
+    assert (await manager.conflict_snapshot())[0]["id"]
     assert not bundle_version_dir(manager.install_dir, "demo.one.bundle", "1.0.0").exists()
 
 
@@ -1461,11 +1766,25 @@ async def _answer_gateway_member(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("miss_first_read", [False, True])
 async def test_require_all_members_succeeds_after_the_gateway_loads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, miss_first_read: bool,
 ) -> None:
     manager = await _manager(tmp_path, monkeypatch)
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    read_member = store.get_bundle_member
+    missed = False
+
+    def read_during_replace(bundle_id: str, version: str, package_id: str):
+        nonlocal missed
+        member = read_member(bundle_id, version, package_id)
+        simulate_miss = miss_first_read and not missed and package_id == "demo.top"
+        if simulate_miss and member is not None and member.enabled:
+            missed = True
+            return None
+        return member
+
+    monkeypatch.setattr(store, "get_bundle_member", read_during_replace)
     answer = asyncio.create_task(_answer_gateway_member(store, "demo.top"))
 
     outcomes = await containers.install_sources(
@@ -1474,6 +1793,7 @@ async def test_require_all_members_succeeds_after_the_gateway_loads(
     )
     await answer
 
+    assert missed is miss_first_read
     assert outcomes[0].overall_status == "enabled"
     assert _member(store, "demo.bundle", "2.0.0", "demo.base").active is True
     assert _member(store, "demo.bundle", "2.0.0", "demo.top").active is True

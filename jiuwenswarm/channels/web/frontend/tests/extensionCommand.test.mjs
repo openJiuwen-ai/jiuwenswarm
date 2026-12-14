@@ -103,10 +103,10 @@ for (const language of ['zh', 'en']) {
       }],
     });
     const output = await runExtensionCommand(
-      `install "${windowsPath}"`, 'session-1', stub.request, translate(language),
+      `install "${windowsPath}"`, 'session-1', stub.request, translate(language), language,
     );
     assert.deepEqual(stub.calls, [[
-      'extensions.v2.install', { session_id: 'session-1', paths: [windowsPath] }, { timeoutMs: 330000 },
+      'extensions.v2.install', { session_id: 'session-1', paths: [windowsPath], locale: language }, { timeoutMs: 330000 },
     ]]);
     assert.ok(output.includes(installedPath));
     assert.match(output, /package_id[：:]\s*demo.pkg/);
@@ -130,6 +130,23 @@ test('missing or mismatched installation metadata is never used to invent a path
     assert.ok(!output.includes('/extension reload'));
   }
 });
+
+for (const [language, message] of [
+  ['zh', '请先处理启动时发现的插件冲突，再安装新插件。'],
+  ['en', 'Resolve the startup plugin conflicts before installing another plugin.'],
+]) {
+  test(`install preserves startup rejection and explains pending conflicts (${language})`, async () => {
+    const rejected = await runExtensionCommand('install /opt/demo.zip', 'session', async (_method, params) => {
+      assert.equal(params.locale, language);
+      throw new Error(message);
+    }, translate(language), language);
+    assert.ok(rejected.includes(message));
+    const pending = await runExtensionCommand('install /opt/demo.zip', 'session', async () => ({
+      reports: [], pending_conflict: true,
+    }), translate(language), language);
+    assert.equal(pending, translate(language)('extensionCommand.conflictPending'));
+  });
+}
 
 test('query supports all packages and one package, with active and inactive directories', async () => {
   const state = {
@@ -322,7 +339,7 @@ for (const [args, method, params] of [
   ['', null, null],
   ['query', 'extensions.v2.query', {}],
   ['query demo.pkg', 'extensions.v2.query', { package_id: 'demo.pkg' }],
-  ['install /opt/demo.zip', 'extensions.v2.install', { paths: ['/opt/demo.zip'] }],
+  ['install /opt/demo.zip', 'extensions.v2.install', { paths: ['/opt/demo.zip'], locale: 'en' }],
   ['uninstall demo.pkg', 'extensions.v2.uninstall', { package_id: 'demo.pkg' }],
   ['reload demo.pkg', 'extensions.v2.reload', { package_id: 'demo.pkg' }],
 ]) {

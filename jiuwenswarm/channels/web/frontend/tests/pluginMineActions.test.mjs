@@ -611,7 +611,11 @@ test('system plugin marketplace installs directly when no plugin is enabled', as
   });
 });
 
-for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [null, 'agent-plugin.zip']]) {
+for (const [preview, filename, shouldWarn] of [
+  [{ packageId: 'target-plugin', enabled: true }, 'system-plugin.zip', true],
+  [{ packageId: 'target-plugin', enabled: false }, 'disabled-system-plugin.zip', false],
+  [null, 'agent-plugin.zip', false],
+]) {
   test(`ZIP upload checks for enabled system plugins (${filename})`, async () => {
     await i18next.changeLanguage('zh');
     resetState();
@@ -623,7 +627,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
     const inspected = [];
     globalThis.systemPluginActionApi.inspectImportPath = async filePath => {
       inspected.push(filePath);
-      return packageId;
+      return preview;
     };
     const catalog = globalThis.systemPluginActionApi.catalog;
     const catalogCalls = [];
@@ -643,7 +647,7 @@ for (const [packageId, filename] of [['target-plugin', 'system-plugin.zip'], [nu
       await act(async () => confirm.click());
       assert.deepEqual(inspected, [path]);
 
-      if (packageId === null) {
+      if (!shouldWarn) {
         assert.equal(getWarning(), null);
         assert.deepEqual(catalogCalls, []);
       } else {
@@ -960,6 +964,25 @@ test('system plugin uninstall keeps the active version when the chosen fallback 
       host.querySelector('[data-testid="connector-market-system-plugin-detail-error"]')?.textContent,
       'switch denied',
     );
+  });
+});
+
+test('system plugin detail releases a pending conflict switch without reloading the unchanged detail', async () => {
+  await i18next.changeLanguage('zh');
+  resetState();
+  const state = globalThis.systemPluginActionState;
+  state.detailCache['target-asset'] = { ...activeHandoverDetail(), active: false, enabled: false };
+  let loads = 0;
+  state.loadDetail = async () => { loads += 1; return true; };
+  state.setEnabled = async () => ({ ok: true, pendingConflict: true });
+  await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {
+    const toggle = host.querySelector('[data-testid="connector-market-system-plugin-detail-enabled"] [role="switch"]');
+    assert.ok(toggle);
+    const initialLoads = loads;
+    await act(async () => toggle.click());
+    assert.equal(loads, initialLoads);
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(toggle.disabled, false);
   });
 });
 

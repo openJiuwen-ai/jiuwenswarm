@@ -17,7 +17,7 @@
 
 | 方法 | params | 行为 |
 | --- | --- | --- |
-| `extensions.v2.query` | 可选 `package_id: str` | 查询全部或一个包 |
+| `extensions.v2.query` | 可选 `package_id: str`；或 `conflicts: true, locale: "zh" \| "en"` | 查询全部、单包或待处理冲突快照 |
 | `extensions.v2.catalog` | `scope: "catalog" \| "mine"`；接口 2.0 的过滤、搜索、排序与分页参数见 [S_21](S_21_system-plugin-list-api.md) | 列出预设包、Hub 包或已安装包 |
 | `extensions.v2.show` | `package_id: str`，可选 `version: str` | 返回一个包的详情投影；指定版本时优先返回该版本的 Hub 详情 |
 | `extensions.v2.install` | `paths: list[str]`，非空，每项为现有 ZIP 文件的绝对路径 | 安装 ZIP 扩展包，拒绝目录；同标识的新版本保留旧版本并切换生效，已存在的同版本（含组合包）以 FAILED Report 返回 `PACKAGE_EXISTS` |
@@ -25,7 +25,7 @@
 | `extensions.v2.import` | `path: str`，现有 ZIP 归档的绝对路径 | 与 `extensions.v2.install` 的单 `paths` 形态等价：由 AgentServer 安装；拒绝目录与非 `.zip`；同版本已安装返回 FAILED `PACKAGE_EXISTS` |
 | `extensions.v2.uninstall` | `package_id: str`，可选 `version: str`；接口 2.0 另支持 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 不带 `version` 时卸载所有版本；带 `version` 时只删除该独立副本，其他版本与同名同版本的组合包成员不受影响 |
 | `extensions.v2.reload` | `package_id: str`，可选 `version: str`（仅组合包） | 从安装副本热重载，不先卸载；指定版本时只处理该版本，未生效版本为空操作；独立插件携带 `version` 返回 `INVALID_PARAMS` |
-| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`（仅组合包）；接口 2.0 另支持 `package_ids: list[str]`，见 [S_21](S_21_system-plugin-list-api.md) | 保留安装副本，启用或禁用系统插件；指定版本时作用于该版本（启用未生效版本会加载该副本），省略时作用于当前生效版本，无生效版本时作用于最新安装版本；独立插件携带 `version` 返回 `INVALID_PARAMS` |
+| `extensions.v2.set_enabled` | `package_id: str`、`enable: bool`，可选 `version: str`；支持批量 `package_ids`，见 [S_21](S_21_system-plugin-list-api.md)；处理冲突时增加 `issue_id`、`locale`、`conflict_action: disable \| uninstall` 且 `enable=false` | 保留副本，启用或禁用插件；冲突选择经稳定 ID 复核后关闭或卸载所选版本并重新检测 |
 | `extensions.v2.file.list` | `package_id: str`，可选 `version: str` | 列出包内可预览文件树；已安装版本读本地副本，指定版本时读该版本副本 |
 | `extensions.v2.file.read` | `package_id: str`、`path: str`，可选 `version: str` | 读取一个可预览文件；已安装版本读本地副本，指定版本时读该版本副本 |
 
@@ -34,8 +34,21 @@
 Plan 或修改安装目录的参数。
 外部安装请求先校验绝对路径、`.zip` 后缀和文件类型，再交给 Core 校验归档、manifest 与依赖。
 此限制只在外部请求入口生效；启动通过 `load_installed()` 加载安装目录内的解压副本，不受影响。
-组合包由宿主容器层安装；成员的 `requires.host` 与独立包使用同一 Core 版本规则，在安装阶段拒绝不满足的成员，
-返回 `EXTENSION_HOST_VERSION_TOO_LOW` 并且不复制副本。
+组合包由宿主容器层安装；成员的 `requires.host` 与独立包使用同一 Core 版本规则。合法且准备启用的成员若宿主版本不符，进入待处理冲突，暂不复制副本。
+
+启动时只接受启动快照中的安装根；运行中直接复制目录不触发加载，也不出现在查询或“我的扩展”中。合法安装先完成清单、身份、入口文件及宿主域校验，再由 Core 检测启用冲突。若发现冲突，整批候选暂存于安装目录外，请求返回 `pending_conflict` 与 `pending_package_ids`；候选此时不算已安装。处理成功后提交暂存副本并重新检测。关闭包只校验基本合法性，不检查宿主版本、依赖条件或依赖环，不导入代码；重新开启时完整检查。冲突快照提供稳定 `id`、涉及包、可关闭选项和本地化 `message`，原因不带内部错误码。前端连接和重连后主动查询，强制选择一个选项处理，弹窗不能忽略或取消。后续新增扩展能力若涉及冲突检测，应复用 Core 检测、诊断快照和当前处理协议。
+
+待处理安装同时返回 `pending_packages: [{package_id, version, operation_id}]`，操作 ID 与本批暂存副本一一对应。用户卸载暂存候选后，快照的 `cancelled_operations` 保留最近 1024 个取消标识，让其他客户端结束等待。
+
+前端先检查本次操作是否取消，再逐个核对安装目标。仍在 `options` 中的独立插件或 `bundles` 中 ID 和版本均匹配的组合包继续等待。仅在 `packages` 中作为依赖出现的插件不受此限制。其余目标通过本机 `show` 返回的 `versionStates` 检查指定版本。所有目标均为 `active`、`standby`、`disabled` 或 `partial` 时完成，任一目标为 `failed` 或 `uninstalling` 时报告失败。其他冲突不影响本次结果，旧版本卡片也不能证明目标版本已安装。
+
+冲突快照可携带 `package_names` 展示名称。选项缺失、为空或不属于涉及包时拒绝该次快照并重试。较旧查询响应不得覆盖处理后的状态，断线或处理期间禁止重复提交。启动暂停期间不执行组合包恢复，不把尚未加载的成员标成失败；重放取消或异常时保留暂存，只清理本轮已处理的候选。运行期检测优先使用实际生效版本，跨宿主新增依赖从共享安装记录获取，不重新扫描目录。
+
+启动计划中有符合版本要求的跨进程依赖时，宿主默认最多等 300 秒，让另一进程完成加载。运行中开关插件不进入这段等待。开启时先检查目标版本，发现冲突立即返回 `pending_conflict`，不提前改写启用状态，也不等待 Gateway 加载回执。正常开启 Gateway 独立插件后，等待加载回执的上限为 30 秒，配置更短时按配置执行。
+
+组合包先在临时副本中预检所有成员。弹窗根据 `bundles[成员 ID]` 的 `name`、`id`、`version` 和 `staged` 说明本次操作的范围。关闭只影响选中成员，其余成员重新检查。卸载会删除所示版本的整个组合包。若正在安装新包，则只取消该版本的本次安装。用户在同一个弹窗中做选择，点击卸载后直接执行。新用户复制工作区的状态准备规则见[冲突检测设计](../designs/system-plugin-conflict-detection.md#4-复制用户目录后如何恢复插件状态)。
+
+`install`（路径和包 ID 两种形式）及 `import` 接受可选 `locale: "zh" | "en"`，默认中文。任一宿主的共享 `startup_pending` 为 true 时，拒绝实际安装，返回“请先处理启动时发现的插件冲突。”或对应英文，不附 `code`。参数校验后即拒绝，不下载、不改安装记录、不添加候选；上传信息预览 `inspect=true` 不执行安装。管理器和暂存提交继续复核共享状态。启动扫描不使用旧暂存候选满足依赖，处理选择也不修改同 ID 的旧候选；两域启动完成后，候选独立重新检测再恢复。启动失败或中断保留状态；普通运行期安装冲突不阻止新的合法安装。完整顺序见[冲突检测设计](../designs/system-plugin-conflict-detection.md#22-启动与新安装的先后顺序)。Web 命令收到 `pending_conflict` 时提示先在弹窗处理，不将空安装报告解释为安装失败。
 
 选择已安装版本时，直接重新启用该版本目录，不重新导入文件。启停操作会改写 `manifest.json.enable`，
 不会因此拒绝切回旧版本。安装记录保留原内容摘要；从外部导入相同 ID、相同版本但内容不同的系统插件时，仍拒绝安装。

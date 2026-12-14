@@ -205,7 +205,7 @@ def entry_from_root(root: Path) -> MarketEntry | None:
     package = document["package"]
     if is_bundle_document(document):
         try:
-            spec = read_bundle_spec(root)
+            spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
         except ExtensionFailure:
             return None
         return MarketEntry(
