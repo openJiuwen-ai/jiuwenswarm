@@ -426,6 +426,8 @@ def _merge_models_for_replace_all(
         resolved_entry = None
         if isinstance(origin_idx, int) and 0 <= origin_idx < len(raw_defaults):
             raw_entry = raw_defaults[origin_idx]
+            if isinstance(raw_entry, dict) and raw_entry.get("model_id"):
+                model_id = str(raw_entry["model_id"])
             if 0 <= origin_idx < len(resolved_defaults):
                 resolved_entry = resolved_defaults[origin_idx]
 
