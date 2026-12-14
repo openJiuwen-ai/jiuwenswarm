@@ -2851,22 +2851,26 @@ class ExecutionRequests:
             # AgentResponse error even for a streaming request. Keep that
             # external wire contract; ``runtime.error`` is an internal Runtime
             # event used by in-process clients and must not leak onto E2A.
-            error_value = (
-                event.payload.get("error") if isinstance(event.payload, dict) else None
-            )
+            source = event.payload if isinstance(event.payload, dict) else {}
+            error_value = source.get("error")
+            error_payload: dict[str, Any] = {
+                "error": str(
+                    error_value if error_value is not None else "Runtime execution failed"
+                ),
+            }
+            code = source.get("code")
+            if isinstance(code, str) and code:
+                error_payload["code"] = code
+            mcp_names = source.get("mcp_names")
+            if isinstance(mcp_names, list) and all(
+                isinstance(name, str) and name.strip() for name in mcp_names
+            ):
+                error_payload["mcp_names"] = list(mcp_names)
             message = AgentResponse(
                 request_id=event.request_id,
                 channel_id=event.channel_id,
                 ok=False,
-                payload={
-                    "error": str(
-                        error_value
-                        if error_value is not None
-                        else "Runtime execution failed"
-                    ),
-                    **({"code": event.payload["code"]}
-                       if isinstance(event.payload, dict) and isinstance(event.payload.get("code"), str) else {}),
-                },
+                payload=error_payload,
                 agent_ref=event.agent_ref,
                 metadata=event.metadata,
             )
