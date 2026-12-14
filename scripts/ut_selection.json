@@ -56,6 +56,25 @@
     "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py"
   ],
   "features": {
+    "ut-selection": {
+      "sources": ["scripts/select_ut.py", "scripts/ut_imports.py", "scripts/ut_selection.json"],
+      "tests": ["tests/unit_tests/scripts/test_ut_imports.py"]
+    },
+    "extensions-v2": {
+      "sources": ["jiuwenswarm/extensions_v2/"],
+      "tests": ["tests/unit_tests/extensions_v2/"]
+    },
+    "session-tags": {
+      "sources": [
+        "examples/extensions_v2/session_tags/",
+        "jiuwenswarm/server/runtime/session/session_tags.py"
+      ],
+      "tests": [
+        "tests/unit_tests/extensions_v2/test_session_tags.py",
+        "tests/unit_tests/extensions_v2/test_session_tag_rename.py",
+        "tests/unit_tests/extensions_v2/test_session_tag_review_regressions.py"
+      ]
+    },
     "frozen-package-spec": {
       "sources": ["scripts/jiuwenswarm.spec"],
       "tests": [

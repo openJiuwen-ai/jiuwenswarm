@@ -151,3 +151,92 @@ def test_selector_requires_evidence_for_each_unmapped_source(tmp_path, changes, 
     assert ('UT full suite:' in result.stderr) == (expected in {'full', 'diverged'})
     if expected == 'diverged':
         assert 'UT_BASE_SHA is not an ancestor of HEAD' in result.stderr
+
+
+@pytest.mark.parametrize(('changes', 'groups'), [
+    (('examples/extensions_v2/session_tags/README.md',
+      'examples/extensions_v2/session_tags/README_EN.md'), ('session-tags',)),
+    (('examples/extensions_v2/session_tags/extension.py',
+      'examples/extensions_v2/session_tags/manifest.json'), ('session-tags',)),
+    (('jiuwenswarm/extensions_v2/assembly.py', 'jiuwenswarm/extensions_v2/bootstrap.py',
+      'jiuwenswarm/extensions_v2/handler_ops/session_ops.py',
+      'jiuwenswarm/extensions_v2/event_types/context_usage.py'), ('extensions-v2',)),
+    (('jiuwenswarm/extensions_v2/session_tags/__init__.py',
+      'jiuwenswarm/extensions_v2/session_tags/dispatch.py',
+      'jiuwenswarm/extensions_v2/event_handlers/session_tags.py',
+      'jiuwenswarm/extensions_v2/event_types/session_tags.py',
+      'jiuwenswarm/extensions_v2/handler_ops/session_tags.py'), ('extensions-v2',)),
+    (('jiuwenswarm/server/runtime/session/session_tags.py',), ('session-tags',)),
+    (('jiuwenswarm/server/runtime/session/session_metadata.py',), ('session-metadata',)),
+    (('scripts/ut_selection.json',), ('ut-selection',)),
+    (('examples/extensions_v2/session_tags/extension.py',
+      'jiuwenswarm/extensions_v2/session_tags/__init__.py',
+      'jiuwenswarm/server/runtime/session/session_tags.py',
+      'jiuwenswarm/server/runtime/session/session_metadata.py',
+      'scripts/ut_selection.json'), ('session-tags', 'extensions-v2', 'session-metadata', 'ut-selection')),
+    (('examples/extensions_v2/unmapped/extension.py',), ('full',)),
+])
+def test_session_tag_changes_select_required_regressions_without_full_suite(tmp_path, changes, groups):
+    """Use the committed selection rules; retain the fallback for unknown examples."""
+    repo_root = Path(__file__).resolve().parents[3]
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir()
+    for name in ('select_ut.py', 'ut_imports.py', 'ut_selection.json'):
+        copyfile(repo_root / 'scripts' / name, scripts / name)
+    rules = json.loads((scripts / 'ut_selection.json').read_text(encoding='utf-8'))
+    expected_groups = {
+        'extensions-v2': ['tests/unit_tests/extensions_v2'],
+        'session-tags': [
+            'tests/unit_tests/extensions_v2/test_session_tags.py',
+            'tests/unit_tests/extensions_v2/test_session_tag_rename.py',
+            'tests/unit_tests/extensions_v2/test_session_tag_review_regressions.py',
+        ],
+        'session-metadata': rules['features']['session-metadata']['tests'],
+        'ut-selection': ['tests/unit_tests/scripts/test_ut_imports.py'],
+        'full': ['tests/unit_tests'],
+    }
+    files = set(rules['baseline'])
+    for paths in expected_groups.values():
+        files.update(path for path in paths if path.endswith('.py'))
+    for name in files:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def git(*args):
+        return subprocess.check_output(
+            ['git', '-c', 'user.name=UT', '-c', 'user.email=ut@example.invalid', *args],
+            cwd=tmp_path, text=True,
+        ).strip()
+
+    git('init', '-q', '--template=')
+    git('add', '.')
+    git('commit', '--no-gpg-sign', '-qm', 'base')
+    for name in changes:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name == 'scripts/ut_selection.json':
+            path.write_text(json.dumps(rules) + '\n', encoding='utf-8')
+        else:
+            path.write_text('# changed', encoding='utf-8')
+    git('add', '.')
+    git('commit', '--no-gpg-sign', '-qm', 'change')
+
+    result = subprocess.run(
+        [sys.executable, 'scripts/select_ut.py', 'HEAD^'], cwd=tmp_path,
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    selected = set(result.stdout.splitlines())
+    if groups == ('full',):
+        assert selected == {'tests/unit_tests'}
+        assert 'no safe mapping' in result.stderr
+        return
+    expected = set(rules['baseline'])
+    for group in groups:
+        expected.update(expected_groups[group])
+    expected = {
+        path for path in expected
+        if not any(parent.as_posix() in expected for parent in Path(path).parents)
+    }
+    assert selected == expected
+    assert 'UT full suite:' not in result.stderr

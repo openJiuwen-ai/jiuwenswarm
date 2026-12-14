@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Review regressions for failed writes, cancellation and usage identity capture."""
+"""Review regressions for metadata ownership, cancellation and usage identity."""
 
 import asyncio
 import json
@@ -21,6 +21,74 @@ from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session import history_context, session_metadata as sm
 from .management.support import write_package
 from .test_session_tags import host, storage, _command, _example
+
+
+@pytest.mark.parametrize("legacy", ["default-project", "group-marker", "npc-flag"])
+@pytest.mark.parametrize(("command", "tags"), [
+    ("add added", ["old", "retained", "added"]),
+    ("remove old", ["retained"]),
+    ("rename old renamed", ["renamed", "retained"]),
+])
+async def test_installed_tag_writes_preserve_every_legacy_non_tag_field(
+    host, monkeypatch, legacy, command, tags,
+):
+    """A label update must not perform unrelated metadata migrations."""
+    store = host.store
+    before = {**store.original, "project_dir": str(host.tmp / "saved-workspace"),
+              "created_at": 100.0, "last_user_message_at": 123.0,
+              "tags": ["old", "retained"], "legacy_data": {"nested": [1, {"keep": True}]}}
+    if legacy == "group-marker":
+        before["type"] = "single_chat"
+        (store.path.parent / "group.json").write_text("{}", encoding="utf-8")
+    elif legacy == "npc-flag":
+        before["npc_session"] = False
+    store.path.write_text(json.dumps(before), encoding="utf-8")
+    publications = []
+    replace = sm._atomic_replace
+
+    def publish(source, target):
+        if Path(target) == store.path:
+            publications.append((json.loads(store.path.read_text(encoding="utf-8")),
+                                 json.loads(Path(source).read_text(encoding="utf-8"))))
+        return replace(source, target)
+
+    monkeypatch.setattr(sm, "_atomic_replace", publish)
+    await _example(host)
+    assert await _command(host, command) == {"tags": tags, "changed": True}
+    expected = {**before, "tags": tags}
+    assert json.loads(store.path.read_text(encoding="utf-8")) == expected
+    assert publications == [(before, expected)]
+    assert not list(store.path.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("command", ["add old", "remove missing", "rename old old"])
+async def test_noop_plugin_tag_writes_do_not_repair_legacy_metadata(host, command):
+    store = host.store
+    value = {**store.original, "project_dir": str(host.tmp / "saved-workspace"),
+             "type": "single_chat", "npc_session": False, "tags": ["old", "retained"]}
+    store.path.write_text(json.dumps(value), encoding="utf-8")
+    (store.path.parent / "group.json").write_text("{}", encoding="utf-8")
+    before = store.path.read_bytes()
+    await _example(host)
+    assert await _command(host, command) == {"tags": ["old", "retained"], "changed": False}
+    assert store.path.read_bytes() == before
+
+
+async def test_tag_commit_uses_latest_non_tag_fields_from_locked_disk_reread(host, monkeypatch):
+    store = host.store
+    initial = {**store.original, "project_dir": str(host.tmp / "saved-workspace"), "tags": ["old"]}
+    store.path.write_text(json.dumps(initial), encoding="utf-8")
+    latest = {**initial, "title": "concurrently updated", "legacy_data": {"keep": "latest"}}
+    writer = sm._write_metadata_unfenced
+
+    def reread(session_id, metadata, options=None):
+        store.path.write_text(json.dumps(latest), encoding="utf-8")
+        return writer(session_id, metadata, options)
+
+    monkeypatch.setattr(sm, "_write_metadata_unfenced", reread)
+    await _example(host)
+    assert await _command(host, "add added") == {"tags": ["old", "added"], "changed": True}
+    assert json.loads(store.path.read_text(encoding="utf-8")) == {**latest, "tags": ["old", "added"]}
 
 
 async def test_installed_plugin_can_mutate_tags_and_read_state_in_one_assembly(storage, tmp_path, monkeypatch):

@@ -44,7 +44,7 @@ Event 输出也允许互斥 `{"deny":str}`；原因去首尾空白后 1～512 �
 - S-TAG-07：写事件仅由有效 Ops 建立任务私有调用帧。CORE 核对任务、上下文、固定 action、合法输入及预检的 lifecycle generation，再提交。
 - S-TAG-08：读改写按项目→会话→原元数据文件锁顺序进行，锁内重新读取身份、项目关联和最新集合。遵守现有 guard/write_guard，拒绝旧代次写入；不创建孤立会话。
 - S-TAG-09：add 已存在 / remove 不存在幂等，changed=false；真正修改时 changed=true；rename 的缺源/冲突不是幂等成功，见 S-TAG-14。不更新消息计数、轮次和最后消息时间。
-- S-TAG-10：专属写入选项 owns_tags 仅由标签服务使用。最终写入器重读失败、文件缺失或未读到非空对象时，拒绝以部分 tags 字典覆盖或创建元数据，Ops 报 TAG_WRITE_FAILED。原同步写、队列写、fallback 及 pending 视图不得把旧 tags 覆盖到磁盘；缓存失效保留其他待写字段和 rebind 代次。
+- S-TAG-10：专属写入选项 owns_tags 仅由标签服务使用，写入字段和 merge_fields 必须都仅含 tags。在原文件锁内，以最终重读的完整对象为准，只替换 tags；所有非标签字段的值及字段是否存在均保留，不触发项目目录、会话类型、NPC 标记等修复或推断。最终写入器重读失败、文件缺失或未读到非空对象时，拒绝以部分 tags 字典覆盖或创建元数据，Ops 报 TAG_WRITE_FAILED。复用原子替换及重试机制；原同步写、队列写、fallback 及 pending 视图不得把旧 tags 覆盖到磁盘；缓存失效保留其他待写字段和 rebind 代次。
 - S-TAG-11：同一帧只接受一次真实 CORE 提交；成功结果来自私有回执。未经过 CORE 的成功为 UNCOMMITTED_RESULT；post-next 伪造结果、拒绝或普通异常不能撤销已提交事实。
 - S-TAG-12：CORE 前取消不写；接受后线程写入必须收敛，包括多次取消，然后传播原 CancelledError。即使排空期间写入失败，也只在内部记录失败，不能把取消改成存储错误或成功结果。未取消的写入失败继续报告原错误；取消不是回滚保证。
 - S-TAG-13：同会话递归查询/写入拒绝；逃逸、手工伪造或子任务借用 Ops 不能发起合法写。原生请求身份只来自匹配有效的 request envelope，不读取用户 params。

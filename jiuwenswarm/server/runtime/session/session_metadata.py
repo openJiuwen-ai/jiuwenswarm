@@ -1097,6 +1097,18 @@ def _write_metadata_sync(
     return written
 
 
+def _atomic_write_metadata(fpath: Path, metadata: dict[str, Any]) -> None:
+    """Publish under the caller's file lock using the existing replacement retry."""
+    payload = json.dumps(metadata, ensure_ascii=False, indent=2)
+    tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        _atomic_replace(tmp, fpath)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _write_metadata_unfenced(
     session_id: str,
     metadata: dict[str, Any],
@@ -1120,7 +1132,8 @@ def _write_metadata_unfenced(
     options.merge_fields: 惰性迁移等只修改部分字段的写回集合。传入时仅将这些字段
         合并到磁盘当前值,避免旧快照覆盖其他并发更新;会话文件不存在时仍写入
         完整 metadata。
-    options.owns_tags: 标签只拥有部分字段；最终重读未得到非空 metadata 对象时拒绝写入。
+    options.owns_tags: 仅替换最终重读对象的 tags，不执行其他字段的修复或推断；
+        未得到非空 metadata 对象时拒绝写入。
     """
     options = options or _MetadataWriteOptions()
     # Read-triggered migration must never recreate a deleted/moved directory.
@@ -1158,8 +1171,16 @@ def _write_metadata_unfenced(
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
         # A tags-only payload cannot create or repair a complete Session identity.
-        if options.owns_tags and not current:
-            raise ValueError("existing metadata required for tag update")
+        if options.owns_tags:
+            if not current:
+                raise ValueError("existing metadata required for tag update")
+            if options.merge_fields != frozenset({"tags"}) or set(metadata) != {"tags"}:
+                raise ValueError("tag update must only own tags")
+            # Use the locked disk version verbatim for every other field. A
+            # labels-only write must not migrate directories, type or NPC flags.
+            to_write = {**current, "tags": copy.deepcopy(metadata["tags"])}
+            _atomic_write_metadata(fpath, to_write)
+            return to_write
         if (options.permission_selection_write and options.expected_fields is not None
                 and any(expected != (key in current, current.get(key))
                         for key, expected in options.expected_fields.items())):
@@ -1357,14 +1378,7 @@ def _write_metadata_unfenced(
         # Atomic write: write a temp file then rename, so that truncation by
         # write_text can never expose empty content to a concurrent reader
         # (precisely how session identity was being lost).
-        payload = json.dumps(to_write, ensure_ascii=False, indent=2)
-        tmp = fpath.with_name(f"{fpath.name}.{os.getpid()}.tmp")
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            _atomic_replace(tmp, fpath)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        _atomic_write_metadata(fpath, to_write)
     return to_write
 
 
