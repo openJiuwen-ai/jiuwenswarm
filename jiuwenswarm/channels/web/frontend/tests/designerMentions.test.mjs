@@ -10,6 +10,7 @@ import {
   insertMention,
   isPreviewableMention,
   mentionOptions,
+  revealMentionOption,
   stripMentionAppendix,
   withMentionAppendix,
 } from '../node_modules/.cache/designer-mentions/designerMentions.js';
@@ -82,6 +83,35 @@ test('the leader appendix maps labels to node ids and is stripped for display', 
   assert.equal(stripMentionAppendix(sent), text);
   assert.equal(withMentionAppendix('plain request', graph), 'plain request');
   assert.ok(withMentionAppendix('@Scene 1 换成夜景', graph).includes('output=(not generated yet)'));
+});
+
+test('keyboard selection reveals clipped mentions at either end of the menu', () => {
+  const menu = {
+    clientTop: 1,
+    clientHeight: 258,
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 20 }),
+    children: {
+      item(index) {
+        if (index < 0 || index >= 8) return null;
+        const top = 21 + 4 + index * 40 - menu.scrollTop;
+        return { getBoundingClientRect: () => ({ top, bottom: top + 40 }) };
+      },
+    },
+  };
+
+  revealMentionOption(menu, 5);
+  assert.equal(menu.scrollTop, 0, 'already visible');
+  revealMentionOption(menu, 6);
+  assert.equal(menu.scrollTop, 26, 'reveal the clipped part of the next row');
+  revealMentionOption(menu, 7);
+  assert.equal(menu.scrollTop, 66, 'show the last row');
+  revealMentionOption(menu, 0);
+  assert.equal(menu.scrollTop, 4, 'wrap to the first row');
+  revealMentionOption(menu, 7);
+  assert.equal(menu.scrollTop, 66, 'wrap backwards to the last row');
+  revealMentionOption(menu, 8);
+  assert.equal(menu.scrollTop, 66, 'a missing option does not move the menu');
 });
 
 test('detectMentionQuery keeps the menu open across spaces inside a label', () => {

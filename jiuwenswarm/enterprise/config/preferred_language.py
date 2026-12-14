@@ -161,6 +161,23 @@ def configured_preferred_language() -> str:
     return _PREFERENCE_CV.get() or resolve_preferred_language()
 
 
+def resolve_team_notice_language(request: Any | None = None) -> str:
+    """Language for user-facing team quota notices (not turn/session copy).
+
+    Prefers ``params.ui_language`` from the user-facing Web chat.send, then
+    ``configured_preferred_language`` (settings preference). Does not read the
+    turn memo overwritten by query detection / session lock.
+    """
+    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+
+    params = getattr(request, "params", None) if request is not None else None
+    if isinstance(params, dict):
+        ui_language = try_normalize_preferred_language(params.get("ui_language"))
+        if ui_language is not None:
+            return ui_language
+    return configured_preferred_language()
+
+
 def session_turn_language() -> str | None:
     """本会话首轮确定的语言（会话级属性），未绑定返回 ``None``。
 
@@ -245,10 +262,14 @@ def resolve_turn_language_state(
     显式 ``zh`` / ``en`` 只写入 ``envelope``（最终回复）；已有会话锁时
     ``language`` 与 ``session`` 保持原锁，中途改语言不重建团队、不混排
     lead-in / catalog。省略和显式 ``auto`` 在已有会话锁时保持 lead-in 与
-    会话锁，信封为 ``auto``，让模型跟随本轮 content。没有会话锁时检测 query。
+    会话锁，信封为 ``auto``。信封为 ``auto`` 时，最终回复跟本轮指令语言；
+    没有会话锁时的检测输入是指令段，对象材料不参与这次检测。
     界面语言不参与。
     """
-    from jiuwenswarm.common.i18n import detect_query_language
+    from jiuwenswarm.common.i18n import (
+        detect_query_language,
+        instruction_span_for_detection,
+    )
 
     params = _request_params(request)
     requested = try_normalize_response_language(
@@ -272,7 +293,9 @@ def resolve_turn_language_state(
             source="session" if requested is None else "explicit_auto",
         )
 
-    detected = detect_query_language(_request_content(params))
+    detected = detect_query_language(
+        instruction_span_for_detection(_request_content(params))
+    )
     language = detected or preferred_lang
     if requested == "auto":
         source = "explicit_auto"
@@ -325,24 +348,37 @@ def bind_preferred_language_memo(
     user_id: str | None,
     language: str,
     session_language: str | None = None,
+    preference_language: str | None = None,
 ) -> Iterator[None]:
-    """测试/同步路径：直接注入已解析语言。
+    """Inject an already-resolved language for tests and request-entry binds.
 
-    ``session_language``：会话级语言（团队建队用）。缺省表示"尚未确定"，
-    不能拿偏好语言顶替 —— 否则纯偏好绑定会被误当成首轮语言固化下来。
+    ``session_language``: session lock for team bootstrap. Omit (``None``) when
+    unlocked; never substitute the configured preference, or a preference-only
+    bind is mistaken for a first-turn lock.
+
+    ``preference_language``: optional configured preference written to
+    ``_PREFERENCE_CV`` when normalized to ``zh``/``en``. Required on streaming
+    / resume entry points that reset the outer ``bind_preferred_language``
+    preference ContextVar before ``yield``. Synchronous ``process_message`` /
+    ``execute_message`` keep that outer bind for the whole call and must not
+    pass this parameter.
     """
     uid = str(user_id or "").strip()
     lang = _normalize(language) or "en"
     session_lang = _normalize(session_language)
+    preference = _normalize(preference_language)
     memo = {DEFAULT_USER_ID: lang}
     if uid:
         memo[uid] = lang
     token_user = _USER_ID_CV.set(uid or None)
     token_memo = _MEMO_CV.set(memo)
     token_session = _SESSION_LANGUAGE_CV.set(session_lang)
+    token_pref = _PREFERENCE_CV.set(preference) if preference is not None else None
     try:
         yield
     finally:
+        if token_pref is not None:
+            _PREFERENCE_CV.reset(token_pref)
         _SESSION_LANGUAGE_CV.reset(token_session)
         _USER_ID_CV.reset(token_user)
         _MEMO_CV.reset(token_memo)
@@ -363,6 +399,7 @@ __all__ = (
     "resolve_preferred_language",
     "resolve_preferred_language_async",
     "resolve_runtime_language",
+    "resolve_team_notice_language",
     "resolve_turn_language_state",
     "session_turn_language",
     "try_normalize_response_language",

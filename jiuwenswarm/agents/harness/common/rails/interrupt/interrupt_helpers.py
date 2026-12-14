@@ -947,6 +947,15 @@ def build_permission_rail(
                 persist_exact_permission_allow_rule,
             )
 
+            profile_options = {}
+            if channel_id == "web" and bound_session_id:
+                from jiuwenswarm.common.permission_mode import read_permission_selection
+                from jiuwenswarm.server.runtime.session import lifecycle
+
+                metadata = lifecycle.raw_metadata(bound_session_id)
+                selection = read_permission_selection(metadata) if metadata.get("channel_id") == "web" else None
+                if selection is not None:
+                    profile_options["session_profile"] = selection["profile"]
             persisted = persist_exact_permission_allow_rule(
                 normalized_name,
                 tool_args,
@@ -958,6 +967,7 @@ def build_permission_rail(
                 validate_only=validate_only,
                 raise_on_invalid=True,
                 expected_global_permissions=installed_global_permissions[0],
+                **profile_options,
             )
             if persisted and not validate_only and permissions_changed_notifier is not None:
                 try:

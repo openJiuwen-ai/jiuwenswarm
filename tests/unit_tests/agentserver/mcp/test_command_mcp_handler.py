@@ -350,6 +350,47 @@ class TestHandleMcpShow:
         assert body_details.get("type") == "bad_request"
         assert body_details.get("code") == "MCP_BAD_REQUEST"
 
+    @pytest.mark.anyio
+    async def test_show_overlong_name_returns_bad_request(self) -> None:
+        """mcp.show with an over-long name -> bad_request, no path lookup."""
+        server = SimpleNamespace()
+        ws = _FakeWS()
+        request = _make_request(
+            req_method=ReqMethod.MCP_SHOW, params={"name": "x" * 1010}
+        )
+        send_lock = asyncio.Lock()
+
+        await _call(server, "handle_mcp_show", ws, request, send_lock)
+
+        assert len(ws.sent) == 1
+        wire = json.loads(ws.sent[0])
+        body_details = (wire.get("body") or {}).get("details", {})
+        assert body_details.get("type") == "bad_request"
+        assert body_details.get("code") == "MCP_BAD_REQUEST"
+        assert "250 bytes" in body_details.get("error", "")
+
+
+class TestHandleMcpWaitAuth:
+    """mcp.wait_auth: held-open OAuth poll."""
+
+    @pytest.mark.anyio
+    async def test_wait_auth_overlong_name_returns_bad_request(self) -> None:
+        """An over-long name fails before any package/credential lookup."""
+        server = SimpleNamespace()
+        ws = _FakeWS()
+        request = _make_request(
+            req_method=ReqMethod.MCP_WAIT_AUTH, params={"name": "x" * 1010}
+        )
+
+        await _call(server, "handle_mcp_wait_auth", ws, request, asyncio.Lock())
+
+        assert len(ws.sent) == 1
+        wire = json.loads(ws.sent[0])
+        body_details = (wire.get("body") or {}).get("details", {})
+        assert body_details.get("type") == "bad_request"
+        assert body_details.get("code") == "MCP_BAD_REQUEST"
+        assert "250 bytes" in body_details.get("error", "")
+
 
 class TestHandleMcpInstall:
     """mcp.install: download and persist a Hub MCP package."""

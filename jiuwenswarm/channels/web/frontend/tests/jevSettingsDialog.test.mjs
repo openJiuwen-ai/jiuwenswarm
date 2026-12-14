@@ -303,15 +303,10 @@ test('a failed credential clear reports failure and retains the already saved br
   }, true);
 });
 
-test('one shared Jev configuration is shown; mode and switches stay in their original modules', async () => {
+test('Decision models contains one shared Jev configuration and Browser owns its decision mode', async () => {
   const browserItems = browserModule.sections.flatMap(section => section.items);
   assert.deepEqual(browserItems.map(item => item.id), ['browser-path', 'browser-run-mode', 'browser-decision-mode']);
-  const collaboration = experimentalModule.sections.find(section => section.id === 'multi-model-collaboration');
-  assert.deepEqual(collaboration.items.map(item => item.id), [
-    'moa-execution-score-threshold', 'moa-proposal-score-threshold',
-    'moa-persist-reference-proposals', 'multi-model-verification',
-  ]);
-  assert.equal(collaboration.items[3].render.name, 'CollaborationVerifierInterval');
+  assert.equal(experimentalModule.sections.some(section => section.id === 'multi-model-collaboration'), false);
   await mount(async ({ calls, config, browser }) => {
     await click('settings-browser-jev-dialog-cancel-btn');
     assert.ok(get('settings-models-jev-panel'));

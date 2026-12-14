@@ -25,6 +25,7 @@ from openjiuwen.harness.schema.build_context import BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
 from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
 
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import is_auto_permission_enabled
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
@@ -86,6 +87,7 @@ class _MinimalSession:
     sandboxed: bool
     permission_queue: RootPermissionQueue
     permission: Any
+    agents_md: AgentsMdPromptRail
     trusted_history: list[Any] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task | None = None
@@ -388,7 +390,8 @@ class MinimalAdapter:
                 Runner.resource_mgr.remove_sys_operation(card.id)
                 raise
             queue = RootPermissionQueue()
-            rails = [attachments, self._compression_rail(),
+            agents_md = AgentsMdPromptRail()
+            rails = [attachments, agents_md, self._compression_rail(),
                      RootPermissionQueueRail(queue),
                      RootContextRail(root_permission_queue=queue, sys_operation=operation, sandboxed=sandboxed),
                      RootPermissionCompletionRail(queue),
@@ -430,7 +433,7 @@ class MinimalAdapter:
                     Runner.resource_mgr.remove_sys_operation(card.id)
                 raise
             state = _MinimalSession(
-                agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission,
+                agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission, agents_md,
             )
             self._sessions[sid] = state
             self._instance = agent
@@ -480,6 +483,9 @@ class MinimalAdapter:
                 paths = resolve_bound_runtime_workspace_paths(
                     state.paths, project_dir=inputs.get("project_dir"),
                     workspace_dir=inputs.get("workspace_dir"), cwd=inputs.get("cwd"),
+                )
+                state.agents_md.bind_workspace(
+                    cwd=str(paths.cwd), project_dir=str(paths.project_root),
                 )
                 if str(paths.cwd) != state.attachments.cwd:
                     state.attachments.cwd = str(paths.cwd)

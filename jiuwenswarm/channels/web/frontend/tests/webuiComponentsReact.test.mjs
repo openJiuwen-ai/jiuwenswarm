@@ -597,6 +597,39 @@ test('a confirmed restore in settings removes the application presentation launc
   }
 });
 
+test('restore confirmation is positioned before it opens at the current scroll position', async (t) => {
+  const origin = 'http://127.0.0.1:8765';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ url: origin + '/system-plugin-recovery' }));
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(SystemPluginRecoverySettings)));
+    const iframe = container.querySelector('iframe');
+    const source = iframe.contentWindow;
+    const messages = [];
+    t.mock.method(source, 'postMessage', (data, targetOrigin) => messages.push({ data, targetOrigin }));
+    await act(async () => window.dispatchEvent(new window.MessageEvent('message', {
+      origin, source,
+      data: { type: 'jiuwenswarm.system-plugin-recovery.selected-record', recordId: 'record', restoreLabel: 'Restore' },
+    })));
+    for (const top of [-100, -2000]) {
+      iframe.getBoundingClientRect = () => ({ top, bottom: top + 5000 });
+      messages.length = 0;
+      await click(container.querySelector('[data-testid="settings-system-plugin-recovery-restore"]'));
+      assert.deepEqual(messages.map(item => item.data.type), [
+        'jiuwenswarm.system-plugin-recovery.dialog-position',
+        'jiuwenswarm.system-plugin-recovery.open-confirm',
+      ]);
+      assert.equal(messages[0].data.centerY, Math.round(window.innerHeight / 2 - top));
+      assert.ok(messages.every(item => item.targetOrigin === origin));
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test('Button opens only its own live panel after an accepted receipt; renders never navigate', async () => {
   const app = await setup(
     {

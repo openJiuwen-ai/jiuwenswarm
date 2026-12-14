@@ -25,6 +25,10 @@ const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
 // 会话是新建的，在会话里换模型不会回写任务配置。
 const AMBIGUOUS_MODEL_SELECTION_MARKER = 'ambiguous legacy model name';
 
+// Core uses length for OpenAI and max_tokens for Anthropic output truncation.
+const MODEL_OUTPUT_LIMIT_PATTERN =
+  /\[181001\] model call failed, reason: model hit its output limit \(finish_reason=(?:length|max_tokens),/i;
+
 // Only the generic free-model failure can safely fall back to the credits-used-up hint.
 // `_annotate_model_error` classifies only login (free) model sessions: `classify_model_error`
 // returns None for self-configured providers and marks classified payloads with `upstream: true`.
@@ -59,6 +63,7 @@ export function describeChatError(
 ): string {
   const detailKey = typeof payload.detail_key === 'string' ? payload.detail_key.trim() : '';
   if (detailKey) return t(detailKey);
+  if (MODEL_OUTPUT_LIMIT_PATTERN.test(rawErrorMsg)) return t('chat.modelOutputLimit');
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');
   const lifecycleKey = LIFECYCLE_ERROR_KEYS[code];

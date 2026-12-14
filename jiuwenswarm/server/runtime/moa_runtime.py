@@ -6,9 +6,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
+import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from agent_gateway.common.model_selection import ModelSelection
@@ -20,6 +21,8 @@ from jiuwenswarm.server.runtime.model_routing_registry import ModelExecutionCont
 
 if TYPE_CHECKING:
     from jiuwenswarm.server.runtime.moa_progress import MoaProgress
+
+logger = logging.getLogger(__name__)
 
 
 def read_session_model_selection(
@@ -156,14 +159,26 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
     core_group = ResolvedModelGroup.model_validate(resolved.model_dump())
     candidate: dict[str, Any] = {"model_group_id": selected.id, "aggregator_route_id": core_group.routes[0].route_id}
     if len(core_group.routes) > 1:
+        from openjiuwen.harness.moa import VerifierConfig
+
         connection = _resolve_moa_jev_connection(config)
         experimental = build_moa_config_from_frontend(
             {}, config, resolve_value=resolve_env_vars, validate_connection=False,
         )
         settings = experimental["multi_model_collaboration"]
         verifier = {"type": "group_model", "interval": settings["verifier_interval"]}
+        if connection is None and hasattr(VerifierConfig, "consultation_on_demand"):
+            verifier["consultation_on_demand"] = True
+
+        consultation_skill_dir = None
+        # The legacy verifier rejects a consultation Skill directory.
+        if connection is not None or verifier.get("consultation_on_demand"):
+            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+
+            store = ConsultationPolicyStore()
+            consultation_skill_dir = str(store.root.resolve() / store.directory.name)
         candidate.update({
-            "consultation_skill_dir": None,
+            "consultation_skill_dir": consultation_skill_dir,
             "verifier": verifier,
             "persist_reference_proposals": settings["persist_reference_proposals"],
             "reference_timeout": settings["reference_timeout"],
@@ -181,10 +196,6 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
             },
         })
         if connection is not None:
-            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
-
-            store = ConsultationPolicyStore()
-            candidate["consultation_skill_dir"] = str(store.root.resolve() / store.directory.name)
             candidate["jev"] = connection
             verifier.update({
                 "type": "jev",
@@ -279,11 +290,27 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         ReferenceProgressModel,
     )
 
-    if candidate["consultation_skill_dir"] is not None:
+    verifier = candidate["verifier"]
+    consultation_skill_dir = candidate["consultation_skill_dir"]
+    on_demand = verifier.get("consultation_on_demand", False)
+    skip_initial_consultation = False
+    if consultation_skill_dir is not None:
         from pathlib import Path
         from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
 
-        await asyncio.to_thread(ConsultationPolicyStore(Path(candidate["consultation_skill_dir"]).parent).initialize)
+        try:
+            await asyncio.to_thread(ConsultationPolicyStore(Path(consultation_skill_dir).parent).initialize)
+        except (OSError, ValueError) as exc:
+            if verifier["type"] != "group_model":
+                raise
+            logger.warning(
+                "MoA consultation policy initialization failed (%s). Continuing without the consultation Skill.",
+                type(exc).__name__,
+            )
+            # Keep the requested fingerprint so later turns can reuse this fallback.
+            consultation_skill_dir = None
+            on_demand = False
+            skip_initial_consultation = hasattr(VerifierConfig, "skip_initial_consultation")
     progress = MoaProgress()
     from jiuwenswarm.server.runtime.reference_context import ConversationReferenceContextBuilder
 
@@ -307,7 +334,6 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
             route_id=member.route_id, model_id=member.model_id,
         ) for member in members[1:]
     )
-    verifier = candidate["verifier"]
     if verifier["type"] == "group_model":
         runtime = MoARuntime(
             aggregator.model, None, fingerprint, aggregator.model_name,
@@ -315,12 +341,18 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         )
         scorer = ProgressLlmVerifierScorer(model=aggregator.model)
         scorer.progress = progress
+        verifier_config = VerifierConfig(interval=verifier["interval"], n_evaluations=3)
+        if on_demand:
+            verifier_config = replace(verifier_config, consultation_on_demand=True)
+        elif skip_initial_consultation:
+            verifier_config = replace(verifier_config, skip_initial_consultation=True)
         runtime.config = MoAConfig(
             reference_models=references, mode="verifier_routed", scorer=scorer,
-            verifier=VerifierConfig(interval=verifier["interval"], n_evaluations=3),
+            verifier=verifier_config,
             persist_reference_proposals=candidate["persist_reference_proposals"],
             reference_timeout=candidate["reference_timeout"] + 5.0,
             reference_context_builder=context_builder,
+            consultation_skill_dir=consultation_skill_dir,
         )
         return runtime
 
@@ -356,7 +388,7 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
             persist_reference_proposals=candidate["persist_reference_proposals"],
             reference_timeout=candidate["reference_timeout"] + 5.0,
             reference_context_builder=context_builder,
-            consultation_skill_dir=candidate["consultation_skill_dir"],
+            consultation_skill_dir=consultation_skill_dir,
         )
         resources.pop_all()
         return runtime

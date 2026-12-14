@@ -1200,3 +1200,197 @@ async def test_team_plan_rechecks_at_actual_non_web_execution_before_writes(
     assert generation == 2
     assert lifecycle.raw_metadata("one-session") == original_metadata
     get_manager.assert_not_called()
+
+
+def test_permission_selection_survives_generic_metadata_writes(mode_session, session_channel):
+    sid = "one-session"
+    metadata = session_metadata.get_session_metadata(sid, cache_bust=True)
+    original = session_metadata.commit_session_permission_selection(sid, "default", None, metadata)
+    assert session_metadata.get_session_metadata(sid)["permission_selection"] == original
+    switched = session_metadata.commit_session_permission_selection(sid, "full_access", original, metadata)
+    session_metadata.patch_session_metadata(sid, {"title": "Later", "permission_selection": original})
+    assert session_metadata.get_session_metadata(sid)["permission_selection"] == switched
+    with pytest.raises(RuntimeError, match="permission_selection_conflict"):
+        session_metadata.commit_session_permission_selection(sid, "default", original, metadata)
+
+
+@pytest.mark.parametrize("value", [None, {}, {"profile": "unknown", "revision": 0},
+    {"profile": "default", "revision": True}, {"profile": "default", "revision": -1},
+    {"profile": "default", "revision": 1, "bound_team_name": ""}])
+def test_permission_selection_rejects_corruption(value):
+    from jiuwenswarm.common.permission_mode import read_permission_selection
+
+    assert read_permission_selection({}) is None
+    with pytest.raises((TypeError, ValueError), match="invalid_permission_selection"):
+        read_permission_selection({"permission_selection": value})
+
+
+@pytest.mark.parametrize("change", [{"mode": "team.work.normal"}, {"mode": "agent.work.normal"},
+    {"mode": "invalid-route"}, {"mode_revision": 17},
+    {"team_name": "other-team"}, {"user_id": "other-owner"}, {"project_id": "other-project"},
+    {"project_dir": "other-directory"}, {"work_mode": "work"}])
+def test_permission_binding_cas_is_all_or_nothing(mode_session, change):
+    sid = "one-session"
+    original = lifecycle.raw_metadata(sid)
+    selected = session_metadata.commit_session_permission_selection(sid, "automatic", None, original)
+    stale = lifecycle.raw_metadata(sid)
+    session_metadata._METADATA_QUEUE.join()
+    path = session_metadata.get_agent_sessions_dir() / sid / "metadata.json"
+    lifecycle.atomic_json(path, {**stale, **change})
+    before = lifecycle.raw_metadata(sid)
+    with pytest.raises(RuntimeError, match="permission_selection_(route_changed|conflict)"):
+        session_metadata.commit_session_permission_selection(
+            sid, "default", selected, stale, bound_team_name="original-team",
+        )
+    assert lifecycle.raw_metadata(sid) == before
+
+
+@pytest.mark.parametrize("legacy", ["team_name", "mode", "project_id", "mode_race"])
+def test_permission_cas_preserves_legacy_raw_fields(mode_session, legacy, monkeypatch):
+    sid = "one-session"
+    path = session_metadata.get_agent_sessions_dir() / sid / "metadata.json"
+    raw = lifecycle.raw_metadata(sid)
+    if legacy.startswith("mode"):
+        raw["mode"] = "agent"
+    else:
+        raw.pop(legacy, None)
+    raw["project_dir"] = "/legacy-project"
+    if legacy != "project_id":
+        raw["project_id"] = "legacy-project"
+    monkeypatch.setattr(lifecycle, "build_project_lookup", lambda: (
+        {"/legacy-project": [("legacy-project", "code")]}, {"legacy-project": "code"},
+    ))
+    lock, held = lifecycle.resource_lock, []
+    def record_lock(kind, identity, **kwargs):
+        held.append((kind, identity))
+        return lock(kind, identity, **kwargs)
+    monkeypatch.setattr(lifecycle, "resource_lock", record_lock)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    snapshot = lifecycle.raw_metadata(sid)
+    if legacy == "mode_race":
+        raw["mode"] = "agent.work.normal"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    selection = session_metadata.commit_session_permission_selection(sid, "automatic", None, snapshot)
+    assert ("project", lifecycle.project_id_for(raw)) in held
+    assert lifecycle.raw_metadata(sid) == {**raw, "permission_selection": selection}
+
+
+@pytest.mark.parametrize("owner,selected", [("web", False), ("web", True), ("acp", False), ("acp", True)])
+def test_exact_grant_reads_host_selection_after_prewarm(mode_session, monkeypatch, owner, selected):
+    from unittest.mock import Mock
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        build_permission_rail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions import permissions_persist
+
+    rail = build_permission_rail({"permissions": {"enabled": True, "mode": "auto"}},
+                                 session_id="one-session", channel_id="web", enable_auto_permission=True)
+    raw = lifecycle.raw_metadata("one-session")
+    raw["channel_id"] = owner
+    if selected:
+        raw["permission_selection"] = {"profile": "automatic", "revision": 1}
+    lifecycle.atomic_json(session_metadata.get_agent_sessions_dir() / "one-session" / "metadata.json", raw)
+    persist = Mock(return_value=False)
+    monkeypatch.setattr(permissions_persist, "persist_exact_permission_allow_rule", persist)
+    rail.base_rail._exact_persist_callback("bash", {"command": "git status"}, ())
+    kwargs = persist.call_args.kwargs
+    assert ("session_profile" in kwargs) == (owner == "web" and selected)
+    if "session_profile" in kwargs:
+        assert kwargs["session_profile"] == "automatic"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_profile", ["automatic", "full_access"])
+async def test_permission_control_cas_busy_and_scope(mode_session, session_channel, monkeypatch, legacy_profile):
+    from types import SimpleNamespace
+
+    from jiuwenswarm import enterprise
+
+    if session_channel != "web":
+        pytest.skip("permission controls currently belong to the personal Web channel")
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: False)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    installed = {"profile": legacy_profile, "busy": False, "isolated": False}
+    manager = SimpleNamespace(get_session_permission_status=lambda *_: installed)
+    monkeypatch.setattr(runtime, "_get_request_manager", AsyncMock(return_value=manager))
+    request = AgentRequest(
+        request_id="selection", session_id="one-session", channel_id="web", user_id="user-1",
+        req_method=ReqMethod.SESSION_PERMISSION_GET, params={"session_id": "one-session"},
+    )
+    initial = await runtime.control_session_permission(request, commit=False)
+    assert initial["permission_selection"]["profile"] == legacy_profile
+    request.params.update(profile="full_access", revision=initial["permission_selection"]["revision"])
+    changed = await runtime.control_session_permission(request, commit=True)
+    assert changed["permission_selection"]["profile"] == "full_access"
+    assert changed["ready"] and not changed["read_only"]
+    with pytest.raises(SessionModeSwitchError) as conflict:
+        await runtime.control_session_permission(request, commit=True)
+    assert conflict.value.code == "PERMISSION_CONFLICT"
+    request.params["revision"] = changed["permission_selection"]["revision"]
+    installed["busy"] = True
+    with pytest.raises(SessionModeSwitchError) as busy:
+        await runtime.control_session_permission(request, commit=True)
+    assert busy.value.code == "SESSION_BUSY"
+    assert lifecycle.raw_metadata("one-session")["permission_selection"] == changed["permission_selection"]
+    request.user_id = "someone-else"
+    with pytest.raises(SessionModeSwitchError) as foreign:
+        await runtime.control_session_permission(request, commit=False)
+    assert foreign.value.code == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("method", [ReqMethod.SESSION_PERMISSION_GET, ReqMethod.SESSION_PERMISSION_SET])
+def test_permission_control_front_wire_decode(method):
+    from jiuwenswarm.server.front.protocol import (
+        payload_to_request,
+        unsupported_method_wire,
+    )
+
+    assert unsupported_method_wire(method.value, request_id="control", channel_id="web") is None
+    request = payload_to_request({
+        "request_id": "control", "channel_id": "web", "session_id": "one-session",
+        "req_method": method.value, "params": {"session_id": "one-session"},
+    })
+    assert request.req_method is method
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit", [False, True])
+async def test_permission_control_worker_dispatch_uses_runtime(monkeypatch, commit):
+    from types import SimpleNamespace
+
+    from jiuwenswarm.server import agent_ws_server
+
+    server = object.__new__(agent_ws_server.AgentWebSocketServer)
+    server._mode_request_locks = WeakValueDictionary()
+    runtime = SimpleNamespace(start=AsyncMock(), control_session_permission=AsyncMock(return_value={
+        "permission_selection": {"profile": "default", "revision": 2}, "ready": True,
+    }))
+    monkeypatch.setattr(server, "_execution_runtime", lambda: runtime)
+    monkeypatch.setattr(agent_ws_server, "send_wire_payload", AsyncMock())
+    method = ReqMethod.SESSION_PERMISSION_SET if commit else ReqMethod.SESSION_PERMISSION_GET
+    request = AgentRequest(
+        request_id="permission-control", channel_id="web", session_id="one-session", user_id="user-1",
+        req_method=method, params={"session_id": "one-session", "profile": "default", "revision": 1},
+    )
+    await server._handle_session_permission(None, request, asyncio.Lock())
+    runtime.control_session_permission.assert_awaited_once_with(request, commit=commit)
+
+
+@pytest.mark.asyncio
+async def test_unbound_team_permission_get_reports_assembly_pending(mode_session, session_channel, monkeypatch):
+    from jiuwenswarm import enterprise
+
+    if session_channel != "web":
+        pytest.skip("personal Web permission control")
+    monkeypatch.setattr(enterprise, "is_enterprise", lambda: False)
+    session_metadata.patch_session_metadata("one-session", {"mode": "team.work.normal"})
+    metadata = session_metadata.get_session_metadata("one-session", cache_bust=True, enable_writeback=False)
+    selected = session_metadata.commit_session_permission_selection("one-session", "automatic", None, metadata)
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    result = await runtime.control_session_permission(AgentRequest(
+        request_id="pending", channel_id="web", session_id="one-session", user_id="user-1",
+        req_method=ReqMethod.SESSION_PERMISSION_GET, params={"session_id": "one-session"},
+    ), commit=False)
+    assert result["permission_selection"] == selected
+    assert not result["ready"] and result["reason"] == "team_not_bound"

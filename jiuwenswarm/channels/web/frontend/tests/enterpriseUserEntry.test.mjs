@@ -118,6 +118,15 @@ test('bootstrap preserves an existing session deep link', async () => {
   }, true, false, '/chat/existing-session');
 });
 
+test('Agent context carries the selected template skill-publish flag', async () => {
+  const flagged = { ...context, allow_skill_publish: true };
+  await render((url) => url.endsWith('/agent-contexts')
+    ? [200, { code: 200, data: { contexts: [flagged] } }]
+    : success(url), (_calls, getContext) => {
+    assert.equal(getContext().selected.allow_skill_publish, true);
+  });
+});
+
 test('only the reserved organization name follows the interface language', async () => {
   const unassigned = { ...context, group_id: '__none__', group_name: '无组织' };
   const realGroup = { ...context, group_name: '无组织' };

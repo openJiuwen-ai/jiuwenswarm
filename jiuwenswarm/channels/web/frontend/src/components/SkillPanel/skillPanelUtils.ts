@@ -16,6 +16,29 @@ export function groupMarketplaceSkills(skills: MarketplacePluginItem[]) {
   return { teamSkills, featuredSkills };
 }
 
+/**
+ * 上传弹窗选择/拖入文件时的即时校验（#8133）：
+ * 超限与非法扩展名在点确认前就给出本地化错误，不再等整条上传链路。
+ */
+export function skillZipSelectionRejection(
+  file: { name: string; size: number },
+  maxBytes: number,
+): { reasonKey: string; params?: Record<string, unknown> } | null {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.skill.zip')) return { reasonKey: 'skills.errors.uploadSkillZipRejected' };
+  if (!lower.endsWith('.zip')) return { reasonKey: 'skills.errors.uploadZipOnly' };
+  if (file.size > maxBytes) {
+    return {
+      reasonKey: 'skills.errors.skillPackageTooLarge',
+      params: {
+        sizeMB: (file.size / (1024 * 1024)).toFixed(1),
+        limitMB: (maxBytes / (1024 * 1024)).toFixed(1),
+      },
+    };
+  }
+  return null;
+}
+
 /** 刷新会 git pull marketplace，略放宽；普通进页单次 RPC 一般很快。 */
 export const SKILLS_FETCH_TIMEOUT_REFRESH_MS = 60_000;
 export const SKILLS_FETCH_TIMEOUT_NORMAL_MS = 30_000;
@@ -221,15 +244,30 @@ export function canUploadLocalSkill(
 }
 
 /**
+ * 企业版「发布 Skill」入口门禁：只有当前 Agent 配置模板显式开启时才允许。
+ * 服务端如需强制校验，应另在发布入口实现；此处只控制入口展示。
+ */
+export function canPublishSkill(
+  enterpriseEdition: boolean,
+  allowSkillPublish: boolean | undefined,
+): boolean {
+  return !enterpriseEdition || allowSkillPublish === true;
+}
+
+/**
  * 是否展示技能详情「发布」入口。
- * - 企业版与 Agent、连接器详情一致：不展示 Hub 发布。
+ * - 企业版：默认不展示；仅当前 Agent 配置模板显式开启「允许发布 Skill」时，
+ *   对非预置/内置技能展示。
  * - 单机版：预置和内置不提供发布，用户技能可发布。
  */
 export function shouldShowSkillPublish(
   skill: Pick<SkillItem, 'source_type' | 'source' | 'origin'>,
   enterpriseEdition: boolean,
+  allowSkillPublish = false,
 ): boolean {
-  if (enterpriseEdition) return false;
+  if (enterpriseEdition) {
+    return allowSkillPublish === true && !isAdminManagedSkill(skill, enterpriseEdition);
+  }
   return !isAdminManagedSkill(skill, enterpriseEdition);
 }
 

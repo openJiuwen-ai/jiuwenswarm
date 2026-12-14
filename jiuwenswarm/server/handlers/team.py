@@ -443,7 +443,16 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
                     template_id=existing_binding.template_id,
                 )
             except TeamQuotaExceeded as exc:
-                raise TeamBindingStoreError(team_quota_user_message(exc), code="QUOTA_EXCEEDED") from exc
+                from jiuwenswarm.enterprise.config.preferred_language import (
+                    resolve_team_notice_language,
+                )
+
+                raise TeamBindingStoreError(
+                    team_quota_user_message(
+                        exc, language=resolve_team_notice_language(request)
+                    ),
+                    code="QUOTA_EXCEEDED",
+                ) from exc
             binding = binding_store.bind_session(
                 team_name=team_name,
                 session_id=session_id,

@@ -30,9 +30,8 @@ await build({
       'export const ConfigFixture = () => { const controller = useSettingsConfig(); globalThis.collaborationFixture.controller = controller; return createElement("div", null, controller.loading ? "loading" : "loaded"); };',
       'export { SettingsSaveQueue } from "./src/features/settings/services/SettingsSaveQueue";',
       'export { SettingsUnsavedChangesRegistry } from "./src/features/settings/services/SettingsUnsavedChangesRegistry";',
-      'export * from "./src/features/settings/modules/experimental/multiModelCollaborationSettingsState";',
       'export const experimentalSectionIds = experimentalModule.sections.map(section => section.id);',
-      'export const SettingsFixture = () => { const section = experimentalModule.sections.find(section => section.id === (globalThis.collaborationFixture.section ?? "multi-model-collaboration")); return createElement(SettingsSourceProvider, {source:"config"}, section.items.map((item) => createElement(SettingItemRenderer, {key:item.id, item, disabled:globalThis.collaborationFixture.disabled}))); };',
+      'export const SettingsFixture = () => { const section = experimentalModule.sections.find(section => section.id === globalThis.collaborationFixture.section); return createElement(SettingsSourceProvider, {source:"config"}, section.items.map((item) => createElement(SettingItemRenderer, {key:item.id, item}))); };',
     ].join('\n'),
     resolveDir: process.cwd(),
     loader: 'ts',
@@ -120,7 +119,6 @@ const {
   ConfigFixture,
   SettingsSaveQueue,
   SettingsUnsavedChangesRegistry,
-  parseCollaborationVerifierInterval,
   experimentalSectionIds,
 } = await import('../node_modules/.cache/multi-model-collaboration-settings.mjs');
 
@@ -150,8 +148,7 @@ async function mount(options, run) {
   );
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const calls = [],
-    saves = [];
+  const saves = [];
   const saveQueue = new SettingsSaveQueue();
   const unsavedChanges = new SettingsUnsavedChangesRegistry();
   let config = { ...options.config };
@@ -160,7 +157,6 @@ async function mount(options, run) {
     saveQueue,
     unsavedChanges,
     request: async (method, params) => {
-      calls.push({ method, params });
       if (method === 'config.get') return options.load ? options.load({ ...config }) : { ...config };
       if (method === 'config.save_all') {
         saves.push(params.config);
@@ -173,7 +169,7 @@ async function mount(options, run) {
     },
   };
   globalThis.collaborationFixture = {
-    services, disabled: options.disabled ?? false, section: options.section, translate: options.translate,
+    services, section: options.section, translate: options.translate,
   };
   const root = createRoot(document.getElementById('root'));
   const render = () => act(async () => root.render(createElement(options.probe ? ConfigFixture : SettingsFixture)));
@@ -184,38 +180,15 @@ async function mount(options, run) {
     assert.ok(element, `Missing ${id}:${variant ?? ''}`);
     await act(async () => element.click());
   };
-  const input = async (id, value, variant) => {
-    const element = get(id, variant);
-    assert.ok(element, `Missing input ${id}:${variant ?? ''}`);
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
-    await act(async () => {
-      setter.call(element, value);
-      element.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    });
-  };
-  const key = async (id, value) =>
-    act(async () => get(id).dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: value, bubbles: true })));
-  const modalButton = async (text) => {
-    const modal = [...document.querySelectorAll('dialog[open]')].at(-1);
-    const button = [...modal.querySelectorAll('button')].find((element) => element.textContent === text);
-    assert.ok(button, `Missing modal action ${text}`);
-    await act(async () => button.click());
-  };
   try {
     await render();
     await run({
       get,
       click,
-      input,
-      key,
-      modalButton,
-      calls,
       saves,
       render,
-      unmountFixture: () => act(async () => root.render(null)),
       services,
       dom,
-      unsavedChanges,
       config: () => config,
     });
   } finally {
@@ -228,10 +201,6 @@ async function mount(options, run) {
     }
   }
 }
-
-const configured = {
-  jev_typesafe_api_key: 'shared-synthetic-key',
-};
 
 for (const available of [undefined, 'false', false, 'true', true]) {
   test(`computer control remains visible and respects backend availability: ${available}`, async () => {
@@ -307,86 +276,10 @@ test('experimental sections retain their order with a single computer control se
     'team-message-delivery',
     'team-organization',
     'team-scheduled-dispatch',
-    'multi-model-collaboration',
     'tool-optimize',
     'computer-control',
     'design-mode',
   ]);
-});
-
-test('legacy off flags do not gate parameter controls', async () => {
-  await mount(
-    { config: { multi_model_collaboration_enabled: false, moa_jev_enabled: false, moa_verifier_interval: 7 } },
-    async ({ get, click, saves }) => {
-      assert.equal(get('settings-switch', 'multi-model-collaboration-enabled'), null);
-      assert.equal(get('settings-switch', 'collaboration-jev-enabled'), null);
-      assert.equal(get('settings-collaboration-interval-input').value, '7');
-      assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.5');
-      await click('settings-switch', 'moa-persist-reference-proposals');
-      assert.deepEqual(saves, [{ moa_persist_reference_proposals: 'false' }]);
-    },
-  );
-});
-
-for (const raw of ['0', '-1', '1.5', '1e2', '', '9007199254740992']) {
-  test(`invalid verification interval ${JSON.stringify(raw)} is never saved`, async () => {
-    await mount({ config: {} }, async ({ click, input, get, saves }) => {
-      await click('settings-collaboration-interval-modify-btn');
-      await input('settings-collaboration-interval-input', raw);
-      assert.equal(get('settings-collaboration-interval-save-btn').disabled, true);
-      assert.ok(get('settings-collaboration-interval-error'));
-      assert.deepEqual(saves, []);
-    });
-  });
-}
-
-test('interval explicit save and Enter validate, Escape cancels, and no user turn count is persisted', async () => {
-  await mount({ config: {} }, async ({ get, click, input, key, saves, unsavedChanges }) => {
-    assert.equal(get('settings-collaboration-interval-input').value, '10');
-    await click('settings-collaboration-interval-modify-btn');
-    await input('settings-collaboration-interval-input', '1');
-    assert.equal(unsavedChanges.hasChanges(), true);
-    await key('settings-collaboration-interval-input', 'Enter');
-    assert.deepEqual(saves, [{ moa_verifier_interval: '1' }]);
-    assert.equal(get('settings-collaboration-interval-input').readOnly, true);
-    await click('settings-collaboration-interval-modify-btn');
-    await input('settings-collaboration-interval-input', '9');
-    await key('settings-collaboration-interval-input', 'Escape');
-    assert.equal(get('settings-collaboration-interval-input').value, '1');
-    assert.equal(unsavedChanges.hasChanges(), false);
-    assert.equal(saves.length, 1);
-  });
-});
-
-test('disconnect and read-only settings disable changes', async () => {
-  await mount({ config: configured }, async ({ get, render, services, saves }) => {
-    const historySwitch = () => get('settings-switch', 'moa-persist-reference-proposals');
-    globalThis.collaborationFixture.disabled = true;
-    await render();
-    assert.equal(historySwitch().disabled, true);
-    assert.equal(get('settings-collaboration-interval-modify-btn').disabled, true);
-    globalThis.collaborationFixture.disabled = false;
-    services.isConnected = false;
-    await render();
-    assert.equal(historySwitch().disabled, true);
-    assert.deepEqual(saves, []);
-  });
-});
-
-test('reconnect reloads the verifier interval', async () => {
-  let loadCount = 0;
-  await mount(
-    { load: () => ({ moa_verifier_interval: ++loadCount === 1 ? 3 : 7 }) },
-    async ({ render, services, get }) => {
-      assert.equal(get('settings-collaboration-interval-input').value, '3');
-      services.isConnected = false;
-      await render();
-      services.isConnected = true;
-      await render();
-      assert.equal(loadCount, 2);
-      assert.equal(get('settings-collaboration-interval-input').value, '7');
-    },
-  );
 });
 
 test('independent MoA page and navigation entry are removed', () => {
@@ -516,72 +409,16 @@ test('shared JEV key save and clear survive stale config reloads', async () => {
   );
 });
 
-test('config notifications refresh collaboration controls after shared config changes', async () => {
+test('config notifications refresh saved MoA values without a settings control', async () => {
   let loads = 0;
-  await mount(
-    {
-      load: () => {
-        loads += 1;
-        return { ...configured, moa_verifier_interval: loads === 1 ? '3' : '7' };
-      },
-    },
-    async ({ get, dom }) => {
-      await act(async () => dom.window.dispatchEvent(new dom.window.Event('jiuwen:settings-config-changed')));
-      assert.equal(loads, 2);
-      assert.equal(get('settings-collaboration-interval-input').value, '7');
-      assert.equal(get('settings-collaboration-jev-configure-btn'), null);
-      assert.equal(get('settings-source-loading'), null);
-    },
-  );
-});
-
-test('score and history values persist when settings reopen', async () => {
-  await mount({ config: {} }, async ({ get, click, input, saves, unmountFixture, render }) => {
-    assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.5');
-    assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').value, '0.7');
-    assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'true');
-    await click('settings-inline-input-modify-btn', 'moa-execution-score-threshold');
-    await input('settings-inline-input-field', '0.4', 'moa-execution-score-threshold');
-    await click('settings-inline-input-save-btn', 'moa-execution-score-threshold');
-    await click('settings-inline-input-modify-btn', 'moa-proposal-score-threshold');
-    await input('settings-inline-input-field', '0.8', 'moa-proposal-score-threshold');
-    await click('settings-inline-input-save-btn', 'moa-proposal-score-threshold');
-    await click('settings-switch', 'moa-persist-reference-proposals');
-    await unmountFixture();
-    await render();
-    assert.equal(get('settings-inline-input-field', 'moa-execution-score-threshold').value, '0.4');
-    assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').value, '0.8');
-    assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'false');
-    assert.deepEqual(saves.slice(0, 3), [
-      { moa_execution_score_threshold: '0.4' },
-      { moa_proposal_score_threshold: '0.8' },
-      { moa_persist_reference_proposals: 'false' },
-    ]);
+  await mount({
+    probe: true,
+    load: () => ({ moa_verifier_interval: ++loads === 1 ? '3' : '7' }),
+  }, async ({ dom, saves }) => {
+    assert.equal(globalThis.collaborationFixture.controller.config.moa_verifier_interval, '3');
+    await act(async () => dom.window.dispatchEvent(new dom.window.Event('jiuwen:settings-config-changed')));
+    assert.equal(loads, 2);
+    assert.equal(globalThis.collaborationFixture.controller.config.moa_verifier_interval, '7');
+    assert.deepEqual(saves, []);
   });
-});
-
-for (const value of ['', 'NaN', 'Infinity', '-0.1', '1.1', '0x1']) {
-  test(`invalid score ${JSON.stringify(value)} displays a field error without saving`, async () => {
-    await mount({ config: {} }, async ({ get, click, input, saves }) => {
-      await click('settings-inline-input-modify-btn', 'moa-proposal-score-threshold');
-      await input('settings-inline-input-field', value, 'moa-proposal-score-threshold');
-      await click('settings-inline-input-save-btn', 'moa-proposal-score-threshold');
-      assert.equal(saves.length, 0);
-      assert.match(document.body.textContent, /scoreInvalid/);
-      assert.equal(get('settings-inline-input-field', 'moa-proposal-score-threshold').readOnly, false);
-    });
-  });
-}
-
-test('threshold endpoints are saved and explicit false overrides defaults', async () => {
-  await mount({ config: { moa_persist_reference_proposals: false } },
-    async ({ get, click, input, saves }) => {
-      assert.equal(get('settings-switch', 'moa-persist-reference-proposals').getAttribute('aria-checked'), 'false');
-      for (const value of ['0', '1']) {
-        await click('settings-inline-input-modify-btn', 'moa-execution-score-threshold');
-        await input('settings-inline-input-field', value, 'moa-execution-score-threshold');
-        await click('settings-inline-input-save-btn', 'moa-execution-score-threshold');
-      }
-      assert.deepEqual(saves, [{ moa_execution_score_threshold: '0' }, { moa_execution_score_threshold: '1' }]);
-    });
 });
