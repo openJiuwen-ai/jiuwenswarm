@@ -41,7 +41,6 @@ from jiuwenswarm.common.config import (
     get_config_raw,
     get_available_models,
     get_default_models,
-    public_api_key,
     raw_model_credential_references_by_id,
     update_default_models_in_config,
 )
