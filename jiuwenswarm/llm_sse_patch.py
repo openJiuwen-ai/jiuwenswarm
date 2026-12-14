@@ -1205,11 +1205,12 @@ def apply_huawei_maas_span_id_patch() -> None:
             or "-"
         )
         logger.info(
-            "[MODEL_HTTP] begin span=%s model=%s host=%s idle_timeout=%s",
+            "[MODEL_HTTP] begin span=%s model=%s host=%s idle_timeout=%s first_chunk_timeout=%s",
             _span,
             kwargs.get("model") or getattr(_mc, "model_name", "") or "-",
             urlsplit(str(getattr(_mcc, "api_base", "") or "")).netloc or "-",
             getattr(_mcc, "stream_idle_timeout", None),
+            getattr(_mcc, "stream_first_chunk_timeout", None),
         )
         # [PERF] 阶段打点（#6745）：首个 LLM 调用的发起时刻 = pre_llm。
         # 模型客户端流可能跑在不继承请求 ContextVar 的 runtime 任务上，

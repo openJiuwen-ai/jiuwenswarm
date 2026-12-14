@@ -167,6 +167,7 @@ common/
 ├── openrouter_attribution.py       # OpenRouter 归因头注入（setdefault 不覆盖用户值）
 ├── reasoning_config.py             # reasoning 判定纯函数（provider/host/模型三层白名单）
 ├── reasoning_injector.py           # reasoning_level → 厂商参数（deepseek extra_body/百炼布尔）
+├── stream_timeout_defaults.py      # 模型流超时宿主默认值（四处装配共用；旧首包 300 归一，见 B_08/B_14）
 │
 ├── file_transfer_config.py         # 分块传输配置（默认关；chunk 64KB/max 100MB/超时 300s）
 ├── file_transfer_types.py          # 传输共享类型 + safe_filename 白名单 + mime 猜测

@@ -359,7 +359,7 @@ def _build_model_from_entry(mcc: dict, mco: dict, modalities: Any = None) -> Mod
     mcc_fields = {k: v for k, v in mcc.items() if k != "model_name"}
     if not mcc_fields.get("client_provider"):
         mcc_fields["client_provider"] = "OpenAI"
-    mcc_fields = apply_stream_timeout_defaults(mcc_fields)
+    mcc_fields = apply_stream_timeout_defaults(mcc_fields, model_name=name)
     # 真实鉴权在 tip ``default_headers`` 里同步过来
     # (Authorization: Basic ...). api_key is only the placeholder
     # ``huawei-maas-session``. Merge into custom_headers; llm_sse_patch keeps
