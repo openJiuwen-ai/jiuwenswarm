@@ -82,6 +82,7 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     business_failure_signal,
     clip_tool_text,
+    plain_text_failure_signal,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -416,7 +417,16 @@ def _nonzero_exit(value: Any) -> bool | None:
 
 
 _NESTED_TEXT_SCAN_MAX_CHARS = 500
-_NESTED_FAILURE_PREFIXES = ("MCP error", "[ERROR]", "[TOOL_NOT_AVAILABLE]")
+# 失败独有前缀（与 tool_result_schema.plain_text_failure_signal 同一准入表）：
+# 命中即扫描，不受 500 字符上限约束——权限拒绝文案可能带长路径 / 参数。
+_NESTED_FAILURE_PREFIXES = (
+    "MCP error",
+    "[ERROR]",
+    "[TOOL_NOT_AVAILABLE]",
+    "[PERMISSION_DENIED]",
+    "[PERMISSION_REJECTED]",
+    "[INVALID_ARGUMENT]",
+)
 
 
 def _nested_text_may_signal_error(text: str) -> bool:
@@ -517,9 +527,13 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         business_failed, _ = business_failure_signal(text)
         if business_failed:
             return True
-        if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
+        # 纯文本失败前缀（权限拒绝 / 参数非法 / [ERROR] / MCP error / Exit code）
+        # 委托统一纯函数：code/team/auto_harness 未挂归一 rail，此处是它们
+        # 唯一的失败识别入口，不能各自维护前缀表。
+        plain_failed, _ = plain_text_failure_signal(text)
+        if plain_failed:
             return True
-        if text.startswith("[ERROR]"):
+        if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
             return True
         exit_match = re.search(
             r"\b(?:exit(?:[_ ]?code)?|returncode|return[_ ]code)\s*[:= ]\s*(-?\d+)\b",

@@ -6,6 +6,10 @@ import json
 import logging
 from typing import Any
 
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    tool_failure_signal,
+)
+
 logger = logging.getLogger(__name__)
 
 _OK_STATUS_VALUES = frozenset({"ok", "success", "succeeded", "completed", "skipped"})
@@ -192,17 +196,16 @@ def tool_status_from_result(result: Any) -> str:
         return "ok"
 
     if isinstance(result, dict):
-        if "success" in result:
-            return "ok" if bool(result["success"]) else "error"
-        status = _normalize_status(result.get("status"))
-        if status is not None:
-            return status
-        if _extract_explicit_error_field(result):
-            return "error"
-        return "ok"
+        # 委托统一失败判定：success / status / is_error / exit_code / 业务拒绝
+        # / 包装信封，与 stream 帧、tool_stats 同口径；不能再用
+        # ``bool("false")``（真）或只看顶层 success。
+        failed, _, _ = tool_failure_signal(result)
+        return "error" if failed else "ok"
 
     if hasattr(result, "success"):
-        return "ok" if bool(getattr(result, "success")) else "error"
+        # ToolOutput 等属性形态同样交给统一判定（boolish "false" 不能当真值）。
+        failed, _, _ = tool_failure_signal(result)
+        return "error" if failed else "ok"
     if hasattr(result, "status"):
         status = _normalize_status(getattr(result, "status"))
         if status is not None:
@@ -215,6 +218,11 @@ def tool_status_from_result(result: Any) -> str:
         return "ok"
     if _looks_like_success_text(result_str):
         return "ok"
+    # 权限拒绝 / 参数非法 / [ERROR] / MCP error / Exit code 的纯文本判定
+    # 只在 tool_result_schema 维护一份，perf 不再私有复制前缀表。
+    failed, _, _ = tool_failure_signal(result_str)
+    if failed:
+        return "error"
     lower = result_str.lower()
     if "traceback (most recent call last)" in lower:
         return "error"

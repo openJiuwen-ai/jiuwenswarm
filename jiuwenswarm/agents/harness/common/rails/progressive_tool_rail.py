@@ -43,8 +43,9 @@ from jiuwenswarm.agents.harness.common.rails.read_file_validation import (
 )
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
-    business_failure_signal,
-    normalize_tool_result,
+    STATUS_SUCCESS,
+    build_failure_result,
+    tool_failure_signal,
 )
 from jiuwenswarm.agents.harness.common.tools.invoke_tool_tool import (
     InvokeToolInput,
@@ -187,55 +188,22 @@ def _payload_error_text(payload: Any) -> str:
 def _unwrap_tool_failure(value: Any) -> tuple[bool, str]:
     """Return (failed, error_text) for a tool result, unwrapping MCP envelopes.
 
-    ``RequestScopedOfficeClawMcpTool`` returns ``{"result": "<json text>"}``,
-    so a tool-level error sits one or more envelopes below the dict that this
-    rail used to stamp as ``success: True``. Normalize first (covers
-    ``success: false`` / status / error keys / exit codes), then peel the
-    envelope keys (``result`` / ``data`` / ``raw_output`` / ``rawOutput`` —
-    same set as ``_infer_tool_result_error``) and JSON strings until a payload
-    remains.
-
-    Normalization alone is not enough for servers that report a rejected
-    operation as a *successful* RPC: ``{"applied": false, "status": "rejected",
-    "failures": [...]}`` carries no generic error key, and a bare
-    ``MCP error -32602 ...`` string never parses as JSON. Both are real tool
-    failures, so ``business_failure_signal`` is consulted at every level.
+    Thin wrapper over :func:`_unwrap_tool_failure_detail`; signature kept for
+    the failure-loop detector and existing callers.
     """
-    if value is None:
-        return False, ""
-    if isinstance(value, BaseException):
-        return True, str(value).strip()
-    business_failed, business_text = business_failure_signal(value)
-    if business_failed:
-        return True, business_text
-    normalized = normalize_tool_result(value)
-    if normalized.get("status") != "success":
-        text = (
-            _payload_error_text(value)
-            or normalized.get("error_message")
-            or normalized.get("error")
-            or ""
-        )
-        return True, str(text).strip()
-    if isinstance(value, dict):
-        # 下探键与 ``_infer_tool_result_error`` 对齐：``data`` 是 openjiuwen
-        # ToolOutput 的载荷键，``raw_output`` / ``rawOutput`` 是命令类工具的
-        # 原始输出键。任一键下探到失败即失败（多键载荷可能同时带 result 与
-        # data，不能只看第一个成功的键）。
-        for key in ("result", "data", "raw_output", "rawOutput"):
-            inner = value.get(key)
-            if inner is value:
-                continue
-            if isinstance(inner, str):
-                parsed = _try_parse_json_dict(inner)
-                if parsed is not None:
-                    inner = parsed
-            if not isinstance(inner, (dict, list, str)):
-                continue
-            failed, text = _unwrap_tool_failure(inner)
-            if failed:
-                return True, text
-    return False, ""
+    failed, text, _ = _unwrap_tool_failure_detail(value)
+    return failed, text
+
+
+def _unwrap_tool_failure_detail(value: Any) -> tuple[bool, str, str]:
+    """Return ``(failed, error_text, error_code)`` for a tool result.
+
+    判定主体在 :func:`tool_result_schema.tool_failure_signal`（结构化失败 /
+    业务拒绝态 / 纯文本失败前缀 / 包装信封逐层下探的唯一实现）。本函数只保留
+    progressive rail 的调用名，``invoke_tool`` 用返回的 ``error_code`` 透传
+    统一 schema 的机读错误码。
+    """
+    return tool_failure_signal(value)
 
 
 def _read_failure_loop_config() -> tuple[bool, int]:
@@ -442,6 +410,27 @@ def _required_skill_requirement(tool: Any) -> tuple[bool, str | None]:
     if "/" in skill_name or "\\" in skill_name:
         return True, None
     return True, skill_name
+
+
+_UNSET_RESULT = object()
+
+
+def _invoke_failure_result(
+    tool_name: str,
+    message: str,
+    *,
+    error_code: str = "tool_error",
+    result: Any = _UNSET_RESULT,
+) -> dict[str, Any]:
+    """``invoke_tool`` 失败返回：完整统一 schema + 兼容键。
+
+    不依赖归一 rail 也必须是可机读的失败（``status/success/error_code/
+    error_message``）；``error`` 兼容键与 ``error_message`` 双写。
+    """
+    extra: dict[str, Any] = {"tool_name": tool_name}
+    if result is not _UNSET_RESULT:
+        extra["result"] = result
+    return build_failure_result(message, error_code=error_code, extra=extra)
 
 
 def _hoist_mcp_app_block(safe_result: Any, payload: dict[str, Any]) -> None:
@@ -2591,11 +2580,11 @@ class ProgressiveToolRail(DeepAgentRail):
         arguments = dict(params.arguments or {})
 
         if not tool_name:
-            return {
-                "success": False,
-                "error": "tool_name is required",
-                "tool_name": "",
-            }
+            return _invoke_failure_result(
+                "",
+                "tool_name is required",
+                error_code="invalid_argument",
+            )
 
         # 禁用复核大小写归一（CR-14），与 tools_search 入口同契约。
         disabled_lowered = {
@@ -2603,21 +2592,21 @@ class ProgressiveToolRail(DeepAgentRail):
             for item in (self._current_disabled_tools() or ())
         }
         if tool_name.lower() in disabled_lowered:
-            return {
-                "success": False,
-                "error": f"工具 '{tool_name}' 已禁用，无法通过 invoke_tool 调用。",
-                "tool_name": tool_name,
-            }
+            return _invoke_failure_result(
+                tool_name,
+                f"工具 '{tool_name}' 已禁用，无法通过 invoke_tool 调用。",
+                error_code="tool_not_available",
+            )
 
         # 视觉理解工具只拦"目标图片已在最终窗口提供"的重复调用（远程 URL / 未知
         # 目标 / 未提供像素的本地图保留兜底）。ProgressiveToolRail 直接 invoke 目标
         # 工具，不经过 agent 的 before_tool_call 链路，因此必须在这里拦一次。
         if self._vision_tool_target_provided(tool_name, arguments=arguments):
-            return {
-                "success": False,
-                "error": build_native_image_tool_error(language=self.language),
-                "tool_name": tool_name,
-            }
+            return _invoke_failure_result(
+                tool_name,
+                build_native_image_tool_error(language=self.language),
+                error_code="invalid_argument",
+            )
 
         registered_card = self._tool_by_name(
             getattr(self, "_cached_all_tool_infos", ()),
@@ -2634,17 +2623,17 @@ class ProgressiveToolRail(DeepAgentRail):
         declared, required_skill = _required_skill_requirement(registered_card)
         if declared:
             skill_hint = f"（required_skill={required_skill}）" if required_skill else ""
-            return {
-                "success": False,
-                "error": (
+            return _invoke_failure_result(
+                tool_name,
+                (
                     f"工具 '{tool_name}' 是技能门控工具{skill_hint}，"
                     "不能通过 invoke_tool 代理调用。若其当前不可见，通常是"
                     "所属技能未激活或授权已失效：请先通过 skill_tool 重新"
                     "加载对应技能，再直接调用该工具。这属于技能未激活，"
                     "不代表能力不可用，不要据此降级或改用其他工具绕过。"
                 ),
-                "tool_name": tool_name,
-            }
+                error_code="tool_not_available",
+            )
 
         # 常驻可见判定（G.CTL.03：条件细节前置为 bool 变量）。floor 仅在
         # 已注册时视为常驻可见；未注册名单名走下方"未注册"回落，不得声称
@@ -2662,11 +2651,11 @@ class ProgressiveToolRail(DeepAgentRail):
             or resident_floor
         )
         if resident_visible:
-            return {
-                "success": False,
-                "error": f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
-                "tool_name": tool_name,
-            }
+            return _invoke_failure_result(
+                tool_name,
+                f"工具 '{tool_name}' 是常驻可见工具，可直接调用，无需通过 invoke_tool。",
+                error_code="invalid_argument",
+            )
 
         target_tool_card = None
         for tool in self._cached_deferred_tool_infos:
@@ -2695,36 +2684,36 @@ class ProgressiveToolRail(DeepAgentRail):
                             target_tool_card = tool
                             break
             except TimeoutError:
-                return {
-                    "success": False,
-                    "error": (
+                return _invoke_failure_result(
+                    tool_name,
+                    (
                         f"Tool lookup for '{tool_name}' timed out after "
                         f"{lookup_timeout}s"
                     ),
-                    "tool_name": tool_name,
-                }
+                    error_code="tool_timeout",
+                )
 
         owned_id = self._owned_office_claw_tool_id(tool_name)
         if target_tool_card is None and not owned_id:
             concurrent = is_office_claw_tool_name_live_concurrent(tool_name)
             if concurrent or tool_name.startswith("office_claw_"):
-                return {
-                    "success": False,
-                    "error": (
+                return _invoke_failure_result(
+                    tool_name,
+                    (
                         f"工具 '{tool_name}' 当前不可用（可能被并发会话清理），"
                         "请稍后重试注册/调用。"
                     ),
-                    "tool_name": tool_name,
-                }
-            return {
-                "success": False,
-                "error": (
+                    error_code="tool_unavailable",
+                )
+            return _invoke_failure_result(
+                tool_name,
+                (
                     f"工具 '{tool_name}' 未注册。若它属于某个技能（声明了 "
                     "required_skill），其可见性依赖技能激活：先通过 skill_tool "
                     "加载对应技能，再直接调用该工具，不要据此判定能力不可用。"
                 ),
-                "tool_name": tool_name,
-            }
+                error_code="tool_not_available",
+            )
 
         preferred_id = owned_id or str(getattr(target_tool_card, "id", "") or "")
         target_tool, target_tool_id, refreshed_id = await self._resolve_tool_instance_with_recovery(
@@ -2754,11 +2743,11 @@ class ProgressiveToolRail(DeepAgentRail):
                 )
             else:
                 error = f"无法获取工具 '{tool_name}' 的实例。"
-            return {
-                "success": False,
-                "error": error,
-                "tool_name": tool_name,
-            }
+            return _invoke_failure_result(
+                tool_name,
+                error,
+                error_code="tool_unavailable",
+            )
 
         expected_invocation = str(self._office_claw_invocation_id or "").strip()
         actual_invocation = _office_claw_tool_env_value(
@@ -2780,14 +2769,14 @@ class ProgressiveToolRail(DeepAgentRail):
                 target_tool_id,
                 (actual_invocation[:8] + "…") if actual_invocation else "-",
             )
-            return {
-                "success": False,
-                "error": (
+            return _invoke_failure_result(
+                tool_name,
+                (
                     "OfficeClaw MCP tools are not bound for this request; "
                     "refusing cross-session invoke — please retry"
                 ),
-                "tool_name": tool_name,
-            }
+                error_code="tool_unavailable",
+            )
         if expected_invocation:
             if actual_invocation and actual_invocation != expected_invocation:
                 active_id = resolve_active_office_claw_tool_id(tool_name) or owned_id
@@ -2822,14 +2811,14 @@ class ProgressiveToolRail(DeepAgentRail):
                         expected_invocation[:8],
                         actual_invocation[:8],
                     )
-                    return {
-                        "success": False,
-                        "error": (
+                    return _invoke_failure_result(
+                        tool_name,
+                        (
                             "OfficeClaw MCP tool credentials belong to another "
                             "request; refusing cross-session invoke"
                         ),
-                        "tool_name": tool_name,
-                    }
+                        error_code="permission_denied",
+                    )
 
         pinned_thread = str(self._office_claw_delivery_thread_id or "").strip()
         if (
@@ -2891,24 +2880,25 @@ class ProgressiveToolRail(DeepAgentRail):
             # ({"result": '{"error": {...}}'}). Reporting that as success left
             # the model with contradictory signals and fed loop detectors a
             # false "progress" marker (issue #6368).
-            failed, error_text = _unwrap_tool_failure(safe_result)
+            failed, error_text, error_code = _unwrap_tool_failure_detail(safe_result)
             if failed:
                 logger.warning(
                     "%s invoke tool=%s failed inside result: %s tool_id=%s "
-                    "env_invocation_id=%s delivery_thread_id=%s",
+                    "env_invocation_id=%s delivery_thread_id=%s error_code=%s",
                     _LOG_PREFIX,
                     tool_name,
                     error_text or "unknown error",
                     target_tool_id,
                     (env_inv[:8] + "…") if env_inv else "-",
                     pinned_thread or "-",
+                    error_code or "tool_error",
                 )
-                payload = {
-                    "success": False,
-                    "error": error_text or f"工具 '{tool_name}' 返回失败结果",
-                    "tool_name": tool_name,
-                    "result": safe_result,
-                }
+                payload = _invoke_failure_result(
+                    tool_name,
+                    error_text or f"工具 '{tool_name}' 返回失败结果",
+                    error_code=error_code or "tool_error",
+                    result=safe_result,
+                )
                 _hoist_mcp_app_block(safe_result, payload)
                 return payload
             logger.info(
@@ -2922,6 +2912,7 @@ class ProgressiveToolRail(DeepAgentRail):
                 pinned_thread or "-",
             )
             payload = {
+                "status": STATUS_SUCCESS,
                 "success": True,
                 "tool_name": tool_name,
                 "result": safe_result,
@@ -2936,8 +2927,8 @@ class ProgressiveToolRail(DeepAgentRail):
                 exc,
                 exc_info=True,
             )
-            return {
-                "success": False,
-                "error": str(exc),
-                "tool_name": tool_name,
-            }
+            return _invoke_failure_result(
+                tool_name,
+                str(exc),
+                error_code="tool_error",
+            )

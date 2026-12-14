@@ -7,10 +7,12 @@ from __future__ import annotations
 import logging
 from typing import Any, AsyncIterator, Awaitable, Callable
 
+from openjiuwen.core.foundation.tool import Tool, ToolCard
 from pydantic import BaseModel, Field
 
-from openjiuwen.core.foundation.tool import Tool, ToolCard
-
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    build_failure_result,
+)
 from jiuwenswarm.common.tool_ownership import qualify_tool_id
 
 logger = logging.getLogger(__name__)
@@ -78,18 +80,31 @@ class InvokeToolTool(Tool):
         kwargs_without_session = {
             k: v for k, v in kwargs.items() if k != "session"
         }
+        raw_name = inputs.get("tool_name", "") if isinstance(inputs, dict) else ""
         try:
             parsed = InvokeToolInput(**(inputs or {}))
+        except Exception as exc:
+            # 入参校验失败是模型调用契约错误，不是目标工具执行失败：给
+            # ``invalid_argument``，让模型下一轮改写参数而不是重试同一调用。
+            logger.warning("[InvokeTool] invalid input: %s", exc, exc_info=True)
+            return build_failure_result(
+                str(exc),
+                error_code="invalid_argument",
+                extra={"tool_name": raw_name},
+            )
+        try:
             return await self._invoke_target_tool(
                 session, parsed, **kwargs_without_session
             )
         except Exception as exc:
             logger.warning("[InvokeTool] invoke failed: %s", exc, exc_info=True)
-            return {
-                "success": False,
-                "error": str(exc),
-                "tool_name": inputs.get("tool_name", ""),
-            }
+            # 目标工具异常也必须带完整 schema；消费方可能跳过归一 rail
+            # （code/team/auto_harness 未挂载），半套字段会被当成功。
+            return build_failure_result(
+                str(exc),
+                error_code="tool_error",
+                extra={"tool_name": parsed.tool_name},
+            )
 
     async def stream(self, inputs: dict[str, Any], **kwargs) -> AsyncIterator[Any]:
         if False:

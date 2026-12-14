@@ -15,6 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Tuple
 
+from jiuwenswarm.agents.harness.common.tool_result_schema import (
+    tool_failure_signal,
+)
 from jiuwenswarm.common.utils import get_agent_sessions_dir, is_valid_session_id
 
 
@@ -1532,7 +1535,10 @@ def _tool_stats_empty() -> dict[str, Any]:
 # depending on whether a cached state exists).
 #   1: ``success=False`` / ``status == "error"`` only.
 #   2: plain prefixed rail rejections (``[PERMISSION_DENIED]`` ...) count as failed.
-_TOOL_STATS_RULES_VERSION = 2
+#   3: the prefix set is delegated to tool_result_schema (adds
+#      ``[PERMISSION_REJECTED]`` and structured business rejections), keeping
+#      tool_stats / stream frame / perf on one predicate.
+_TOOL_STATS_RULES_VERSION = 3
 
 
 def _tool_stats_reset_state() -> dict[str, Any]:
@@ -1568,25 +1574,27 @@ def _tool_stats_write_state(state_path: Path, state: dict[str, Any]) -> None:
     os.replace(tmp, state_path)
 
 
-_TOOL_STATS_FAILURE_PREFIXES = (
-    "[PERMISSION_DENIED]",
-    "[INVALID_ARGUMENT]",
-    "[ERROR]",
+_TOOL_STATS_FAILURE_STATUSES = frozenset(
+    {"error", "failed", "failure", "timeout", "cancelled"}
 )
 
 
 def _tool_stats_is_failed(result: Any, status: Any) -> bool:
-    if status == "error":
+    if isinstance(status, str) and status.strip().lower() in _TOOL_STATS_FAILURE_STATUSES:
         return True
-    text = result if isinstance(result, str) else (
-        json.dumps(result, ensure_ascii=False) if result is not None else "")
-    head = text[:30]
-    if head.find("success=False") >= 0:
+    if result is None:
+        return False
+    # 结构化载荷 / 包装信封 / 业务拒绝 / 纯文本前缀统一委托
+    # tool_failure_signal——与 stream 帧、perf、invoke_tool 同一套语义，不再在
+    # 本文件维护第二份判定表。
+    if isinstance(result, dict):
+        return tool_failure_signal(result)[0]
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+    # Python repr 形态（历史里既有写法 ``success=False data=...``）不是 JSON，
+    # 统一判定函数不解析它，保留原有头部哨兵。
+    if text[:30].find("success=False") >= 0:
         return True
-    # Rails that reject before execution return a plain prefixed string
-    # (e.g. Flash permission rail); it is a failure even though no
-    # ``success=False`` marker is present.
-    return text.lstrip().startswith(_TOOL_STATS_FAILURE_PREFIXES)
+    return tool_failure_signal(text)[0]
 
 
 def _tool_stats_finalize(stats: dict[str, Any], by_tool: dict[str, Any]) -> None:
