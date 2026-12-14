@@ -2520,10 +2520,14 @@ class JiuWenSwarmDeepAdapter:
     _subagent_progress_batches: dict[str, list[str]] = {}
     _subagent_progress_batches_lock = threading.Lock()
     _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
-    # instance.abort() 协作式取消的有界等待上限：在途 LLM HTTP 请求若不响应取消，
-    # 超时后强杀 _stream_process_task 放行 interrupt（见 _halt_deep_agent_execution）。
-    # interrupt 场景输出已注定丢弃，等待只为收尾，正常路径亚秒返回——阈值压到 1s，
-    # 误触发时 shield 下 abort() 后台自愈，不阻塞下一轮交互。
+    # Upper bound on the cooperative-cancel wait for instance.abort(). An
+    # in-flight LLM HTTP request that ignores cancellation would otherwise hold
+    # the interrupt; on timeout the stream producer is force-killed so the
+    # interrupt is released (see _halt_deep_agent_execution). Output from an
+    # interrupted turn is discarded anyway, so the wait only exists for
+    # teardown: the normal path returns in well under a second, and a false
+    # positive lets abort() finish in the background under shield() without
+    # blocking the next interaction.
     _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 1.0
     # After force-killing the stream producer, abort()'s teardown still has to
     # finish — it unmounts the shared DeepAgent's stream task / active round.
@@ -5251,10 +5255,12 @@ class JiuWenSwarmDeepAdapter:
         #   → _stream_process_task stuck in LLM request
         #   → LLM request cancelled by _cancel_scheduler_running_tasks()
         #   → but _cancel_scheduler_running_tasks() was AFTER abort() → deadlock.
-        # 须先 cancel scheduler tasks 才能让 abort() 尽快返回；之后 abort 本身
-        # 再等一个有界窗口。若在途 LLM HTTP 请求仍不肯退出（网关不响应取消），
-        # 直接强杀 _stream_process_task 并放行 interrupt，绝不让 Enter 排队
-        # 无界等待 —— 修复"追加输入卡 2-37s"（现象二）的服务器侧上限。
+        # Scheduler tasks must be cancelled first so abort() can return
+        # promptly; abort() itself then gets a bounded window. If the in-flight
+        # LLM HTTP request still refuses to exit (a gateway that ignores
+        # cancellation), the stream producer is force-killed and the interrupt is
+        # released — Enter must never queue behind an unbounded wait. This is the
+        # server-side bound for the "supplement input stalled 2-37s" symptom.
         self._cancel_scheduler_running_tasks()
         abort_task = asyncio.ensure_future(self._instance.abort())
         try:
