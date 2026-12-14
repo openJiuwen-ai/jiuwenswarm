@@ -314,8 +314,13 @@ async def test_heartbeat_adopts_original_session_and_records_execution(
         chain.manager.end_foreground_chat.assert_not_awaited()
         chain.manager.pin_agent.assert_called_once_with(chain.agent)
         pushes = [call.args[0] for call in chain.server.send_push.await_args_list]
-        assert pushes[0]["payload"]["is_processing"] is True
-        assert pushes[-1]["payload"]["is_processing"] is False
+        processing = [
+            push["payload"]["is_processing"]
+            for push in pushes
+            if push["payload"]["event_type"] == "chat.processing_status"
+        ]
+        assert processing[0] is True
+        assert processing[-1] is False
         assert all(push["session_id"] == SESSION for push in pushes)
     finally:
         await _finish(chain)
@@ -1361,6 +1366,71 @@ async def test_question_after_followup_parks_heartbeat_is_dropped_loudly(
         assert parked.waiting_control_ids == {"question-2"}
     finally:
         release_heartbeat.set()
+        await _finish(chain)
+
+
+@pytest.mark.parametrize(("behavior", "expected_status"), [("success", "succeeded"), ("emit_error", "failed")])
+async def test_web_heartbeat_notifies_after_committing_run_result(make_chain, behavior, expected_status):
+    chain = await make_chain(behavior=behavior)
+    reads = []
+
+    async def read_job_on_notification(message):
+        if message["payload"].get("event_type") == "heartbeat.run.finished":
+            job = await chain.heartbeat.store.get_job(chain.job.id)
+            reads.append((message, job))
+        return True
+
+    chain.server.send_push.side_effect = read_job_on_notification
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await _settle(chain)
+
+        [(message, job)] = reads
+        assert message["channel_id"] == "web"
+        assert message["session_id"] == SESSION
+        assert message["metadata"]["automation"]["job_id"] == chain.job.id
+        assert message["metadata"]["automation"]["run_id"] == message["request_id"]
+        assert job.run_count == 1
+        assert job.run_state.last_run_status == expected_status
+    finally:
+        await _finish(chain)
+
+
+async def test_web_heartbeat_notifies_once_when_queue_promotion_retries(make_chain, monkeypatch):
+    chain = await make_chain(behavior="block", concurrency_policy="queue")
+    promote = chain.heartbeat.store.promote_queued_run
+    attempts = 0
+    notices = []
+
+    async def fail_first_promotion(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("queue promotion temporarily unavailable")
+        return await promote(*args, **kwargs)
+
+    async def read_job_on_notification(message):
+        if message["payload"].get("event_type") == "heartbeat.run.finished":
+            job = await chain.heartbeat.store.get_job(chain.job.id)
+            notices.append((message["request_id"], job.run_count, job.run_state.last_run_status))
+        return True
+
+    monkeypatch.setattr(chain.heartbeat.store, "promote_queued_run", fail_first_promotion)
+    chain.server.send_push.side_effect = read_job_on_notification
+    try:
+        await chain.heartbeat.scheduler._tick_once()
+        await asyncio.wait_for(chain.agent.entered.wait(), 2)
+        first_id = chain.agent.requests[0].request_id
+        queued = await chain.heartbeat.scheduler.trigger_run_now(chain.job.id)
+        assert queued["queued"]
+
+        chain.agent.release.set()
+        result = await _settle(chain)
+        assert attempts >= 2
+        assert notices == [(first_id, 1, "succeeded"), (queued["run_id"], 2, "succeeded")]
+        assert result.run_count == 2
+    finally:
+        chain.agent.release.set()
         await _finish(chain)
 
 
