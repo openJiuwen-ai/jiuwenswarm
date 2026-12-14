@@ -63,6 +63,74 @@ def _positive_timeout_s(raw: Any, *, minimum: float = 0.0) -> float | None:
     return None
 
 
+#: ``mcp.servers`` 条目上的 TLS 校验开关字段名。只允许服务端配置写入
+#: （``build_mcp_server_config``）；请求级连接器经 ``create_mcp_tool`` 逐字段白名单
+#: 过滤，永不带该字段，避免前端/连接器描述自行把出站 TLS 降级。
+_MCP_VERIFY_SSL_PARAM = "verify_ssl"
+
+#: 已提示过"关闭校验"的 server，避免每次探活/每次建连刷同一条 warning。
+_insecure_tls_warned: set[str] = set()
+
+
+def _coerce_verify_ssl(raw: Any) -> bool | None:
+    """把条目上的 ``verify_ssl`` 归一为 bool。
+
+    缺省返回 ``None``（不覆盖默认的严格校验）；非法值同样返回 ``None`` 并告警——
+    TLS 开关拼错时宁可继续校验，也不能把错误配置当成"关闭校验"。
+    """
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return None
+    logger.warning(
+        "ignoring invalid mcp server verify_ssl=%r: expected boolean, keep verifying",
+        raw,
+    )
+    return None
+
+
+def decide_mcp_verify_ssl(explicit: bool | None = None) -> bool:
+    """TLS 校验裁决的纯函数（无日志副作用），探活与传输层共用。
+
+    优先级：显式值（条目 ``verify_ssl`` / client 印章）> 全局
+    ``JIUWENSWARM_SSL_VERIFY``（与 ``requests`` / 网页工具同一开关）> 严格校验。
+    """
+    if isinstance(explicit, bool):
+        return explicit
+    # 延迟导入：http_proxy_config 依赖 local_env_config，避免配置层反向依赖本模块。
+    from jiuwenswarm.common.http_proxy_config import ssl_verify_enabled
+
+    return ssl_verify_enabled(default=True)
+
+
+def resolve_mcp_verify_ssl(
+    params: Mapping[str, Any] | None,
+    *,
+    server_name: str = "",
+) -> bool:
+    """该 MCP server 本次连接是否校验 TLS 证书（带"已关闭校验"告警的入口）。
+
+    探活（``preflight_mcp_server_reachable``）用本函数；传输层经
+    ``decide_mcp_verify_ssl`` 复用同一优先级。
+    """
+    explicit: bool | None = None
+    if isinstance(params, Mapping):
+        raw = params.get(_MCP_VERIFY_SSL_PARAM)
+        if isinstance(raw, bool):
+            explicit = raw
+    verify = decide_mcp_verify_ssl(explicit)
+    if not verify:
+        name = server_name or str((params or {}).get("server_name") or "") or "<unknown>"
+        if name not in _insecure_tls_warned:
+            _insecure_tls_warned.add(name)
+            logger.warning(
+                "MCP server %s 已关闭 TLS 证书校验（verify_ssl=false 或 "
+                "JIUWENSWARM_SSL_VERIFY=0），该连接无法抵御中间人攻击",
+                name,
+            )
+    return verify
+
+
 def extract_enabled_mcp_server_entries(
     config_base: dict[str, Any],
 ) -> list[dict[str, Any]]:
@@ -228,6 +296,16 @@ def build_mcp_server_config(
     if server_id_scope and "server_id" not in payload:
         payload["server_id"] = _stable_mcp_server_id(server_id_scope, name, payload)
 
+    # TLS 校验开关只进 ``params``：SDK ``McpServerConfig`` 没有这个字段（旧版本
+    # pydantic 默认 extra=ignore 会把顶层多余字段静默丢掉），而 ``params`` 会被
+    # ``_build_remote_mcp_config`` 原样带走，发现/worker 重建都不丢配置。
+    # 注入必须在 server_id 计算之后：server_id 参与 worker 池与工具标识，不能因为
+    # 多写一个安全开关而漂移。
+    if transport in {"sse", "streamable-http"}:
+        verify_ssl = _coerce_verify_ssl(entry.get(_MCP_VERIFY_SSL_PARAM))
+        if verify_ssl is not None:
+            payload.setdefault("params", {})[_MCP_VERIFY_SSL_PARAM] = verify_ssl
+
     return McpServerConfig(**payload)
 
 
@@ -252,7 +330,12 @@ def build_enabled_mcp_server_configs(
 async def preflight_mcp_server_reachable(
     cfg: McpServerConfig, *, timeout: float | None = None
 ) -> tuple[bool, str]:
-    """Probe HTTP MCP reachability and authentication without entering its SDK task group."""
+    """Probe HTTP MCP reachability and authentication without entering its SDK task group.
+
+    TLS 校验口径与真实建连共用 ``resolve_mcp_verify_ssl``：条目显式
+    ``verify_ssl: false`` 或全局 ``JIUWENSWARM_SSL_VERIFY=0`` 时本探活才放宽，
+    默认仍严格校验（证书链 + 主机名）。
+    """
     transport = (getattr(cfg, "client_type", "") or "").strip().lower()
     if transport not in _HTTP_MCP_TRANSPORTS:
         return True, ""
@@ -264,6 +347,9 @@ async def preflight_mcp_server_reachable(
         return False, "invalid url: empty"
 
     params = getattr(cfg, "params", None) or {}
+    verify_ssl = resolve_mcp_verify_ssl(
+        params, server_name=str(getattr(cfg, "server_name", "") or "")
+    )
     configured_timeout = _positive_timeout_s(params.get("timeout_s"))
     read_timeout = configured_timeout or _positive_timeout_s(timeout) or 10.0
     http_timeout = httpx.Timeout(
@@ -308,7 +394,9 @@ async def preflight_mcp_server_reachable(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=http_timeout, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=http_timeout, follow_redirects=False, verify=verify_ssl
+        ) as client:
             if transport == "sse":
                 # Legacy MCP SSE establishes the event stream with GET.  Only
                 # wait for response headers here; consuming the stream would
@@ -1321,6 +1409,11 @@ async def _enter_remote_mcp_session(
 
     rebuild_cfg = _build_remote_mcp_config(params.get("server_name") or "", params, client_type)
     client = client_cls(rebuild_cfg)
+    # 自建 client 不经 ToolMgr._create_client，TLS 决策与调用超时都要在这里补打印章，
+    # 由 mcp_call_timeout_patch 的 SDK 工厂包装读取。
+    from jiuwenswarm.common.mcp_call_timeout_patch import stamp_mcp_client_verify_ssl
+
+    stamp_mcp_client_verify_ssl(client, getattr(rebuild_cfg, "params", None) or {})
     if client_type == "sse":
         from jiuwenswarm.common.mcp_call_timeout_patch import manage_sse_owner_cleanup
 
@@ -2649,6 +2742,9 @@ async def _list_remote_mcp_connector_tools(
     # _run_mcp_worker 用 connect_params 字段经 _build_remote_mcp_config 重建 client。
     rebuild_cfg = _build_remote_mcp_config(server_name, connect_params, client_type)
     client = client_cls(rebuild_cfg)
+    from jiuwenswarm.common.mcp_call_timeout_patch import stamp_mcp_client_verify_ssl
+
+    stamp_mcp_client_verify_ssl(client, getattr(rebuild_cfg, "params", None) or {})
     if client_type == "sse":
         from jiuwenswarm.common.mcp_call_timeout_patch import manage_sse_owner_cleanup
 
@@ -3154,6 +3250,7 @@ __all__ = [
     "set_agent_office_claw_tool_ids",
     "build_enabled_mcp_server_configs",
     "build_mcp_server_config",
+    "decide_mcp_verify_ssl",
     "create_mcp_tool",
     "create_request_scoped_mcp_tool",
     "ensure_office_claw_tool_invocation_matches_active",
@@ -3183,6 +3280,7 @@ __all__ = [
     "shutdown_pooled_mcp_worker",
     "resolve_active_office_claw_invocation_id",
     "resolve_active_office_claw_tool_id",
+    "resolve_mcp_verify_ssl",
     "revoke_live_office_claw_allowlist",
     "revoke_request_scoped_mcp_registration",
     "unregister_live_office_claw_tool_instance",

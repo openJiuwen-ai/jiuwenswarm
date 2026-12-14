@@ -33,6 +33,12 @@ _wrapped_connects: set[tuple[type, str]] = set()
 _pending_sdk_read_timeout: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "_jws_pending_sdk_read_timeout", default=None
 )
+#: 当前连接是否跳过 TLS 校验。``None`` = 未指定，回落到全局 ``JIUWENSWARM_SSL_VERIFY``。
+#: 由 connect 包装按 client 上的 ``_jws_verify_ssl`` 印章设置，SDK 工厂包装在同一任务里
+#: 读取（与 ``_pending_sdk_read_timeout`` 同构），从而实现 per-server 的 TLS 决策。
+_pending_mcp_verify_ssl: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "_jws_pending_mcp_verify_ssl", default=None
+)
 #: 当前任务已进入哪些 client 的 IO 临界区（按 ``id(client)``）。agent-core 的
 #: ``call_tool`` 委托给 ``call_tool_with_meta``，两者都会被 timeout 包装；内层
 #: 必须跳过串行锁 / 重连 / 超时，否则同一个 ``asyncio.Lock`` 重入会死锁。
@@ -85,6 +91,7 @@ __all__ = [
     "apply_mcp_call_timeout_patch",
     "force_invalidate_mcp_client",
     "is_retryable_mcp_dead_session_error",
+    "stamp_mcp_client_verify_ssl",
 ]
 
 
@@ -681,7 +688,41 @@ async def _ensure_mcp_ssl_context() -> None:
         _mcp_ssl_contexts.setdefault(key, ssl_context)
 
 
-def _mcp_http_client_factory(ssl_context: Any) -> Any:
+def _factory_verify_ssl() -> bool:
+    """工厂侧 TLS 裁决：印章优先，否则回落到全局开关；异常一律 fail-closed。"""
+    try:
+        # 延迟导入：mcp_config 在函数内反向引用本模块，模块级导入会成环。
+        from jiuwenswarm.common.mcp_config import decide_mcp_verify_ssl
+    except Exception:  # noqa: BLE001 — 读不到裁决实现时不能放宽校验
+        logger.warning("[mcp-ssl] mcp_config unavailable; keep verifying", exc_info=True)
+        return True
+    pending = _pending_mcp_verify_ssl.get()
+    return decide_mcp_verify_ssl(pending if isinstance(pending, bool) else None)
+
+
+def stamp_mcp_client_verify_ssl(client: Any, params: Any) -> None:
+    """把该 server 的 TLS 校验决策盖到 client 上，供 connect 包装读取。
+
+    ``params["verify_ssl"]`` 只可能来自服务端配置（``mcp_config.build_mcp_server_config``）；
+    缺省不盖章，连接时回落到全局开关。非法值同样不盖章（保持严格校验）。
+    """
+    if not isinstance(params, dict):
+        return
+    verify = params.get("verify_ssl")
+    if not isinstance(verify, bool):
+        return
+    try:
+        setattr(client, "_jws_verify_ssl", verify)
+    except Exception as exc:  # noqa: BLE001 — 客户端不支持动态属性时回落全局开关
+        logger.warning(
+            "[mcp-ssl] failed to stamp verify_ssl=%s on MCP client %s: %r",
+            verify,
+            type(client).__name__,
+            exc,
+        )
+
+
+def _mcp_http_client_factory(ssl_context: Any, *, verify: bool = True) -> Any:
     import httpx
     from mcp.shared._httpx_utils import (
         MCP_DEFAULT_SSE_READ_TIMEOUT,
@@ -695,7 +736,12 @@ def _mcp_http_client_factory(ssl_context: Any) -> Any:
     ) -> Any:
         if timeout is None:
             timeout = httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT)
-        kwargs: dict[str, Any] = {"timeout": timeout, "verify": ssl_context}
+        # verify=False 时不校验证书链与主机名；否则复用共享的严格上下文
+        # （respects SSL_CERT_FILE / SSL_CERT_DIR）。
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "verify": ssl_context if verify else False,
+        }
         if headers is not None:
             kwargs["headers"] = headers
         if auth is not None:
@@ -731,6 +777,10 @@ def _patch_sdk_read_timeouts() -> None:
     by wrapping the clients' connect paths (SseClient builds its transport
     inside ``_do_connect`` on the owner task; StreamableHttpClient inside
     ``connect``), which run in the same task that invokes the factory.
+
+    同一包装顺带注入 TLS 决策：connect 时把 client 上的 ``_jws_verify_ssl`` 印章
+    放进上下文，工厂据此传 ``verify=False``（或复用共享严格上下文）。这样
+    per-server 的 ``verify_ssl`` 无需改 agent-core 的 client 代码即可生效。
     """
     import mcp.client.sse as mcp_sse_module
     import mcp.client.streamable_http as mcp_streamable_http_module
@@ -758,7 +808,14 @@ def _patch_sdk_read_timeouts() -> None:
         ):
             if accepts_factory and len(args) <= 1 and "httpx_client_factory" not in kwargs:
                 ssl_context = _cached_mcp_ssl_context()
-                if ssl_context is not None:
+                verify = _factory_verify_ssl()
+                if not verify:
+                    # 关闭校验不依赖共享上下文是否就绪：必须显式注入自己的工厂，
+                    # 否则 SDK 默认工厂仍会严格校验证书与主机名。
+                    kwargs["httpx_client_factory"] = _mcp_http_client_factory(
+                        ssl_context, verify=False
+                    )
+                elif ssl_context is not None:
                     kwargs["httpx_client_factory"] = _mcp_http_client_factory(ssl_context)
             hint = _pending_sdk_read_timeout.get()
             if _stamp_is_valid(hint):
@@ -804,6 +861,12 @@ def _patch_sdk_read_timeouts() -> None:
             token = (
                 _pending_sdk_read_timeout.set(float(hint)) if _stamp_is_valid(hint) else None
             )
+            # per-server TLS 决策随 connect 进入上下文，SDK 工厂在同一任务里读取；
+            # 未盖章（None）时工厂回落到全局 JIUWENSWARM_SSL_VERIFY。
+            stamped_verify = getattr(self, "_jws_verify_ssl", None)
+            verify_token = _pending_mcp_verify_ssl.set(
+                stamped_verify if isinstance(stamped_verify, bool) else None
+            )
             current = asyncio.current_task()
             cancelling = current.cancelling() if current is not None else 0
             try:
@@ -819,6 +882,7 @@ def _patch_sdk_read_timeouts() -> None:
                     setattr(self, "_jws_needs_reconnect", False)
                 return connected
             finally:
+                _pending_mcp_verify_ssl.reset(verify_token)
                 if token is not None:
                     _pending_sdk_read_timeout.reset(token)
 
@@ -1047,6 +1111,9 @@ def apply_mcp_call_timeout_patch(default_timeout: float = DEFAULT_CALL_TIMEOUT) 
 
     def _create_client_with_timeout(config):
         client = _orig_create_client(config)
+        # 企业远程 MCP / config.yaml mcp.servers 的 TLS 决策随 client 一起盖印章，
+        # 连接时由工厂包装读取（verify_ssl 只可能来自服务端配置）。
+        stamp_mcp_client_verify_ssl(client, getattr(config, "params", None))
         if isinstance(client, StreamableHttpClient):
             _install_streamable_http_owner(client)
         elif isinstance(client, SseClient):

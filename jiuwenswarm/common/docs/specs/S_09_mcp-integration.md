@@ -7,8 +7,9 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / mcp-integration |
 | 关联模块 | jiuwenswarm/common/{mcp_config, mcp_server_registry, mcp_call_timeout_patch, mcp_tool_list_refresh_patch, mcp_http_hook}.py |
-| 最近一次修订日期 | 2026-12-10 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | F_01_deepresearch-mcp-delegation.md、F_03_mcp-registration-decoupled-from-chat.md |
+| 关联 bugfix | B_15_mcp-outbound-tls-verify.md |
 
 ## 范围 / 边界
 
@@ -46,6 +47,20 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   auth 参与配置指纹；注册表列表与配置管理接口回显均将 auth 整段脱敏。
   原始 model_dump 仅用于内部传递，不能直接写日志或对外回显。
 
+- **N27 出站 TLS 校验口径**：探活（`preflight_mcp_server_reachable`）与真实建连
+  共用同一裁决 `decide_mcp_verify_ssl`（纯函数；`resolve_mcp_verify_ssl` 是探活入口，
+  在它之上加一次"已关闭校验"告警），优先级为条目显式 `verify_ssl` >
+  全局 `JIUWENSWARM_SSL_VERIFY`（与 `requests` / 网页工具同一开关）> 默认严格。
+  字段只来自服务端可写的 `mcp.servers` 条目，经 `build_mcp_server_config` 写入
+  `params["verify_ssl"]`（SDK `McpServerConfig` 无该字段，顶层传会被静默丢弃）；
+  写入必须发生在 `server_id` 计算之后，开关不得改变 worker 池 key 与工具标识。
+  请求级连接器（`create_mcp_tool`，前端下发）逐字段白名单过滤，永不接受该字段——
+  TLS 降级入口不得由请求载荷或连接器描述触达。非法值（非 bool）一律保持严格。
+  传输层经 connect 包装把 `_jws_verify_ssl` 印章放进 ContextVar，SDK 工厂包装据此
+  传 `verify=False`（httpx 0.28 落成 `check_hostname=False` + `CERT_NONE` 的上下文）；
+  关闭校验时即使共享 SSL 上下文未就绪也必须注入工厂，否则会退回 SDK 默认的严格校验。
+  每次关闭校验按 server 名记一条 warning，便于现场区分误配与真实故障。
+
 - **N1 transport 归一**：`http` / `streamable_http` → `streamable-http`；缺省 `stdio`。
   归一发生在 `build_mcp_server_config`，下游只见归一后的值。
 - **N2 安全准入三闸**（fail-closed）：企业版禁本地 stdio；stdio 命令白名单
@@ -58,7 +73,8 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   sse / streamable-http 传输共享一个 SSL 上下文：timeout 补丁的 connect 包装先在工作线程里
   用 `httpx.create_ssl_context()` 构建一次，按 (`SSL_CERT_FILE`, `SSL_CERT_DIR`) 缓存。
   SDK 工厂包装在调用方未指定 `httpx_client_factory`、未按位置传参、SDK 签名接受该参数，
-  且缓存已就绪时，才注入与 `create_mcp_http_client` 同口径、只多传 `verify` 的工厂。
+  且（缓存已就绪**或**该连接按 N27 关闭校验）时，才注入与 `create_mcp_http_client`
+  同口径、只多传 `verify` 的工厂。
   任一条件不满足或构建失败，都回到 SDK 默认路径。事件循环上不得同步加载 CA：
   Windows 上单次可达秒级，周期扫描会让整个 AgentServer 停摆。
 - **N4 OfficeClaw 身份 pin**：启动身份经 `OFFICE_CLAW_MCP_COMMAND / ARGS_JSON / CWD`
@@ -344,6 +360,10 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
   用内存传输、预算很小的测试 fixture 需预置 `_mcp_ssl_contexts`，否则首个建连要在线程里真实
   加载 CA。
 - 改扫描节奏 / 池 TTL → env 覆盖路径回归（N5/N6 的四个 env）。
+- 改 TLS 决策（新增/调整开关、换注入点、升级 httpx）→ 三条必须同时成立：
+  默认仍严格（不配字段、不设 env 时 `verify_mode=CERT_REQUIRED`）；关闭校验对
+  探活与真实建连同时生效；请求级连接器带 `verify_ssl` 仍被丢弃（N27）。
+  改 `server_id` 输入字段时另需断言加开关不改 id。
 - 扩 stdio 白名单 → 安全评审（N2 是 fail-closed 边界，[[S_01]] 铁律 6）。
 - 改 OfficeClaw 启动身份 → pin 字段（N4）+ env 白名单同步；注册面多放行的键在
   `_OFFICE_CLAW_ENTRY_EXTRA_ENV_KEYS`（N15），两处一起核对。
