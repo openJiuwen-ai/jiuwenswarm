@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from openjiuwen.agent_teams.harness.manifest import ElementKind, harness_element
@@ -29,6 +30,9 @@ from openjiuwen.core.runner import Runner
 from openjiuwen.harness.resources import load_agent_template_package
 from openjiuwen.harness.schema.deep_agent_spec import BuiltinToolSpec, RailSpec
 from openjiuwen.harness.rails.base import DeepAgentRail
+
+if TYPE_CHECKING:
+    from jiuwenswarm.agents.harness.team import TeamManager
 
 logger = logging.getLogger(__name__)
 
@@ -746,14 +750,8 @@ class RunTeam(_GroupTool):
                         if current_group is None or current_group["status"] == "deleting":
                             return ToolOutput(success=False, error="group is unavailable")
                         lifecycle.guard(session)
-                        worker = asyncio.create_task(
-                            self._execute_background(key, task, execution, manager, after=predecessor),
-                        )
-                        _execution_workers[execution["execution_id"]] = worker
-                        _session_tails[child_session] = worker
-                        if predecessor is None:
-                            manager.register_stream_task(child_session, worker)
-                        else:
+                        self.schedule_background_run(execution, manager, after=predecessor)
+                        if predecessor is not None:
                             _waiting_runs.add(execution["execution_id"])
                     return ToolOutput(success=True, data={
                         "execution_id": execution["execution_id"], "accepted": True,
@@ -912,6 +910,26 @@ class RunTeam(_GroupTool):
             self.context.session_id, self.backend.member_name, record["execution_id"], instruction,
         )
         return ToolOutput(success=True, data=delivered)
+
+    def schedule_background_run(
+        self,
+        execution: dict,
+        manager: TeamManager,
+        *,
+        after: asyncio.Task | None = None,
+        query: str | None = None,
+    ) -> None:
+        """Schedule an admitted execution and claim its private session once its predecessor exits."""
+        execution_id = execution["execution_id"]
+        child_session = execution["team_session_id"]
+        key = execution.get("run_key") or execution.get("private_team_key") or execution_id
+        worker = asyncio.create_task(
+            self._execute_background(key, execution["task"], execution, manager, after=after, query=query),
+        )
+        _execution_workers[execution_id] = worker
+        _session_tails[child_session] = worker
+        if after is None:
+            manager.register_stream_task(child_session, worker)
 
     async def _execute_background(
         self,

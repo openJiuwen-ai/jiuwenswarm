@@ -441,13 +441,25 @@ class GroupExecutions:
         await self.publish(result, "created")
         return result
 
-    async def update(self, execution_id: str, **changes) -> dict:
+    async def update(
+        self,
+        execution_id: str,
+        *,
+        expected_status: str | None = None,
+        expected_control_epoch: int | None = None,
+        **changes,
+    ) -> dict:
+        """Apply changes only while the observed status and control generation still match."""
         async with group_lock(self.group_id):
             records = self.read()
             if execution_id not in records:
                 raise GroupError("NOT_FOUND", "execution not found")
             record = records[execution_id]
             if record["status"] in TERMINAL:
+                return copy.deepcopy(record)
+            if expected_status is not None and record["status"] != expected_status:
+                return copy.deepcopy(record)
+            if expected_control_epoch is not None and record.get("control_epoch", 0) != expected_control_epoch:
                 return copy.deepcopy(record)
             if all(record.get(key) == value for key, value in changes.items()):
                 return copy.deepcopy(record)
@@ -468,6 +480,7 @@ class GroupExecutions:
         status: str = "running",
         phase: str = "executing",
         clear_error: bool = True,
+        expected_status: str | None = None,
         pause_subtasks: bool = False,
         restore_paused_subtasks: bool = False,
         reset_failed_subtasks: bool = False,
@@ -480,6 +493,8 @@ class GroupExecutions:
             record = records[execution_id]
             if record.get("status") == "completed":
                 raise GroupError("CONFLICT", "completed execution cannot be modified")
+            if expected_status is not None and record["status"] != expected_status:
+                raise GroupError("CONFLICT", f"cannot resume execution from status '{record['status']}'")
             record["status"] = status
             record["phase"] = phase
             if clear_error:
@@ -520,10 +535,32 @@ class GroupExecutions:
             record["control_epoch"] = int(record.get("control_epoch", 0) or 0) + 1
             record["revision"] = int(record.get("revision", 0) or 0) + 1
             record["updated_at"] = time.time()
+            if record["execution_kind"] == "agent" and status == "running":
+                record["member_round_started_ms"] = round(record["updated_at"] * 1000)
+                record.pop("pause_cancel_pending", None)
             self.save(records)
             result = copy.deepcopy(record)
         await self.publish(result, "updated")
         return result
+
+    async def member_status_changed(self, member_name: str | None, status: str, timestamp: int | None = None) -> None:
+        """Ignore events already received by the monitor before the current round was opened."""
+        active = self.active(member_name)
+        if active is None:
+            return
+        execution_id = active["execution_id"]
+        if status == "cancelled":
+            before_resume = isinstance(timestamp, int) and timestamp < active.get("member_round_started_ms", 0)
+            if active["status"] == "paused" or before_resume:
+                return
+        if status in {"failed", "cancelled", "timed_out"}:
+            await self.update(
+                execution_id,
+                expected_status=active["status"],
+                expected_control_epoch=active.get("control_epoch", 0),
+                status=status,
+                phase=status,
+            )
 
     async def finish(self, execution_id: str, backend, result: str, attachments: list) -> dict:
         if not isinstance(result, str) or not result.strip():
@@ -667,7 +704,7 @@ def public_execution(record: dict) -> dict:
     internal_fields = {
         "request_key", "request_members", "run_key", "owner", "private_team_key",
         "participants", "build_team_called", "previous_execution_id", "team_session_id", "background", "result_source",
-        "control_epoch", "paused_task_statuses",
+        "control_epoch", "paused_task_statuses", "pause_cancel_pending", "member_round_started_ms",
     }
     result = {}
     for key, value in record.items():
@@ -726,17 +763,17 @@ async def project_group_stream_event(session_id: str, event: dict) -> dict | Non
     if event_type == "team.member":
         inner = event.get("event") or {}
         status = inner.get("new_status")
-        if inner.get("type") == "team.member.execution_changed" and status in {"failed", "cancelled", "timed_out"}:
-            store = GroupExecutions(session_id)
-            active = store.active(inner.get("member_id"))
-            if active is not None and not active.get("background"):
-                await store.update(active["execution_id"], status=status, phase=status)
-            if status != "cancelled":
-                # core reports no cause here; the details stay in the server log.
-                detail = "处理超时" if status == "timed_out" else "处理消息时出错，详情见服务日志"
-                await _post_roster_member_error(
-                    session_id, group, inner.get("member_id"), detail, f"member-error-{uuid.uuid4().hex}",
-                )
+        if inner.get("type") != "team.member.execution_changed":
+            return event
+        if status not in {"failed", "cancelled", "timed_out"}:
+            return event
+        await GroupExecutions(session_id).member_status_changed(inner.get("member_id"), status, inner.get("timestamp"))
+        if status in {"failed", "timed_out"}:
+            # core reports no cause here; the details stay in the server log.
+            detail = "处理超时" if status == "timed_out" else "处理消息时出错，详情见服务日志"
+            await _post_roster_member_error(
+                session_id, group, inner.get("member_id"), detail, f"member-error-{uuid.uuid4().hex}",
+            )
         return event
     if event_type == "team.task":
         inner = event.get("event") or {}

@@ -18,6 +18,7 @@ from jiuwenswarm.server.runtime.group_service import GroupError, read_group
 
 START_TASK = "swarm.group_start_task"
 TASK_POLICY = "swarm.group_task_policy"
+_CONTROL_EPOCH = "swarm_group_control_epoch"
 # Temporary public-group leader mute set; see GroupTaskPolicyRail.before_tool_call.
 _LEADER_MUTED_TOOLS = frozenset({"group_send_message", "send_file_to_user"})
 _LEADER_MUTE_ERROR = (
@@ -479,7 +480,12 @@ class GroupTaskPolicyRail(DeepAgentRail):
         ) + content
         if active is not None:
             if active["status"] == "queued":
-                active = await store.update(active["execution_id"], status="running", phase="executing")
+                active = await store.update(
+                    active["execution_id"], expected_status="queued", status="running", phase="executing",
+                )
+            # A task created by start_group_task during this invocation also starts at epoch zero.
+            if active.get("control_epoch"):
+                ctx.extra[_CONTROL_EPOCH] = active["control_epoch"]
             content += "\nAssigned execution (use this ID; do not create another task): " + json.dumps({
                 "execution_id": active["execution_id"], "task": active["task"],
             }, ensure_ascii=False)
@@ -761,8 +767,17 @@ class GroupTaskPolicyRail(DeepAgentRail):
             )
         store = GroupExecutions(self.context.session_id)
         active = store.active(self.context.member_name)
-        if active is not None and active["phase"] != "publishing" and not active.get("background"):
-            await store.update(active["execution_id"], status="interrupted", phase="result_not_submitted")
+        if active is None or active.get("background") or active["phase"] == "publishing":
+            return
+        if active["status"] == "paused":
+            return
+        await store.update(
+            active["execution_id"],
+            expected_status=active["status"],
+            expected_control_epoch=getattr(ctx, "extra", {}).get(_CONTROL_EPOCH, 0),
+            status="interrupted",
+            phase="result_not_submitted",
+        )
 
 
 @harness_element(kind=ElementKind.TOOL, name=START_TASK, description="Create a group execution.")
