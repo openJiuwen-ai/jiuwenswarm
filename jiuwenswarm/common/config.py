@@ -1587,6 +1587,11 @@ def update_updater_in_config(updates: dict[str, Any]) -> None:
     with lock_ctx:
         data = loader(target)
         if not isinstance(data, dict):
+            logger.warning(
+                "Config file %s had non-mapping root (%s); resetting to empty mapping before updating updater section",
+                target,
+                type(data).__name__,
+            )
             data = {}
         if "updater" not in data or not isinstance(data.get("updater"), dict):
             data["updater"] = {}
