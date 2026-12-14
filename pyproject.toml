@@ -84,7 +84,7 @@ dependencies = [
     "playwright>=1.40,<2",
     "tiktoken>=0.12.0,<0.13",
     "uv>=0.4.0,<0.13",
-    "openjiuwen-security==0.0.1b2",
+    "openjiuwen-security==0.0.3b3",
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
@@ -181,6 +181,7 @@ jiuwenswarm-init = "jiuwenswarm.init_workspace:main"
 jiuwenswarm-desktop = "jiuwenswarm.channels.desktop.desktop_app:main"
 jiuwenswarm-acp = "jiuwenswarm.acp.provider:main"
 jiuwenswarm-acp-chat = "jiuwenswarm.acp.cli:main"
+jiuwenswarm-secrets = "jiuwenswarm.common.security.security_gateway:main"
 jiuwenbox = "jiuwenbox.cli.jiuwenbox:main"
 jiuwenbox-server = "jiuwenbox.server.launcher:main"
 

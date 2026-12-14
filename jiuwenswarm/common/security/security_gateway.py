@@ -1,0 +1,654 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Security-gateway backed secret references.
+
+The security gateway is an encrypted field store: a record carries fields
+whose encryption state is declared by a schema.  jiuwenswarm keeps model
+``api_key`` values in a record and writes only a reference into
+``config.yaml``::
+
+    api_key: sg://jiuwenswarm/config/models/<model_id>/api_key
+
+The reference is resolved when the configuration is read, so callers see the
+plaintext exactly as they did before.  ``sg://`` is deliberately separate
+from ``exec:``: an exec reference runs a command, while an ``sg://`` reference
+reads an already encrypted record.
+
+The vault lives in its own directory, never inside the config directory, and
+is opened in multi-process mode because AgentServer and Gateway can read the
+same workspace at the same time.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import urlsplit, urlunsplit
+
+logger = logging.getLogger(__name__)
+
+REFERENCE_PREFIX = "sg://"
+RECORD_NAMESPACE = "jiuwenswarm/config"
+MODEL_API_KEY_KIND = "model_api_key"
+
+_VAULT_LOCK = threading.Lock()
+_VAULT: Any | None = None
+_VAULT_DIR: str = ""
+_SCHEMA: Any | None = None
+_PROVIDER: "SecurityGatewayCryptoProvider | None" = None
+_IMPORT_WARNING_LOGGED = False
+
+
+class SecretStoreError(RuntimeError):
+    """A security-gateway reference could not be resolved."""
+
+
+class SecretStoreUnavailableError(SecretStoreError):
+    """The security gateway package or vault is not available."""
+
+
+class SecretNotFoundError(SecretStoreError):
+    """The referenced record does not exist or has no secret field."""
+
+
+class SecretBindingError(SecretStoreError):
+    """The record is not bound to the model/endpoint that referenced it."""
+
+
+def is_secret_reference(value: Any) -> bool:
+    """Return whether ``value`` is an ``sg://`` reference."""
+    return isinstance(value, str) and value.startswith(REFERENCE_PREFIX) and len(value) > len(REFERENCE_PREFIX)
+
+
+def reference_for_record(record_id: str) -> str:
+    """Build the reference written into configuration files."""
+    return REFERENCE_PREFIX + str(record_id)
+
+
+def record_id_for_model_api_key(model_id: str) -> str:
+    """Return the stable vault record id for one model's api_key."""
+    safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(model_id or "").strip()).strip("._-")
+    if not safe_id:
+        safe_id = uuid.uuid4().hex
+    return f"{RECORD_NAMESPACE}/models/{safe_id}/api_key"
+
+
+def canonical_api_base(api_base: str) -> str:
+    """Normalize a model api_base for binding.
+
+    The hash must not depend on spelling differences that do not change the
+    endpoint: scheme/host case, default ports, a trailing slash, a fragment.
+    Query strings are kept because they can select a different upstream route.
+    """
+    raw = str(api_base or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw.rstrip("/")
+    if not parts.scheme or not parts.netloc:
+        return raw.rstrip("/")
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    if port and not (
+        (scheme == "http" and port == 80)
+        or (scheme == "https" and port == 443)
+    ):
+        host = f"{host}:{port}"
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((scheme, host, path, parts.query, ""))
+
+
+def api_base_hash(api_base: str) -> str:
+    """Return the stable binding value stored in a model-key record."""
+    return hashlib.sha256(canonical_api_base(api_base).encode("utf-8")).hexdigest()
+
+
+def security_gateway_enabled() -> bool:
+    """Whether new secrets should be written through the security gateway.
+
+    The path variable is enough on its own: setting a vault directory is an
+    explicit request to use it.  ``JIUWENSWARM_SECURITY_GATEWAY_ENABLED`` can
+    turn the feature on with the default directory, or off while a path is
+    still present for reading old references.
+    """
+    raw_enabled = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_ENABLED", "").strip().lower()
+    if raw_enabled:
+        return raw_enabled in {"1", "true", "yes", "on"}
+    return bool(os.getenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", "").strip())
+
+
+def security_gateway_vault_dir() -> Path:
+    """Return the independent vault directory."""
+    raw = os.getenv("JIUWENSWARM_SECURITY_GATEWAY_VAULT_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    from jiuwenswarm.common.utils import get_config_dir
+
+    return get_config_dir().parent / "security-gateway" / "vault"
+
+
+def _warn_import_once(exc: BaseException) -> None:
+    global _IMPORT_WARNING_LOGGED
+    if _IMPORT_WARNING_LOGGED:
+        return
+    _IMPORT_WARNING_LOGGED = True
+    logger.warning(
+        "security-gateway: openjiuwen-security is not importable (%s); "
+        "sg:// secrets are unavailable",
+        type(exc).__name__,
+    )
+
+
+def _schema() -> Any:
+    global _SCHEMA
+    if _SCHEMA is not None:
+        return _SCHEMA
+    from security_gateway.vault import FieldDef, Schema, Type
+
+    _SCHEMA = Schema(
+        version=1,
+        fields=[
+            FieldDef(name="secret", type=Type.BYTES, encrypted=True),
+            FieldDef(name="kind", type=Type.STRING, encrypted=False),
+            FieldDef(name="meta", type=Type.BYTES, encrypted=False),
+        ],
+    )
+    return _SCHEMA
+
+
+def _open_vault(*, force: bool = False) -> Any | None:
+    """Open the shared vault lazily.
+
+    ``force`` resolves an existing reference even when writes are disabled;
+    the reference itself is the request to read the store.
+    """
+    global _VAULT, _VAULT_DIR
+    if not force and not security_gateway_enabled():
+        return None
+    data_dir = str(security_gateway_vault_dir())
+    with _VAULT_LOCK:
+        if _VAULT is not None:
+            if _VAULT_DIR == data_dir:
+                return _VAULT
+            _VAULT.close()
+            _VAULT = None
+        try:
+            from security_gateway.crypto.mode import parse_mode
+            from security_gateway.platform.config_sections import DEFAULT_CRYPTO_MODE
+            from security_gateway.vault import Config as VaultConfig
+            from security_gateway.vault import Vault
+        except Exception as exc:  # noqa: BLE001 - optional dependency, reported once
+            _warn_import_once(exc)
+            return None
+        mode = os.getenv(
+            "JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", DEFAULT_CRYPTO_MODE
+        ).strip() or DEFAULT_CRYPTO_MODE
+        try:
+            vault = Vault.open(
+                VaultConfig(
+                    data_dir=data_dir,
+                    crypto_mode=parse_mode(mode),
+                    multi_process=True,
+                ),
+                _schema(),
+            )
+        except Exception as exc:  # noqa: BLE001 - a vault failure must not break every caller
+            logger.warning("security-gateway vault at %s is unavailable: %s", data_dir, exc)
+            return None
+        _VAULT = vault
+        _VAULT_DIR = data_dir
+        return vault
+
+
+def reset_security_gateway_for_tests() -> None:
+    """Close and forget the process-wide vault (unit tests only)."""
+    global _VAULT, _VAULT_DIR, _PROVIDER, _SCHEMA
+    with _VAULT_LOCK:
+        if _VAULT is not None:
+            try:
+                _VAULT.close()
+            except Exception:  # noqa: BLE001 - test cleanup must not raise
+                pass
+        _VAULT = None
+        _VAULT_DIR = ""
+    _PROVIDER = None
+    _SCHEMA = None
+
+
+def _record_meta(record: Any) -> dict[str, Any]:
+    value = record.get("meta")
+    if value is None:
+        return {}
+    try:
+        parsed = json.loads(value.as_bytes().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - a damaged meta is an empty binding
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def get_secret(
+    reference: str,
+    *,
+    field_path: str = "",
+    expected_model_id: str = "",
+    expected_api_base: str = "",
+) -> str:
+    """Resolve an ``sg://`` reference to plaintext.
+
+    When ``expected_model_id`` is given, the record must carry matching
+    ``model_id`` and ``api_base_hash`` metadata.  This binds a secret to one
+    model endpoint: changing the endpoint in config can no longer redirect
+    another model's key to an attacker.
+
+    Raises:
+        SecretStoreUnavailableError: the package or vault is unavailable.
+        SecretNotFoundError: the record or its secret field is missing.
+        SecretBindingError: the record belongs to another model/endpoint.
+    """
+    if not is_secret_reference(reference):
+        return reference
+    record_id = reference[len(REFERENCE_PREFIX):]
+    if not record_id:
+        raise SecretNotFoundError(f"empty security-gateway reference ({field_path or '<unknown field>'})")
+    try:
+        from security_gateway.vault import NotFoundError
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise SecretStoreUnavailableError(
+            f"openjiuwen-security is not importable ({type(exc).__name__})"
+        ) from exc
+
+    vault = _open_vault(force=True)
+    if vault is None:
+        raise SecretStoreUnavailableError(
+            f"security-gateway vault is unavailable for {field_path or '<unknown field>'}"
+        )
+    try:
+        record = vault.get(record_id)
+    except NotFoundError as exc:
+        raise SecretNotFoundError(
+            f"security-gateway record {record_id!r} does not exist ({field_path or '<unknown field>'})"
+        ) from exc
+    if expected_model_id:
+        meta = _record_meta(record)
+        expected_hash = api_base_hash(expected_api_base)
+        if (
+            str(meta.get("model_id") or "") != expected_model_id
+            or str(meta.get("api_base_hash") or "") != expected_hash
+        ):
+            raise SecretBindingError(
+                f"security-gateway record {record_id!r} is bound to a different "
+                f"model or api_base ({field_path or '<unknown field>'})"
+            )
+    value = record.get("secret")
+    if value is None:
+        raise SecretNotFoundError(
+            f"security-gateway record {record_id!r} has no secret field ({field_path or '<unknown field>'})"
+        )
+    try:
+        return value.as_bytes().decode("utf-8")
+    except Exception:  # noqa: BLE001 - a string secret is still a secret
+        return value.as_string()
+
+
+def put_secret(
+    record_id: str,
+    plaintext: str,
+    *,
+    kind: str = MODEL_API_KEY_KIND,
+    meta: dict[str, Any] | None = None,
+) -> str:
+    """Store ``plaintext`` in the vault and return its ``sg://`` reference."""
+    if not record_id:
+        record_id = f"{RECORD_NAMESPACE}/{uuid.uuid4().hex}"
+    from security_gateway.vault import Record, Value
+
+    vault = _open_vault(force=True)
+    if vault is None:
+        raise SecretStoreUnavailableError("security-gateway vault is unavailable")
+    record = Record(id=record_id)
+    record.set("secret", Value.new_bytes(plaintext.encode("utf-8")))
+    record.set("kind", Value.new_string(kind))
+    record.set(
+        "meta",
+        Value.new_bytes(json.dumps(meta or {}, ensure_ascii=False).encode("utf-8")),
+    )
+    vault.put(record)
+    return reference_for_record(record_id)
+
+
+def delete_secret(reference: str) -> bool:
+    """Delete the record behind an ``sg://`` reference. Missing records are False."""
+    if not is_secret_reference(reference):
+        return False
+    try:
+        from security_gateway.vault import NotFoundError
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise SecretStoreUnavailableError(
+            f"openjiuwen-security is not importable ({type(exc).__name__})"
+        ) from exc
+
+    vault = _open_vault(force=True)
+    if vault is None:
+        raise SecretStoreUnavailableError("security-gateway vault is unavailable")
+    try:
+        vault.delete(reference[len(REFERENCE_PREFIX):])
+    except NotFoundError:
+        return False
+    return True
+
+
+def resolve_secret_reference(
+    reference: str,
+    *,
+    field_path: str = "",
+    expected_model_id: str = "",
+    expected_api_base: str = "",
+) -> str:
+    """Resolve a reference for the configuration read path.
+
+    Failures degrade to an empty value and a warning, never to the reference
+    string: sending ``sg://...`` to an upstream as an API key would turn a
+    configuration problem into an authentication failure that is hard to
+    trace back to the vault.
+    """
+    try:
+        return get_secret(
+            reference,
+            field_path=field_path,
+            expected_model_id=expected_model_id,
+            expected_api_base=expected_api_base,
+        )
+    except Exception as exc:  # noqa: BLE001 - configuration reads must stay usable
+        logger.warning(
+            "security-gateway reference %s could not be resolved: %s",
+            field_path or "<unknown field>",
+            exc,
+        )
+        return ""
+
+
+class SecurityGatewayCryptoProvider:
+    """``CryptoProvider`` that stores secrets and returns ``sg://`` references."""
+
+    supports_record_ids = True
+
+    def encrypt(self, plaintext: str, **kwargs: Any) -> str:
+        record_id = str(kwargs.get("record_id") or "").strip()
+        if not record_id:
+            field_path = str(kwargs.get("field_path") or "").strip()
+            record_id = (
+                f"{RECORD_NAMESPACE}/{field_path}" if field_path
+                else f"{RECORD_NAMESPACE}/{uuid.uuid4().hex}"
+            )
+            record_id = record_id.replace("..", "_")
+        meta = {
+            key: kwargs[key]
+            for key in ("model_id", "field_path")
+            if isinstance(kwargs.get(key), str) and kwargs[key]
+        }
+        if isinstance(kwargs.get("api_base"), str):
+            meta["api_base_hash"] = api_base_hash(kwargs["api_base"])
+        put_secret(record_id, str(plaintext), meta=meta)
+        return reference_for_record(record_id)
+
+    def decrypt(self, ciphertext: str, **kwargs: Any) -> str:
+        if not is_secret_reference(ciphertext):
+            return ciphertext
+        return resolve_secret_reference(
+            ciphertext,
+            field_path=str(kwargs.get("field_path") or ""),
+            expected_model_id=str(kwargs.get("model_id") or ""),
+            expected_api_base=str(kwargs.get("api_base") or ""),
+        )
+
+
+def get_security_gateway_crypto_provider() -> "SecurityGatewayCryptoProvider | None":
+    """Return the provider when the feature is enabled and importable."""
+    global _PROVIDER
+    if not security_gateway_enabled():
+        return None
+    if _PROVIDER is None:
+        try:
+            import security_gateway  # noqa: F401
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            _warn_import_once(exc)
+            return None
+        _PROVIDER = SecurityGatewayCryptoProvider()
+    return _PROVIDER
+
+
+def _iter_model_entries(data: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    models = data.get("models")
+    if not isinstance(models, dict):
+        return
+    for section in ("defaults", "default", "agentos"):
+        entries = models.get(section)
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                yield entry
+
+
+def set_model_api_key(model_id: str, api_key: str) -> str:
+    """Write one model api_key to the vault and update its config entry.
+
+    The config entry is identified by its stable ``model_id``; the function
+    refuses to create an orphan vault record for an id that does not exist in
+    the configuration.
+    """
+    model_id = str(model_id or "").strip()
+    api_key = str(api_key or "").strip()
+    if not model_id:
+        raise ValueError("model_id must not be empty")
+    if not api_key:
+        raise ValueError("api_key must not be empty")
+
+    from jiuwenswarm.common import config as config_module
+
+    reference = reference_for_record(record_id_for_model_api_key(model_id))
+    matches = [
+        entry for entry in _iter_model_entries(config_module.get_config_raw())
+        if str(entry.get("model_id") or "").strip() == model_id
+    ]
+    if not matches:
+        raise ValueError(f"model_id not found in config.yaml: {model_id}")
+
+    client = matches[0].get("model_client_config")
+    raw_api_base = client.get("api_base", "") if isinstance(client, dict) else ""
+    api_base = str(config_module.resolve_env_vars(str(raw_api_base or "")) or "")
+    put_secret(
+        record_id_for_model_api_key(model_id),
+        api_key,
+        meta={
+            "model_id": model_id,
+            "api_base_hash": api_base_hash(api_base),
+            "field_path": "models.*.model_client_config.api_key",
+        },
+    )
+
+    def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
+        changed = False
+        for entry in _iter_model_entries(data):
+            if str(entry.get("model_id") or "").strip() != model_id:
+                continue
+            client = entry.get("model_client_config")
+            if not isinstance(client, dict):
+                client = {}
+                entry["model_client_config"] = client
+            client["api_key"] = reference
+            changed = True
+        return data if changed else None
+
+    config_module.update_config(_mutate)
+    return reference
+
+
+def _is_migratable_api_key(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text or is_secret_reference(text):
+        return False
+    if text.startswith("exec:") or "${" in text:
+        return False
+    return True
+
+
+def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
+    """Move plaintext model api_keys into the vault and leave references.
+
+    Existing ``exec:``, ``${VAR}`` and ``sg://`` values are skipped.  The
+    function writes the config through ``update_config`` so the file lock and
+    YAML round-trip are the same as every other configuration write.
+    """
+    from jiuwenswarm.common import config as config_module
+
+    if dry_run:
+        data = config_module.get_config_raw()
+        migrated = 0
+        rebound = 0
+        for entry in _iter_model_entries(data):
+            client = entry.get("model_client_config")
+            if not isinstance(client, dict):
+                continue
+            key = client.get("api_key")
+            if _is_migratable_api_key(key):
+                migrated += 1
+            elif is_secret_reference(key):
+                model_id = str(entry.get("model_id") or "").strip()
+                if model_id and key == reference_for_record(
+                    record_id_for_model_api_key(model_id)
+                ):
+                    rebound += 1
+        return {"migrated": migrated, "rebound": rebound, "dry_run": True}
+
+    migrated = 0
+    rebound = 0
+    changed = False
+
+    def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
+        nonlocal migrated, rebound, changed
+        models = data.get("models")
+        if isinstance(models, dict):
+            # Keep the reference stable: a missing model_id is created before
+            # the record id is derived, so later reads use the same id.
+            changed = config_module._ensure_model_business_ids(models) or changed
+            legacy = models.get("default")
+            if isinstance(legacy, dict) and not str(legacy.get("model_id") or "").strip():
+                legacy["model_id"] = config_module._new_business_id("mdl")
+                changed = True
+        for entry in _iter_model_entries(data):
+            client = entry.get("model_client_config")
+            if not isinstance(client, dict):
+                continue
+            model_id = str(entry.get("model_id") or "").strip() or uuid.uuid4().hex
+            api_base = str(
+                config_module.resolve_env_vars(str(client.get("api_base") or "")) or ""
+            )
+            meta = {
+                "model_id": model_id,
+                "api_base_hash": api_base_hash(api_base),
+                "field_path": "models.*.model_client_config.api_key",
+            }
+            key = client.get("api_key")
+            if _is_migratable_api_key(key):
+                client["api_key"] = put_secret(
+                    record_id_for_model_api_key(model_id), key, meta=meta
+                )
+                migrated += 1
+                changed = True
+                continue
+            if not is_secret_reference(key):
+                continue
+            expected = reference_for_record(record_id_for_model_api_key(model_id))
+            if key != expected:
+                logger.warning(
+                    "security-gateway: skipping unbound reference on model %s; "
+                    "the reference does not belong to that model",
+                    model_id,
+                )
+                continue
+            try:
+                plaintext = get_secret(key)
+            except Exception as exc:  # noqa: BLE001 - leave the reference for a later retry
+                logger.warning(
+                    "security-gateway: cannot rebind model %s reference: %s",
+                    model_id,
+                    exc,
+                )
+                continue
+            put_secret(record_id_for_model_api_key(model_id), plaintext, meta=meta)
+            rebound += 1
+            changed = True
+        return data if changed else None
+
+    config_module.update_config(_mutate)
+    return {"migrated": migrated, "rebound": rebound, "dry_run": False}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="jiuwenswarm-secrets",
+        description="Manage jiuwenswarm secrets stored in openjiuwen-security.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    migrate = subparsers.add_parser(
+        "migrate-model-api-keys",
+        help="move plaintext model api_keys into the security-gateway vault",
+    )
+    migrate.add_argument("--dry-run", action="store_true", help="report without writing")
+    set_key = subparsers.add_parser(
+        "set-model-api-key",
+        help="store one model api_key and update its config.yaml reference",
+    )
+    set_key.add_argument("--model-id", required=True, help="stable model_id from config.yaml")
+    set_key.add_argument(
+        "--key",
+        default=None,
+        help="api key value; omit to read it from stdin or an interactive prompt",
+    )
+    args = parser.parse_args(argv)
+
+    if args.command == "migrate-model-api-keys":
+        try:
+            result = migrate_model_api_keys(dry_run=args.dry_run)
+        except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
+            print(f"migration failed: {exc}")
+            return 1
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    if args.command == "set-model-api-key":
+        key = args.key
+        if key is None:
+            if sys.stdin.isatty():
+                key = getpass.getpass("API key: ")
+            else:
+                key = sys.stdin.readline().rstrip("\r\n")
+        try:
+            reference = set_model_api_key(args.model_id, key)
+        except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
+            print(f"failed to set model api_key: {exc}")
+            return 1
+        print(reference)
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

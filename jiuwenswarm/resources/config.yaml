@@ -378,9 +378,10 @@ models:
     - model_id: mdl_default_primary
       model_client_config:
         api_base: ${API_BASE}
-        # api_key 支持三种写法：明文、${VAR}（环境变量）、exec: 引用式声明（详见
-        # docs/配置信息.md「引用式密钥声明」）。exec:<命令> 启动时执行一次、取 stdout
-        # 作密钥，明文不落盘；轮换需重启；仅 config.yaml 支持（企业模板不解析）。
+        # api_key 支持四种写法：明文、${VAR}（环境变量）、exec: 命令引用、
+        # sg:// security-gateway 密文引用（详见 docs/配置信息.md「引用式密钥声明」）。
+        # exec:<命令> 启动时执行一次、取 stdout 作密钥；sg://<record> 从
+        # openjiuwen-security 的加密库读取。两种引用都不在 config.yaml 落明文。
         api_key: ${API_KEY}
         model_name: ${MODEL_NAME}
         client_provider: ${MODEL_PROVIDER}
