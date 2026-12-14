@@ -410,6 +410,8 @@ class SessionModeSwitchError(ValueError):
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
     if request.req_method in (
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
         ReqMethod.ASSETS_EXPORT,
         ReqMethod.ASSETS_IMPORT,
         ReqMethod.ASSETS_STAGE_LOCAL,
