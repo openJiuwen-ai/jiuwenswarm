@@ -1,31 +1,37 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Serve the WebUI resources needed by Vite without starting the desktop Web stack."""
+"""Serve WebUI resources and system plugin recovery for Vite."""
 
 import logging
 import sys
 import threading
 from contextlib import closing
 from http.server import ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 from jiuwenswarm.channels.web.app_web import SPLASH_HINT_PATH, _SpaStaticHandler
 
 
 class _WebUIDevHandler(_SpaStaticHandler):
-    """Allow only the read-only publication routes on the development listener."""
+    """Expose only publication reads and the Web recovery handler."""
 
     def parse_request(self) -> bool:
         if not super().parse_request():
             return False
         # Reject other methods before dispatch to any inherited API handler.
-        if self.command not in {"GET", "HEAD"}:
+        if self.command not in {"GET", "HEAD", "POST"}:
             self.send_error(405)
             return False
         return True
 
-    def do_GET(self) -> None:  # noqa: N802
+    def _serve_dev_request(self) -> None:
         path = urlsplit(self.path).path
+        if path == self._SYSTEM_PLUGIN_RECOVERY_PATH or path.startswith(self._SYSTEM_PLUGIN_RECOVERY_PATH + "/"):
+            if self._dispatch_system_plugin_recovery(urlparse(self.path)):
+                return
+        if self.command == "POST":
+            self.send_error(405)
+            return
         if path == SPLASH_HINT_PATH:
             self._write_splash_hint()
             return
@@ -41,7 +47,7 @@ class _WebUIDevHandler(_SpaStaticHandler):
                 if self.command == "GET":
                     self.copyfile(stream, self.wfile)
 
-    do_HEAD = do_GET
+    do_GET = do_HEAD = do_POST = _serve_dev_request
 
 
 def _report_port(port: int) -> None:

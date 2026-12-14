@@ -21,6 +21,8 @@ async function startVite(t, accessPort) {
     JIUWENSWARM_ROOT: root,
     JIUWENSWARM_DATA_DIR: root,
     EXTENSION_INSTALL_DIR: join(root, 'packages'),
+    EXTENSION_DATA_DIR: join(root, 'extension'),
+    JIUWENSWARM_REMOTE_RECOVERY_PASSWORD: '',
     JIUWENSWARM_ELECTRON: '',
     JIUWENSWARM_WEBUI_BASE_PATH: '',
     WORKSWARM_WEB_ACCESS_PORT: accessPort ? String(accessPort) : '',
@@ -49,7 +51,7 @@ async function startVite(t, accessPort) {
   return { root, server, base: `http://127.0.0.1:${port}` };
 }
 
-test('Vite serves only the managed WebUI routes and retires its listener on restart and close', async (t) => {
+test('Vite serves WebUI resources and retires its listener on restart and close', async (t) => {
   const { root, server, base } = await startVite(t);
   const target = () => server.config.server.proxy['/webui/'].target;
   const first = target();
@@ -61,6 +63,8 @@ test('Vite serves only the managed WebUI routes and retires its listener on rest
   });
   assert.equal((await fetch(first + '/api/config')).status, 404);
   assert.equal((await fetch(first + '/webui/current.json', { method: 'POST' })).status, 405);
+  assert.equal((await fetch(first + '/api/config', { method: 'POST' })).status, 405);
+  assert.equal((await fetch(first + '/system-plugin-recovery/api/restore', { method: 'DELETE' })).status, 405);
   assert.match((await fetch(base + '/@vite/client')).headers.get('content-type'), /javascript/);
 
   const body = 'export function register() {}';
@@ -97,6 +101,45 @@ test('Vite serves only the managed WebUI routes and retires its listener on rest
   await assert.rejects(fetch(second + '/webui/current.json'), error => error.cause?.code === 'ECONNREFUSED');
 });
 
+test('Vite uses the Python Web recovery proxy for discovery, preview and same-origin restore', async (t) => {
+  const { root, base } = await startVite(t);
+  const mount = '/system-plugin-recovery';
+  const url = base + mount;
+  assert.equal((await fetch(url + '/endpoint')).status, 503);
+  assert.equal((await fetch(url + '/unknown')).status, 404);
+  assert.equal((await fetch(url, { redirect: 'manual' })).status, 308);
+
+  const requests = [];
+  const sidecar = createHttpServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push({ method: req.method, url: req.url, body });
+    res.end('ok');
+  });
+  const port = await listen(sidecar);
+  t.after(() => new Promise(resolve => sidecar.close(resolve)));
+  mkdirSync(join(root, 'extension'), { recursive: true });
+  writeFileSync(join(root, 'extension/system_plugin_recovery_endpoint.json'), JSON.stringify({
+    url: `http://127.0.0.1:${port}${mount}?token=test-only`,
+  }));
+  assert.deepEqual(await (await fetch(url + '/endpoint')).json(), { url: './proxy' });
+  assert.equal((await fetch(url + '/proxy?locale=zh')).status, 200);
+  assert.equal((await fetch(url + '/api/history')).status, 200);
+  assert.equal((await fetch(url + '/api/preview?record_id=saved')).status, 200);
+  const restore = (origin, type) => fetch(url + '/api/restore', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': type }, body: '{"record_id":"saved"}',
+  });
+  assert.equal((await restore('https://other.example', 'application/json')).status, 403);
+  assert.equal((await restore(base, 'text/plain')).status, 415);
+  assert.equal((await restore(base, 'application/json')).status, 200);
+  assert.deepEqual(requests, [
+    { method: 'GET', url: mount + '?token=test-only&proxied=1&embedded=1&locale=zh', body: '' },
+    { method: 'GET', url: mount + '/api/history?token=test-only', body: '' },
+    { method: 'GET', url: mount + '/api/preview?token=test-only&record_id=saved', body: '' },
+    { method: 'POST', url: mount + '/api/restore?token=test-only', body: '{"record_id":"saved"}' },
+  ]);
+});
+
 test('an exited resource server returns 503 without contacting a new port owner or broadcasting an HMR error', async (t) => {
   const children = [];
   const spawned = channel('child_process');
@@ -119,7 +162,8 @@ test('an exited resource server returns 503 without contacting a new port owner 
   replacement.listen(oldPort, '127.0.0.1');
   await once(replacement, 'listening');
   t.after(() => new Promise(resolve => replacement.close(resolve)));
-  for (const path of ['/webui/current.json', '/webui/releases/old/index.json', '/extension-splash/hint']) {
+  for (const path of ['/webui/current.json', '/webui/releases/old/index.json', '/extension-splash/hint',
+    '/system-plugin-recovery/endpoint']) {
     const response = await fetch(base + path);
     assert.equal(response.status, 503);
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -134,7 +178,7 @@ test('an explicit Web access port stays owned by its launcher', async (t) => {
   const port = await listen(external);
   t.after(() => new Promise(resolve => external.close(resolve)));
   const { base, server } = await startVite(t, port);
-  for (const path of ['/webui/current.json', '/extension-splash/hint?test=1']) {
+  for (const path of ['/webui/current.json', '/extension-splash/hint?test=1', '/system-plugin-recovery/endpoint']) {
     assert.equal(await (await fetch(base + path)).text(), path);
   }
   await server.close();

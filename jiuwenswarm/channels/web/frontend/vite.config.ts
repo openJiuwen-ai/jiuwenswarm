@@ -1955,7 +1955,7 @@ function devFileContentApi(): Plugin {
   }
 }
 
-/** The development listener reads the same committed publication as the built Web server. */
+/** Reuse the Python Web handlers for publication reads and system plugin recovery. */
 function devWebUIResources(): Plugin {
   let stop: (() => Promise<void>) | undefined
 
@@ -1967,8 +1967,10 @@ function devWebUIResources(): Plugin {
       if (!httpServer) return
       const webuiPrefix = '/webui/'
       const splashHint = /^\/extension-splash\/hint(?:\?|$)/
+      const recovery = /^\/system-plugin-recovery(?:\/|\?|$)/
       const configured = process.env.WORKSWARM_WEB_ACCESS_PORT?.trim()
       let port: number | undefined
+      let exited = false
 
       if (configured) {
         port = Number(configured)
@@ -1984,7 +1986,6 @@ function devWebUIResources(): Plugin {
         })
         const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
         let stopping = false
-        let exited = false
         stop = () => {
           if (!stopping) {
             stopping = true
@@ -2029,18 +2030,29 @@ function devWebUIResources(): Plugin {
           await server.close()
           throw error
         }
-        // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
-        server.middlewares.use((req, res, next) => {
-          const url = req.url ?? ''
-          if (!exited || !(url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
-          res.writeHead(503, { 'Cache-Control': 'no-store' })
-          res.end()
-        })
       }
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? ''
+        const isRecovery = recovery.test(url)
+        if (isRecovery) {
+          // Vite listens on all interfaces. Keep backend restart control on the development machine.
+          const peer = req.socket.remoteAddress
+          if (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') {
+            res.writeHead(403, { 'Cache-Control': 'no-store' })
+            return res.end()
+          }
+        }
+        // A dead child's port can be reused. Fail only these requests, outside Vite's HMR error pipeline.
+        if (!exited || !(isRecovery || url.startsWith(webuiPrefix) || splashHint.test(url))) return next()
+        res.writeHead(503, { 'Cache-Control': 'no-store' })
+        res.end()
+      })
       const resources = { target: `http://127.0.0.1:${port}` }
       const proxy = server.config.server.proxy ??= {}
       proxy[webuiPrefix] = resources
       proxy[splashHint.source] = resources
+      // Preserve the browser Host for Origin checks and mark the request as proxied to keep the token in Python.
+      proxy[recovery.source] = { ...resources, changeOrigin: false, xfwd: true }
     },
     closeBundle() {
       return stop?.()
