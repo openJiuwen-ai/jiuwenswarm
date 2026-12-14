@@ -79,10 +79,14 @@ async def commit_tag(event: Event, ops: EventHandlerOps | None) -> dict:
             # Drain it before releasing the private frame, including repeated cancellation.
             while not worker.done():
                 try:
-                    await asyncio.shield(worker)
+                    # Waiting for completion must not replace cancellation with a write error.
+                    await asyncio.wait((worker,))
                 except asyncio.CancelledError:
                     continue
-            frame.receipt = worker.result()
+            if not worker.cancelled() and worker.exception() is None:
+                frame.receipt = worker.result()
+            else:
+                logger.warning("session.tag write failed during cancellation; propagating cancellation")
             raise
         return {"value": detached_copy(frame.receipt)}
     except BaseException as failure:

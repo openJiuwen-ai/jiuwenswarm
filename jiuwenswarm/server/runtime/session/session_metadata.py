@@ -1083,6 +1083,7 @@ def _write_metadata_unfenced(
     options.merge_fields: 惰性迁移等只修改部分字段的写回集合。传入时仅将这些字段
         合并到磁盘当前值,避免旧快照覆盖其他并发更新;会话文件不存在时仍写入
         完整 metadata。
+    options.owns_tags: 标签只拥有部分字段；最终重读未得到非空 metadata 对象时拒绝写入。
     """
     options = options or _MetadataWriteOptions()
     # Read-triggered migration must never recreate a deleted/moved directory.
@@ -1110,6 +1111,9 @@ def _write_metadata_unfenced(
             if not fpath.exists():
                 raise _ObsoleteMetadataMigration(f"metadata disappeared before migration: {session_id}")
             raise ValueError(f"invalid metadata before migration: {session_id}")
+        # A tags-only payload cannot create or repair a complete Session identity.
+        if options.owns_tags and not current:
+            raise ValueError("existing metadata required for tag update")
         # 读路径的惰性迁移只拥有少数字段的更新权。若直接替换整份快照,
         # 异步 worker 可能把较新的 message_count 等字段回滚到读取时的旧值。
         if options.merge_fields is not None and current is not None:
