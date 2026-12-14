@@ -236,6 +236,25 @@ def _merge_cast(original: list[dict[str, Any]], revised: Any) -> list[dict[str, 
     return merged
 
 
+def _duplicate_cast_name(characters: list[dict[str, Any]]) -> str | None:
+    """The first name two different characters share (case-insensitive), else None.
+
+    Canvas labels are ``Character {index}: {name}`` (``designer_node_labels.label_character``);
+    two characters sharing a name still get distinct labels by index, but the
+    mention list and chat-facing cast roster read by name alone, so a collision
+    here would otherwise surface as "the same cast member twice" to the user.
+    """
+    seen: set[str] = set()
+    for character in characters:
+        name = str(character.get("name") or "").strip().casefold()
+        if not name:
+            continue
+        if name in seen:
+            return str(character.get("name") or "").strip()
+        seen.add(name)
+    return None
+
+
 async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: str = "") -> list[dict[str, Any]]:
     views = [_cast_view(character) for character in characters]
     text = await _complete(
@@ -247,7 +266,13 @@ async def revise_cast(characters: list[dict[str, Any]], edit: str, *, delegate: 
         revised = json.loads(text)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Chat model returned an unreadable revised cast: {exc}") from exc
-    return _merge_cast(characters, revised)
+    merged = _merge_cast(characters, revised)
+    duplicate = _duplicate_cast_name(merged)
+    if duplicate is not None:
+        raise ValueError(
+            f'名称 "{duplicate}" 已被另一个角色使用，无法重命名为重复名称，请换一个名称。'
+        )
+    return merged
 
 
 async def apply_story_edit(
