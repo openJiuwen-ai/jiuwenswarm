@@ -2,6 +2,7 @@ import { FileText, Film, Image as ImageIcon, LoaderCircle, Music, PanelRight, Sq
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,6 +50,7 @@ import {
   insertMention,
   isPreviewableMention,
   mentionOptions,
+  revealMentionOption,
 } from '../designerMentions';
 import DesignerModelSelector from './DesignerModelSelector';
 import {
@@ -168,6 +170,7 @@ export function DesignerChatPanel() {
   const [stopPending, setStopPending] = useState(false);
   const stopControl = designerChatStopControl({ canStop, stopPending });
   const [atMenu, setAtMenu] = useState<{ start: number; query: string; index: number } | null>(null);
+  const atMenuRef = useRef<HTMLUListElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Safari can fire compositionend before the keydown that confirms a candidate.
   const composingRef = useRef(false);
@@ -268,6 +271,10 @@ export function DesignerChatPanel() {
     () => (atMenu ? filterMentionOptions(allMentionOptions, atMenu.query) : []),
     [allMentionOptions, atMenu],
   );
+  useLayoutEffect(() => {
+    if (atMenu && atMenuRef.current) revealMentionOption(atMenuRef.current, atMenu.index);
+  }, [atMenu, atCandidates]);
+
   const draftMentions = useMemo(
     () => collectMentionedNodes(domainGraph, draft).filter(isPreviewableMention),
     [domainGraph, draft],
@@ -619,7 +626,7 @@ export function DesignerChatPanel() {
         {/* Canvas chat sidebar: hide attach control; landing prompt keeps its own attach UI. */}
         <div className="designer-chat-panel__composer-box">
           {atMenu && atCandidates.length > 0 ? (
-            <ul className="designer-chat-panel__at-menu" role="listbox" data-testid="designer-chat-panel-at-menu">
+            <ul ref={atMenuRef} className="designer-chat-panel__at-menu" role="listbox" data-testid="designer-chat-panel-at-menu">
               {atCandidates.map((item, index) => {
                 const preview = item.type === 'image' ? designerAssetPreviewUrl(item.uri) : null;
                 return (
