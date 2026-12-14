@@ -1731,10 +1731,11 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
-        # Single-flight guard: the 20 skills.list calls a TUI burst produces
-        # must not each walk the skills tree. The scan result is not cached
-        # beyond that, so a change on disk is visible on the next listing.
-        self._skills_list_lock: asyncio.Lock | None = None
+        # Single-flight slot: the 20 skills.list calls a TUI burst produces share
+        # one in-flight scan instead of each walking the skills tree. The slot is
+        # cleared as soon as that scan completes, so a change on disk is visible
+        # on the next listing (no TTL cache).
+        self._skills_list_inflight: "asyncio.Future[list[dict]] | None" = None
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
 
@@ -1865,34 +1866,54 @@ class SkillManager:
         # observed). _scan_local/builtin/marketplace_skills are synchronous
         # directory scans, so running them on the event loop blocks it for
         # ~500ms each and stacks requests behind the stream. Scans therefore run
-        # in worker threads, and a single-flight lock lets the first caller scan
-        # while the rest wait and share its result. Results are not cached past
-        # that: a skill added, removed or edited on disk must show up on the next
-        # listing without waiting for a TTL to expire.
+        # in worker threads, and every concurrent caller awaits the same
+        # in-flight scan (single flight) instead of queueing behind a mutex.
+        # The flight is dropped the moment it finishes: results are not cached,
+        # so a skill added, removed or edited on disk is visible on the next
+        # listing.
         language = _knowledge_skill_language()
         enterprise = is_enterprise()
 
-        if self._skills_list_lock is None:
-            self._skills_list_lock = asyncio.Lock()
-        async with self._skills_list_lock:
-            await asyncio.to_thread(self._register_unmanaged_local_skills)
+        inflight = self._skills_list_inflight
+        if inflight is None:
+            inflight = asyncio.ensure_future(
+                self._scan_listed_skills(language=language, enterprise=enterprise)
+            )
+            self._skills_list_inflight = inflight
+            inflight.add_done_callback(self._clear_finished_list_scan)
+        # shield: one caller going away must not cancel the scan others await.
+        skills = await asyncio.shield(inflight)
+        return [dict(skill) for skill in skills]
 
-            def _scan_all() -> list[dict]:
-                local = self._scan_local_skills(language=language)
-                # Enterprise: whitelisted builtins are already installed into the
-                # tenant workspace at startup and surface through the local scan;
-                # bundled directory skills are intentionally not listed so the
-                # projection matches the executable set.
-                builtin = (
-                    [] if enterprise else self._scan_builtin_skills(language=language)
-                )
-                marketplace = (
-                    [] if enterprise else self._scan_marketplace_skills(language=language)
-                )
-                return local + builtin + marketplace
+    def _clear_finished_list_scan(self, task: "asyncio.Future[list[dict]]") -> None:
+        """Release the single-flight slot and consume the result/exception."""
+        if self._skills_list_inflight is task:
+            self._skills_list_inflight = None
+        if task.cancelled():
+            return
+        # Retrieve the exception so a failed scan does not log
+        # "exception was never retrieved"; waiting callers already saw it.
+        task.exception()
 
-            skills = await asyncio.to_thread(_scan_all)
-            return [dict(skill) for skill in skills]
+    async def _scan_listed_skills(self, *, language: str, enterprise: bool) -> list[dict]:
+        """Register unmanaged local skills, then scan all three sources off-loop."""
+        await asyncio.to_thread(self._register_unmanaged_local_skills)
+
+        def _scan_all() -> list[dict]:
+            local = self._scan_local_skills(language=language)
+            # Enterprise: whitelisted builtins are already installed into the
+            # tenant workspace at startup and surface through the local scan;
+            # bundled directory skills are intentionally not listed so the
+            # projection matches the executable set.
+            builtin = (
+                [] if enterprise else self._scan_builtin_skills(language=language)
+            )
+            marketplace = (
+                [] if enterprise else self._scan_marketplace_skills(language=language)
+            )
+            return local + builtin + marketplace
+
+        return await asyncio.to_thread(_scan_all)
 
     async def handle_skills_installed(self, params: dict) -> dict:
         """返回已安装的 marketplace 插件列表.
