@@ -17,6 +17,11 @@ from jiuwenswarm.server.runtime.session import session_metadata
 from jiuwenswarm.server.runtime.tenant_agent_pool import TenantAgentPool
 
 
+async def _wait_for_metadata_writes():
+    """Keep synchronization with the private writer queue local to this fixture."""
+    await asyncio.wait_for(asyncio.to_thread(session_metadata._METADATA_QUEUE.join), timeout=5)
+
+
 class RecordingAdapter:
     def __init__(self, mode):
         self.mode = mode
@@ -338,8 +343,9 @@ async def test_resume_reaches_paused_owner_stream(
     assert request.resolved_adapter_source == "session_owner"
     assert len(routes.created) == 2
     if path in {"handler", "handler_pool"}:
-        # cache_bust reads disk, while the handler queues metadata updates.
-        await asyncio.wait_for(asyncio.to_thread(session_metadata._METADATA_QUEUE.join), timeout=5)
+        # These routes enqueue metadata writes. A cache-busting disk read must
+        # wait for them, especially while Windows holds the writer's file lock.
+        await _wait_for_metadata_writes()
         metadata = session_metadata.get_session_metadata(
             "paused-session", cache_bust=True, enable_writeback=False, sessions_root=tmp_path,
         )
@@ -392,7 +398,7 @@ async def test_handler_pool_manager_preserves_session_flash_binding(
     if stored_adapter == "flash":
         assert request.resolved_adapter_source == "session_sticky"
     # Wait for the real metadata writer before asserting durable mode.
-    await asyncio.wait_for(asyncio.to_thread(session_metadata._METADATA_QUEUE.join), timeout=5)
+    await _wait_for_metadata_writes()
     metadata = session_metadata.get_session_metadata(
         "sticky-session", cache_bust=True, enable_writeback=False, sessions_root=tmp_path,
     )

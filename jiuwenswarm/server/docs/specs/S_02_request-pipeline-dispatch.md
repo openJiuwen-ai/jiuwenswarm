@@ -282,3 +282,20 @@ adapter abort / `session_manager.cancel_session_task`）都是会话级的，因
 - [[S_01]] 提供子模块划分与启动链总览
 - [[S_03]] runtime/agent_manager 与默认路径 fallback 的 agent 装配链
 - [[S_04]] sandbox auto-start 条件链（agent_ws_server.start() 的最后一步）
+
+## 中断流任务的回执顺序补充
+
+2026-12-14 修订。chat.interrupt 对选中流发送取消后，原 adapter 中断返回，
+再有界等待 5 秒流收尾，然后发送回执；未退出返回 success=False、wire ok=False
+及 CANCEL_CLEANUP_PENDING。选中 Task 保留至自身退出，新流在初始化前拒绝复用
+同 session 正在取消的执行。部分取消仍限定目标，pause/resume 不取消流。业务
+拒绝也回 wire ok=False 兼容既有 Relay。5 秒不代表整条取消路径总上限。
+详见 ../bugfix/B_19_cancel-ack-after-stream-settlement.md。
+
+断连延迟清理期间和已登记流取消期间，流式及非流式 chat.send、chat.resume 均拒绝复用，放行无状态查询，
+记录会话及等待时间。未确认回执保留 original_code、original_message（如有）。
+非流式请求本身不登记为流。未退出的任务不会因再次取消被强行打断，也不按时间放行。
+
+团队内部中断响应的 ok 表示请求已处理，停止结果由 payload.success 表达。
+仅在 chat.interrupt 分发出口将 cancel / supplement 的业务拒绝映射为 wire ok=False，
+包括目标过期的提前返回分支。pause / resume 保留原响应语义。
