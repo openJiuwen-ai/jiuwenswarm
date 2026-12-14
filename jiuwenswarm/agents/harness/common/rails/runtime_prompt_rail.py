@@ -846,13 +846,15 @@ class RuntimePromptRail(DeepAgentRail):
                 "本轮是已创建的定时任务到点执行。立即完成任务描述中的动作。"
                 "如果描述是发出提醒，直接输出本次提醒正文。"
                 "定时任务执行期间无法创建新的定时任务。若收到此类请求，不要调用 ask_user 弹出澄清卡片，"
-                "也不要尝试通过其他工具创建。直接用正文说明限制并结束本轮。"
+                "也不要尝试通过其他工具创建。如果描述还包含其他独立动作，继续完成这些动作，"
+                "并在正文中说明创建限制和其余动作的结果。"
                 if chinese else
                 "This turn is a scheduled run of an existing task. Perform the action described now. "
                 "For a reminder, send the reminder text for this occurrence. "
                 "A scheduled task cannot create another scheduled task during its run. "
                 "If asked to create one, do not call ask_user or try to create it with other tools. "
-                "Finish this turn with a text reply explaining the restriction."
+                "Continue with any other independent actions in the task, then explain the restriction "
+                "and report the results of those actions in the final text reply."
             )
             runtime_content += f"\n\n{cron_policy}"
         caps = await get_shell_capabilities(sys.platform)
