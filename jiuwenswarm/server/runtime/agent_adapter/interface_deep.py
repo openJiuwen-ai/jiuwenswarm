@@ -17121,7 +17121,7 @@ class JiuWenSwarmDeepAdapter:
                     else self._get_cached_session_adapter(request.session_id)
                 )
                 if phase_adapter is not None:
-                    phase_adapter._mark_interrupt_resumed_inmemory(
+                    phase_adapter.mark_interrupt_resumed_inmemory(
                         source=resolve_subagent_approval_source(_approval_id, _params)
                     )
             return AgentResponse(
@@ -18012,7 +18012,7 @@ class JiuWenSwarmDeepAdapter:
                     else self._get_cached_session_adapter(request.session_id)
                 )
                 if phase_adapter is not None:
-                    phase_adapter._mark_interrupt_resumed_inmemory(
+                    phase_adapter.mark_interrupt_resumed_inmemory(
                         source=resolve_subagent_approval_source(_approval_id, _params)
                     )
             yield AgentResponseChunk(
@@ -20471,6 +20471,10 @@ class JiuWenSwarmDeepAdapter:
                 card_id,
                 exc_info=True,
             )
+
+    def mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
+        """Public phase-mark entry for peers (root adapter -> session adapter)."""
+        self._mark_interrupt_resumed_inmemory(source=source)
 
     def _mark_interrupt_resumed_inmemory(self, *, source: str = "") -> None:
         """应答受理并进入重放（RESUME_SIGNAL 到达）：相位 → resumed。
