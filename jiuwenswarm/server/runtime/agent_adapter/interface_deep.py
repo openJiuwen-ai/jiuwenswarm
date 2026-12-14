@@ -180,7 +180,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
     jiuwen_builtin_config_fingerprint,
 )
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_GROUPS
-from jiuwenswarm.common.i18n import t
+from jiuwenswarm.common.i18n import t as translate
 from jiuwenswarm.common.scheduled_task_policy import (
     is_explicit_scheduled_task_creation,
     is_scheduled_task_supported,
@@ -20508,14 +20508,17 @@ class JiuWenSwarmDeepAdapter:
                     yield chunk
             return
 
-        if (
+        is_normal_scheduled_chat = (
             deprecate_mode(mode) == NEW_AGENT_WORK_NORMAL
             and request.req_method is ReqMethod.CHAT_SEND
-            and (request.metadata or {}).get("cron")
+            and bool((request.metadata or {}).get("cron"))
+        )
+        if (
+            is_normal_scheduled_chat
             and isinstance(query, str)
             and is_explicit_scheduled_task_creation(query)
         ):
-            content = t(
+            content = translate(
                 "cron.nested_creation_unsupported",
                 language=self._resolve_user_facing_runtime_language(),
             )
