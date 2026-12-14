@@ -238,11 +238,14 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     if isinstance(details, dict) and details.get("stage") in ("first_chunk", "idle_chunk", "request"):
         stage = details["stage"]
         code = f"llm_{stage}_timeout"
-        safe = {key: details[key] for key in (
+        safe = {}
+        for key in (
             "error_code", "stage", "timeout_seconds", "elapsed_seconds", "chunk_count",
             "model", "call_id", "retry_count", "cumulative_wait_seconds", "context_usage_percent",
             "context_usage_source", "context_window_tokens",
-        ) if key in details and isinstance(details[key], (str, int, float, type(None)))}
+        ):
+            if key in details and isinstance(details[key], (str, int, float, type(None))):
+                safe[key] = details[key]
         safe.setdefault("context_usage_percent", None)
         event["error_details"] = safe
         if stage == "first_chunk" and "首包" not in str(message):
