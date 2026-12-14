@@ -25745,22 +25745,26 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
         if loaded is not None:
-            connector_manager = self._connector_source_manager
-            if connector_manager is None:
-                logger.error(
-                    "[JiuWenSwarmDeepAdapter] connector source manager not "
-                    "injected; skip apply_connector_source_configs"
-                )
-            else:
-                try:
-                    await self._apply_connector_sources_from_effective(
-                        loaded, connector_manager
-                    )
-                except Exception as exc:  # noqa: BLE001
+            connector_entries = self._source_entries_from_source_config(
+                getattr(loaded, "source_config", None), "connector"
+            )
+            if connector_entries is not None:
+                connector_manager = self._connector_source_manager
+                if connector_manager is None:
                     logger.error(
-                        "[JiuWenSwarmDeepAdapter] connector source config rejected: %s",
-                        exc,
+                        "[JiuWenSwarmDeepAdapter] connector source manager not "
+                        "injected; skip apply_connector_source_configs"
                     )
+                else:
+                    try:
+                        await self._apply_connector_sources_from_effective(
+                            loaded, connector_manager
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.error(
+                            "[JiuWenSwarmDeepAdapter] connector source config rejected: %s",
+                            exc,
+                        )
         if loaded is None and request is not None and is_enterprise():
             from jiuwenswarm.common.request_identity import web_routing_identity
 
@@ -25783,8 +25787,9 @@ class JiuWenSwarmDeepAdapter:
     ) -> list[dict[str, Any]] | None:
         """Return source entries for ``kind`` from first-class source_config rows.
 
-        ``None`` means that kind is absent (fall back to extension_config).
-        A list (including empty) means apply that kind from the new slot.
+        ``None`` means that kind is absent. The caller leaves the registry
+        unchanged and does not read extension_config.
+        A list (including empty) means apply that kind from the slot.
         """
         if source_config is None:
             return None
@@ -25808,36 +25813,28 @@ class JiuWenSwarmDeepAdapter:
         return entries
 
     async def _apply_skill_sources_from_effective(self, loaded: Any) -> None:
-        """Prefer source_config(kind=skill); else extension_config.skill_sources."""
+        """Apply source_config(kind=skill). Absent kind leaves the registry unchanged."""
         entries = self._source_entries_from_source_config(
             getattr(loaded, "source_config", None), "skill"
         )
         skill_manager = self._skill_manager
-        if skill_manager is None:
-            return
-        if entries is not None:
-            await skill_manager.apply_skill_source_configs(
-                [{"custom_config": {"skill_sources": entries}}]
-            )
+        if skill_manager is None or entries is None:
             return
         await skill_manager.apply_skill_source_configs(
-            getattr(loaded, "extension_config", None)
+            [{"custom_config": {"skill_sources": entries}}]
         )
 
     async def _apply_connector_sources_from_effective(
         self, loaded: Any, connector_manager: Any
     ) -> None:
-        """Prefer source_config(kind=connector); else extension connector_sources."""
+        """Apply source_config(kind=connector). Absent kind leaves the registry unchanged."""
         entries = self._source_entries_from_source_config(
             getattr(loaded, "source_config", None), "connector"
         )
-        if entries is not None:
-            await connector_manager.apply_connector_source_configs(
-                [{"custom_config": {"connector_sources": entries}}]
-            )
+        if entries is None:
             return
         await connector_manager.apply_connector_source_configs(
-            getattr(loaded, "extension_config", None)
+            [{"custom_config": {"connector_sources": entries}}]
         )
 
 
