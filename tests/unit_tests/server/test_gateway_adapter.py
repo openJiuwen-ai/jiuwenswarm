@@ -1303,6 +1303,10 @@ class TestWorkspaceFileAdapter:
 
 
 class TestMemoryAdapter:
+    @pytest.fixture(autouse=True)
+    def native_memory(self, monkeypatch):
+        monkeypatch.setattr("jiuwenswarm.common.memory_config.get_builtin_memory_provider", lambda config: "native")
+
     async def test_list_uses_agentserver_workspace(self, monkeypatch, tmp_path) -> None:
         captured: dict[str, object] = {}
 

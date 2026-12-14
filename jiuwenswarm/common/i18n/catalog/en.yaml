@@ -45,3 +45,5 @@ enterprise.team.recruit_constraint: "[Team size constraint] This run has {size} 
 enterprise.team.workflow_unavailable: "Workflow control is unavailable. Send a message to wake the team, then try again."
 enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved; remote members are idle again."
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
+
+tools.memory.channel_access_denied: "This operation is not allowed by the current group chat memory permissions"

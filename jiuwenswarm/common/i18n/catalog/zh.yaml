@@ -45,3 +45,5 @@ enterprise.team.recruit_constraint: "【团队人数约束】本次含组长共 
 enterprise.team.workflow_unavailable: "工作流控制不可用，发送一条消息唤醒团队后即可使用。"
 enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员已恢复为空闲状态。"
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
+
+tools.memory.channel_access_denied: "当前群聊记忆权限不允许此操作"

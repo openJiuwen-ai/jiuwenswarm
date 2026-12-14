@@ -47,6 +47,8 @@ The Gateway will:
 
 Sets the working mode for the current channel. The Agent uses this when constructing prompts and behavior strategies.
 
+In TUI, role and plan changes stay within the current work/code environment. Use `/new --work` or `/new --code [directory]` to create a session in another environment. The mappings below retain their existing channel-specific behavior.
+
 **Primary Modes (mapped to secondary modes):**
 
 | Command | Maps to | Description |

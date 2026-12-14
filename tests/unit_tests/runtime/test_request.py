@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -320,3 +320,124 @@ def test_design_voice_task_and_other_channels_keep_their_routing(sessions_dir):
     # Design tasks are bound by the Team stream on their own channel.
     assert resolve_request_owner_channel(_voice_request("chat-2", "team.design")) == "video_tool"
     assert resolve_request_owner_channel(_chat_request("r2", "chat-2", {"mode": "agent"})) == "web"
+
+
+@pytest.mark.parametrize("channel", ["tui", "web", "feishu"])
+async def test_environment_guard_only_applies_to_tui(monkeypatch, channel):
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+    binding = {"mode": "agent.work.normal", "work_mode": "work", "project_dir": ""}
+    monkeypatch.setattr("jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata", lambda *args, **kwargs: binding.copy())
+    request = AgentRequest(request_id="guard", session_id="existing", channel_id=channel,
+                           params={"mode": "agent.code.normal"})
+    class Admitted(Exception):
+        pass
+    manager = SimpleNamespace(wait_for_session_prewarm=AsyncMock(side_effect=Admitted), get_agent_for_request=AsyncMock())
+    with pytest.raises(ValueError if channel == "tui" else Admitted):
+        await prepare_chat_turn(manager, request, channel)
+    manager.get_agent_for_request.assert_not_awaited()
+    assert manager.wait_for_session_prewarm.await_count == int(channel != "tui")
+
+
+@pytest.mark.parametrize("environment", ["work", "code"])
+@pytest.mark.parametrize("role,other", [("agent", "team"), ("team", "agent")])
+async def test_tui_role_selection_survives_normalization_and_persistence(
+    sessions_dir, monkeypatch, environment, role, other,
+):
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+    from jiuwenswarm.runtime.service import AgentRuntime
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions_dir)
+    session_metadata.init_session_metadata(
+        session_id="tui-role", channel_id="tui", mode=f"{role}.{environment}.normal",
+        work_mode=environment,
+    )
+    target = f"{other}.{environment}.normal"
+    request = AgentRequest(request_id="role", session_id="tui-role", channel_id="tui",
+                           req_method=ReqMethod.CHAT_SEND,
+                           params={"mode": target, "cwd": "/unrelated/startup", "trusted_dirs": ["/unrelated/startup"]})
+    request = AgentRuntime.normalize_request(request)
+    assert request.params["mode"] == target
+
+    async def get_agent_for_request(request, **kwargs):
+        kwargs["admit_request"]()
+        return "agent"
+
+    manager = SimpleNamespace(wait_for_session_prewarm=AsyncMock(), get_agent_for_request=get_agent_for_request)
+    await prepare_chat_turn(manager, request, "tui")
+    _drain_writes()
+    metadata = session_metadata.get_session_metadata("tui-role", cache_bust=True)
+    assert metadata["mode"] == target
+    assert not metadata.get("project_dir")
+    invalid = AgentRequest(request_id="environment", session_id="tui-role", channel_id="tui",
+                           req_method=ReqMethod.CHAT_SEND,
+                           params={"mode": f"{other}.{'code' if environment == 'work' else 'work'}.normal"})
+    with pytest.raises(ValueError, match="new session") as error:
+        AgentRuntime.normalize_request(invalid)
+    assert error.value.code == "TUI_ENVIRONMENT_MISMATCH"
+
+
+@pytest.mark.parametrize("environment", ["work", "code"])
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_tui_ptc_gate_preserves_session_project(monkeypatch, environment, allowed):
+    from jiuwenswarm.agents.harness.ptc import config as ptc
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+
+    mode = f"ptc.{environment}.normal"
+    binding = {"mode": mode, "work_mode": environment, "project_dir": ""}
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *args, **kwargs: binding.copy(),
+    )
+    checked = []
+
+    def gate(value):
+        checked.append(value)
+        return None if allowed else (ptc.PTC_MODE_DISABLED, "PTC is disabled")
+
+    monkeypatch.setattr(ptc, "validate_ptc_request_gate", gate)
+    request = AgentRequest(
+        request_id="ptc", session_id="tui-ptc", channel_id="tui",
+        req_method=ReqMethod.CHAT_SEND,
+        params={"mode": mode, "cwd": "/unrelated", "trusted_dirs": ["/unrelated"]},
+    )
+    sync = Mock(return_value=None)
+
+    async def admit(request, **kwargs):
+        kwargs["admit_request"]()
+        return object()
+
+    manager = SimpleNamespace(
+        wait_for_session_prewarm=AsyncMock(), get_agent_for_request=AsyncMock(side_effect=admit),
+    )
+    if allowed:
+        await prepare_chat_turn(manager, request, "tui", metadata_sync=sync)
+        assert request.params["cwd"] == ""
+        assert not request.params.get("project_dir")
+        assert sync.call_args.args[1:3] == (None, mode)
+    else:
+        with pytest.raises(ptc.PTCRequestGateError) as error:
+            await prepare_chat_turn(manager, request, "tui", metadata_sync=sync)
+        assert error.value.code == ptc.PTC_MODE_DISABLED
+        sync.assert_not_called()
+        manager.get_agent_for_request.assert_not_awaited()
+    assert checked == [mode]
+
+
+@pytest.mark.parametrize("method", ["chat.interrupt", "heartbeat.job"])
+@pytest.mark.parametrize("mode", ["agent.code.normal", "team.work.plan"])
+def test_tui_control_requests_follow_saved_route(monkeypatch, method, mode):
+    from jiuwenswarm.runtime.service import AgentRuntime
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    environment = mode.split(".")[1]
+    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *args, **kwargs: {
+        "mode": mode, "work_mode": environment,
+    })
+    request = AgentRequest(request_id="control", session_id="existing", channel_id="tui",
+                           req_method=method, params={"mode": "team.work.normal" if environment == "code"
+                                                     else "agent.code.normal",
+                                                     "work_mode": "work" if environment == "code" else "code"})
+    normalized = AgentRuntime.normalize_request(request)
+    assert normalized.params["mode"] == mode
+    assert normalized.params["work_mode"] == environment
