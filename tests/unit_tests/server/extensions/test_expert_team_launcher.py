@@ -1244,7 +1244,10 @@ async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
             if ending == "error":
                 raise RuntimeError("submission failed")
             if ending != "eof":
-                yield SimpleNamespace(payload={"event_type": ending})
+                try:
+                    yield SimpleNamespace(payload={"event_type": ending})
+                finally:
+                    runtime.finalize.assert_not_awaited()
 
     agent = Agent()
     entry = SimpleNamespace(agent=agent, current_session_id="session", state=RuntimeState.PAUSED)
