@@ -88,7 +88,7 @@ executor / rails 产出的**事件类型全集、发射顺序约束、流式缓�
 
 普通段与批次向父会话写流时，普通异常记录 warning 并继续消费执行流，段验收、台账保存和结果返回仍正常进行；AbortError 与 CancelledError 保持透传。
 
-1. **skip 集**（`_SKILL_TURBO_SKIP_EVENT_TYPES`，plan/node 生命周期 4 类：plan.started / plan.finished / node.started / node.finished）→ 丢弃。防御动机：plan.started 的 content 会被外层 `_parse_stream_chunk` fallback 误改写为 chat.delta 泄露给用户。
+1. **skip 集**（`_SKILL_TURBO_SKIP_EVENT_TYPES`，plan/node 生命周期 4 类：plan.started / plan.finished / node.started / node.finished）→ 丢弃。防御动机：plan.started 的 content 会被外层 `_parse_stream_chunk` fallback 误改写为 chat.delta 泄露给用户。`plan.finished(failed)` 虽不转发，但 `skill_acceleration_exec` 工具层必须在丢弃前消费为失败终态（[[S_07]] 不变量 19 / [[B_30]]）。
 2. **统一隐藏内部阶段**：`_SKILL_TURBO_TASK_EVENT_TYPES` 中的三类事件始终 skip；其余事件经 `_without_inner_task_routing` 在副本上剥离 `task_` 前缀 task_id，保留外层 todo id。对所有技能及入口生效，不改节点执行、内容、任务状态或断点。
 3. **反向映射**：`_prepare_parent_stream_output` 经 `_SKILL_TURBO_EVENT_TYPE_TO_OUTPUT_TYPE`（9 项）把 event_type 映射为 DeepAgent OutputSchema.type → `parent_session.write_stream(OutputSchema)` 转发。9 项：
 
@@ -182,7 +182,7 @@ call_llm / stream_llm
 | event_type | payload 关键字段 | 产生点 | 顺序约束 | tool 层处理 |
 |---|---|---|---|---|
 | `plan.started` | plan_name="root", content | `_make_plan_started_chunk`（流开头） | 必须最先 | **skip** |
-| `plan.finished` | plan_name, final=True, status?, error? | `_make_plan_finished_chunk` | 流末 / 降级收口；后接 complete | **skip**（降级路径唯一终态事件） |
+| `plan.finished` | plan_name, final=True, status?, error? | `_make_plan_finished_chunk` | 流末 / 降级收口；后接 complete | **skip**（降级路径唯一终态事件；工具层须在丢弃前消费 status=failed，[[S_07]] 不变量 19） |
 | `node.started` / `node.finished` | plan_name(显示名), content?, task_id? | `_make_node_started/finished_chunk`（produce 协程） | task.start 先于同 stage chat 事件 | **skip** |
 | `chat.delta` | content, plan_name, task_id?, data?, `_bubble_progress`? | `_make_node_delta_chunk`（节点流输出；显示名替换、progress/ok/failed/error/warning 五类状态消息 `rstrip("\n") + "\n"` 补恰好一个换行——防失败/降级横幅与后续 delta 粘连成一行） | 缓冲桶合并；横幅绕缓冲 | 映射 `llm_output`；横幅 → `content_chunk`（剥 task_id） |
 | `chat.reasoning` | content… | 节点流 / 通道 B 归一 | 可缓冲 | 映射 `llm_reasoning` |
@@ -360,7 +360,7 @@ task_states 快照恢复（复用 task_id）→ 恢复首段发 task.update 快�
 
 | # | 边界 case | 现行为 / 风险 | 测试覆盖 |
 |---|---|---|---|
-| 1 | E5/E6 校验/加载失败 | yield chat.error + complete 后 return，**无 plan.finished**（不对称）；前端靠 complete 兜底收口 | test_exit_path_frames（E5/E6 帧序列） |
+| 1 | E5/E6 校验/加载失败 | yield chat.error + complete 后 return，**无 plan.finished**（不对称）；前端靠 complete 兜底收口；工具层消费 chat.error 后退回结构化 success=false（[[S_07]] 不变量 19） | test_exit_path_frames（E5/E6 帧序列）、test_plan_finished_honesty |
 | 2 | E9 用户取消 | CancelledError / KeyboardInterrupt 不 flush task 事件直接 raise；前端面板可能滞留 in_progress，依赖上层终止流（现状最薄弱路径） | test_exit_path_frames（E9 用例） |
 | 3 | 双排空乱序 | produce / drain 双协程排空时 task.start 反超开始横幅 → deferred 机制保证横幅先行 | 部分：test_resume_skip_completed（回调级 deferred 用例；双协程竞态级无） |
 | 4 | markdown 围栏粘连 | 闭合 ```` ``` ```` + 开放 ```` ```json ```` 粘成六反引号，CommonMark 不视为 closer，其后日志全吞进一个 `<pre>` | test_markdown_stream_fence |
