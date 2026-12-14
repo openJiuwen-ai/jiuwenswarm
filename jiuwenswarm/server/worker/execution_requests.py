@@ -1917,7 +1917,7 @@ class ExecutionRequests:
         """Offer a low-priority, attach-only turn on the originating Web SDK session."""
         from dataclasses import replace
 
-        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION
+        from jiuwenswarm.runtime.background_notifications import BACKGROUND_NOTIFICATION, BackgroundOutputAttachError
         from jiuwenswarm.runtime.session.model import RuntimeSessionState, SessionWorkKind
 
         sid = parent_request.session_id
@@ -1929,6 +1929,7 @@ class ExecutionRequests:
             return
         generation = snapshot.generation
         request_id = "bg-turn-" + uuid.uuid4().hex
+        retried_attach = False
         while instance.interaction_started and instance.has_pending_background_notices():
             snapshot = coordinator.snapshot_session(sid)
             if (
@@ -1962,12 +1963,21 @@ class ExecutionRequests:
 
             try:
                 consumed = await coordinator.run_unary(sid, request_id, SessionWorkKind.BACKGROUND_NOTIFICATION, run)
+            except BackgroundOutputAttachError:
+                if retried_attach:
+                    logger.exception(
+                        "Background output attach retry failed: session_id=%s request_id=%s", sid, request_id,
+                    )
+                    return
+                retried_attach = True
+                consumed = False
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Background notification stream failed: session_id=%s request_id=%s", sid, request_id)
                 return
             if consumed:
+                retried_attach = False
                 request_id = "bg-turn-" + uuid.uuid4().hex
             elif instance.has_pending_background_notices():
                 await asyncio.sleep(0.25)  # Retry reader races with the same request identity.

@@ -1,7 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,8 +16,10 @@ from jiuwenswarm.server.worker import execution_requests
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sdk_phase", ["sdk-phase", None])
-async def test_background_output_waits_for_user_and_retries_same_request(monkeypatch, sdk_phase):
+@pytest.mark.parametrize(("sdk_phase", "first_attach"), [
+    ("sdk-phase", "busy"), (None, "busy"), (None, "timeout"), (None, "always_timeout"), (None, "already_claimed"),
+])
+async def test_background_output_waits_for_user_and_retries_same_request(monkeypatch, sdk_phase, first_attach):
     coordinator = RuntimeSessionCoordinator()
     await coordinator.register_session("background-web", "web")
     user_started, user_done = asyncio.Event(), asyncio.Event()
@@ -47,37 +49,48 @@ async def test_background_output_waits_for_user_and_retries_same_request(monkeyp
     reader_released = asyncio.Event()
     instance = SimpleNamespace(interaction_started=True, has_pending_background_notices=lambda: pending)
 
-    class Driver(SDKExecutionDriver):
-        async def wait_background_output_released(self, _instance):
-            await reader_released.wait()
+    class Stream:
+        close = AsyncMock()
 
-        @asynccontextmanager
-        async def background_output(self, _instance, request):
+        async def __aiter__(self):
             nonlocal pending
-            attempts.append(request.request_id)
-            assert request.params["source"] == "system" and "query" not in request.params
-            if len(attempts) == 1:
-                yield None
-                return
+            pending = False
+            if sdk_phase:
+                yield SimpleNamespace(
+                    type="session_output_phase",
+                    payload={"output_phase_id": sdk_phase, "applied_input_ids": []},
+                )
+            yield {"event_type": "chat.delta", "content": "job done"}
 
-            async def output():
-                nonlocal pending
-                pending = False
-                if sdk_phase:
-                    yield SimpleNamespace(
-                        type="session_output_phase",
-                        payload={"output_phase_id": sdk_phase, "applied_input_ids": []},
-                    )
-                yield {"event_type": "chat.delta", "content": "job done"}
+    stream = Stream()
 
-            yield output()
+    async def attach_output(*, background_request_id):
+        attempts.append(background_request_id)
+        if first_attach == "always_timeout" or (len(attempts) == 1 and first_attach != "busy"):
+            raise TimeoutError("attach failure")
+        if len(attempts) == 1:
+            return None
+        return stream
+
+    instance.attach_output = attach_output
+    instance.has_output_stream = lambda: first_attach == "already_claimed"
+
+    def bind_request(request):
+        assert request.params["source"] == "system" and "query" not in request.params
+        return nullcontext()
 
     original = AgentRequest(
         request_id="user-a", channel_id="web", session_id="background-web",
         req_method=ReqMethod.CHAT_SEND, params={"query": "user text", "mode": "agent"}, is_stream=True,
     )
-    driver = Driver(
-        SimpleNamespace(_parse_stream_chunk=lambda chunk, **kwargs: chunk, _parent_session_id="background-web"),
+    driver = SDKExecutionDriver(
+        SimpleNamespace(
+            _instance=instance, _agent_name="agent", _parent_session_id="background-web",
+            _parse_stream_chunk=lambda chunk, **kwargs: chunk, _bind_permission_request_context=bind_request,
+            _interaction_output_handoff=SimpleNamespace(
+                owner=instance, drained=reader_released, wait=reader_released.wait,
+            ),
+        ),
         create_session=None,
     )
     delivery = asyncio.create_task(host.execute_internal_background_notification(driver, instance, original))
@@ -89,7 +102,15 @@ async def test_background_output_waits_for_user_and_retries_same_request(monkeyp
         assert not attempts
         reader_released.set()
         await asyncio.wait_for(delivery, 5)
+        if first_attach in {"always_timeout", "already_claimed"}:
+            assert len(attempts) == (2 if first_attach == "always_timeout" else 1)
+            assert len(set(attempts)) == 1 and pending
+            assert not records and not boundaries
+            host.send_push.assert_not_awaited()
+            return
         assert len(attempts) == 2 and attempts[0] == attempts[1] != original.request_id
+        stream.close.assert_awaited_once_with(abort_active_round=False)
+        assert not pending
         rid = attempts[0]
         [record] = records
         assert (record["role"], record["content"], record["request_id"]) == ("assistant", "job done", rid)

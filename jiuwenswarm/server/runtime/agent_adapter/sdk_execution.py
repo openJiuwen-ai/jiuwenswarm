@@ -84,6 +84,7 @@ class SDKExecutionDriver:
             cleanup_permission_context,
             setup_permission_context,
         )
+        from jiuwenswarm.runtime.background_notifications import BackgroundOutputAttachError
         from jiuwenswarm.server.runtime.agent_adapter.output_handoff import OutputHandoff
 
         owner = self._owner
@@ -102,7 +103,16 @@ class SDKExecutionDriver:
             drained = False
             try:
                 AUTHORIZATION_EXECUTION_CONTEXTS.activate(context)
-                stream = await instance.attach_output(background_request_id=request.request_id)
+                try:
+                    stream = await instance.attach_output(background_request_id=request.request_id)
+                except Exception as exc:
+                    # Core can raise after acquiring the lease. Only retry an unclaimed notice.
+                    if (
+                        instance is owner._instance and instance.interaction_started
+                        and not instance.has_output_stream() and instance.has_pending_background_notices()
+                    ):
+                        raise BackgroundOutputAttachError from exc
+                    raise
                 if stream is not None:
                     handoff = OutputHandoff(instance, stream)
                     owner._interaction_output_handoff = handoff
