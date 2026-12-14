@@ -5,9 +5,12 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from weakref import ref
 
 import pytest
 
@@ -71,6 +74,77 @@ async def test_set_checkpoint_initializes_once(monkeypatch, tmp_path: Path):
     # Per-agent checkpointers must not overwrite the process-wide default.
     set_default_mock.assert_not_called()
     mysql_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_owned_sqlite_registry_releases_retired_checkpointer(tmp_path):
+    retired = await checkpoint_db.create_or_reuse_checkpointer(
+        "persistence", {"db_path": str(tmp_path / "retired.db")},
+    )
+    live = await checkpoint_db.create_or_reuse_checkpointer(
+        "persistence", {"db_path": str(tmp_path / "live.db")},
+    )
+    registry = checkpoint_db._OWNED_SQLITE_CHECKPOINTERS
+    retired_id = id(retired)
+    retired_ref = ref(retired)
+    assert registry[retired_id] is retired
+    assert registry[id(live)] is live
+
+    del retired
+    gc.collect()
+
+    assert retired_ref() is None
+    assert retired_id not in registry
+    close = AsyncMock(wraps=live.close)
+    with patch.object(live, "close", close):
+        await checkpoint_db.close_owned_sqlite_checkpointers()
+        await checkpoint_db.close_owned_sqlite_checkpointers()
+    close.assert_awaited_once()
+    assert not registry
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_tenant_writers_before_closing_owned_sqlite(monkeypatch):
+    from jiuwenswarm.server import agent_ws_server
+    from jiuwenswarm.server.runtime.session import kv_cache_product_hooks
+
+    calls = []
+
+    def ordered(name):
+        async def step(*_args, **_kwargs):
+            calls.append(name)
+        return step
+
+    owned = SimpleNamespace(close=AsyncMock(side_effect=ordered("close-sqlite")))
+    external = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(
+        checkpoint_db.CheckpointerFactory, "create", AsyncMock(side_effect=[owned, external]),
+    )
+    await checkpoint_db.create_or_reuse_checkpointer("persistence", {"db_type": "sqlite"})
+    await checkpoint_db.create_or_reuse_checkpointer("persistence", {"db_type": "sqlite", "db_client": object()})
+    server = object.__new__(agent_ws_server.AgentWebSocketServer)
+    server._server = SimpleNamespace(close=lambda: None, wait_closed=ordered("wait-listener"))
+    server._loop_lag_task = None
+    server._session_stream_tasks = {}
+    server._restore_runtime_push_host = lambda: None
+    server._stop_scheduler = ordered("stop-scheduler")
+    server._agent_manager = SimpleNamespace(cancel_all_inflight_work=ordered("cancel-shared"))
+    server._jiuwenbox_runner = SimpleNamespace(stop=AsyncMock())
+    tenant = SimpleNamespace(cancel_all_inflight_work=ordered("cancel-tenant"))
+    monkeypatch.setattr(agent_ws_server.TenantAgentPool, "peek_instance", lambda: tenant)
+    monkeypatch.setattr(agent_ws_server, "is_enterprise", lambda: True)
+    monkeypatch.setattr(kv_cache_product_hooks, "cancel_pending_tasks", ordered("cancel-pending"))
+    monkeypatch.setattr("jiuwenswarm.agents.harness.team.cancel_all_team_stream_tasks_across_managers",
+                        ordered("cancel-team"))
+
+    await server._stop_main_services()
+    await checkpoint_db.close_owned_sqlite_checkpointers()
+
+    assert calls == [
+        "cancel-shared", "cancel-tenant", "stop-scheduler", "cancel-team", "wait-listener",
+        "cancel-pending", "close-sqlite",
+    ]
+    external.close.assert_not_awaited()
 
 
 @pytest.mark.asyncio

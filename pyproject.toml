@@ -165,6 +165,7 @@ jiuwenswarm-desktop = "jiuwenswarm.channels.desktop.desktop_app:main"
 jiuwenswarm-acp = "jiuwenswarm.gateway.channel_manager.protocol.acp.acp_connect:main"
 jiuwenswarm-acp-chat = "jiuwenswarm.acp.cli:main"
 jiuwenswarm-skill-train = "jiuwenswarm.cli.skill_train:main"
+jiuwenswarm-checkpoint-migrate = "jiuwenswarm.cli.checkpoint_migrate:main"
 
 [tool.setuptools]
 # 入口脚本现在是 jiuwenswarm 包内的一部分，不需要 py-modules
