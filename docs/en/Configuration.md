@@ -661,7 +661,7 @@ AgentOS uses `sandbox.type: adx-environment`. Deployment prepares the runtime, r
 
 Set `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` before starting the agent server to enter evaluation mode. The switch controls both history writes and capability assembly:
 
-Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. The Web UI does not offer it, and the Web channel rejects it. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
+Server evaluation clients select the standalone mode with `mode="normal"` when creating a session and sending requests. All channels (including Web) accept the mode; the Web UI offers no mode entry yet, so callers must pass the parameter explicitly. The server resolves the legacy `minimal` value to `normal`. The evaluation switch applies independently to Work, Code, and Normal.
 
 - The async history writer skips `context.usage`, `chat.llm_call_end`, and `chat.usage_metadata`. Historical context snapshots and per-call diagnostics will be incomplete. Final answers, turn usage summaries, and token usage database records are retained.
 - In evaluation mode, new single-agent sessions retain base prompts, file and shell tools, streaming, and context compression. Work and Code use the built-in filesystem tools and `todo_write`, with their existing image-read settings. Code also loads its existing project instruction files (`agent.md` and `claude.md`). Normal exposes `bash` and `read_file`, including its existing image-read capability.

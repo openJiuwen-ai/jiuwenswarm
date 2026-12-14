@@ -481,8 +481,6 @@ async def prepare_chat_turn(
         request,
         work_mode=runtime_work_mode,
     )
-    if mode == NORMAL_MODE and (channel_id or request.channel_id or "").strip().lower() == "web":
-        raise ValueError("normal mode is only available to server evaluation clients")
     agent_mode = "agent" if mode == "auto_harness" else mode
     requested_project_dir = resolve_request_project_dir(
         request,

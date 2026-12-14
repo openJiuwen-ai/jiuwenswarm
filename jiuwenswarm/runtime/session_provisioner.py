@@ -22,7 +22,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE
 from jiuwenswarm.runtime.app_role import (
     APP_ROLE_PROFILE,
     app_role_team_mode,
@@ -657,10 +657,6 @@ class RuntimeSessionProvisioner:
         KVC foreground dispatch is retained as an after-delivery finalizer.
         """
         channel_id = str(provision_input.channel_id or "").strip() or "default"
-        if channel_id.lower() == "web" and is_normal_mode(provision_input.mode):
-            raise SessionProvisionError(
-                "normal mode is only available to server evaluation clients", code="BAD_REQUEST",
-            )
         requested_session_id = str(provision_input.requested_session_id or "").strip()
         previous_session_id = str(provision_input.previous_session_id or "").strip()
         explicit_tui_session = bool(
@@ -1470,10 +1466,6 @@ class RuntimeSessionProvisioner:
         if stored_mode:
             _, _, resolved_mode = resolve_agent_request_mode(stored_mode)
             target_is_team = is_team_mode(stored_mode)
-        if channel_id.strip().lower() == "web" and resolved_mode == NORMAL_MODE:
-            raise SessionProvisionError(
-                "normal mode is only available to server evaluation clients", code="BAD_REQUEST",
-            )
         target = SessionLifecycleTarget(
             descriptor=SessionDescriptor(
                 session_id=target_session_id,
