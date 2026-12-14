@@ -91,7 +91,6 @@ _FINAL_SHUTDOWN_TIMEOUT = 30.0
 _SNAPSHOT_WAIT_SECONDS = 0.3
 _SNAPSHOT_WAIT_ATTEMPTS = 3
 _WATCHDOG_INTERVAL = 5.0
-_FORWARD_QUEUE_SIZE = 256
 _FORWARD_TIMEOUT = 10.0
 _MODELS_READY_RETRY_INITIAL = 1.0
 _FORWARD_DRAIN_TIMEOUT = 1.0
@@ -140,7 +139,7 @@ def _bounded_stall_context(value: object) -> dict[str, Any]:
     return result
 
 _GatewayRoute = tuple[Any, asyncio.Lock]
-_ForwardQueue = asyncio.Queue[tuple[dict[str, Any], _GatewayRoute | None]]
+_ForwardQueue = asyncio.Queue[tuple[dict[str, Any], _GatewayRoute | None, int]]
 
 
 @dataclass
@@ -285,7 +284,6 @@ class RuntimeSupervisor:
         self._last_dump_at = 0.0
         self._last_dump_path: Path | None = None
         self._session_lock = asyncio.Lock()
-        self._forward_bytes = 0
         self._recover_lock = asyncio.Lock()
 
     accepts_warming = True
@@ -1486,8 +1484,9 @@ class RuntimeSupervisor:
         from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 
         try:
-            if hello.get("ipc_flow_control") == FLOW_CAPABILITY:
-                await asyncio.wait_for(conn.enable_flow_control(), timeout=10.0)
+            if hello.get("ipc_flow_control") != FLOW_CAPABILITY:
+                raise RuntimeError(f"runtime Worker must advertise {FLOW_CAPABILITY}")
+            await asyncio.wait_for(conn.enable_flow_control(), timeout=10.0)
         except BaseException:
             # A rejected handshake must release its transport before retrying.
             # Keep the validated process identity for attached-worker retirement.
@@ -1661,15 +1660,18 @@ class RuntimeSupervisor:
         generation = self._generation
         if conn is None:
             return
-        queue: _ForwardQueue = asyncio.Queue(maxsize=_FORWARD_QUEUE_SIZE)
+        # The IPC receive window bounds queued and currently forwarding frames together.
+        queue: _ForwardQueue = asyncio.Queue()
         self._forward_queue = queue
         writer = asyncio.create_task(
-            self._forward_messages(queue, generation), name="runtime-gateway-forward"
+            self._forward_messages(queue, generation, conn), name="runtime-gateway-forward"
         )
         try:
             while not self._stopping and self._generation == generation:
-                message = await conn.recv()
+                message, credit = await conn.recv_frame(forwarding=True)
                 if generation != self._generation or conn is not self._conn:
+                    if credit:
+                        conn.release_credit(credit)
                     logger.info(
                         "[Supervisor] ipc_filtered reason=connection_replaced "
                         "kind=%s request_id=%s dispatch_id=%s generation=%s current=%s",
@@ -1679,9 +1681,13 @@ class RuntimeSupervisor:
                     return
                 received_at = getattr(conn, "last_received_at", 0.0) or time.monotonic()
                 self._last_rx = max(self._last_rx, received_at)
-                await self._handle(message, received_at=received_at)
-                # Buffered IPC reads may not suspend; let the Gateway writer drain
-                # replay bursts before the next frame fills the bounded queue.
+                queued = False
+                try:
+                    queued = await self._handle(message, received_at=received_at, credit=credit)
+                finally:
+                    if credit and not queued:
+                        conn.release_credit(credit)
+                # Buffered IPC reads may not suspend. Give the writer a turn.
                 await asyncio.sleep(0)
         except (OSError, RuntimeError):
             # Deliver already-received terminal frames on EOF when possible,
@@ -1718,25 +1724,21 @@ class RuntimeSupervisor:
             if not queue.empty():
                 logger.warning(
                     "[Supervisor] forward_queue_discarded reason=ipc_session_ended "
-                    "generation=%s count=%s bytes=%s",
-                    generation, queue.qsize(), self._forward_bytes,
+                    "generation=%s count=%s",
+                    generation, queue.qsize(),
                 )
             while not queue.empty():
-                message, _route = queue.get_nowait()
-                logger.debug(
-                    "[Supervisor] wire_discarded reason=ipc_session_ended "
-                    "request_id=%s dispatch_id=%s sequence=%s",
-                    message.get("request_id"), message.get("dispatch_id"), message.get("sequence"),
-                )
-                self._forward_bytes -= int(message.get("_queue_bytes") or 0)
+                message, _route, credit = queue.get_nowait()
+                if credit:
+                    conn.release_credit(credit)
                 queue.task_done()
                 await self._ack_delivery(message, False)
             if self._forward_queue is queue:
                 self._forward_queue = None
 
-    async def _forward_messages(self, queue: _ForwardQueue, generation: int) -> None:
+    async def _forward_messages(self, queue: _ForwardQueue, generation: int, conn: IpcConnection) -> None:
         while not self._stopping and self._generation == generation:
-            message, route = await queue.get()
+            message, route, credit = await queue.get()
             try:
                 if self._stopping or self._generation != generation:
                     logger.info(
@@ -1756,36 +1758,9 @@ class RuntimeSupervisor:
                     )
                     await self._ack_delivery(message, False)
             finally:
-                self._forward_bytes -= int(message.get("_queue_bytes") or 0)
+                if credit:
+                    conn.release_credit(credit)
                 queue.task_done()
-
-    def _queue_forward(
-        self, message: dict[str, Any], route: _GatewayRoute | None
-    ) -> bool:
-        queue = self._forward_queue
-        if queue is None:
-            raise RuntimeError("Gateway forwarding queue is not running")
-        try:
-            size = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
-            if self._forward_bytes and self._forward_bytes + size > 16 * 1024 * 1024:
-                raise asyncio.QueueFull
-            message["_queue_bytes"] = size
-            queue.put_nowait((message, route))
-            self._forward_bytes += size
-            return True
-        except asyncio.QueueFull:
-            request_id = str(message.get("request_id") or "")
-            error = "Gateway forwarding queue is full"
-            logger.warning(
-                "[Supervisor] %s; request_id=%s queued=%s generation=%s",
-                error,
-                request_id,
-                queue.qsize(),
-                self._generation,
-            )
-            route_key = str(message.get("dispatch_id") or request_id)
-            self._fail_forwarding(route_key, error)
-            return False
 
     def _log_diagnostics(self, reason: str) -> None:
         """Keep observation failures out of watchdog and forwarding decisions."""
@@ -1885,38 +1860,29 @@ class RuntimeSupervisor:
             }
         )
 
-    async def _handle(self, message: dict[str, Any], *, received_at: float | None = None) -> None:
+    async def _handle(
+        self, message: dict[str, Any], *, received_at: float | None = None, credit: int = 0,
+    ) -> bool | None:
+        """Return True only when the writer takes ownership of the receive credit."""
         kind = str(message.get("kind") or "")
         self._note_worker_beat(message, received_at=received_at)
+        if kind in (KIND_WIRE, KIND_REQUEST_DONE) and not self._accepts_peer_generation(message):
+            logger.warning(
+                "[Supervisor] dropped %s; stale generation request_id=%s generation=%s current=%s",
+                kind, message.get("request_id"), message.get("generation"), self._peer_generation,
+            )
+            return
         if kind == KIND_WIRE:
-            if not self._accepts_peer_generation(message):
-                logger.warning(
-                    "[Supervisor] dropped worker wire; stale generation request_id=%s generation=%s current=%s",
-                    message.get("request_id"),
-                    message.get("generation"),
-                    self._peer_generation,
-                )
-                return
             route = self._wire_route(message)
-            if route is not None:
-                if self._forward_queue is None:
-                    await self._forward_wire(message, route=route)
-                elif not self._queue_forward(message, route):
-                    await self._ack_delivery(message, False)
-            elif message.pop("_http_push_delivered", False):
-                await self._ack_delivery(message, True)
+            if route is None:
+                await self._ack_delivery(message, bool(message.pop("_http_push_delivered", False)))
+            elif self._forward_queue is None:
+                await self._forward_wire(message, route=route)
             else:
-                await self._ack_delivery(message, False)
+                self._forward_queue.put_nowait((message, route, credit))
+                return True
             return
         if kind == KIND_REQUEST_DONE:
-            if not self._accepts_peer_generation(message):
-                logger.warning(
-                    "[Supervisor] dropped request.done; stale generation request_id=%s generation=%s current=%s",
-                    message.get("request_id"),
-                    message.get("generation"),
-                    self._peer_generation,
-                )
-                return
             dispatch_id = str(message.get("dispatch_id") or "")
             pending = self._pending.get(dispatch_id)
             retained_completion = message.get("completion_ack_required") is True and bool(dispatch_id)
@@ -1927,11 +1893,8 @@ class RuntimeSupervisor:
             elif self._forward_queue is None:
                 await self._complete_request(message)
             else:
-                route_key = str(message.get("dispatch_id") or message.get("request_id") or "")
-                if not self._queue_forward(message, self._routes.get(route_key)):
-                    # Queue overflow has terminally failed the request. Sending
-                    # here would couple the receive pump to IPC send capacity.
-                    self._queue_completion_release(message)
+                self._forward_queue.put_nowait((message, None, credit))
+                return True
             return
         if kind == KIND_REQUEST_DONE_ACK:
             dispatch_id = str(message.get("dispatch_id") or "")
