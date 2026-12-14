@@ -3994,18 +3994,10 @@ def main() -> None:
         # Early parsing failed - error was already printed
         raise SystemExit(1)
 
-    # Read defaults from environment variables (for multi-instance support)
-    # FRONTEND_PORT is used for this HTTP static server
-    # WEB_PORT is the WebChannel websocket endpoint that this server proxies to
-    default_host = os.getenv("FRONTEND_HOST", "localhost")
-    default_port = int(os.getenv("FRONTEND_PORT", "5173"))
-    web_port = os.getenv("WEB_PORT", "19000")  # WebChannel websocket port (proxy target)
-    default_proxy = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{web_port}")
-
     parser = argparse.ArgumentParser(description="Serve JiuwenSwarm frontend static files.")
     parser.add_argument("--vite", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--host", default=default_host, help="Host to bind.")
-    parser.add_argument("--port", type=int, default=default_port, help="Port to bind.")
+    parser.add_argument("--host", default=os.getenv("FRONTEND_HOST", "localhost"), help="Host to bind.")
+    parser.add_argument("--port", type=int, help="Port to bind.")
     parser.add_argument(
         "--dist",
         default=str(_default_dist_dir()),
@@ -4013,7 +4005,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--proxy-target",
-        default=default_proxy,
         help="Backend base URL for proxy (used as default for api/ws).",
     )
     parser.add_argument(
@@ -4055,13 +4046,37 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    dist_dir = Path(args.dist).expanduser().resolve()
-    if not args.vite:
-        if not dist_dir.exists():
-            raise SystemExit(f"dist directory not found: {dist_dir}")
-        if not dist_dir.is_dir():
-            raise SystemExit(f"dist path is not a directory: {dist_dir}")
+    class _ConfiguredHandler(_SpaStaticHandler):
+        pass
 
+    desktop_token = (
+        args.desktop_token
+        if args.desktop_token is not None
+        else os.getenv("JIUWENSWARM_DESKTOP_TOKEN", "")
+    ).strip()
+    _ConfiguredHandler.desktop_token = desktop_token
+
+    if args.vite:
+        # Vite owns the public port and the Gateway proxy. Only bind the internal listener.
+        _ConfiguredHandler.vite_managed = True
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _ConfiguredHandler)
+        _ConfiguredHandler.desktop_cookie_name = f"__wsdt{server.server_port}"
+        _serve_for_vite(server)
+        return
+
+    # Keep standalone port validation and CLI overrides independent of Vite.
+    default_port = int(os.getenv("FRONTEND_PORT", "5173"))
+    if args.port is None:
+        args.port = default_port
+    dist_dir = Path(args.dist).expanduser().resolve()
+    if not dist_dir.exists():
+        raise SystemExit(f"dist directory not found: {dist_dir}")
+    if not dist_dir.is_dir():
+        raise SystemExit(f"dist path is not a directory: {dist_dir}")
+
+    if args.proxy_target is None:
+        web_port = os.getenv("WEB_PORT", "19000")
+        args.proxy_target = os.getenv("GATEWAY_URL", f"http://127.0.0.1:{web_port}")
     try:
         proxy_target = args.proxy_target.strip()
         api_target = _normalize_api_target(args.api_target.strip() or proxy_target)
@@ -4078,21 +4093,9 @@ def main() -> None:
     # served without waiting for the agent-runtime logging module to import.
     logger = logging.getLogger(__name__)
 
-    class _ConfiguredHandler(_SpaStaticHandler):
-        pass
-
-    _ConfiguredHandler.vite_managed = args.vite
     _ConfiguredHandler.api_target = api_target
     _ConfiguredHandler.ws_target = ws_target
     _ConfiguredHandler.ws_disable_compress = args.ws_disable_compress
-    # 桌面锁定: 桌面端经 JIUWENSWARM_DESKTOP_TOKEN env 注入一次性 token;
-    # 源码 web 模式为空 = 不启用, 浏览器访问行为与之前完全一致。
-    desktop_token = (
-        args.desktop_token
-        if args.desktop_token is not None
-        else os.getenv("JIUWENSWARM_DESKTOP_TOKEN", "")
-    ).strip()
-    _ConfiguredHandler.desktop_token = desktop_token
     _ConfiguredHandler.desktop_cookie_name = f"__wsdt{args.port}"
     _ConfiguredHandler.project_root = project_root
     _ConfiguredHandler.workspace_root = workspace_root
@@ -4100,11 +4103,6 @@ def main() -> None:
     _ConfiguredHandler.logs_root = logs_root
     _ConfiguredHandler.logger = logger
     handler = partial(_ConfiguredHandler, directory=str(dist_dir))
-
-    if args.vite:
-        # Vite owns the public port. Do not register a desktop listener or an upgrade target.
-        _serve_for_vite(ThreadingHTTPServer(("127.0.0.1", 0), handler))
-        return
 
     def _cleanup_stale_skill_uploads() -> None:
         try:

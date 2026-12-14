@@ -20,7 +20,7 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function startVite(t, accessPort) {
+async function startVite(t, { accessPort, env: overrides } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'webui-vite-'));
   const env = {
     JIUWENSWARM_ROOT: root,
@@ -29,8 +29,10 @@ async function startVite(t, accessPort) {
     EXTENSION_DATA_DIR: join(root, 'extension'),
     JIUWENSWARM_REMOTE_RECOVERY_PASSWORD: '',
     JIUWENSWARM_ELECTRON: '',
+    JIUWENSWARM_DESKTOP_TOKEN: '',
     JIUWENSWARM_WEBUI_BASE_PATH: '',
     WORKSWARM_WEB_ACCESS_PORT: accessPort ? String(accessPort) : '',
+    ...overrides,
   };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -56,11 +58,8 @@ async function startVite(t, accessPort) {
   return { root, server, base: `http://127.0.0.1:${port}` };
 }
 
-test('only the Vite-managed app_web can start without dist and it never serves the SPA', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'app-web-vite-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dist = join(root, 'missing-dist');
-  const launch = (...args) => spawn('uv', ['run', '--no-sync', 'python', '-m', webModule, '--dist', dist, ...args], {
+function launchWeb(root, dist, env, ...args) {
+  return spawn('uv', ['run', '--no-sync', 'python', '-m', webModule, '--dist', dist, ...args], {
     cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
     env: {
       ...process.env,
@@ -68,18 +67,41 @@ test('only the Vite-managed app_web can start without dist and it never serves t
       JIUWENSWARM_ELECTRON: '',
       JIUWENSWARM_DESKTOP_TOKEN: '',
       FRONTEND_PORT: '0',
+      ...env,
     },
     timeout: 15000,
     windowsHide: true,
   });
-  const normal = launch();
+}
+
+async function expectStartupFailure(normal, expected) {
   let error = '';
   normal.stderr.setEncoding('utf8').on('data', chunk => { error += chunk; });
   const [code] = await once(normal, 'close');
   assert.notEqual(code, 0);
-  assert.match(error, /dist directory not found/);
+  assert.match(error, expected);
+}
 
-  const managed = launch('--vite');
+for (const [name, env, error] of [
+  ['a WebSocket GATEWAY_URL', { GATEWAY_URL: 'ws://127.0.0.1:19000/acp', FRONTEND_PORT: '0' }, /api target must be http/],
+  ['an empty FRONTEND_PORT', { FRONTEND_PORT: '', GATEWAY_URL: 'http://127.0.0.1:19000' }, /invalid literal for int/],
+]) {
+  test(`Vite starts with ${name} while standalone app_web still rejects it`, async (t) => {
+    const { root, base } = await startVite(t, { env });
+    const current = await fetch(base + '/webui/current.json');
+    assert.equal(current.status, 200);
+    assert.deepEqual(await current.json(), { schemaVersion: 1, indexUrl: null });
+    await expectStartupFailure(launchWeb(root, root, env), error);
+  });
+}
+
+test('only the Vite-managed app_web can start without dist and it never serves the SPA', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'app-web-vite-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dist = join(root, 'missing-dist');
+  await expectStartupFailure(launchWeb(root, dist, {}), /dist directory not found/);
+
+  const managed = launchWeb(root, dist, {}, '--vite');
   const closed = once(managed, 'close');
   t.after(async () => {
     managed.stdin.end();
@@ -233,7 +255,7 @@ test('an explicit Web access port stays owned by its launcher', async (t) => {
   const external = createHttpServer((request, response) => response.end(request.url));
   const port = await listen(external);
   t.after(() => new Promise(resolve => external.close(resolve)));
-  const { base, server } = await startVite(t, port);
+  const { base, server } = await startVite(t, { accessPort: port });
   for (const path of ['/webui/current.json', '/extension-splash/hint?test=1', '/system-plugin-recovery/endpoint']) {
     assert.equal(await (await fetch(base + path)).text(), path);
   }
