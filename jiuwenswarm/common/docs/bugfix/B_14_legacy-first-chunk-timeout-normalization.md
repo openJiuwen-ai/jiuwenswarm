@@ -41,8 +41,10 @@ relay 单专家看门狗在 13:51:39.38 判定 300s 没有业务帧（计时从 
    与智能体配置合并后整份作为 `sync_agents_configs` 的 `agents[].config` 下发；swarm 租户路径
    `_resolve_instance_config_base` 只用 shipped 模板补缺，显式值原样保留，最后经
    `apply_stream_timeout_defaults` 装配模型。
-3. 两个计时器的起点不同。SDK 首包计时（`openjiuwen/core/foundation/llm/model.py`，用
-   `asyncio.timeout` 包住第一次 `__anext__`，覆盖建连和等响应头）从请求发出时开始；relay 看门狗从
+3. 两个计时器的起点不同。SDK 首包计时（agent-core dev-stable 的
+   `openjiuwen/core/foundation/llm/model.py`，用 `asyncio.timeout` 包住第一次 `__anext__`，覆盖建连和
+   等响应头；现场超时日志的 `stage=idle_chunk` 对应这一版。develop 已改为 `wait_for` 加累计计时，
+   以首个带输出 token 的分片结束首包阶段，起点相同）从请求发出时开始；relay 看门狗从
    最后一个业务帧开始。两者之间还有 before_model_call 的耗时，本单是 `OfficeAceUserProfileRail`
    同步取画像超时 15s。结果是首包 300s 与看门狗 300s 竞争时，看门狗一定先到。
 4. 实际首包值是推断出来的：如果它是 180，SDK 应在 13:49:54 抛出可重试的 `LLM stream timeout`，
@@ -59,7 +61,8 @@ relay 单专家看门狗在 13:51:39.38 判定 300s 没有业务帧（计时从 
   的值只能手改 config.yaml，所以把"等于 300"判定为旧模板值，误伤的可能性很小。
 - 只在运行时归一，不回写 config.yaml。与 B_08 拒绝原地写回 `models.defaults` 的取舍保持一致。
 - 每个模型名只记一条 INFO 日志 `[StreamTimeoutDefaults] legacy stream_first_chunk_timeout=...`，
-  方便在现场日志里确认是否命中了归一。
+  方便在现场日志里确认是否命中了归一。单 Agent 装配在调用前剥掉了 `model_name`，因此 helper 接受
+  `model_name=` 关键字参数用于日志与去重，避免所有模型都记成 `model=-` 并只打一条。
 - `[MODEL_HTTP] begin` 增加 `first_chunk_timeout=` 字段。零首包时只有这个超时在起作用，本单就是因为
   日志里只有 idle，才只能靠推断。新字段追加在行尾，原有的 `idle_timeout=` 子串不变。
 

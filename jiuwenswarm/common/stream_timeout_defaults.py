@@ -52,8 +52,10 @@ def _is_legacy_first_chunk_default(value: Any) -> bool:
         return False
 
 
-def _log_legacy_first_chunk_once(model_client_config: Mapping[str, Any]) -> None:
-    model_name = str(model_client_config.get("model_name") or "-")
+def _log_legacy_first_chunk_once(
+    model_client_config: Mapping[str, Any], model_name: str | None = None
+) -> None:
+    model_name = str(model_name or model_client_config.get("model_name") or "-")
     if model_name in _legacy_first_chunk_logged:
         return
     _legacy_first_chunk_logged.add(model_name)
@@ -68,6 +70,8 @@ def _log_legacy_first_chunk_once(model_client_config: Mapping[str, Any]) -> None
 
 def apply_stream_timeout_defaults(
     model_client_config: Mapping[str, Any] | MutableMapping[str, Any] | None,
+    *,
+    model_name: str | None = None,
 ) -> dict[str, Any]:
     """Return a shallow copy of *model_client_config* with host stream defaults.
 
@@ -76,6 +80,9 @@ def apply_stream_timeout_defaults(
     A ``stream_first_chunk_timeout`` equal to the legacy 300s default is
     normalized to the current default (B_14). Other explicit numeric values
     are preserved.
+
+    *model_name* only labels the normalization log; pass it when the caller has
+    already stripped ``model_name`` out of the client config.
     """
     out = dict(model_client_config or {})
     if _needs_host_default(out.get(_STREAM_IDLE_TIMEOUT_KEY)):
@@ -84,6 +91,6 @@ def apply_stream_timeout_defaults(
     if _needs_host_default(first_chunk):
         out[_STREAM_FIRST_CHUNK_TIMEOUT_KEY] = DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
     elif _is_legacy_first_chunk_default(first_chunk):
-        _log_legacy_first_chunk_once(out)
+        _log_legacy_first_chunk_once(out, model_name)
         out[_STREAM_FIRST_CHUNK_TIMEOUT_KEY] = DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
     return out

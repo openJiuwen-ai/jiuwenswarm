@@ -11,12 +11,23 @@ from jiuwenswarm.agents.harness.common.rails.model_routing.model_routing_rail im
     _default_model_builder,
 )
 from jiuwenswarm.agents.harness.team.config_loader import _build_default_model_dict
+from jiuwenswarm.common import stream_timeout_defaults as _std
 from jiuwenswarm.common.stream_timeout_defaults import (
     DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     LEGACY_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS,
     apply_stream_timeout_defaults,
 )
+
+_NORMALIZE_LOG_TAG = "[StreamTimeoutDefaults]"
+
+
+@pytest.fixture(autouse=True)
+def _reset_legacy_log_dedup():
+    """归一日志按模型名进程内去重：每个用例前后清空，避免用例间顺序依赖。"""
+    _std._legacy_first_chunk_logged.clear()
+    yield
+    _std._legacy_first_chunk_logged.clear()
 
 
 def test_apply_stream_timeout_defaults_fills_missing_without_mutating_source():
@@ -108,6 +119,42 @@ def test_single_agent_legacy_entry_first_chunk_beats_relay_watchdog():
     )
     assert model.model_client_config.stream_idle_timeout == 120
     assert mcc["stream_first_chunk_timeout"] == 300
+
+
+def test_single_agent_legacy_normalize_log_names_model_and_dedups(caplog):
+    """单 Agent 装配前会剥掉 model_name：归一日志仍须打出真实模型名，且按模型名各记一条。"""
+    from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
+        _build_model_from_entry,
+    )
+
+    def _entry(name: str) -> dict:
+        return {
+            "model_name": name,
+            "api_base": "https://maas.example/v2",
+            "api_key": "k1",
+            "client_provider": "OpenAI",
+            "stream_first_chunk_timeout": 300,
+            "stream_idle_timeout": 120,
+        }
+
+    caplog.set_level("INFO", logger=_std.__name__)
+    for name in ("model-a", "model-b", "model-a"):
+        _build_model_from_entry(_entry(name), {})
+
+    lines = [r.getMessage() for r in caplog.records if _NORMALIZE_LOG_TAG in r.getMessage()]
+    assert len(lines) == 2, lines
+    assert "(model=model-a)" in lines[0]
+    assert "(model=model-b)" in lines[1]
+    assert not any("(model=-)" in line for line in lines)
+
+
+def test_normalize_log_falls_back_to_config_model_name(caplog):
+    caplog.set_level("INFO", logger=_std.__name__)
+    apply_stream_timeout_defaults({"model_name": "m1", "stream_first_chunk_timeout": 300})
+    apply_stream_timeout_defaults({"model_name": "m1", "stream_first_chunk_timeout": 300})
+    lines = [r.getMessage() for r in caplog.records if _NORMALIZE_LOG_TAG in r.getMessage()]
+    assert len(lines) == 1
+    assert "(model=m1)" in lines[0]
 
 
 def test_team_inline_model_dict_without_ref_applies_stream_timeout_defaults():
