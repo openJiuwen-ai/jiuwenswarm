@@ -316,8 +316,8 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         # 归一在 artifact rail(85)/TaskExecution(85) 之后、stream_event(80) 之前，
         # 与 deep 主链顺序一致；skill_turbo 防重占位经 __ 前缀键跳过。
         "_tool_result_normalize_rail",
-        # 工具参数 JSON 守卫（priority=88）：垃圾键 / 非法参数先修复，同形态
-        # 反复失败即快停（见 B_22）。flash 是默认聊天路径，丢掉它守卫完全不生效。
+        # 工具参数守卫（priority=88）：不可解析即否决，同形态重复失败即快停
+        # （见 B_22）。flash 是默认聊天路径，丢掉它守卫完全不生效。
         "_tool_args_guard_rail",
         # 回合级终态 turn.complete（S3 契约 §5.2）：由父类 _build_agent_rails 入表，
         # 本类覆写 _build_turn_finalizer_rail 改走 FlashTodoRail 的 todo 引擎。

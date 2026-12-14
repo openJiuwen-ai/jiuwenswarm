@@ -23,21 +23,25 @@
 
 ## 决策
 
-新增 `ToolArgsGuardRail`（priority=88：配额 95 / 权限 90 之后、事件流 80 之前，配额 `_deny` 同款 `mark_skipped` + `tool_result` 拒绝模式）：
+新增 `ToolArgsGuardRail`（priority=88：配额 95 / 权限 90 之后、事件流 80 之前，`mark_skipped` 否决）。**守卫只读不写工具参数**——权限判定与执行看到同一份参数：
 
-1. **合法 JSON + 键健全** → 放行（零改动）。
-2. **无法解析** → `fix_json_arguments` 修复，**键健全性门**（键不得含 `{ } "`——json_repair 会把转义残片"修复"成垃圾键，直接接受会让快停永不触发）通过才改写 `tool_call.arguments`。
-3. **垃圾键 / 不可修复** → 形态指纹（掩 `requestId`/`clientRef`/`call_goal` 后 SHA256）计数；首笔放行保留服务端指引，**第二次同形态起直接拒绝**并注入可读错误（`TOOL_ARGS_INVALID_JSON`），阻断重试螺旋。
-4. 配置 `execution_guard.tool_args_guard`：`enabled` 默认 true、`threshold` 默认 2；守卫内部异常一律 fail-open 放行。
+1. **参数无法解析为 JSON**（截断、缺值等）→ 直接否决（`TOOL_ARGS_INVALID_JSON`）并要求模型重新生成完整参数；**不做任何自动修复**——修复会把截断内容补全后写入，且让权限判定与执行看到不同参数。
+2. **语法合法的参数**（含 object / 数组 / 字符串 / null）→ 放行；不做键形状判定（`{"labels": {"{{title}}": ...}}` 这类动态键是合法的）。按形态指纹（解析成功走规范化 JSON，掩掉 `requestId`/`clientRef`/`call_goal` 的字符串与数值取值后 SHA256）登记待观察调用。
+3. **下游失败信号驱动快停**：`after_tool_call` 用 `_unwrap_tool_failure`（与失败快停同一判定）观察结果——失败累计、同形态成功即清除；同形态失败累计达 `threshold` 后，后续同形态调用在分发前否决（`TOOL_ARGS_REPEATED_FAILURE`）。
+4. **拒绝文案稳定**（不含次数）：失败快停按错误全文判等，递增文案会重置其计数；次数只进日志。
+5. 入口先看 `was_skipped(ctx)`：上游 rail 已否决的调用保留原结果，不覆盖拒绝原因；本守卫/上游的合成否决结果不计入下游失败。
+6. 会话标识取 SDK Session 的 `get_session_id()`（旧形态回退属性），计数与待观察表按会话隔离；resume 重放同一 `tool_call.id` 不重复登记。
+7. 配置 `execution_guard.tool_args_guard`：`enabled` 默认 true（接受字符串布尔）、`threshold` 默认 1（语义：同形态失败累计达到该次数后，后续同形态调用直接否决）；守卫内部异常一律 fail-open 放行。
 
-检视补强（PR !12264 检视意见）：flash 白名单对等挂载（`_FLASH_RAIL_KEEP`，事故为 flash 链路）；修复分支双写 `ctx.inputs.tool_args`（agent-core 分发前会用它回写 `tool_call.arguments`，只改一项会被原始串覆盖）；按 `tool_call.id` 去重计数（resume 重放同一调用不重复计数）；非 object 形态的合法 JSON（数组/字符串/数字）直接放行，守卫职责限定在 object 参数的键/值损坏；`execution_guard.tool_args_guard` 登记 `resources/config.yaml` 模板（未登记时 deep-merge 会丢弃用户 override）。
+检视补强（PR !12264）：flash 白名单对等挂载（`_FLASH_RAIL_KEEP`，事故为 flash 链路）；`execution_guard.tool_args_guard` 登记 `resources/config.yaml` 模板（未登记时 deep-merge 会丢弃用户 override）；否决结果为 `ToolOutput(success=False)`（plain dict 会被框架按成功上报）。
 
 配套：`_failure_loop_key` 指纹剔除易变键（dict 删键、不可解析串掩值）——重试仅换 requestId 时仍计同参失败。
 
 ## 拒绝的方案
 
 - **在 agent-core `ToolCall._normalize_inbound`（c1d21e32a）加字符串校验修复**：影响所有构造路径（含 interrupt/resume 非字符串载体豁免语义），跨仓联动成本高；jiuwenswarm rail 层先落，上游挂点留作后续。
-- **首笔即拒绝不可修复参数**：服务端拒绝指引（拆事务/新 requestId）信息量更大；首笔放行保留既有行为，从第二笔起才接管。
+- **保留自动修复（`fix_json_arguments`）**：json_repair 会把截断/缺值内容"补全"后写入（实测写入空串/残缺正文并返回成功），且权限判定先于守卫执行，修复后参数与审批所见不一致；改为不可解析即否决、要求模型重新生成。
+- **按键形状判定合法 JSON 的损坏**：动态键（`{{title}}` 等）会被误拒；改为下游失败信号计数、成功清除。
 - **把 turbo 关闭拒绝改判为硬失败**：会让 agent_ras `hard_failure_total`（20）把 17 次配置性拒绝算进熔断额度，反而提前终止任务——12-11 现场它们未被计失败恰好保住了任务。
 - **全局不注册 `skill_acceleration_exec`**：注册面与技能启停时序耦合（技能可后装），本轮不做。
 
