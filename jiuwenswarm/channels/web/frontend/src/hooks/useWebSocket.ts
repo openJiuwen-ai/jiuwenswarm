@@ -201,6 +201,7 @@ import {
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
 import { isTeamRosterToolName } from './teamRosterTools';
+import { isTeamSessionOptionEnabled } from '../features/teamDispatch/sessionControl';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -2606,7 +2607,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(inputMode ? { input_mode: inputMode } : {}),
           ...resolvePlanEntryPayload(sessionId, outgoingMode),
           ...(requestMetadata ? { metadata: requestMetadata } : {}),
-          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
+          // 会话控制未开放的选项不下发，后端沿用会话持久化值或团队配置。
+          ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code'
+            && isTeamSessionOptionEnabled('gitIdentity') && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
           // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
@@ -2630,11 +2633,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
           // 人类成员（HITT）开关：同样只在显式值存在时下发。
-          ...(sessionRt?.teamEnableHitt !== undefined
+          ...(isTeamSessionOptionEnabled('hitt') && sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
           // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
-          ...(sessionRt?.teamLeaderHarness !== undefined
+          ...(isTeamSessionOptionEnabled('leaderHarness') && sessionRt?.teamLeaderHarness !== undefined
             ? { team_leader_harness: sessionRt.teamLeaderHarness }
             : {}),
         }, {

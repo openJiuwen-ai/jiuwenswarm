@@ -66,10 +66,10 @@ const planApprovalKind = "plan_approval";
 const modeItems = buildModeAutocompleteItems();
 // 6 行：2 组头 + 4 子项，无 .plan 段
 assert.equal(modeItems.length, 6);
-assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "agent"));
+assert.ok(modeItems.some((item) => item.value === "agent" && item.label === "agent"));
 assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "  agent.work"));
 assert.ok(modeItems.some((item) => item.value === "agent.code" && item.label === "  agent.code"));
-assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "team"));
+assert.ok(modeItems.some((item) => item.value === "team" && item.label === "team"));
 assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "  team.work"));
 assert.ok(modeItems.some((item) => item.value === "team.code" && item.label === "  team.code"));
 assert.equal(modeItems.some((item) => item.value === "team.plan.normal"), false);
@@ -1537,7 +1537,7 @@ await projectInitCommand.action(
     },
     request: async (method, params) => {
       projectInitRequests.push({ method, params });
-      if (method === "mode.set") return {};
+      if (method === "session.rebind_project") return {};
       if (method === "harmonyos.project_init") {
         return {
           ok: true,
@@ -1574,7 +1574,7 @@ assert.equal(activeProjectDir, "/workspace/demo");
 assert.equal(projectInitMode, "agent.code.normal");
 assert.deepEqual(
   projectInitRequests.map((entry) => entry.method),
-  ["harmonyos.project_init", "mode.set"],
+  ["harmonyos.project_init", "session.rebind_project"],
 );
 assert.equal(
   projectInitRequests.some((entry) => entry.method === "command.mcp"),

@@ -566,8 +566,9 @@ async def _resolve_container_source(
     if version:
         stored = install_dir / package_id / version
         if stored.is_dir():
-            origin = current.origin if current is not None else "preset"
-            asset_id = current.asset_id if current is not None else ""
+            owner = store.get(package_id, version) or current
+            origin = owner.origin if owner is not None else "preset"
+            asset_id = owner.asset_id if owner is not None else ""
             return stored, origin, asset_id
     try:
         source = resolve_install_source(

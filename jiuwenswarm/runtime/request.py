@@ -465,6 +465,18 @@ async def prepare_chat_turn(
                 request.session_id,
             )
 
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata and explicit_mode_provided:
+        requested = resolve_request_runtime_mode(request, work_mode=runtime_work_mode)
+        requested_environment = "code" if is_code_profile_mode(requested.canonical_mode) else "work"
+        if requested_environment != runtime_work_mode:
+            raise ValueError("Use a new session to change the TUI work/code environment")
+
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        # Stored bindings win over the terminal's ambient cwd on every turn.
+        for field in ("project_id", "project_dir"):
+            params[field] = str(session_metadata.get(field) or "")
+        params["cwd"] = params["project_dir"]
+
     params["work_mode"] = runtime_work_mode
     mode, sub_mode = apply_resolved_mode_to_request(
         request,
@@ -488,6 +500,8 @@ async def prepare_chat_turn(
         request,
         include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
     )
+    if str(channel_id or request.channel_id or "").lower() == "tui" and session_metadata:
+        requested_project_dir = str(session_metadata.get("project_dir") or "").strip() or None
 
     def admit_request() -> str | None:
         nonlocal session_metadata

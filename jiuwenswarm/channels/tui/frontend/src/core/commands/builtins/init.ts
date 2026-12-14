@@ -84,8 +84,8 @@ export function createInitCommand(): SlashCommand {
           addError(
             ctx.sessionId,
             language === "zh"
-              ? "/init 需要在 coding 模式下运行。请先执行 /mode code 或 /code 切到 coding 模式再重试。"
-              : "/init requires coding mode. Run /mode code or /code first, then try again.",
+              ? "/init 需要在 coding 模式下运行。请先执行 /new --code [目录] 新建编码会话再重试。"
+              : "/init requires coding mode. Run /new --code [directory] first, then try again.",
           ),
         );
         return;
