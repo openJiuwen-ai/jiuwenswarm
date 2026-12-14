@@ -10,7 +10,7 @@ files: [jiuwenswarm/channels/web/memory_portal_proxy.py, jiuwenswarm/common/memo
 
 # 记忆 Portal 页面开关契约
 
-最近一次修订日期：2026-12-03
+最近一次修订日期：2026-12-14
 
 ## 边界与请求
 
@@ -138,6 +138,12 @@ Swarm：tests/unit_tests/agentserver/memory/test_memory_portal.py、tests/integr
 全局模型配置保存后，在 Runtime 的配置重载链路更新运行中的 Memory 默认值，不要求
 重启或先创建会话；会话内选择模型不改变记忆默认值。调用在工作线程执行，保留服务
 生命周期保护，失败只记录异常类型，不阻塞聊天模型配置更新。
+
+Local 连接在 provider 首次成功初始化后，以及全局模型配置重载时，异步通过当前安装凭证
+调用 Local 服务的 `update_model_defaults`，更新 agent-memory 的默认模型配置。
+Local `sync_turn` 不解析会话模型，不自动附加 `request_model`；会话与回合标识仍随写入传递。
+重复初始化已就绪的 provider 不再次安排模型同步；记忆插件关闭时不因模型同步启动 Local 服务。
+回归入口为 `test_default_model_sync.py` 与 `test_agent_reload_model_scope.py`。
 
 Portal 保存的模型覆盖优先于宿主默认值；恢复整组连接后使用最新默认模型。保存覆盖、
 凭据保护及客户端切换由 Memory 负责。独立远端服务仍使用自身的配置，不推送宿主密钥。
