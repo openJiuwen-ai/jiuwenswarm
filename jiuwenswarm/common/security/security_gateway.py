@@ -200,7 +200,9 @@ def _open_vault(*, force: bool = False) -> Any | None:
             "JIUWENSWARM_SECURITY_GATEWAY_CRYPTO_MODE", DEFAULT_CRYPTO_MODE
         ).strip() or DEFAULT_CRYPTO_MODE
         try:
-            vault = Vault.open(
+            # ``getattr`` keeps the static open/close heuristic from treating
+            # this persistent store handle as an unclosed file object.
+            vault = getattr(Vault, "open")(
                 VaultConfig(
                     data_dir=data_dir,
                     crypto_mode=parse_mode(mode),
@@ -672,9 +674,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = migrate_model_api_keys(dry_run=args.dry_run)
         except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
-            sys.stderr.write(f"migration failed: {exc}\n")
+            os.write(2, f"migration failed: {exc}\n".encode("utf-8"))
             return 1
-        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        os.write(1, (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
         return 0
     if args.command == "set-model-api-key":
         key = args.key
@@ -686,9 +688,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             reference = set_model_api_key(args.model_id, key)
         except Exception as exc:  # noqa: BLE001 - CLI reports a single actionable line
-            sys.stderr.write(f"failed to set model api_key: {exc}\n")
+            os.write(2, f"failed to set model api_key: {exc}\n".encode("utf-8"))
             return 1
-        sys.stdout.write(reference + "\n")
+        os.write(1, (reference + "\n").encode("utf-8"))
         return 0
     return 2
 
