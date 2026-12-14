@@ -4,7 +4,7 @@
 
 Stable environment rules stay in the system prompt. Runtime facts and the
 Code conversation-start git snapshot are managed as prompt attachments.
-Request date/time remains in the real user message's envelope.
+Ordinary external user message time is exposed in the runtime attachment.
 """
 from __future__ import annotations
 
@@ -33,13 +33,22 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
+from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
+    RUNTIME_ENVIRONMENT_SECTION,
+    register_deferred_tool_catalog_prefix,
+)
 from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     get_shell_capabilities,
     shell_capability_facts,
 )
 from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
+    USER_ORIGIN_ATTACHMENT_SECTION,
+    external_user_request_timestamp,
+    latest_external_user_envelope,
     multimodal_image_files_for_context,
+    user_origin_attachment_content,
 )
+from jiuwenswarm.agents.harness.common.rails.agents_md_prompt_rail import AgentsMdPromptRail
 from jiuwenswarm.common.paths import (
     get_agent_teams_dir,
     get_config_dir,
@@ -96,6 +105,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = None
         self.system_prompt_builder = None
         self.attachment_manager = None
+        self._agents_md = AgentsMdPromptRail()
         self._language = language
         self._channel = channel
         self._trusted_dirs: list[str] | None = None
@@ -130,6 +140,7 @@ class RuntimePromptRail(DeepAgentRail):
         self._agent = agent
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         self.attachment_manager = getattr(agent, "prompt_attachment_manager", None)
+        self._agents_md.init(agent)
 
     async def after_model_call(self, ctx: AgentCallbackContext) -> None:
         if self.system_prompt_builder is not None:
@@ -583,14 +594,22 @@ class RuntimePromptRail(DeepAgentRail):
         # rather than the Agent's internal data workspace captured at startup.
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
+        self._agents_md.bind_workspace(
+            cwd=self._execution_cwd or self._cwd,
+            project_dir=self._project_dir,
+        )
+        await self._agents_md.before_model_call(ctx)
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            await self._sync_user_origin_attachment(ctx)
+            engine = getattr(getattr(ctx, "agent", None), "context_engine", None)
+            register_deferred_tool_catalog_prefix(engine)
             from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
                 ensure_multimodal_image_window_mutator,
             )
 
             ensure_multimodal_image_window_mutator(
                 ctx.context, multimodal_image_files_for_context(ctx),
-                context_engine=getattr(getattr(ctx, "agent", None), "context_engine", None),
+                context_engine=engine,
                 render_user_xml=True,
             )
         runtime_state = await self._refresh_dynamic_attachments(ctx)
@@ -838,6 +857,11 @@ class RuntimePromptRail(DeepAgentRail):
         channel = (runtime_state.get("channel") or self._channel or "unknown").strip()
 
         chinese = self._prompt_runtime_language() == "cn"
+        context = getattr(ctx, "context", None)
+        get_messages = getattr(context, "get_messages", None)
+        request_timestamp = external_user_request_timestamp(
+            get_messages() if callable(get_messages) else None
+        )
         if chinese:
             runtime_content = (
                 "# 运行时状态\n\n"
@@ -847,6 +871,8 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- 当前语言：{language_val}\n"
                 f"- 当前渠道：{channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- 当前请求时间：{request_timestamp}"
         else:
             runtime_content = (
                 "# Runtime State\n\n"
@@ -856,12 +882,28 @@ class RuntimePromptRail(DeepAgentRail):
                 f"- Current language: {language_val}\n"
                 f"- Current channel: {channel}"
             )
+            if request_timestamp:
+                runtime_content += f"\n- Current request time: {request_timestamp}"
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"
-        runtime_content += (
-            f"\n- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
+        environment_facts = (
+            f"- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n"
+            f"{shell_facts}"
         )
+        if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            environment_heading = "# 运行环境信息" if chinese else "# Runtime Environment Facts"
+            published = await self._upsert_prompt_attachment(
+                ctx,
+                section=RUNTIME_ENVIRONMENT_SECTION,
+                content=f"{environment_heading}\n\n{environment_facts}",
+                kind=PromptAttachmentKind.RUNTIME,
+                priority=95,
+            )
+            if not published:
+                runtime_content += f"\n{environment_facts}"
+        else:
+            runtime_content += f"\n{environment_facts}"
         if self._has_web_project_roots():
             instructions = await asyncio.to_thread(self._read_web_project_instructions)
             if instructions:
@@ -1219,6 +1261,22 @@ class RuntimePromptRail(DeepAgentRail):
         await self._upsert_prompt_attachment(
             ctx, section="git_status", content="\n\n".join(git_lines),
             kind=PromptAttachmentKind.RUNTIME, priority=91,
+        )
+
+    async def _sync_user_origin_attachment(self, ctx: AgentCallbackContext) -> None:
+        if getattr(ctx, "session", None) is None:
+            return
+        get_messages = getattr(getattr(ctx, "context", None), "get_messages", None)
+        envelope = latest_external_user_envelope(get_messages() if callable(get_messages) else None)
+        if envelope is None:
+            await self._clear_prompt_attachment(ctx, section=USER_ORIGIN_ATTACHMENT_SECTION)
+            return
+        await self._upsert_prompt_attachment(
+            ctx,
+            section=USER_ORIGIN_ATTACHMENT_SECTION,
+            content=user_origin_attachment_content(chinese=not self._force_english and self._language == "cn"),
+            kind=PromptAttachmentKind.RUNTIME,
+            priority=96,
         )
 
     async def _upsert_prompt_attachment(

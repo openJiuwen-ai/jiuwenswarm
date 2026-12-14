@@ -58,6 +58,13 @@ export function designerAssetPreviewUrl(uri: string | null | undefined): string 
   return `/file-api/raw-file?path=${encodeURIComponent(localPath)}`;
 }
 
+/** Append a cache-busting query param to local /file-api/ URLs when a rerun overwrites a file in place. */
+export function withDesignerAssetCacheKey(url: string | null, version: number): string | null {
+  if (!url || !version || !Number.isFinite(version)) return url;
+  if (!url.startsWith('/file-api/')) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}t=${version}`;
+}
+
 export async function saveDesignerTextFile(uri: string, content: string): Promise<void> {
   const filePath = fileUriToLocalPath(uri);
   if (!filePath) throw new Error('missing_file_path');

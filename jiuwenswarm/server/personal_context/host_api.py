@@ -776,6 +776,11 @@ class PersonalContextHostAPI:
             home=self._home, model_factory=build_runtime_model,
             model_retry_factory=build_model_anomaly_detection_rail,
         )
+        self._bilibili_state = {
+            "home": self._home, "generation": 0, "challenge": None,
+            "poll_task": None, "verified": None,
+        }
+        self._attach_bilibili_audio()
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
@@ -787,6 +792,14 @@ class PersonalContextHostAPI:
     def error_language(self) -> str:
         """The language selected when this Host was initialized or re-enabled."""
         return self._error_language
+
+    def _attach_bilibili_audio(self) -> None:
+        setter = getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)
+        if callable(setter):
+            from functools import partial
+            from jiuwenswarm.server.personal_context.bilibili_audio import configuration_key, transcribe_segment
+
+            setter(partial(transcribe_segment, home=self._home), partial(configuration_key, home=self._home))
 
     def _refresh_error_language(self) -> None:
         try:
@@ -812,7 +825,19 @@ class PersonalContextHostAPI:
 
     async def _start_collection_with_embedding(self) -> None:
         self._refresh_embedding_configuration()
+        await self._refresh_bilibili_audio(self._config)
         await self._personal_context.start_collection()
+
+    async def _refresh_bilibili_audio(self, config) -> None:
+        if config is None or not any(service.provider == "bilibili" for service in config.fetch_services):
+            return
+        from jiuwenswarm.server.personal_context.bilibili_transcription import refresh_selection
+
+        try:
+            await refresh_selection(self._home)
+        except Exception:
+            # Speech remains pending; optional resource disks never fail collection.
+            pass
 
     async def configure(self, config: dict[str, object]) -> None:
         """Validate, save, and apply one complete configuration."""
@@ -952,6 +977,7 @@ class PersonalContextHostAPI:
             if candidate.collection_enabled:
                 phase = "activate"
                 self._refresh_embedding_configuration()
+                await self._refresh_bilibili_audio(candidate)
                 await self._personal_context.activate_runtime()
 
             phase = "replace"
@@ -1406,6 +1432,13 @@ class PersonalContextHostAPI:
             provider.strip().casefold() if isinstance(provider, str) else None
         )
         validated_credentials: dict[str, str] | None = None
+        if normalized_provider == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import verify_connection
+
+            try:
+                await verify_connection(self._bilibili_state)
+            except Exception:
+                _raise_host_error("Bilibili must be connected before adding an UP", reason="authorization_required")
         if normalized_provider in _REPOSITORY_PAT_FIELDS and "credentials" not in service:
             provider_credentials = cast(
                 dict[str, dict[str, str]],
@@ -1476,6 +1509,8 @@ class PersonalContextHostAPI:
                 for item in candidate.fetch_services
                 if item.service_id not in existing_ids
             )
+            if created_config.provider == "bilibili":
+                await self._refresh_bilibili_audio(candidate)
             await self._apply_live_update_locked(
                 candidate,
                 stored,
@@ -1855,6 +1890,20 @@ class PersonalContextHostAPI:
     async def get_authorization_status(self, provider: str) -> dict[str, object]:
         """Read the current provider credential state without exposing credentials."""
 
+        if isinstance(provider, str) and provider.strip().casefold() == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import has_saved_connection, status
+            from jiuwenswarm.server.personal_context.bilibili_transcription import component_status
+
+            if callable(getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)):
+                result = await status(self._bilibili_state)
+            else:
+                from jiuwenswarm.server.personal_context.bilibili_authorization import result as authorization_result
+
+                result = authorization_result("authorization_failed", reason="core_upgrade_required")
+            result["transcription"] = await component_status(self._bilibili_state)
+            result["connection_exists"] = await has_saved_connection(self._bilibili_state)
+            return result
+
         async with self._operation_lock:
             if not isinstance(provider, str) or not provider.strip():
                 _raise_host_error(
@@ -1948,6 +1997,24 @@ class PersonalContextHostAPI:
                 "provider must be a non-empty string", reason="parameter_invalid"
             )
         normalized_provider = provider.strip().casefold()
+        if normalized_provider == "bilibili":
+            from jiuwenswarm.server.personal_context.bilibili_authorization import authorize
+
+            if not callable(getattr(self._personal_context, "_set_bilibili_audio_transcriber", None)):
+                _raise_host_error("Bilibili requires the matching Core version", reason="authorization_unsupported")
+            try:
+                result = await authorize(self._bilibili_state, credentials, reauthorize)
+                from jiuwenswarm.server.personal_context.bilibili_authorization import has_saved_connection
+                from jiuwenswarm.server.personal_context.bilibili_transcription import component_status
+
+                result["transcription"] = await component_status(self._bilibili_state)
+                result["connection_exists"] = await has_saved_connection(self._bilibili_state)
+                return result
+            except (OSError, ValueError, httpx.HTTPError) as exc:
+                from jiuwenswarm.server.personal_context.bilibili_authorization import result
+
+                reason = "verification_required" if str(exc) == "verification_required" else "authorization_failed"
+                return result("authorization_failed", reason=reason)
         if normalized_provider in _REPOSITORY_PAT_FIELDS:
             field = _REPOSITORY_PAT_FIELDS[normalized_provider]
             if not isinstance(credentials, dict) or set(credentials) != {field}:
@@ -2104,6 +2171,7 @@ class PersonalContextHostAPI:
             try:
                 self._refresh_error_language()
                 self._refresh_embedding_configuration()
+                await self._refresh_bilibili_audio(config)
                 await self._personal_context.activate_runtime()
             except BaseException as exc:
                 if isinstance(exc, asyncio.CancelledError):
@@ -2142,6 +2210,9 @@ class PersonalContextHostAPI:
                 status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
             )
         self._vision_selection_revision += 1
+        from jiuwenswarm.server.personal_context.bilibili_authorization import cancel_authorization
+
+        cancel_authorization(self._bilibili_state)
         async with self._operation_lock:
             try:
                 await self._personal_context.deactivate_runtime(
@@ -2171,6 +2242,7 @@ class PersonalContextHostAPI:
                 home=self._home, model_factory=build_runtime_model,
                 model_retry_factory=build_model_anomaly_detection_rail,
             )
+            self._attach_bilibili_audio()
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()

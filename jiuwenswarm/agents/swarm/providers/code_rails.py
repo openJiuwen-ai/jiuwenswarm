@@ -155,6 +155,10 @@ class CodeRuntimePromptInput(ConstructionInput):
         attr="trusted_dirs",
         description="Additional workspace roots bound to this Web chat.",
     )
+    member_workspace_root: str | None = context_field(
+        resolver=_workspace_root,
+        description="The member's own workspace when no project is bound.",
+    )
 
 
 @harness_element(
@@ -177,7 +181,11 @@ def build_code_runtime_prompt(params: dict[str, Any], ctx: SwarmBuildContext) ->
         # regular team profile; otherwise mode falls back to "unknown".
         rail.set_mode(ctx.mode)
         rail.set_session_id(ctx.session_id)
-        rail.set_runtime_paths(cwd=inp.project_dir, project_dir=inp.project_dir)
+        rail.set_runtime_paths(
+            cwd=inp.project_dir or ctx.resolve_member_work_dir() or inp.member_workspace_root,
+            project_dir=inp.project_dir,
+            workspace_dir=inp.member_workspace_root,
+        )
         if inp.channel == "web":
             rail.set_trusted_dirs(inp.trusted_dirs)
         return rail

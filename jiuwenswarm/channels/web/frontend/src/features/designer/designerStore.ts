@@ -12,6 +12,7 @@ import {
   autoLayoutDesignerGraph,
   connectNodeToGraph,
   removeNodesFromGraph,
+  syncPredecessorInputs,
 } from './designerCanvasNodes';
 import { isDesignerConnectionAllowed } from './designerConnectionRules';
 import { useDesignerUiStore } from './designerUiStore';
@@ -433,10 +434,12 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       target,
       ...(connection.label ? { label: connection.label } : {}),
     };
+    const edges = [...graph.edges, nextEdge];
     set({
       domainGraph: {
         ...graph,
-        edges: [...graph.edges, nextEdge],
+        nodes: syncPredecessorInputs(graph.nodes, edges, [target]),
+        edges,
         updated_at: Date.now(),
         metadata: appendUserCanvasEdit(graph.metadata, {
           op: 'connect',
@@ -466,6 +469,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     set({
       domainGraph: {
         ...graph,
+        nodes: syncPredecessorInputs(graph.nodes, edges, dropped.map((edge) => edge.target)),
         edges,
         updated_at: Date.now(),
         metadata,

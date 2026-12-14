@@ -634,6 +634,9 @@ def _summary(
             # instead of jumping to the newest copy on disk.
             installed_version_value = last_active
     recorded = _record(store, entry.package_id, installed_version_value) if store is not None else None
+    if recorded is not None and not record_copy_exists(recorded, install_dir):
+        # A failed uninstall or manual delete leaves the row behind; follow the copy.
+        recorded = None
     if store is not None and entry.domain == DOMAIN_GATEWAY:
         # The Gateway owns these copies; its record decides which version runs.
         # Trust it only while the copy exists: a manual delete leaves a stale

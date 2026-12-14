@@ -19,15 +19,10 @@ from openjiuwen.harness.moa.state import active_moa_work_binding, get_moa_snapsh
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import redact_reviewer_value
-from jiuwenswarm.server.runtime.moa_policy import (
-    SKILL_NAME,
-    ConsultationPolicyStore,
-    is_legacy_policy_directory,
-)
+from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
 
 if TYPE_CHECKING:
     from openjiuwen.core.foundation.llm.model import Model
-    from openjiuwen.core.session.agent import Session
     from openjiuwen.harness.moa.integration import _WorkBinding
 
 logger = logging.getLogger(__name__)
@@ -230,17 +225,13 @@ class PolicyCaptureRail(DeepAgentRail):
     """Capture visible callbacks from the root before MoA clears its task state."""
 
     inherit_to_subagents = False
-
-    # The old Skill baseline needs migration before MoARail validates it.
     priority = 20
 
-    def __init__(self, owner: PolicyTaskOwner, skill_dir: Path) -> None:
+    def __init__(self, owner: PolicyTaskOwner) -> None:
         super().__init__()
         self._owner = owner
-        self._skill_dir = skill_dir
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
-        self._migrate_skill_baseline(ctx.session)
         self._owner.start_capture(getattr(ctx.inputs, "run_kind", None))
 
     async def on_user_message(self, ctx: AgentCallbackContext) -> None:
@@ -286,25 +277,6 @@ class PolicyCaptureRail(DeepAgentRail):
         result = getattr(ctx.inputs, "result", None) or {}
         if result.get("result_type") != "interrupt" and "output" in result:
             _record("result", {"output": result["output"]})
-
-    def _migrate_skill_baseline(self, session: Session | None) -> None:
-        if session is None:
-            return
-        state = session.get_state("skill_use")
-        if not isinstance(state, dict) or state.get("schema_version") != 1:
-            return
-        baseline = state.get("baseline_skills")
-        if not isinstance(baseline, list):
-            return
-        for index, entry in enumerate(baseline):
-            if not isinstance(entry, dict) or entry.get("name") != SKILL_NAME:
-                continue
-            directory = entry.get("directory")
-            if isinstance(directory, str) and is_legacy_policy_directory(Path(directory)):
-                updated = list(baseline)
-                updated[index] = {**entry, "directory": str(self._skill_dir)}
-                session.update_state({"skill_use": {**state, "baseline_skills": updated}})
-                return
 
 
 def _enqueue(

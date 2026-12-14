@@ -3192,7 +3192,13 @@ class JiuWenSwarmDeepAdapter:
         session_id: str | None,
         project_dir: str | None,
     ) -> None:
-        """Persist diagnostic Git/runtime state without delaying chat handling."""
+        """Persist diagnostic Git/runtime state without delaying chat handling.
+
+        One write runs at a time. A call that arrives while a write is in
+        flight returns without starting another. The worker thread receives
+        ``language`` already resolved by the caller and does not read
+        ContextVar.
+        """
         # Some lightweight adapters are restored or constructed without the
         # full initializer (including focused rail tests). Treat the missing
         # diagnostic-task slot as idle; runtime-state persistence must never
@@ -3221,7 +3227,7 @@ class JiuWenSwarmDeepAdapter:
         self._runtime_state_write_task = task
 
         def _clear(done: asyncio.Task[None]) -> None:
-            if self._runtime_state_write_task is done:
+            if getattr(self, "_runtime_state_write_task", None) is done:
                 self._runtime_state_write_task = None
             try:
                 done.result()
@@ -7759,9 +7765,15 @@ class JiuWenSwarmDeepAdapter:
                 )
                 supported_modes = (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN, "agent.code.normal", "agent.code.plan")
                 if mode in supported_modes and is_builtin_agent:
-                    for rail in pending:
-                        if isinstance(rail, ProgressiveToolRail):
-                            rail.enable_catalog_attachment()
+                    progressive = next((rail for rail in pending if isinstance(rail, ProgressiveToolRail)), None)
+                    if progressive is not None:
+                        from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
+                            DeferredToolCatalogPrefixRail,
+                        )
+
+                        progressive.enable_catalog_attachment()
+                        if not any(isinstance(rail, DeferredToolCatalogPrefixRail) for rail in pending):
+                            pending.append(DeferredToolCatalogPrefixRail())
                 return
             kept = [rail for rail in pending if not isinstance(rail, ProgressiveToolRail)]
             if len(kept) != len(pending):
@@ -8807,23 +8819,29 @@ class JiuWenSwarmDeepAdapter:
         return getattr(getattr(runtime, "config", None), "consultation_skill_dir", None)
 
     async def _attach_moa_product_rails(self) -> None:
-        """Attach task capture to the JEV execution root."""
+        """Prepare the consultation baseline and attach JEV-only task capture."""
         instance = self._instance
         if instance is None or getattr(self, "_moa_product_rails_instance", None) is instance:
             return
         skill_dir = self._consultation_skill_dir()
         if skill_dir is None:
             return
-        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
-        from jiuwenswarm.server.runtime.moa_policy_evolution import PolicyCaptureRail, PolicyTaskOwner
+        from jiuwenswarm.server.runtime.moa_policy import PolicyBaselineRail
 
         directory = Path(skill_dir)
-        owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
-        # Core's MoA retirement hook reads this optional host-owned binding.
-        setattr(instance, "_moa_scope_owner", owner)
-        capture = PolicyCaptureRail(owner, directory)
-        instance.add_rail(capture)
-        self._moa_root_rails = (capture,)
+        migration = PolicyBaselineRail(directory)
+        instance.add_rail(migration)
+        self._moa_root_rails = (migration,)
+        if self._moa_runtime.config.mode == "jev_routed":
+            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+            from jiuwenswarm.server.runtime.moa_policy_evolution import PolicyCaptureRail, PolicyTaskOwner
+
+            owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
+            # Core's MoA retirement hook reads this optional host-owned binding.
+            setattr(instance, "_moa_scope_owner", owner)
+            capture = PolicyCaptureRail(owner)
+            instance.add_rail(capture)
+            self._moa_root_rails += (capture,)
         self._moa_product_rails_instance = instance
 
 
@@ -9119,9 +9137,15 @@ class JiuWenSwarmDeepAdapter:
         if entry is None:
             return None
         bare_name = entry["model_client_config"]["model_name"]
+        client = entry["model_client_config"]
+        mode = deprecate_mode(getattr(self, "_session_instance_mode", "agent") or "agent")
+        if is_single_agent_mode(mode):
+            from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
+
+            client = apply_global_model_stream_timeouts(client, getattr(self, "_config_base_cache", {}) or {})
         try:
             model = build_model_from_entry(
-                entry["model_client_config"], entry["model_config_obj"]
+                client, entry["model_config_obj"]
             )
         except Exception:  # noqa: BLE001 — 构建失败就退回普通解析路径
             logger.warning(
@@ -15383,7 +15407,19 @@ class JiuWenSwarmDeepAdapter:
         mode: str,
         project_dir: str | None = None,
     ) -> None:
-        """Apply session-stable runtime state without request-bound capabilities."""
+        """Apply session-stable runtime state before the chat request binds.
+
+        ``bind_request=False`` is only for ``prepare_session`` (warm-pool
+        prewarm and permission cold start). Both run before the user-plane
+        chat request binds preferred-language memo, so this call has no
+        session lock and no request memo. That matches "no lock and no memo"
+        because of call order, not because this method checks either one.
+
+        Do not reuse ``bind_request=False`` from an already-bound request.
+        Rails still receive a language here. The diagnostic ``runtime.yaml``
+        write waits for ``bind_request=True``, which chat paths run before
+        the model call.
+        """
         await self._apply_runtime_config(
             self._RuntimeConfig(
                 session_id=session_id,
@@ -15699,13 +15735,21 @@ class JiuWenSwarmDeepAdapter:
             or self._project_dir
             or str(get_default_project_session_workspace_dir(runtime_config.session_id))
         )
-        self._schedule_runtime_state_write(
-            mode=runtime_config.mode,
-            language=resolved_language,
-            channel=resolved_channel,
-            session_id=runtime_config.session_id,
-            project_dir=runtime_state_project_dir,
-        )
+        # Call-order invariant: prepare_session uses bind_request=False before
+        # the user-plane chat binds preferred-language memo. Writing runtime.yaml
+        # here would persist the yaml fallback (zh → cn) and can drop a later
+        # chat write while that task is in flight. Rails/prompt may still receive
+        # language here; chat republishes before the model call. Only this
+        # diagnostic write waits for bind_request=True. No pending coalesce:
+        # in-flight writes still drop newer schedules (separate change if needed).
+        if bind_request:
+            self._schedule_runtime_state_write(
+                mode=runtime_config.mode,
+                language=resolved_language,
+                channel=resolved_channel,
+                session_id=runtime_config.session_id,
+                project_dir=runtime_state_project_dir,
+            )
         stage_timer.mark("runtime_state")
 
         self._memory_media_workspace = (
@@ -19574,6 +19618,11 @@ class JiuWenSwarmDeepAdapter:
                     payload={"event_type": "runtime.accepted", "request_id": request.request_id},
                     metadata=request.metadata,
                 )
+            logger.warning(
+                "[DeepAdapter] interaction attach rid=%s session_id=%s attach_streams=%s",
+                request.request_id, session_id,
+                interaction_stream is not None,
+            )
             async for chunk in interaction_stream:
                 terminal_failure = self._run_failure(chunk)
                 if terminal_failure is not None:
@@ -20627,6 +20676,10 @@ class JiuWenSwarmDeepAdapter:
         # deltas plus the terminal chat.final — see ``_assemble_run_answer``.
         run_answer_deltas: list[str] = []
         run_answer_final = ""
+        # BUG-1 取证：本 run 的 LLM 调用是否已开始。共享交互流 attach 后、本 run
+        # 自身 llm_call_start 之前到达的 chat.delta 属于旧 run 残留窗口——这是
+        # 串轮（R-088）泄漏点的直接判据。
+        own_llm_started = False
         # Deltas the client actually rendered (``output_suppressed`` chunks are
         # skipped by the frontend). The stream-end synthetic final carries their
         # join so a round whose terminal answer never re-sent its text (dropped
@@ -20657,7 +20710,19 @@ class JiuWenSwarmDeepAdapter:
             nonlocal had_assistant_output, had_tool_output, emitted_terminal_chat_final
             nonlocal run_answer_final, output_sequence
             nonlocal latest_extension_context_usage
+            nonlocal own_llm_started
             event_type = payload.get("event_type")
+            if event_type == "chat.llm_call_start":
+                own_llm_started = True
+                logger.warning(
+                    "[DeepAdapter] run llm_call_start rid=%s session_id=%s deltas_before=%d",
+                    rid, session_id, len(run_answer_deltas),
+                )
+            if event_type == "chat.input_received":
+                logger.warning(
+                    "[DeepAdapter] run input_received rid=%s payload_rid=%r own_llm_started=%s",
+                    rid, payload.get("request_id") or payload.get("rid"), own_llm_started,
+                )
             is_context_usage = event_type == "context.usage" and payload.get("session_id") == session_id
             is_primary_depth = payload.get("depth", 0) == 0 and not payload.get("parent_invocation_id")
             has_no_team_identity = not payload.get("member_name") and not payload.get("team_id")
@@ -20703,6 +20768,11 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(text, str) and text:
                     if event_type == "chat.delta":
                         run_answer_deltas.append(text)
+                        logger.warning(
+                            "[DeepAdapter] run delta append rid=%s own_llm_started=%s "
+                            "deltas=%d text=%r",
+                            rid, own_llm_started, len(run_answer_deltas), text[:40],
+                        )
                         if not payload.get("output_suppressed"):
                             visible_answer_deltas.append(text)
                     else:
@@ -21736,9 +21806,14 @@ class JiuWenSwarmDeepAdapter:
             # a model chat.final. Synthesize a real final so the frontend can
             # stopStreaming; do not demote or suppress this stream-end control
             # when accepted steering remains unconsumed.
-            if run_failure is None and self._should_emit_stream_end_chat_final(
-                had_assistant_output=had_assistant_output,
-                emitted_terminal_chat_final=emitted_terminal_chat_final,
+            # AG-UI already ends the run with an explicit execution.status.
+            if (
+                cid != "ag-ui"
+                and run_failure is None
+                and self._should_emit_stream_end_chat_final(
+                    had_assistant_output=had_assistant_output,
+                    emitted_terminal_chat_final=emitted_terminal_chat_final,
+                )
             ):
                 self._stream_content_run_kind = None
                 synthetic_payload = await note_chat_payload({

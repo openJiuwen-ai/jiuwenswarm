@@ -20,8 +20,10 @@ from jiuwenswarm.runtime.session.model import (
     RuntimeSessionSnapshot, RuntimeSessionState, SessionExecutionHandle,
     SessionExecutionState, SessionPersistencePolicy, SessionWorkKind,
 )
+from jiuwenswarm.server.execution_state import SessionExecutionStateStore
 from jiuwenswarm.server.ipc.protocol import KIND_HELLO, KIND_SHUTDOWN_DONE
 from jiuwenswarm.server.ipc.server import IpcServer
+from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
 
@@ -56,7 +58,10 @@ class RecoveryRuntime:
                                   "body": {"event_type": "chat.delta", "content": "live-after-replay"}}))
 
 
-async def serve(path: str, replay_release: Path) -> None:
+async def serve(path: str, replay_release: Path, sessions_dir: Path) -> None:
+    # The committed projection is the busy authority for recovery snapshots;
+    # keep the durable facts in the test's own session directory.
+    lifecycle.get_agent_sessions_dir = lambda: sessions_dir
     server = IpcServer(path)
     await server.start()
     holder = ConnHolder()
@@ -64,10 +69,14 @@ async def serve(path: str, replay_release: Path) -> None:
     dispatcher = WorkerDispatcher(bridge)
     await dispatcher.bind_runtime(RecoveryRuntime())
     await dispatcher.mark_ready()
+    store = SessionExecutionStateStore()
+    store.apply(session_id="a", execution_id="execution-a", request_id="original-a",
+                owner_instance=bridge.events.instance, state=SessionExecutionState.RUNNING.value)
+    store.apply(session_id="b", execution_id="execution-b", request_id="original-b",
+                owner_instance=bridge.events.instance, state=SessionExecutionState.WAITING_FOR_CONTROL.value)
     bridge.events.register(request("a"), "original-a-dispatch")
     b_record = bridge.events.register(request("b"), "original-b-dispatch")
     b_record.interactions["b-control"] = {"event_type": "chat.ask_user", "interaction_id": "b-control"}
-    b_record.is_processing = True
     for index in range(2048):
         bridge.events.append({"request_id": "original-a", "is_stream": True,
                               "body": {"event_type": "chat.delta", "index": index}}, "original-a-dispatch")
@@ -107,4 +116,4 @@ async def serve(path: str, replay_release: Path) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(sys.argv[1], Path(sys.argv[2])))
+    asyncio.run(serve(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])))

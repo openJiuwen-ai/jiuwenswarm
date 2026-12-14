@@ -10,13 +10,15 @@ import UpFileIcon from '../../assets/upFile.svg?react';
 import { registerDesktopLocalFilesSuppressor } from '../../features/workspace/localFilePicker';
 import { useDesktopLocalFilePickerReady } from '../../hooks';
 import { CloseButton } from '../ui';
+import { skillZipSelectionRejection } from './skillPanelUtils';
+import { SKILL_ZIP_MAX_BYTES } from '../../services/enterpriseSkillUpload';
 
 interface UploadSkillModalProps {
   actionTarget: string | null;
   onUpload: (file: File) => void;
   onClose: () => void;
-  /** 拖入/选择了不支持的文件时回调 i18n key（如 skills.errors.uploadZipOnly）。 */
-  onRejectFile?: (reasonKey: string) => void;
+  /** 拖入/选择了不支持的文件时回调 i18n key 与插值参数（如 skills.errors.uploadZipOnly）。 */
+  onRejectFile?: (reasonKey: string, params?: Record<string, unknown>) => void;
 }
 
 const SKILL_UPLOAD_DROP_ZONE_CLASS = 'skill-panel-upload-skill-dropzone';
@@ -103,18 +105,14 @@ export function UploadSkillModal({
               e.preventDefault();
               const file = e.dataTransfer.files[0];
               if (!file) return;
-              const lower = file.name.toLowerCase();
-              if (lower.endsWith('.skill.zip')) {
-                onRejectFile?.('skills.errors.uploadSkillZipRejected');
+              const rejection = skillZipSelectionRejection(file, SKILL_ZIP_MAX_BYTES);
+              if (rejection) {
+                onRejectFile?.(rejection.reasonKey, rejection.params);
                 return;
               }
-              if (lower.endsWith('.zip')) {
-                markDesktopDropHandled(file);
-                setUploadSkillPath(file.name);
-                setUploadSkillFile(file);
-                return;
-              }
-              onRejectFile?.('skills.errors.uploadZipOnly');
+              markDesktopDropHandled(file);
+              setUploadSkillPath(file.name);
+              setUploadSkillFile(file);
             }}
             className={
               `${SKILL_UPLOAD_DROP_ZONE_CLASS} flex flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border cursor-pointer bg-[var(--color-skill-dropzone-surface)] hover:bg-[var(--color-skill-dropzone-hover-surface)]`
@@ -132,19 +130,14 @@ export function UploadSkillModal({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
-                const lower = file.name.toLowerCase();
-                if (lower.endsWith('.skill.zip')) {
-                  onRejectFile?.('skills.errors.uploadSkillZipRejected');
+                const rejection = skillZipSelectionRejection(file, SKILL_ZIP_MAX_BYTES);
+                if (rejection) {
+                  onRejectFile?.(rejection.reasonKey, rejection.params);
                   e.target.value = '';
                   return;
                 }
-                if (lower.endsWith('.zip')) {
-                  setUploadSkillPath(file.name);
-                  setUploadSkillFile(file);
-                  return;
-                }
-                onRejectFile?.('skills.errors.uploadZipOnly');
-                e.target.value = '';
+                setUploadSkillPath(file.name);
+                setUploadSkillFile(file);
               }}
             />
           </label>

@@ -863,14 +863,16 @@ class AgentRuntime:
         self._require_started()
         from collections.abc import Mapping
 
-        from jiuwenswarm.common.config import get_default_models
+        from jiuwenswarm.common.config import get_config, get_default_models
+        from jiuwenswarm.common.model_config_validation import apply_global_model_stream_timeouts
         from jiuwenswarm.runtime.model_catalog import build_model_catalog
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
             build_model_from_entry,
         )
 
         try:
-            configured_entries = tuple(get_default_models())
+            config = get_config()
+            configured_entries = tuple(get_default_models(config))
         except Exception:  # noqa: BLE001 - stable secret-free SDK boundary
             from jiuwenswarm.runtime.model_catalog import ModelCatalogError
 
@@ -893,7 +895,7 @@ class AgentRuntime:
                 continue
             try:
                 build_model_from_entry(
-                    dict(client_config),
+                    apply_global_model_stream_timeouts(client_config, config),
                     dict(model_config or {}),
                 )
             except Exception:  # noqa: BLE001 - match Adapter skip semantics
@@ -1865,6 +1867,15 @@ class AgentRuntime:
                     )
                 cancellation_drained = not cancellation.timed_out
                 executions_cancelled = cancellation.cancelled > 0
+                logger.warning(
+                    "[Runtime] interrupt cancel done intent=%s session_id=%s matched=%s "
+                    "cancelled=%s timed_out=%s adapter_ok=%s adapter_success=%s",
+                    intent, request.session_id, cancellation.matched,
+                    cancellation.cancelled, cancellation.timed_out,
+                    response.ok,
+                    response.payload.get("success")
+                    if isinstance(response.payload, dict) else None,
+                )
                 if team_paused and not cancellation_drained:
                     logger.warning(
                         "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "
@@ -1903,6 +1914,33 @@ class AgentRuntime:
         finally:
             if team_pause_hold:
                 self._team_lifecycle().end_request_stop(snapshot.session_id)
+        if intent == "pause" and skip_coordinator_cancel:
+            # S2/R-033 收敛修复：单 agent pause 的收敛分支（skip_coordinator_cancel=True）
+            # 没有状态生产者提交收敛事实——通过 registry 补投 waiting_for_input，
+            # sink 自动发布版本化 idle。团队 pause 由 lifecycle 发布终态，不走此分支。
+            from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+            projection = SessionExecutionStateStore().get(request.session_id or "")
+            logger.warning(
+                "[Runtime] pause state probe: session_id=%s skip_coordinator_cancel=%s "
+                "projection=%s/%s rev=%s has_unfinished=%s",
+                request.session_id, skip_coordinator_cancel,
+                projection.state if projection else None,
+                projection.is_processing if projection else None,
+                projection.revision if projection else None,
+                projection.has_unfinished if projection else None,
+            )
+            if projection is not None and projection.is_processing:
+                self._session_coordinator.pause_waiting_for_input(request.session_id)
+                projection = SessionExecutionStateStore().get(request.session_id or "")
+                logger.warning(
+                    "[Runtime] pause convergence committed: session_id=%s "
+                    "projection=%s/%s rev=%s",
+                    request.session_id,
+                    projection.state if projection else None,
+                    projection.is_processing if projection else None,
+                    projection.revision if projection else None,
+                )
         return response
 
     async def _publish_team_pause_completed(

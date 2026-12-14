@@ -261,3 +261,70 @@ def test_rejects_sensitive_dir_inside_default_project(
 
     with pytest.raises(ValueError):
         resolve_project_dir(sensitive_dir)
+
+
+def _use_root_account_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Mirror a root-account deployment: the data directory sits under ``/root``.
+
+    Returns the agent workspace whose ``<work_mode>/`` children hold the
+    projects created from a name only.
+    """
+    home = tmp_path / "root"
+    workspace = _use_installed_layout(monkeypatch, home)
+    monkeypatch.setattr(path_boundaries, "_system_protected_roots", lambda: [home])
+    return workspace
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param(".jiuwenswarm/profile/agent/workspace/work/demo", id="blank_project"),
+        pytest.param(".jiuwenswarm/profile/apps/jump-jump", id="market_app"),
+        pytest.param(".jiuwenswarm/profile/agent/workspace/work/demo/packages/api", id="project_subdir"),
+    ],
+)
+def test_allows_managed_roots_under_root_account_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    """root 账号部署（数据目录位于 /root 内）时，受管项目根的子目录仍可注册。"""
+    home = tmp_path / "root"
+    _use_root_account_layout(monkeypatch, tmp_path)
+    managed = home / relative
+    managed.mkdir(parents=True)
+
+    assert resolve_project_dir(managed) == managed.resolve()
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param("repos/demo", id="unmanaged_home_child"),
+        pytest.param(".jiuwenswarm/profile/agent/workspace", id="agent_workspace"),
+        pytest.param(".jiuwenswarm/profile/agent/workspace/work", id="mode_bucket_root"),
+        pytest.param(".jiuwenswarm/config", id="data_config"),
+    ],
+)
+def test_rejects_unmanaged_paths_under_root_account_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    """root 账号主目录内，受管项目子树之外的路径仍不得注册为项目。"""
+    home = tmp_path / "root"
+    _use_root_account_layout(monkeypatch, tmp_path)
+    outside = home / relative
+    outside.mkdir(parents=True, exist_ok=True)
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(outside)
+
+
+def test_rejects_sensitive_dir_inside_default_project_under_root_account_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """root 账号部署下，默认项目内的敏感凭证目录名仍不得注册为项目。"""
+    _use_root_account_layout(monkeypatch, tmp_path)
+    workspace = tmp_path / "root" / ".jiuwenswarm" / "profile" / "agent" / "workspace"
+    sensitive_dir = workspace / "work" / "demo" / ".ssh"
+    sensitive_dir.mkdir(parents=True)
+
+    with pytest.raises(ValueError):
+        resolve_project_dir(sensitive_dir)

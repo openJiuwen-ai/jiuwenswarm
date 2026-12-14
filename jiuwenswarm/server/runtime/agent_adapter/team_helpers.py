@@ -66,7 +66,12 @@ from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
-from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled, selects_login_model
+from jiuwenswarm.common.config import (
+    coerce_config_bool,
+    get_config,
+    get_skill_evolution_enabled,
+    selects_login_model,
+)
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
@@ -1345,7 +1350,9 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
     """
     existing_swarmflow = restore_session_swarmflow_config(session_id) or {}
     persist_session_swarmflow_config(session_id, {
-        "enable_swarmflow": bool(existing_swarmflow.get("enable_swarmflow", False)),
+        "enable_swarmflow": coerce_config_bool(
+            existing_swarmflow.get("enable_swarmflow", False), False
+        ),
         "swarmflow_budget": existing_swarmflow.get("swarmflow_budget"),
         "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
         "swarmflow_allowed": bool(
@@ -1353,9 +1360,11 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
         ),
         # Mirror = effective-on AND not user-expressed: a carried-over intent
         # (persisted enable=true) must not read as a default mirror.
-        "swarmflow_default_enabled": bool(
-            swarmflow_config.get("enable_swarmflow", False)
-            and not swarmflow_config.get("swarmflow_user_enable", False)
+        "swarmflow_default_enabled": (
+            coerce_config_bool(swarmflow_config.get("enable_swarmflow", False), False)
+            and not coerce_config_bool(
+                swarmflow_config.get("swarmflow_user_enable", False), False
+            )
         ),
     })
 
@@ -1430,18 +1439,18 @@ def _resolve_session_swarmflow_config(
         if agents_per_run is not None:
             agents_per_run = max(1, min(agents_per_run, max_agents_total))
 
-    config_enabled = bool(team_cfg.get("enable_swarmflow", False))
+    config_enabled = coerce_config_bool(team_cfg.get("enable_swarmflow", False), False)
     config_budget = _coerce_budget(team_cfg.get("swarmflow_budget"))
     worktree_flag = bool(str(project_dir or "").strip())
 
     if params and params.get("enable_swarmflow") is not None:
-        enable = bool(params.get("enable_swarmflow"))
+        enable = coerce_config_bool(params.get("enable_swarmflow"), False)
         budget = _coerce_budget(params.get("swarmflow_budget"))
         source = "request params"
     else:
         persisted = restore_session_swarmflow_config(session_id)
         if persisted is not None:
-            enable = bool(persisted.get("enable_swarmflow", False))
+            enable = coerce_config_bool(persisted.get("enable_swarmflow", False), False)
             budget = _coerce_budget(persisted.get("swarmflow_budget"))
             source = "metadata"
         else:
@@ -1836,6 +1845,15 @@ def _resolve_request_language(request: Any) -> str:
         resolve_preferred_language(),
         session_language=stored,
     ).language
+
+
+def _resolve_team_notice_language(request: Any | None = None) -> str:
+    """Language for user-facing team quota notices (not turn/session copy)."""
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        resolve_team_notice_language,
+    )
+
+    return resolve_team_notice_language(request)
 
 
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
@@ -3456,7 +3474,12 @@ def _enterprise_prereserve_team_slot(
             on_existing="skip",
         )
     except TeamQuotaExceeded as exc:
-        return team_quota_user_message(exc), None
+        return (
+            team_quota_user_message(
+                exc, language=_resolve_team_notice_language(request)
+            ),
+            None,
+        )
     if getattr(lease, "noop", False):
         return None, None
     return None, lease
@@ -3599,13 +3622,6 @@ async def _apply_enterprise_runtime_ready_hooks(
                 team_id = ""
             max_teammates = 0
             from jiuwenswarm.enterprise.edition import is_enterprise
-            from jiuwenswarm.enterprise.config.preferred_language import (
-                resolve_preferred_language,
-            )
-
-            # Capture while still under request bind; deferred exceed callbacks
-            # may run after memo reset and would otherwise fall back to yaml.
-            notice_language = resolve_preferred_language()
 
             # Personal edition keeps its historical guard behavior. The owner
             # fallback and platform member cap are enterprise-only.
@@ -3666,6 +3682,12 @@ async def _apply_enterprise_runtime_ready_hooks(
                             session_id,
                             runtime_team_name,
                         )
+            # Resolve notice language when the quota fires, from the current
+            # stream request (ui_language → preference). Do not capture the
+            # runtime_ready language: the same Team backend keeps the guard
+            # (_GUARD_ATTR short-circuits re-attach) and a later chat.send may
+            # switch UI language. Do not use resolve_preferred_language(): the
+            # turn memo is query/session lock.
             attach_teammate_limit_guard(
                 team_agent,
                 max_teammates=max_teammates,
@@ -3674,7 +3696,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                 on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                     channel_id,
                     session_id,
-                    language=notice_language,
+                    language=_resolve_team_notice_language(
+                        _TEAM_STREAM_REQUEST.get()
+                    ),
                     **kwargs,
                 ),
             )
@@ -3704,7 +3728,9 @@ async def _apply_enterprise_runtime_ready_hooks(
                     on_quota_exceeded=lambda **kwargs: _emit_teammate_quota_notice(
                         channel_id,
                         session_id,
-                        language=notice_language,
+                        language=_resolve_team_notice_language(
+                            _TEAM_STREAM_REQUEST.get()
+                        ),
                         **kwargs,
                     ),
                 )
@@ -3892,7 +3918,11 @@ def _explicit_team_size_refusal(
     requested = requested_team_size_over_limit(text, limit, enterprise=is_enterprise())
     if requested is None:
         return None
-    content = requested_team_size_user_message(requested, limit)
+    content = requested_team_size_user_message(
+        requested,
+        limit,
+        language=_resolve_team_notice_language(request),
+    )
     return content, {
         "kind": KIND_REQUESTED_TEAM_SIZE,
         "used": requested,
@@ -8449,15 +8479,25 @@ def _wf_spawned_member_event(
 
 
 def _wf_agent_status_to_member_status(agent_status: str) -> str:
-    """Map a workflow agent node status onto the member busy/idle convention.
+    """Map a workflow agent node status onto the member busy/idle/error convention.
 
     The live mirror spawns a worker ``busy`` and only lands the raw terminal
     status through a later status_changed. The snapshot replay emits a single
     spawned event per node with no follow-up delta, so it folds that two-step
-    result in: a node still producing (running, or awaiting a human reply) stays
-    ``busy``, anything terminal maps to ``idle``.
+    result in: a node still producing (running, awaiting a human reply, or
+    paused mid-flight) stays ``busy`` — a paused agent's work is suspended but
+    will resume, so the board must keep showing it as active, not idle.
+
+    A failed node maps to ``error`` so the roster shows a red dot instead of
+    hiding the failure behind an idle/green indicator. Other terminal states
+    (completed, cancelled, stopped) map to ``idle`` — the worker is done and
+    available, not in error.
     """
-    return "busy" if agent_status in ("running", "waiting_for_human") else "idle"
+    if agent_status in ("running", "waiting_for_human", "paused"):
+        return "busy"
+    if agent_status in ("failed", "error"):
+        return "error"
+    return "idle"
 
 
 @dataclass(slots=True)
@@ -8578,7 +8618,15 @@ def _workflow_updated_to_team_events(
             if seen_agent.get(member_id) != agent_status:
                 old_status = seen_agent.get(member_id, "busy")
                 seen_agent[member_id] = agent_status
-                if agent_status != "running":
+                # Map the raw workflow agent status onto the member busy/idle
+                # convention before emitting: a paused agent is still busy (its
+                # work is suspended, not finished), and the frontend renders
+                # member status from this field. Compare mapped values so a
+                # paused→running resume still emits a status_changed when the
+                # mapped status differs from the previous mapped status.
+                mapped_new = _wf_agent_status_to_member_status(agent_status)
+                mapped_old = _wf_agent_status_to_member_status(old_status)
+                if mapped_new != mapped_old:
                     out.append(
                         _team_event_envelope(
                             "team.member",
@@ -8587,8 +8635,8 @@ def _workflow_updated_to_team_events(
                                 "type": "team.member.status_changed",
                                 "team_id": team_id,
                                 "member_id": member_id,
-                                "old_status": old_status,
-                                "new_status": agent_status,
+                                "old_status": mapped_old,
+                                "new_status": mapped_new,
                                 "workflow_run_id": run_id,
                             },
                         )

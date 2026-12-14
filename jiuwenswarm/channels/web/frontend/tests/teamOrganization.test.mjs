@@ -1,4 +1,6 @@
 import test, { after } from 'node:test';
+import { dedupeSessionMetadataRequest, metadataRequestKey } from '../src/services/sessionMetadataDedup.ts';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -1700,6 +1702,58 @@ test('periodic refresh is deduplicated while pending and timers are removed when
   }
 });
 
+test('periodic refresh after an error keeps the error banner visible until retry succeeds', async () => {
+  const originalInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const timers = new Map();
+  globalThis.setInterval = (callback) => {
+    const id = Symbol();
+    timers.set(id, callback);
+    return id;
+  };
+  globalThis.clearInterval = (id) => timers.delete(id);
+  let snapshotCalls = 0;
+  let resolveRetry;
+  try {
+    await withOrganizationPanel(
+      (method) => {
+        if (method === 'team.list') return ownerList;
+        if (method === 'agent_groups.list') return { agentGroups: [] };
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return Promise.reject(new Error('请求超时'));
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        });
+      },
+      async () => {
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => {
+          timers.values().next().value();
+        });
+        assert.equal(snapshotCalls, 2);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-error"]')?.textContent,
+          '请求超时',
+        );
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-status"]'), null);
+        await act(async () => resolveRetry(boundSnapshot));
+        assert.equal(document.querySelector('[data-testid="team-area-org-info-error"]'), null);
+        assert.equal(
+          document.querySelector('[data-testid="team-area-org-info-org-name"] span:last-child')?.textContent,
+          'Bound organization',
+        );
+      },
+    );
+  } finally {
+    globalThis.setInterval = originalInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
 test('expert snapshot never overwrites owner roster or task board', () => {
   seed();
   applyTeamSnapshotToSession('session', 'expert', {
@@ -2761,6 +2815,8 @@ for (const newerAction of ['child-progress', 'owner-input']) {
     const response = new Promise(resolve => { complete = resolve; });
     const refresh = loadCallback('App.tsx', 'fetchSessionMetadata', {
       useChatStore, request: async () => response, sessionIdRef: { current: 'other-session' },
+      browserClientCapabilities: { getEpoch: () => 0 },
+      dedupeSessionMetadataRequest, metadataRequestKey,
       upsertSessionMetadata() {}, useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
       setProcessing: chat.setProcessing, setThinking: chat.setThinking,
       isOrganizationOwnerStopped, setOrganizationOwnerStopped, organizationOwnerStateRevision,

@@ -119,6 +119,18 @@ def test_member_runtime_prompt_rail_binds_request_identity(mode: str) -> None:
     assert rail._mode == mode
 
 
+def test_code_member_runtime_prompt_uses_own_workspace_without_project(tmp_path: Path) -> None:
+    context = SwarmBuildContext(
+        mode="code.team", workspace=SimpleNamespace(root_path=str(tmp_path)),
+    )
+
+    rail = code_rails.build_code_runtime_prompt({}, context)
+
+    assert rail._cwd == str(tmp_path)
+    assert rail._workspace_dir == str(tmp_path)
+    assert rail._project_dir is None
+
+
 def test_team_heartbeat_provider_mounts_new_job_rail_once() -> None:
     service = object()
     context = SwarmBuildContext(

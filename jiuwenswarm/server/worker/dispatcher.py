@@ -26,6 +26,10 @@ from jiuwenswarm.runtime.session.model import (
     SessionExecutionState,
     SessionLifecycleContext,
 )
+from jiuwenswarm.server.execution_state import (
+    SessionExecutionStateStore,
+    is_session_work_request as _is_session_work_request,
+)
 from jiuwenswarm.server.ipc.protocol import (
     IpcError,
     KIND_CANCEL,
@@ -176,6 +180,7 @@ class WorkerDispatcher:
         self._failure = ""
         self._startup_priorities: dict[str, tuple[Any, Any, object]] = {}
         self._completion_reply_sender: _CompletionReplySender | None = None
+        self._published_state_revisions: dict[str, int] = {}
 
     def completion_replies(self, conn: IpcConnection) -> _CompletionReplySender:
         """Return the bounded reply sender owned by the current IPC session."""
@@ -200,8 +205,119 @@ class WorkerDispatcher:
         """Publish the Runtime before it reports ``AGENT_READY``."""
         async with self._state_lock:
             self._runtime = runtime
+        execution_runtime_getter = getattr(runtime, "_execution_runtime", None)
+        execution_runtime = execution_runtime_getter() if callable(execution_runtime_getter) else runtime
+        coordinator = getattr(execution_runtime, "_session_coordinator", None)
+        registry = getattr(coordinator, "_registry", None)
+        install_sink = getattr(registry, "set_before_change", None)
+        if callable(install_sink):
+            owner_instance = self._bridge.events.instance
+            store = SessionExecutionStateStore()
+            owner_pid = os.getpid()
+            try:
+                from jiuwenswarm.common.process_identity import read_process_identity
+
+                owner_identity: float | str | None = read_process_identity(owner_pid)
+            except Exception:  # noqa: BLE001
+                logger.exception("[Worker] owner process identity unavailable for execution facts")
+                owner_identity = None
+
+            def commit_execution(snapshot: SessionExecutionSnapshot) -> None:
+                if snapshot.team is not None and snapshot.team.observation_only:
+                    # A persistent observer's lifetime is not conversation
+                    # work; it must never enter the busy projection.
+                    return
+                projection = store.apply(
+                    session_id=snapshot.session_id,
+                    execution_id=snapshot.execution_id,
+                    request_id=snapshot.root_request_id or snapshot.request_id or snapshot.execution_id,
+                    owner_instance=owner_instance,
+                    state=snapshot.state.value,
+                    reason=snapshot.error or "",
+                    channel_id=snapshot.channel_id,
+                    owner_pid=owner_pid,
+                    owner_identity=owner_identity,
+                )
+                logger.warning(
+                    "[Worker] execution_fact_committed session_id=%s execution_id=%s request_id=%s "
+                    "state=%s reason=%r revision=%s owner=%s pid=%s",
+                    snapshot.session_id, snapshot.execution_id,
+                    snapshot.root_request_id or snapshot.request_id or snapshot.execution_id,
+                    snapshot.state.value, snapshot.error or "",
+                    projection.revision, owner_instance, owner_pid,
+                )
+                self._publish_committed_state(
+                    projection,
+                    request_id=snapshot.root_request_id or snapshot.request_id or snapshot.execution_id,
+                    channel_id=snapshot.channel_id,
+                )
+
+            install_sink(commit_execution)
         # This is a Worker-owned event sink even while Gateway is offline.
         await self._bind_runtime_gateway(runtime)
+
+    def _publish_committed_state(
+        self, projection: Any, *, request_id: str | None = None,
+        channel_id: str = "",
+    ) -> None:
+        """发布已提交投影的状态帧（spec §4 终态时序的最后一步）。
+
+        执行事实每次 revision 推进都发一条版本化 chat.processing_status：
+        Web 的版本化单调门保证幂等，普通轮的收尾 idle 因此不再依赖
+        Gateway 的无版本兜底帧或客户端的 metadata 兜底查询。同一 revision
+        的重复提交不重发。
+
+        帧的两个硬约束（Team 常驻轮收敛 idle 失联的根因）：
+        - request_id 必须是客户端轮请求 id（root request）：Gateway 的
+          AgentServer 客户端按 request_id 寻址目标流队列——用 execution_id 会
+          落进"无目标队列"被静默丢弃。
+        - wire 必须是 E2A server-push 形状（build_server_push_wire）：状态帧
+          随轮次流注入，Gateway 流解析器只认 E2A/legacy chunk 形状——手搓
+          5 键 dict 会让整个轮次流在首个状态帧上解析失败（chat.error）。
+        """
+        if projection is None:
+            return
+        session_id = str(getattr(projection, "session_id", "") or "")
+        revision = getattr(projection, "revision", None)
+        if not session_id or not isinstance(revision, int):
+            return
+        last = self._published_state_revisions.get(session_id)
+        if last is not None and revision <= last:
+            return
+        self._published_state_revisions[session_id] = revision
+        from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+        payload = {
+            "event_type": "chat.processing_status",
+            "session_id": session_id,
+            "request_id": str(request_id or getattr(projection, "execution_id", "") or ""),
+            "is_processing": bool(projection.is_processing),
+            "is_complete": True,
+            "runtime_state_revision": revision,
+        }
+        wire = json.dumps(build_server_push_wire({
+            "request_id": payload["request_id"],
+            "channel_id": channel_id,
+            "session_id": session_id,
+            "payload": payload,
+            "metadata": {"runtime_state_revision": revision},
+        }))
+
+        async def publish() -> None:
+            try:
+                await self._bridge.send(wire)
+            except Exception:  # noqa: BLE001
+                logger.info(
+                    "[Worker] committed state publish deferred session_id=%s revision=%s",
+                    session_id, revision,
+                )
+
+        try:
+            task = asyncio.get_running_loop().create_task(publish())
+        except RuntimeError:
+            return
+        self._tasks[task] = self._bridge.holder.generation
+        task.add_done_callback(self._forget_task)
 
     async def _bind_runtime_gateway(self, runtime: Any) -> None:
         bind = getattr(runtime, "bind_gateway_transport", None)
@@ -391,7 +507,6 @@ class WorkerDispatcher:
                 request.req_method.value if request.req_method else "", dispatch_id, generation,
                 self._bridge.events.instance, os.getpid(),
             )
-            self._reconcile_execution_state(request)
             try:
                 record = self._bridge.events.register(request, dispatch_id)
                 if request.is_stream:
@@ -429,12 +544,12 @@ class WorkerDispatcher:
                 matching_executions.append(execution)
         return matching_executions
 
-    @staticmethod
-    def _execution_is_processing(execution: SessionExecutionSnapshot) -> bool:
-        return not execution.state.terminal and execution.state is not SessionExecutionState.WAITING_FOR_INPUT
+    def _runtime_session_state(self, request: AgentRequest, *, across_channels: bool = False):
+        """Runtime-owned execution ledger, for delivery bookkeeping only.
 
-    def _reconcile_execution_state(self, request: AgentRequest, *, across_channels: bool = False):
-        """Distinguish a returned output segment from a terminal execution."""
+        The session execution projection owns is_processing; the ledger here
+        only matches interactions and dispatches to the runtime's executions.
+        """
         if self._runtime is None:
             return None
         getter = getattr(self._runtime, "_execution_runtime", None)
@@ -442,54 +557,7 @@ class WorkerDispatcher:
         snapshot_getter = getattr(runtime, "get_session_snapshot", None)
         if not callable(snapshot_getter):
             return None
-        state = snapshot_getter(request.params.get("session_id") or request.session_id or "")
-        if state is None:
-            return None
-        scope = request_scope(request)
-        for record in list(self._bridge.events.records.values()):
-            matches_scope = record.scope[1:] == scope[1:] if across_channels else record.scope == scope
-            if not matches_scope:
-                continue
-            if record.is_passive_subscription:
-                record.is_processing = False
-                continue
-            if record.round_settled:
-                # The stream's explicit round terminal precedes response cleanup.
-                # A lagging RUNNING ledger entry must not revive that same round.
-                # A real processing(true) frame clears this marker for a new round.
-                record.is_processing = False
-                record.retain_pending_user_questions()
-                if not record.active:
-                    self._bridge.events.finish(record.dispatch_id)
-                continue
-            executions = self._record_executions(record, state.executions)
-            if not executions:
-                # The Coordinator retains live executions. A returned handler
-                # with no remaining owner must not keep a pruned input busy.
-                # Active handlers can still be warming or awaiting admission.
-                if not record.active:
-                    # An empty ledger only proves the Coordinator stopped
-                    # retaining the execution. A single-agent turn keeps
-                    # streaming after its handler returns, and a freshly
-                    # created session may not have registered its execution
-                    # yet, so pruning must not cancel the stream's own
-                    # processing claim (chat.processing_status). Records whose
-                    # busy flag came from elsewhere keep the old pruning.
-                    if not record.stream_processing_claim:
-                        record.is_processing = False
-                        record.interactions.clear()
-                    self._bridge.events.finish(record.dispatch_id)
-                continue
-            ongoing = [item for item in executions if not item.state.terminal]
-            waiting = {control_id for item in ongoing for control_id in item.waiting_control_ids}
-            record.interactions = {key: value for key, value in record.interactions.items() if key in waiting}
-            record.is_processing = any(self._execution_is_processing(item) for item in ongoing)
-            if ongoing:
-                record.terminal = None
-            elif not record.active:
-                record.terminal = {"event_type": "runtime.completed", "state": executions[-1].state.value}
-                self._bridge.events.finish(record.dispatch_id)
-        return state
+        return snapshot_getter(request.params.get("session_id") or request.session_id or "")
 
     async def detach_gateway(self, remote: object = None) -> None:
         """Detach delivery only. Execution and scheduled work remain Worker-owned."""
@@ -762,7 +830,7 @@ class WorkerDispatcher:
                 "execution_guard" if params.get("expected_execution_id") else "session_cancel",
             )
             return
-        state = self._reconcile_execution_state(request)
+        state = self._runtime_session_state(request)
         if state is not None and any(
             item.request_id == target or item.root_request_id == target for item in state.executions
         ):
@@ -1018,24 +1086,15 @@ class WorkerDispatcher:
             await self._resume_dispatch_locked(message, request, conn, generation)
             return
         after = max(0, int(message.get("after") or 0))
-        state = self._reconcile_execution_state(request, across_channels=True)
+        state = self._runtime_session_state(request, across_channels=True)
         team_running = None
         snapshot = self._bridge.events.snapshot(request, after=after)
-        work_records = []
         scope = request_scope(request)
-        for record in self._bridge.events.records.values():
-            if record.scope[1:] != scope[1:] or record.is_passive_subscription:
-                continue
-            if _is_session_work_request(record.request):
-                work_records.append(record)
-        # Activity crosses channels for the same Session owner; replay and
-        # dispatch details remain caller-scoped. Navigation/history handlers
-        # do not represent conversation execution.
-        snapshot["is_processing"] = any(
-            record.is_processing
-            or (record.active and not record.terminal_settles_turn)
-            for record in work_records
-        )
+        # The session execution projection is the only busy authority. A
+        # session without facts has never admitted an execution here, so its
+        # snapshot falls back to idle; memory records and the runtime ledger
+        # only shape delivery details below.
+        snapshot["is_processing"] = False
         if message.get("worker_instance") not in {None, "", self._bridge.events.instance}:
             snapshot["history_required"] = True
             snapshot["interrupted"] = True
@@ -1052,33 +1111,6 @@ class WorkerDispatcher:
                     )
                 )
             )
-            # A known execution owns activity, not its response handler:
-            # persistent Team handlers remain attached while waiting for
-            # input. Preserve active dispatches without an execution yet
-            # so warming/queued work still appears busy.
-            snapshot["is_processing"] = any(
-                record.is_processing
-                or (
-                    record.active
-                    and not record.terminal_settles_turn
-                    and not self._record_executions(record, state.executions)
-                )
-                for record in work_records
-            )
-            # The only remaining response owner may be a passive observer
-            # while teammates execute. Read generation-scoped Team activity
-            # without treating the observer's lifetime as conversation work.
-            runtime_getter = getattr(self._runtime, "_execution_runtime", None)
-            runtime = runtime_getter() if callable(runtime_getter) else self._runtime
-            team_lifecycle = getattr(runtime, "_session_runtime_lifecycle", None)
-            if team_lifecycle is not None and not snapshot["is_processing"]:
-                team_running = team_lifecycle.is_running(
-                    SessionLifecycleContext(
-                        session_id=request.params.get("session_id") or request.session_id or "",
-                        generation=state.generation,
-                    )
-                )
-                snapshot["is_processing"] = team_running
             ongoing = [item for item in state.executions if not item.state.terminal]
             waiting = {control_id for item in ongoing for control_id in item.waiting_control_ids}
             for record in self._bridge.events.records.values():
@@ -1087,6 +1119,21 @@ class WorkerDispatcher:
                 record.interactions = {key: value for key, value in record.interactions.items()
                                        if key in waiting or value.get("event_type") == "chat.ask_user_question"}
             snapshot["dispatches"] = self._bridge.events.snapshot(request, after=after)["dispatches"]
+        from jiuwenswarm.enterprise.tenant.tenant_identity import bind_control_tenant
+
+        with bind_control_tenant(request):
+            projection = SessionExecutionStateStore().get(
+                str((request.params or {}).get("session_id") or request.session_id or "")
+            )
+        if projection is not None:
+            snapshot.update({
+                "is_processing": projection.is_processing,
+                "revision": projection.revision,
+                "has_unfinished": projection.has_unfinished,
+                "execution_id": projection.execution_id,
+                "execution_state": projection.state,
+                "execution_reason": projection.reason,
+            })
         # Copy the replay before the first await: other scopes can publish and
         # evict journal frames while this scope's snapshot is being delivered.
         needs_questions = message.get("subscribe") or any(
@@ -1097,18 +1144,16 @@ class WorkerDispatcher:
         frames = [frame for frame in frames if frame["sequence"] > after] if message.get("subscribe") else []
         logger.info(
             "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
-            "session_id=%s request_id=%s channel_id=%s is_processing=%s team_running=%s "
+            "session_id=%s request_id=%s channel_id=%s is_processing=%s "
             "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
             self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
             request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
-            team_running, state is not None, after, snapshot.get("cursor"),
+            state is not None, after, snapshot.get("cursor"),
             snapshot.get("history_required"), len(frames),
             [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
               "active": record.active, "is_processing": record.is_processing,
-              "stream_claim": record.stream_processing_claim,
-              "terminal_settles_turn": record.terminal_settles_turn,
-              "execution_count": len(self._record_executions(record, state.executions)) if state else None}
-             for record in work_records[:32]],
+              "terminal_settles_turn": record.terminal_settles_turn}
+             for record in self._bridge.events.records.values()][:32],
         )
         await conn.send({"kind": KIND_SNAPSHOT, "query_id": message.get("query_id"),
                          "generation": generation, "payload": snapshot})
@@ -1159,21 +1204,6 @@ class WorkerDispatcher:
                              dispatch_id=dispatch_id, ok=result["ok"], error=result["error"],
                               delivered=result["delivered"],
                               completion_ack_required=record.awaiting_completion_ack)
-
-
-def _is_session_work_request(request: AgentRequest) -> bool:
-    """Keep page restoration and passive Goal subscriptions out of busy state."""
-    if request.params.get("attach_goal") is True:
-        return False
-    if request.req_method == ReqMethod.COMMAND_GOAL:
-        return str(request.params.get("action", "get")).strip().lower() in {"set", "resume"}
-    return request.req_method in {
-        ReqMethod.CHAT_SEND,
-        ReqMethod.CHAT_RESUME,
-        ReqMethod.CHAT_ANSWER,
-        ReqMethod.CHAT_SWARMFLOW_REPLY,
-        ReqMethod.SESSION_MESSAGE_CONTINUE_QUEUED,
-    }
 
 
 def _frame_matches_session(message: dict[str, Any], generation: int) -> bool:

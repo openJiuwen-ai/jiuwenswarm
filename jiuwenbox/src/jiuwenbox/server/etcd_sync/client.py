@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import os
+import ssl
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 from urllib.parse import urlparse
@@ -104,6 +105,25 @@ def resolve_etcd_tls(
     return tls
 
 
+def etcd_ssl_context(tls: EtcdTlsMaterial) -> ssl.SSLContext:
+    """Build an mTLS context for an HTTPS etcd endpoint.
+
+    httpx 0.28 ``create_ssl_context`` returns before ``load_cert_chain`` when
+    ``verify`` is a CA path, so ``verify=<path>`` plus ``cert=`` never sends
+    the client certificate. etcd runs with client-cert auth, and that
+    handshake fails. Callers pass this context as ``verify`` and omit ``cert``.
+    """
+    context = ssl.create_default_context(
+        purpose=ssl.Purpose.SERVER_AUTH,
+        cafile=tls.ca,
+    )
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(certfile=tls.cert, keyfile=tls.key)
+    return context
+
+
 def _normalize_endpoint(url: str) -> str:
     text = str(url or "").strip().rstrip("/")
     if not text:
@@ -175,8 +195,7 @@ class EtcdJsonClient:
         if self._client is None:
             kwargs: dict[str, Any] = {"timeout": self._timeout}
             if self._tls is not None:
-                kwargs["verify"] = self._tls.ca
-                kwargs["cert"] = (self._tls.cert, self._tls.key)
+                kwargs["verify"] = etcd_ssl_context(self._tls)
             self._client = httpx.AsyncClient(**kwargs)
         return self._client
 
@@ -474,6 +493,7 @@ __all__ = [
     "EtcdTlsMaterial",
     "FetchResult",
     "PolicySyncClient",
+    "etcd_ssl_context",
     "etcd_tls_from_env",
     "extract_section",
     "parse_etcd_endpoints",

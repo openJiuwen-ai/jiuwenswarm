@@ -686,6 +686,13 @@ def _bundled_memory_plugin_settings(host: dict[str, Any]) -> tuple[dict[str, Any
     return package, overrides
 
 
+def bundled_memory_plugin_options(host: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the same connection and identity options used by the bundled plugin."""
+    from jiuwenswarm.agents.harness.common.memory.plugin import resolve_memory_plugin_options
+
+    return resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+
+
 def bundled_memory_http_config() -> tuple[dict[str, Any], dict[str, Any]]:
     from jiuwenswarm.agents.harness.common.memory.plugin import memory_http_server_options
 

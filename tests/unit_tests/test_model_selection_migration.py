@@ -118,6 +118,7 @@ def test_model_detail_is_editable_without_exposing_write_only_values():
 
 def test_model_update_preserves_omitted_write_only_values():
     current = _config()["models"]["defaults"][0]
+    current["model_client_config"].update({"stream_first_chunk_timeout": 245, "stream_idle_timeout": 95})
 
     merged = _merge_model_update(current, {
         "model_id": "mdl_a",
@@ -130,6 +131,8 @@ def test_model_update_preserves_omitted_write_only_values():
     assert merged["model_client_config"]["model_name"] == "new-name"
     assert merged["model_client_config"]["api_key"] == "secret"
     assert merged["model_client_config"]["custom_headers"] == {"X-Test": "value"}
+    assert merged["model_client_config"]["stream_first_chunk_timeout"] == 245
+    assert merged["model_client_config"]["stream_idle_timeout"] == 95
     assert "write_only_fields" not in merged
 
 
@@ -213,6 +216,21 @@ def test_explicit_group_route_rejects_unknown_or_disabled_route():
 def test_single_model_selection_rejects_route_id():
     with pytest.raises(ValueError):
         ModelSelection(type="model", id="mdl_a", route_id="primary")
+
+
+@pytest.mark.parametrize("first_timeout,idle_timeout", [(245, 95), (None, None)])
+def test_single_agent_uses_configured_stream_timeouts(first_timeout, idle_timeout):
+    from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
+
+    config = _config()
+    client = config["models"]["defaults"][0]["model_client_config"]
+    client.update({"stream_first_chunk_timeout": first_timeout, "stream_idle_timeout": idle_timeout})
+    resolved = ModelSelectionResolver(ModelCatalog(config)).resolve(ModelSelection(type="model", id="mdl_a"))
+
+    model = build_model_from_selection(resolved)
+
+    assert model.model_client_config.stream_first_chunk_timeout == first_timeout
+    assert model.model_client_config.stream_idle_timeout == idle_timeout
 
 
 def test_group_route_selection_round_trips_session_store(monkeypatch, tmp_path):
