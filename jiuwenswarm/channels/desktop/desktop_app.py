@@ -2301,7 +2301,22 @@ class DesktopRuntime:
             logger.info("[desktop] native file dialog already open; ignore duplicate request")
             return None
         try:
-            return self.window.create_file_dialog(dialog_type, **kwargs)
+            window = self.window
+            native_window = getattr(window, "native", None)
+            if sys.platform == "win32" and getattr(native_window, "InvokeRequired", False):
+                from System import Action  # type: ignore[import-not-found]
+
+                selected_paths = None
+
+                def show_dialog() -> None:
+                    nonlocal selected_paths
+                    selected_paths = window.create_file_dialog(dialog_type, **kwargs)
+
+                # Bridge calls arrive on worker threads. WinForms shell dialogs
+                # must run on the STA thread that owns their parent window.
+                native_window.Invoke(Action(show_dialog))
+                return selected_paths
+            return window.create_file_dialog(dialog_type, **kwargs)
         finally:
             self._file_dialog_lock.release()
 
