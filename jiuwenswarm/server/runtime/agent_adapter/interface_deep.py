@@ -13781,7 +13781,7 @@ class JiuWenSwarmDeepAdapter:
         # the web channel loads nothing on init (session-level via chat.send's
         # ``mcp`` field). Session children inherit this from the root.
         self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
+            ((config or {}).get("channel_id") if isinstance(config, dict) else "")
             or ""
         ).strip() or getattr(self, "_channel_id", "")
         self._is_cron_execution = resolve_cron_execution_flag(

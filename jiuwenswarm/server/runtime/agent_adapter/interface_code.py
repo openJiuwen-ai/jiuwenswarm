@@ -1070,7 +1070,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # global-default set on init, web loads nothing. Mirror the deep
         # adapter so session children inherit it via _new_session_scoped_adapter.
         self._channel_id = str(
-            (config or {}).get("channel_id") if isinstance(config, dict) else ""
+            ((config or {}).get("channel_id") if isinstance(config, dict) else "")
             or ""
         ).strip() or getattr(self, "_channel_id", "")
 
