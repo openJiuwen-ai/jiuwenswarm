@@ -1124,10 +1124,13 @@ def _parse_goal_slash_intent(query: str) -> dict[str, Any] | None:
     return {"action": "set", "objective": args}
 
 
+_SUBAGENT_APPROVAL_SOURCES = frozenset({"subagent_skill_load", "subagent_tool_permission"})
+
+
 def _is_subagent_approval_answer(request_id: str, params: Any) -> bool:
     """子代理委托审批应答：显式 source 或 request_id 前缀（兼容旧通道）。"""
     source = str(params.get("source") or "").strip() if isinstance(params, dict) else ""
-    if source in {"subagent_skill_load", "subagent_tool_permission"}:
+    if source in _SUBAGENT_APPROVAL_SOURCES:
         return True
     return isinstance(request_id, str) and request_id.startswith(
         ("subagent_skill_load_", "subagent_tool_permission_")
@@ -1137,7 +1140,7 @@ def _is_subagent_approval_answer(request_id: str, params: Any) -> bool:
 def resolve_subagent_approval_source(request_id: str, params: Any) -> str:
     """Resolve the approval source for phase marking (never hardcode one kind)."""
     source = str(params.get("source") or "").strip() if isinstance(params, dict) else ""
-    if source:
+    if source in _SUBAGENT_APPROVAL_SOURCES:
         return source
     if isinstance(request_id, str) and request_id.startswith("subagent_skill_load_"):
         return "subagent_skill_load"

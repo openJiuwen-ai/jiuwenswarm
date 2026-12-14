@@ -648,6 +648,9 @@ def _remember_hosted_permission_on_parent(
     if getattr(parsed, "persist_allow", False):
         return
     labels = _selected_option_labels(answer)
+    # Defensive: parse_hosted_permission_answer already implies one of these
+    # labels when auto_confirm is True, but keep the guard so a future parser
+    # change cannot silently widen the session-memory scope.
     if not any(
         label in _HOSTED_SESSION_REMEMBER_LABELS or label in _PERMANENT_REMEMBER_LABELS
         for label in labels

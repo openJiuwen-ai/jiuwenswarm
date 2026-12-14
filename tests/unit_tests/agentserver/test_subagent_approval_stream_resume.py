@@ -316,3 +316,26 @@ async def test_chat_user_answer_resolve_marks_interrupt_resumed(
     assert response.ok is True
     assert response.payload["resolved"] is True
     assert resumed_sources == ["subagent_skill_load"]
+
+
+def test_resolve_subagent_approval_source_ignores_illegal_source() -> None:
+    """Only the two legal subagent sources pass through; others fall back to the prefix."""
+    from jiuwenswarm.server.runtime.agent_adapter.deep.pure_helpers import (
+        resolve_subagent_approval_source,
+    )
+
+    assert (
+        resolve_subagent_approval_source(
+            "subagent_tool_permission_x", {"source": "subagent_tool_permission"}
+        )
+        == "subagent_tool_permission"
+    )
+    assert (
+        resolve_subagent_approval_source("subagent_skill_load_x", {"source": "bogus"})
+        == "subagent_skill_load"
+    )
+    assert (
+        resolve_subagent_approval_source("subagent_tool_permission_x", {"source": "bogus"})
+        == "subagent_tool_permission"
+    )
+    assert resolve_subagent_approval_source("custom", {}) == "subagent_tool_permission"
