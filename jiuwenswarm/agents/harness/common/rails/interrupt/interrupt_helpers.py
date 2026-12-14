@@ -541,8 +541,9 @@ async def request_subagent_hosted_permission_confirmation(
         reason=reason or "Operation requires approval",
         agent_scope_id=agent_scope_id,
     )
-    # Session remember is stored on the child rail session; copy must not
-    # imply parent-session scope.
+    # Session remember is written to the child rail session and, for hosted
+    # approvals, mirrored to the parent session so later subagent delegations
+    # inherit it (S_16 N2a).
     options = []
     for opt in _default_interrupt_options():
         item = dict(opt)
