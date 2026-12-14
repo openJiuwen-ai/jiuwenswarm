@@ -173,6 +173,44 @@ async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
         provider.leave_memory_turn(ctx)
 
 
+@pytest.mark.parametrize(
+    ("connection", "options", "inject_guidance"),
+    [
+        ("local", {"connection": "local"}, True),
+        ("http", {"base_url": "http://127.0.0.1:8137"}, False),
+        ("sdk", {"config_dict": {}}, False),
+    ],
+)
+def test_continuity_task_guidance_is_added_only_for_local_connection(
+    monkeypatch, connection, options, inject_guidance,
+):
+    base_schemas = [
+        {"name": "agent_memory_continuity_task", "description": "Base task description"},
+        {"name": "agent_memory_search", "description": "Search description"},
+    ]
+    monkeypatch.setattr(
+        _FakeAgentMemoryProvider,
+        "get_tool_schemas",
+        lambda _self: base_schemas,
+        raising=False,
+    )
+    provider = jrb._instantiate_memory_provider(
+        _cfg({"mode": connection}), options=options, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+
+    schemas = provider.get_tool_schemas()
+    by_name = {schema["name"]: schema for schema in schemas}
+    task_description = by_name["agent_memory_continuity_task"]["description"]
+
+    if inject_guidance:
+        assert "Base task description" in task_description
+        assert "一个会话同一时刻最多只能有一个正在绑定的任务" in task_description
+    else:
+        assert task_description == "Base task description"
+    assert by_name["agent_memory_search"]["description"] == "Search description"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
 async def test_local_turn_ids_survive_aborted_and_overlapping_invokes(monkeypatch, failure):

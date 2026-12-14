@@ -58,9 +58,10 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from importlib.util import find_spec
 from copy import deepcopy
 from dataclasses import dataclass, field
+from importlib.resources import files
+from importlib.util import find_spec
 from inspect import signature
 from pathlib import Path
 from threading import Lock
@@ -1065,7 +1066,27 @@ def _instantiate_memory_provider(
 
         def get_tool_schemas(self) -> list[dict[str, Any]]:
             schemas = deepcopy(super().get_tool_schemas())
+            continuity_guidance = ""
+            if options.get("connection") == "local":
+                try:
+                    continuity_guidance = files("jiuwenswarm").joinpath(
+                        "resources/agent/workspace/memory/continuity_task.md"
+                    ).read_text(encoding="utf-8").strip()
+                except (OSError, ModuleNotFoundError) as exc:
+                    logger.warning(
+                        "[JiuwenRailBuilder] continuity task guidance unavailable: %s",
+                        type(exc).__name__,
+                    )
+                    continuity_guidance = ""
             for schema in schemas:
+                if (
+                    continuity_guidance
+                    and schema.get("name") == "agent_memory_continuity_task"
+                ):
+                    description = schema.get("description", "").strip()
+                    if description:
+                        description += "\n\n"
+                    schema["description"] = f"{description}{continuity_guidance}"
                 project = schema.get("parameters", {}).get("properties", {}).get("project")
                 if schema.get("name") in _PROJECT_TOOLS and isinstance(project, dict):
                     project["description"] = (
