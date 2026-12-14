@@ -190,6 +190,8 @@ On startup after an upgrade, the application imports the last published legacy S
 
 Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
 
+When a personal workspace moves to the `profile/` layout, startup updates the graph binding if both paths refer to the same default skill directory. If you already upgraded to 0.2.11, install the fixed build and restart. You can then run a full build and retain previously published graph versions.
+
 #### How to read the skill graph
 
 | Element | Description |

@@ -4326,6 +4326,31 @@ def _backup_legacy_symphony_config(user_config_path: Path) -> None:
     )
 
 
+def _has_pre_profile_skill_binding(symphony: dict[str, Any]) -> bool:
+    """Keep same-version startups lightweight unless a moved Skill binding exists."""
+    from jiuwenswarm.common import paths
+
+    storage = symphony.get("storage", {})
+    if not isinstance(storage, dict):
+        return False
+    override = resolve_env_vars(storage.get("artifact_root"))
+    if override and not isinstance(override, str):
+        return False
+    try:
+        workspace = paths.get_user_workspace_dir()
+        if paths.get_profile_data_dir() == workspace:
+            return False
+        root = Path(os.path.expandvars(override)).expanduser() if override else paths.get_symphony_dir() / "runtime"
+        marker = root / "runtime.json"
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        identity = json.loads(marker.read_text(encoding="utf-8"))
+        old_skills = workspace.resolve() / paths.PERSONAL_SKILLS_RELATIVE_PATH
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return isinstance(identity, dict) and identity.get("capability_root") == str(old_skills)
+
+
 def _migrate_symphony_graph_on_upgrade(
     user_data: dict[str, Any],
     previous_version: object,
@@ -4338,6 +4363,7 @@ def _migrate_symphony_graph_on_upgrade(
 
     pending = user_data.get(_SYMPHONY_GRAPH_MIGRATION_PENDING)
     pending_version = pending.get("version") if isinstance(pending, dict) else None
+    binding_only = False
     if isinstance(pending_version, str):
         if current_version != pending_version and not is_newer_runtime_version_label(current_version, pending_version):
             return 0
@@ -4347,6 +4373,10 @@ def _migrate_symphony_graph_on_upgrade(
             return 0
         old_graph_dir = None
     elif isinstance(previous_version, str) and is_newer_runtime_version_label(current_version, previous_version):
+        old_graph_dir = None
+    elif previous_version == current_version and _has_pre_profile_skill_binding(user_data["symphony"]):
+        # The layout may already have moved and config_version may already be current.
+        binding_only = True
         old_graph_dir = None
     else:
         return 0
@@ -4369,10 +4399,12 @@ def _migrate_symphony_graph_on_upgrade(
     else:
         try:
             source = Path(old_graph_dir).expanduser().resolve() if isinstance(old_graph_dir, str) else None
-            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source)
-        except (OSError, BaseError):
+            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source, binding_only=binding_only)
+        except (OSError, BaseError, json.JSONDecodeError, UnicodeDecodeError):
+            # A damaged runtime.json can be restored. Retain the import source until the binding is readable.
             logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
-            next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
+            if not binding_only:
+                next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
         except ValueError:
             logger.warning("Symphony graph upgrade skipped: incompatible configuration or storage", exc_info=True)
 
