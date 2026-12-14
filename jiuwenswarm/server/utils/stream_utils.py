@@ -234,6 +234,22 @@ def build_chat_error_event(source: Any, message: Any) -> dict[str, Any]:
     """
     event: dict[str, Any] = {"event_type": "chat.error", "error": message}
     code = _structured_error_code(source)
+    details = source.get("error_details") if isinstance(source, dict) else getattr(source, "details", None)
+    if isinstance(details, dict) and details.get("stage") in ("first_chunk", "idle_chunk", "request"):
+        stage = details["stage"]
+        code = f"llm_{stage}_timeout"
+        safe = {}
+        for key in (
+            "error_code", "stage", "timeout_seconds", "elapsed_seconds", "chunk_count",
+            "model", "call_id", "retry_count", "cumulative_wait_seconds", "context_usage_percent",
+            "context_usage_source", "context_window_tokens",
+        ):
+            if key in details and isinstance(details[key], (str, int, float, type(None))):
+                safe[key] = details[key]
+        safe.setdefault("context_usage_percent", None)
+        event["error_details"] = safe
+        if stage == "first_chunk" and "首包" not in str(message):
+            event["error"] = f"模型首包等待超时，请稍后重试。{message}"
     if not code:
         # 结构化 code 缺失时按错误正文兜底识别已知分型（image_url unsafe /
         # 请求体超限 / MemoryError / 模型空响应），避免落入
@@ -679,7 +695,8 @@ def _parse_typed_chunk(
                     ),
                     "任务执行失败",
                 )
-            return build_chat_error_event({}, error)
+            metadata = payload.get("metadata") if isinstance(payload, dict) else getattr(payload, "metadata", None)
+            return build_chat_error_event(metadata, error)
         if inner_val == "task_interaction":
             # native-harness ask_user interrupts (deep-agent
             # task loop) surface as a bare task_interaction controller payload

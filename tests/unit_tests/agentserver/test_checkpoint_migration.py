@@ -151,6 +151,7 @@ async def test_sqlite_history_reaches_the_first_model_call_after_upgrade(monkeyp
         await sid_session.pre_run(inputs=None)
         deep = SimpleNamespace(react_agent=agent, _interaction_session=sid_session)
         # Disk history disagrees with the authoritative migrated checkpoint.
+        monkeypatch.setattr(session_ops_service, "history_exists", lambda _sid: True)
         history = AsyncMock()
         monkeypatch.setattr(session_ops_service, "load_history_records", history)
         assert await session_ops_service.warmup_session_context(deep_agent=deep, session_id=SID)

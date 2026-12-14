@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / runtime-agent-management |
 | 关联模块 | jiuwenswarm/server/runtime/{agent_manager.py, tenant_agent_pool.py, agent_warm_pool.py, agent_adapter/, a2ui/, debug_trace/, session/, skill/, workspace/, agent_config_service.py, prewarm.py, proactive_adapter.py, team_binding_store.py, team_entity_store.py, team_snapshot_refresh.py} |
-| 最近一次修订日期 | 2026-12-13 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | F_08_checkpointer-jsonl-backend.md |
 
 ## 范围 / 边界
@@ -67,6 +67,8 @@
 13. **Checkpointer 后端可配置与多租户目录隔离**：进程级共享入口（`checkpoint_db.ensure_persistent_checkpointer`）与租户/工作区级入口（`interface_deep.JiuWenSwarmDeepAdapter.set_checkpoint`）统一调用 `checkpoint_db.get_configured_checkpoint_type` / `build_checkpointer_conf` / `attach_enterprise_db_client_if_needed` / `create_or_reuse_checkpointer`，禁止再硬编码 `PersistenceCheckpointerProvider` 或 `type="persistence"`。后端大类优先级固定为 `CHECKPOINT_TYPE` > `config.yaml:checkpointer.type` > `"persistence"`，入口仅接受受支持类型白名单（`persistence` / `jsonl` / `in_memory`），非法类型与非法配置参数（`ValueError`）直接 fail-fast 向上抛出、不回退到共享 checkpointer；`CHECKPOINT_DB_TYPE` 与之正交，仅在 `type=="persistence"` 内部生效，在 `type=="jsonl"` 时忽略。`type=="jsonl"` 装配侧严禁主动注入 `db_type` / `db_path` / `db_client`，`checkpointer.conf` 其余键原样透传，由 `JsonlCheckpointerOptions.from_conf()` 按 6 键白名单（`root` / `max_segment_bytes` / `max_segment_events` / `fsync` / `max_open_handles` / `idle_timeout_seconds`）做严格校验并对未知键 fail-fast 抛 `ValueError`；未设覆盖根路径时直接落入调用入口的 `.checkpoint` 目录，严禁二次拼接 `.checkpoint`；配置全局 `CHECKPOINT_JSONL_ROOT`（或 `checkpointer.conf.root`）时，共享入口落 `<root>`，存在独立工作区的多租户入口自动追加 `<service_id>/<agent_id>` 子目录。针对 `type=="jsonl"`，`create_or_reuse_checkpointer` 在当前进程内按规范化目录 `root.resolve()` 复用唯一 `JsonlCheckpointer` 实例（按 `root` 做 single-flight 并发去重，复用命中但非 `root` 参数不一致时记 warning），避免共享入口与 Adapter 入口同指一目录时触发 `SessionLockConflictError`；不同目录的多租户入口仍保持独立实例且不覆盖进程全局默认。`config.yaml` 模板须保留 `checkpointer: { type: persistence, conf: {}, migration: {} }`，防止启动清理删除用户覆盖配置。
 
 14. **SQLite 到 JSONL 的启动恢复**：旧库按共享或租户原有的 persistence 基础目录解析为 `checkpoint.db`，并独立解析生效的 JSONL 根目录。共享入口与租户入口都须等待该目标根目录的迁移检查完成后再发布 checkpointer。配置优先级为 `CHECKPOINT_MIGRATION_MODE` > `checkpointer.migration.mode` > `startup`。`off` 关闭导入，`verify` 检查并生成报告，`startup` 校验后发布可迁移的会话。根锁等待由 `CHECKPOINT_MIGRATION_LOCK_TIMEOUT_SECONDS` > `checkpointer.migration.lock_timeout_seconds` > 30 秒控制。超时与整库迁移错误使对应 checkpointer 未就绪，租户不转用共享实例。已有日志以会话为提交单位，按实体补齐旧轮次，保留目标当前状态。会话级冲突保留现有数据并报告。发布凭据、报告、备份和删除墓碑位于目标根目录的 `.migration/` 下。正常关闭先停止请求入口并收尾在途写入，再由自有 SQLite checkpointer 执行 PASSIVE checkpoint 后 dispose。相关故障见 [B_16](../bugfix/B_16_sqlite-to-jsonl-context-recovery.md)。
+
+15. **模型超时**。直接 error 与 controller 的 task_failed.metadata 均经 `build_chat_error_event` 转换。保留原错误字符串，通过 `error_details.error_code` 传递 Core 框架错误码，按 stage 输出 `llm_first_chunk_timeout`、`llm_idle_chunk_timeout` 或 `llm_request_timeout`。error_details 只透传允许的诊断字段。缺少本次调用的上下文占用率时返回 null。详见 B_17 和 harness S_07。
 
 ## 接口契约
 

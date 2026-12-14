@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / request-pipeline-dispatch |
 | 关联模块 | jiuwenswarm/server/{dispatch.py, pipeline.py, context.py, wire_parse.py, wire_truncate.py, ws_send.py, handlers/, transports/} |
-| 最近一次修订日期 | 2026-12-03 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | F_01_outbound-event-stream-hook.md |
 
 ## 范围 / 边界
@@ -47,6 +47,8 @@
 10. **Gateway WS 推送不注销**：`agent_ws_server._GatewayWSPushSink` 把 WSSink 的异常吃在内部、返回 False，PushRegistry 因此不会注销。**不要把裸 WSSink 塞进 PushRegistry 给 Gateway WS**。
 11. **wire_truncate 是字节预算单一真相源**：`wire_truncate.py` 的 `_HISTORY_WIRE_* / _TEAM_HISTORY_* / _WORKFLOW_SNAPSHOT_*` 常量在 handler 里被 import 使用；预算改了先改这里，不要硬编码。
 12. **默认路径 fallback 不绕过 HANDLERS**：`dispatch_parsed_request` 里 `dispatch_with_context` 必须先于 fallback 调用；新增 handler 逻辑先登记 HANDLERS。
+
+13. **流末正文补齐**。主流正文 delta 后收到主流 usage，却未收到 final 时，`JiuWenSwarm` 在正常结束帧前或正常 EOF 时将正文写入历史，向客户端补一帧空正文 `chat.final`，避免重复显示。单独的 usage、子流、审批等待、错误和取消不能触发补发。完成帧、序号和异常处理仍由原有路径负责。
 
 ## 接口契约
 

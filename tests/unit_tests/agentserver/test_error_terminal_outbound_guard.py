@@ -305,7 +305,7 @@ _CHILD_SOURCE_ID = "member_1"
 class _ScriptedStreamAdapter:
     """按脚本逐帧 yield 的 fake adapter（payload 可带 stream_source_id 模拟子流镜像）。"""
 
-    def __init__(self, frames: list[dict[str, str]]) -> None:
+    def __init__(self, frames: list[dict[str, str] | None]) -> None:
         self._frames = frames
 
     async def process_message_stream_impl(self, request: AgentRequest, _inputs: dict) -> object:
@@ -313,12 +313,12 @@ class _ScriptedStreamAdapter:
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
-                payload=dict(payload),
-                is_complete=False,
+                payload=dict(payload) if payload is not None else None,
+                is_complete=payload is None,
             )
 
 
-def _build_facade_swarm(monkeypatch: pytest.MonkeyPatch, frames: list[dict[str, str]]):
+def _build_facade_swarm(monkeypatch: pytest.MonkeyPatch, frames: list[dict[str, str] | None]):
     swarm = interface_module.JiuWenSwarm()
     swarm._adapter = _ScriptedStreamAdapter(frames)  # pylint: disable=protected-access
     swarm._sdk_name = "harness"  # pylint: disable=protected-access
@@ -454,3 +454,52 @@ async def test_facade_skips_flush_for_foreign_error_frame(monkeypatch):
     # 父轮 durable 未被 foreign error 帧触发落库。
     assert all(r.get("event_type") != "chat.final" for r in history)
     assert all("父轮正文" not in str(r.get("content") or "") for r in history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("usage", ["chat.usage_metadata", "chat.usage_summary"])
+@pytest.mark.parametrize("explicit_end", [True, False])
+async def test_facade_flushes_missing_final_to_history(monkeypatch, usage, explicit_end):
+    frames = [{"event_type": "chat.delta", "content": "正文"}, {"event_type": usage}]
+    if explicit_end:
+        frames.append(None)  # Deep emits a payload-less is_complete frame.
+    swarm = _build_facade_swarm(monkeypatch, frames)
+    history = []
+    monkeypatch.setattr(swarm, "_append_history_record", lambda **kwargs: history.append(kwargs))
+    monkeypatch.setattr(interface_module, "finalize_assistant_response_if_a2ui", _fake_finalize)
+    try:
+        chunks = await _collect_facade_chunks(swarm, _facade_request("r", "s"))
+    finally:
+        await swarm._session_manager.close_all_sessions()
+    assert [r["content"] for r in history if r.get("event_type") == "chat.final"] == ["正文"]
+    assert sum(frame.is_complete for frame in chunks) == 1
+    finals = [chunk.payload for chunk in chunks if (chunk.payload or {}).get("event_type") == "chat.final"]
+    assert [frame["content"] for frame in finals] == [""]
+    assert chunks[-1].is_complete
+    assert chunks[-2].payload == finals[0]
+    assert finals[0]["final_mode"] == "patch_segment"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frames", [
+    [{"event_type": "chat.usage_metadata"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata", "stream_source_id": _CHILD_SOURCE_ID}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata"}, {"event_type": "chat.invocation_paused"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.ask_user_question"}, {"event_type": "chat.usage_metadata"}],
+    [{"event_type": "chat.delta", "content": "partial"},
+     {"event_type": "chat.usage_metadata"}, {"event_type": "plan.approval_required"}],
+])
+async def test_facade_does_not_infer_answer_on_incomplete_turn(monkeypatch, frames):
+    swarm = _build_facade_swarm(monkeypatch, frames)
+    history = []
+    monkeypatch.setattr(swarm, "_append_history_record", lambda **kwargs: history.append(kwargs))
+    monkeypatch.setattr(interface_module, "finalize_assistant_response_if_a2ui", _fake_finalize)
+    try:
+        chunks = await _collect_facade_chunks(swarm, _facade_request("r", "s"))
+    finally:
+        await swarm._session_manager.close_all_sessions()
+    assert all(chunk.payload.get("event_type") != "chat.final" for chunk in chunks)
+    assert all(row.get("event_type") != "chat.final" for row in history)
