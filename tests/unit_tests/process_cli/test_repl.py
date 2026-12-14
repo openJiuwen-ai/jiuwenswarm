@@ -120,6 +120,7 @@ def test_process_cli_help_uses_chinese_labels() -> None:
         ("agent.work.normal", "code", "work"),
         ("team.code.plan", "work", "code"),
         ("code.team", "work", "code"),
+        ("minimal", "work", "code"),
         ("agent", "code", "code"),
         ("team", "work", "work"),
     ],
@@ -911,7 +912,40 @@ async def test_repl_mode_switch_is_local_and_next_worker_uses_canonical_mode(
     output = capsys.readouterr().out
     assert "当前模式：agent.code" in output
     assert "已切换模式：team.code" in output
-    assert "用法：/mode <agent.work|agent.code|team.work|team.code>" in output
+    assert "用法：/mode <agent.work|agent.code|team.work|team.code|minimal>" in output
+
+
+@pytest.mark.asyncio
+async def test_repl_minimal_switch_preserves_worker_mode_and_rejects_plan(
+    monkeypatch, capsys,
+) -> None:
+    prompts = iter(("/mode minimal", "hello", "/plan on", "second", "/exit"))
+    calls = []
+
+    async def fake_read_prompt(_session):
+        return next(prompts)
+
+    async def fake_run_worker(args, *, prompt, session_id):
+        command = repl._worker_command(
+            args, prompt_file="prompt.txt", session_id=session_id,
+            session_result_file="session.txt",
+        )
+        parsed = build_parser().parse_args(command[3:])
+        calls.append((prompt, parsed.mode, resolve_cli_work_mode(parsed.mode, parsed.work_mode)))
+        return 0, session_id or "minimal-session"
+
+    monkeypatch.setattr(repl, "_read_prompt", fake_read_prompt)
+    monkeypatch.setattr(repl, "_create_prompt_session", lambda: None)
+    monkeypatch.setattr(repl, "_run_worker", fake_run_worker)
+    monkeypatch.setattr(repl, "_resolve_configured_model_name", lambda: "model")
+    args = _args(mode="agent.work.normal", work_mode="work")
+
+    assert await repl.run_repl(args) == 0
+    assert calls == [("hello", "minimal", "code"), ("second", "minimal", "code")]
+    assert args.mode == "minimal"
+    output = capsys.readouterr().out
+    assert "已切换模式：minimal" in output
+    assert "minimal 极简模式不支持 /plan。" in output
 
 
 @pytest.mark.asyncio

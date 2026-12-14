@@ -161,6 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "常用命令：\n"
             '  jiuwenswarm-process "只回复 CLI_OK" --timeout 120\n'
+            '  jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120\n'
             "  jiuwenswarm-process --list-sessions\n"
             '  jiuwenswarm-process --list-sessions --search "项目名" --limit 20 --offset 0\n'
             "  jiuwenswarm-process --latest-session\n"
@@ -243,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="code.normal",
-        help="Runtime 运行模式；非交互命令仅支持单 Agent 普通模式，不支持 Plan 或 Team。",
+        help="Runtime 运行模式；支持 minimal 极简模式，非交互命令不支持 Plan 或 Team。",
     )
     # Runtime/session metadata still uses work_mode; the public mode selects it.
     parser.set_defaults(work_mode="code")
