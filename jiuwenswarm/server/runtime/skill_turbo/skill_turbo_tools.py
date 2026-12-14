@@ -136,6 +136,9 @@ def _collect_catalog_snapshot() -> AcceleratorCatalogSnapshot:
             ambiguous.add(name)
         sources[name] = item.manifest_source or item.turbo_codes_dir
         accelerators[name] = item.accelerators
+        # A disabled or empty declaration must not advertise the historical full-deck workflow.
+        if name == "pptx-craft" and item.manifest_source and not any(spec.enabled for spec in item.accelerators):
+            entries_by_external.pop(name, None)
         validity[name] = item.manifest_valid
         errors[name] = item.manifest_errors
     for name in ambiguous:
@@ -1269,6 +1272,14 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
             from .execution_contract import prepare_contract
             from .segment_inputs import SegmentInputError
             from .accelerator_registry import AcceleratorRegistry
+            if skill == 'pptx-craft' and resume_ctx is None:
+                records = [s for s in instance.environment.skills.values() if s.external_name == skill]
+                if (len(records) == 1 and records[0].manifest_valid and not records[0].manifest_source
+                        and not records[0].accelerators and records[0].full_plan_code):
+                    return mode_result(
+                        'invalid_args', error_code='unsupported_accelerator',
+                        error='当前 pptx-craft 仅支持整套生成。新建整套时仅传 query；只需部分步骤时用 skill_tool。',
+                    )
             try:
                 policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
             except SegmentInputError as exc:
@@ -1367,9 +1378,7 @@ async def skill_turbo(
 和 auto_batch=true。仅传 skill 是能力查询，fresh_start 不选择入口。重试保留用户限定的执行方式，不能满足时如实说明。
         params: 仅用于普通单段、自动组批起始段，或显式 accelerators 批次中各段均合法的共享参数。__full__ 模式必须省略，包括空对象 {}；任务要求写入 query。
         accelerators: 同技能1至8段串行列表，元素仅含id、params、严格布尔force；与accelerator互斥。
-        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。完整\
-PPT新建用prep、true一次连续准备、大纲、页面和导出，同一交付物沿用一个外层todo。outline_review默认false，仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设true，此时outli\
-ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例行检查停批。用户限定范围仍须遵从；只生成大纲用显式prep/outline列表。params只给起始段。
+        auto_batch: 省略或null按调用形式选择，普通起始段默认沿batch.auto_next组批；true明确组批，与accelerators及__full__冲突；false只执行指定单段。仅适用于已声明的分段；无分段技能仅传 query。
     """
     from jiuwenswarm.server.runtime.skill_turbo.segment_execution import _result
 

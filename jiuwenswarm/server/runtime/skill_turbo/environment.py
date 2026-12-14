@@ -130,6 +130,7 @@ class SkillTurboEnvironment:
         # 不再保留 SKILL_ROOT 环境变量和 config.skill_root 两级优先级。
         # 解析优先级：skills_dir -> resolve_agent_registered_skill_dirs()
         self._skill_root: str = self._resolve_skill_root()
+        self._selected_skill_root: str = ""
         # [TEMP-EXTERNAL-SKILL] skill_name: PPT skill 的外部目录名（默认 pptx-craft）。
         self._skill_name: str = config.get("skill_name") or "pptx-craft"
         # skill_code 静态安全校验器，使用 builtin_skill_code profile：
@@ -284,7 +285,7 @@ class SkillTurboEnvironment:
     @property
     def skill_root(self) -> str:
         """技能根目录，用于 skill_code 定位外部资源（如 pptx-craft）。"""
-        return self._skill_root
+        return self._selected_skill_root or self._skill_root
 
     @property
     def skill_name(self) -> str:
@@ -301,6 +302,11 @@ class SkillTurboEnvironment:
         checksum 校验（其目标目录在 _load 时已锁定）。
         """
         external = str(getattr(skill, "external_name", "") or "").strip()
+        self._selected_skill_root = ""
+        if external and skill.turbo_codes_dir:
+            directory = Path(skill.turbo_codes_dir).parent.parent
+            if directory.name == external:
+                self._selected_skill_root = str(directory.parent)
         if external and external != self._skill_name:
             logger.info(
                 "[SkillTurboEnvironment] set_skill_name: %s -> %s",
