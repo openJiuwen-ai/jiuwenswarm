@@ -114,8 +114,11 @@ def test_unrepairable_first_passes_then_same_shape_rejected(
     asyncio.run(guard.before_tool_call(ctx2))
     # 第二笔同形态（仅 requestId 不同）直接拒绝，不进工具
     assert was_skipped(ctx2)
-    assert ctx2.inputs.tool_result["code"] == "TOOL_ARGS_INVALID_JSON"
-    assert ctx2.inputs.tool_result["success"] is False
+    # 否决结果必须是 ToolOutput(success=False)：dict 形态会被框架按成功上报
+    assert ctx2.inputs.tool_result.success is False
+    assert "停止重试" in (ctx2.inputs.tool_result.error or "")
+    assert ctx2.inputs.tool_result.data["code"] == "TOOL_ARGS_INVALID_JSON"
+    assert ctx2.inputs.tool_msg is not None
 
 
 def test_resume_replay_same_call_id_not_rejected(guard: ToolArgsGuardRail) -> None:
@@ -205,3 +208,20 @@ def test_flash_profile_keeps_args_guard() -> None:
     )
 
     assert "_tool_args_guard_rail" in JiuwenSwarmFlashAdapter._FLASH_RAIL_KEEP
+
+
+def test_numeric_request_id_is_masked() -> None:
+    """数值型 requestId 同样收敛到同一形态指纹。"""
+    a = '{"ops": [], "requestId": 12345}'
+    b = '{"ops": [], "requestId": 67890}'
+    assert _shape_signature(a) == _shape_signature(b)
+
+
+def test_json_null_is_valid_not_counted(guard: ToolArgsGuardRail) -> None:
+    """json.loads 成功但结果为 None（字面量 null）不是损坏，不得计数。"""
+    import asyncio
+
+    for _ in range(2):
+        ctx = _FakeCtx(_FakeToolCall("some_tool", "null"))
+        asyncio.run(guard.before_tool_call(ctx))
+        assert not was_skipped(ctx)

@@ -9042,7 +9042,8 @@ class JiuWenSwarmDeepAdapter:
         return memory_rail
 
 
-    def _build_tool_args_guard_rail(self) -> ToolArgsGuardRail | None:
+    @staticmethod
+    def _build_tool_args_guard_rail() -> ToolArgsGuardRail | None:
         """分发前工具参数 JSON 守卫：非法参数先修复，同形态反复失败即快停。"""
         try:
             return ToolArgsGuardRail()

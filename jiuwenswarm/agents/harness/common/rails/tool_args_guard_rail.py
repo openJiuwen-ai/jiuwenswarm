@@ -27,17 +27,18 @@ _DEFAULT_THRESHOLD = 2
 # 指纹 / 调用 id 表上限：防无界增长，超限整表清空（最坏只损失一次快停记忆）。
 _MAX_FINGERPRINT_ENTRIES = 1024
 _MAX_COUNTED_CALL_IDS = 4096
+_PARSE_FAILED = object()
 
 # 形态指纹中剔除的易变键：重试时模型只换这些字段（requestId 等），
 # 掩掉后同形态调用收敛到同一指纹。
 _VOLATILE_VALUE_RE = re.compile(
-    r'("(?:requestId|clientRef|call_goal)"\s*:\s*")[^"]*(")',
+    r'("(?:requestId|clientRef|call_goal)"\s*:\s*)("[^"]*"|[^,}\]\s]+)',
 )
 
 
 def _shape_signature(raw: str) -> str:
     """非法参数串的形态指纹：掩掉易变键取值后取 SHA256 前 16 位。"""
-    masked = _VOLATILE_VALUE_RE.sub(r"\1<V>\2", raw)
+    masked = _VOLATILE_VALUE_RE.sub(r"\1<V>", raw)
     masked = re.sub(r"\s+", " ", masked)
     return hashlib.sha256(masked.encode("utf-8", "replace")).hexdigest()[:16]
 
@@ -125,19 +126,26 @@ class ToolArgsGuardRail(AgentRail):
             count,
         )
         if hasattr(ctx.inputs, "tool_result"):
-            ctx.inputs.tool_result = {
-                "success": False,
-                "error": msg,
-                "code": "TOOL_ARGS_INVALID_JSON",
-            }
+            # 否决结果必须是 ToolOutput(success=False)：plain dict 会被框架按
+            # 成功上报（ok=True），模型当成成功继续重试同一形态。
+            from openjiuwen.core.foundation.llm import ToolMessage
+            from openjiuwen.harness.tools.base_tool import ToolOutput
+
+            ctx.inputs.tool_result = ToolOutput(
+                success=False,
+                error=msg,
+                data={"code": "TOOL_ARGS_INVALID_JSON"},
+            )
+            ctx.inputs.tool_msg = ToolMessage(
+                content=msg,
+                tool_call_id=str(getattr(getattr(ctx.inputs, "tool_call", None), "id", "") or ""),
+            )
         elif isinstance(ctx.inputs, dict):
             ctx.inputs["tool_result"] = {
                 "success": False,
                 "error": msg,
                 "code": "TOOL_ARGS_INVALID_JSON",
             }
-        if hasattr(ctx.inputs, "tool_msg"):
-            ctx.inputs.tool_msg = msg
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         enabled, threshold = _read_guard_config()
@@ -154,8 +162,8 @@ class ToolArgsGuardRail(AgentRail):
             try:
                 parsed = json.loads(raw_args)
             except ValueError:
-                parsed = None
-            if parsed is not None:
+                parsed = _PARSE_FAILED
+            if parsed is not _PARSE_FAILED:
                 # 合法 JSON：object 校验键健全性，非 object 形态（数组/字符串/
                 # 数字）交由工具 schema 与下游处理。
                 if not isinstance(parsed, dict) or _dict_keys_sane(parsed):

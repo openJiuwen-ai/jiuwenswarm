@@ -7,8 +7,8 @@
 | 日期 | 2026-12-12 |
 | 严重程度 | 高（PPT/officeclaw 场景任务失败；通用面——任何嵌套参数工具暴露同一缺口） |
 | 范围 | `agents/harness/common/rails/tool_args_guard_rail.py`（新增）、`rails/progressive_tool_rail.py`（指纹口径）、`server/runtime/agent_adapter/interface_deep.py` 与 `interface_flash.py`（装配）、`resources/config.yaml`（模板登记） |
-| 测试基线 | `tests/unit_tests/agents/harness/common/rails/` 284 passed（含新增 9 项），2026-12-12 |
-| 关联 spec | S_10（输入侧守卫）、S_08（失败指纹口径）、skill_turbo 域（拒绝文案） |
+| 测试基线 | `tests/unit_tests/agents/harness/common/rails/` + flash 装配测试 349 passed（守卫 14 项），2026-12-14 |
+| 关联 spec | S_10（输入侧守卫）、S_08（失败指纹口径） |
 | 现场依据 | BUG20261204430899 复测日志 `officeace-logs-2026-12-11T02-40-05-235Z`（flash/kimi-k3，83 次工具调用） |
 
 ## 问题描述
@@ -19,7 +19,6 @@
 
 1. **分发路径无参数校验**：`tool_call.arguments` 从模型流到工具执行全程原样透传（agent-core 纯拼接累加 + jiuwenswarm `stream_parse.py` 透传），`fix_json_arguments` 三层修复链已存在但只在事件投影（stream_event_rail `_ensure_json_arguments`）与 ACP 投影被调用，**工具分发改写路径没接**——畸形参数直达下游。
 2. **快停指纹被重试标记击败**：`ProgressiveToolRail._failure_loop_key` 的"同参数"指纹包含 `requestId`/`clientRef` 等易变键（不可解析时直接用原始串），模型换 id 重试即换指纹，9 次同形态复错零拦截。
-3. **turbo 拒绝文案固定**：`SkillTurboPermissionRail` 对 `enable_turbo=false` 的拒绝文案恒定，模型无视"不要重试"指令反复调用，无递增反馈。
 4. **根因在模型输出（不在本仓）**：畸形参数在 agent-core `OpenAIModelClient` 输出边界即已存在（分片纯拼接 + flash 链路逐层排除已证，见单据《证据_畸形apply_ops参数定位》），是 kimi-k3 函数调用生成缺陷；本修复是运行时韧性面，不改变该结论。
 
 ## 决策
@@ -44,13 +43,22 @@
 
 ## 验证
 
-`tests/unit_tests/agents/harness/common/rails/test_tool_args_guard_rail.py`（9 项）：合法放行 / `{a: 1}` 修复改写 / 12-11 现场指纹串首笔放行 + 第二笔（仅换 requestId）拒绝 / 其它形态不误拒 / 非 str 载体不触碰 / 配置关闭 no-op / 形态指纹掩易变键 / 失败指纹剔除 requestId / turbo 拒绝计数文案。回归：`tests/unit_tests/agents/harness/common/rails/` 全量 + skill_turbo ask_user 门共 **284 passed**（vendor venv Python 3.13，`JIUWENSWARM_DATA_DIR` 隔离）。
+`tests/unit_tests/agents/harness/common/rails/test_tool_args_guard_rail.py`（14 项）：合法放行 / 非 object 合法 JSON 放行 / `{a: 1}` 修复改写并双写 `inputs.tool_args` / 现场指纹串首笔放行 + 第二笔（仅换 requestId）拒绝且否决结果为 `ToolOutput(success=False)` / resume 同 call id 重放不重复计数 / 其它形态不误拒 / 非 str 载体不触碰 / 配置关闭 no-op / 形态指纹掩易变键（含数值型 requestId）/ 失败指纹剔除 requestId / `json null` 不误判 / flash keep 断言。回归：`tests/unit_tests/agents/harness/common/rails/` 全量 + `test_flash_adapter_rails.py` 共 **349 passed**（vendor venv Python 3.13，`JIUWENSWARM_DATA_DIR` 隔离）。
 
 ## 12-12 复测与 flash 白名单补修
 
 2026-12-11 16:01 复测会话（`officeclaw_ce2fa9be…`，本地 dev 环境，vendor 已在 `edc735c8f0`）结果：主请求 **status ok / chat_errors 0 / tool_fail 7 of 87 / task_fail 0**，pptx 已产出；无垃圾键、无 `PPTX_REPEATED_INVALID_OP_FIELDS`、turbo 仅拒 1 次。但服务日志显示 `profile=flash dropped rails` 含 `_tool_args_guard_rail`——**flash 白名单未放行，守卫在默认聊天路径未生效**，本轮干净属于模型行为而非修复拦截。
 
 补修：`_FLASH_RAIL_KEEP` 加入 `_tool_args_guard_rail`（interface_flash.py），白名单契约测试同步断言。重新部署后守卫在 flash 生效。
+
+## 线上复测（2026-12-14，officeclaw / flash / kimi-k3）
+
+守卫在 flash 装配并触发：服务日志 15 条 `[tool_args_guard] rejected unrepairable args tool=apply_ops count=2..13`（17:49-17:55），服务端调用被挡在分发前；该轮无「可修复改写」（模型产出的是不可修复的垃圾键形态）。复测同时暴露并修复两处：
+
+- **否决结果被框架按成功上报**：plain dict 注入 `inputs.tool_result` 后，会话流 `tool_result` 为 `ok=True`（`success` 丢失），模型当成成功继续重试同一形态 13 次。改为 `ToolOutput(success=False)` + `ToolMessage`（与 `skill_complete` 拒绝同款），模型侧可见失败与「停止重试相同构造」指令。
+- **指纹边缘**：数值型 `requestId`（非字符串）击穿掩值正则 → 正则同时覆盖裸值；`json.loads("null")` 与解析失败共用 `None` → 引入哨兵区分，字面量 `null` 按合法 JSON 放行。
+
+最终产物：25 页 PPTX（47,996 字节）落盘；内容完整度以人工打开确认为准。
 
 ## 已知遗留
 
