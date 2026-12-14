@@ -640,6 +640,15 @@ async def _discard_failed_standalone(
         await asyncio.to_thread(_remove_directory, package_dir)
 
 
+def _is_installed_copy(
+    record: ExtensionInstallRecord, domain: str, root: Path, target: Path,
+) -> bool:
+    """Match the requested source to the registered copy in the managed directory."""
+    if record.domain != domain or not record.install_path:
+        return False
+    return root.resolve() == target.resolve() == Path(record.install_path).resolve()
+
+
 async def _install_single(
     manager: Any,
     store: ExtensionInstallState,
@@ -674,11 +683,17 @@ async def _install_single(
         )
     _reject_domain_conflict(store, package_id, domain)
     digest = await asyncio.to_thread(_package_digest, root)
-    await asyncio.to_thread(
-        _reject_digest_conflict, store, package_id, version, digest,
-    )
-
     target = Path(manager.install_dir) / package_id / version
+    record = store.get(package_id, version)
+    if record is not None and _is_installed_copy(record, domain, root, target):
+        # The installed copy may have been edited or had its enable flag
+        # changed. Preserve the original fingerprint, including an unknown one.
+        digest = record.digest
+    else:
+        await asyncio.to_thread(
+            _reject_digest_conflict, store, package_id, version, digest,
+        )
+
     claim = store.active_instance(package_id)
     same_owner = claim is not None and claim.kind == "standalone"
     same_version_standalone = (
