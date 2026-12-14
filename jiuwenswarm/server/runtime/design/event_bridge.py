@@ -97,10 +97,13 @@ class DesignEventBridge:
         # report it; the trigger start clears warnings from the previous run.
         warning = str(produced.get("warning") or "").strip()
         if warning:
+            # Truncate before comparing: the stored items are capped, so an
+            # untruncated comparison would append duplicates that read alike.
+            caveat = warning[:500]
             held = self._run.setdefault("warnings", [])
-            if warning not in held:
-                held.append(warning[:500])
-            self._run.setdefault("warning", warning[:500])
+            if caveat not in held:
+                held.append(caveat)
+            self._run.setdefault("warning", caveat)
         self._produced[node_id] = dict(produced)
         text = str(produced.get("text") or "")
         ref = produced.get("output_ref")

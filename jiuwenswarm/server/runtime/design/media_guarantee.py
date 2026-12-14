@@ -203,6 +203,9 @@ class MediaGuaranteeBackend:
                 output_ref=produced.get("output_ref"),
                 output_refs=produced.get("output_refs"),
                 message=str(produced.get("text") or ""),
+                # The member's product can carry a fallback the canvas must
+                # report; keep it on the result we hand to the guarantee.
+                warning=str(produced.get("warning") or ""),
             )
         else:
             agent_result = NodeResult(
