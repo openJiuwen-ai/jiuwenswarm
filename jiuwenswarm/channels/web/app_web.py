@@ -3232,6 +3232,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     def _handle_skills_upload_temp(self) -> None:
         from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
             SKILL_UPLOAD_MAX_REQUEST_BYTES,
+            SKILL_ZIP_MAX_UPLOAD_BYTES,
+            format_size_mb,
             handle_skills_upload_temp_http,
             skill_http_error_body,
         )
@@ -3239,9 +3241,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         length = self._parse_content_length()
         if length > SKILL_UPLOAD_MAX_REQUEST_BYTES:
             self._discard_request_body(length)
+            # 413 必须携带 detail_key 与 size/limit 插值参数：前端对 413 缺参
+            # 会回退通用"文件上传失败，请重试"，误导用户重试必然再失败。参数
+            # 口径与 skills_multipart_http 内部路径保持一致。
             self._write_json(
                 413,
-                skill_http_error_body("SKILL_FILE_TOO_LARGE", "上传包超过限制"),
+                skill_http_error_body(
+                    "SKILL_FILE_TOO_LARGE",
+                    "上传包超过限制",
+                    detail_key="skills.errors.skillPackageTooLarge",
+                    detail_params={
+                        "sizeMB": format_size_mb(length),
+                        "limitMB": format_size_mb(SKILL_ZIP_MAX_UPLOAD_BYTES),
+                    },
+                ),
             )
             return
         status, payload = handle_skills_upload_temp_http(
