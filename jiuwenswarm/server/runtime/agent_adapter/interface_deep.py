@@ -19111,10 +19111,18 @@ class JiuWenSwarmDeepAdapter:
                     payload={"event_type": "runtime.accepted", "request_id": rid},
                     is_complete=False,
                 )
+                # Input accepted but the output lease belongs to another
+                # stream: this frame ends only the current request and must
+                # not claim the invocation terminal state, otherwise upstream
+                # treats the still-running segment as completed.
                 yield AgentResponseChunk(
                     request_id=rid,
                     channel_id=cid,
-                    payload=None,
+                    payload={
+                        "event_type": "chat.invocation_ack",
+                        "ack_only": True,
+                        "accepted_request_id": rid,
+                    },
                     is_complete=True,
                 )
 

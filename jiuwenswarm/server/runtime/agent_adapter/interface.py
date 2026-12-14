@@ -65,6 +65,7 @@ from jiuwenswarm.common.mode_matrix import (
     resolve_adapter_mode,
 )
 from jiuwenswarm.extensions.registry import ExtensionRegistry
+from jiuwenswarm.common.e2a.gateway_normalize import is_ack_only_body
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.ask_user import normalize_ask_user_response
 from jiuwenswarm.common.chat_final import (
@@ -639,12 +640,23 @@ def _normalize_nested_stream_chunk(
     payload = chunk.payload
     if payload is None:
         return None
+    if is_ack_only_body(payload):
+        # ACK-only frame ends only this request; the facade still waits for
+        # its own post-processing, so it must not be dispatched as a
+        # business event.
+        return None
     if isinstance(payload, dict):
         is_complete = payload.get("is_complete") is True
         has_event_type = bool(payload.get("event_type"))
         if is_complete and not has_event_type:
             return None
     return replace(chunk, is_complete=False)
+
+
+def _is_ack_only_stream_sentinel(chunk: AgentResponseChunk) -> bool:
+    """An ACK-only frame ends only this request; the facade must not record
+    it in history or dispatch it as a business event."""
+    return bool(chunk.is_complete) and is_ack_only_body(chunk.payload)
 
 
 def _extend_a2ui_stream_probe(previous: str, content: str) -> str:
@@ -4239,6 +4251,17 @@ class JiuWenSwarm:
                     )
                 else:
                     if isinstance(data, AgentResponseChunk):
+                        if _is_ack_only_stream_sentinel(data):
+                            # ACK-only frame ends this request's transport
+                            # stream but not the invocation. Flag BEFORE the
+                            # yield (suppress mode drops the frame without
+                            # reaching a yield) and emit it: the wire layer
+                            # maps it to the non-terminal chat.invocation_ack
+                            # event, and the stream-end fallback must not
+                            # synthesize a fake {"is_complete": True} terminal.
+                            facade_emitted_terminal_chunk = True
+                            yield data
+                            continue
                         if suppress_a2ui_stream:
                             data = _normalize_nested_stream_chunk(data)
                             if data is None:

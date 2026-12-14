@@ -1832,6 +1832,44 @@ async def test_stream_html_text_in_hitl_resume_goes_to_core_attach_and_send(monk
 
 
 @pytest.mark.asyncio
+async def test_ack_only_dispatch_tags_terminal_frame_as_accepted(monkeypatch):
+    """租约被占时只回受理：收尾帧不得冒充 invocation 完成。"""
+    adapter, instance = _entry_adapter(monkeypatch)
+    instance.attach_output.return_value = None
+    monkeypatch.setattr(adapter, "_reattach_interrupt_output", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        adapter,
+        "_try_deepresearch_rewrite_html_followup",
+        AsyncMock(return_value=None),
+    )
+    params = {
+        "query": "生成 HTML",
+        "mode": "agent",
+        "source": "ask_user_interrupt",
+        "request_id": "pending-ask",
+        "answers": [],
+    }
+
+    chunks = [
+        chunk
+        async for chunk in adapter.process_message_stream_impl(
+            _request("生成 HTML", stream=True, params=params),
+            {"query": "生成 HTML", "conversation_id": "session-1"},
+        )
+    ]
+
+    assert [chunk.payload["event_type"] for chunk in chunks] == [
+        "runtime.accepted",
+        "chat.invocation_ack",
+    ]
+    assert [chunk.is_complete for chunk in chunks] == [False, True]
+    assert chunks[-1].payload["ack_only"] is True
+    assert chunks[-1].payload["accepted_request_id"] == "request-1"
+    # 传输流关闭帧也不能带 is_complete 业务标记（消费端据此判任务完成）。
+    assert all(chunk.payload.get("is_complete") is not True for chunk in chunks)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("persisted", [True, False])
 async def test_stream_rewrite_fast_path_persists_before_yield_and_reports_usage(
     monkeypatch,
