@@ -182,6 +182,12 @@ class SSESink:
         if self._closed:
             return False
         if self._terminal_frame is not None:
+            # Front can publish the committed projection after the Worker EOF.
+            # Only the transport marker is deferred, never the state frame.
+            payload = chunk.payload or {}
+            revision = payload.get("runtime_state_revision", (chunk.metadata or {}).get("runtime_state_revision"))
+            if payload.get("event_type") == "chat.processing_status" and type(revision) is int:
+                await self._emit(chunk_to_dict(chunk, sequence=sequence))
             return True
         frame = chunk_to_dict(chunk, sequence=sequence)
         if self._defer_terminal and chunk.is_complete:

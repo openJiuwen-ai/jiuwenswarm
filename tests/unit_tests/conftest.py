@@ -32,6 +32,17 @@ import jiuwenswarm.common.utils as _utils
 
 
 @pytest.fixture
+def isolated_tenant_plane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate lazy tenant assembly when a test switches AgentServer editions."""
+    from jiuwenswarm.enterprise import plane
+    from jiuwenswarm.enterprise.tenant.tenant_agent_pool import TenantAgentPool
+
+    monkeypatch.setattr(plane, "_PLANE", None)
+    monkeypatch.setattr(plane, "_BUILD_ATTEMPTED", False)
+    monkeypatch.setattr(TenantAgentPool, "_instance", None)
+
+
+@pytest.fixture
 def ttse_plugin_source(tmp_path: Path) -> Path:
     """Copy the versioned contract fixture without requiring local plugin assets."""
     source = Path(__file__).resolve().parents[1] / "fixtures/ttse_plugin"

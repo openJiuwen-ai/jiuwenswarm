@@ -38,6 +38,7 @@ def _enterprise_history_request(session_id: str = "web_sid") -> AgentRequest:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_history_stream_reads_enterprise_tenant_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -103,6 +104,7 @@ async def test_front_history_stream_reads_enterprise_tenant_workspace(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_session_list_binds_enterprise_tenant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -161,6 +163,7 @@ async def test_front_session_list_binds_enterprise_tenant(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_tenant_plane")
 async def test_front_history_stream_personal_keeps_default_layout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
