@@ -1289,13 +1289,14 @@ class McpManagement:
         """
         host = self.host
         from jiuwenswarm.server.runtime.mcp.oauth_flow import is_host_oauth_mcp
-        from jiuwenswarm.server.runtime.mcp.registry import CliConnectError
+        from jiuwenswarm.server.runtime.mcp.registry import (
+            CliConnectError,
+            validate_mcp_name_path,
+        )
 
         try:
             params = request.params or {}
-            name = str(params.get("name", "")).strip()
-            if not name:
-                raise ValueError("mcp name is required")
+            name = validate_mcp_name_path(str(params.get("name", "")))
             step_index = int(params.get("step_index", 0) or 0)
             if is_host_oauth_mcp(name):
                 result = await host._await_host_oauth_auth(name)
