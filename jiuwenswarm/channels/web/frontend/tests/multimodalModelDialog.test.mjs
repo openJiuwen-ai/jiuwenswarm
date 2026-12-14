@@ -256,6 +256,15 @@ for (const purpose of ['understanding', 'generation']) {
   });
 }
 
+test('generation saves a custom connection as the OpenAI connector, the only value the list must read as custom', async (t) => {
+  const state = await mountDialog(t, 'generation', 'zh', { add: true });
+  await fillConnection('generation', 'custom');
+  await act(async () => saveButton('generation').click());
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.writes[0].model.connection.provider, 'OpenAI');
+  assert.equal(state.writes[0].model.connection.protocol, 'openai');
+});
+
 function fieldNode(name) {
   return document.querySelector(`[data-testid$="-field"][data-variant="${name}"]`);
 }
