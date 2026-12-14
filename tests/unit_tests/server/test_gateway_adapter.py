@@ -322,7 +322,7 @@ def patched_sessions(monkeypatch: pytest.MonkeyPatch):
     def _patch(sessions, total):
         monkeypatch.setattr(
             "jiuwenswarm.server.control.repositories.session_repository.get_all_sessions_metadata",
-            lambda limit=20, offset=0: (sessions, total),
+            lambda limit=20, offset=0, channel_id=None: (sessions, total),
         )
         return sessions, total
 

@@ -313,6 +313,7 @@ import {
 } from './features/trajectory/diagnosis/diagnosisFeatureConfig';
 import './App.css';
 import { setComfyuiWorkflowEnabled } from './features/designer/comfyuiFeatureConfig';
+import { useAcpSessionStore } from './stores/acpSessionStore';
 import { setTeamOrganizationUiEnabled } from './features/teamOrganization/featureConfig';
 import { organizationOwnerStopTarget } from './features/teamOrganization/conversation';
 import {
@@ -2729,6 +2730,7 @@ function AppContent({
       );
       setTeamOrganizationUiEnabled(config.team_organization_ui_enabled);
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
+      useAcpSessionStore.getState().setEnabled(config.acp_session_sidebar_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
       // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，

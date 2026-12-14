@@ -2004,6 +2004,10 @@
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
       },
+      "acp_session_sidebar_enabled": {
+        "title": "Show ACP sessions",
+        "description": "Add an ACP entry to the personal sidebar to view sessions and message history from external clients."
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI workflow integration",
         "description": "Currently supports importing ComfyUI vLLM-Omni nodes and workflows into the design canvas."
@@ -6448,6 +6452,13 @@
   "multiSession": {
     "title": "Work",
     "conversations": "Tasks",
+    "acp": {
+      "label": "ACP",
+      "description": "Sessions started by external clients over ACP",
+      "sessions": "ACP sessions",
+      "empty": "No ACP sessions",
+      "loadFailed": "Failed to load ACP sessions"
+    },
     "newConversation": "New task",
     "empty": "No chat yet",
     "untitled": "Untitled conversation",

@@ -2004,6 +2004,10 @@
         "title": "启用 Swarm Organization 界面",
         "description": "显示实验性的多 Team 视图和组织任务池。"
       },
+      "acp_session_sidebar_enabled": {
+        "title": "显示 ACP 会话",
+        "description": "在个人版侧栏添加 ACP 入口，可查看外部客户端发起的会话和历史消息。"
+      },
       "comfyui_workflow_enabled": {
         "title": "ComfyUI 工作流集成",
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
@@ -6445,6 +6449,13 @@
   "multiSession": {
     "title": "工作",
     "conversations": "任务",
+    "acp": {
+      "label": "ACP",
+      "description": "查看外部客户端通过 ACP 发起的会话",
+      "sessions": "ACP 会话",
+      "empty": "暂无 ACP 会话",
+      "loadFailed": "ACP 会话加载失败"
+    },
     "newConversation": "新建任务",
     "empty": "暂无对话",
     "untitled": "未命名对话",

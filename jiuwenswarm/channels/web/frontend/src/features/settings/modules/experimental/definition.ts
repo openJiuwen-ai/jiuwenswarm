@@ -19,6 +19,15 @@ export const experimentalModule: SettingsModuleDefinition = {
   source: 'config',
   sections: [
     {
+      id: 'acp-session-sidebar',
+      items: [{
+        id: 'acp-session-sidebar-enabled',
+        component: 'switch',
+        key: 'acp_session_sidebar_enabled',
+        optimistic: false,
+      }],
+    },
+    {
       id: 'external-cli-custom-agents',
       titleKey: 'settingsPanel.experimental.externalCliAgents',
       items: [{ id: 'external-cli-custom-agents', component: 'custom', render: ExternalCliCustomAgentsItem }],

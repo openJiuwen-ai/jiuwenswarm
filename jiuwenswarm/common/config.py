@@ -1503,6 +1503,19 @@ def update_team_organization_ui_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def update_acp_session_sidebar_enabled_in_config(enabled: bool) -> None:
+    """Persist the experimental ACP session sidebar switch."""
+    def mutate(data: dict[str, Any]) -> dict[str, Any]:
+        experimental = data.get("experimental")
+        if not isinstance(experimental, dict):
+            experimental = {}
+            data["experimental"] = experimental
+        experimental["acp_session_sidebar_enabled"] = enabled
+        return data
+
+    update_config(mutate)
+
+
 def update_comfyui_workflow_enabled_in_config(enabled: bool) -> None:
     """Persist the experimental ComfyUI workflow import switch."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)

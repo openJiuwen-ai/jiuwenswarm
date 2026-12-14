@@ -610,6 +610,9 @@ def get_panel() -> dict[str, Any]:
         payload["comfyui_workflow_enabled"] = _bool_text(
             experimental_cfg.get("comfyui_workflow_enabled"), False
         )
+        payload["acp_session_sidebar_enabled"] = _bool_text(
+            experimental_cfg.get("acp_session_sidebar_enabled"), False
+        )
         payload["progressive_tool_optimize"] = _bool_text(
             raw.get("progressive_tool_optimize"), False
         )
@@ -732,6 +735,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("task_full_duplex_enabled", "false")
         payload.setdefault("task_asr_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
+        payload.setdefault("acp_session_sidebar_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
         # Enterprise deployments deny when the panel failed before the gate
