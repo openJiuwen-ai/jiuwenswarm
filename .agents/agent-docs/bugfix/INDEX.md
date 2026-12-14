@@ -1097,6 +1097,7 @@ generated: true
 | [B_20261208_0913_7871-team-stream-cleanup](jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
 | [B_20261208_2127_enterprise-team-model-selection](jiuwenswarm/server/runtime/agent_adapter/B_20261208_2127_enterprise-team-model-selection.md) | B | 企业版 Team 模型选择被本地目录 restore 成幽灵模型 | zmingh | 无独立 D：无独立 D；修复分两半：网关侧见 agent-gateway 仓 B_20261208_2134（企业模型目录，前端拿到正确模板 UUID）；本仓承担服务端选择透传主体修复。 |
 | [B_20261210_1554_ag-ui-synthetic-final](jiuwenswarm/server/runtime/agent_adapter/B_20261210_1554_ag-ui-synthetic-final.md) | B | AG-UI 客户端工具等待时的文本收尾冲突 | yukuanj | 无独立 D：局部修复，沿用宿主通过 execution.status 确认执行结果的契约。 |
+| [B_20261214_1650_stream-cancel-late-output](jiuwenswarm/server/runtime/agent_adapter/B_20261214_1650_stream-cancel-late-output.md) | B | 单 Agent 停止后迟到的输出阻塞生产者退出 | zhongxiaotian | 无独立 D：修复已有的流式执行清理逻辑，沿用 ExecutionDriver 的取消和输出所有权约定。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
