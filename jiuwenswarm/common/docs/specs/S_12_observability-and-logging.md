@@ -92,7 +92,8 @@
 
 ## Agent 耗时明细
 
-`perf.timing_logs.enabled: true` 在 AgentServer 启动时启用，默认关闭。模型和工具明细使用
+耗时明细默认关闭。设置环境变量 `PERF_TIMING_LOGS_ENABLED=true` 或 YAML `perf.timing_logs.enabled: true` 即可启用。
+进程初始化性能配置（或首次读取）时，环境变量优先于 YAML，显式设为 `false` 可关闭。模型和工具明细使用
 现有 `perf.summary` 采集，需保持其开启。事件走 `jiuwenswarm.server.timing` 的 INFO
 日志及既有文件级别、轮转和队列。`logging.format: json` 或 `dual` 时，`event`、
 `duration_ms`、`status` 和可用的 `rid`、`sid`、`trace_id` 位于 JSON 顶层。
