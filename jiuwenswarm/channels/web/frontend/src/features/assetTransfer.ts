@@ -264,7 +264,10 @@ export async function discardAssetPackage(path: string, deps: AssetTransferDeps 
   }
 }
 
-/** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。 */
+/** 上传 + 导入：本地选包 → upload-temp → assets.import；kind 缺省时由服务端嗅探。
+ *  当前无调用方（两阶段导入 UI 均拆步走 uploadAssetPackage/stageLocalAssetPackage
+ *  + importAssetFromPath）。未来接入本组合函数时须同步补导入终态（成功或失败）
+ *  的 discardAssetPackage 回收，否则导入失败路径会残留暂存包到 TTL（#8399）。 */
 export async function importAssetFromFile(
   file: File,
   kind?: AssetKind,
