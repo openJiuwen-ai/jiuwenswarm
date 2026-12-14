@@ -26,7 +26,7 @@ from starlette.responses import StreamingResponse
 from websockets.exceptions import WebSocketException
 from websockets.legacy.client import connect as connect_ws
 
-from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User
+from .enterprise_catalog import Catalog, User
 
 _CLUSTER_COOKIE = "cluster_id"
 _CONTEXT = "/api/v1/user-console"

@@ -13,8 +13,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.websockets import WebSocketDisconnect
 
-from jiuwenswarm.channels.web.enterprise_backend import Settings, _target, create_app
-from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User, _matches_agent_rule
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend import Settings, _target, create_app
+from jiuwenswarm.channels.web.enterprise_web_server.enterprise_catalog import Catalog, User, _matches_agent_rule
 
 
 @pytest.fixture
