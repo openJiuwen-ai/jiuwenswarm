@@ -92,6 +92,15 @@ class DesignEventBridge:
         # A successful rerun invalidates a previous failure's reason — error
         # is write-only on the failed paths otherwise and would stick forever.
         state.pop("error", None)
+        # A completed node can still carry a non-fatal fallback (BGM backend
+        # failed -> silent track). Keep it on the run record so the canvas can
+        # report it; the trigger start clears warnings from the previous run.
+        warning = str(produced.get("warning") or "").strip()
+        if warning:
+            held = self._run.setdefault("warnings", [])
+            if warning not in held:
+                held.append(warning[:500])
+            self._run.setdefault("warning", warning[:500])
         self._produced[node_id] = dict(produced)
         text = str(produced.get("text") or "")
         ref = produced.get("output_ref")

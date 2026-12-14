@@ -470,6 +470,9 @@ async def test_render_bgm_failure_leaves_silence_with_warning(
     assert result.output_ref is not None
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: OpenRouter google/lyria-3-pro-preview: HTTP 429 rate limited" in result.message
+    assert result.warning.startswith("BGM generation failed:")
+    assert "HTTP 429" in result.warning
+    assert result.warning.endswith("- using a silent track")
     assert len(events) == 1 and "HTTP 429" in events[0]
 
 
@@ -490,6 +493,7 @@ async def test_render_bgm_backend_exception_leaves_silence_with_warning(
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert audio_nodes.is_silent_music_placeholder(result.output_ref["label"])
     assert "WARNING: music backend failed: KeyError" in result.message
+    assert result.warning.startswith("BGM generation failed: music backend failed: KeyError")
     assert len(events) == 1
 
 
@@ -520,6 +524,7 @@ async def test_unconfigured_handler_keeps_quiet_placeholder(
     result = await audio_nodes.MusicNodeHandler().execute(ctx.graph["nodes"][0], ctx)
     assert "no music API" in result.message
     assert "WARNING" not in result.message
+    assert result.warning == ""
     assert events == []
 
 

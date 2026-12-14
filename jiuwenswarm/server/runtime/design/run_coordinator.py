@@ -270,6 +270,10 @@ class RunCoordinator:
         # A new trigger invalidates the previous trigger's run-level error;
         # leaving it would keep showing a stale refusal on every later run.
         run.pop("error", None)
+        # Same for a previous trigger's non-fatal fallback warning (BGM
+        # backend failed -> silent track): the new trigger must earn its own.
+        run.pop("warning", None)
+        run.pop("warnings", None)
         self._store.save_run(run)
         if on_update is not None:
             on_update(dict(run))
