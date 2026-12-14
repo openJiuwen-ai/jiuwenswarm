@@ -90,3 +90,18 @@ PyPI 原锁定的 JiuwenMemory 0.2.1 没有 Code 场景参数和工具，改为�
 本项定向回归 17 项通过。实际浏览器链路验证全局默认模型热更新、显式模型不被覆盖、
 恢复继承；真实模型驱动的记忆工具验证上游服务拒绝时返回安全错误，恢复后返回
 `Fact stored`，并核对文档落盘。未进行桌面打包验证。
+
+### 2026-12-14：Local 写入统一使用服务默认模型
+
+移除 Local `sync_turn` 内的逐会话模型解析及 `request_model` 注入，删除无其他调用方的
+`session_memory_model`。记忆提取模型由 Local 服务配置决定，避免每回合重复解析聊天模型和传递凭据。
+保留 provider 首次成功初始化后的默认模型同步，以及 `AgentManager.reload_agents_config`
+在模型配置变化时安排的同步；两者复用后台 Local 更新队列和当前安装的 `update_model_defaults`。
+Portal 覆盖优先级沿用 Memory 自身配置机制。
+
+Windows、Python 3.13.9，项目 `.venv`：运行 `python -m pytest --no-cov
+tests/unit_tests/agentserver/memory/test_default_model_sync.py
+tests/unit_tests/agentserver/test_agent_reload_model_scope.py -q -o log_cli=false`，28 项通过。
+新增覆盖 Work/Code/Team Local 写入不解析或附加会话模型、首次初始化后更新默认值、重复初始化
+不重复安排、无会话时模型配置变更更新默认值、权限配置变化不触发更新。
+Local provider 的底层初始化与服务通信使用替身，未启动用户 Local 服务，未验证安装包或真实模型写入。

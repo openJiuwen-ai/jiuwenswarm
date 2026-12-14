@@ -829,27 +829,46 @@ def local_memory_service_bootstrap_state(home=None) -> str:
     from jiuwen_memory_entry.local.home import resolve_home
 
     home = home or resolve_home()
+
+    def is_plain_directory(path_stat: os.stat_result) -> bool:
+        return stat.S_ISDIR(path_stat.st_mode) and not (
+            getattr(path_stat, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+
     try:
         if home.service_config.is_file():
             return "initialized"
         root_stat = home.root.lstat()
-        if not stat.S_ISDIR(root_stat.st_mode):
-            return "existing-without-config"
-        try:
-            next(home.root.iterdir())
-        except StopIteration:
-            return "fresh"
-        return "existing-without-config"
     except FileNotFoundError:
         return "fresh"
     except OSError:
         return "unavailable"
 
+    if not is_plain_directory(root_stat):
+        return "existing-without-config"
+
+    # A failed init may have created these directories before writing service.yaml.
+    scaffold = {home.data_dir, home.installs_dir, home.run_dir}
+    try:
+        for entry in home.root.iterdir():
+            if entry not in scaffold or not is_plain_directory(entry.lstat()):
+                return "existing-without-config"
+            if next(entry.iterdir(), None) is not None:
+                return "existing-without-config"
+    except OSError:
+        return "unavailable"
+    return "fresh"
+
 
 def _initialize_local_memory_service_home(home) -> None:
-    """Initialize only a genuinely empty home, under a cross-process lock."""
+    """Initialize a fresh or empty partial home under a cross-process lock."""
+    from dataclasses import replace
+
+    import yaml
+
     from jiuwen_memory_entry.local.home import (
         DEFAULT_MODEL,
+        _write_private,
         default_document_root,
         init_home,
     )
@@ -873,8 +892,14 @@ def _initialize_local_memory_service_home(home) -> None:
         init_home(
             home,
             document_root=default_document_root(),
-            model=DEFAULT_MODEL,
+            model=replace(DEFAULT_MODEL, use_hashing_embedder=True),
         )
+        settings = yaml.safe_load(home.service_config.read_text(encoding="utf-8"))
+        memory_api = settings["memory_api"]
+        memory_api["globals"]["vector_enabled"] = False
+        # The SQLite index injects its embedder independently of vector_enabled.
+        memory_api["shadow_index"]["default"]["params"].pop("embedder", None)
+        _write_private(home.service_config, yaml.safe_dump(settings, sort_keys=False, allow_unicode=True))
 
 
 def memory_provider_identity(config: dict[str, Any], agent_name: str | None = None) -> dict[str, str]:
@@ -1162,16 +1187,6 @@ def _instantiate_memory_provider(
             try:
                 if options.get("connection") == "local":
                     self._local_turn_kwargs(kwargs)
-                    session = kwargs.get("host_session_id") or kwargs.get("session_id")
-                    if session:
-                        from jiuwenswarm.server.runtime.managed_memory_http import session_memory_model
-
-                        try:
-                            model = await asyncio.to_thread(session_memory_model, str(session))
-                            if model:
-                                kwargs["request_model"] = model
-                        except Exception as exc:
-                            logger.debug("Session memory model unavailable (%s)", type(exc).__name__)
                 if scene == "team":
                     from .forbidden import contains_forbidden_memory_content
                     sources = kwargs.get("sources") or [
