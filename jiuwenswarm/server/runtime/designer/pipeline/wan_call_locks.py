@@ -56,13 +56,19 @@ def apply_image_call_locks(
     text = user_text or str(prompt or "").strip()
     if text and not user_text:
         analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
-        from .source_requirements import cast_aliases, sheet_materials, resolved_source_record
+        from .source_requirements import (
+            cast_aliases, resolved_source_record, sheet_materials, wardrobe_continuity_rule,
+        )
 
         record = resolved_source_record(analysis)
         if (cfg_map.get("pipeline") or cfg_map.get("role")) == "scene" or cfg_map.get("is_scene_master"):
+            from .handoff_staging import room_staging
             from .scene_scope import scoped_scene_prompt
 
             text = scoped_scene_prompt(text, cfg_map, analysis)
+            for layout in room_staging(analysis, cfg_map.get("setting_id")):
+                if layout not in text:
+                    text += "\n" + layout
         ids = set(cfg_map.get("character_ids") or [])
         names = {str(ch.get("name") or "").casefold() for ch in analysis.get("characters") or []
                  if isinstance(ch, dict) and ch.get("id") in ids}
@@ -77,6 +83,8 @@ def apply_image_call_locks(
             for material in sheet_materials(record, names, first_appearance):
                 text += f"\nThe depicted subject's physical material is {material}. Show it on the subject itself."
         for fact in record.get("facts") or []:
+            if fact.get("property") == "wardrobe" and wardrobe_continuity_rule(str(fact.get("value") or "")):
+                continue
             if (fact.get("property") in {"identity", "wardrobe"} and not fact.get("first_shot")
                     and not fact.get("last_shot") and names
                     and (fact.get("subject", "").casefold() in names
@@ -254,9 +262,10 @@ def apply_wan_call_locks(
                     prepared += "\n" + clause
                     seen.add(clause)
     if not user_text:
+        from .handoff_staging import staging_lines
         from .scene_scope import shot_prop_lines
 
-        for line in shot_prop_lines(analysis, cfg_map, effective):
+        for line in shot_prop_lines(analysis, cfg_map, effective) + staging_lines(analysis, cfg_map):
             if line not in prepared:
                 prepared += "\n" + line
         prepared = append_clip_audio_clause(prepared, cfg=cfg_map, graph=graph)

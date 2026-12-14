@@ -14,6 +14,8 @@ import re
 import time
 from typing import Any
 
+from jiuwenswarm.server.runtime.designer.pipeline.handoff_staging import STAGING_RULE
+
 logger = logging.getLogger(__name__)
 
 _MAX_CHARS = 12
@@ -1648,6 +1650,7 @@ async def analyze_creative_brief(
             "(setup, rise, climax, or release) and irreversible (what is newly true at the end). "
             "Each independently renderable row records opening and closing prop_owners, timed state_beats "
             "(time, action, visible_parts, prop_owners, prop_hands, prop_locations, prop_states, final pose). "
+            f"{STAGING_RULE}"
             "Use scene or the container ID as physical holder after release, clear the released grip, "
             "and record the resting location. Use story_thread for parallel action "
             "or flashbacks. Set actor positions against room landmarks for this camera. cast_states may change clothing or "

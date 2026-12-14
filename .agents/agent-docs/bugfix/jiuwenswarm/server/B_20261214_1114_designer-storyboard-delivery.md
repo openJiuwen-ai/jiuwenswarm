@@ -52,3 +52,19 @@ The regression cases are in `tests/unit_tests/design/test_shot_prop_delivery.py`
 ## 2026-12-14 后续修复
 
 四部影片暴露出道具放下后手别残留、跨场景座位约束泄漏及道具外观描述缺失。分镜记录放置位置和实际持有者，只清除已放下道具的手别。旧数据可结合明确的位置和放置动作消除冲突，不能仅凭空手别映射判断已经放下。按场景和出镜角色筛选站位及服装，保留局部出镜角色的单镜服装。镜头任务和视频请求均使用本镜道具的数量及外观。离线重建四个存档项目的 11 个镜头任务和请求文本，未调用生成服务，未验证实际画面。
+
+## Handoff geometry and prop state on 2026-12-14
+
+The next four saved projects exposed a mismatch between an empty room layout and a timed exchange. A doorway could be several steps from a stationary recipient. A single beat could also record both receipt and placement, leaving a grip on an object already resting on a surface.
+
+The existing planning calls now request received_by and contact_at on handoff beats. The room sheet gets only the fixed geometry for its own setting. The shot packet and submission describe the participants, shared contact and sequence. The compiled storyboard keeps an intermediate receipt separate from the resting holder. Older boards use unambiguous owner changes with evidence of direct contact. Ambiguous grips are left unspecified. Fixed furniture survives mixed inventories, and a general costume consistency instruction no longer overrides a garment.
+
+Offline tests in tests/unit_tests/design/test_handoff_staging.py cover moving and seated participants, reversed exchanges, indirect transfers, missing owner deltas, explicit edits and repeated compilation. Reconstruction checked the saved shot and room inputs without regenerating media. These checks cannot establish physical correctness in generated frames.
+
+## 2026-12-14 交接空间与道具状态
+
+后续四个项目显示，空场景的门洞可能离固定座位太远。同一节拍内先接过再放下物品，也可能留下错误的手持状态。
+
+现有分镜规划记录接收者和交接位置。场景图只使用本场景的固定布局，镜头任务和视频请求明确交接双方、接触点及松手顺序。接收记录与最终持有者分开。旧分镜只在有明确交接动作和唯一持有者变化时推断，手别不明确时不猜测。过滤可移动物品时保留相邻固定陈设，整体服装一致性不作为换装指令。
+
+离线测试覆盖固定座位、走动、反向交接、间接传递、缺失持有者、用户编辑及重复编译。用存档重建场景和镜头输入，未生成新素材，不能据此确认实际画面效果。

@@ -1242,6 +1242,8 @@ def compose_practice_prompt(
         if action_sentence not in sentences:
             sentences.append(action_sentence)
 
+    from .storyboard_clip_state import hand_label
+
     def owners_line(state, label):
         snapshot = cfg.get(state) or {}
         owners = snapshot.get("prop_owners") or {}
@@ -1254,8 +1256,8 @@ def compose_practice_prompt(
                 continue
             hand = (snapshot.get("prop_hands") or {}).get(prop)
             who = _name_for_id(owner, graph) or owner
-            suffix = f" ({hand}手)" if zh else f" (anatomical {hand} hand)"
-            assignments.append(f"{prop}: {who}" + (suffix if hand else ""))
+            suffix = f" ({hand_label(hand, zh)})" if hand else ""
+            assignments.append(f"{prop}: {who}{suffix}")
         for key in ("prop_states", "prop_locations"):
             assignments.extend(f"{prop}: {detail}" for prop, detail in (snapshot.get(key) or {}).items()
                                if prop not in hidden_props)
@@ -1283,7 +1285,8 @@ def compose_practice_prompt(
         for prop, hand in (beat["prop_hands"] if isinstance(beat.get("prop_hands"), dict) else {}).items():
             owner = (beat.get("prop_owners") or {}).get(prop)
             who = (_name_for_id(owner, graph) or owner) if owner else ""
-            details.append(f"{prop}: {who} {hand}" + ("手" if zh else " hand"))
+            if hand:
+                details.append(f"{prop}: {who} {hand_label(hand, zh)}")
         detail = ", ".join(filter(None, details))
         if detail:
             sentences.append(f"{beat.get('time') or ''} {detail}.".strip())

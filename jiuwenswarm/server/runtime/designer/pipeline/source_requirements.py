@@ -13,6 +13,8 @@ EXTRACTION_RULE = (
     "Each has clause (verbatim), property (wardrobe, identity, action, speech, audio, place, "
     "blocking, visibility, style, duration, or topology), subject (exact name), value (verbatim "
     "words from the clause), first_shot and last_shot (one-based inclusive, null for unbounded). "
+    "Use wardrobe only for a concrete garment on a named cast member. Tag instructions to keep "
+    "clothes unchanged as wardrobe_relation, never as the garment or a change. "
     "For wardrobe add garment_slot (top, outerwear, bottom, footwear, accessory or outfit) "
     "and replaces_slot only if the original says the new piece replaces another piece; "
     "for scene-specific blocking add setting_id matching the scene ID. For handoffs add giver and recipient. "
@@ -327,6 +329,18 @@ def resolved_source_record(analysis: dict) -> dict:
     return record
 
 
+def wardrobe_continuity_rule(value: str) -> bool:
+    """Legacy analysis sometimes labels consistency rules as replacement garments."""
+    return bool(re.search(
+        r"^(?:no (?:costume|outfit|wardrobe|clothing) changes?\b|"
+        r"(?:nobody|no one|neither (?:character|person)) (?:changes?|alters?)\b|"
+        r"(?:wardrobe|appearance|clothing|outfits?|costumes?|clothes)\b.{0,45}"
+        r"\b(?:unchanged|identical|the same|consistent)\b|"
+        r"(?:服装|衣着|造型|着装|外貌).{0,20}(?:保持不变|始终一致|不变|保持一致))",
+        value.strip(), re.I,
+    ))
+
+
 def shot_facts(record: dict, shot: int) -> list[dict]:
     """Resolve scoped properties while preserving independent actions and utterances."""
     selected: dict[tuple, dict] = {}
@@ -335,6 +349,8 @@ def shot_facts(record: dict, shot: int) -> list[dict]:
         if (lo and shot < lo) or (hi and shot > hi):
             continue
         prop = fact["property"]
+        if prop == "wardrobe" and wardrobe_continuity_rule(str(fact.get("value") or "")):
+            continue
         subject = fact.get("subject_id") or fact.get("subject")
         key = (prop, subject, fact.get("garment_slot", "outfit")) if prop == "wardrobe" else (index,)
         prev = selected.get(key)
@@ -566,7 +582,9 @@ def shot_overrides(analysis: dict, cfg: dict) -> dict[str, str]:
         if fact["property"] != "wardrobe" or not (fact.get("first_shot") or fact.get("last_shot")):
             continue
         subject = str(fact.get("subject") or "").casefold()
-        cid = fact.get("subject_id") or people.get(subject) or subject
+        cid = fact.get("subject_id") or people.get(subject)
+        if not cid or cid not in people.values():
+            continue
         lo, hi = fact.get("first_shot") or 1, fact.get("last_shot") or len(rows)
         if rows and lo < hi and not fact.get("replaces_slot") and not fact.get("setting_id"):
             seen = appearances.get(cid)
@@ -579,7 +597,7 @@ def shot_overrides(analysis: dict, cfg: dict) -> dict[str, str]:
         if not isinstance(state, dict) or (pictured is not None and cid not in pictured):
             continue
         value = state.get("wardrobe_override")
-        if isinstance(value, str) and value.strip():
+        if cid in people.values() and isinstance(value, str) and value.strip() and not wardrobe_continuity_rule(value):
             scoped.setdefault(cid, [value.strip()])
     return {key: ", ".join(dict.fromkeys(values)) for key, values in scoped.items()}
 

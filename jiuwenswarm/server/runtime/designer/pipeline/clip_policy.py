@@ -494,7 +494,7 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
         }
         prev_set = sid
 
-    from .scene_scope import fixed_description, movable_names, scene_records
+    from .scene_scope import fixed_objects, movable_names, scene_records
 
     places = scene_records(out)
     portable = movable_names(out)
@@ -508,8 +508,7 @@ def apply_compose_character_specs_setting_policy(analysis: dict[str, Any]) -> di
             bible = dict(bible)
             if desc:
                 bible.update(description=desc, architecture=desc)
-            bible["objects"] = [obj for obj in bible.get("objects") or []
-                                if fixed_description(str(obj), portable) == str(obj)]
+            bible["objects"] = fixed_objects(bible.get("objects") or [], portable)
             shot["scene_specs"] = bible
         if bible and sid not in scene_locks:
             scene_locks[sid] = dict(bible)

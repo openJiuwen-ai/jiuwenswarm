@@ -103,12 +103,38 @@ def fixed_description(text: str, names: set[str]) -> str:
     if not names:
         return text
     tokens = [re.escape(n) if re.search(r"[\u3400-\u9fff]", n) else rf"(?<!\w){re.escape(n)}(?!\w)"
-              for n in names]
+              for n in sorted(names, key=len, reverse=True) if n]
+    if not tokens:
+        return text
     dynamic = re.compile("|".join(tokens), re.I)
     if not dynamic.search(text):
         return text
-    return ", ".join(piece.strip() for piece in re.split(r"[。；;，,\n]|(?<=\.)\s+", text)
-                     if piece.strip() and not dynamic.search(piece))
+    fixed = []
+    for clause in re.split(r"[。；;，,\n]|(?<=\.)\s+", text):
+        if not dynamic.search(clause):
+            if clause.strip():
+                fixed.append(clause.strip())
+            continue
+        # Keep neighboring furnishings in mixed lists. Do not orphan an accessory
+        # or pronoun that originally belonged to the removed item.
+        masked = dynamic.sub("\0", clause)
+        for part in re.split(r"\s+(?:and|alongside|beside|next to)\s+|以及|[与和及、]", masked, flags=re.I):
+            part = part.strip()
+            if part and "\0" not in part and not re.match(
+                r"^(?:its|their|attached|matching|with|a chain)\b|^(?:它的|其|配套|附带)", part, re.I
+            ):
+                fixed.append(part)
+    return ", ".join(fixed)
+
+
+def fixed_objects(objects: list, names: set[str]) -> list:
+    """Apply the room filter to both the prose and the structured furniture list."""
+    kept = []
+    for obj in objects:
+        piece = fixed_description(str(obj), names)
+        if piece and (isinstance(obj, str) or piece == str(obj)):
+            kept.append(piece if isinstance(obj, str) else obj)
+    return kept
 
 
 def scene_records(analysis: dict) -> dict[str, dict]:
@@ -140,8 +166,7 @@ def scoped_scene_prompt(text: str, cfg: dict, analysis: dict) -> str:
     if not place:
         return text
     specs.update(scene_name=scene.get("name"), description=place, architecture=place)
-    specs["objects"] = [obj for obj in specs.get("objects") or []
-                        if fixed_description(str(obj), names) == str(obj)]
+    specs["objects"] = fixed_objects(specs.get("objects") or [], names)
     local = {**cfg, "scene_specs": specs, "spatial_lock": {"setting": sid, "architecture": place}}
     result = compose_scene_specs_prompt(cfg=local)
     # The short place label only includes the first sentence. Keep later landmarks.
