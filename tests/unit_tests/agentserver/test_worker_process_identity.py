@@ -245,7 +245,9 @@ async def test_attached_supervisor_validates_ticks_or_cleans_failed_hello(
     hello = {"kind": "hello", "protocol": PROTOCOL_VERSION, "generation": 7, "pid": 123,
         "data_scope": data_scope(), "deployment_scope": deployment_scope(), "code_identity": "a" * 64,
         "stub": False, "instance": "worker", "process_created": None, "process_start_ticks": 4242}
-    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), close=AsyncMock(), send=AsyncMock())
+    hello["ipc_flow_control"] = "receive-credits-v1"
+    peer = SimpleNamespace(recv=AsyncMock(return_value=hello), send=AsyncMock(), close=AsyncMock(),
+                           enable_flow_control=AsyncMock())
 
     async def connect():
         front._conn = peer
