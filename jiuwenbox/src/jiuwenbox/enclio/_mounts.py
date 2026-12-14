@@ -29,9 +29,9 @@ def build_mounts(config: dict, plan: dict) -> BwrapConfig:
     ]
     filesystem.bind_mounts = _unique_binds(filesystem.bind_mounts)
     uid, gid = plan["identity"]
-    # Set runtime explicitly: BwrapConfig.from_policy gates the lite-only
-    # /proc bind on policy.runtime, and this exec path builds the policy
-    # by hand rather than loading it from the policy file.
+    # This exec path builds the policy by hand rather than loading the
+    # policy file. Keep the lite runtime identifier so BwrapConfig.from_policy
+    # applies the same scoped /proc decision as the warm-pool path.
     policy = SecurityPolicy(
         name="lite", runtime="lite", filesystem_policy=filesystem,
         process=ProcessPolicy(run_as_user=str(uid), run_as_group=str(gid)),

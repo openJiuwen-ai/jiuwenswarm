@@ -166,11 +166,12 @@ class BwrapConfig:
         cls._apply_filesystem(cfg, policy.filesystem_policy)
         cls._apply_process(cfg, policy.process)
         cls._apply_namespace(cfg, policy.namespace)
-        # A confined sidecar (no SYS_ADMIN, aa_restrict=1)
-        # cannot mount a fresh procfs inside a nested user namespace. Both
-        # exec and warm-pool paths share this constructor; decide here so
-        # bind_proc never depends on env or on which path built the config.
-        # Gate on runtime so full/process sandboxes keep their native --proc.
+        # A confined sidecar (no SYS_ADMIN, aa_restrict=1) cannot mount a
+        # fresh procfs in a nested user namespace. Reusing the container's
+        # /proc weakens process-view isolation, so scope it strictly to the
+        # lite runtime with an explicit user namespace. Requests cannot turn
+        # this on, there is no fallback if the bind fails, and every failure
+        # is surfaced. process/full sandboxes keep their native --proc.
         cfg.bind_proc = cfg.unshare_user and policy.runtime == "lite"
         cls._apply_capabilities(cfg, policy.capabilities)
         cls._apply_network(cfg, policy.network)
