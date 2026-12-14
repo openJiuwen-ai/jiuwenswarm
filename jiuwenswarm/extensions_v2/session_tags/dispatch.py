@@ -142,8 +142,6 @@ class SessionTagService:
                 output = await self.bus.trigger(
                     Event(SESSION_TAG_EVENT, arguments), context,
                 )
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 if frame.receipt is None:
                     raise
