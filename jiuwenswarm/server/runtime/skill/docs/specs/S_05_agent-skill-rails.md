@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_05 / agent-skill-rails |
 | 关联模块 | jiuwenswarm/agents/harness/common/rails/skill_*.py + runtime_prompt_rail.py + subagent_skill_authorization_rail.py + rails/permissions/skill_authorization/（file_store + runtime）；flash/prompt/content/{tools,persona}.py |
-| 最近一次修订日期 | 2026-12-10 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档）、server `docs/features/F_08_skill-sysop-read-unification.md`（沙箱技能经 skill_tool 加载：provider 注入、闸门无远端分支、可见性例外） |
 
 ## 范围 / 边界
@@ -92,7 +92,7 @@ swarm 子类只做四件事：
 - `inherit_to_subagents = False`（类属性）：子代理收到**自己的委托门禁**（绑定父会话，见下节），不继承主门禁——授权不可继承的代码强制点。
 - `resolve_scope(ctx)`：把 core 的 `_resolve_scope` 公开为 `(session_id, agent_scope_id)`，供宿主 permission rail 集成。
 - `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。刷新点契约（B_05）：rail 的 root 是**构造期快照**，无租户绑定的后台构造（prewarm/reload）会按 `workspace_dir` 推算兜底路径（`interface_deep._build_skill_active_state_rail`）；deep 在 `_apply_runtime_config_stages`、code 在 `_update_runtime_config_with_path_context`（`_refresh_skill_rail_sessions_root`）每请求刷新，两条技能 rail（active_state / authorization）都在刷新名单里——新增宿主装配点必须自带同样的刷新，否则激活写入在错根下静默丢失、SKILL_GATE 读侧恒 None。
-- `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant；文件锁 / IO 异常抛 `AbortError`。
+- `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant。`sync_feature_state` 采用**值变化才 sync** 缓存（per-`(sessions_root, session_id)`「上次成功 enabled」）：enabled 值未变即跳过（零 I/O，消除关闭态「每工具调用读盘」的徒劳）；enabled 翻转必然重新 sync（退休/对齐）；`set_sessions_root` 检测到 root 变更即清空缓存（新根下的 state.json 从未对齐，必须至少重新 sync 一次；root 未变时保留缓存，避免每请求重读）；失败不写缓存 → 下次工具调用自动重试（自愈）。失败语义按路径分类——身份绑定（`bind_session_file_context`）是授权关键前置、不可失败；`sync_feature_state` 是纯记账（退休 Grant / 对齐 feature 标志），存储故障**降级放行**并记诊断日志（`session_id` / `errno` / `winerror`），不抛 `AbortError`（[[B_06]]）；退休方向（`enabled=False`）失败还须 `mark_skill_state_degraded(session_id)`，借 `get_session_active_skill` 的 degraded 短路挡住「读好写坏」故障窗口内的旧凭据注入，下一次退休方向 sync 成功再解除。授权裁决本身的 fail-closed 仍在 core 骨架内，不受影响。
 
 装配要点：engine 复用 `_permission_rail._engine`；`skill_resolver` 用 core `build_skill_registry_resolver` **延迟**读最新 `SkillUseRail.skills_meta`（防热更新拿到旧实例）+ `_skill_installation_snapshot()`（SkillManager 安装账本校准 source / version 身份）；`prebuilt_dirs_provider` / `builtin_dirs_provider` 注入 trust 判定目录快照（prebuilt/builtin 目录 → `SkillTrustLevel.BUILTIN`）。
 
@@ -192,7 +192,7 @@ swarm 子类只做四件事：
 
 - 改 SKILL_GATE / 执行位判定 → 必须跑：跨技能执行拦截、多技能拆分指引、逃生口停注、引号内分隔符不拆、`2>&1` 不拆、解释器 flag 跳过、`..` 穿越不误判。
 - 改活跃状态生命周期 → 核对四条清空路径 + HITL 恢复轮不计数 + default 会话隔离。
-- 改存储失败语义 / degraded 机制 → 必须核对：授权路径仍 strict（`SkillStateUnavailable` 不回退）、`get_session_active_skill` 短路先于读盘、写成功 / 显式清理成功解除 degraded、适配器淘汰（local_only）**仅在盘上 state 确认干净时**解除（盘上留旧 active_skill 或无法确认必须保留护栏 + 诊断日志，且该分支对非法 session id / 脏数据**绝不抛异常**）、`clear_session_skill_state` 降级不抛、诊断日志带 `[SkillStateUnavailable]` 标记与 errno/winerror 详情。
+- 改存储失败语义 / degraded 机制 → 必须核对：授权路径仍 strict（`SkillStateUnavailable` 不回退）、`get_session_active_skill` 短路先于读盘、写成功 / 显式清理成功解除 degraded、适配器淘汰（local_only）**仅在盘上 state 确认干净时**解除（盘上留旧 active_skill 或无法确认必须保留护栏 + 诊断日志，且该分支对非法 session id / 脏数据**绝不抛异常**）、`clear_session_skill_state` 降级不抛、诊断日志带 `[SkillStateUnavailable]` 标记与 errno/winerror 详情。`SkillAuthorizationRail._bind_session_files` 的 `sync_feature_state` 同属纯记账路径：存储故障降级放行并记 `[skill_authorization] feature-state sync failed` 诊断日志（不抛 `AbortError`，[[B_06]]），身份绑定与授权裁决保持严格 fail-closed；退休方向失败必须落 degraded（凭据注入链路不查实时开关，只有该短路能挡住旧凭据），且只解除本 rail 自己标记的降级。`sync_feature_state` 值缓存必须满足——enabled 翻转必然重新 sync（不得被缓存挡住退休/对齐）、缓存键含 sessions_root（同一 session_id 换根是另一份 state.json，换根即作废）、失败不写缓存（下次调用重试）、跨 per-session 键控（不同会话互不串扰）。
 - 改熔断 / 复活路径（N9）→ 必须覆盖：迟到回调无标记仍被 operate 的 pop 守卫拦截、listing / 被拒调用不解熔断、复活标记 tool_call_id 匹配（含 Agent 循环复用 ctx.extra 的残留场景）、成功后微窗口二次 cancel 的已知残留。
 - 改授权链 → core 骨架 / swarm 子类 / subagent 三层的模板钩子语义不得漂移；审批卡必须带 index 的 OutputSchema。
 - 改热重载 → 保持 N6 原位更新；新增 rail 需实现 update_* 方法或在 `_reconcile_*` 注册。
