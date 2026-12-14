@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import pytest
 from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 
 from jiuwenswarm.agents.harness.common.rails.model_routing.model_routing_rail import (
@@ -13,6 +14,7 @@ from jiuwenswarm.agents.harness.team.config_loader import _build_default_model_d
 from jiuwenswarm.common.stream_timeout_defaults import (
     DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    LEGACY_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS,
     apply_stream_timeout_defaults,
 )
 
@@ -54,6 +56,58 @@ def test_apply_stream_timeout_defaults_replaces_null_values():
     assert out["stream_first_chunk_timeout"] == DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
     assert source["stream_idle_timeout"] is None
     assert source["stream_first_chunk_timeout"] is None
+
+
+@pytest.mark.parametrize("legacy_value", [300, 300.0, "300"])
+def test_apply_stream_timeout_defaults_normalizes_legacy_first_chunk(legacy_value):
+    """B_14: 旧模板显式写的 first_chunk=300 会与 relay 300s 看门狗撞车，须归一到 180。"""
+    source = {
+        "model_name": "deepseek-v4.1-flash-1017",
+        "stream_idle_timeout": 120,
+        "stream_first_chunk_timeout": legacy_value,
+    }
+    out = apply_stream_timeout_defaults(source)
+    assert out["stream_first_chunk_timeout"] == DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
+    assert out["stream_first_chunk_timeout"] < LEGACY_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
+    # 只归一首包：显式 idle 仍是用户值，源 dict 不被改写（不回写 config.yaml）。
+    assert out["stream_idle_timeout"] == 120
+    assert source["stream_first_chunk_timeout"] == legacy_value
+
+
+@pytest.mark.parametrize("custom_value", [90, 240, 299.5, 600, "600"])
+def test_apply_stream_timeout_defaults_keeps_non_legacy_first_chunk(custom_value):
+    out = apply_stream_timeout_defaults({"stream_first_chunk_timeout": custom_value})
+    assert out["stream_first_chunk_timeout"] == custom_value
+
+
+@pytest.mark.parametrize("odd_value", [True, "abc", [300]])
+def test_apply_stream_timeout_defaults_ignores_non_numeric_first_chunk(odd_value):
+    out = apply_stream_timeout_defaults({"stream_first_chunk_timeout": odd_value})
+    assert out["stream_first_chunk_timeout"] == odd_value
+
+
+def test_single_agent_legacy_entry_first_chunk_beats_relay_watchdog():
+    """复现 issue15：老安装条目 first_chunk=300/idle=120，单 Agent 装配后首包须 < 300s。"""
+    from jiuwenswarm.server.runtime.agent_adapter.deep.model_factory import (
+        _build_model_from_entry,
+    )
+
+    mcc = {
+        "model_name": "deepseek-v4.1-flash-1017",
+        "api_base": "https://maas.example/v2",
+        "api_key": "k1",
+        "client_provider": "OpenAI",
+        "timeout": 360,
+        "stream_first_chunk_timeout": 300,
+        "stream_idle_timeout": 120,
+    }
+    model = _build_model_from_entry(mcc, {})
+    assert (
+        model.model_client_config.stream_first_chunk_timeout
+        == DEFAULT_STREAM_FIRST_CHUNK_TIMEOUT_SECONDS
+    )
+    assert model.model_client_config.stream_idle_timeout == 120
+    assert mcc["stream_first_chunk_timeout"] == 300
 
 
 def test_team_inline_model_dict_without_ref_applies_stream_timeout_defaults():
