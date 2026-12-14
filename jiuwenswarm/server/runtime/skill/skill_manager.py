@@ -183,10 +183,6 @@ _SKILL_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 _SKILL_ZIP_MAX_FILE_COUNT = 5000
 _SKILL_ZIP_MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024
 
-# Short TTL for the skills.list result cache. TUI interrupt/send bursts issue many
-# skills.list calls at once (20 observed), so the cache both merges concurrent
-# requests and avoids a full directory scan on every listing.
-_SKILLS_LIST_CACHE_TTL = 5.0
 _SKILL_ZIP_MAX_PATH_DEPTH = 20
 
 
@@ -1735,10 +1731,9 @@ class SkillManager:
         self._service_id = str(service_id or "").strip() or None
         self._agent_id = str(agent_id or "").strip() or None
         self._source_registry = SourceRegistry()
-        # (monotonic_ts, skills, is_enterprise, language) short TTL cache; see
-        # _collect_listed_skills.
-        self._skills_list_cache: tuple[float, list[dict], bool, str] | None = None
-        # Single-flight guard so concurrent listings trigger one disk scan.
+        # Single-flight guard: the 20 skills.list calls a TUI burst produces
+        # must not each walk the skills tree. The scan result is not cached
+        # beyond that, so a change on disk is visible on the next listing.
         self._skills_list_lock: asyncio.Lock | None = None
         began = time.monotonic()
         from jiuwenswarm.agents.harness.team.bootstrap import TeamStoragePreparation
@@ -1870,41 +1865,16 @@ class SkillManager:
         # observed). _scan_local/builtin/marketplace_skills are synchronous
         # directory scans, so running them on the event loop blocks it for
         # ~500ms each and stacks requests behind the stream. Scans therefore run
-        # in worker threads, a short TTL cache merges repeats, a single-flight
-        # lock prevents N concurrent callers from each scanning, and every state
-        # write (install/toggle/reload) invalidates the cache.
-        #
-        # Language must be resolved before the cache check: the upstream contract
-        # reads config exactly once per skills.list (read_config.call_count == 1)
-        # and a preferred_language change must show up on the next listing, so
-        # language is part of the cache key.
+        # in worker threads, and a single-flight lock lets the first caller scan
+        # while the rest wait and share its result. Results are not cached past
+        # that: a skill added, removed or edited on disk must show up on the next
+        # listing without waiting for a TTL to expire.
         language = _knowledge_skill_language()
         enterprise = is_enterprise()
 
-        def _cache_hit() -> list[dict] | None:
-            cached = self._skills_list_cache
-            if (
-                cached is not None
-                and cached[2] == enterprise
-                and cached[3] == language
-                and (time.monotonic() - cached[0]) < _SKILLS_LIST_CACHE_TTL
-            ):
-                return [dict(skill) for skill in cached[1]]
-            return None
-
-        if not refresh_marketplaces:
-            hit = _cache_hit()
-            if hit is not None:
-                return hit
-
-        # Single-flight: the first caller scans, the rest wait and take its result.
         if self._skills_list_lock is None:
             self._skills_list_lock = asyncio.Lock()
         async with self._skills_list_lock:
-            if not refresh_marketplaces:
-                hit = _cache_hit()
-                if hit is not None:
-                    return hit
             await asyncio.to_thread(self._register_unmanaged_local_skills)
 
             def _scan_all() -> list[dict]:
@@ -1922,10 +1892,6 @@ class SkillManager:
                 return local + builtin + marketplace
 
             skills = await asyncio.to_thread(_scan_all)
-            # The key carries edition + language: enterprise and open-source
-            # candidate sets differ, and a language change must not reuse the
-            # previous language's list (otherwise the UI lags one TTL window).
-            self._skills_list_cache = (time.monotonic(), skills, enterprise, language)
             return [dict(skill) for skill in skills]
 
     async def handle_skills_installed(self, params: dict) -> dict:
@@ -10874,9 +10840,6 @@ class SkillManager:
         """
         if not getattr(self, "_persist_skills_state", True):
             return
-        # Every state write may change the listed skills (install/toggle/remove),
-        # so drop the skills.list cache here, not only in reload_state().
-        self._skills_list_cache = None
         tmp: Path | None = None
         try:
             with _get_local_state_lock(self._state_file):
@@ -11237,8 +11200,6 @@ class SkillManager:
         """
         with _get_local_state_lock(self._state_file):
             self._state = self._load_state()
-        # 状态重载意味着可能有安装/禁用等写操作，skills.list 缓存随之失效。
-        self._skills_list_cache = None
 
     def skillpack_inventory_snapshot(self, *, lock_timeout: float = 0) -> dict[str, Any]:
         """Return current typed inventory for confirmed SkillPack routing."""
