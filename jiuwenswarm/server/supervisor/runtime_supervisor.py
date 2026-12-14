@@ -106,6 +106,13 @@ _CANCEL_PENDING_BYTES = 1024 * 1024
 _WORKER_STALL_WARN = 30.0
 _WORKER_STALL_RESTART = 180.0
 _INFLIGHT_RECOVERY_TIMEOUT = 90.0
+# A Runtime load that wedges silently keeps the transport and business loop
+# healthy: heartbeats flow, refusals answer instantly, and FAILED is never
+# reported — so neither the stall watchdog nor a failure frame can see it.
+# Give the cold start a generous budget: warn while it overruns, then replace
+# the Worker through the same unhealthy-session path as a loop stall.
+_WORKER_STARTUP_READY_WARN = 240.0
+_WORKER_STARTUP_READY_RESTART = 600.0
 
 
 def _bounded_stall_context(value: object) -> dict[str, Any]:
@@ -277,6 +284,8 @@ class RuntimeSupervisor:
         self._worker_stall_context: dict[str, Any] = {}
         self._worker_reports_beat = False
         self._stall_warned_at = 0.0
+        self._startup_ready_started: float | None = None
+        self._startup_warned_at = 0.0
         self._forward_queue: _ForwardQueue | None = None
         self._forward_started = 0.0
         self._forward_request_id = ""
@@ -1522,6 +1531,10 @@ class RuntimeSupervisor:
                 level="event",
                 attributes=self._worker_attrs(),
             )
+        # Arm the startup-readiness budget before the per-generation watchdog
+        # starts ticking; AGENT_READY disarms it via _worker_reached_ready.
+        self._startup_ready_started = time.monotonic()
+        self._startup_warned_at = 0.0
         self._start_side_tasks()
         if self._worker_instance is not None:
             await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
@@ -2311,6 +2324,10 @@ class RuntimeSupervisor:
         elif state == ReadinessState.FAILED.value:
             self._fatal = True
             self._fatal_reason = reason or "runtime worker failed"
+            # An explicit FAILED answers the startup budget: the Worker stays
+            # alive waiting for a reload-driven recovery, so the wedge
+            # watchdog must not retire it for never becoming ready.
+            self._startup_ready_started = None
             self._registry.mark_ready("primary", ready=False)
             self._readiness.mark_failed(self._fatal_reason)
             key = (
@@ -2787,6 +2804,8 @@ class RuntimeSupervisor:
                 self._unhealthy_reason = reason
                 await conn.close()
                 return
+            if await self._classify_startup_wedge(now):
+                return
             if self._worker_last_beat and await self._classify_worker_stall(now):
                 return
             continue
@@ -2838,6 +2857,54 @@ class RuntimeSupervisor:
             )
             self._log_diagnostics("worker loop unresponsive")
         return False
+
+    async def _classify_startup_wedge(self, now: float) -> bool:
+        """Replace a Worker whose Runtime load never reaches readiness.
+
+        A wedged load keeps the transport and business loop healthy: heartbeats
+        flow and refusals answer instantly, so neither the stall watchdog nor a
+        FAILED frame can observe it. Only AGENT_READY staying absent past the
+        cold-start budget reveals it. Returns True when the session was
+        terminated and the Worker is being replaced, so the caller stops
+        checking this generation.
+        """
+        started = self._startup_ready_started
+        if started is None or self._worker_reached_ready or self._fatal:
+            return False
+        age = now - started
+        if age < _WORKER_STARTUP_READY_WARN:
+            return False
+        if age < _WORKER_STARTUP_READY_RESTART:
+            if now - self._startup_warned_at >= _WATCHDOG_INTERVAL * 2:
+                self._startup_warned_at = now
+                logger.warning(
+                    "[Supervisor] runtime worker startup not ready %.0fs after bring-up "
+                    "(still warming, replacing at %.0fs); pid=%s",
+                    age, _WORKER_STARTUP_READY_RESTART, self._worker_pid,
+                )
+                self._log_diagnostics("worker startup slow")
+            return False
+        logger.warning(
+            "[Supervisor] runtime worker startup not ready after %.0fs; replacing "
+            "generation=%s pid=%s",
+            age, self._generation, self._worker_pid,
+        )
+        if self._claim_terminal("worker.unresponsive"):
+            attrs = self._worker_attrs(launch=self._current_launch)
+            attrs["runtime.startup_seconds"] = round(age, 1)
+            self._trace_span(
+                "worker.unresponsive",
+                level="terminal",
+                attributes=attrs,
+                outcome="error",
+                reason_code="startup_not_ready",
+            )
+        self._log_diagnostics("worker startup not ready")
+        self._unhealthy_reason = "runtime worker startup not ready"
+        conn = self._conn
+        if conn is not None:
+            await conn.close()
+        return True
 
     async def _watch_early_exit(self, process: WorkerProcess) -> None:
         """Report an exit that happens between spawn and HELLO.
