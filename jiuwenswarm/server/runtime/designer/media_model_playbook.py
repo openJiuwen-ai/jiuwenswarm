@@ -91,7 +91,7 @@ Use for character specs and scene specs / images.
     storyboard on_screen cast with cast_actions. Author a detailed SCENE SPECS (objects,
   lighting, crowd, hierarchical views: front/left/right/side/top/bottom).
 - Later clips in same setting_id: ALSO compose_from_character_specs from character specs, but reuse the
-  SCENE PROMPT HANDOFF / scene specs so architecture stays deterministic. Change only view +
+  approved room plate and scene specs so architecture stays deterministic. Change only view +
   on_screen/doing. Never edit a prior clip image as the primary ref.
 - Multi-ref prompting: name each slot ("Image 1 is Pastor… Image 2 is Young Man…").
   State placements (screen-left/right), gaze targets, and what must NOT change.
@@ -102,12 +102,12 @@ Use for character specs and scene specs / images.
 WAN3_VIDEO_PLAYBOOK = """
 ## Configured video model (call_video_model) — PRIMARY film path
 Every clip: R2V from the scene specs + on-screen character specs.
-Same-setting later clips keep prior continuity in agent context (not last-frame pixels).
+Every shot reads its own opening, timed beats, and closing state from the storyboard.
 Do not attach the peopled master as last environment (clones / people who left).
 Prompt formula: Character + Action + Lines + Scene.
   Name character1… in attach order; speech_line exact or silent.
 Always lead with positive story-form binding (no LOCK banners on the tool body):
-  SAME-SCENE GATE: agree with THIS storyboard row; continue from previous clip;
+  SAME-SCENE GATE: follow THIS storyboard row and its opening state;
   do not repeat finished actions unless this row / user prompt asks to repeat
 Keep clips short (~5s); one primary camera move; obey VIDEO PROMPT LIMIT from the
 configured VIDEO_GEN backend.
@@ -133,8 +133,7 @@ Node labels should read like: character: [Name]; scene [n]: clip [n]; scene [n]:
 SUPERVISOR_CORRECTION_HINTS = """
 When correcting leaf agents / drafting node prompts:
 - Character specs = identity only. Every clip composes cast INTO the locked scene specs
-  (style_lock + setting text + hierarchical views). Same-setting later clips: reuse master
-  scene prompt handoff — do not edit prior clip images as the primary ref.
+  (style_lock + setting text + hierarchical views). Same-setting later clips: read the same room plate and the assigned storyboard row.
 - Clip: DETAILED Wan R2V prompt with the brief/storyboard STYLE LOCK + CONTACT lock
   + set/orientation + cast/prop locks (not STYLE HOLD alone).
 - NON-NEGOTIABLE film-wide locks on EVERY clip: style_lock, spatial_lock,
@@ -149,7 +148,7 @@ Director one-pass corrections (locks bind ALL agents — leaf rewrites cannot dr
 - Reject / rewrite shots that all share the same facing or that omit placement/motion/speech/objects.
 - Require camera_rig + screen_positions + speech_line; stamp setting_id + clip_strategy.
 - BEFORE media calls: gate every clip prompt for style_lock, spatial_lock,
-  costume/identity, occupancy, and prior continuity; re-inject missing locks.
+  costume/identity, occupancy, and storyboard continuity; re-inject missing locks.
 - Graph = brief→storyboard→character specs→scene specs→R2V clips→compose.
 - Prune only true orphans; every kept node must reach compose.
 """.strip()
@@ -434,9 +433,14 @@ def synchronize_graph_style_from_brief(
         if isinstance(meta.get("style_lock"), dict)
         else {}
     )
-    user_style = default_style_lock(
-        str(graph.get("description") or meta.get("user_prompt") or "")
-    )
+    original = str(graph.get("description") or meta.get("user_prompt") or "")
+    messages = (analysis.get("source_requirements") or {}).get("messages") or []
+    intent = str(meta.get("approved_brief") or original) if len(messages) > 1 else original
+    user_style = default_style_lock(original)
+    for message in messages[1:]:
+        edited_style = default_style_lock(message)
+        if not is_default_style_look(edited_style.get("look")):
+            user_style = edited_style
     # Never let a later authored artifact contradict an explicit user medium.
     # For prompts without a recognized style cue, Brief/Storyboard remains the
     # authority and may carry a richer Director inference.
@@ -452,10 +456,7 @@ def synchronize_graph_style_from_brief(
             build_production_specs,
         )
 
-        bible = build_production_specs(
-            analysis,
-            user_prompt=str(graph.get("description") or meta.get("user_prompt") or ""),
-        )
+        bible = build_production_specs(analysis, user_prompt=intent)
         analysis["production_specs"] = bible
         meta["production_specs"] = bible
     except Exception:  # noqa: BLE001

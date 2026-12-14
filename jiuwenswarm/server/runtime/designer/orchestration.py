@@ -223,9 +223,7 @@ def _spatial_continuity_patch(graph: DesignerExecutionGraph) -> list[str]:
             continue
         action = str(shot.get("action") or shot.get("clip_prompt") or "")
         carried = shot.get("continuity_lock") if isinstance(shot.get("continuity_lock"), dict) else {}
-        lock = merge_lock_with_previous(
-            _infer_continuity_lock(action), shot_locks.get(idx - 1)
-        )
+        lock = {**_infer_continuity_lock(action), **carried}
         for key in ("brief", "story"):
             value = str(carried.get(key) or "").strip()
             if value:
@@ -731,14 +729,7 @@ def assign_audio_node_agents(graph: DesignerExecutionGraph) -> dict[str, Any]:
                     clip_embedded=True,
                 )
                 n["config"] = cfg
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                    chain_prior_speech_across_clips,
-                )
 
-                chain_prior_speech_across_clips(graph)
-            except Exception:  # noqa: BLE001
-                logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
             prune_non_contributing_nodes(graph)
         embedded_assigned = ["clip_embedded"]
         for node in graph.get("nodes") or []:
@@ -1538,7 +1529,7 @@ class Director:
         shots = list(analysis.get("clips") or [])
         user_prompt = str(graph.get("description") or "")
         # Keep the enriched timed shot and speech sections available to storyboard authoring.
-        approved_brief = str(meta.get("approved_brief") or "")[:12000]
+        approved_brief = str(meta.get("approved_brief") or "")
         source = ""
         notes = "Director LLM authored storyboard."
         try:
@@ -1581,11 +1572,11 @@ class Director:
                 "First shot of each setting: "
                 "clip_strategy=compose_from_character_specs — composer places ONLY "
                 "on_screen cast with cast_actions (who is doing what). "
-                "Later same setting: edit_prior_image (architecture locked); "
+                "Every shot uses its own storyboard row, the shared room plate and required character sheets; "
                 "storyboard updates on_screen / offscreen / cast_actions. "
                 "offscreen = in this scene but not in frame; never draw them. "
                 "Cast absent from a setting must not appear there. "
-                "NO scene specs. Crowd/extras persist across same-setting shots "
+                "Use the approved scene specs. Crowd/extras persist across same-setting shots "
                 "unless they exit. Each shot needs timeline, camera, action, "
                 "on_screen, offscreen, cast_actions, featured_cast_ids, setting_id, "
                 "crowd_spec {present,density,placement} decided from the shot's meaning "
@@ -1598,7 +1589,12 @@ class Director:
                 "in the action prose is lost downstream), "
                 "speech_by_character (map character_id→exact spoken line for this shot; "
                 "empty {} only when nobody speaks in this window), speech_line (joined fallback). "
-                "Same setting_id: next shot start_state MUST match prior end_state. "
+                "Write each row as an independently filmable assignment consistent with the approved brief and original request. "
+                "For each timed change supply state_beats in chronological order with time, action, optional "
+                "prop_owners (prop ID to current owner ID), visible_parts (character ID to visible part), "
+                "and final pose. Record prop_owners at opening and closing. Use story_thread to separate "
+                "flashbacks or parallel action. Anchor actors to room landmarks, then describe screen positions "
+                "for THIS camera, including crosses, reverse angles and entrances. Distinguish sound cues from speech. "
                 "Exactly one shot has emotion=climax. Each shot includes irreversible "
                 "(what is newly true at the last frame) and cast_states "
                 "{id:{wardrobe,emotion,presence}}. Face stays the character sheet; "
@@ -1615,7 +1611,8 @@ class Director:
                 '"clothing_parts":{"top":"...","bottom":"...","outerwear":"","footwear":"...",'
                 '"accessories":"","outfit":""}}],'
                 '"clips":[{"clip_index":1,"timeline":"<copy this shot timeline from the approved brief>",'
-                '"camera":"...",'
+                '"camera":"...","story_thread":"main","state_beats":[{"time":"2s","action":"...",'
+                '"prop_owners":{},"visible_parts":{},"pose":"..."}],'
                 '"action":"...","on_screen":["char_1"],"offscreen":["char_2"],'
                 '"featured_cast_ids":["char_1"],"cast_actions":{"char_1":"..."},'
                 '"ensemble_cast_ids":["char_1","char_2"],"setting_id":"set_1",'
@@ -1856,14 +1853,7 @@ class Director:
                 break
 
         # Chain prior speech across consecutive shots so N+1 does not restate N.
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                chain_prior_speech_across_clips,
-            )
 
-            chain_prior_speech_across_clips(graph)
-        except Exception:  # noqa: BLE001
-            logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
 
         meta["approved_storyboard"] = sb_md
         graph["metadata"] = meta
@@ -1908,7 +1898,7 @@ class Director:
         shots = [s for s in (analysis.get("clips") or []) if isinstance(s, dict)]
         characters = list(analysis.get("characters") or [])
         user_prompt = str(graph.get("description") or meta.get("user_prompt") or "")
-        approved_brief = str(meta.get("approved_brief") or "")[:12000]
+        approved_brief = str(meta.get("approved_brief") or "")
         approved_sb = str(meta.get("approved_storyboard") or "")[:16000]
         source = "storyboard"
         notes = ""
@@ -1948,7 +1938,7 @@ class Director:
                 "Honor explicit N-shot / N分镜 as a HARD ceiling. "
                 "First clip of each setting: compose_from_character_specs with on_screen + "
                 "cast_actions (composer decides who appears and what they are doing). "
-                "Later same setting: edit_prior_image (architecture locked). "
+                "Every shot uses its own storyboard row and the shared room plate. "
                 "offscreen stay out of frame. "
                 "Generate environment-only scene specs for each declared place. "
                 "Each shot: clip_index, timeline, camera, action, on_screen, offscreen, "
@@ -2247,10 +2237,10 @@ class Director:
         graph: DesignerExecutionGraph,
         node: DesignerGraphNode,
     ) -> dict[str, Any]:
-        """Gate every clip media prompt against locks + prior handoff / already_done."""
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
-            collect_prior_clip_prompts,
-        )
+        """Check each media prompt against its own storyboard and production inputs."""
+        from jiuwenswarm.common.schema.designer_graph import isolate_storyboard_clips
+
+        isolate_storyboard_clips(graph)
         from jiuwenswarm.server.runtime.designer.pipeline.character_consistency import (
             architecture_clause_from_bible,
             strip_prior_prompt_pastes,
@@ -2284,11 +2274,6 @@ class Director:
             meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
             spatial = meta.get("spatial_lock") if isinstance(meta.get("spatial_lock"), dict) else {}
         character_spec_ids = _str_ids(identity.get("character_node_ids") or cfg.get("character_node_ids") or [])
-        prior_clip_id = str(
-            cfg.get("prior_clip_node_id") or identity.get("prior_clip_node_id") or ""
-        ).strip()
-
-
         if costume_lock and "Costume lock" not in prompt and "costume lock" not in prompt.lower():
             prompt = prompt + f"\nCostume lock (must keep): {costume_lock}"
             notes.append("inject_costume_lock")
@@ -2342,54 +2327,6 @@ class Director:
                     "no two share the same face."
                 )
                 notes.append("inject_group_plate_variation")
-                changed = True
-
-        # Prior clip: short consistency note only (never paste full prior generate.prompt).
-        prior_clip_action = str(cfg.get("previous_clip_action") or "").strip()
-        prior_prompt = str(cfg.get("previous_clip_prompt") or "").strip()
-        if not prior_clip_action and clip_index > 1:
-            prev_id = prior_clip_id or f"n_clip_{clip_index - 1}"
-            for n in graph.get("nodes") or []:
-                if str(n.get("id") or "") != prev_id:
-                    continue
-                pcfg = n.get("config") if isinstance(n.get("config"), dict) else {}
-                prior_clip_action = str(
-                    pcfg.get("clip_action")
-                    or pcfg.get("character_action")
-                    or ""
-                ).strip()
-                prior_prompt = str(
-                    pcfg.get("last_approved_prompt")
-                    or (pcfg.get("generate") or {}).get("prompt")
-                    or ""
-                ).strip()
-                if prior_clip_action or prior_prompt:
-                    if prior_clip_action:
-                        cfg["previous_clip_action"] = prior_clip_action
-                    # Readiness marker only; the gate note carries the prior beat.
-                    if prior_prompt and not str(cfg.get("previous_clip_prompt") or "").strip():
-                        cfg["previous_clip_prompt"] = prior_prompt
-                    cfg["previous_clip_node_id"] = prev_id
-                    notes.append("pull_prior_clip_action")
-                    changed = True
-                break
-        has_prior = prior_clip_action or prior_prompt
-        prior_noted = "PREVIOUS CLIP HAD" in prompt or "PRIOR CLIP PROMPT" in prompt
-        if has_prior and not prior_noted:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
-                clip_continuity_note,
-            )
-
-            prior_note = clip_continuity_note(
-                clip_index=clip_index,
-                this_action=str(cfg.get("clip_action") or cfg.get("character_action") or ""),
-                this_camera=str(cfg.get("camera") or ""),
-                prior_action=prior_clip_action or prior_prompt,
-                prior_clip_index=clip_index - 1 if clip_index > 1 else None,
-            )
-            if prior_note:
-                prompt = prompt + "\n\n" + prior_note
-                notes.append("inject_prior_clip_note")
                 changed = True
 
         already_done = [str(x) for x in (cfg.get("already_done") or []) if str(x)]
@@ -2515,8 +2452,7 @@ class Director:
                 cfg["crowd_lock"] = crowd
                 cfg = stamp_continuity_story_fields(
                     cfg,
-                    events=list(cfg.get("previous_clip_finished_events") or []),
-                    prior_text=str(cfg.get("previous_clip_wan_prompt") or ""),
+                    events=[],
                 )
                 if not isinstance(cfg.get("crowd_state"), dict):
                     cfg["crowd_state"] = infer_crowd_state(cfg, events=[])
@@ -2651,28 +2587,6 @@ class Director:
                 )
                 notes.append("enforce_setting_lock_shot")
                 changed = True
-            # Storyboard start/end owns consistency — do not pull prior Wan into cfg.
-            if isinstance(cfg.get("start_state"), dict) and cfg.get("start_state"):
-                cfg.pop("continuity_clip_node_id", None)
-            else:
-                cont_shot = str(cfg.get("continuity_clip_node_id") or cfg.get("previous_clip_node_id") or "").strip()
-                if cont_shot:
-                    try:
-                        from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-                            ensure_prior_clip_story_on_cfg,
-                        )
-
-                        cfg = ensure_prior_clip_story_on_cfg(cfg, graph if isinstance(graph, dict) else {})
-                    except Exception:  # noqa: BLE001
-                        pass
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                    scrub_restated_speech,
-                )
-
-                cfg = scrub_restated_speech(cfg, graph)
-            except Exception:  # noqa: BLE001
-                pass
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.wan_r2v_best_practices import (
                     contact_anti_penetration_clause,
@@ -2684,46 +2598,6 @@ class Director:
                     changed = True
             except Exception:  # noqa: BLE001
                 pass
-            # Character consistency / costume remain available to the leaf agent.
-            prior_shots = collect_prior_clip_prompts(graph, clip_index=clip_index)
-            if not prior_shots and str(cfg.get("previous_clip_action") or "").strip():
-                prior_shots = [
-                    {
-                        "node_id": str(cfg.get("previous_clip_node_id") or ""),
-                        "clip_index": int(
-                            cfg.get("previous_clip_clip_index") or max(1, clip_index - 1)
-                        ),
-                        "clip_action": str(cfg.get("previous_clip_action") or ""),
-                        "speech_line": str(cfg.get("previous_clip_speech") or ""),
-                    }
-                ]
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-                    merge_storyboard_consistency,
-                )
-
-                cfg, cont_notes = merge_storyboard_consistency(
-                    cfg,
-                    graph=graph if isinstance(graph, dict) else {},
-                )
-                for n in cont_notes:
-                    if n and n not in notes:
-                        notes.append(n)
-                        changed = True
-            except Exception:  # noqa: BLE001
-                pass
-            # Keep prior_shots available for debug / regenerate packets only.
-            if prior_shots:
-                cfg["prior_storyboard_shots"] = [
-                    {
-                        "clip_index": p.get("clip_index"),
-                        "clip_action": p.get("clip_action"),
-                        "speech_line": p.get("speech_line"),
-                        "camera": p.get("camera"),
-                    }
-                    for p in prior_shots
-                    if isinstance(p, dict)
-                ][-6:]
             if "CONSISTENCY STATE" not in prompt:
                 try:
                     from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
@@ -2824,21 +2698,6 @@ class Director:
                     or meta.get("prefer_wan3_clip_audio")
                 ),
             )
-            # stamp_audio re-copies storyboard speech — re-enforce uniqueness after.
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-                    enforce_speech_uniqueness,
-                )
-
-                cfg, speech_notes = enforce_speech_uniqueness(
-                    cfg, graph=graph if isinstance(graph, dict) else {}
-                )
-                for n in speech_notes:
-                    if n and n not in notes:
-                        notes.append(n)
-                        changed = True
-            except Exception:  # noqa: BLE001
-                pass
 
         # Soft anti-repeat for images only. Shot video calls stay positive — director
         # omits exited cast instead of appending forbid lines.
@@ -3003,7 +2862,6 @@ class Director:
             "spatial_lock": bool(spatial),
             "style_lock": bool(style),
             "character_spec_ids": character_spec_ids,
-            "prior_clip_node_id": prior_clip_id or None,
             "language_lock": cfg.get("language_lock") or meta.get("language_lock"),
             "speech_lock": bool(cfg.get("speech_line") or cfg.get("speech_by_character")),
             "bgm_lock": False if role == "clip" else bool(meta.get("bgm_lock")),
@@ -3397,7 +3255,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
-                        "brief": brief[:12000],
+                        "brief": brief,
                         "characters": characters,
                         "clips": analysis.get("clips"),
                     },
@@ -3411,7 +3269,7 @@ class Director:
                 parsed = {"notes": "Brief review reply was not valid JSON; kept the authored brief."}
             patched_md = str(parsed.get("patched_brief_markdown") or "").strip()
             if patched_md and len(patched_md) > 80:
-                brief = patched_md[:12000]
+                brief = patched_md
                 patched.append("llm_brief")
                 ack["source"] = "llm"
             ack["notes"] = str(parsed.get("notes") or ack["notes"])[:1000]
@@ -3554,7 +3412,9 @@ class Director:
                 "movement — not neutral shouting; enrich thin staging in shot_fixes instead "
                 "of leaving it to chance. Check shot continuity: "
                 "each shot's action stages its own opening state (who is where, what is "
-                "already true) instead of depending on a transition no earlier shot showed. "
+                "already true). When changing an action, return state_beats, start_state and end_state "
+                "for the revised action. Include final pose, prop_owners and timed visible_parts. "
+                "When changing a view, return blocking for the new camera. "
                 + "Respond JSON only: "
                 '{"ok":true,"shot_fixes":[{"clip_index":1,"action":"...","camera":"...",'
                 '"timeline":"<copy this shot timeline from the approved brief>",'
@@ -3572,7 +3432,7 @@ class Director:
                     {
                         "user_prompt": user_prompt,
                         "source_requirements": (analysis.get("source_requirements") or {}).get("facts", []),
-                        "approved_brief": str(meta.get("approved_brief") or "")[:12000],
+                        "approved_brief": str(meta.get("approved_brief") or ""),
                         "approved_storyboard": str(
                             meta.get("approved_storyboard") or ""
                         )[:16000],
@@ -3599,6 +3459,17 @@ class Director:
                 for shot in shots:
                     if int(shot.get("clip_index") or 0) != idx:
                         continue
+                    if fix.get("action") and shot.get("action") != fix["action"]:
+                        for key in ("state_beats", "start_state", "end_state", "opening_prop_owners",
+                                    "closing_prop_owners", "irreversible", "cast_actions"):
+                            shot.pop(key, None)
+                    if fix.get("camera") and shot.get("camera") != fix["camera"]:
+                        for key in ("blocking", "seat_anchors", "screen_axis", "screen_positions"):
+                            shot.pop(key, None)
+                    for key, kind in (("state_beats", list), ("start_state", dict), ("end_state", dict),
+                                      ("cast_actions", dict), ("blocking", dict)):
+                        if isinstance(fix.get(key), kind):
+                            shot[key] = fix[key]
                     for key in ("action", "camera", "timeline", "clip_prompt", "speech_line"):
                         if fix.get(key):
                             shot[key] = str(fix[key])[:600]
@@ -3713,14 +3584,7 @@ class Director:
                             )
                         node["config"] = cfg
                         break
-                try:
-                    from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-                        chain_prior_speech_across_clips,
-                    )
 
-                    chain_prior_speech_across_clips(graph)
-                except Exception:  # noqa: BLE001
-                    logger.debug("chain_prior_speech_across_clips failed", exc_info=True)
             except Exception:  # noqa: BLE001
                 logger.info("Director storyboard patch of leaf configs failed", exc_info=True)
 
@@ -4431,7 +4295,6 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
                 "cast_names": [id_to_name.get(cid, cid) for cid in ref_cids],
                 "costume_lock": costume_lock,
                 "scene_node_id": "n_scene",
-                "prior_clip_node_id": cfg.get("prior_clip_node_id"),
                 "clip_strategy": cfg.get("clip_strategy") or "compose_from_character_specs",
             }
             cfg["identity_refs"] = identity_refs
@@ -4468,147 +4331,9 @@ def _is_stale_char_edge(edge: dict[str, Any], *, sources: set[str], target: str)
 
 
 def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> list[str]:
-    """Each clip waits for the character specs it actually shows.
+    from .pipeline.storyboard_inputs import reconcile_storyboard_inputs
 
-    The previous rule wired every character spec into every clip, so an aerial
-    or timelapse shot with no on-screen cast still waited for the slowest
-    character sheet in the film (and carried all of their references). The clip
-    already declares its cast, so gate on that set instead:
-
-    - ``character_node_ids`` wins when the clip declares it;
-    - otherwise ``on_screen`` is mapped through each spec's ``character_ids``;
-    - a clip that explicitly declares no cast takes no character edge at all;
-    - a clip that declares neither keeps the whole-ensemble gate (legacy).
-
-    Stale ``e_char_*`` edges from an earlier pass are pruned so the result is
-    idempotent on re-run.
-    """
-    notes: list[str] = []
-    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
-    by_id = {str(n.get("id") or ""): n for n in nodes if n.get("id")}
-    character_spec_node_ids = [
-        nid
-        for nid, node in by_id.items()
-        if _role_key(node) == "character" and not bool((node.get("config") or {}).get("combined_cast"))
-    ]
-    if not character_spec_node_ids:
-        return notes
-    # character id -> spec node id, for clips that only declare on_screen.
-    spec_by_character_id: dict[str, str] = {}
-    for sid in character_spec_node_ids:
-        cfg = by_id[sid].get("config") or {}
-        for cid in cfg.get("character_ids") or []:
-            token = str(cid or "").strip()
-            if token:
-                spec_by_character_id.setdefault(token, sid)
-    edge_pairs = {
-        (str(e.get("source") or ""), str(e.get("target") or ""))
-        for e in (graph.get("edges") or [])
-        if isinstance(e, dict)
-    }
-    for node in nodes:
-        if _role_key(node) not in {"clip"}:
-            continue
-        fid = str(node.get("id") or "")
-        if not fid:
-            continue
-        cfg = dict(node.get("config") or {})
-        inputs = [str(x) for x in (cfg.get("inputs") or []) if str(x)]
-        declared_nodes = cfg.get("character_node_ids")
-        declared_cast = cfg.get("on_screen")
-        if isinstance(declared_nodes, list) and declared_nodes:
-            gate_ids = [str(x) for x in declared_nodes if str(x) in character_spec_node_ids]
-        elif isinstance(declared_nodes, list) or isinstance(declared_cast, list):
-            # Declared, but nothing on screen: this shot draws no character.
-            gate_ids = []
-            for cid in declared_cast or []:
-                node_id = spec_by_character_id.get(str(cid).strip())
-                if node_id:
-                    gate_ids.append(node_id)
-        else:
-            gate_ids = list(character_spec_node_ids)
-        # A clip names its cast through several fields. Anyone the clip can draw
-        # (including a partially visible face) must keep the spec edge even when
-        # on_screen was written from only one of them. Offscreen/absent cast is
-        # in the scene but not in frame, so they need no identity reference.
-        named: list[str] = list(gate_ids)
-        for key in ("character_ids", "featured_cast_ids", "compose_cast_ids", "identity_ref_ids"):
-            for cid in cfg.get(key) or []:
-                named.append(str(cid))
-        identity_refs = cfg.get("identity_refs")
-        if isinstance(identity_refs, dict):
-            for cid in identity_refs.get("character_ids") or []:
-                named.append(str(cid))
-            for nid in identity_refs.get("character_node_ids") or []:
-                token = str(nid)
-                if token in character_spec_node_ids:
-                    named.append(token)
-        hidden = {
-            str(x)
-            for key in ("offscreen", "off_screen_cast_ids", "exited_ids", "exiting_character_ids")
-            for x in (cfg.get(key) or [])
-        }
-        for token in named:
-            if not token or token in hidden:
-                continue
-            sid = token if token in character_spec_node_ids else spec_by_character_id.get(token)
-            if sid:
-                gate_ids.append(sid)
-        from .pipeline.source_requirements import source_cast_contract
-
-        analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
-        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
-        if selected is not None:
-            gate_ids = [spec_by_character_id[c] for c in selected if c in spec_by_character_id]
-        else:
-            gate_ids.extend(spec_by_character_id[c] for c in sorted(partial) if c in spec_by_character_id)
-        gate_ids = list(dict.fromkeys(gate_ids))
-        gate_set = set(gate_ids)
-        if selected is not None or partial:
-            if selected is not None:
-                inputs = [nid for nid in inputs if nid not in character_spec_node_ids or nid in gate_set]
-                cfg["inputs"] = inputs
-            cfg["character_node_ids"] = gate_ids
-            node["config"] = cfg
-        # Prune character gates this clip no longer needs.
-        stale = {
-            (sid, fid)
-            for sid in character_spec_node_ids
-            if sid not in gate_set and (sid, fid) in edge_pairs
-        }
-        if stale:
-            stale_sources = {s for s, _ in stale}
-            graph["edges"] = [
-                e
-                for e in (graph.get("edges") or [])
-                if not ((selected is not None and (e.get("source"), e.get("target")) in stale)
-                        or _is_stale_char_edge(e, sources=stale_sources, target=fid))
-            ]
-            edge_pairs -= stale
-            inputs = [x for x in inputs if x not in stale_sources]
-            notes.append(f"{fid}: character_spec_gate pruned {len(stale)}")
-        changed = False
-        for sid in gate_ids:
-            if sid not in inputs:
-                inputs.append(sid)
-                changed = True
-            if (sid, fid) not in edge_pairs:
-                graph.setdefault("edges", []).append(
-                    {
-                        "id": f"e_char_{sid}_{fid}",
-                        "source": sid,
-                        "target": fid,
-                        "kind": "data",
-                        "label": "identity_character_spec",
-                    }
-                )
-                edge_pairs.add((sid, fid))
-                notes.append(f"{fid}: character_spec_gate <- {sid}")
-                changed = True
-        if changed or stale:
-            cfg["inputs"] = list(dict.fromkeys(inputs))
-            node["config"] = cfg
-    return notes
+    return reconcile_storyboard_inputs(graph)
 
 
 def _spec_character_ids(graph: DesignerExecutionGraph, node_id: str) -> list[str]:
@@ -4677,21 +4402,12 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         key=lambda n: int((n.get("config") or {}).get("clip_index") or 0),
     )
 
-    prev_frame_by_setting: dict[str, str] = {}
-    scene_master_by_setting: dict[str, str] = {}
     spatial_meta = meta.get("spatial_lock") if isinstance(meta.get("spatial_lock"), dict) else {}
     spatial_by_setting = (
         meta.get("spatial_lock_by_setting")
         if isinstance(meta.get("spatial_lock_by_setting"), dict)
         else {}
     )
-    existing_masters = (
-        meta.get("scene_masters") if isinstance(meta.get("scene_masters"), dict) else {}
-    )
-    for sid, fid in existing_masters.items():
-        if str(sid).strip() and str(fid).strip():
-            scene_master_by_setting[str(sid).strip()] = str(fid).strip()
-
     setting_order: list[str] = []
     for n in frame_nodes:
         sid = str((n.get("config") or {}).get("setting_id") or "set_1").strip() or "set_1"
@@ -4706,7 +4422,7 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         cids = [str(x) for x in (cfg.get("character_ids") or []) if str(x)]
         from .pipeline.source_requirements import source_cast_contract
 
-        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
+        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1), shot_config=cfg)
         sheet_cast = selected if selected is not None else list(dict.fromkeys([*cids, *sorted(partial)]))
         spec_nodes = [spec_by_cid[cid] for cid in sheet_cast if cid in spec_by_cid]
         if (spec_nodes or selected is not None) and list(cfg.get("character_node_ids") or []) != spec_nodes:
@@ -4743,40 +4459,8 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         setting_id = str(cfg.get("setting_id") or "set_1").strip() or "set_1"
         cfg["setting_id"] = setting_id
         strategy = "compose_from_character_specs"
-        is_master = False
-        handoff_from = None
-        if assign_strategy and role in {"clip"}:
-            prior_in_set = prev_frame_by_setting.get(setting_id)
-            if prior_in_set:
-                is_master = False
-                handoff_from = scene_master_by_setting.get(setting_id) or prior_in_set
-                cfg["scene_prompt_handoff_from"] = handoff_from
-                cfg["is_scene_master"] = False
-                cfg["scene_master_node_id"] = handoff_from
-                cfg.pop("prior_clip_node_id", None)
-                inputs = list(cfg.get("inputs") or [])
-                if handoff_from and handoff_from not in inputs:
-                    inputs.append(handoff_from)
-                cfg["inputs"] = inputs
-                notes.append(
-                    f"{node.get('id')}: same-setting compose + prompt handoff from "
-                    f"{handoff_from} ({setting_id})"
-                )
-            else:
-                is_master = True
-                cfg.pop("prior_clip_node_id", None)
-                cfg.pop("scene_prompt_handoff_from", None)
-                cfg["is_scene_master"] = True
-                cfg["scene_master_node_id"] = str(node.get("id") or "")
-                notes.append(
-                    f"{node.get('id')}: SCENE MASTER compose for setting {setting_id}"
-                )
+        if assign_strategy and role == "clip":
             cfg["clip_strategy"] = strategy
-            nid = str(node.get("id") or "")
-            if is_master and nid:
-                scene_master_by_setting[setting_id] = nid
-            if nid:
-                prev_frame_by_setting[setting_id] = nid
 
         specs = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else None
         if not specs and isinstance(scene_locks.get(setting_id), dict):
@@ -4793,11 +4477,6 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         elif not isinstance(cfg.get("spatial_lock"), dict) and spatial_meta:
             cfg["spatial_lock"] = dict(spatial_meta)
 
-        master_frame = str(
-            cfg.get("scene_master_node_id")
-            or scene_master_by_setting.get(setting_id)
-            or ""
-        ).strip() or None
         identity_refs = {
             "character_ids": cids,
             "character_node_ids": list(cfg.get("character_node_ids") or spec_nodes),
@@ -4805,10 +4484,6 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
             "costume_lock": costume_lock,
             "scene_node_id": None,
             "master_scene_node_id": None,
-            "scene_master_node_id": master_frame,
-            "is_scene_master": bool(cfg.get("is_scene_master")),
-            "prior_clip_node_id": None,
-            "scene_prompt_handoff_from": cfg.get("scene_prompt_handoff_from") or handoff_from,
             "clip_strategy": "compose_from_character_specs",
             "setting_id": setting_id,
             "view_key": cfg.get("view_key"),
@@ -4923,9 +4598,10 @@ def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:
         node["config"] = cfg
 
     meta["scene_consistency_mode"] = "scene_specs_plus_clips"
-    meta["scene_masters"] = dict(scene_master_by_setting)
+    meta.pop("scene_masters", None)
     meta["scene_locks"] = dict(scene_locks)
     graph["metadata"] = meta
+    notes.extend(_ensure_all_character_specs_precede_clips(graph))
     return notes
 
 

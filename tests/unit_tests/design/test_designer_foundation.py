@@ -162,6 +162,8 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     assert any(edge["source"] == "n_clip_2" and edge["target"] == "n_compose" for edge in expanded["edges"])
     assert any(edge["source"] == "n_storyboard" and edge["target"] == "n_clip_3" for edge in expanded["edges"])
     clips = [node for node in expanded["nodes"] if node_pipeline(node) == NODE_ROLE_CLIP]
+    assert all(set(n["config"]["inputs"]).isdisjoint(clip_ids) for n in clips)
+    assert not any(e["source"] in clip_ids and e["target"] in clip_ids for e in expanded["edges"])
     compose_layout = compose.get("layout") or {}
     clip_right = max(
         float((node.get("layout") or {}).get("x") or 0)
@@ -170,6 +172,17 @@ def test_expand_shot_nodes_creates_one_clip_per_shot() -> None:
     )
     assert compose_layout["x"] >= clip_right
     _assert_nodes_do_not_overlap(expanded["nodes"])
+
+
+def test_stale_save_cannot_restore_generated_clip_as_motion_input() -> None:
+    bootstrap = make_pipeline_graph(project_id="proj_refs", prompt="three shots")
+    expanded = expand_shot_nodes(bootstrap, 3)
+    expanded["edges"].append({"id": "motion", "source": "n_clip_1", "target": "n_clip_3", "kind": "data"})
+    restored = preserve_expanded_shot_nodes(bootstrap, expanded)
+    incoming = {e["source"] for e in restored["edges"] if e["target"] == "n_clip_3"}
+    assert incoming.isdisjoint({"n_clip_1", "n_clip_2"})
+    assert {"n_storyboard", "n_scene"} <= incoming
+    assert not any(e["source"] == "n_clip_1" and e["target"] == "n_clip_2" for e in restored["edges"])
 
 
 def test_preserve_node_output_refs_keeps_storyboard_uri() -> None:

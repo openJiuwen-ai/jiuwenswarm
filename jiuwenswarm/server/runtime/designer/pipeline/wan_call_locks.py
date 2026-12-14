@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -57,11 +56,13 @@ def apply_image_call_locks(
     text = user_text or str(prompt or "").strip()
     if text and not user_text:
         analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
-        record = analysis.get("source_requirements") or {}
+        from .source_requirements import cast_aliases, sheet_materials, resolved_source_record
+
+        record = resolved_source_record(analysis)
         ids = set(cfg_map.get("character_ids") or [])
         names = {str(ch.get("name") or "").casefold() for ch in analysis.get("characters") or []
                  if isinstance(ch, dict) and ch.get("id") in ids}
-        from .source_requirements import sheet_materials
+        names = cast_aliases(analysis, names)
 
         if names:
             from .clip_story_state import on_screen_ids
@@ -73,7 +74,9 @@ def apply_image_call_locks(
                 text += f"\nThe depicted subject's physical material is {material}. Show it on the subject itself."
         for fact in record.get("facts") or []:
             if (fact.get("property") in {"identity", "wardrobe"} and not fact.get("first_shot")
-                    and not fact.get("last_shot") and fact.get("subject", "").casefold() in names
+                    and not fact.get("last_shot") and names
+                    and (fact.get("subject", "").casefold() in names
+                         or (fact["property"] == "identity" and fact.get("subject", "").casefold() == "cast"))
                     and fact["value"] not in text):
                 text += f"\n{fact['subject']}: {fact['value']}."
     if text:
@@ -127,54 +130,51 @@ def _stamp_sent_prompt(
     cfg["last_approved_prompt"] = text
 
 
-async def prepare_reviewed_video_call(
-    prompt: str, *, cfg: dict[str, Any], graph: dict[str, Any], clip_index: int,
-    slots: list[ReferenceSlot],
-) -> str:
-    """Remove contradictory director prose before binding the literal shot requirements."""
-    from .source_requirements import shot_facts
-    from .video_prompt_practice import active_video_family, resolve_user_origin_prompt
-    from ..orchestration import _model_json_object
+def _reconcile_framing_and_shades(prompt: str, facts: list[dict], analysis: dict) -> str:
+    """Resolve common literal conflicts in authored prose using shot-scoped source facts."""
+    from .source_requirements import _mentions_name, cast_aliases, cast_name_index
 
-    user_edit = resolve_user_origin_prompt(cfg)
-    prompt = apply_wan_call_locks(prompt, cfg=cfg, graph=graph, clip_index=clip_index)
-    # Review the complete draft, including any restored timed beats and dialogue.
-    record = ((graph.get("metadata") or {}).get("script_analysis") or {}).get("source_requirements") or {}
-    from .video_prompt_practice import _partial_names, on_screen_names
+    segments = re.split(r"([,;，；。.!?\n])", prompt)
+    clauses = [f["clause"].casefold() for f in facts if f.get("clause")]
 
-    visible = {n.casefold() for n in on_screen_names(cfg, graph) + _partial_names(cfg, graph)}
-    facts = [f for f in shot_facts(record, clip_index)
-             if (f["property"] in {"action", "visibility", "blocking", "camera", "cast_material"})
-             or (f["property"] == "wardrobe" and f.get("subject", "").casefold() in visible)]
-    if facts and record.get("revision") and not user_edit:
-        # Restrict model output to exact deletions. A reviewer cannot invent
-        # dialogue, costumes or actions, or change a user's explicit toolbar edit.
-        review = await _model_json_object(
-            phase="shot action fidelity",
-            system=("Compare the draft against the shot requirements, including timing, negation, visibility "
-                    "and prop ownership, across languages. Eliminate conflicting hue, material, framing, or camera "
-                    "instructions. Resolve camera size against required visible anatomy: for a doorway close-up "
-                    "that must show a full figure, preserve head-to-toe framing. Keep a required empty opening "
-                    "clear until the entrance beat. For a locked camera preserve background scale and position. "
-                    "Protect the exact specified shade and physical material on the subject. "
-                    "Return JSON with a remove array containing only exact "
-                    "unique passages from the draft that contradict a requirement. Include every contradictory "
-                    "passage. Preserve unrelated clauses, camera, staging, and allowed shot overrides. An empty "
-                    "array means the draft is compatible. Keep the quoted requirements intact."),
-            prompt=json.dumps({"draft": prompt, "requirements": facts}, ensure_ascii=False), max_tokens=2400)
-        removals = review.get("remove") if isinstance(review, dict) else None
-        if not isinstance(removals, list):
-            raise ValueError("Shot action review did not return a usable result.")
-        for passage in removals:
-            if not isinstance(passage, str) or not passage.strip() or prompt.count(passage) != 1:
-                raise ValueError("Shot action review could not locate a unique conflicting passage.")
-            prompt = prompt.replace(passage, "", 1)
-        if any((f["value"] if f["property"] == "wardrobe" else f["clause"]) not in prompt for f in facts):
-            raise ValueError("Shot action review removed a required source instruction.")
-    prompt = append_reference_binding(prompt, slots, cfg=cfg,
-                                      family=active_video_family(cfg.get("discovered_reference_model")))
-    _stamp_sent_prompt(cfg, prompt, user_origin=bool(user_edit), user_edit=user_edit)
-    return prompt
+    def editable(segment: str) -> bool:
+        words = segment.strip().casefold()
+        return bool(words and not any(words in clause or clause in words for clause in clauses)
+                    and not re.search(r"\b(?:not|never|no|avoid|without|instead of)\b|不|避免|禁止", words))
+
+    for fact in facts:
+        clause = fact.get("clause", "")
+        if fact["property"] in {"visibility", "blocking", "camera"} and re.search(
+            r"head.to.toe|entire figure|full.body|soles of both shoes|全身入画", clause, re.I
+        ) and re.search(r"throughout|always|entire shot|始终|全程", clause, re.I):
+            # Preserve quoted user constraints, including any explicit camera changes.
+            if not any(re.search(r"close.up|medium shot|特写|中景", f.get("clause", ""), re.I) for f in facts):
+                for i in range(0, len(segments), 2):
+                    if editable(segments[i]):
+                        segments[i] = re.sub(r"固定(?:机位)?(?:中近景|中景|特写)", "固定全身镜头", segments[i])
+                        segments[i] = re.sub(r"\b(?:fixed|static|locked) (?:medium shot|close[- ]up)\b",
+                                             "fixed full-body shot", segments[i], flags=re.I)
+        if fact["property"] != "wardrobe":
+            continue
+        value = fact.get("value", "")
+        if not re.search(r"canary[- ]yellow|金丝雀黄", value, re.I):
+            continue
+        aliases = cast_aliases(analysis, {fact.get("subject", "").casefold()}) - {""}
+        # A color may belong to another actor in the same list. Change only
+        # clauses naming this actor alone, with the shade attached to a garment.
+        others = set(cast_name_index(analysis)) - aliases
+        for english, chinese in (("sweater", "毛衣"), ("cardigan", "开衫"), ("top", "上衣")):
+            if not re.search(rf"\b{english}\b|{chinese}", value, re.I):
+                continue
+            for i in range(0, len(segments), 2):
+                segment = segments[i]
+                if (not editable(segment) or not any(_mentions_name(segment, n) for n in aliases)
+                        or any(_mentions_name(segment, n) for n in others)):
+                    continue
+                segment = re.sub(rf"(?:芥末黄|淡金黄)(?=色?(?:针织)?{chinese})", "金丝雀黄", segment)
+                segments[i] = re.sub(r"\b(?:mustard(?:[- ]yellow)?|pale golden(?:[- ]yellow)?)"
+                                     rf"(?= (?:knitted |knit )?{english}\b)", "canary-yellow", segment, flags=re.I)
+    return "".join(segments)
 
 
 def apply_wan_call_locks(
@@ -183,6 +183,7 @@ def apply_wan_call_locks(
     cfg: dict[str, Any] | None = None,
     graph: dict[str, Any] | None = None,
     clip_index: int = 0,
+    from_storyboard: bool = False,
     slots: list[ReferenceSlot] | None = None,
 ) -> str:
     """Preserve authored video prose, explicit dialogue, clip audio rule, and image bindings.
@@ -203,7 +204,7 @@ def apply_wan_call_locks(
     )
 
     cfg_map = cfg if isinstance(cfg, dict) else {}
-    user_text = resolve_user_origin_prompt(cfg_map)
+    user_text = "" if from_storyboard else resolve_user_origin_prompt(cfg_map)
     candidate = user_text or prompt
     if not isinstance(candidate, str) or not candidate.strip():
         raise ValueError("Video prompt must be a non-empty string")
@@ -211,10 +212,10 @@ def apply_wan_call_locks(
     candidate = strip_reference_binding(candidate, cfg_map)
     if not user_text:
         candidate = strip_clip_audio_clause(candidate, cfg_map)
-    from .source_requirements import shot_facts
+    from .source_requirements import cast_aliases, shot_facts, resolved_source_record
 
     analysis = ((graph or {}).get("metadata") or {}).get("script_analysis") or {}
-    record = analysis.get("source_requirements") or {}
+    record = resolved_source_record(analysis)
     effective = shot_facts(record, clip_index) if clip_index else []
     cfg_map["continuity_source_revision"] = record.get("revision")
     cfg_map["continuity_requirements"] = effective
@@ -222,7 +223,11 @@ def apply_wan_call_locks(
     if effective and not user_text:
         from .video_prompt_practice import _partial_names, on_screen_names
 
-        visible = {n.casefold() for n in on_screen_names(cfg_map, graph) + _partial_names(cfg_map, graph)}
+        from .source_requirements import source_cast_contract
+
+        _, partial = source_cast_contract(analysis, clip_index, shot_config=cfg_map)
+        pictured = on_screen_names(cfg_map, graph) + _partial_names(cfg_map, graph) + sorted(partial)
+        visible = cast_aliases(analysis, {name.casefold() for name in pictured})
         # The leaf may describe just the first timed beat of a continuous shot.
         # Preserve the entire authored action window before binding any images.
         action = str(cfg_map.get("clip_action") or "").strip()
@@ -230,6 +235,7 @@ def apply_wan_call_locks(
         beats = re.findall(intervals, action, flags=re.I)
         if len(beats) > 1 and action not in prepared and not all(b in prepared for b in beats):
             prepared += "\n" + action
+        prepared = _reconcile_framing_and_shades(prepared, effective, analysis)
         seen = set()
         for fact in effective:
             subject = fact.get("subject", "")
@@ -237,7 +243,8 @@ def apply_wan_call_locks(
                 value = fact["value"]
                 if value not in prepared:
                     prepared += f"\n{subject}: {value}."
-            if fact["property"] in {"action", "visibility", "blocking", "camera", "cast_material"}:
+            if (fact["property"] in {"action", "handoff", "visibility", "partial_visibility", "blocking", "camera", "cast_material"}
+                    or (fact["property"] == "identity" and subject.casefold() in visible | {"cast"})):
                 clause = fact["clause"]
                 if clause not in seen and clause not in prepared:
                     prepared += "\n" + clause

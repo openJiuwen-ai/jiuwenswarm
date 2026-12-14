@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from typing import Any
 
@@ -24,6 +23,9 @@ EXTRACTION_RULE = (
     "whose specified body part alone enters frame. Keep cast material separate from room material. "
     "Use wardrobe_relation for a statement that only explains which earlier garment a change overrides. "
     "Capture the actual new garment as wardrobe, with its exact hue and shot scope. "
+    "Keep film-wide identity and clothing on the original cast entries. For a translated display name, "
+    "include source_name on that character with the original spelling. Keep costume changes on the shot. "
+    "A sleeve, hand or alternate outfit belongs to its character ID. Keep independent nonhuman actors. "
     "Do not infer requirements or use the generated brief as a source."
 )
 REVIEW_RULE = (
@@ -34,18 +36,158 @@ REVIEW_RULE = (
 )
 
 
-def source_record(source: str, proposed: Any) -> dict:
-    facts = []
+def cast_name_index(analysis: dict) -> dict[str, str]:
+    """Resolve only unambiguous cast names; reviewed source spellings survive localization."""
+    candidates: dict[str, set[str]] = {}
+    bindings = (analysis.get("source_requirements") or {}).get("cast_bindings") or {}
+    for ch in analysis.get("characters") or []:
+        if not isinstance(ch, dict) or not ch.get("id"):
+            continue
+        cid = str(ch["id"])
+        for name in [cid, ch.get("name"), *(ch.get("aliases") or []), *bindings.get(cid, [])]:
+            if isinstance(name, str) and name.strip():
+                candidates.setdefault(name.strip().casefold(), set()).add(cid)
+    return {name: next(iter(ids)) for name, ids in candidates.items() if len(ids) == 1}
+
+
+def cast_aliases(analysis: dict, names: set[str]) -> set[str]:
+    index = cast_name_index(analysis)
+    ids = {index[name] for name in names if name in index}
+    return names | {name for name, cid in index.items() if cid in ids}
+
+
+def _mentions_name(text: str, name: str) -> bool:
+    """Latin-script names must be whole names; Chinese labels can adjoin other characters."""
+    if not name:
+        return False
+    left = r"(?<![a-z0-9_])" if name[0].isascii() and name[0].isalnum() else ""
+    right = r"(?![a-z0-9_])" if name[-1].isascii() and name[-1].isalnum() else ""
+    return bool(re.search(left + re.escape(name) + right, text, re.I))
+
+
+def _recover_clause(source: str, value: str) -> str:
+    """Recover a missing citation only when a literal phrase identifies one source sentence."""
+    if not value.strip():
+        return ""
+    sentences = re.findall(r"(?:[^.!?。！？\n]|\.(?=\d))+[.!?。！？]*", source)
+    hits = [s.strip() for s in sentences if value.casefold() in s.casefold()]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def _reference_members(clause: str, supplied: Any, people: dict[str, str]) -> list[str] | None:
+    """Recover a complete list from a card instruction, preserving its source order."""
+    if re.search(r"\b(?:except|excluding|without|also|additional|do not|don't|optional)\b", clause, re.I):
+        return None
+    if re.search(r"\bno (?:character|cast) (?:cards?|sheets?)\b|不使用角色", clause, re.I):
+        return [] if not supplied else None
+    names = list(supplied) if isinstance(supplied, list) else []
+    if any(not isinstance(n, str) or not n.strip() for n in names):
+        return None
+    if re.search(r"\bboth (?:character|cast) (?:cards|sheets)\b", clause, re.I):
+        cast_ids = list(dict.fromkeys(people.values()))
+        if len(cast_ids) == 2:
+            if not names:
+                return cast_ids
+            if len(names) == 2 and {people.get(n.casefold()) for n in names} == set(cast_ids):
+                return names
+        return None
+    explicit_list = re.match(r"(?:use|attach|connect)\s+only\b", clause, re.I) or re.search(
+        r"\b(?:attachment|binding|cast) order\b", clause, re.I
+    )
+    if names and not (explicit_list and people) and all(_mentions_name(clause, n) for n in names):
+        mentioned = {cid for alias, cid in people.items() if _mentions_name(clause, alias)}
+        if mentioned <= {people.get(n.casefold()) for n in names}:
+            return sorted(dict.fromkeys(names), key=lambda n: clause.casefold().find(n.casefold()))
+    # Without structured members, accept only an enumerated list of known actors.
+    match = re.match(r"(?:use|attach|connect)\s+(?:only\s+)?(.+)", clause.strip(), re.I)
+    if not match or not people:
+        return None
+    items = re.split(r"\b(?:attachment|binding|cast) order\s*[:：]?\s*", match[1], flags=re.I)[-1]
+    items = re.sub(r"(?:,\s*followed by|\s+and)\s+(?:the\s+)?(?:(?!\band\b|\bcards?\b)[^,.!?;])+?"
+                   r"\bplate\b.*$", "", items, flags=re.I)
+    members = []
+    for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", items.rstrip(".! "), flags=re.I):
+        name = re.sub(r"(?:['’]s)?(?:\s+(?:character\s+)?(?:card|sheet)s?)?$", "", part.strip(), flags=re.I)
+        if name.casefold() not in people:
+            return None
+        members.append(name)
+    return members or None
+
+
+def _shot_place_clause(source: str, clause: str, value: str, row: dict) -> str:
+    """Use an adjacent explicit shot heading to ground a place named outside its sentence."""
+    shot = row.get("first_shot")
+    if type(shot) is not int or shot < 1 or row.get("last_shot") != shot or source.count(clause) != 1:
+        return ""
+    words = "one two three four five six seven eight nine ten".split()
+    number = rf"(?:{shot}|{words[shot-1]})" if shot <= len(words) else str(shot)
+    paragraph = source[:source.index(clause)].rstrip().split("\n")[-1]
+    if re.fullmatch(rf"Shot\s+{number}\s*[,：:]\s*{re.escape(value)}(?:,\s*[^.!?]+)?[.!?]", paragraph, re.I):
+        return paragraph
+    return ""
+
+
+def _handoff_context(source: str, clause: str, row: dict, people: dict[str, str]) -> str:
+    """Resolve a pronoun only from an adjacent single-actor action in the same paragraph."""
+    giver, recipient = row.get("giver"), row.get("recipient")
+    if not all(isinstance(n, str) and n for n in (giver, recipient)) or giver.casefold() == recipient.casefold():
+        return clause
+    if (_mentions_name(clause, giver) or not re.match(r"(?:she|he|they)\s", clause, re.I)
+            or not re.search(rf"\b(?:to|into)\s+{re.escape(recipient)}(?:['’]s|\b)", clause, re.I)
+            or source.count(clause) != 1 or giver.casefold() not in people):
+        return clause
+    prefix = source[:source.index(clause)]
+    match = re.search(r"([^.!?。！？\n]+[.!?。！？])[ \t]*$", prefix)
+    if match:
+        prior = match[1].strip()
+        named = {cid for name, cid in people.items() if _mentions_name(prior, name)}
+        if named == {people[giver.casefold()]} and re.match(
+            rf"(?:(?:then|only|now)\s+)*{re.escape(giver)}(?:['’]s\s+(?:hand|arm|forearm)\b|\s+\w+)", prior, re.I
+        ):
+            return source[match.start(1):source.index(clause) + len(clause)].lstrip()
+    return clause
+
+
+def source_record(source: str, proposed: Any, *, people: dict[str, str] | None = None,
+                  track_unresolved: bool = False) -> dict:
+    facts, rejected = [], []
     for row in proposed if isinstance(proposed, list) else ():
+        if track_unresolved:
+            rejected.append(row)
         if not isinstance(row, dict):
             continue
         clause, value = row.get("clause"), row.get("value")
+        if not clause and isinstance(value, str):
+            clause = _recover_clause(source, value)
+            if clause and row.get("property") == "wardrobe":
+                subject = str(row.get("subject") or "")
+                segments = [s for s in re.split(r"[,;，；]|\b(?:while|whereas)\b", clause, flags=re.I)
+                            if value.casefold() in s.casefold()]
+                if (subject and not any(_mentions_name(s, subject) for s in segments)) or re.search(
+                    r"\b(?:not|never|without|instead of)\b|不穿|并非", clause, re.I
+                ):
+                    clause = ""
         if not (isinstance(clause, str) and clause and clause in source and isinstance(value, str) and value):
             continue
+        prop = row.get("property")
+        if not isinstance(prop, str) or not prop.strip():
+            continue
+        if prop == "place" and value.casefold() not in clause.casefold():
+            clause = _shot_place_clause(source, clause, value, row)
+            if not clause:
+                continue
+        if prop == "handoff":
+            clause = _handoff_context(source, clause, row, people or {})
+        members = None
+        if prop == "reference_set":
+            members = _reference_members(clause, row.get("members"), people or {})
+            if members is None:
+                continue
+            value = clause
         literal = re.search(re.escape(value), clause, re.I)
         if literal:
             value = literal.group()
-        elif row.get("property") == "visibility" and (
+        elif prop in {"visibility", "blocking", "audio"} and (
             set(re.findall(r"\w+", value.casefold())) <= set(re.findall(r"\w+", clause.casefold()))
         ):
             # Use the complete original instruction, including negations and word order.
@@ -59,35 +201,92 @@ def source_record(source: str, proposed: Any) -> dict:
             continue
         fact = {k: row[k] for k in ("property", "subject", "value", "clause", "giver", "recipient", "garment_slot", "replaces_slot")
                 if isinstance(row.get(k), str)}
-        fact["value"] = value
-        if fact.get("property") == "reference_set":
-            members = row.get("members")
-            if not isinstance(members, list) or not all(
-                isinstance(name, str) and name.strip() and name.casefold() in clause.casefold() for name in members
-            ):
-                continue
-            if not members and not re.search(r"\bno (?:character|cast) (?:cards?|sheets?)\b|不使用角色", clause, re.I):
-                continue
-            fact["members"] = list(dict.fromkeys(members))
+        fact.update(value=value, clause=clause)
+        if members is not None:
+            fact["members"] = members
         if not fact.get("property"):
             continue
         if fact.get("giver") and fact.get("recipient"):
             # An exact citation alone would also fit a reversed extraction.
             names = [fact["giver"], fact["recipient"]]
-            if any(name.casefold() not in clause.casefold() for name in names):
+            if any(not _mentions_name(clause, name) for name in names):
                 continue
-            people = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-            active = re.search(rf"\b({people})\s+(?:hands?|gives?|passes?)\s+(?:[^.!?;]*?\s+to\s+)?({people})\b",
+            participants = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+            active = re.search(rf"\b({participants})\s+(?:hands?|gives?|passes?)\s+(?:[^.!?;]*?\s+to\s+)?({participants})\b",
                                clause, re.I)
-            passive = re.search(rf"\b({people})\s+(?:is|was)\s+(?:handed|given|passed)\b[^.!?;]*?\bby\s+({people})\b",
+            passive = re.search(rf"\b({participants})\s+(?:is|was)\s+(?:handed|given|passed)\b[^.!?;]*?\bby\s+({participants})\b",
                                 clause, re.I)
-            if active or passive:
-                giver, recipient = active.groups() if active else reversed(passive.groups())
+            placement = re.search(rf"\b({participants})\s+(?:places?|puts?|slides?)\b[^.!?;]*?\b(?:into|in|onto)\s+"
+                                  rf"({participants})['’]s\s+(?:open\s+)?(?:hand|palm)\b", clause, re.I)
+            if active or passive or placement:
+                giver, recipient = (active or placement).groups() if active or placement else reversed(passive.groups())
                 fact.update(giver=giver, recipient=recipient)
         fact.update(first_shot=first, last_shot=last)
         if fact not in facts:
             facts.append(fact)
-    return {"revision": hashlib.sha256(source.encode()).hexdigest(), "source": source, "facts": facts}
+        if track_unresolved:
+            rejected.pop()
+    record = {"revision": hashlib.sha256(source.encode()).hexdigest(), "source": source, "facts": facts}
+    if rejected:
+        record["unresolved"] = rejected
+    return record
+
+
+def _bind_cast_ids(facts: list[dict], people: dict[str, str]) -> None:
+    for fact in facts:
+        for role in ("subject", "giver", "recipient"):
+            cid = people.get(fact.get(role, "").casefold())
+            if cid:
+                fact.setdefault(role + "_id", cid)
+        if (fact.get("property") == "reference_set" and isinstance(fact.get("members"), list)
+                and all(isinstance(n, str) and n.casefold() in people for n in fact["members"])):
+            fact.setdefault("member_ids", [people[n.casefold()] for n in fact["members"]])
+
+
+def initialize_source_record(source: str, analysis: dict, rows: Any) -> None:
+    """Bind the facts and cast returned by the original analysis in one pass."""
+    people = cast_name_index(analysis)
+    record = source_record(source, rows, people=people)
+    cast = analysis.get("characters") or []
+    record["messages"] = [source]
+    record["cast_ids"] = [ch["id"] for ch in cast if ch.get("id")]
+    record["cast_bindings"] = {ch["id"]: list(ch["aliases"]) for ch in cast if ch.get("id") and ch.get("aliases")}
+    record["sheet_wardrobes"] = {ch["id"]: dict(ch["clothing_parts"]) for ch in cast
+                                 if ch.get("id") and ch.get("clothing_parts")}
+    _bind_cast_ids(record["facts"], people)
+    analysis["source_requirements"] = record
+
+
+def resolved_source_record(analysis: dict) -> dict:
+    """Recover cited facts from older graphs. Unmatched proposals are never generation prerequisites."""
+    record = analysis.get("source_requirements") or {}
+    unresolved = record.get("unresolved") or []
+    if not unresolved:
+        return record
+    messages = record.get("messages") or [record.get("source", "")]
+    people = cast_name_index(analysis)
+    recovered = []
+    for row in unresolved:
+        if isinstance(row, dict) and isinstance(row.get("unbound_character"), str) and row["unbound_character"].casefold() in people:
+            continue
+        for index in reversed(range(len(messages))):
+            facts = source_record(messages[index], [row], people=people)["facts"]
+            if facts:
+                fact = facts[0]
+                fact["message_index"] = index
+                recovered.append(fact)
+                break
+    _bind_cast_ids(recovered, people)
+    facts = [dict(f) for f in record.get("facts") or [] if isinstance(f, dict)]
+    _bind_cast_ids(facts, people)
+    for fact in recovered:
+        if fact not in facts:
+            facts.append(fact)
+    # Resolve older messages before newer edits in the same shot and garment slot.
+    facts.sort(key=lambda fact: fact.get("message_index", 0))
+    record = {**record, "facts": facts, "unresolved": []}
+    analysis["source_requirements"] = record
+    return record
 
 
 def shot_facts(record: dict, shot: int) -> list[dict]:
@@ -98,7 +297,8 @@ def shot_facts(record: dict, shot: int) -> list[dict]:
         if (lo and shot < lo) or (hi and shot > hi):
             continue
         prop = fact["property"]
-        key = (prop, fact.get("subject"), fact.get("garment_slot", "outfit")) if prop == "wardrobe" else (index,)
+        subject = fact.get("subject_id") or fact.get("subject")
+        key = (prop, subject, fact.get("garment_slot", "outfit")) if prop == "wardrobe" else (index,)
         prev = selected.get(key)
         if prev and (bool(prev.get("first_shot") or prev.get("last_shot")), prev.get("first_shot") or 0) > (
             bool(lo or hi), lo or 0
@@ -116,26 +316,40 @@ def shot_facts(record: dict, shot: int) -> list[dict]:
         selected[key] = fact
     for fact in list(selected.values()):
         if fact.get("property") == "wardrobe" and fact.get("replaces_slot") != fact.get("garment_slot"):
-            selected.pop(("wardrobe", fact.get("subject"), fact.get("replaces_slot")), None)
+            selected.pop(("wardrobe", fact.get("subject_id") or fact.get("subject"), fact.get("replaces_slot")), None)
     return list(selected.values())
 
 
-def source_cast_contract(analysis: dict, shot: int) -> tuple[list[str] | None, set[str]]:
+def source_cast_contract(analysis: dict, shot: int, *, shot_config: dict | None = None, require_bound: bool = False) -> tuple[list[str] | None, set[str]]:
     """Resolve a shot's requested character sheets separately from its partially visible cast."""
-    record = analysis.get("source_requirements") or {}
-    people = {str(c.get("name") or "").casefold(): c["id"] for c in analysis.get("characters") or []
-              if isinstance(c, dict) and c.get("name") and c.get("id")}
+    record = resolved_source_record(analysis)
+    people = cast_name_index(analysis)
     facts = shot_facts(record, shot)
     selected = None
-    partial = set()
+    from .clip_story_state import partial_cast_ids
+
+    partial = {people.get(token.casefold(), token) for token in partial_cast_ids(shot_config)}
     for fact in facts:
-        cid = people.get(str(fact.get("subject") or "").casefold())
-        if cid and fact.get("property") == "partial_visibility":
-            partial.add(cid)
+        named_id = people.get(str(fact.get("subject") or "").casefold())
+        cid = fact.get("subject_id") or named_id
+        if fact.get("property") == "partial_visibility":
+            if require_bound and named_id and named_id != cid:
+                raise ValueError(f"Conflicting cast binding for partially visible character: {fact.get('subject')}.")
+            if cid in people.values():
+                partial.add(cid)
+            elif require_bound:
+                raise ValueError(f"Unresolved partially visible character: {fact.get('subject')}.")
         if fact.get("property") == "reference_set" and isinstance(fact.get("members"), list):
             names = [name.casefold() for name in fact["members"]]
-            if all(name in people for name in names):
-                selected = [people[name] for name in names]
+            bound = fact.get("member_ids")
+            if isinstance(bound, list) and len(bound) == len(names) and all(cid in people.values() for cid in bound):
+                if require_bound and any(name in people and people[name] != cid for name, cid in zip(names, bound)):
+                    raise ValueError("Conflicting cast bindings for the required character cards.")
+                selected = list(dict.fromkeys(bound))
+            elif all(name in people for name in names):
+                selected = list(dict.fromkeys(people[name] for name in names))
+            elif require_bound:
+                raise ValueError("Unresolved required character card: " + ", ".join(n for n in names if n not in people))
 
     # Existing projects predate reference_set. Read self-contained shot-local lists only.
     numbers = "one two three four five six seven eight nine ten".split()
@@ -160,7 +374,36 @@ def source_cast_contract(analysis: dict, shot: int) -> tuple[list[str] | None, s
             if mention:
                 chosen.append((mention.start(), cid))
         if chosen:
-            selected = [cid for _, cid in sorted(chosen)]
+            if require_bound and re.search(r"\b(?:use|attach|connect)\s+only\b", match[0], re.I):
+                literal_members = _reference_members("Use only " + items, None, people)
+                if literal_members is None:
+                    raise ValueError("Unresolved required character cards: " + items)
+                selected = [people[name.casefold()] for name in literal_members]
+            else:
+                selected = list(dict.fromkeys(cid for _, cid in sorted(chosen)))
+
+    # A reviewer can omit a card row entirely. Read explicit list commands in a
+    # numbered shot section, without confusing screen order with attachment order.
+    if selected is None:
+        for message in record.get("messages") or [record.get("source") or ""]:
+            section = None
+            for sentence in re.split(r"[.!?。！？\n]", message):
+                sentence = sentence.strip()
+                heading = re.match(r"(?:cut to\s+)?shot\s+(\d+|" + "|".join(numbers) + r")\b", sentence, re.I)
+                if heading:
+                    token = heading[1].casefold()
+                    section = int(token) if token.isdigit() else numbers.index(token) + 1
+                    sentence = re.split(r"[:：]", sentence, maxsplit=1)[-1].strip()
+                if (section != shot or not re.match(r"(?:use|attach|connect)\b", sentence, re.I)
+                        or not re.search(r"\b(?:cards?|sheets?)\b", sentence, re.I)
+                        or not re.search(r"\bonly\b|\battachment order\b", sentence, re.I)):
+                    continue
+                names = _reference_members(sentence, None, people)
+                if names is None:
+                    if require_bound:
+                        raise ValueError("Unresolved required character cards: " + sentence)
+                else:
+                    selected = [people[n.casefold()] for n in names]
 
     # Legacy records express partial visibility as two facts: outside, and a visible body part.
     outside, visible_part = set(), set()
@@ -207,84 +450,10 @@ def shot_wardrobe(name: str, cfg: dict, graph: dict | None) -> str:
         index = int(cfg.get("clip_index") or 1)
     except (TypeError, ValueError):
         return ""
+    aliases = cast_aliases(analysis, {name.casefold()})
     return ", ".join(dict.fromkeys(
         fact["value"] for fact in shot_facts(record, index)
-        if fact.get("property") == "wardrobe" and fact.get("subject", "").casefold() == name.casefold()
+        if fact.get("property") == "wardrobe" and (
+            fact.get("subject", "").casefold() in aliases or str(fact.get("subject_id") or "").casefold() in aliases
+        )
     ))
-
-
-async def reconcile_source_analysis(source: str, analysis: dict) -> None:
-    """Independently review the extraction against the literal request before brief authoring."""
-    from ..orchestration import _model_json_object
-
-    cast = analysis.get("characters") or []
-    proposal = analysis.get("source_requirements") or {}
-    system = EXTRACTION_RULE + REVIEW_RULE + (
-        " Return JSON {source_requirements: [...], cast_repairs: [...]} with all effective explicit facts. "
-        "Source messages are chronological. New user edits supersede old values only in their stated scope. "
-        "Each clause must be copied exactly from a single original message, each value literally from its clause. "
-        "When a generated cast description contradicts a fact, repair only those fields. Each repair contains "
-        "id, source_clause and corrected fields from description, clothing_parts, identity_attrs, costume_lock. "
-        "Keep literal garment/color words even when the surrounding text is translated. "
-        "Never put shot-specific changes in the default character sheet."
-        " Also return non_actor_ids for any cast entries that merely represent an existing actor's "
-        "coat, body part or alternative costume. Preserve actual people, groups, and intentional non-human actors."
-    )
-    messages = [*analysis.pop("_prior_source_messages", []), source]
-    payload = {"messages": messages, "proposed": proposal.get("facts") or [], "cast": cast}
-    record = source_record("\n".join(messages), [])
-    accepted: list[dict] = []
-    for attempt in range(2):
-        review = await _model_json_object(phase="source fidelity", system=system,
-                                          prompt=json.dumps(payload, ensure_ascii=False), max_tokens=12000)
-        rows = (review or {}).get("source_requirements")
-        if isinstance(rows, list):
-            record = source_record("\n".join(messages), rows)
-            invalid = [row for row in rows if not source_record("\n".join(messages), [row])["facts"]]
-            for fact in record["facts"]:
-                indices = [i for i, msg in enumerate(messages) if fact["clause"] in msg]
-                if not indices:
-                    invalid.append(fact)
-                else:
-                    fact["message_index"] = indices[-1]
-            # A retry may return just its corrections. Retain other previously verified clauses.
-            fields = ("message_index", "clause", "property", "subject", "garment_slot", "first_shot", "last_shot")
-            reviewed = [f for f in record["facts"] if "message_index" in f]
-            revised = {tuple(f.get(k) for k in fields) for f in reviewed}
-            accepted = [f for f in accepted if tuple(f.get(k) for k in fields) not in revised]
-            accepted.extend(reviewed)
-            if not invalid:
-                break
-            payload["invalid_rows_to_correct"] = invalid
-        if attempt:
-            # Retain the original messages, and keep unverifiable inferences
-            # out of the locks. The independent brief/storyboard review still
-            # reads the originals. An optional inferred camera detail must
-            # never prevent building an otherwise well-specified film.
-            record["unresolved"] = payload.get("invalid_rows_to_correct") or ["unreadable source review"]
-            record["facts"] = [f for f in record["facts"] if "message_index" in f]
-    record["facts"] = accepted
-    review = review or {}
-    record["messages"] = messages
-    non_actors = {str(cid) for cid in (review.get("non_actor_ids") or [])}
-    cast = [ch for ch in cast if str(ch.get("id")) not in non_actors]
-    analysis["characters"] = cast
-    record["cast_ids"] = [ch["id"] for ch in cast if ch.get("id")]
-    analysis["source_requirements"] = record
-    by_id = {ch.get("id"): ch for ch in cast if isinstance(ch, dict)}
-    for patch in review.get("cast_repairs") or []:
-        if not isinstance(patch, dict):
-            continue
-        char = by_id.get(patch.get("id"))
-        clause = patch.get("source_clause")
-        if not char or not isinstance(clause, str) or not clause or not any(clause in msg for msg in messages):
-            continue
-        for key in ("description", "costume_lock"):
-            if isinstance(patch.get(key), str):
-                char[key] = patch[key]
-        for key in ("identity_attrs", "clothing_parts"):
-            if isinstance(patch.get(key), dict):
-                char[key] = {**(char.get(key) or {}), **patch[key]}
-    # Freeze the reviewed solo-sheet wardrobe before any storyboard can add a one-shot costume.
-    record["sheet_wardrobes"] = {ch["id"]: dict(ch["clothing_parts"]) for ch in cast
-                                 if ch.get("id") and isinstance(ch.get("clothing_parts"), dict) and ch["clothing_parts"]}

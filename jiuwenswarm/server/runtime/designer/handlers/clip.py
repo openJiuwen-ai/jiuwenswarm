@@ -250,7 +250,10 @@ def edge_text_inputs(
 
     outputs = predecessor_outputs(ctx, node if isinstance(node, dict) else None) or []
     texts: list[tuple[str, str]] = []
+    has_approved_board = bool(ctx and (ctx.graph.get("metadata") or {}).get("approved_storyboard"))
     for item in outputs:
+        if item.role == "brief" and has_approved_board:
+            continue
         if item.kind != "text" or item.role in exclude_roles:
             continue
         body = item.text.strip()
@@ -462,17 +465,6 @@ def collect_clip_reference_slots(
         if len(cids) == 1:
             solo_by_cid[cids[0]] = str(other.get("id") or "")
 
-    solo_nids: list[str] = []
-    if on_screen:
-        solo_nids = [solo_by_cid[c] for c in on_screen if c in solo_by_cid and c not in offscreen]
-    if not solo_nids and preferred:
-        # Drop preferred nodes whose cid is off-screen.
-        cid_by_nid = {nid: cid for cid, nid in solo_by_cid.items()}
-        solo_nids = [
-            nid
-            for nid in preferred
-            if cid_by_nid.get(nid) not in offscreen
-        ]
     from jiuwenswarm.server.runtime.designer.handlers.common import predecessor_outputs
 
     outputs = predecessor_outputs(ctx, node if isinstance(node, dict) else None)
@@ -509,16 +501,18 @@ def collect_clip_reference_slots(
                     item.path, item.node_id)
         return slots()
 
-    if solo_nids:
-        character_nids = solo_nids
-    elif not on_screen:
-        character_nids = [
-            str(other.get("id") or "")
-            for other in graph.get("nodes") or []
-            if isinstance(other, dict) and node_pipeline(other) == NODE_ROLE_CHARACTER
-        ]
-    else:
-        character_nids = []
+    from ..pipeline.source_requirements import source_cast_contract
+
+    analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
+    selected, partial = source_cast_contract(analysis, clip_index, shot_config=cfg)
+    needed = selected if selected is not None else [*on_screen, *sorted(partial)]
+    character_nids = [solo_by_cid[cid] for cid in needed if cid in solo_by_cid]
+    if selected is None and not character_nids:
+        cid_by_node = {nid: cid for cid, nid in solo_by_cid.items()}
+        character_nids = [nid for nid in preferred if cid_by_node.get(nid) not in offscreen - partial]
+        if not (character_nids or needed or offscreen):
+            character_nids = [other["id"] for other in graph.get("nodes") or []
+                              if isinstance(other, dict) and node_pipeline(other) == NODE_ROLE_CHARACTER]
     for nid in character_nids:
         other = _graph_node(ctx, nid)
         label = _character_slot_label(other, str((other or {}).get("label") or nid), ctx.graph)
@@ -562,6 +556,9 @@ def clip_reference_request(ctx, node):
     from ..pipeline.reference_allocation import prepare_clip_references
     from ..pipeline.reference_led import video_generation_overrides
 
+    from jiuwenswarm.common.schema.designer_graph import isolate_storyboard_clips
+
+    isolate_storyboard_clips(ctx.graph)
     slots = attachable_slots(collect_clip_reference_slots(ctx, node_clip_index(node), node=node))
     cfg = node.get("config") or {}
     overrides = video_generation_overrides(cfg, ctx.graph, [str(slot.path) for slot in slots])
@@ -594,10 +591,32 @@ def _shot_for_node(
     ctx: NodeExecutionContext | None,
 ) -> tuple[int, StoryboardShot | None]:
     index = node_clip_index(node)
-    shots = parse_storyboard_shots(edge_storyboard_text(ctx, node))
-    if shots and 1 <= index <= len(shots):
-        return index, shots[index - 1]
+    board = (graph.get("metadata") or {}).get("approved_storyboard") or edge_storyboard_text(ctx, node)
+    for pos, shot in enumerate(parse_storyboard_shots(board), 1):
+        number = int(shot["shot_no"]) if shot["shot_no"].isdecimal() else pos
+        if number == index:
+            return index, shot
     return index, None
+
+
+def approved_source_shot_prompt(graph: dict, cfg: dict, slots: list[ReferenceSlot]) -> str:
+    """Build the delivery prompt for a storyboard-backed shot."""
+    from ..pipeline.video_prompt_practice import compose_practice_prompt
+
+    meta = graph.get("metadata") or {}
+    index = int(cfg.get("clip_index") or 0)
+    if not index:
+        return ""
+    for pos, row in enumerate(parse_storyboard_shots(meta.get("approved_storyboard") or ""), 1):
+        number = int(row["shot_no"]) if row["shot_no"].isdecimal() else pos
+        if number == index and row["character_action"]:
+            return compose_practice_prompt(cfg=cfg, graph=graph, action=row["character_action"],
+                                           camera=row["camera"], slots=slots)
+    for pos, row in enumerate((meta.get("script_analysis") or {}).get("clips") or [], 1):
+        if int(row.get("clip_index") or pos) == index and row.get("action"):
+            return compose_practice_prompt(cfg=cfg, graph=graph, action=row["action"],
+                                           camera=row.get("camera", ""), slots=slots)
+    return ""
 
 
 def build_clip_prompt(
@@ -755,28 +774,25 @@ class ClipNodeHandler:
             output = {"kind": NODE_TYPE_VIDEO, "uri": path.resolve().as_uri(), "mime_type": "video/mp4", "label": path.name}
             finish_attempt(graph, node, cfg, output)
             return NodeResult(output_ref=output, message=f"Replayed the selected request for clip {clip_index}")
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-            scrub_restated_speech,
-            stamp_speech_onto_next_clips,
-        )
-
-        cfg = scrub_restated_speech(cfg, graph)
         node["config"] = cfg
 
         slots, overrides = await asyncio.to_thread(clip_reference_request, ctx, node)
         duration = video_duration_seconds(ctx, node)
         note_video_duration(ctx, node, duration)
-        prompt = cfg.get("agent_draft_prompt") or build_clip_prompt(ctx.graph, node, ctx, slots=slots)
+        storyboard_prompt = approved_source_shot_prompt(graph, cfg, slots)
+        prompt = (storyboard_prompt or cfg.get("agent_draft_prompt")
+                  or build_clip_prompt(ctx.graph, node, ctx, slots=slots))
         payload = connected_payload_clause(
             edge_text_inputs(ctx, node, exclude_roles=frozenset({NODE_ROLE_STORYBOARD})),
             edge_video_inputs(ctx, node),
         )
         if payload and payload not in prompt:
             prompt = f"{prompt.rstrip()}\n\n{payload}".strip()
-        from ..pipeline.wan_call_locks import prepare_reviewed_video_call
+        from ..pipeline.wan_call_locks import apply_wan_call_locks
 
-        prompt = await prepare_reviewed_video_call(
+        prompt = apply_wan_call_locks(
             prompt,
+            from_storyboard=bool(storyboard_prompt),
             cfg=cfg,
             graph=graph,
             clip_index=clip_index,
@@ -842,10 +858,10 @@ class ClipNodeHandler:
                 node_label=f"designer_clip_{ctx.run_id}_{ctx.node_id}",
             )
             path = Path(str(result["video_path"]))
-            from ..pipeline.render_observation import observe_clip
+            from ..pipeline.render_observation import observe_clip_audio
 
             cfg["submitted_request"] = result.get("submitted_request")
-            cfg["render_observation"] = await observe_clip(path, cfg, duration, overrides["reference_images"] or [])
+            cfg["render_observation"] = await observe_clip_audio(path, cfg)
             message = f"clip {clip_index} generated" + (" (with audio)" if want_audio else "")
             cfg["last_wan_prompt"] = str(prompt)
             cfg["last_approved_prompt"] = str(prompt)
@@ -880,17 +896,6 @@ class ClipNodeHandler:
                 )
             except Exception:  # noqa: BLE001
                 logger.debug("post-clip wan-prompt stamp failed", exc_info=True)
-            try:
-                stamp_speech_onto_next_clips(
-                    graph,
-                    completed_clip_id=str(node.get("id") or ""),
-                    clip_index=clip_index,
-                    speech_line=str(
-                        cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
-                    ),
-                )
-            except Exception:  # noqa: BLE001
-                logger.debug("post-clip speech handoff stamp failed", exc_info=True)
         except Exception as exc:
             from ..pipeline.reference_binding import rejected_reference
 

@@ -250,7 +250,7 @@ Click an image, video, or audio node and a toolbar appears next to it with three
 
 The toolbar also has a row of **material slots** where you can attach extra reference images to this node (for example, an extra costume reference for one shot). After changing the settings, click "Generate" or "Regenerate" to apply them.
 
-> 💡 **Tip:** The prompt you write in "Generate" mode is sent to the model together with the reference images above it; leave it empty to use the description from the storyboard.
+> 💡 **Tip:** For film shots, edit the storyboard row to change the action sent with the reference images. Standalone media nodes accept a prompt in "Generate" mode.
 
 ### 7.3 Adding and removing nodes and edges
 
@@ -335,11 +335,11 @@ Choose the default model in the bottom-right corner of the Design home page or c
 
 ## Shot continuity and recovery
 
-Designer records director-written shot drafts separately from toolbar edits. Before sending a generated prompt with grounded shot actions, it checks the complete action text against the user's scoped instructions. Shared reference panels identify subjects by their actual submitted positions, including objects and vehicles. A keyframe selects an exact frame. Ordinary reference images guide appearance elsewhere in the shot. Native Wan 2.6 and 2.7 reference-to-video require one subject per subject image.
+Designer records director-written shot drafts separately from toolbar edits. For a storyboard-backed shot, the video prompt uses the approved storyboard row and the actual attached references. Shared reference panels identify subjects by their actual submitted positions, including objects and vehicles. A keyframe selects an exact frame. Ordinary reference images guide appearance elsewhere in the shot. Native Wan 2.6 and 2.7 reference-to-video require one subject per subject image.
 
-New storyboard compositions track their required clips. A missing required clip blocks composition. An unconnected alternate take can stay on the canvas. If a running shot is superseded, its history records the changed input categories. Selecting an existing historical take by its attempt ID reuses the project's original media without a new provider render. Render observations are advisory and can remain unverified.
+Each film shot connects directly to the composer. The storyboard defines each shot’s opening, timed action, closing state, blocking and dialogue. A shot reads its own row, character sheets and setting plate. Designer repairs missing required character sheets and connections before scheduling. Use an independently supplied video for a motion reference. Set playback order on the composer. New storyboard compositions track their required clips. A missing required clip blocks composition. An unconnected alternate take can stay on the canvas. If a running shot is superseded, its history records the changed input categories. Selecting an existing historical take by its attempt ID reuses the project's original media without a new provider render. Designer checks the master and scored MP4 by decoding them. If the scored file is corrupt, Designer rebuilds it locally from the master and the original soundtrack and verifies the rebuilt file before publishing.
 
-A shot can specify exactly which character sheets to send while showing another character’s hand or sleeve. Designer checks the required sheets before submission and carries the shot-specific garment and shade into prompt review. The production Bible uses the final shot list. For fixed-camera shots, a local comparison of background landmarks can flag drift. When a returned clip differs from its requested duration by more than a frame, Designer fits a separate copy to the shot window and retains the original.
+A partially visible character normally contributes a reference sheet. A shot can also specify exactly which character sheets to send while showing another character’s hand or sleeve. In that case the explicit list selects the sheets, and the shot’s wardrobe instruction describes the visible part. Designer checks the required sheets before submission and carries the shot-specific garment and shade into the clip prompt. The production Bible uses the final shot list. Source spellings and translated character names are bound to a shared cast ID. Designer resolves explicit card lists against the cast, preserves cast-wide identity instructions on individual sheets, and carries cited facts forward from the initial analysis without a separate review call. When a returned clip differs from its requested duration by more than a frame, Designer fits a separate copy to the shot window and retains the original.
 
 ## Back to navigation
 

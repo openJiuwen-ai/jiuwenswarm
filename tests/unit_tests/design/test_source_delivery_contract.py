@@ -3,19 +3,16 @@
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
 
 from jiuwenswarm.server.runtime.designer import orchestration, media_generation
 from jiuwenswarm.server.runtime.designer.pipeline import source_requirements as source
 from jiuwenswarm.server.runtime.designer.pipeline.clip_policy import compute_setting_ensembles, resolve_shot_cast_roles
 from jiuwenswarm.server.runtime.designer.pipeline.reference_allocation import prepare_clip_references
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import ClipReferenceError, ReferenceSlot
-from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_image_call_locks, prepare_reviewed_video_call
+from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_image_call_locks, apply_wan_call_locks
 
 
-def test_verified_facts_survive_retry_and_restore_original_text(monkeypatch):
-    import asyncio
-
+def test_initial_analysis_keeps_cited_facts_and_original_text():
     first = "Room tone only."
     second = "From the first frame all are visible."
     third = "Maya wears yellow."
@@ -24,15 +21,13 @@ def test_verified_facts_survive_retry_and_restore_original_text(monkeypatch):
         dict(clause=second, value="visible from the first frame", subject="cast", property="visibility"),
     ]
     invalid = dict(clause=third, value="brown", subject="Maya", property="wardrobe")
-    replies = iter([rows + [invalid], [dict(invalid, value="yellow")]])
-
-    async def review(**kwargs):
-        return {"source_requirements": next(replies)}
-
-    monkeypatch.setattr(orchestration, "_model_json_object", review)
     analysis = {}
-    asyncio.run(source.reconcile_source_analysis(" ".join([first, second, third]), analysis))
-    assert [f["value"] for f in analysis["source_requirements"]["facts"]] == ["Room tone only", second, "yellow"]
+    text = " ".join([first, second, third])
+    source.initialize_source_record(text, analysis, [*rows, invalid, dict(invalid, property=[]), None,
+                                                    dict(invalid, value="yellow")])
+    record = analysis["source_requirements"]
+    assert [f["value"] for f in record["facts"]] == ["Room tone only", second, "yellow"]
+    assert record["messages"] == [text]
 
 
 def archive():
@@ -77,6 +72,10 @@ def test_archive_separates_visibility_from_card_membership(monkeypatch, tmp_path
     assert "cobalt-blue" in source.shot_wardrobe("Maya", cfg, graph)
     result = allocate(cfg, graph, slots)
     assert [(s.index, s.label) for s in result] == [(1, "Ada"), (2, "archive")]
+    # A legacy node may know only the fully visible actor. The brief still owns the sleeve.
+    cfg.update(on_screen=["ada"], offscreen=["maya"])
+    sent = apply_wan_call_locks("A hand enters the doorway.", cfg=cfg, graph=graph, clip_index=2, slots=result)
+    assert "cobalt-blue sleeve" in sent and "yellow sweater" not in sent
     with pytest.raises(ClipReferenceError, match="Ada"):
         allocate(cfg, graph, slots[1:])
 
@@ -133,8 +132,7 @@ def test_supporting_ensemble_keeps_both_featured_actors():
     assert resolve_shot_cast_roles(shot, setting_ensemble=ensemble, prop_ids=set())["visible"] == []
 
 
-@pytest.mark.asyncio
-async def test_review_checks_shade_and_material_before_delivery(monkeypatch):
+def test_bound_shade_and_material_reach_the_same_character_at_delivery():
     clause = "Maya wears a canary-yellow sweater."
     wooden = "Exactly 9 distinct adult wooden clockmakers stand together."
     facts = [dict(property="wardrobe", subject="Maya", value="canary-yellow sweater", clause=clause),
@@ -144,11 +142,7 @@ async def test_review_checks_shade_and_material_before_delivery(monkeypatch):
     graph = scene_graph(analysis, ["Maya"])
     cfg = {"on_screen": ["maya"], "cast_names": ["Maya"], "character_ids": ["maya"]}
     assert "physical material is wooden" in apply_image_call_locks("Character portrait", cfg=cfg, graph=graph)
-    async def compare(**kw):
-        assert "canary-yellow" in kw["prompt"] and "hue" in kw["system"]
-        return {"remove": ["淡金黄毛衣。"]}
-    monkeypatch.setattr(orchestration, "_model_json_object", compare)
-    prompt = await prepare_reviewed_video_call("淡金黄毛衣。 Still camera.", cfg=cfg, graph=graph, clip_index=1, slots=[])
+    prompt = apply_wan_call_locks("Maya: 淡金黄毛衣。 Still camera.", cfg=cfg, graph=graph, clip_index=1, slots=[])
     assert "淡金黄" not in prompt and "canary-yellow sweater" in prompt
 
 
@@ -188,14 +182,66 @@ def test_material_in_the_first_hall_shot_belongs_to_its_cast_sheets():
     assert source.sheet_materials(record, {"ada"}, 2) == []
 
 
-def test_static_background_drift_and_low_texture():
-    import numpy as np
-    from jiuwenswarm.server.runtime.designer.pipeline.render_observation import _background_motion
-    image = Image.fromarray(np.random.default_rng(42).integers(0, 255, (216,384), dtype=np.uint8))
-    assert _background_motion(image, image)["status"] == "stable_samples"
-    shifted = image.transform(image.size, Image.Transform.AFFINE, (1, 0, 4, 0, 1, 0))
-    assert _background_motion(image, shifted)["status"] == "possible_drift"
-    assert _background_motion(Image.new("L", image.size), shifted)["status"] == "unverified"
+def test_translated_cast_and_stale_graph_edge_use_source_ids(monkeypatch, tmp_path):
+    text = "Shot two. Use only Ada's card and the archive plate. Only Maya's forearm enters. Maya wears a cobalt-blue sleeve."
+    facts = [
+        dict(property="reference_set", members=["Ada"], value="only Ada's card and the archive plate"),
+        dict(property="partial_visibility", subject="Maya", value="Only Maya's forearm enters"),
+        dict(property="wardrobe", subject="Maya", value="cobalt-blue sleeve"),
+    ]
+    for row in facts:
+        row.update(first_shot=2, last_shot=2)
+    analysis = {"characters": [{"id": "cast_1", "name": "艾达"}, {"id": "cast_2", "name": "玛雅"}]}
+
+    for character, name in zip(analysis["characters"], ["Ada", "Maya"]):
+        character["aliases"] = [name]
+    source.initialize_source_record(text, analysis, facts)
+    record = analysis["source_requirements"]
+    assert record["facts"][0]["member_ids"] == ["cast_1"]
+    assert record["facts"][1]["subject_id"] == "cast_2"
+    assert source.source_cast_contract(analysis, 2) == (["cast_1"], {"cast_2"})
+    graph = scene_graph(analysis, ["Ada", "Maya"])
+    for node, cast in zip(graph["nodes"], analysis["characters"]):
+        node["config"]["character_ids"] = [cast["id"]]
+    cfg = {"clip_index": 2, "on_screen": ["cast_1"], "character_node_ids": ["Ada"]}
+    assert source.shot_wardrobe("玛雅", cfg, graph) == "cobalt-blue sleeve"
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: SimpleNamespace(model="MiniMax-H3", backend="minimax"))
+    assert [s.label for s in allocate(cfg, graph, slots_for(["Ada","Maya","archive"], tmp_path))] == ["Ada","archive"]
+    with pytest.raises(ClipReferenceError, match="艾达"):
+        allocate(cfg, graph, slots_for(["Maya","archive"], tmp_path))
+    # Old projects without reliable aliases must never silently send every connected image.
+    record.pop("cast_bindings")
+    for character in analysis["characters"]:
+        character.pop("aliases")
+    for row in record["facts"]:
+        row.pop("member_ids", None)
+        row.pop("subject_id", None)
+    with pytest.raises(ClipReferenceError, match="Unresolved"):
+        allocate(cfg, graph, slots_for(["Ada","Maya","archive"], tmp_path))
+
+
+def test_citation_recovery_requires_unique_original_and_verified_subject():
+    row = dict(property="wardrobe", subject="Maya", value="yellow sweater")
+    assert not source.source_record("Maya wore a yellow sweater. A yellow sweater lies on the floor.", [row])["facts"]
+    assert not source.source_record("Maya never wears a yellow sweater.", [row])["facts"]
+    assert not source.source_record("Ada wears a yellow sweater.", [row])["facts"]
+    fact, = source.source_record("Maya wears a yellow sweater. Ada waits.", [row])["facts"]
+    assert fact["clause"] == "Maya wears a yellow sweater."
+    assert not source.source_record("Maya wears a yellow sweater.", [dict(row, subject="May")])["facts"]
+    beat = dict(property="action", subject="Maya", value="waits 0.5 seconds")
+    assert source.source_record("Maya waits 0.5 seconds. Ada exits.", [beat])["facts"][0]["clause"] == "Maya waits 0.5 seconds."
+
+
+def test_text_cleanup_respects_other_costumes_and_scoped_camera():
+    from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import _reconcile_framing_and_shades
+    a = {"characters": [{"id": "c1", "name": "玛雅"}, {"id": "c2", "name": "艾达"}],
+         "source_requirements": {"cast_bindings": {"c1": ["Maya"], "c2": ["Ada"]}}}
+    facts = [{"property": "wardrobe", "subject": "Maya", "value": "canary-yellow cardigan"},
+             {"property": "visibility", "clause": "Keep her entire figure visible throughout."}]
+    text = "固定机位中景。玛雅的芥末黄针织开衫。艾达的芥末黄针织上衣。"
+    assert _reconcile_framing_and_shades(text, facts, a) == "固定全身镜头。玛雅的金丝雀黄针织开衫。艾达的芥末黄针织上衣。"
+    protected = "Never use a fixed medium shot. Maya carries a mustard sweater. Maya never wears a mustard cardigan."
+    assert _reconcile_framing_and_shades(protected, facts, a) == protected
 
 
 def test_retime_real_107_frame_take_to_four_seconds(tmp_path):
@@ -215,3 +261,206 @@ def test_retime_real_107_frame_take_to_four_seconds(tmp_path):
     assert original.read_bytes() == before and delivered != original
     assert timing["status"] == "retimed" and abs(_media_duration_seconds(exe, delivered)-4) < 0.045
     assert fit_shot_duration(delivered, 4)[0] == delivered
+    from jiuwenswarm.server.runtime.designer.handlers.compose import _verify_film_decode
+    _verify_film_decode(delivered)
+    # Break the first media packet while retaining the container and duration header.
+    raw = bytearray(delivered.read_bytes())
+    start = raw.index(b"mdat") + 4
+    raw[start:start + 128] = bytes([255]) * 128
+    damaged = tmp_path / "damaged.mp4"
+    damaged.write_bytes(raw)
+    assert _media_duration_seconds(exe, damaged) > 0
+    with pytest.raises(RuntimeError, match="full media decode"):
+        _verify_film_decode(damaged)
+    from jiuwenswarm.server.runtime.designer.handlers.compose import _verify_scored_film, _probe_has_audio
+    for overlay in (False, True):
+        damaged.write_bytes(raw)
+        _verify_scored_film(exe, delivered, original, damaged, overlay=overlay)
+        _verify_film_decode(damaged)
+        assert _probe_has_audio(exe, damaged)
+        assert abs(_media_duration_seconds(exe, damaged) - 4) < 0.05
+    assert original.read_bytes() == before
+    damaged.write_bytes(raw)
+    with pytest.raises(RuntimeError, match="selected soundtrack"):
+        _verify_scored_film(exe, delivered, tmp_path / "missing.m4a", damaged, overlay=False)
+    assert damaged.read_bytes() == raw
+
+
+def test_corrupt_concat_master_is_rebuilt_before_scoring(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.designer.handlers import compose
+    from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_ffmpeg
+
+    exe = compose._find_ffmpeg()
+    shots = [tmp_path / f"shot-{i}.mp4" for i in range(2)]
+    for index, shot in enumerate(shots):
+        result = run_ffmpeg([exe, "-v", "error", "-f", "lavfi", "-i",
+                             f"color=c={'red' if index else 'blue'}:size=96x64:rate=24",
+                             "-t", "1", "-c:v", "libx264", str(shot)], timeout=30)
+        assert result.returncode == 0
+    original = [shot.read_bytes() for shot in shots]
+    def broken_copy(paths, dest):
+        dest.write_bytes(b"corrupted concatenation")
+        return dest
+    monkeypatch.setattr(compose, "concatenate_clip_videos", broken_copy)
+    final = compose._verified_concat(shots, tmp_path / "final.mp4")
+    compose._verify_film_decode(final)
+    assert abs(compose._media_duration_seconds(exe, final) - 2) < 0.05
+    assert [shot.read_bytes() for shot in shots] == original
+
+
+@pytest.mark.parametrize("keep_rejected", [True, False])
+def test_depot_recovers_exact_lists_and_refuses_stale_sheets(monkeypatch, tmp_path, keep_rejected):
+    people = ["Ruby", "Mint", "Cobalt", "Sunny"]
+    first = "Use the four character cards in attachment order Ruby, Mint, Cobalt, Sunny, followed by the depot plate."
+    second = "Use only Mint's card, Cobalt's card and the inspection-bay plate."
+    source_text = f"Shot one is a wide shot. {first} Sunny stands at the left. Cut to shot two in the bay. {second}"
+    rejected = [dict(property="reference_set", first_shot=i, last_shot=i, clause=clause, value=value)
+                for i, (clause, value) in enumerate([(first, "Ruby, Mint, Cobalt, Sunny, depot plate"),
+                                                      (second, "Mint, Cobalt, inspection-bay plate")], 1)]
+    a = {"characters": [{"id": n.lower(), "name": n} for n in people],
+         "source_requirements": {"source": source_text, "facts": [], "unresolved": rejected if keep_rejected else []}}
+    graph = scene_graph(a, people)
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: SimpleNamespace(model="MiniMax-H3", backend="minimax"))
+    stale = slots_for(["Sunny", "Cobalt", "Ruby", "Mint", "archive"], tmp_path)
+    for shot, labels in [(1, people), (2, ["Mint", "Cobalt"])]:
+        cfg = {"clip_index": shot, "on_screen": [n.lower() for n in people]}
+        assert [s.label for s in allocate(cfg, graph, stale)] == labels + ["archive"]
+        assert [s["label"] for s in cfg["reference_manifest"]] == labels + ["archive"]
+    with pytest.raises(ClipReferenceError, match="Mint"):
+        allocate({"clip_index": 2}, graph, [s for s in stale if s.label != "Mint"])
+    with pytest.raises(ClipReferenceError, match="differ"):
+        allocate({"clip_index": 2}, graph, stale + [stale[3]])
+    with pytest.raises(ClipReferenceError, match="unbound"):
+        allocate({"clip_index": 2}, graph, stale + [ReferenceSlot(6, "other", "old", tmp_path / "old")])
+
+
+def test_exact_reference_list_with_unknown_or_excluded_actor_is_not_silently_shortened():
+    people = {"mint": "c1", "cobalt": "c2"}
+    for clause in ("Use only Mint's card, Ghost's card and the depot plate.",
+                   "Use Mint's card without Cobalt's card."):
+        row = dict(property="reference_set", value=clause, clause=clause, members=["Mint"])
+        assert not source.source_record(clause, [row], people=people)["facts"]
+
+
+def test_scope_and_pronoun_require_literal_evidence():
+    clause = "She places the key into Ada's open hand."
+    row = dict(property="handoff", giver="Maya", recipient="Ada", subject="key", clause=clause,
+               value="places the key into Ada's open hand", first_shot=2, last_shot=2)
+    people = {"ada": "c1", "maya": "c2", "nora": "c3"}
+    for prior, expected in [("Then only Maya's forearm enters from screen right.", True),
+                            ("Maya and Nora wait.", False), ("Nora enters.", False),
+                            ("Ada looks at Maya.", False), ("Maya waits.\n\n", False)]:
+        facts = source.source_record(prior + " " + clause, [row], people=people)["facts"]
+        assert bool(facts) == expected
+        if facts:
+            assert facts[0]["clause"] == prior + " " + clause
+    scene = "In a fixed wide shot, Ada waits."
+    place = dict(property="place", value="clock hall", clause=scene, first_shot=1, last_shot=1)
+    assert source.source_record("Shot one, clock hall, four seconds. " + scene, [place])["facts"]
+    assert not source.source_record("Shot two, clock hall, four seconds. " + scene, [place])["facts"]
+    a = {"characters": [], "source_requirements": {"source": clause, "facts": [dict(property="style", value="fixed")],
+                                                  "unresolved": [row]}}
+    recovered = source.resolved_source_record(a)
+    assert recovered["facts"] == [dict(property="style", value="fixed")]
+    assert recovered["source"] == clause
+
+
+def test_legacy_ambiguous_handoff_does_not_block_an_explicit_card_list():
+    cards = "Use only Mint's card and the inspection-bay plate."
+    transfer = "She places the ring into Cobalt's open hand."
+    source_text = f"Shot two in the bay. {cards} Mint and Sunny wait. {transfer}"
+    place = dict(property="place", subject="bay", clause="Shot two in the bay.", value="bay", first_shot=2, last_shot=2)
+    handoff = dict(property="handoff", subject="ring", giver="Sunny", recipient="Cobalt",
+                   clause=transfer, value="places the ring", first_shot=2, last_shot=2)
+    proposed = [place, dict(property="reference_set", subject="shot two", clause=cards, value="Mint, bay plate",
+                            first_shot=2, last_shot=2), handoff]
+    a = {"characters": [{"id": n.lower(), "name": n} for n in ["Mint", "Cobalt", "Sunny"]]}
+    a["source_requirements"] = source.source_record(source_text, proposed, people=source.cast_name_index(a),
+                                                   track_unresolved=True)
+
+    record = source.resolved_source_record(a)
+    assert all(f["property"] != "handoff" for f in record["facts"])
+    assert apply_image_call_locks("Make a Mint sheet", cfg={"character_ids": ["mint"]}, graph=scene_graph(a, ["Mint"]))
+    assert source.source_cast_contract(a, 2, require_bound=True) == (["mint"], set())
+    recovered = next(f for f in a["source_requirements"]["facts"] if f["property"] == "reference_set")
+    assert recovered["member_ids"] == ["mint"]
+
+
+def test_handoff_does_not_corrupt_cast_map_used_by_following_reference_set():
+    handoff = "Maya hands Ada the ring."
+    cards = "Use only Ada's card and the archive plate."
+    a = {"characters": [{"id": "a", "name": "Ada"}, {"id": "m", "name": "Maya"}]}
+    rows = [dict(property="handoff", clause=handoff, value="hands Ada the ring", giver="Maya", recipient="Ada"),
+            dict(property="reference_set", clause=cards, value=cards, members=["Ada"], first_shot=2, last_shot=2)]
+    source.initialize_source_record(handoff + " " + cards, a, rows)
+    facts = a["source_requirements"]["facts"]
+    assert (facts[0]["giver_id"], facts[0]["recipient_id"]) == ("m", "a")
+    assert source.source_cast_contract(a, 2, require_bound=True) == (["a"], set())
+
+
+def test_cast_identity_reaches_individual_sheet_and_video_without_binding_room_material():
+    wooden = "All ten clockmakers are articulated wooden figures."
+    grain = "Their faces and hands show carved wood grain."
+    room = "The hall has porcelain walls."
+    rows = [dict(property="identity", subject=who, value=words) for who, words in
+            [("cast", wooden), ("cast", grain), ("hall", room)]]
+    a = {"characters": [{"id": "m", "name": "Maya"}],
+         "source_requirements": {"source": " ".join([wooden, grain, room]), "unresolved": rows, "facts": []}}
+    graph = scene_graph(a, ["Maya"])
+    cfg = {"character_ids": ["m"], "on_screen": ["m"]}
+    sheet = apply_image_call_locks("Turnaround", cfg=cfg, graph=graph)
+    assert wooden in sheet and grain in sheet and room not in sheet
+    assert wooden not in apply_image_call_locks("Room plate", cfg={}, graph=graph)
+    from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_wan_call_locks
+    prompt = apply_wan_call_locks("Wide shot", cfg=cfg, graph=graph, clip_index=1)
+    assert wooden in prompt and grain in prompt and room not in prompt
+
+@pytest.mark.asyncio
+async def test_graph_authoring_keeps_materialized_analysis_and_uses_each_develop_stage_once(monkeypatch):
+    from unittest.mock import AsyncMock
+    from jiuwenswarm.server.runtime.design.director_chain import run_director_chain
+    from jiuwenswarm.server.runtime.designer import media_intent, script_analysis, smart_graph
+
+    source_text = "All ten figures stand in the hall."
+    initial = {"source": "llm", "source_requirements": {"source": source_text, "facts": [],
+               "unresolved": [{"property": "identity", "value": "ten living people"}]}}
+    final = {**initial, "clips": [{"clip_index": 1, "action": source_text}]}
+    from .test_story_edit import _graph
+
+    graph = _graph()
+    monkeypatch.setattr(media_intent, "extract_media_intent", AsyncMock(return_value=media_intent.MediaIntent()))
+    analyze = AsyncMock(return_value=initial)
+    monkeypatch.setattr(script_analysis, "analyze_creative_brief", analyze)
+    monkeypatch.setattr(smart_graph, "build_smart_video_graph", lambda **kw: {**graph, "metadata": {"script_analysis": final}})
+    monkeypatch.setattr(orchestration, "_model_json_object", lambda **kw: pytest.fail("Unexpected independent review"))
+    expected = ["author_creative_brief", "review_brief", "author_storyboard", "review_storyboard",
+                "design_execution_graph", "validate_plan"]
+    calls = []
+    for phase in expected:
+        async def stage(self, composed, phase=phase):
+            assert composed["metadata"]["script_analysis"]["clips"] == final["clips"]
+            calls.append(phase)
+        monkeypatch.setattr(orchestration.Director, phase, stage)
+    out = await run_director_chain(graph, prompt=source_text)
+    assert calls == expected
+    analyze.assert_awaited_once()
+    assert out["metadata"]["script_analysis"]["source_requirements"]["source"] == source_text
+
+def test_partial_sleeve_without_an_exclusive_list_requires_its_sheet(monkeypatch, tmp_path):
+    monkeypatch.setattr(media_generation, "slot_settings", lambda _: SimpleNamespace(model="MiniMax-H3", backend="minimax"))
+    analysis = {"characters": [{"id": "maya", "name": "Maya"}, {"id": "ada", "name": "Ada"}]}
+    clause = "For this shot Maya wears a cobalt-blue sleeve."
+    source.initialize_source_record(clause, analysis, [dict(property="wardrobe", subject="Maya", clause=clause,
+                                                           value="cobalt-blue sleeve", first_shot=2, last_shot=2)])
+    graph = scene_graph(analysis, ["Maya", "Ada"])
+    cfg = {"clip_index": 2, "on_screen": ["ada"], "offscreen": ["maya"],
+           "occupancy": {"partial": ["maya"]}, "character_ids": ["ada"]}
+    graph["nodes"].append({"id": "shot2", "config": {"pipeline": "clip", **cfg}})
+    orchestration._ensure_all_character_specs_precede_clips(graph)
+    assert {e["source"] for e in graph["edges"] if e["target"] == "shot2"} == {"Maya", "Ada"}
+    with pytest.raises(ClipReferenceError, match="Maya"):
+        allocate(cfg, graph, slots_for(["Ada", "archive"], tmp_path))
+    assert [slot.label for slot in allocate(cfg, graph, slots_for(["Ada", "Maya", "archive"], tmp_path))] == [
+        "Ada", "Maya", "archive"]
+    assert cfg["reference_manifest"][1]["wardrobe_override"] == "cobalt-blue sleeve"
+    assert source.shot_wardrobe("Maya", {**cfg, "clip_index": 3}, graph) == ""

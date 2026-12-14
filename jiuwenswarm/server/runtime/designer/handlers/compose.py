@@ -786,13 +786,12 @@ def mix_compose_soundtrack(
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.resolve() == video.resolve():
         dest = video.with_name(f"{video.stem}_bgm{video.suffix}")
-    if has_embedded and upstream:
-        if _mux_overlay_audio(ffmpeg, video, score, dest):
-            return dest.resolve()
+    overlay = bool(has_embedded and upstream)
+    mux = _mux_overlay_audio if overlay else _mux_bgm
+    if not mux(ffmpeg, video, score, dest):
         return video
-    if _mux_bgm(ffmpeg, video, score, dest):
-        return dest.resolve()
-    return video
+    _verify_scored_film(ffmpeg, video, score, dest, overlay=overlay)
+    return dest.resolve()
 
 
 def mix_compose_bgm(video: Path, dest: Path, brief: str = "") -> Path:
@@ -857,7 +856,7 @@ def _render_cinematic_bgm(ffmpeg: str, dest: Path, duration: float) -> Path | No
     return dest.resolve()
 
 
-def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
+def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path, *, transcode: bool = False) -> bool:
     muxed = _run_ffmpeg(
         ffmpeg,
         [
@@ -871,7 +870,7 @@ def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
             "-map",
             "1:a:0",
             "-c:v",
-            "copy",
+            "libx264" if transcode else "copy",
             "-c:a",
             "aac",
             "-shortest",
@@ -890,7 +889,7 @@ def _mux_bgm(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
     return True
 
 
-def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path) -> bool:
+def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path, *, transcode: bool = False) -> bool:
     """Keep in-clip audio and mix an extra speech/music bed on top."""
     muxed = _run_ffmpeg(
         ffmpeg,
@@ -913,7 +912,7 @@ def _mux_overlay_audio(ffmpeg: str, video: Path, audio: Path, dest: Path) -> boo
             "-map",
             "[aout]",
             "-c:v",
-            "copy",
+            "libx264" if transcode else "copy",
             "-c:a",
             "aac",
             "-b:a",
@@ -942,6 +941,51 @@ def _probe_clip_inputs(ctx: NodeExecutionContext, expected: int) -> tuple[list[P
     return paths, [str(p) for p in paths if not _clip_video_usable(p)]
 
 
+def _verify_film_decode(path: Path) -> None:
+    """Decode the entire final mux, including any audio, before publishing its URI."""
+    result = run_ffmpeg([_find_ffmpeg(), "-v", "error", "-xerror", "-err_detect", "explode",
+                         "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-progress", "pipe:1",
+                         "-nostats", "-f", "null", "-"], timeout=ENCODE_TIMEOUT_S)
+    frames = re.findall(r"^frame=\s*(\d+)\s*$", result.stdout or "", re.M)
+    if result.returncode or not frames or int(frames[-1]) == 0:
+        raise RuntimeError("Final composition failed full media decode; the source clips are available.")
+
+
+def _verify_scored_film(ffmpeg: str, video: Path, score: Path, dest: Path, *, overlay: bool) -> None:
+    try:
+        _verify_film_decode(dest)
+    except FfmpegCancelled:
+        raise
+    except RuntimeError:
+        # Read both original streams. A malformed final mux can damage its audio offsets too.
+        logger.warning("Scored film failed to decode; rebuilding from the master and original soundtrack")
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix="compose_repair_") as directory:
+            repaired = Path(directory) / "verified.mp4"
+            mux = _mux_overlay_audio if overlay else _mux_bgm
+            if not mux(ffmpeg, video, score, repaired, transcode=True):
+                raise RuntimeError("Final composition could not be rebuilt with its selected soundtrack.")
+            _verify_film_decode(repaired)
+            repaired.replace(dest)
+
+
+def _verified_concat(paths: list[Path], dest: Path) -> Path:
+    merged = concatenate_clip_videos(paths, dest)
+    try:
+        _verify_film_decode(merged)
+    except FfmpegCancelled:
+        raise
+    except RuntimeError:
+        if len(paths) < 2:
+            raise
+        logger.warning("Concatenated master failed to decode; rebuilding from original shots")
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix="compose_repair_") as directory:
+            repaired = Path(directory) / "verified.mp4"
+            _concat_filter(_find_ffmpeg(), paths, repaired)
+            _verify_film_decode(repaired)
+            repaired.replace(merged)
+    return merged
+
+
 def _assemble_film(
     ctx: NodeExecutionContext, paths: list[Path], dest: Path, stem: str, brief: str
 ) -> Path:
@@ -950,7 +994,7 @@ def _assemble_film(
         prefix="designer_compose_", ignore_cleanup_errors=True
     ) as scratch:
         inputs = _clips_for_supplied_music(ctx, paths, Path(scratch))
-        merged = concatenate_clip_videos(inputs, dest)
+        merged = _verified_concat(inputs, dest)
     scored = Path(
         mix_compose_soundtrack(
             merged, dest.parent / f"{stem}_bgm.mp4", ctx=ctx, brief=brief, clip_paths=paths
@@ -959,7 +1003,7 @@ def _assemble_film(
     # The prepared clips gave up their own audio for the supplied score; without the score, keep it.
     if inputs != paths and scored.resolve() == Path(merged).resolve():
         logger.warning("compose could not lay the supplied music on; keeping the clips' own audio")
-        merged = concatenate_clip_videos(paths, dest)
+        merged = _verified_concat(paths, dest)
         scored = Path(
             mix_compose_soundtrack(
                 merged, dest.parent / f"{stem}_bgm.mp4", ctx=ctx, brief=brief, clip_paths=paths

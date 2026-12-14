@@ -23,6 +23,7 @@ def _dependencies(graph: dict, node_id: str) -> dict:
               "duration_sec", "reference_call_mode", "reference_image_plan", "reference_first_frame",
               "speech_by_character", "style_lock", "character_ids", "clothing_parts", "identity_attrs",
               "approved_face_crop", "reference_file", "reference_audio", "audio_settings",
+              "state_beats", "blocking", "start_state", "end_state", "camera_move",
               "agent_draft_prompt", "attachment_node_order", "required_clip_ids", "video_settings")
     sources = []
     for edge in graph.get("edges") or []:

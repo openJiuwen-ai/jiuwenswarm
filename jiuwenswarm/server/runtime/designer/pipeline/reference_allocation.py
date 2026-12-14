@@ -176,13 +176,16 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
     from ..handlers.common import canvas_output_dir
     from ..media_generation import slot_settings
 
+    if cfg.get("unresolved_storyboard_cast"):
+        raise ClipReferenceError("Storyboard cast needs a character ID: " + ", ".join(cfg["unresolved_storyboard_cast"]))
     target = slot_settings("video")
     refs = reindex_slots(slots, overrides["reference_images"] or [])
-    from .source_requirements import shot_facts
+    from .source_requirements import shot_facts, resolved_source_record
     from .reference_binding import covered_names
 
     analysis = (graph.get("metadata") or {}).get("script_analysis") or {}
-    facts = shot_facts(analysis.get("source_requirements") or {}, int(cfg.get("clip_index") or 1))
+    record = resolved_source_record(analysis)
+    facts = shot_facts(record, int(cfg.get("clip_index") or 1))
     scoped: dict[str, list[str]] = {}
     for fact in facts:
         if fact["property"] == "wardrobe" and (fact.get("first_shot") or fact.get("last_shot")):
@@ -228,7 +231,10 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
             group_ids.add(node.get("id"))
     from .source_requirements import source_cast_contract
 
-    selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1))
+    try:
+        selected, partial = source_cast_contract(analysis, int(cfg.get("clip_index") or 1), shot_config=cfg, require_bound=True)
+    except ValueError as exc:
+        raise ClipReferenceError(str(exc)) from exc
     if selected is not None:
         selected_ids = set(selected)
         by_node = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
@@ -237,7 +243,14 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
             ids = set(by_node.get(slot.node_id, []))
             if slot.role == "character" and ids & selected_ids and ids - selected_ids:
                 raise ClipReferenceError("A group card contains subjects outside the requested reference set.")
+        if any(s.role == "other" and not s.node_id for s in refs):
+            raise ClipReferenceError("Cannot verify an unbound reference image against the required character cards.")
         refs = [s for s in refs if s.role != "character" or set(by_node.get(s.node_id, [])) & selected_ids]
+        if cfg.get("attachment_node_order") is None:
+            rank = {cid: index for index, cid in enumerate(selected)}
+            ordered = iter(sorted((s for s in refs if s.role == "character"),
+                                  key=lambda s: min(rank[cid] for cid in by_node[s.node_id])))
+            refs = [next(ordered) if s.role == "character" else s for s in refs]
         refs = [replace(s, index=i) for i, s in enumerate(refs, 1)]
         overrides["reference_images"] = [str(s.path) for s in refs]
     if limits.images and not overrides.get("first_frame"):
@@ -245,25 +258,20 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
 
         occupancy = cfg.get("occupancy") or {}
         visible = set(on_screen_ids(cfg)) | set(occupancy.get("must_appear") or []) | set(cfg.get("character_ids") or [])
-        visible -= set(offscreen_ids(cfg)) | {str(cid) for cid in occupancy.get("partial") or []} | partial
+        visible.difference_update(offscreen_ids(cfg))
+        visible.update(partial)
         if selected is not None:
             visible = set(selected)
-        covered = covered_names(refs, graph)
-        for cast in analysis.get("characters") or []:
-            if not isinstance(cast, dict) or cast.get("id") not in visible:
-                continue
-            name = str(cast.get("name") or cast["id"])
-            if {name.casefold(), str(cast["id"]).casefold()} & covered:
-                continue
-            declared = any(
-                cast["id"] in ((n.get("config") or {}).get("character_ids") or [])
-                and (n.get("id") in (cfg.get("character_node_ids") or [])
-                     or (n.get("config") or {}).get("pipeline") == "character"
-                     or (n.get("config") or {}).get("role") == "character")
-                for n in graph.get("nodes", []) if isinstance(n, dict)
-            )
-            if declared or selected is not None:
-                raise ClipReferenceError(f"Required visible subject {name} has no connected character reference.")
+        by_node_id = {n.get("id"): (n.get("config") or {}).get("character_ids") or []
+                      for n in graph.get("nodes") or []}
+        covered_ids = {cid for slot in refs if slot.role == "character"
+                       for nid in ([panel.node_id for panel in slot.panels] if slot.panels else [slot.node_id])
+                       for cid in by_node_id.get(nid, [])}
+        names = {c["id"]: c.get("name") or c["id"] for c in analysis.get("characters") or []
+                 if isinstance(c, dict) and c.get("id")}
+        for cid in sorted(visible - covered_ids):
+            if names or selected is not None or cid in partial:
+                raise ClipReferenceError(f"Required visible subject {names.get(cid, cid)} has no connected character reference.")
     if limits.single_subject_images and any(s.role == "character" and s.node_id in group_ids for s in refs):
         raise ClipReferenceError(f"{target.model} requires an individual image for each character on a group sheet.")
     if model and len(refs) > limit:
@@ -280,6 +288,14 @@ def prepare_clip_references(cfg: dict[str, Any], graph: dict, slots: list[Refere
         except ClipReferenceError as exc:
             raise ClipReferenceError(f"{route}: {exc}") from exc
         overrides["reference_images"] = [str(s.path) for s in refs]
+    if selected is not None:
+        submitted_ids = [
+            cid for slot in refs if slot.role == "character"
+            for nid in ([p.node_id for p in slot.panels] if slot.panels else [slot.node_id])
+            for cid in by_node.get(nid, [])
+        ]
+        if len(submitted_ids) != len(selected) or set(submitted_ids) != set(selected):
+            raise ClipReferenceError("Final character references differ from the shot's required card set.")
     cfg["submitted_character_node_order"] = [
         nid for slot in refs if slot.role == "character"
         for nid in ([p.node_id for p in slot.panels] if slot.panels else [slot.node_id]) if nid

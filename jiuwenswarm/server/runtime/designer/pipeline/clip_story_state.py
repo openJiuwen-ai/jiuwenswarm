@@ -145,6 +145,10 @@ def _norm_ids(raw: Any) -> list[str]:
     return [str(x).strip() for x in raw if str(x).strip()]
 
 
+def partial_cast_ids(shot: dict[str, Any] | None) -> list[str]:
+    return _norm_ids(((shot or {}).get("occupancy") or {}).get("partial"))
+
+
 def mark_partial_cast(shot: dict[str, Any], partial: set[str]) -> None:
     """Keep partial entrances out of full-body requirements and complete exclusions."""
     if not partial:

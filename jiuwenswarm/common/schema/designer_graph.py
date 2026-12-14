@@ -782,6 +782,7 @@ def normalize_execution_graph(raw: Any) -> DesignerExecutionGraph:
         "created_at": int(created_at) if isinstance(created_at, int) else now,
         "updated_at": int(updated_at) if isinstance(updated_at, int) else now,
     }
+    isolate_storyboard_clips(graph)
     stamp_concat_video_nodes(graph)
     incoming = data_predecessors(graph)
     for node in graph["nodes"]:
@@ -887,6 +888,81 @@ def _is_clip_node(node: dict[str, Any]) -> bool:
     return node_pipeline(node) == PIPELINE_CLIP or str(node.get("id") or "").startswith("n_clip")
 
 
+def isolate_storyboard_clips(graph: DesignerExecutionGraph) -> None:
+    """Remove legacy scheduling, media, and configuration paths between shots."""
+    nodes = graph.get("nodes") or []
+    clips = {n["id"] for n in nodes if _is_clip_node(n)}
+    if not clips:
+        return
+    children: dict[str, set[str]] = {}
+    for edge in graph.get("edges") or []:
+        children.setdefault(edge["source"], set()).add(edge["target"])
+    for node in nodes:
+        for parent in (node.get("config") or {}).get("inputs") or []:
+            children.setdefault(parent, set()).add(node["id"])
+    assets = {n["id"] for n in nodes if node_pipeline(n) in {"brief", "storyboard", "character", "scene"}}
+    derived = set(clips)
+    pending = list(clips)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in derived and child not in assets:
+                derived.add(child)
+                pending.append(child)
+    # Old reference plans can contain a file path without an accompanying edge.
+    # Match recorded output URIs and their local path spelling without reading media.
+    from urllib.request import url2pathname
+    from os.path import normcase, normpath
+
+    def media_key(value):
+        raw = str(value or "")
+        if raw.startswith("file://"):
+            raw = url2pathname(raw[7:])
+        return normcase(normpath(raw)) if raw else ""
+
+    derived_media = {media_key((n.get("output_ref") or {}).get("uri")) for n in nodes if n["id"] in derived}
+    derived_media.discard("")
+    # Production inputs themselves must also be independent. Otherwise repairing
+    # a required card edge could silently reconnect a clip through that card.
+    graph["edges"] = [e for e in graph.get("edges") or []
+                      if e["target"] not in (clips | assets) or e["source"] not in derived]
+    for node in nodes:
+        if node["id"] in assets and any(parent in derived for parent in (node.get("config") or {}).get("inputs") or []):
+            cfg = node.setdefault("config", {})
+            cfg["inputs"] = [nid for nid in cfg.get("inputs") or [] if nid not in derived]
+    for node in nodes:
+        if node["id"] not in clips:
+            continue
+        cfg = node.setdefault("config", {})
+        for field in ("inputs", "attachment_node_order", "character_node_ids"):
+            if isinstance(cfg.get(field), list):
+                cfg[field] = [nid for nid in cfg[field] if nid not in derived]
+        for key in ("reference_first_frame_node", "scene_node_id", "master_scene_node_id"):
+            if cfg.get(key) in derived:
+                cfg.pop(key)
+                if key == "reference_first_frame_node":
+                    cfg.pop("reference_first_frame", None)
+        for key in ("reference_first_frame", "reference_file"):
+            if media_key(cfg.get(key)) in derived_media:
+                cfg.pop(key)
+        if isinstance(cfg.get("reference_image_plan"), list):
+            cfg["reference_image_plan"] = [entry for entry in cfg["reference_image_plan"]
+                                           if isinstance(entry, dict) and entry.get("node_id") not in derived
+                                           and media_key(entry.get("path")) not in derived_media]
+        identity = dict(cfg.get("identity_refs") or {})
+        for packet in (cfg, identity):
+            for key in list(packet):
+                if key.startswith(("previous_clip_", "scene_master_", "prior_clip_")) or key in {
+                    "continuity_clip_node_id", "scene_prompt_handoff_from", "prior_storyboard_shots",
+                    "speech_continuation_only", "is_scene_master", "forbidden_speech", "beat_done",
+                }:
+                    packet.pop(key)
+        if "identity_refs" in cfg:
+            cfg["identity_refs"] = identity
+        if isinstance(cfg.get("end_state"), dict) and "from_clip_index" in cfg["end_state"]:
+            cfg.pop("end_state")
+    (graph.get("metadata") or {}).pop("scene_masters", None)
+
+
 def repair_overlapping_pipeline_layout(graph: DesignerExecutionGraph) -> DesignerExecutionGraph:
     """Push 成片 to the right of clips and unstack overlapping bootstrap columns."""
     nodes = [node for node in (graph.get("nodes") or []) if isinstance(node, dict)]
@@ -943,7 +1019,7 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
 
     A clip reads its storyboard row, and compose orders the film, by
     ``node_clip_index``. Clips must therefore be numbered 1..N without repeats,
-    and a clip wired after another clip must carry the next number.
+    independently of video references between clips.
     """
     index_by_id = {
         str(node.get("id") or ""): node_clip_index(node)
@@ -966,15 +1042,6 @@ def clip_order_problems(graph: DesignerExecutionGraph) -> list[str]:
     for node_id, index in index_by_id.items():
         if not 1 <= index <= len(index_by_id):
             problems.append(f"{node_id} has clip_index {index} outside 1..{len(index_by_id)}")
-    for node_id, index in index_by_id.items():
-        previous = [
-            source for source in video_concat_source_ids(graph, node_id) if source in index_by_id
-        ]
-        if len(previous) == 1 and index != index_by_id[previous[0]] + 1:
-            problems.append(
-                f"{node_id} follows {previous[0]} (clip_index {index_by_id[previous[0]]}) "
-                f"but has clip_index {index}"
-            )
     return problems
 
 
@@ -1149,6 +1216,12 @@ def preserve_expanded_shot_nodes(
         if str(node.get("id") or "") not in incoming_ids and _is_clip_pipeline_node(node)
     ]
     grafted["nodes"] = [dict(node) for node in incoming.get("nodes") or []] + extra_nodes
+    # The bootstrap snapshot predates any motion references on the expanded clips.
+    clip_ids = _clip_pipeline_ids_set(existing)
+    video_ids = {n["id"] for n in existing.get("nodes") or [] if is_concat_video_source(n)}
+    motion_edges = [edge for edge in existing.get("edges") or []
+                    if edge.get("target") in clip_ids and edge.get("source") in video_ids]
+    grafted["edges"] = list(incoming.get("edges") or []) + motion_edges
     return expand_shot_nodes(grafted, existing_count)
 
 
@@ -1225,6 +1298,7 @@ def expand_shot_nodes(
     brief_id = (_role_node_ids(NODE_ROLE_BRIEF) or [None])[0]
     delegate = _copied_delegate(graph)
     clip_nodes: list[DesignerGraphNode] = []
+    live_inputs = kept_ids | {clip_node_id(i) for i in range(1, count + 1)}
     for index in range(1, count + 1):
         clip_id = clip_node_id(index)
         clip_inputs: list[str] = []
@@ -1234,8 +1308,10 @@ def expand_shot_nodes(
             clip_inputs.append(storyboard_id)
         clip_inputs.extend(character_ids)
         clip_inputs.extend(scene_ids)
-        if index > 1:
-            clip_inputs.append(clip_node_id(index - 1))
+        # Only an existing data edge supplies a motion reference. Shot order belongs to compose.
+        clip_inputs.extend(edge["source"] for edge in graph.get("edges") or []
+                           if edge.get("target") == clip_id and edge.get("source") in live_inputs
+                           and is_concat_video_source(existing_by_id.get(edge["source"])))
         clip_inputs = list(dict.fromkeys([x for x in clip_inputs if x]))
         clip_config: dict[str, Any] = {
             "role": NODE_ROLE_CLIP,

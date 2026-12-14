@@ -258,28 +258,17 @@ def test_overflow_fails_before_dispatch_when_the_last_panels_would_be_illegible(
         allocate(cast[:2], 1, shared=True, directory=tmp_path)
 
 
-@pytest.mark.asyncio
-async def test_unanchored_inference_cannot_displace_a_valid_user_fact(monkeypatch):
-    from jiuwenswarm.server.runtime.designer import orchestration
-    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import reconcile_source_analysis
+def test_unanchored_inference_cannot_displace_a_valid_user_fact():
+    from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import initialize_source_record
 
-    source = "Maya wears yellow."
-    valid = dict(property="wardrobe", subject="Maya", value="yellow", clause=source)
+    source = "Maya wears yellow. All ten figures wait."
+    valid = dict(property="wardrobe", subject="Maya", value="yellow", clause="Maya wears yellow.")
     invented = dict(valid, value="brown")
-    calls = []
-
-    async def review(**kwargs):
-        calls.append(kwargs["phase"])
-        return {"source_requirements": [valid, invented], "non_actor_ids": ["coat"]}
-
-    monkeypatch.setattr(orchestration, "_model_json_object", review)
-    analysis = {"characters": [{"id": "maya"}, {"id": "coat"}]}
-    await reconcile_source_analysis(source, analysis)
+    analysis = {"characters": [{"id": "maya", "name": "Maya"}]}
+    initialize_source_record(source, analysis, [valid, invented, {"value": "all ten figures", "property": "unknown"}])
     record = analysis["source_requirements"]
-    assert len(calls) == 2
-    assert [(f["value"], f["message_index"]) for f in record["facts"]] == [("yellow", 0)]
-    assert record["unresolved"] == [invented]
-    assert record["cast_ids"] == ["maya"]
+    assert [f["value"] for f in record["facts"] if f["property"] == "wardrobe"] == ["yellow"]
+    assert record["source"] == source and record["cast_ids"] == ["maya"]
 
 
 def test_old_completion_is_kept_in_history_after_new_attempt(tmp_path, monkeypatch):
@@ -354,21 +343,16 @@ def test_wan26_single_storyboard_clip_preserves_shot_and_audio_options():
 
 
 @pytest.mark.asyncio
-async def test_sampled_vision_cannot_certify_a_voice_or_an_unsampled_time(tmp_path, monkeypatch):
-    import json
+async def test_clip_completion_does_not_request_visual_review(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime.designer import capabilities
     from jiuwenswarm.server.runtime.designer.pipeline import render_observation as observation
 
     monkeypatch.delenv("DESIGNER_OBSERVE_TRANSCRIPTS", raising=False)
     monkeypatch.setattr(capabilities, "_vision_backend_configured", lambda: {"available": True})
-    monkeypatch.setattr(observation, "_sample", lambda *args: (tmp_path/"contact.jpg", [0.15, 2.5, 4.7]))
-
-    async def review(_, question):
-        facts = json.loads(question.split("Requirements: ")[1].split("\nStoryboard:")[0])
-        return json.dumps({k: {"status": "contradicted", "time": 4.6 if f["property"] == "place" else 2.5,
-                               "evidence": "Torso visible by the door."} for k, f in facts.items()})
-
-    monkeypatch.setattr(capabilities, "inspect_image_for_rating", review)
-    cfg = {"continuity_requirements": [{"property": p} for p in ("visibility", "place", "speech")]}
-    result = await observation.observe_clip(tmp_path/"clip.mp4", cfg, 5, [])
-    assert [r["status"] for r in result["requirements"].values()] == ["contradicted", "unverified", "unverified"]
+    monkeypatch.setattr(capabilities, "inspect_image_for_rating", lambda *args: pytest.fail("unexpected vision call"))
+    monkeypatch.setattr(observation, "run_off_loop", lambda *args: pytest.fail("unexpected frame analysis"))
+    clip = tmp_path / "clip.mp4"
+    clip.touch()
+    result = await observation.observe_clip_audio(clip, {"camera": "fixed camera"})
+    assert result["visual_status"] == "unverified"
+    assert "camera_check" not in result

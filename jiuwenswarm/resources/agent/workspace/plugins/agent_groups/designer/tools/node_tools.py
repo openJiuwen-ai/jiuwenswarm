@@ -223,6 +223,11 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
     # locks are stale and which files are bound to which slot.
     slots = _clip_slots(ctx, node)
     plates = _clip_plates(slots)
+    row = _storyboard_row(ctx, node)
+    if pipeline == "clip" and isinstance(edits, list):
+        allowed = {node_id, *(cfg.get("inputs") or [])}
+        edits = [edit for edit in edits if isinstance(edit, dict) and edit.get("node_id") in allowed
+                 and (not edit.get("peer_id") or edit["peer_id"] in allowed)]
     return {
         "node": {
             "id": node_id,
@@ -230,7 +235,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
             "label": node.get("label"),
             "pipeline": pipeline,
             "output_kind": kind,
-            "prompt": str(cfg.get("prompt") or ""),
+            "prompt": str((row or {}).get("character_action") or (row or {}).get("action") or cfg.get("prompt") or ""),
         },
         "graph": {
             "title": env["graph"].get("title"),
@@ -242,7 +247,7 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
             for key, value in (cfg.get("superseded_media") or {}).items() if isinstance(value, dict)
         ],
         "upstream_outputs": _upstream_outputs(ctx, node),
-        "storyboard_row": _storyboard_row(ctx, node),
+        "storyboard_row": row,
         "locks": _locks(
             cfg,
             meta,
@@ -262,7 +267,11 @@ def _context_packet(env: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]
 def _upstream_outputs(ctx: Any, node: dict[str, Any]) -> list[dict[str, Any]]:
     from jiuwenswarm.server.runtime.designer.handlers.common import predecessor_outputs
 
+    from jiuwenswarm.common.schema.designer_graph import node_pipeline
+
     items = predecessor_outputs(ctx, node) or []
+    if node_pipeline(node) == "clip" and (ctx.graph.get("metadata") or {}).get("approved_storyboard"):
+        items = [item for item in items if item.role not in {"brief", "storyboard"}]
     return [
         {
             "node_id": item.node_id,
@@ -476,7 +485,7 @@ def _appearance_binding(clip_plates: tuple[bool, bool]) -> dict[str, Any] | None
             "Bind each attached sheet by its slot (Image N) and keep the face, wardrobe "
             "and set exactly as drawn. Do not redescribe or redesign what a sheet covers: "
             "state this shot's action, camera, who is in frame, where they stand or sit, "
-            "the exact lines and any change since the previous shot. A character with no "
+            "the exact lines and timed changes in this storyboard row. A character with no "
             "sheet attached still needs the words for how they look."
         ),
     }
@@ -486,8 +495,9 @@ _CONTINUITY_KEYS = (
     "first_of_setting",
     "already_done",
     "end_state",
-    "previous_clip_speech",
-    "continuity_clip_node_id",
+    "start_state",
+    "state_beats",
+    "source_requirements",
 )
 
 

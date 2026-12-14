@@ -11,7 +11,7 @@ from jiuwenswarm.server.runtime.designer.pipeline.reference_allocation import so
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import ReferenceSlot, ClipReferenceError
 from jiuwenswarm.server.runtime.designer.pipeline.source_requirements import source_record
 from jiuwenswarm.server.runtime.designer.pipeline.video_call_contract import prepare_video_prompt
-from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import prepare_reviewed_video_call
+from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_wan_call_locks
 
 
 def shot(nid, **cfg):
@@ -35,13 +35,11 @@ async def test_source_action_and_real_toolbar_override_survive_director_patch(mo
     graph = {"metadata": {"script_analysis": {"source_requirements": source_record(clause, [fact])}}}
     draft = "Locked camera. 灯在四秒内保持不动。 Ivan holds his book."
 
-    async def review(**kwargs):
-        assert clause in kwargs["prompt"] and "Ivan" in kwargs["prompt"]
-        return {"remove": ["灯在四秒内保持不动。"]}
-
-    monkeypatch.setattr(orchestration, "_model_json_object", review)
+    graph["metadata"]["approved_storyboard"] = (
+        "| Shot | Character action | Camera |\n|---|---|---|\n| 1 | Maya raises the lamp once. Ivan holds his book. | Locked |")
     cfg = {"clip_index": 1}
-    text = await prepare_reviewed_video_call(draft, cfg=cfg, graph=graph, clip_index=1, slots=[])
+    automatic = clip.approved_source_shot_prompt(graph, cfg, []) or draft
+    text = apply_wan_call_locks(automatic, cfg=cfg, graph=graph, clip_index=1, slots=[])
     assert clause in text and "Ivan holds his book." in text and "保持不动" not in text
     assert "user_edit_prompt" not in cfg
     # The exact same agent patch cannot overwrite a user's later contrary action.
@@ -49,7 +47,7 @@ async def test_source_action_and_real_toolbar_override_survive_director_patch(mo
     after = {"nodes": [shot("n_clip_1", prompt=draft, generate={"prompt_origin": "user"})]}
     story_edit.mark_clip_prompt_edits(before, after)
     cfg = after["nodes"][0]["config"]
-    text = await prepare_reviewed_video_call(draft, cfg=cfg, graph=graph, clip_index=1, slots=[])
+    text = apply_wan_call_locks(draft, cfg=cfg, graph=graph, clip_index=1, slots=[])
     assert "deliberately lowers" in text and clause not in text
 
 
@@ -158,12 +156,8 @@ async def test_review_cannot_delete_a_grounded_action(monkeypatch):
     fact = dict(clause=clause, subject="Maya", property="action", value="raises the key once", first_shot=1)
     graph = {"metadata": {"script_analysis": {"source_requirements": source_record(clause, [fact])}}}
 
-    async def bad_review(**kwargs):
-        return {"remove": [clause]}
-
-    monkeypatch.setattr(orchestration, "_model_json_object", bad_review)
-    with pytest.raises(ValueError, match="required source instruction"):
-        await prepare_reviewed_video_call("The camera stays still.", cfg={}, graph=graph, clip_index=1, slots=[])
+    monkeypatch.setattr(orchestration, "_model_json_object", lambda **kw: pytest.fail("Unexpected review"))
+    assert clause in apply_wan_call_locks("The camera stays still.", cfg={}, graph=graph, clip_index=1, slots=[])
 
 
 @pytest.mark.asyncio
@@ -179,7 +173,7 @@ async def test_transcript_cannot_certify_speaker_or_scoped_visual_override(monke
     cfg = {"continuity_requirements": [
         {"property": "speech", "subject": "Maya", "value": "The key is under the clock."},
         {"property": "wardrobe", "subject": "Maya", "value": "blue sleeve"}]}
-    result = await render_observation.observe_clip(tmp_path/"shot.mp4", cfg, 4, [])
+    result = await render_observation.observe_clip_audio(tmp_path/"shot.mp4", cfg)
     assert result["dialogue_checks"][0]["exact_text_present"] is True
     assert result["dialogue_checks"][0]["speaker_status"] == "unverified"
     assert all(v["status"] == "unverified" for v in result["requirements"].values())

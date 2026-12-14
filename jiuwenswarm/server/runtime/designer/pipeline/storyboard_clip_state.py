@@ -53,6 +53,8 @@ def normalize_shot_state(raw: Any) -> dict[str, Any]:
     """Normalize start_state / end_state to a compact structured dict."""
     st = _as_state(raw)
     out: dict[str, Any] = {}
+    if isinstance(st.get("prop_owners"), dict):
+        out["prop_owners"] = dict(st["prop_owners"])
     pose = (
         _prose(st.get("pose"), limit=280)
         or _prose(st.get("blocking"), limit=280)
@@ -65,7 +67,7 @@ def normalize_shot_state(raw: Any) -> dict[str, Any]:
         seats = st["seat_anchors"]
     if seats:
         cleaned: dict[str, Any] = {}
-        for cid, anchor in list(seats.items())[:12]:
+        for cid, anchor in seats.items():
             key = str(cid or "").strip()
             if not key:
                 continue
@@ -97,10 +99,10 @@ def normalize_shot_state(raw: Any) -> dict[str, Any]:
         out["speech_done"] = speech_done
     on_screen = [str(x).strip() for x in (st.get("on_screen") or []) if str(x).strip()]
     if on_screen:
-        out["on_screen"] = on_screen[:12]
+        out["on_screen"] = on_screen
     offscreen = [str(x).strip() for x in (st.get("offscreen") or []) if str(x).strip()]
     if offscreen:
-        out["offscreen"] = offscreen[:12]
+        out["offscreen"] = offscreen
     return out
 
 
@@ -310,7 +312,6 @@ def apply_story_curve(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if index != keep:
                 rows[index]["emotion"] = "rise"
     carried_by_setting: dict[str, dict[str, dict[str, str]]] = {}
-    prior_event = ""
     for shot in rows:
         sid = str(shot.get("setting_id") or "set_1").strip() or "set_1"
         states = _normalize_cast_states(shot)
@@ -318,10 +319,6 @@ def apply_story_curve(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
         changes: list[str] = []
         for cid, entry in list(states.items()):
             previous = carried.get(cid) or {}
-            if not entry.get("wardrobe") and previous.get("wardrobe"):
-                entry["wardrobe"] = previous["wardrobe"]
-            if not entry.get("emotion") and previous.get("emotion"):
-                entry["emotion"] = previous["emotion"]
             wardrobe = str(entry.get("wardrobe") or "").strip()
             previous_wardrobe = str(previous.get("wardrobe") or "").strip()
             if wardrobe and previous_wardrobe and wardrobe != previous_wardrobe:
@@ -350,43 +347,58 @@ def apply_story_curve(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if str(item).strip()
         ]
         replay: list[str] = []
-        for item in ([prior_event] if prior_event else []) + authored:
+        for item in authored:
             if item and item not in replay and not _is_action_restatement(item, action):
                 replay.append(item)
         shot["do_not_replay"] = replay[:6]
-        prior_event = irreversible or prior_event
     return shots
 
 
 def ensure_clip_start_end_states(
     shots: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """Fill start_state/end_state and chain same-setting start from prior end."""
+    """Compile shot-local states in story order, carrying only authored prop facts per thread."""
     out: list[dict[str, Any]] = []
-    last_end_by_setting: dict[str, dict[str, Any]] = {}
-    last_action_by_setting: dict[str, str] = {}
+    owners_by_thread: dict[str, dict] = {}
     for raw in shots or []:
         if not isinstance(raw, dict):
             continue
         shot = dict(raw)
-        sid = str(shot.get("setting_id") or "set_1").strip() or "set_1"
-        action = str(shot.get("action") or shot.get("clip_prompt") or "")
-        start = normalize_shot_state(shot.get("start_state"))
-        end = normalize_shot_state(shot.get("end_state"))
-        if not start:
-            prior_end = last_end_by_setting.get(sid) or {}
-            if prior_end:
-                # Keep where everyone is. Drop the previous motion so this clip
-                # does not play the last shot's tail again.
-                start = _hold_state(prior_end, last_action_by_setting.get(sid) or "")
-            else:
-                start = _infer_start_from_shot(shot)
-        elif _is_action_restatement(str(start.get("pose") or ""), last_action_by_setting.get(sid) or ""):
-            start = _hold_state(start, last_action_by_setting.get(sid) or "")
-        if not end:
-            end = _infer_end_from_shot(shot)
-        elif _is_action_restatement(str(end.get("pose") or ""), action):
-            end = _hold_state(end, action)
+        thread = str(shot.get("story_thread") or "main")
+        owners = owners_by_thread.setdefault(thread, {})
+        start = normalize_shot_state(shot.get("start_state")) or _infer_start_from_shot(shot)
+        end = normalize_shot_state(shot.get("end_state")) or _infer_end_from_shot(shot)
+        # Keep authored inputs separate from derived snapshots so an upstream edit recomputes cleanly.
+        opening = shot.get("opening_prop_owners")
+        if not isinstance(opening, dict):
+            opening = shot["opening_prop_owners"] = dict(start.get("prop_owners") or {})
+        closing = shot.get("closing_prop_owners")
+        if not isinstance(closing, dict):
+            closing = shot["closing_prop_owners"] = dict(end.get("prop_owners") or {})
+        owners.update(opening)
+        start.pop("prop_owners", None)
+        if owners:
+            start["prop_owners"] = dict(owners)
+        beats = [beat for beat in shot.get("state_beats") or [] if isinstance(beat, dict)]
+        # Timed transfers take precedence over the proposed closing snapshot.
+        owners.update(closing)
+        for beat in beats:
+            if isinstance(beat.get("prop_owners"), dict):
+                owners.update(beat["prop_owners"])
+        end.pop("prop_owners", None)
+        if owners:
+            end["prop_owners"] = dict(owners)
+        final_pose = str(next((beat["pose"] for beat in reversed(beats) if beat.get("pose")), "") or shot.get("irreversible") or "")
+        if final_pose:
+            end["pose"] = final_pose
+            if beats:
+                shot["irreversible"] = final_pose
+        for beat in beats:
+            if isinstance(beat.get("visible_parts"), dict):
+                from .clip_story_state import mark_partial_cast
+
+                partial_only = set(beat["visible_parts"]) - set(shot.get("on_screen") or [])
+                mark_partial_cast(shot, partial_only)
         # Carry seats from start into end when end omitted seats.
         if start.get("seats") and not end.get("seats"):
             exited = set(end.get("exited") or [])
@@ -398,8 +410,6 @@ def ensure_clip_start_end_states(
         # Seat anchors for this clip open = start seats.
         if isinstance(start.get("seats"), dict) and start["seats"]:
             shot["seat_anchors"] = dict(start["seats"])
-        last_end_by_setting[sid] = end
-        last_action_by_setting[sid] = action
         out.append(shot)
     return apply_story_curve(out)
 
@@ -410,6 +420,7 @@ def validate_storyboard_state_chain(
     """Return domain-agnostic validation notes (empty = ok)."""
     notes: list[str] = []
     last_end_by_setting: dict[str, dict[str, Any]] = {}
+    owners_by_thread = {}
     for shot in shots or []:
         if not isinstance(shot, dict):
             continue
@@ -421,6 +432,26 @@ def validate_storyboard_state_chain(
             notes.append(f"shot{idx}:missing_start_state")
         if not end:
             notes.append(f"shot{idx}:missing_end_state")
+        thread = str(shot.get("story_thread") or "main")
+        carried = owners_by_thread.setdefault(thread, {})
+        opening = start.get("prop_owners") or {}
+        for prop in carried.keys() & opening.keys():
+            if carried[prop] != opening[prop]:
+                notes.append(f"shot{idx}:opening_prop_owner:{prop}")
+        expected = {**carried, **opening}
+        beats = [b for b in shot.get("state_beats") or [] if isinstance(b, dict)]
+        for beat in beats:
+            expected.update(beat.get("prop_owners") or {})
+        closing = end.get("prop_owners") or {}
+        for beat in reversed(beats):
+            if beat.get("pose"):
+                if end.get("pose") != beat["pose"]:
+                    notes.append(f"shot{idx}:closing_pose_differs_from_last_beat")
+                break
+        for prop in {key for beat in beats for key in (beat.get("prop_owners") or {})}:
+            if expected[prop] != closing.get(prop):
+                notes.append(f"shot{idx}:closing_prop_owner:{prop}")
+        owners_by_thread[thread] = {**expected, **closing}
         prior = last_end_by_setting.get(sid)
         if prior and start:
             # Soft structural check: prior exited should not be on_screen at start
@@ -499,7 +530,6 @@ def stamp_shot_states_on_clip_cfg(
         out["wardrobe_changes"] = changes[:6]
     # Storyboard row is authority — do not require prior clip wiring.
     out.pop("continuity_clip_node_id", None)
-    out["previous_clip_handoff_ready"] = False
     return out
 
 
@@ -525,17 +555,16 @@ def start_end_story_lines(cfg: dict[str, Any] | None, lang: str = "") -> list[st
     lang = lang or current_content_language()
     lines: list[str] = []
     action = str(cfg.get("clip_action") or cfg.get("action") or "")
-    prior_action = str(cfg.get("previous_clip_action") or "")
     start = normalize_shot_state(cfg.get("start_state"))
     end = normalize_shot_state(cfg.get("end_state"))
     if start.get("pose") and not _is_action_restatement(
-        str(start["pose"]), action, prior_action
+        str(start["pose"]), action
     ):
         lines.append(sentence(start["pose"], lang))
     elif start.get("facing"):
         lines.append(phrase(_STORY_LINE_PHRASES, lang, "facing", facing=strip_phrase(start["facing"])))
     # Seats become seat_anchors and are phrased per cast member, by name, in the cast sentence.
-    irreversible = _short(str(cfg.get("irreversible") or end.get("irreversible") or ""), limit=160)
+    irreversible = _short(str(cfg.get("irreversible") or end.get("irreversible") or end.get("pose") or ""), limit=160)
     if irreversible and not _is_action_restatement(irreversible, action):
         lines.append(phrase(_STORY_LINE_PHRASES, lang, "last_frame", state=strip_phrase(irreversible)))
     for change in list(cfg.get("wardrobe_changes") or [])[:3]:

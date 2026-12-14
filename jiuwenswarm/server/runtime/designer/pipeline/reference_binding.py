@@ -119,7 +119,9 @@ def covered_names(
             values = config.get(key)
             if isinstance(values, list):
                 names.update(str(item).strip().casefold() for item in values if str(item).strip())
-    return frozenset(names)
+    from .source_requirements import cast_aliases
+
+    return frozenset(cast_aliases(analysis, names))
 
 
 class ClipReferenceError(RuntimeError):
@@ -217,8 +219,9 @@ def render_reference_binding(
                     lines.append(f"{panel.label} is shown in panel {number} from the left of {word}.")
                 if panel.wardrobe_override:
                     lines.append(_outfit_clause(panel.label, panel.wardrobe_override, lang))
-            lines.append("每格中的不同视图均为同一个角色。分格只表示身份，镜头走位以分镜为准。" if lang == "zh" else
-                         "All views within a panel depict the same individual. Use the storyboard for screen positions.")
+            lines.append("每格中的不同视图均为同一个角色。单张设定图中的其他角度也只展示已有角色。人数和镜头走位以分镜为准。" if lang == "zh" else
+                         "All views within a panel depict the same individual. Extra angles on solo sheets show that "
+                         "same subject. Follow the storyboard for cast count and screen positions.")
             continue
         if slot.role == "scene" and not label:
             lines.append(phrase(_PHRASES, lang, "scene_unlabeled", word=word))

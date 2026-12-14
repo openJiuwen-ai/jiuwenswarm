@@ -696,14 +696,5 @@ def stamp_audio_fields_on_clip_config(
         cfg["video_audio"] = bool(
             include_speech and video_model_supports_native_audio()
         )
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-            scrub_restated_speech,
-        )
 
-        cfg = scrub_restated_speech(cfg, {"metadata": {"script_analysis": analysis}})
-        if bool(cfg.get("speech_continuation_only")) and not str(cfg.get("speech_line") or "").strip():
-            cfg["include_speech"] = False
-    except Exception:  # noqa: BLE001
-        pass
     return cfg

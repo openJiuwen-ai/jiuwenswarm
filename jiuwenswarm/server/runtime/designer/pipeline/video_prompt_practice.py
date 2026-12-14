@@ -700,8 +700,7 @@ def _ensure_crowd_state(cfg: dict[str, Any]) -> dict[str, Any]:
 
         state = infer_crowd_state(
             cfg,
-            prior_text=str(cfg.get("previous_clip_wan_prompt") or ""),
-            events=list(cfg.get("previous_clip_finished_events") or []),
+            events=[],
         )
         cfg["crowd_state"] = state
     except Exception:  # noqa: BLE001
@@ -724,25 +723,6 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     holds = [str(x).strip() for x in (cfg.get("pose_holds") or []) if str(x).strip()]
-    if not holds and not lines:
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-                pose_holds_from_events,
-            )
-
-            events = list(cfg.get("previous_clip_finished_events") or [])
-            if not events and cfg.get("beat_done"):
-                events = [
-                    {"type": "beat", "already_done": str(x)}
-                    for x in (cfg.get("beat_done") or [])
-                    if str(x).strip()
-                ]
-            holds = pose_holds_from_events(events)
-            if holds:
-                cfg["pose_holds"] = holds
-        except Exception:  # noqa: BLE001
-            holds = []
-    prior_action = str(cfg.get("previous_clip_action") or "")
     this_action = str(cfg.get("clip_action") or cfg.get("action") or "")
     try:
         from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
@@ -754,7 +734,7 @@ def _continuity_story_lines(cfg: dict[str, Any], lang: str = "en") -> list[str]:
     start_pose = strip_phrase(str(start.get("pose") or ""))
     for hold in holds[:4]:
         text = sentence(hold, lang)
-        if _is_action_restatement and _is_action_restatement(text, prior_action, this_action):
+        if _is_action_restatement and _is_action_restatement(text, this_action):
             continue
         if start_pose and start_pose in text and any(start_pose in line for line in lines):
             continue
@@ -911,14 +891,6 @@ def _seat_text(value: Any) -> str:
 
 
 def _seat_anchor_for(token: str, name: str, cfg: dict[str, Any], graph: dict[str, Any] | None) -> dict[str, Any]:
-    seats = cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else {}
-    anchor = seats.get(token) if isinstance(seats.get(token), dict) else None
-    if anchor is None:
-        for key, value in seats.items():
-            if isinstance(value, dict) and _name_for_id(str(key), graph).casefold() == name.casefold():
-                return value
-    if isinstance(anchor, dict):
-        return anchor
     blocking = cfg.get("blocking") if isinstance(cfg.get("blocking"), dict) else {}
     for pos in blocking.get("positions") or []:
         if not isinstance(pos, dict):
@@ -927,6 +899,14 @@ def _seat_anchor_for(token: str, name: str, cfg: dict[str, Any], graph: dict[str
         if str(pos.get("character_id") or "") == token or who.casefold() == name.casefold():
             # Blocking pose mirrors cast_actions, which the cast sentence already states.
             return {k: v for k, v in pos.items() if k != "pose"}
+    seats = cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else {}
+    anchor = seats.get(token) if isinstance(seats.get(token), dict) else None
+    if anchor is None:
+        for key, value in seats.items():
+            if isinstance(value, dict) and _name_for_id(str(key), graph).casefold() == name.casefold():
+                return value
+    if isinstance(anchor, dict):
+        return anchor
     return {}
 
 
@@ -1245,6 +1225,24 @@ def compose_practice_prompt(
         action_sentence = sentence(action_text, lang)
         if action_sentence not in sentences:
             sentences.append(action_sentence)
+
+    def owners_line(state, label):
+        owners = (cfg.get(state) or {}).get("prop_owners") or {}
+        if owners:
+            assignments = ", ".join(f"{prop}: {_name_for_id(owner, graph) or owner}" for prop, owner in owners.items())
+            sentences.append(f"{label}: {assignments}.")
+
+    owners_line("start_state", "开场道具归属" if zh else "Opening prop holders")
+    for beat in cfg.get("state_beats") or []:
+        if not isinstance(beat, dict):
+            continue
+        details = [str(beat.get("action") or "")]
+        for cid, part in (beat.get("visible_parts") or {}).items():
+            details.append(f"{_name_for_id(cid, graph) or cid}: {part}")
+        detail = ", ".join(filter(None, details))
+        if detail:
+            sentences.append(f"{beat.get('time') or ''} {detail}.".strip())
+    owners_line("end_state", "结束道具归属" if zh else "Closing prop holders")
 
     turnaround = _turnaround_cast(graph)
     turnaround_words: list[str] = []

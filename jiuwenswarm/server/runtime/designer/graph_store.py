@@ -119,6 +119,20 @@ def reload_graph_inplace(graph: dict[str, Any] | None) -> bool:
     return True
 
 
+def _production_graph(raw):
+    from .pipeline.storyboard_inputs import reconcile_storyboard_inputs
+
+    graph = normalize_execution_graph(raw)
+    from .handlers.text_nodes import parse_storyboard_shots, sync_shot_nodes_from_storyboard_markdown
+
+    approved = (graph.get("metadata") or {}).get("approved_storyboard")
+    if approved and parse_storyboard_shots(approved):
+        sync_shot_nodes_from_storyboard_markdown(graph, approved, refresh_drafts=False)
+    else:
+        reconcile_storyboard_inputs(graph)
+    return graph
+
+
 class DesignerGraphStore:
     """File-backed store for Designer graphs and execution runs."""
 
@@ -131,9 +145,10 @@ class DesignerGraphStore:
         with _STORE_LOCK, FileLock(str(path) + ".lock"):
             if not path.is_file():
                 return None
-            graph = normalize_execution_graph(_read_json(path))
+            graph = _production_graph(_read_json(path))
             if not update(graph):
                 return graph
+            graph = _production_graph(graph)
             graph["updated_at"] = utc_now_ms()
             _atomic_write_json(path, dict(graph))
             return graph
@@ -184,6 +199,7 @@ class DesignerGraphStore:
                         normalized = reapply_user_reference_routes(normalized, existing) or normalized
                 except (ValueError, OSError):
                     pass
+            normalized = _production_graph(normalized)
             normalized["updated_at"] = utc_now_ms()
             _atomic_write_json(path, dict(normalized))
         return normalized
@@ -200,7 +216,7 @@ class DesignerGraphStore:
                 logger.warning("Failed to read designer graph %s: %s", graph_id, exc)
                 return None
         try:
-            return normalize_execution_graph(raw)
+            return _production_graph(raw)
         except DesignerGraphValidationError as exc:
             logger.warning("Invalid designer graph %s: %s", graph_id, exc)
             return None
@@ -213,7 +229,7 @@ class DesignerGraphStore:
             for path in sorted(_graphs_dir().glob("*.json")):
                 try:
                     raw = _read_json(path)
-                    graph = normalize_execution_graph(raw)
+                    graph = _production_graph(raw)
                 except ValueError:
                     continue
                 if wanted and graph.get("project_id") != wanted:

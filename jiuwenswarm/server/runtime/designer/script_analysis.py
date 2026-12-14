@@ -828,7 +828,7 @@ def _normalize_shot_blocking(
         zone = str(pos.get("zone") or "").strip().lower()
         if zone in _BLOCKING_ZONES:
             entry["zone"] = zone
-        for key in ("facing", "pose"):
+        for key in ("facing", "pose", "landmark"):
             text = str(pos.get(key) or "").strip()
             if text:
                 entry[key] = text[:160]
@@ -839,7 +839,7 @@ def _normalize_shot_blocking(
         positions.append(entry)
     if not positions:
         return {}
-    out: dict[str, Any] = {"positions": positions[:12]}
+    out: dict[str, Any] = {"positions": positions}
     landmark = str(raw.get("landmark") or "").strip()
     if landmark:
         out["landmark"] = landmark[:120]
@@ -1285,6 +1285,9 @@ def _normalize_llm_analysis(
         ]
     if (not allow_empty_cast and len(characters) < 1) or len(shots) < 1:
         return None
+    from .pipeline.clothing_lock import normalize_clothing_parts
+    from .pipeline.source_requirements import _mentions_name
+
     norm_chars: list[dict[str, Any]] = []
     for i, ch in enumerate(characters, start=1):
         if not isinstance(ch, dict):
@@ -1297,6 +1300,12 @@ def _normalize_llm_analysis(
             "description": desc,
             "match_terms": _match_terms_for_character(name, desc),
         }
+        parts = normalize_clothing_parts(ch.get("clothing_parts"))
+        if parts:
+            entry["clothing_parts"] = parts
+        source_name = ch.get("source_name")
+        if isinstance(source_name, str) and source_name.strip() and _mentions_name(str(base.get("user_prompt") or ""), source_name.strip()):
+            entry["aliases"] = [source_name.strip()]
         cast_form, group_size = detect_cast_form(name, desc, ch.get("role"))
         if cast_form:
             entry["cast_form"] = cast_form
@@ -1402,6 +1411,9 @@ def _normalize_llm_analysis(
             "clip_prompt": str(sh.get("clip_prompt") or sh.get("action") or "")[:600],
             "timeline": str(sh.get("timeline") or f"{(i - 1) * 2:.1f}-{i * 2:.1f}s"),
         }
+        for field in ("start_state", "end_state", "state_beats", "story_thread", "opening_prop_owners"):
+            if field in sh:
+                entry[field] = sh[field]
         if cast_actions:
             entry["cast_actions"] = cast_actions
         from jiuwenswarm.server.runtime.designer.pipeline.storyboard_clip_state import (
@@ -1417,7 +1429,7 @@ def _normalize_llm_analysis(
         if isinstance(sh.get("cast_states"), dict) and sh.get("cast_states"):
             entry["cast_states"] = sh["cast_states"]
         if strategy in {"compose_from_character_specs", "edit_prior_image"}:
-            entry["clip_strategy"] = strategy
+            entry["clip_strategy"] = "compose_from_character_specs"
         if crowd:
             entry["crowd_spec"] = crowd
         blocking = _normalize_shot_blocking(
@@ -1563,9 +1575,9 @@ def _normalize_llm_analysis(
         or f"{len(norm_chars)} characters, {len(norm_shots)} shots",
         **decisions,
     }
-    from .pipeline.source_requirements import source_record
+    from .pipeline.source_requirements import initialize_source_record
 
-    out["source_requirements"] = source_record(user_prompt, parsed.get("source_requirements"))
+    initialize_source_record(user_prompt, out, parsed.get("source_requirements"))
     reads = _reference_reads(parsed)
     if reads:
         out["reference_reads"] = reads
@@ -1630,7 +1642,9 @@ async def analyze_creative_brief(
             "duplicate actions, or same-moment camera coverage presented as new content. "
             "Use one emotion curve and exactly one climax. Each shot needs emotion "
             "(setup, rise, climax, or release) and irreversible (what is newly true at the end). "
-            "The next shot starts from the previous end. cast_states may change clothing or "
+            "Each independently renderable row records opening and closing prop_owners, timed state_beats "
+            "(time, action, visible_parts, prop_owners, final pose), and story_thread for parallel action "
+            "or flashbacks. Set actor positions against room landmarks for this camera. cast_states may change clothing or "
             "emotion for that shot; face identity stays the character description. "
         )
         shot_count_rule = (
@@ -1640,7 +1654,7 @@ async def analyze_creative_brief(
             "(angle coverage only if the user asked for multi-cam / same-moment angles). "
             "New setting_id / hard cut / clothing / on-screen cast change → new shot. "
             "Qwen image: lock identity+clothing; first setting clip = compose_from_character_specs, "
-            "later same setting = edit_prior_image; prefer ≤2–3 people with refs. "
+            "every shot uses its own cast, approved scene plate and storyboard row. "
             "Clip prompt = this shot's motion and camera only. "
             "Explicit user N-shot / N分镜 is the only shot ceiling. "
             "Do not drop shots to fit a fixed count. "
@@ -1744,7 +1758,7 @@ async def analyze_creative_brief(
             """Return normalized LLM analysis, or None on soft failure (caller retries)."""
             sys_msg = system
             payload: dict[str, Any] = {
-                "user_prompt": prompt[:3000] if not reinforce_json else prompt[:2000],
+                "user_prompt": prompt,
                 "instructions": "JSON only. Every on-screen person and recurring group is a character.",
             }
             if reinforce_json:

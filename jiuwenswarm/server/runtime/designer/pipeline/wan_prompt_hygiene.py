@@ -178,7 +178,7 @@ def capture_regenerate_packet(
     upstream_ids: list[str] = []
     for key in ("inputs", "character_node_ids"):
         upstream_ids.extend(str(x) for x in (cfg.get(key) or []) if str(x).strip())
-    for key in ("scene_node_id", "continuity_clip_node_id", "previous_clip_node_id"):
+    for key in ("scene_node_id",):
         val = str(cfg.get(key) or "").strip()
         if val:
             upstream_ids.append(val)
@@ -235,8 +235,6 @@ def capture_regenerate_packet(
         "scene_node_id": str(cfg.get("scene_node_id") or ""),
         "on_screen": [str(x) for x in (cfg.get("on_screen") or []) if str(x)],
         "seat_anchors": cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else None,
-        "previous_clip_action": str(cfg.get("previous_clip_action") or ""),
-        "previous_clip_wan_prompt": str(cfg.get("previous_clip_wan_prompt") or ""),
         "reference_images": list(reference_images) if reference_images is not None else image_paths,
         "upstream": upstream,
     }
@@ -286,7 +284,7 @@ def apply_regenerate_packet(
         or (run.get("metadata") or {}).get("use_prior_feedback")
     )
     packet = cfg.get("regenerate_packet") if isinstance(cfg.get("regenerate_packet"), dict) else {}
-    if not use_prior or not packet:
+    if (graph.get("metadata") or {}).get("approved_storyboard") or not use_prior or not packet:
         return prompt, list(reference_paths)
     for key in (
         "clip_action",
@@ -298,8 +296,6 @@ def apply_regenerate_packet(
         "scene_node_id",
         "on_screen",
         "seat_anchors",
-        "previous_clip_action",
-        "previous_clip_wan_prompt",
     ):
         if not cfg.get(key) and packet.get(key):
             cfg[key] = packet[key]
