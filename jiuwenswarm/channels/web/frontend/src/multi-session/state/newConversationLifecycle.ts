@@ -7,8 +7,7 @@ import {
   useSessionStore,
   useTodoStore,
 } from '../../stores';
-import { rememberTeamPermissionSelection } from '../../config/permissionProfiles';
-import type { AgentMode, ModelSelection, Permission, Session } from '../../types';
+import type { AgentMode, ModelSelection, Session } from '../../types';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 
 export const NEW_CONVERSATION_ID = 'new';
@@ -28,7 +27,6 @@ interface ConversationRuntimeSettings {
   selectedModelSelection?: ModelSelection | null;
   projectDir?: string | null;
   persistSession?: boolean;
-  selectedPermissionProfile?: Permission;
 }
 
 export type NewConversationEntrySettings = Pick<
@@ -116,12 +114,9 @@ export function registerCreatedConversation(
   settings: ConversationRuntimeSettings,
   createdAt = Date.now(),
   initialContent = '',
-  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session'>> = {},
+  workContext: Partial<Pick<Session, 'project_id' | 'project_dir' | 'work_mode' | 'persist_session' | 'permission_selection'>> = {},
 ): Session {
   applyRuntimeSettings(sessionId, settings);
-  if (settings.mode === 'team' && settings.selectedPermissionProfile) {
-    rememberTeamPermissionSelection(sessionId, settings.selectedPermissionProfile);
-  }
   useChatStore.getState().setProcessing(sessionId, true);
 
   const timestamp = new Date(createdAt).toISOString();
@@ -132,6 +127,7 @@ export function registerCreatedConversation(
     project_dir: workContext.project_dir || settings.projectDir || '',
     persist_session: workContext.persist_session === true,
     work_mode: workContext.work_mode,
+    permission_selection: workContext.permission_selection,
     mode: settings.mode,
     model_selection: useSessionStore.getState().getRuntime(sessionId)?.selectedModelSelection ?? null,
     status: 'active',

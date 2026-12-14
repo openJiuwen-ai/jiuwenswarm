@@ -2793,6 +2793,8 @@ class AgentRuntime:
                 if request.is_stream
                 else SessionWorkKind.CHAT_UNARY
             )
+        if "permission_selection" in (request.params or {}):
+            raise ValueError("permission_control_required")
         if work_kind is not None:
             await self._ensure_session_registered(request)
             if work_kind is SessionWorkKind.CONTROL_INPUT:
@@ -3345,6 +3347,8 @@ class AgentRuntime:
         from jiuwenswarm.runtime.events import RuntimeEvent
         from jiuwenswarm.runtime.session_input import SessionInputRejectedError
 
+        if request.params.get("permission_selection") is not None:
+            raise SessionInputRejectedError("permission_session_busy:retry_after_settlement")
         manager = await self._get_request_manager(request)
         lookup = getattr(manager, "get_agent_for_session_nowait", None)
         agent = lookup(owner_channel, request.session_id) if callable(lookup) else None
@@ -3813,6 +3817,86 @@ class AgentRuntime:
             return await prepare_team_plan_admission(session_id, lambda: self._team_plan_generation(session_id))
         except TeamPlanAdmissionError as exc:
             raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
+
+    async def control_session_permission(self, request: AgentRequest, *, commit: bool) -> dict[str, Any]:
+        """Read or CAS the Host session selection without running chat or installing rails."""
+        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.common.permission_mode import (
+            PERMISSION_PROFILES,
+            permission_profile,
+            read_permission_selection,
+        )
+        from jiuwenswarm.enterprise import is_enterprise
+        from jiuwenswarm.server.runtime.session import lifecycle as lc
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            commit_session_permission_selection,
+            get_session_metadata,
+            mode_switch_session_visible_to,
+            session_mode_switch_blocker,
+        )
+
+        sid, params = request.session_id, request.params or {}
+        if is_enterprise() or request.channel_id != "web":
+            raise SessionModeSwitchError("permission control unavailable", code="BAD_REQUEST")
+        metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
+        if not metadata or not mode_switch_session_visible_to(
+            metadata, channel_id=request.channel_id, user_id=request.user_id or "",
+        ):
+            raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+        team = bool(metadata.get("team_name")) or is_team_mode(metadata.get("mode"))
+        if team and commit:
+            raise SessionModeSwitchError("Team permission selection is read-only", code="BAD_REQUEST")
+        if team:
+            from jiuwenswarm.common.team_runtime_registry import (
+                get_existing_team_manager,
+            )
+            from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                resolve_team_permission_selection,
+            )
+
+            try:
+                await resolve_team_permission_selection(sid, get_existing_team_manager())
+            except (TypeError, ValueError, RuntimeError) as exc:
+                return {"permission_selection": read_permission_selection(metadata), "ready": False,
+                        "read_only": True, "reason": str(exc)}
+            metadata = get_session_metadata(sid, cache_bust=True, enable_writeback=False)
+            selected = read_permission_selection(metadata)
+            ready = bool(metadata.get("team_name") and selected
+                         and selected.get("bound_team_name") == metadata["team_name"])
+            return {"permission_selection": selected, "ready": ready, "read_only": True,
+                    "reason": None if ready else "team_not_bound"}
+        manager = await self._get_request_manager(request)
+        live = manager.get_session_permission_status(request.channel_id, sid)
+        if live and live["isolated"]:
+            raise SessionModeSwitchError("permission_session_isolated", code="BAD_REQUEST")
+        with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", sid):
+            lc.write_guard(sid, None)
+            current = lc.raw_metadata(sid)
+            if not current or not mode_switch_session_visible_to(
+                current, channel_id=request.channel_id, user_id=request.user_id or "",
+            ):
+                raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+            if current.get("team_name") or is_team_mode(current.get("mode")):
+                raise SessionModeSwitchError("session route changed", code="PERMISSION_CONFLICT")
+            selected = read_permission_selection(current)
+            if commit:
+                if session_mode_switch_blocker(current) is not None:
+                    raise SessionModeSwitchError("permission selection unavailable", code="BAD_REQUEST")
+                profile, revision = params.get("profile"), params.get("revision")
+                if not isinstance(profile, str) or profile not in PERMISSION_PROFILES:
+                    raise SessionModeSwitchError("invalid profile", code="BAD_REQUEST")
+                expected = selected["revision"] if selected else None
+                if isinstance(revision, bool) or revision != expected:
+                    raise SessionModeSwitchError("selection changed", code="PERMISSION_CONFLICT")
+                lc.assert_runtime_owner(sid)
+                if self._session_mode_switch_busy_reason(sid) or (live and live["busy"]):
+                    raise SessionModeSwitchError("session is busy", code="SESSION_BUSY")
+                selected = commit_session_permission_selection(sid, profile, selected, current)
+            elif selected is None:
+                lc.assert_runtime_owner(sid)
+                profile = live["profile"] if live else permission_profile(get_config().get("permissions"))
+                selected = commit_session_permission_selection(sid, profile, None, current)
+        return {"permission_selection": selected, "ready": True, "read_only": False}
 
     def switch_session_mode(
         self,
