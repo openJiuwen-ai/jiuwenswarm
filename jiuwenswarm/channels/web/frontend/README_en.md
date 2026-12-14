@@ -40,6 +40,7 @@ The SwarmSkill right panel can request trajectory selection for the current sess
 - Focused validation: `npm run test:panel-pages`.
 
 #### 📂 Session Management
+- **Personal edition permissions** use WebSocket by default. On deployments that provide HTTP session APIs, HTTP users can choose permissions when starting a session. Existing sessions show a read-only selector.
 - **Session list**: Sidebar shows past sessions
 - **Switch sessions**: Click to switch between sessions
 - **Delete session**: Hover to show delete button

@@ -3,6 +3,11 @@ import type { AgentMode, Permission } from '../types';
 const NON_AGENT_PERMISSION_OPTIONS: Permission[] = ['default', 'full_access'];
 const AGENT_PERMISSION_OPTIONS: Permission[] = ['default', 'automatic', 'full_access'];
 
+// The HTTP client has no routes for session.permission.get or session.permission.set.
+export function supportsSessionPermissionControl(enterprise: boolean, transport: string): boolean {
+  return !enterprise && transport === 'websocket';
+}
+
 export function permissionOptionsForMode(mode: AgentMode, teamSmartSupported = false): Permission[] {
   return mode === 'agent' || (mode === 'team' && teamSmartSupported)
     ? AGENT_PERMISSION_OPTIONS
