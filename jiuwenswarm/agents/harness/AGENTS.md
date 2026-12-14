@@ -42,7 +42,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_11_subagent-creation-and-dispatch.md` — 子代理创建与分发：create_subagent 唯一汇聚点、类型归一化、嵌套禁止、factory 白名单、SubAgentConfig 声明契约、jiuwenswarm 装配
 - `docs/specs/S_12_subagent-runtime-and-lifecycle.md` — 子代理持久运行时：SubagentControl per-parent-session、状态机七态、容量与 LRU、超时三级、compat 类替换、镜像流与 3A 事件投影
 - `docs/specs/S_13_subagent-authorization-and-approval.md` — 子代理授权与审批：wiring 零侵入、main scope 唯一准入、审批注册表容量与排队/超时相位约束、执行期手工合成裁决、拒绝指纹
-- `docs/specs/S_14_subagent-dispatch-channels-and-host-integration.md` — 分发通道与宿主集成：SubagentRail 三模式互斥、session spawn 任务化、AgentTool 通道、flash 变体、委托边界五道闸、debug 捕获与 perf patch
+- `docs/specs/S_14_subagent-dispatch-channels-and-host-integration.md` — 分发通道与宿主集成：SubagentRail 三模式互斥、session spawn 任务化、AgentTool 通道、flash 变体、委托边界六道闸、debug 捕获与 perf patch
 - `docs/specs/S_15_interrupt-primitives-and-tri-state-decision.md` — 中断原语与三态决策（agent-core）：五状态键、ToolInterruptException 信号载体、BaseInterruptRail 三态封闭、Confirm/AskUser 基类、handler build→commit→resume→abandon、恢复分类四问
 - `docs/specs/S_16_permission-interception-and-authorization-memory.md` — 权限拦截与授权记忆（agent-core）：拦截一切工具的判定序、auto_confirm / batch allow 双 key、授权三级记忆、persist 三真与写盘回滚、hosted confirm 三分类
 - `docs/specs/S_17_host-assembly-and-interaction-conversion.md` — 宿主装配与交互转换（jiuwenswarm）：build_permission_rail 三级 rail 选择、hosted 通道分流（web/officeclaw/tui/ACP）、场景豁免链（ask_user 豁免）、三源分类转换、plan 附加字段、企业版永久记忆降级
@@ -90,7 +90,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `skip_tool` 协作 | before 钩子间的跨 rail 停摆信号：quota(95) 拒绝先调 `mark_skipped(ctx)` 置位，stream(80) 据此跳过 in_progress 事件；after 侧只改写结果**不**置位。标记经 `common/skip_tool_compat` 兼容新旧 agent-core（新 core 落 per-call marker，旧 core 回落 `extra["_skip_tool"]`），见 [B_14](docs/bugfix/B_14_skip-tool-per-call-marker.md) [[S_10]] |
 | 汇聚点 | `DeepAgent.create_subagent`（四参数签名）——TaskTool / SessionSpawnExecutor 创建侧的唯一入口（AgentTool 创建侧偏离汇聚点，见 [[S_14]] N7）；观测埋点 / 授权 wiring / perf patch 都 patch 它 [[S_11]] |
 | 三模式互斥 | SubagentRail 按 runtime（subagent_spawn / wait / list）> async session（sessions_spawn / list / cancel）> sync task_tool 选一；`synchronous_subagent_types` 在 runtime 模式下保留指定类型走同步 [[S_14]] |
-| 委托边界 | `run_subagent_with_timeout` 的五道闸 + 结果三态 + 实例级永久退役；三条通道的挂载差异（SessionSpawnExecutor 裸 invoke 无边界）见 [[S_14]] 通道表 |
+| 委托边界 | `run_subagent_with_timeout` 的六道闸 + 结果三态 + 实例级永久退役；三条通道的挂载差异（SessionSpawnExecutor 裸 invoke 无边界）见 [[S_14]] 通道表 |
 | 状态机七态 | PENDING_INIT / RUNNING / COMPLETED / INTERRUPTED / ERRORED / CLOSED / NOT_FOUND；`is_final()` 不含 INTERRUPTED——中断可 resume；close 禁 RUNNING [[S_12]] |
 | compat 类替换 | `install_subagent_control_compat_patch` 以类属性替换 SubagentControl → CompatibleSubagentControl（registry 自行构造实例）；patch 失败 → runtime 降级 [[S_12]] |
 | 镜像流 | 子 chunk 镜像到父 session 流：白名单三类 + 剥键 + 200 字 / 300ms 合并 + 帧上限 2000；写失败只 warning，永不打断子代理 turn [[S_12]] |
@@ -158,7 +158,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `ToolResultErrorDetector` | `common/rails/execution_guard/circuit_breaker_rail.py` | [[S_08]] | 共享错误判定器（非 rail）：三级回退 has_error → has_explicit_success 压过 ctx → ctx_has_error；被熔断与其它模块复用 |
 | `path_whitespace_fix` 函数群 | `common/rails/path_whitespace_fix.py` | [[S_10]] | 路径参数空白修复：squash 恰一匹配、修参不可变类型保持；宿主 `JiuSwarmStreamEventRail` |
 | `read_file_validation` 函数群 | `common/rails/read_file_validation.py` | [[S_10]] | 读侧四工具修复名单校验：fail-closed 放弃链、二进制双轨判定、parallel_read 聚合放行 |
-| `run_subagent_with_timeout` | `common/tools/subagent_executor/execution_timeout.py` | [[S_14]] | 委托边界执行器：五道闸 + 结果三态 + 实例级永久退役；task_tool / AgentTool 通道经它调用，SessionSpawnExecutor 裸 invoke 无边界（差异见 [[S_14]] 通道表） |
+| `run_subagent_with_timeout` | `common/tools/subagent_executor/execution_timeout.py` | [[S_14]] | 委托边界执行器：六道闸 + 结果三态 + 实例级永久退役；task_tool / AgentTool 通道经它调用，SessionSpawnExecutor 裸 invoke 无边界（差异见 [[S_14]] 通道表） |
 | `install_subagent_authorization_wiring` | `common/tools/subagent_executor/authorization.py` | [[S_13]] | 授权 wiring：patch `create_subagent` 汇聚点装配子代理授权链（幂等 / 零侵入 / main scope 唯一准入 / 审批注册表） |
 | `install_subagent_control_compat_patch` | `common/tools/subagent_compat.py` | [[S_12]] | compat 类替换：类属性换 SubagentControl → CompatibleSubagentControl（含镜像流开关）；patch 失败 → runtime 降级；**全局副作用型入口，import 时序红线同铁律 7** |
 | `try_handle_subagent_chunk` | `server/runtime/agent_adapter/subagent_stream.py`（server 侧接缝） | [[S_12]] | 子代理 chunk 投影进父会话流：镜像白名单 / 剥键 / 合并 / 帧上限 |
@@ -273,8 +273,8 @@ agents/harness/
 25. **审批拒绝由 after hook 收口**：before hook 拒绝不直接 force_finish，只置
     `ctx.extra["_subagent_force_finish"]`；同调用被拒 / 审批超时后入拒绝指纹，重试直接
     拒绝 [[S_13]]。
-26. **委托边界五道闸与实例级永久退役**：跨会话复用禁止 / unavailable 拒绝 / 重入拒绝 /
-    pending cleanup 背压 / completion_timeout 校验缺一不可；error / 超时 / 取消 →
+26. **委托边界六道闸与实例级永久退役**：跨会话复用禁止 / unavailable 拒绝 / 重入拒绝 /
+    pending cleanup 背压 / 同父清理期拒绝 / completion_timeout 校验缺一不可；error / 超时 / 取消 →
     `state.unavailable=True` 永久退役，成功与 interrupt 原样返回（interrupt 可 resume）[[S_14]]。
 27. **debug 捕获必须隔离排水**：`invoke_subagent_with_trace` 开捕获时以
     `stream(inputs, session=None)` 执行——传父 session 会出现双排水者轮询分走 token [[S_14]]。

@@ -63,6 +63,60 @@ async def dispatch(child, *, session_id="parent-A", call_id="call-1"):
     )
 
 
+@pytest.mark.parametrize("cancel_parent", [False, True])
+async def test_pending_cleanup_blocks_same_parent_new_child_only(monkeypatch, debug_capture, cancel_parent, tmp_path):
+    from jiuwenswarm.agents.harness.common.tools.subagent_executor import execution_timeout as guard
+
+    monkeypatch.setattr(guard, "_CANCEL_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(guard, "_MAX_PENDING_CLEANUP", 64)
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    output = tmp_path / "report.txt"
+
+    async def stubborn(*args, **kwargs):
+        output.write_text("old-partial", encoding="utf-8")
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            output.write_text("old-finished", encoding="utf-8")
+            return {"output": "old"}
+
+    async def write_new(*args, **kwargs):
+        output.write_text("new", encoding="utf-8")
+        return {"output": "new"}
+
+    run = AsyncMock(side_effect=write_new)
+    old = asyncio.create_task(dispatch(child_for(stubborn, timeout=0.02), call_id="old"))
+    try:
+        await entered.wait()
+        if cancel_parent:
+            old.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await old
+        else:
+            with pytest.raises(BaseError, match="coroutine_cleanup=pending"):
+                await old
+        from jiuwenswarm.agents.harness.common.tools.subagent_executor import context_vars
+        monkeypatch.setattr(context_vars, "get_effective_request_workspace_dir", lambda: str(tmp_path))
+        with pytest.raises(BaseError, match="subagent_cleanup_pending"):
+            await dispatch(child_for(run), call_id="different-child")
+        run.assert_not_awaited()
+        assert output.read_text(encoding="utf-8") == "old-partial"
+        other = await dispatch(child_for(AsyncMock(return_value={"output": "other"})),
+                               session_id="parent-B", call_id="other")
+        assert other.success
+    finally:
+        release.set()
+        await asyncio.gather(old, return_exceptions=True)
+        await asyncio.gather(*list(guard._PENDING_CLEANUP), return_exceptions=True)
+        await asyncio.sleep(0)
+    assert output.read_text(encoding="utf-8") == "old-finished"
+    assert (await dispatch(child_for(run), call_id="after-cleanup")).success
+    assert output.read_text(encoding="utf-8") == "new"
+
+
 async def test_unlimited_parent_delegates_with_child_deadline(tmp_path, monkeypatch, mocker):
     from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
     from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
@@ -760,3 +814,17 @@ async def test_real_task_loop_scheduler_stops_after_delegation_timeout():
         if child.loop_controller is not None:
             await child.loop_controller.stop()
         await Runner.stop()
+
+
+@pytest.mark.parametrize("label", ["subagent:custom:test", "subagent:skill_turbo_fallback"])
+async def test_trace_parent_identity_survives_missing_session(monkeypatch, label):
+    from jiuwenswarm.server.runtime.debug_trace import subagent_capture as trace
+    from jiuwenswarm.agents.harness.common.tools.subagent_executor import context_vars
+    mock = AsyncMock(return_value={})
+    monkeypatch.setattr(trace, "run_subagent_with_timeout", mock)
+    monkeypatch.setattr(context_vars, "get_send_file_request_context", lambda: {"session_id": "parent"})
+    session = SimpleNamespace(get_session_id=lambda: "parent") if "custom" in label else None
+    await trace.invoke_subagent_with_trace(
+        object(), inputs={"conversation_id": "child-uuid"}, session=session, source_label=label,
+    )
+    assert mock.await_args.kwargs["parent_session_id"] == "parent"

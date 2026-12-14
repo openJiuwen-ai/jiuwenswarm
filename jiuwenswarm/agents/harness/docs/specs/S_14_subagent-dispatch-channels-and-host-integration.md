@@ -8,7 +8,7 @@
 | 编号 / slug | S_14 / subagent-dispatch-channels-and-host-integration |
 | 关联模块（agent-core 仓，机制主体） | `openjiuwen/harness/rails/subagent/subagent_rail.py`（`SubagentRail` @31、priority=95 @42、`_REFRESHABLE_TOOL_NAMES` @44、`_partition_runtime_subagents` @344、`uninit` @199）、`openjiuwen/harness/tools/subagent/session_tools.py`（`SessionsSpawnTool` @235、`SessionsCancelTool` @124、`SessionToolkit` @40）、`openjiuwen/harness/task_loop/session_spawn_executor.py`（`SessionSpawnExecutor` @33）、`openjiuwen/harness/tools/subagent/thinking_hook.py`（进程级 hook 注册表）、`openjiuwen/harness/tools/subagent/task_tool.py`（`_invoke_subagent` @362——被 patch 的窄缝）、`openjiuwen/harness/tools/subagent/subagent_tools.py`（runtime 三工具，语义归 [[S_12]]） |
 | 关联模块（jiuwenswarm 仓，装配与变体） | `jiuwenswarm/agents/harness/common/rails/browser_task_prompt_rail.py`（`BrowserTaskPromptRail` @39）、`jiuwenswarm/agents/harness/flash/rails/flash_subagent_rail.py`（`FlashSubagentRail` @179）、`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_subagent_rail` @9860、`_resolve_enable_subagent_runtime` @10848、`_session_has_live_subagent_runtime` @3437、`release_subagent_runtime_for_session` @3468、statusline 注入 @4696-4716）、`jiuwenswarm/server/runtime/agent_adapter/interface_code.py`（`_RAIL_BUILD_NAMES` @287）、`jiuwenswarm/server/runtime/agent_adapter/code_agent_rail.py`（`AgentTool` @174、`CodeAgentRail` @369）、`jiuwenswarm/server/runtime/agent_adapter/statusline_setup_agent.py`、`jiuwenswarm/agents/harness/common/tools/subagent_executor/execution_timeout.py`（`run_subagent_with_timeout` @308）、`jiuwenswarm/server/runtime/debug_trace/task_tool_patch.py`、`jiuwenswarm/server/runtime/debug_trace/subagent_capture.py`、`jiuwenswarm/perf/subagent_hooks.py` |
-| 最近一次修订日期 | 2026-11-20（CR-4：error 分支兜底同口径截断；CR-5：锚点校准至 @308 系） |
+| 最近一次修订日期 | 2026-12-14（CR-4：error 分支兜底同口径截断；CR-5：锚点校准至 @308 系） |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -20,7 +20,7 @@
 - **自定义 agent 通道**：`CodeAgentRail` + `AgentTool`（`/agents`），不经 `deep_config.subagents` 注册表，直接 `create_deep_agent` 现场建实例
 - **flash 变体**：`FlashSubagentRail` 三差异（spec 自注入 / 文案替换 / 刷新不回退）
 - **deep 适配器装配链**：`_build_subagent_rail`（compat patch 失败降级 / rail 构建失败回落）、会话 TTL 保守探测、会话释放递归
-- **委托执行边界**：`run_subagent_with_timeout`（五道闸 / 结果三态 / 永久退役 / 背压），及其三条通道的挂载差异
+- **委托执行边界**：`run_subagent_with_timeout`（六道闸 / 结果三态 / 永久退役 / 背压），及其三条通道的挂载差异
 - **debug 捕获与 perf patch**：`task_tool_patch`（patch `_invoke_subagent` 窄缝）、`invoke_subagent_with_trace`（invoke / stream 二路、隔离排水）、`apply_create_subagent_perf_patch`（patch 汇聚点）
 - **thinking_hook**：进程级单槽注册表
 
@@ -47,7 +47,7 @@
 - **N10（flash 文案不回退）**：`refresh_available_agents` 先 `super().refresh_available_agents(agent)`（同步 `set_allowed_subagent_types` 行为），再 `_apply_flash_descriptions` 覆写卡描述（@362-376）——行为同步但文案不回退为 stock 版。顺序不可颠倒。
 - **N11（deep 装配链与降级序）**：`_build_subagent_rail`（@9860）装配序：解析 `react.subagent_runtime.enabled`（`_resolve_enable_subagent_runtime` @10848）→ 安装 compat patch（`install_subagent_control_compat_patch(mirror_child_stream=…)` @9880，**失败 → enable_runtime 强制 False**，@9883-9888——无 compat 类替换则 runtime 工具不可用，降级为 async/sync 模式）→ 构建 `BrowserTaskPromptRail`（@9890，SubagentRail 子类：`synchronous_subagent_types={"browser_agent"}` + browser 委派策略 task_prompt_extension；构造 kwargs 按 `signature(SubagentRail.__init__)` 兼容过滤，browser_task_prompt_rail.py @26-36）。rail 构建失败返回 None——回落 `create_deep_agent` 内建默认 SubagentRail。`_optional_enable_subagent_runtime`（@2429）只在 DeepAgentConfig 接受该参数时传入。
 - **N12（宿主生命周期两钩，保守取向）**：`_session_has_live_subagent_runtime`（@3437）——`_subagent_controls` 缺失视为空闲（dest-stable SDK / 未 spawn 过）；`capacity().used > 0` 占用；capacity 探测**抛异常时视为占用**（@3459-3466，TTL 不得驱逐可能持有子代理的 Adapter）。`release_subagent_runtime_for_session`（@3468）——`clear_subagent_progress_batch` → 非 session-scoped 时**递归**委托给子 adapter（@3479-3483）→ `release_subagent_control(deep_agent, sid)`（异常吞掉仅告警 @3491-3496）。
-- **N13（委托边界五道闸）**：`run_subagent_with_timeout`（execution_timeout.py @308）入口依序检查：跨会话复用禁止（`state.session_id != session_id` raise）/ `unavailable` 拒绝 / 重入拒绝（`state.active`）/ pending cleanup 背压（未完成任务 ≥ `_MAX_PENDING_CLEANUP=64` 时拒绝新调用，准入阈值非驱逐上限）/ `completion_timeout` 有限正值校验（读 `child.deep_config.completion_timeout` 默认 1800.0）。超时值**取自子代理配置**（[[S_11]] N4），不引入第二套常量。
+- **N13（委托边界六道闸）**：`run_subagent_with_timeout`（execution_timeout.py @308）入口依序检查：跨会话复用禁止（`state.session_id != session_id` raise）/ `unavailable` 拒绝 / 重入拒绝（`state.active`）/ pending cleanup 背压（未完成任务 ≥ `_MAX_PENDING_CLEANUP=64` 时拒绝新调用，准入阈值非驱逐上限）/ 同父清理期拒绝 / `completion_timeout` 有限正值校验（读 `child.deep_config.completion_timeout` 默认 1800.0）。超时值**取自子代理配置**（[[S_11]] N4），不引入第二套常量。
 - **N14（结果三态与永久退役）**：成功与 `interrupt` 结果原样返回（可 resume，同会话新时间预算）；error / 超时 / 取消路径 → `state.unavailable = True`（@355）**实例级永久退役**——重试需新实例（factory 路径每次新 delegation 建新实例；预建共享实例的集成方自行替换）。`_cancel_and_observe`（@280）三路并发（`task.cancel` + `child.abort` + `controller.stop`），`_CANCEL_GRACE_SECONDS=1.0` 宽限后未完成的进 `_PENDING_CLEANUP` 观察（done_callback 移除，异常仅告警）。`_CompletionDeadline`（@79）与子代理内部 TimeoutError 类型区分（@356）。**存储层失败降级三态**（业务执行与进度保存不是同一事务）：异常链**纯类型判定**命中 sqlite3 错误（`_is_sqlite_storage_error` @160：sqlite3.Error 直抛，或 SQLAlchemy DBAPIError 的 `.orig` 是 sqlite3.Error；**不做消息文本嗅探**——业务异常文本可能恰好携带 "(sqlite3." 字样）时（`_persistence_failure_reason` @183，判定循环单节点包保护——链上异常 `__str__`/属性损坏按非存储层处理返回 None，不掩盖原异常），先从子代理 context_engine 进程内存回收最终回答（`_recover_last_assistant_text` @235，只认最后一条无 tool_calls 的 assistant 消息，反向扫描以 `role=="user"` 为本轮边界——越过 user 会把上一轮/父会话旧回答当成一次交付；回收在任何取消动作之前）再取消。`deadline` 与 `asyncio.CancelledError` 不进降级判定（@360-362，取消即使 `__context__` 挂着 sqlite 错误也必须原样重抛）。三态：①有最终回答 → 返回 `result_type=answer` 的 output 并追加 `[checkpoint_degraded]` 标注，实例仍永久退役；②无最终回答 → 抛 `subagent_progress_unknown`（`_PROGRESS_UNKNOWN_REASON`，保留「业务可能已完成、结果未知」语义）；③非存储层异常维持原样 re-raise。进模型可见文本的存储错误一律经 `_storage_error_summary` @171 脱敏：只保异常类型与简短原因（`"[SQL:"` 之前截断），SQL 语句与绑定参数原文（checkpoint 库存的是会话/状态 blob）仅留异常链与日志。**error chunk 通道**（debug 捕获流）：SDK 流式转换层把内部异常转 error chunk 时异常链丢失，转换层在 payload 写入来源类名 `error_origin_class`（agent-core react_agent/deep_agent 两处 except + `_write_invoke_result_to_stream` 白名单透传）；swarm 侧 `raise_for_subagent_error` 抛专属子类 `_SubagentReportedFailure`（携带 `origin_class`）。error 帧的失败文本兜底分两口且同口径截断 400（`_MAX_REASON_CHARS`）：①type=answer 帧经 `_mark_stream_error_text`（@109）——**以 `error_origin_class` 为门**：只有 SDK 异常转换帧（output=失败文本）才把 output 补进 reason，invoke 返回的 error dict（output 是业务输出）不得借道进错误文本，锁定 core 过渡期（无标记）fail-closed 保持 subagent_error；②type=error 裸帧的 output 兜底同样截断。判定入口以 `_reported_storage_reason`（@209，origin_class 前缀 `sqlite3.`/`sqlalchemy.exc.`）并入，两通道（invoke 异常链 / debug chunk 类名）降级语义一致，均无消息文本嗅探。子代理消息只存在 context_engine 进程内存（不落 checkpointer），故保存失败发生在最终回答生成之后时回收可命中；该条不覆盖企业版 MySQL/PG checkpoint（错误形态不同，启用时需另行分型）。
 - **N15（失败原因不吞不溢）**：`raise_for_subagent_error`（@83）只取 `error` / `message` 字段构造异常（`subagent_failed: {reason}`），**不拷贝完整输出**进异常；`finish_reason == "max_iterations"` 时用固定文案 `_MAX_ITERATIONS_REASON`（告知轮数耗尽且已写文件仍在工作区，防止父代理盲目重做）；interrupt 结果豁免。该条只覆盖 sync task_tool 通道；runtime 通道由 compat 层在 `wait` 回传 ERRORED 原因（[[S_12]] N15）；async 通道 jiuwenswarm 不启用（`enable_async_subagent` 未传，SDK 默认 False），`SessionSpawnExecutor` 对 `result_type=error` 仍产出 TASK_COMPLETION（原因文本在 output 里但状态显示完成）——现状记录，启用 async 前须先修。TaskTool 调用时故意保持 `succeeded=False`——KV affinity 下 SDK 清理据此 evict 失败 sticky 子代理的缓存而非 offload 复用（[[S_12]] 呼应）。
 - **N16（task_tool 通道挂载在窄缝 patch）**：`apply_task_tool_debug_patch`（task_tool_patch.py @75，app_agentserver.py @240 启动应用）patch `TaskTool._invoke_subagent`（类级 setattr @98，幂等标记 `debug_trace_patch_applied` + `debug_trace_patch_mode="dispatch_only"`）。包装后：无 debug run → `run_subagent_with_timeout` 包 original_dispatch（@56-63）；有 debug run 且捕获开启 → `invoke_subagent_with_trace`（@64-70）。SDK 不暴露 `_invoke_subagent` 时标记 `unsupported_sdk` 放弃 patch——**TaskTool 行为不变但委托边界丢失**（此时仅 AgentTool 通道有边界）。所有父 agent 模式（含 native team members）共用此 patch。
@@ -113,7 +113,7 @@ runtime 通道（`subagent_spawn` / `subagent_wait`）的执行语义归 [[S_12]
 1. 模式选择（N1）：`_runtime_mode` → `_async_mode` → sync，`synchronous_subagent_types` 分区
 2. 工具注册 → `ability_manager.add_ability`；async 模式另 `set_session_toolkit`
 3. 分发：sync → `TaskTool.invoke` →（patch 后）`run_subagent_with_timeout` / `invoke_subagent_with_trace`；async → `SessionsSpawnTool` 提交 CoreTask → task loop → `SessionSpawnExecutor.execute_ability` → `create_subagent` → 裸 invoke；自定义 → `AgentTool.invoke` → `_create_sub_agent`（直接 create_deep_agent）→ `invoke_subagent_with_trace`（background 则 `asyncio.create_task(_run_async)`）
-4. 边界执行（N13-N15）：五道闸 → asyncio.wait 超时 → 成功 / interrupt 返回；失败 / 超时 → 退役 + 三路取消 + 背压
+4. 边界执行（N13-N15）：六道闸 → asyncio.wait 超时 → 成功 / interrupt 返回；失败 / 超时 → 退役 + 三路取消 + 背压
 5. 卸载（N2）/ 宿主释放（N12）：uninit 分模式释放；会话删除走 `release_subagent_runtime_for_session` 递归
 
 ## 异常分支
@@ -155,3 +155,16 @@ runtime 通道（`subagent_spawn` / `subagent_wait`）的执行语义归 [[S_12]
 - 上游：[[S_11]]（创建汇聚点——本 spec 各通道在创建完成后接管分发与执行边界）、[[S_12]]（runtime 模式的执行语义：状态机 / turn 超时 / 镜像流；本 spec 只管注册选择）
 - 下游：无（本域出口 spec）
 - 跨域：[[S_13]]（授权 wiring 与审批在通道工具上生效）；server 域 [[S_03]]（debug_trace 目录整体架构，本 spec 只管其子代理分发语义）；harness 域 [[S_07]]-[[S_10]]（可靠性 rails，与子代理通道正交）
+
+## 父会话清理期准入补充
+
+2026-12-14 修订。委托超时/取消的 pending cleanup 按请求通道、工作区和真实
+parent_session_id 归属登记。相同归属存在未完成清理时，新委托失败且不调用 child，
+返回 subagent_cleanup_pending；正常并行及不同父会话不受此标记限制。普通 TaskTool
+显式传父 ID，debug/AgentTool/Turbo fallback 从已有父 Session 或参数取值。所有
+对应清理 Task 结束后清标记；1 秒宽限、全局 64 阈值和实例退役不变。此契约仅
+覆盖进程内登记协程，不能推断 OS 进程或远端操作已终止。详见 B_23。
+
+父 Session 缺失时尝试从请求路由及 runtime tool 上下文恢复，仍缺失则告警并仅保护子会话。
+同父判定中只有双方均已知的通道或工作区差异才能排除冲突。上下文缺失时保守拒绝，
+记录等待时长。清理期间同父新委托均受限，不用时间阈值释放仍在运行的任务。
