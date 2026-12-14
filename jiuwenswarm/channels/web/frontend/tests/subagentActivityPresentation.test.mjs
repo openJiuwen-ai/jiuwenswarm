@@ -281,7 +281,8 @@ test('reads the shell command from dict-style call arguments', () => {
 test('reads the shell command from a JSON call summary cut off before its closing quote', () => {
   assert.equal(shellPreview('bash({"command": "python -c \\"print(1)\\"; echo done'), 'python -c "print(1)"; echo done');
   assert.equal(shellPreview('bash({"command": "echo one\\ntwo...'), 'echo one\ntwo');
-  assert.equal(shellPreview('bash({"command": "echo a\\'), 'echo a');
+  assert.equal(shellPreview('bash({"command": "echo a\\...'), 'echo a');
+  assert.equal(shellPreview('bash({"command": "echo a\\\\...'), 'echo a\\');
 });
 
 test('keeps reading complete JSON call summaries and falls back to the result without a call', () => {

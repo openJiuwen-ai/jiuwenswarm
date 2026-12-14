@@ -68,9 +68,14 @@ function extractShellCommand(callSummary: string): string {
   const quoted = extractStringField(callSummary, 'command');
   if (quoted) return quoted;
 
-  // The cut can split an escape sequence, leaving a dangling backslash that is dropped before unescaping.
-  const truncated = callSummary.match(/"command"\s*:\s*"((?:\\.|[^"\\])*)\\?$/);
-  if (truncated) return unescapeQuotedValue(truncated[1].replace(TRUNCATION_SUFFIX, ''));
+  // The cut can split an escape sequence. After the "..." suffix is removed, an odd run of trailing
+  // backslashes ends in a dangling one, which is dropped before unescaping.
+  const truncated = callSummary.match(/"command"\s*:\s*"((?:\\.|[^"\\])*\\?)$/);
+  if (truncated) {
+    const value = truncated[1].replace(TRUNCATION_SUFFIX, '');
+    const trailingBackslashes = value.match(/\\*$/)?.[0].length ?? 0;
+    return unescapeQuotedValue(trailingBackslashes % 2 ? value.slice(0, -1) : value);
+  }
 
   const keyword = callSummary.match(/(?:\(|, )command=([\s\S]*?)(?=, [A-Za-z_]\w*=|\)$|$)/);
   return keyword ? keyword[1].replace(TRUNCATION_SUFFIX, '') : '';
