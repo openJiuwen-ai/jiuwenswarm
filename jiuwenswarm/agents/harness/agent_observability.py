@@ -643,7 +643,7 @@ def _is_image_probe_call(messages: Any) -> bool:
     content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
     if not isinstance(content, list):
         return False
-    role = str(msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", "") or "")
+    role = str((msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", "")) or "")
     if role.lower() != "user":
         return False
     return any(
