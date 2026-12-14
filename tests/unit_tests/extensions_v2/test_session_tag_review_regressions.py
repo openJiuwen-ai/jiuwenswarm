@@ -11,13 +11,70 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from openjiuwen.core.events import HandlerLevel
+from openjiuwen.core.events import Event, HandlerLevel
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types import context_usage
 from jiuwenswarm.extensions_v2.event_types.session_tags import SessionTagError
 from jiuwenswarm.extensions_v2.session_tags import dispatch
+from jiuwenswarm.runtime.service import AgentRuntime
+from jiuwenswarm.runtime.session import RuntimeSessionCoordinator
 from jiuwenswarm.server.runtime.session import history_context, session_metadata as sm
+from .management.support import write_package
 from .test_session_tags import host, storage, _command, _example
+
+
+async def test_installed_plugin_can_mutate_tags_and_read_state_in_one_assembly(storage, tmp_path, monkeypatch):
+    """Both independently added assembly services must retain the same trusted binding."""
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
+    monkeypatch.setattr(assembly, "resolve_store_dir", lambda: tmp_path / "store")
+    monkeypatch.setattr(assembly, "resolve_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "report.json")
+    coordinator = RuntimeSessionCoordinator()
+    initializer = AsyncMock(side_effect=AssertionError("extension queries must not initialize an Agent"))
+    runtime = AgentRuntime(agent_manager=SimpleNamespace(), session_coordinator=coordinator, initializer=initializer)
+    server = SimpleNamespace(_runtime=runtime, _agent_manager=runtime.agent_manager, send_push=AsyncMock())
+    source = '''class Probe:
+    def register(self, registrar):
+        registrar.register_event_handler("test.tags_state", self.run, {}, "user")
+    async def run(self, event, ops, next_handler):
+        before = await ops.session.state()
+        added = await ops.session.tag("old", action="add")
+        renamed = await ops.session.tag("old", action="rename", new_tag="renamed")
+        tags = await ops.session.tags()
+        removed = await ops.session.tag("renamed", action="remove")
+        after = await ops.session.state()
+        return {"before": before, "added": added, "renamed": renamed, "tags": tags,
+                "removed": removed, "after": after, "session_id": ops.session_context.session_id}
+def create_extension():
+    return Probe()
+'''
+    try:
+        await coordinator.register_session("session-a", "web")
+        instance = await assembly.install_extensions(server)
+        assert instance is not None and instance.tags is not None and instance.state_reader is not None
+
+        async def core(event, ops, next_handler):
+            raise AssertionError("installed probe must handle the event")
+
+        instance.bus.register_event_type("test.tags_state", lambda value, pattern: True, core)
+        package = write_package(tmp_path / "source", package_id="tags-state.probe", module_source=source)
+        assert (await instance.manager.install([package]))[0].status == "SUCCESS"
+        result = await instance.bus.trigger(Event("test.tags_state", {}), storage.context)
+        expected_state = {"session_id": "session-a", "loaded": True, "generation": 1,
+                          "state": "ready", "executions": []}
+        assert result["session_id"] == "session-a"
+        assert result["before"] == result["after"] == expected_state
+        assert result["added"] == {"tags": ["old"], "changed": True}
+        assert result["renamed"] == {"tags": ["renamed"], "changed": True}
+        assert result["tags"] == ["renamed"]
+        assert result["removed"] == {"tags": [], "changed": True}
+        assert json.loads(storage.path.read_text(encoding="utf-8")) == {**storage.original, "tags": []}
+        assert runtime.get_session_snapshot("session-a").state.value == "ready"
+    finally:
+        await assembly.shutdown_extensions()
+        await coordinator.close()
+        initializer.assert_not_awaited()
 
 
 def _usage_bus(monkeypatch):
