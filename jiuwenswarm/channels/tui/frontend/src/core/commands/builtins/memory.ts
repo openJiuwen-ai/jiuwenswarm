@@ -33,6 +33,7 @@ interface MemoryEditResult {
 interface MemoryStatusResult {
   current_mode: string;
   document_root?: string;
+  document_error?: string;
   project?: string;
   team?: string;
   storage_mode: string;
@@ -618,6 +619,7 @@ async function showMemoryStatus(
     items.push({ label: "Current Mode", value: payload.current_mode });
     items.push({ label: "Storage Mode", value: payload.storage_mode });
     items.push({ label: "Engine", value: payload.engine });
+    if (payload.document_error) items.push({ label: "Documents unavailable", value: payload.document_error });
     if (payload.document_root) items.push({ label: "Document Root", value: payload.document_root });
     if (payload.project) items.push({ label: "Memory Project", value: payload.project });
     if (payload.team) items.push({ label: "Memory Team", value: payload.team });
@@ -804,7 +806,7 @@ async function showToggleList(
   const mode = modeToShort(ctx.mode);
   try {
     const payload = await ctx.request<MemoryStatusResult>("memory.status", {
-      mode,
+      mode, selection_only: true,
     });
 
     const items = togglesForMode(mode, payload.engine).map((t) => {
@@ -843,7 +845,7 @@ async function toggleByKey(
   key: string,
 ): Promise<void> {
   const mode = modeToShort(ctx.mode);
-  const status = await ctx.request<MemoryStatusResult>("memory.status", { mode });
+  const status = await ctx.request<MemoryStatusResult>("memory.status", { mode, selection_only: true });
   const defs = togglesForMode(mode, status.engine);
   const validKeys = defs.map((t) => t.key);
   if (!validKeys.includes(key)) {
@@ -1036,7 +1038,7 @@ export function createMemoryCommand(): SlashCommand {
         },
         completion: async (ctx) => {
           const mode = modeToShort(ctx.mode);
-          const status = await ctx.request<MemoryStatusResult>("memory.status", { mode });
+          const status = await ctx.request<MemoryStatusResult>("memory.status", { mode, selection_only: true });
           return togglesForMode(mode, status.engine).map((t) => t.key);
         },
       },
