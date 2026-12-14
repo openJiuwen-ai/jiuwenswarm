@@ -56,8 +56,13 @@ function maskSensitiveSummary(data: QaSummaryData): QaSummaryData {
   };
 }
 
-export function buildQaSummaryContent(data: QaSummaryData): string {
-  return QA_SUMMARY_PREFIX + JSON.stringify(maskSensitiveSummary(data));
+export function buildQaSummaryContent(data: QaSummaryData, questionLabel?: string): string {
+  // Redact against the original question before replacing a repeated prompt with a short label.
+  const summary = maskSensitiveSummary(data);
+  if (questionLabel) {
+    for (const item of summary.items) item.question = questionLabel;
+  }
+  return QA_SUMMARY_PREFIX + JSON.stringify(summary);
 }
 
 export function isQaSummaryContent(content: string | undefined | null): boolean {
