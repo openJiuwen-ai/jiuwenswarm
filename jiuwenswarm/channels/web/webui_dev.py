@@ -2,8 +2,10 @@
 
 """Serve the WebUI resources needed by Vite without starting the desktop Web stack."""
 
+import logging
 import sys
 import threading
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -42,14 +44,21 @@ class _WebUIDevHandler(_SpaStaticHandler):
     do_HEAD = do_GET
 
 
+def _report_port(port: int) -> None:
+    """Send Vite one numeric line, independent of application log levels and formatting."""
+    record = logging.LogRecord(__name__, logging.INFO, __file__, 0, "%d", (port,), None)
+    with closing(logging.StreamHandler(sys.stdout)) as handler:
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        handler.emit(record)
+
+
 def main() -> None:
     """Report the bound port to Vite and stop when the owning pipe closes."""
     with ThreadingHTTPServer(("127.0.0.1", 0), _WebUIDevHandler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            sys.stdout.write(f"{server.server_port}\n")
-            sys.stdout.flush()
+            _report_port(server.server_port)
             sys.stdin.buffer.read(1)
         finally:
             server.shutdown()
