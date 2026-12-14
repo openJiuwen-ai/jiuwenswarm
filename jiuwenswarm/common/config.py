@@ -79,10 +79,20 @@ def _model_crypto_provider():
     return get_crypto_provider()
 
 
+_BOUND_MODEL_SECTIONS = ("defaults", "default", "agentos")
+
+
 def _is_model_api_key_field_path(field_path: str | tuple) -> bool:
-    """Whether a leaf is a model api_key that needs binding-aware decryption."""
+    """Whether a leaf belongs to the model sections covered by binding.
+
+    ``models.video`` / ``audio`` / ``vision`` / ``image_gen`` are consumed by
+    different call sites and do not carry ``model_id``; they keep the generic
+    ``sg://`` resolution path instead of binding-aware decryption.
+    """
     path = ".".join(field_path) if isinstance(field_path, tuple) else str(field_path or "")
-    return path.startswith("models.") and path.endswith(".model_client_config.api_key")
+    if not path.endswith(".model_client_config.api_key"):
+        return False
+    return any(path.startswith(f"models.{section}.") for section in _BOUND_MODEL_SECTIONS)
 
 
 def _decrypt_model_api_key(
@@ -2351,6 +2361,14 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
         agentos_entry = deepcopy(agentos_block)
         if _recover_model_fields(agentos_entry):
             logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
+        agentos_client = agentos_entry.get("model_client_config")
+        if isinstance(agentos_client, dict) and agentos_client.get("api_key"):
+            agentos_client["api_key"] = _decrypt_model_api_key(
+                agentos_client["api_key"],
+                field_path="models.agentos.model_client_config.api_key",
+                model_id=str(agentos_entry.get("model_id") or ""),
+                api_base=str(agentos_client.get("api_base") or ""),
+            )
         agentos_entry["is_default"] = False
         # _source 注入到 model_config_obj 内部，仅供前端 is_agentos 置灰只读展示
         # （不再参与 context_window 出口判断——所有条目一视同仁）。context_window

@@ -32,6 +32,7 @@ from jiuwenswarm.common.auth.model_catalog import is_login_model
 from jiuwenswarm.common.config import (
     _ensure_model_business_ids,
     _merge_config_dict,
+    _new_business_id,
     resolve_env_vars,
     _normalize_legacy_model_nulls,
     _parse_custom_headers,
@@ -413,12 +414,15 @@ def _merge_models_for_replace_all(
     out: list[dict[str, Any]] = []
     for item in parsed:
         origin_idx = item.get("origin_index")
-        model_id = item.get("model_id")
-        if model_id:
+        requested_model_id = item.get("model_id")
+        model_id = requested_model_id
+        if requested_model_id:
             origin_idx = next((i for i, entry in enumerate(raw_defaults)
-                               if isinstance(entry, dict) and entry.get("model_id") == model_id), None)
+                               if isinstance(entry, dict) and entry.get("model_id") == requested_model_id), None)
             if origin_idx is None:
-                raise ConfigPanelBadRequest(f"unknown model_id: {model_id}")
+                raise ConfigPanelBadRequest(f"unknown model_id: {requested_model_id}")
+        if not model_id:
+            model_id = _new_business_id("mdl")
         raw_entry = None
         resolved_entry = None
         if isinstance(origin_idx, int) and 0 <= origin_idx < len(raw_defaults):
@@ -428,6 +432,7 @@ def _merge_models_for_replace_all(
 
         if raw_entry is not None and isinstance(raw_entry, dict):
             new_entry = _copy.deepcopy(raw_entry)
+            new_entry["model_id"] = model_id
             # setdefault 对"键存在但值为 null"的脏条目返回 None，归一回空 dict
             new_mcc = new_entry.setdefault("model_client_config", {})
             if not isinstance(new_mcc, dict):
@@ -507,6 +512,7 @@ def _merge_models_for_replace_all(
         else:
             # New entry — frontend payload is the source of truth.
             new_entry = {
+                "model_id": model_id,
                 "model_client_config": {
                     "api_base": item["api_base"],
                     "api_key": (

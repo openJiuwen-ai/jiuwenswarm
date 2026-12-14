@@ -101,7 +101,10 @@ def canonical_api_base(api_base: str) -> str:
         return raw.rstrip("/")
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    port = parts.port
+    try:
+        port = parts.port
+    except ValueError:
+        return raw.rstrip("/")
     if port and not (
         (scheme == "http" and port == 80)
         or (scheme == "https" and port == 443)
@@ -499,6 +502,23 @@ def set_model_api_key(model_id: str, api_key: str) -> str:
     return reference
 
 
+def _warn_uncovered_model_sections(models: Any) -> None:
+    if not isinstance(models, dict):
+        return
+    for section, entry in models.items():
+        if section in ("defaults", "default", "agentos"):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        client = entry.get("model_client_config")
+        if isinstance(client, dict) and _is_migratable_api_key(client.get("api_key")):
+            logger.warning(
+                "security-gateway: models.%s.api_key is outside the bound model "
+                "sections and was not migrated",
+                section,
+            )
+
+
 def _is_migratable_api_key(value: Any) -> bool:
     if not isinstance(value, str):
         return False
@@ -521,6 +541,7 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
 
     if dry_run:
         data = config_module.get_config_raw()
+        _warn_uncovered_model_sections(data.get("models") if isinstance(data, dict) else None)
         migrated = 0
         rebound = 0
         for entry in _iter_model_entries(data):
@@ -545,6 +566,7 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
     def _mutate(data: dict[str, Any]) -> dict[str, Any] | None:
         nonlocal migrated, rebound, changed
         models = data.get("models")
+        _warn_uncovered_model_sections(models)
         if isinstance(models, dict):
             # Keep the reference stable: a missing model_id is created before
             # the record id is derived, so later reads use the same id.
@@ -557,7 +579,11 @@ def migrate_model_api_keys(*, dry_run: bool = False) -> dict[str, Any]:
             client = entry.get("model_client_config")
             if not isinstance(client, dict):
                 continue
-            model_id = str(entry.get("model_id") or "").strip() or uuid.uuid4().hex
+            model_id = str(entry.get("model_id") or "").strip()
+            if not model_id:
+                model_id = config_module._new_business_id("mdl")
+                entry["model_id"] = model_id
+                changed = True
             api_base = str(
                 config_module.resolve_env_vars(str(client.get("api_base") or "")) or ""
             )

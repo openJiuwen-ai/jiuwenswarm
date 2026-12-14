@@ -117,6 +117,31 @@ def test_decrypt_model_entries_resolves_reference() -> None:
     assert resolved[0]["model_client_config"]["api_key"] == "sk-test"
 
 
+def test_agentos_model_entry_resolves_reference() -> None:
+    reference = _store(
+        model_id="mdl-agentos",
+        api_base="https://api.example.com/v1",
+    )
+    config = {
+        "models": {
+            "agentos": [
+                {
+                    "model_id": "mdl-agentos",
+                    "model_client_config": {
+                        "api_key": reference,
+                        "api_base": "https://api.example.com/v1",
+                        "model_name": "agentos-model",
+                    },
+                }
+            ]
+        }
+    }
+
+    entries = config_module.get_agentos_models(config)
+
+    assert entries[0]["model_client_config"]["api_key"] == "sk-test"
+
+
 def test_model_key_accepts_matching_api_base() -> None:
     reference = _store(api_base="https://api.example.com/v1/")
     entries = [

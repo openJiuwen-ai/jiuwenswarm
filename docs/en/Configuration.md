@@ -151,8 +151,10 @@ api_key: sg://jiuwenswarm/config/models/<model_id>/api_key
 
 The reference is resolved when the configuration is loaded, so readers still
 receive plaintext. The current scope is
-`models.*.model_client_config.api_key`; other configuration fields keep their
-existing encryption behavior.
+`models.defaults/default/agentos.*.model_client_config.api_key`; other
+configuration fields (including `models.video/audio/vision/image_gen`) keep
+their existing encryption behavior. Migration warns when those sections still
+hold plaintext keys.
 
 - **Enable**: new installs default to
   `JIUWENSWARM_SECURITY_GATEWAY_ENABLED=1`; existing deployments can add that
