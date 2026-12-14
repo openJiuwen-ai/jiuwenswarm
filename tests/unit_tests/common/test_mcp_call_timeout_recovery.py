@@ -10,6 +10,70 @@ from typing import Iterator
 import anyio
 import pytest
 
+
+def test_am_patch_limits_already_loaded_custom_tool():
+    """Run in isolation because installing the bridge changes SDK classes."""
+    import subprocess
+    import sys
+    import textwrap
+
+    program = textwrap.dedent('''
+        import asyncio
+        from openjiuwen.core.foundation.tool import Tool, ToolCard
+        from openjiuwen.core.single_agent import ability_manager as am
+        from jiuwenswarm.common.mcp_call_timeout_patch import _patch_ability_manager_fail_after
+
+        from contextvars import ContextVar
+        observed = ContextVar("observed", default=None)
+
+        class LoadedTool(Tool):
+            def __init__(self):
+                super().__init__(ToolCard(id="loaded", name="loaded", description="test"))
+            async def invoke(self, inputs, **kwargs):
+                if inputs.get("fast"):
+                    observed.set(asyncio.current_task())
+                    return "done"
+                if inputs.get("swallow"):
+                    try:
+                        await asyncio.sleep(1)
+                    except asyncio.CancelledError:
+                        return "late"
+                await asyncio.sleep(0.1)
+                return "late"
+            async def stream(self, inputs, **kwargs):
+                yield None
+
+        async def main():
+            tool = LoadedTool()
+            _patch_ability_manager_fail_after()
+            for attempt in range(2):
+                try:
+                    with am.anyio.fail_after(0.01):
+                        await am.invoke_with_context(tool, {}, session=None, tool_call_id="call", tool_name="loaded")
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("preloaded tool escaped the AM deadline")
+                _patch_ability_manager_fail_after()
+            with am.anyio.fail_after(1):
+                await am.invoke_with_context(tool, {"fast": True}, session=None, tool_call_id="x", tool_name="loaded")
+            assert observed.get() is asyncio.current_task()
+            try:
+                with am.anyio.fail_after(0.01):
+                    await am.invoke_with_context(
+                        tool, {"swallow": True}, session=None, tool_call_id="late", tool_name="loaded",
+                    )
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("late success escaped deadline")
+            del am.invoke_with_context
+            _patch_ability_manager_fail_after()
+        asyncio.run(main())
+    ''')
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+
 import jiuwenswarm.common.mcp_call_timeout_patch as timeout_patch
 from jiuwenswarm.common.mcp_call_timeout_patch import (
     force_invalidate_mcp_client,
@@ -26,10 +90,14 @@ def _restore_after_mcp_timeout_patch() -> Iterator[None]:
     """
     am_mod = None
     orig_am_anyio = None
+    am_entry_bindings = {}
     try:
         import openjiuwen.core.single_agent.ability_manager as am_mod
 
         orig_am_anyio = am_mod.anyio
+        am_entry_bindings = {name: getattr(am_mod, name) for name in (
+            "invoke_with_context", "_jws_orig_invoke_with_context",
+        ) if hasattr(am_mod, name)}
     except Exception:
         am_mod = None
 
@@ -78,6 +146,11 @@ def _restore_after_mcp_timeout_patch() -> Iterator[None]:
     finally:
         if am_mod is not None and orig_am_anyio is not None:
             am_mod.anyio = orig_am_anyio
+            for name in ("invoke_with_context", "_jws_orig_invoke_with_context"):
+                if name in am_entry_bindings:
+                    setattr(am_mod, name, am_entry_bindings[name])
+                elif hasattr(am_mod, name):
+                    delattr(am_mod, name)
         for cls, bindings in invoke_bindings.items():
             for name in ("invoke", "_jws_orig_invoke", "__init_subclass__",
                          "_jws_am_timeout_init_subclass_hooked"):
@@ -811,3 +884,166 @@ async def test_internal_cancel_cleanup_failure_does_not_reconnect(monkeypatch, c
     assert connects["n"] == 0
     assert client._session is session
     assert client._jws_needs_reconnect is True
+
+
+@pytest.mark.asyncio
+async def test_class_fallback_rejects_late_success():
+    import asyncio
+
+    class SlowTool:
+        async def invoke(self):
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                return "late"
+
+    timeout_patch._wrap_invoke_with_am_timeout(SlowTool)
+    token = timeout_patch._am_call_timeout.set(0.01)
+    try:
+        with pytest.raises(TimeoutError):
+            await SlowTool().invoke()
+    finally:
+        timeout_patch._am_call_timeout.reset(token)
+        timeout_patch._wrapped_methods.discard((SlowTool, "am_timeout:invoke"))
+
+
+@pytest.mark.asyncio
+async def test_am_external_cancel_is_not_late_success():
+    import asyncio
+
+    started = asyncio.Event()
+
+    async def swallow():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late"
+
+    task = asyncio.create_task(timeout_patch._invoke_before_deadline(10, swallow))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_am_translated_stop_level_suppresses_re_raise_only_for_that_level():
+    """转译级别豁免重抛，计数保留；重复取消（更高级别）仍重抛。
+
+    工具级停止守卫（如 deepresearch）把单次新到取消转译为业务结果时调用
+    mark_cancel_translated_to_result：AM 期限入口对恰好该级别的取消豁免
+    重抛（停止指引须送达模型），Task.cancelling() 计数原样保留供收尾
+    rail 与 ACP 取消检测；高于转译级别的取消不受豁免。
+    """
+    import asyncio
+
+    async def translated_stop():
+        task = asyncio.current_task()
+        pending = task.cancelling()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if task.cancelling() == pending + 1:
+                timeout_patch.mark_cancel_translated_to_result(task)
+            return "stopped"
+
+    # 单次取消：结果送达且计数保留。
+    task = asyncio.create_task(timeout_patch._invoke_before_deadline(10, translated_stop))
+    await asyncio.sleep(0)
+    task.cancel()
+    assert await task == "stopped"
+    assert task.cancelling() == 1
+
+    # 重复取消：守卫只转译一次（计数不等于 pending+1 不标记），入口重抛。
+    async def double_cancelled_stop():
+        task = asyncio.current_task()
+        pending = task.cancelling()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            task.cancel()
+            if task.cancelling() == pending + 1:
+                timeout_patch.mark_cancel_translated_to_result(task)
+            return "stopped"
+
+    task = asyncio.create_task(
+        timeout_patch._invoke_before_deadline(10, double_cancelled_stop)
+    )
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_am_deadline_translation_leaves_no_stale_exemption():
+    """期限到点的转译不留陈旧豁免：同任务后续吞取消返回仍按迟到成功重抛。
+
+    asyncio.timeout 到点时其内部取消可能落入工具级停止守卫并被转译记录
+    级别；超时上下文收尾把计数 uncancel 回去后，残留的级别高于当前计数。
+    同一任务随后再次进入期限入口并恰好收到一次新取消时，若入口不清除标
+    记，会错误豁免迟到成功重抛。
+    """
+    import asyncio
+
+    second_started = asyncio.Event()
+
+    async def translated_stop():
+        task = asyncio.current_task()
+        pending = task.cancelling()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if task.cancelling() == pending + 1:
+                timeout_patch.mark_cancel_translated_to_result(task)
+            return "stopped"
+
+    async def swallow():
+        second_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late"
+
+    async def two_calls():
+        # 调用 1：期限到点，守卫已转译并记录级别，入口按超时抛出。
+        with pytest.raises(TimeoutError):
+            await timeout_patch._invoke_before_deadline(0, translated_stop)
+        # 调用 2：同任务吞掉单次新到取消并返回，不得被调用 1 的残留标记豁免。
+        return await timeout_patch._invoke_before_deadline(10, swallow)
+
+    task = asyncio.create_task(two_calls())
+    await second_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_am_entry_drops_stale_marker_from_earlier_call():
+    """入口不继承早前调用残留的转译级别：吞取消返回仍按迟到成功重抛。
+
+    其他取消作用域（外层 timeout 等）收尾时会把计数 uncancel 回去，残留
+    级别可能恰好等于后续某次入口新增的取消；入口开头清除标记把转译级别
+    限定在单次调用内。
+    """
+    import asyncio
+
+    async def swallow():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late"
+
+    async def one_call():
+        task = asyncio.current_task()
+        # 模拟早前调用（外层取消作用域收尾后）残留的转译级别。
+        setattr(task, timeout_patch._TRANSLATED_STOP_LEVEL_ATTR, 1)
+        return await timeout_patch._invoke_before_deadline(10, swallow)
+
+    task = asyncio.create_task(one_call())
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

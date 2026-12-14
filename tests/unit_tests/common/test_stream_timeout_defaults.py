@@ -312,3 +312,42 @@ def test_team_model_pool_metadata_includes_stream_timeout_defaults():
         )
     assert "stream_idle_timeout" not in config["models"]["defaults"][0]["model_client_config"]
     assert "stream_first_chunk_timeout" not in config["models"]["defaults"][0]["model_client_config"]
+
+
+def test_diagnostics_do_not_reject_oversized_numeric_input():
+    from jiuwenswarm.common.stream_timeout_defaults import apply_stream_timeout_defaults
+    for key in ("timeout", "stream_first_chunk_timeout", "stream_idle_timeout"):
+        assert apply_stream_timeout_defaults({key: 10**400})[key] == 10**400
+
+
+@pytest.mark.parametrize("config", [
+    {"timeout": 120},
+    {"timeout": 180, "stream_first_chunk_timeout": 180},
+])
+def test_transport_timeout_conflict_warns_without_changing_config(config, caplog):
+    from jiuwenswarm.common.stream_timeout_defaults import apply_stream_timeout_defaults
+    from jiuwenswarm.common.stream_timeout_defaults import _warn_timeout_conflict
+    _warn_timeout_conflict.cache_clear()
+    original = dict(config)
+    with caplog.at_level("WARNING"):
+        result = apply_stream_timeout_defaults(config)
+        count = len(caplog.records)
+        apply_stream_timeout_defaults(config)
+        assert len(caplog.records) == count
+    assert config == original
+    assert result["timeout"] == config["timeout"]
+    assert "transport" in caplog.text.lower()
+    assert "timeout" in caplog.text.lower()
+
+
+def test_transport_warning_identifies_each_model_after_normalization(caplog):
+    _std._warn_timeout_conflict.cache_clear()
+    config = {"timeout": 180, "stream_first_chunk_timeout": 300, "stream_idle_timeout": 60}
+    for name in ("alpha", "alpha", "beta"):
+        result = _std.apply_stream_timeout_defaults(config, model_name=name)
+        assert result["stream_first_chunk_timeout"] == 180
+    _std.apply_stream_timeout_defaults(dict(config, model_name="beta"))
+    warnings = [r.message for r in caplog.records if "transport timeout" in r.message]
+    assert len(warnings) == 2
+    assert "model=alpha" in warnings[0]
+    assert "model=beta" in warnings[1]
