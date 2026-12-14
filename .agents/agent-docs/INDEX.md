@@ -2522,3 +2522,9 @@ generated: true
 | `channel-access/web-channel/web-ui`（历史登记映射）<br>`agent-runtime`（历史登记映射） | `jiuwenswarm/channels/web/frontend/src/features/mcpApps/mcpAppContext.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/components/ChatPanel/McpAppView.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/user_turn.py`（files）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明）<br>`jiuwenswarm/server/runtime/agent_adapter`（历史模块声明） | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 
 [模块概览与架构](architecture/INDEX.md)
+
+## F_20261214_0924_process-cli-minimal
+
+| 逻辑模块 | 代码路径及来源 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|---|---|
+| <a id="module-channel-access"></a>`channel-access` | `jiuwenswarm/channels/process_cli/commands.py`（files）<br>`jiuwenswarm/channels/process_cli/display_context.py`（files）<br>`jiuwenswarm/channels/process_cli/main.py`（files）<br>`jiuwenswarm/channels/process_cli/repl.py`（files）<br>`tests/unit_tests/process_cli/test_mode_options.py`（files）<br>`tests/unit_tests/process_cli/test_prompt.py`（files）<br>`tests/unit_tests/process_cli/test_repl.py`（files） | [F_20261214_0924_process-cli-minimal](features/F_20261214_0924_process-cli-minimal.md) | F | 进程式 CLI 接入极简模式 | 刘瑜 | 无独立 D：按用户明确要求拆分既有实现与验证；不增加独立设计或 Core 改动。 |

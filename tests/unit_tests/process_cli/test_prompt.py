@@ -83,11 +83,14 @@ def test_slash_command_parser_preserves_arguments() -> None:
         ("team.code", "team.code.normal"),
         ("CODE.NORMAL", "agent.code.normal"),
         ("code.team", "team.code.normal"),
+        ("minimal", "minimal"),
+        (" MINIMAL ", "minimal"),
+        ("minimal.normal", None),
         ("plan", None),
         ("unknown", None),
     ],
 )
-def test_mode_target_supports_only_normal_runtime_modes(
+def test_mode_target_supports_normal_profiles_and_minimal(
     value: str,
     expected: str | None,
 ) -> None:
@@ -106,6 +109,7 @@ def test_slash_prefix_filters_command_index() -> None:
 
 def test_slash_argument_index_filters_mode_and_skills_options() -> None:
     assert matching_slash_arguments("/mode ") == MODE_ARGUMENTS
+    assert [item.value for item in matching_slash_arguments("/mode min")] == ["minimal"]
     assert [item.value for item in matching_slash_arguments("/mode team.")] == [
         "team.work",
         "team.code",

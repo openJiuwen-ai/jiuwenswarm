@@ -20,8 +20,8 @@ The global index is zero based, as in the Runtime model catalog. These flags
 require a task prompt and cannot be combined with machine protocol entrypoints.
 REPL model selection continues to use `/model`.
 
-Noninteractive commands with a task prompt support only normal single-Agent
-modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`.
+Noninteractive commands with a task prompt support Minimal (`--mode minimal`)
+and normal single-Agent modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`.
 Selecting Plan or Team with `--mode`, including historical aliases, exits with
 code `2` before Runtime starts. This also applies to `--session` continuation
 and every `--output` format. Interactive mode switching and `/plan` remain
@@ -132,3 +132,13 @@ Official references: [CLI commands](https://learn.chatgpt.com/docs/developer-com
 ---
 
 [Documentation index](../README_EN.md) · [Project home](../../README.md)
+
+## Minimal mode
+
+```bat
+jiuwenswarm-process "Reply with CLI_OK only" --mode minimal --timeout 120
+```
+
+`minimal` uses the existing Minimal Agent and retains bash, read_file, skill_tool and the current read_project_instructions tool. Permissions, history and session cleanup retain the Runtime contract. It is neither a Plan nor a Team mode; interactive `/plan` is unavailable in Minimal.
+Use `/mode minimal` in the interactive CLI. Its internal work environment is code while the displayed and forwarded mode remains minimal.
+The existing work/code session boundary remains: code sessions may switch to Minimal; start a new `--mode minimal` session from a work environment.

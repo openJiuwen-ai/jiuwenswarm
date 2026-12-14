@@ -34,14 +34,20 @@ class SlashCommandArgument:
     description: str
 
 
-MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+_NORMAL_MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
     SlashCommandArgument("agent.work", "单 Agent 通用模式"),
     SlashCommandArgument("agent.code", "单 Agent 代码模式"),
     SlashCommandArgument("team.work", "Team 通用模式"),
     SlashCommandArgument("team.code", "Team 代码模式"),
 )
 
+MODE_ARGUMENTS: tuple[SlashCommandArgument, ...] = (
+    *_NORMAL_MODE_ARGUMENTS,
+    SlashCommandArgument("minimal", "极简模式（bash、read_file、skill_tool）"),
+)
+
 _MODE_TARGETS = {
+    "minimal": "minimal",
     "agent": "agent.work.normal",
     "code": "agent.code.normal",
     "team": "team.work.normal",
@@ -50,11 +56,11 @@ _MODE_TARGETS = {
     "code.team": "team.code.normal",
     **{
         alias: f"{alias}.normal"
-        for alias in (argument.value for argument in MODE_ARGUMENTS)
+        for alias in (argument.value for argument in _NORMAL_MODE_ARGUMENTS)
     },
     **{
         f"{argument.value}.normal": f"{argument.value}.normal"
-        for argument in MODE_ARGUMENTS
+        for argument in _NORMAL_MODE_ARGUMENTS
     },
 }
 

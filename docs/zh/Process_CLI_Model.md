@@ -20,7 +20,7 @@
 终端模型参数仅用于带任务文本的非交互入口；REPL 继续使用 `/model`。
 这些参数不能与 `--query-json`、`--run-json`、`--run-jsonl` 混用。
 
-带任务文本的非交互命令仅支持单 Agent 普通模式，例如 `--mode agent.code.normal`
+带任务文本的非交互命令支持极简模式 `--mode minimal` 和单 Agent 普通模式，例如 `--mode agent.code.normal`
 和 `--mode agent.work.normal`。通过 `--mode` 指定 Plan 或 Team 模式（包括历史别名）
 会在启动 Runtime 前以退出码 `2` 拒绝；此限制也适用于 `--session` 续接命令及所有
 `--output` 格式。交互式 CLI 的模式切换和 `/plan` 保持可用。
@@ -148,3 +148,13 @@ Codex 的 `exec` 支持 `-m/--model` 和 `-c/--config key=value`；
 ---
 
 [返回文档导航](../README.md) · [返回项目首页](../../README_CN.md)
+
+## 极简模式
+
+```bat
+jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120
+```
+
+`minimal` 使用已有极简 Agent，保留 bash、read_file、skill_tool 和当前项目指令工具 read_project_instructions；权限、历史与会话清理仍走现有 Runtime。它不是 Plan 或 Team 模式，交互式 `/plan` 在该模式下不可用。
+交互式可使用 `/mode minimal`；其内部工作环境为 code，模式仍显示和透传为 minimal。
+现有工作／编码会话环境边界继续有效：编码环境可切换到 minimal；通用工作环境请新建 `--mode minimal` 会话。

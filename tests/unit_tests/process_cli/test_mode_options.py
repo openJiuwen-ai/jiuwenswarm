@@ -121,6 +121,7 @@ def test_prompt_file_cannot_bypass_mode_restriction(monkeypatch, tmp_path):
         "agent.fast",
         "code",
         "code.normal",
+        "minimal",
     ),
 )
 def test_normal_single_agent_modes_reach_execution(monkeypatch, mode):
