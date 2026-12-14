@@ -30,7 +30,7 @@ Front 优先准备控制面的配置读取路径。Web 应用在当前连接的 
 
 连接建立后可以先打开“添加模型”并填写草稿。保存仍等待已有模型列表和供应商配置加载完成，以保留模型校验、身份和冲突检查；后台结果返回不会清除已填写内容。初始化失败时可以重试，或取消草稿。
 
-Worker IPC 使用 v3，Supervisor 验证 HELLO 中的协议、进程创建身份、构建身份和数据目录后才发放启动许可；旧协议 Worker 不会直接复用。协议 v2 及更新版本必须提供可验证的创建时间或进程启动计数。SDK 的安全导入可以提前进行，配置迁移、Runtime 资源构造和执行仍受启动许可约束。
+Worker IPC 使用 v3，Supervisor 验证 HELLO 中的协议、进程创建身份、构建身份和数据目录后才发放启动许可；旧协议 Worker 不会直接复用。协议 v2 及更新版本必须提供可验证的创建时间或进程启动计数。Worker 完成父进程身份校验后可以提前导入 SDK。配置迁移、Runtime 资源构造和执行仍受启动许可约束。
 
 `runtime_prewarm` 默认有界开启，只准备一个配置中的 profile，不创建 Session 或发送模型请求。默认空闲延迟为 1 秒，最多尝试两次，预算为 10 秒墙钟、5 秒进程 CPU 和 256 MB RSS 增量。前台活动会阻止后续后台步骤；同步导入不能强制抢占，CPU/RSS 预算用于观测并停止后续工作。显式设置 `runtime_prewarm.enabled: false` 可以关闭预热；真冷启动测量应关闭预热并与默认配置结果分别报告。
 
@@ -87,10 +87,11 @@ Python 桌面的正式退出即使发生在首个子服务注册之前，也会�
 python -m jiuwenswarm.server.supervisor.shutdown --shutdown-worker --timeout 30
 ```
 
-Windows 同一控制台中的 Ctrl+C 也可能直接送达 Worker。Worker 会将中断转换成一次任务取消，
-等待 Runtime、后台任务和在途 IPC I/O 清理后再退出；连续按 Ctrl+C 不会打断已经开始的清理。
-启动器可用 130 表示用户中断，Worker 的完整关闭仍应无清理异常并确认实际退出。
-这不改变普通 Front 断开时保留 resident Worker 的行为，也不能保证系统强杀时运行清理。
+Windows 上，Front 在独立进程组中启动常驻 Worker。按 Ctrl+C 后，应用先停止 Front，再通过 IPC
+请求 Worker 清理 Runtime 和后台任务。若 Worker 直接收到中断，它会将中断转换成一次任务取消。
+启动器用 130 表示用户中断且清理完成。确认完整关闭时仍须检查 Worker 的应答和实际进程退出。
+
+Windows 的 `jiuwenswarm-start all/app/dev` 在最终退出时，最多等待 Worker 135 秒，以便已在处理的本机记忆请求完成收尾。启动器仍检查 Worker 的成功应答、进程实际退出和 IPC 生命周期锁释放。
 
 首次 Runtime 准备若超过默认 30 秒关闭预算，Worker 会报告清理不完整并以非零状态退出；进程无残留本身不代表优雅清理成功。
 

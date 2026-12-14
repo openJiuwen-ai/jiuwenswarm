@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -793,100 +794,78 @@ def test_get_sandbox_runtime_preserves_explicit_false(
     assert get_sandbox_runtime()["enabled"] is False
 
 
-def test_update_sandbox_runtime_does_not_persist_derived_enabled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_update_sandbox_runtime_does_not_persist_derived_enabled() -> None:
+    config_path = config_module.get_config_file()
     sandbox = {
         "type": "jiuwenbox",
         "url": "http://sandbox.invalid:8321",
         "control_token_path": "/tmp/token",
     }
-    persisted = {"sandbox": sandbox}
-    written: dict[str, object] = {}
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_sandbox_runtime",
-        lambda: {
-            "enabled": True,
-            "fallback_on_failure": False,
-            "excluded_commands": [],
-            "files": {"allow": [], "deny": []},
-            "idle_ttl_seconds": None,
-            "idle_check_interval": None,
-        },
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._load_yaml_round_trip", lambda _path: persisted
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._dump_yaml_round_trip",
-        lambda _path, data: written.update(data),
-    )
+    config_path.write_text(yaml.safe_dump({"sandbox": sandbox}), encoding="utf-8")
 
     runtime = update_sandbox_runtime({"excluded_commands": ["git status"]})
 
+    written = config_module.load_yaml_round_trip(config_path)
     assert runtime["enabled"] is True
     assert written["sandbox"]["excluded_commands"] == ["git status"]
     assert "enabled" not in written["sandbox"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_update_sandbox_runtime_persists_explicit_enabled(
-    monkeypatch: pytest.MonkeyPatch,
-    enabled: bool,
-) -> None:
-    persisted = {"sandbox": {}}
-    written: dict[str, object] = {}
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_sandbox_runtime",
-        lambda: {
-            "enabled": False,
-            "fallback_on_failure": False,
-            "excluded_commands": [],
-            "files": {"allow": [], "deny": []},
-            "idle_ttl_seconds": None,
-            "idle_check_interval": None,
-        },
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._load_yaml_round_trip", lambda _path: persisted
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._dump_yaml_round_trip",
-        lambda _path, data: written.update(data),
-    )
+def test_update_sandbox_runtime_persists_explicit_enabled(enabled: bool) -> None:
+    config_path = config_module.get_config_file()
+    config_path.write_text("sandbox: {}\n", encoding="utf-8")
 
     update_sandbox_runtime({"enabled": enabled})
 
+    written = config_module.load_yaml_round_trip(config_path)
     assert written["sandbox"]["enabled"] is enabled
 
 
-def test_update_sandbox_runtime_preserves_existing_enabled_on_unrelated_patch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    persisted = {"sandbox": {"enabled": False}}
-    written: dict[str, object] = {}
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config.get_sandbox_runtime",
-        lambda: {
-            "enabled": False,
-            "fallback_on_failure": False,
-            "excluded_commands": [],
-            "files": {"allow": [], "deny": []},
-            "idle_ttl_seconds": None,
-            "idle_check_interval": None,
-        },
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._load_yaml_round_trip", lambda _path: persisted
-    )
-    monkeypatch.setattr(
-        "jiuwenswarm.common.config._dump_yaml_round_trip",
-        lambda _path, data: written.update(data),
-    )
+def test_update_sandbox_runtime_preserves_existing_enabled_on_unrelated_patch() -> None:
+    config_path = config_module.get_config_file()
+    config_path.write_text("sandbox:\n  enabled: false\n", encoding="utf-8")
 
     update_sandbox_runtime({"excluded_commands": ["git status"]})
 
+    written = config_module.load_yaml_round_trip(config_path)
     assert written["sandbox"]["enabled"] is False
+
+
+def test_sandbox_runtime_serializes_with_other_config_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    config_path = config_module.get_config_file()
+    config_path.write_text("# Keep this comment\nsandbox:\n  idle_ttl_seconds: 180\n", encoding="utf-8")
+    first_writer_locked = Event()
+    second_writer_waiting = Event()
+    original_lock = config_module.config_write_lock
+
+    @contextmanager
+    def observe_second_writer(*, lock_timeout: float):
+        if first_writer_locked.is_set():
+            second_writer_waiting.set()
+        with original_lock(lock_timeout=lock_timeout):
+            yield
+
+    def change_existing_settings(data: dict[str, Any]) -> dict[str, Any]:
+        first_writer_locked.set()
+        assert second_writer_waiting.wait(timeout=5)
+        data["preferred_language"] = "en"
+        data["sandbox"]["idle_ttl_seconds"] = 240
+        return data
+
+    monkeypatch.setattr(config_module, "config_write_lock", observe_second_writer)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(config_module.update_config, change_existing_settings)
+        assert first_writer_locked.wait(timeout=5)
+        second = executor.submit(update_sandbox_runtime, {"idle_check_interval": 45})
+        first.result(timeout=10)
+        assert second.result(timeout=10)["idle_ttl_seconds"] == 240
+
+    written = config_module.load_yaml_round_trip(config_path)
+    assert written["preferred_language"] == "en"
+    assert written["sandbox"]["idle_ttl_seconds"] == 240
+    assert written["sandbox"]["idle_check_interval"] == 45
+    assert "# Keep this comment" in config_path.read_text(encoding="utf-8")
 
 
 class TestResolveEnvVars:
