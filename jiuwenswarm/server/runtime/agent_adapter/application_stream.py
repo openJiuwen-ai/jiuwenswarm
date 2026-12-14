@@ -22,12 +22,16 @@ class ApplicationTextStream:
             # A backend tool call may have streamed a preamble without an answer.
             self._model_deltas.clear()
             self._completed_model_text = None
-        elif (kind == "context.usage" and payload.get("phase") == "post_call"
-              and not payload.get("depth") and not payload.get("parent_invocation_id")):
-            # The native post-call event also delimits calls without the stream
-            # event rail. The SDK can deliver the answer after this event.
-            self._completed_model_text = "".join(self._model_deltas)
-            self._model_deltas.clear()
+        elif kind == "context.usage":
+            if (
+                payload.get("phase") == "post_call"
+                and not payload.get("depth")
+                and not payload.get("parent_invocation_id")
+            ):
+                # The native post-call event also delimits calls without the stream
+                # event rail. The SDK can deliver the answer after this event.
+                self._completed_model_text = "".join(self._model_deltas)
+                self._model_deltas.clear()
         if kind == "chat.client_tool_request":
             self._client_tools_started = True
         if kind not in ("chat.delta", "chat.final"):
