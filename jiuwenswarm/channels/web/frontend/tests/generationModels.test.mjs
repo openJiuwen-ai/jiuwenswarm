@@ -7,6 +7,7 @@ import {
   GENERATION_SLOT_VENDORS,
   generationApiBase,
   generationModelOptions,
+  generationProviderName,
   generationVendor,
   isEditableBaseVendor,
   isArkGenerationApiBase,
@@ -113,6 +114,24 @@ test('music generation offers OpenRouter and vLLM-Omni only; MiniMax stays for v
     catalogModels('music_gen', 'vllm-omni').some((entry) => entry.model === 'MiniMaxAI/MiniMax-Music3'),
     true,
   );
+});
+
+test('every image/video generation vendor resolves to its own provider name, never the generic OpenAI fallback', () => {
+  // multimodalProviderLabel() reads a stored provider of 'OpenAI' on a generation-purpose
+  // model as "the user picked custom" (ProviderType has no Custom member, so that's the only
+  // way it gets saved there). That inference only holds because every vendor preset selectable
+  // for visual_gen/video_gen maps to its own name here -- vllm-omni is exempted because
+  // multimodalProviderLabel recognizes it by protocol instead. Adding a new generation vendor
+  // without a PROVIDER_NAMES entry would silently resurrect the bug this guards against.
+  for (const slot of ['visual_gen', 'video_gen']) {
+    for (const vendorKey of GENERATION_SLOT_VENDORS[slot]) {
+      if (vendorKey === 'vllm-omni') continue;
+      assert.notEqual(
+        generationProviderName(vendorKey, 'OpenAI'), 'OpenAI',
+        `${slot} vendor "${vendorKey}" must have its own PROVIDER_NAMES entry`,
+      );
+    }
+  }
 });
 
 test('MiniMax video catalog suggests the official H3 models and still surfaces a custom saved name', () => {
