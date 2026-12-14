@@ -26,7 +26,7 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     monkeypatch.setattr(builder, 'get_sandbox_endpoint', lambda: source)
     card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment')
     assert card is not None
-    assert card.gateway_config.isolation.custom_id == 'default'
+    assert card.gateway_config.isolation.custom_id.startswith('project_')
     launch = card.gateway_config.launcher_config
     assert launch.sandbox_type == 'adx-environment'
     extra = launch.extra_params
@@ -50,16 +50,20 @@ def test_adx_tool_card_uses_shared_agentos_workspace(monkeypatch, tmp_path, runt
     ]
 
 
-def test_adx_tool_card_uses_same_default_id_across_projects(monkeypatch, tmp_path):
+def test_adx_tool_card_uses_project_specific_id_per_project(monkeypatch, tmp_path):
     from jiuwenswarm.server.runtime.agent_adapter import sysop_builder as builder
 
     monkeypatch.setattr(builder, '_build_adx_extra_params', lambda: {'image': 'tools:v1', 'mounts': []})
+    ids = []
     for name in ('project-a', 'project-b'):
         project_dir = tmp_path / name
         project_dir.mkdir()
         card = builder.create_sandbox_sysop_card('https://adx.example', 'adx-environment', project_dir=project_dir)
         assert card is not None
-        assert card.gateway_config.isolation.custom_id == 'default'
+        custom_id = card.gateway_config.isolation.custom_id
+        assert custom_id.startswith('project_')
+        ids.append(custom_id)
+    assert len(set(ids)) == len(ids)
 
 
 @pytest.mark.parametrize('user_dir', ['', '/', 'relative/path', '/home/users/../other'])
