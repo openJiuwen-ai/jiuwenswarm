@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.agents.harness.code.rails.heartbeat import runtime as heartbeat_module
+from jiuwenswarm.agents.harness.code.rails.heartbeat import execution as heartbeat_execution
 from jiuwenswarm.agents.harness.code.rails.heartbeat.models import HeartbeatSchedule
 from jiuwenswarm.agents.harness.code.rails.heartbeat.runtime import HeartbeatRailRuntime
 from jiuwenswarm.agents.harness.code.rails.heartbeat.session_resolver import (
@@ -1393,6 +1394,7 @@ async def test_web_heartbeat_notifies_after_committing_run_result(make_chain, be
         assert message["session_id"] == SESSION
         assert message["metadata"]["automation"]["job_id"] == chain.job.id
         assert message["metadata"]["automation"]["run_id"] == message["request_id"]
+        assert message["payload"]["request_id"] == message["request_id"]
         assert job.run_count == 1
         assert job.run_state.last_run_status == expected_status
     finally:
@@ -1404,6 +1406,7 @@ async def test_web_heartbeat_notifies_once_when_queue_promotion_retries(make_cha
     promote = chain.heartbeat.store.promote_queued_run
     attempts = 0
     notices = []
+    queued_finished = asyncio.Event()
 
     async def fail_first_promotion(*args, **kwargs):
         nonlocal attempts
@@ -1416,6 +1419,8 @@ async def test_web_heartbeat_notifies_once_when_queue_promotion_retries(make_cha
         if message["payload"].get("event_type") == "heartbeat.run.finished":
             job = await chain.heartbeat.store.get_job(chain.job.id)
             notices.append((message["request_id"], job.run_count, job.run_state.last_run_status))
+            if len(notices) == 2:
+                queued_finished.set()
         return True
 
     monkeypatch.setattr(chain.heartbeat.store, "promote_queued_run", fail_first_promotion)
@@ -1428,12 +1433,51 @@ async def test_web_heartbeat_notifies_once_when_queue_promotion_retries(make_cha
         assert queued["queued"]
 
         chain.agent.release.set()
+        await asyncio.wait_for(queued_finished.wait(), 10)
         result = await _settle(chain)
         assert attempts >= 2
         assert notices == [(first_id, 1, "succeeded"), (queued["run_id"], 2, "succeeded")]
         assert result.run_count == 2
     finally:
         chain.agent.release.set()
+        await _finish(chain)
+
+
+async def _stalled_notification(_request):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    ("notification_failure", "diagnostic"),
+    [
+        (None, "Web completion push was not delivered"),
+        (OSError("connection closed"), "Web completion push failed"),
+        (_stalled_notification, "Web completion push failed"),
+    ],
+    ids=["no-delivery", "transport-error", "timeout"],
+)
+async def test_web_notification_failure_does_not_retry_finalization(
+    make_chain, monkeypatch, caplog, notification_failure, diagnostic,
+):
+    chain = await make_chain()
+    scheduler = chain.heartbeat.scheduler
+    monkeypatch.setattr(heartbeat_execution, "_WEB_NOTIFICATION_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(scheduler, "on_run_finished", AsyncMock(wraps=scheduler.on_run_finished))
+    monkeypatch.setattr(
+        chain.server,
+        "push_heartbeat_run_finished",
+        AsyncMock(side_effect=notification_failure, return_value=False),
+    )
+    try:
+        await scheduler._tick_once()
+        result = await _settle(chain)
+        assert result.run_count == 1
+        assert result.run_state.last_run_status == "succeeded"
+        scheduler.on_run_finished.assert_awaited_once()
+        chain.server.push_heartbeat_run_finished.assert_awaited_once()
+        assert diagnostic in caplog.text
+        assert "durable finalization failed" not in caplog.text
+    finally:
         await _finish(chain)
 
 
