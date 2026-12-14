@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
+    _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION,
     _SENT_FILE_PATHS_BY_SESSION,
     SendFileToolkit,
     _mark_files_sent,
@@ -32,8 +33,10 @@ def send_state():
         request_id="req-direct", session_id=SESSION, channel_id="web"
     )
     _SENT_FILE_PATHS_BY_SESSION.pop(SESSION, None)
+    _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(SESSION, None)
     yield SESSION
     _SENT_FILE_PATHS_BY_SESSION.pop(SESSION, None)
+    _SENT_FILE_DELIVERY_REQUESTS_BY_SESSION.pop(SESSION, None)
     reset_send_file_request_context(token)
 
 
@@ -81,18 +84,53 @@ async def test_candidates_exclude_delivered_version_and_missing_files(send_state
     unsent.write_bytes(b"1")
     delivered = tmp_path / "delivered.docx"
     delivered.write_bytes(b"2")
-    regenerated = tmp_path / "regenerated.xlsx"
-    regenerated.write_bytes(b"3")
+    rewritten = tmp_path / "rewritten.xlsx"
+    rewritten.write_bytes(b"3")
     missing = tmp_path / "missing.pdf"
-    pushed = [str(delivered), str(regenerated)]
+    pushed = [str(delivered), str(rewritten)]
     _mark_files_sent(send_state, pushed, await capture_delivery(pushed, send_state))
-    regenerated.write_bytes(b"regenerated")  # 推送后重新生成：算未推送的新版本
+    rewritten.write_bytes(b"rewritten")  # 首推后被系统改写：同请求内不构成改版
 
     candidates = await resolve_delivery_candidates(
-        [str(unsent), str(delivered), str(regenerated), str(missing), str(unsent)]
+        [str(unsent), str(delivered), str(rewritten), str(missing), str(unsent)]
     )
 
-    assert candidates == [str(unsent), str(regenerated)]
+    assert candidates == [str(unsent)]
+
+
+@pytest.mark.asyncio
+async def test_candidates_release_rewritten_file_across_requests(send_state, tmp_path) -> None:
+    """跨请求的真实重生成：同请求闸不再命中，按版本三元组比对放行（S_28 不变量 3）。"""
+    delivered = tmp_path / "report.pptx"
+    delivered.write_bytes(b"v1")
+    _mark_files_sent(send_state, [str(delivered)], await capture_delivery([str(delivered)], send_state))
+    delivered.write_bytes(b"v2-regenerated")  # 推送后重新生成：算未推送的新版本
+
+    # 模拟下一请求：换请求 id、会话不变。pytest-asyncio 下 fixture 建的 token
+    # 不能在测试体内 reset——测试内顺序 set shadow，收尾 LIFO 自清。
+    tokens = [
+        set_send_file_request_context(
+            request_id="req-direct-2", session_id=SESSION, channel_id="web"
+        )
+    ]
+    try:
+        candidates = await resolve_delivery_candidates([str(delivered)])
+        assert candidates == [str(delivered)]
+
+        # 内容未变的同版本跨请求仍不进候选集：在 req-direct-2 内登记 v2 版本，
+        # 再换到 req-direct-3 解析——同请求闸不命中，版本比对命中排除。
+        _mark_files_sent(
+            send_state, [str(delivered)], await capture_delivery([str(delivered)], send_state)
+        )
+        tokens.append(
+            set_send_file_request_context(
+                request_id="req-direct-3", session_id=SESSION, channel_id="web"
+            )
+        )
+        assert await resolve_delivery_candidates([str(delivered)]) == []
+    finally:
+        for token in reversed(tokens):
+            reset_send_file_request_context(token)
 
 
 @pytest.mark.asyncio
