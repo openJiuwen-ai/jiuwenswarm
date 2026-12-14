@@ -222,9 +222,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cleanup-orphans",
         action="store_true",
         help=(
-            "Delete leftover jiuwenbox veth interfaces (jwbH*/jwbS*) and "
-            "named netns (jbx-*) then exit. Used after an ungraceful stop "
-            "(SIGKILL / OOM / stop timeout) and by systemd ExecStopPost."
+            "Delete leftover jiuwenbox veth interfaces (jwbH*/jwbS*), "
+            "named netns (jbx-*), and sandbox cgroup dirs, then exit. "
+            "Used after an ungraceful stop (SIGKILL / OOM / stop timeout) "
+            "and by systemd ExecStopPost."
         ),
     )
     return parser
@@ -277,6 +278,12 @@ def _cleanup_orphans_best_effort(reason: str) -> None:
         cleanup_orphaned_uplinks(reason=reason)
     except Exception:  # noqa: BLE001
         logger.exception("[launcher] orphan network cleanup (%s) failed", reason)
+    try:
+        from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
+
+        cleanup_orphaned_cgroups(reason=reason)
+    except Exception:  # noqa: BLE001
+        logger.exception("[launcher] orphan cgroup cleanup (%s) failed", reason)
 
 
 def _set_parent_death_signal(signum: int, parent_pid: int) -> None:
@@ -718,9 +725,11 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level=log_level)
 
     if args.cleanup_orphans:
+        from jiuwenbox.supervisor.cgroup import cleanup_orphaned_cgroups
         from jiuwenbox.supervisor.network import cleanup_orphaned_uplinks
 
         cleanup_orphaned_uplinks(reason="cli")
+        cleanup_orphaned_cgroups(reason="cli")
         return 0
 
     # 启动期错误报告 (URI 解析 / uvicorn 导入 / UDS 文件冲突) 走 logger.error,
