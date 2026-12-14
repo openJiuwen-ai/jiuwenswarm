@@ -1225,7 +1225,8 @@ async def test_org_turn_closes_only_owner_processing(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["team.idle", "team.completed", "eof", "error"])
-async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
+@pytest.mark.parametrize("finalize_fails", [False, True])
+async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending, finalize_fails):
     """A report segment is not the end of a Summary Leader's tool loop."""
     from openjiuwen.agent_teams.runtime.dispatch import RunActionKind
     from openjiuwen.agent_teams.runtime.pool import RuntimeState
@@ -1251,13 +1252,14 @@ async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
 
     agent = Agent()
     entry = SimpleNamespace(agent=agent, current_session_id="session", state=RuntimeState.PAUSED)
+    entry.interact_gate = SimpleNamespace(close_and_drain=AsyncMock())
     runtime = SimpleNamespace(
         pool=SimpleNamespace(get=AsyncMock(return_value=entry)),
         activate=AsyncMock(return_value=SimpleNamespace(
             agent=agent, action=SimpleNamespace(kind=RunActionKind.RESUME_FROM_PAUSE),
             session=SimpleNamespace(post_run=AsyncMock()),
         )),
-        finalize=AsyncMock(),
+        finalize=AsyncMock(side_effect=RuntimeError("finalize failed") if finalize_fails else None),
     )
     transport = SimpleNamespace(send_push=AsyncMock(return_value=True))
     launcher = JiuwenExpertTeamLauncher(runtime_manager=runtime, push_transport=transport)
@@ -1293,6 +1295,7 @@ async def test_summary_turn_closes_reasoning_after_an_earlier_final(ending):
         channel._track_session_busy(message)
         assert channel.is_session_busy("session") is True
     runtime.finalize.assert_awaited_once()
+    entry.interact_gate.close_and_drain.assert_awaited_once()
     runtime.activate.return_value.session.post_run.assert_awaited_once()
 
 

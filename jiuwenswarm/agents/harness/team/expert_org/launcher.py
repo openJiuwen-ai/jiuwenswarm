@@ -770,7 +770,15 @@ class JiuwenExpertTeamLauncher:
                             source,
                         )
                         diagnostics.mark("cleanup_finalize_begin")
-                        await runtime.finalize(team_name=team_id, session_id=session_id)
+                        try:
+                            await runtime.finalize(team_name=team_id, session_id=session_id)
+                        except Exception:
+                            logger.warning(
+                                "[ExpertTeamLauncher] org turn finalize failed team=%s session=%s",
+                                team_id,
+                                session_id,
+                                exc_info=True,
+                            )
                         diagnostics.mark("cleanup_finalize_end")
                         current = await runtime.pool.get(team_id)
                         interact_gate = getattr(current, "interact_gate", None)
