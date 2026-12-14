@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.session-measure", "domain": "agentserver", "version": "1.0.0"},
+  "display": {
+    "name": {"zh": "会话用量变化通知示例", "en": "Session measurement notification example"},
+    "description": {
+      "zh": "监听用量快照变化，通过 /session_measure 检查现有观测值并读回通知。",
+      "en": "Observe usage changes and inspect existing measurements with /session_measure."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

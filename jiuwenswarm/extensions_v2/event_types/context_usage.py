@@ -88,7 +88,7 @@ def notify_context_usage(
 
     if not update.session_id:
         return None
-    from jiuwenswarm.extensions_v2.assembly import get_extension_bus
+    from jiuwenswarm.extensions_v2.assembly import get_extension_bus, get_measurement_service
 
     bus = get_extension_bus()
     if bus is None:
@@ -149,6 +149,9 @@ def notify_context_usage(
         cwd=cwd,
         metadata=metadata,
     )
+    measurement = get_measurement_service()
+    if measurement is not None and metadata.get(SESSION_USAGE_INFO_KEY) is not None:
+        measurement.publish(context)
     task = loop.create_task(_dispatch(bus, update, context))
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)

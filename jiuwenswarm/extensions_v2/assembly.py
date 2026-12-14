@@ -18,6 +18,7 @@ from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
+from jiuwenswarm.extensions_v2.session_measure.service import SessionMeasurementService
 from jiuwenswarm.extensions_v2.session_tags.dispatch import SessionTagService
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
@@ -47,6 +48,7 @@ class ExtensionAssembly:
     compact: SessionCompactionService
     authorization: SessionAuthorizationService
     tags: SessionTagService
+    measurement: SessionMeasurementService
     state_reader: SessionStateReader | None = None
 
 
@@ -117,6 +119,7 @@ def _host_registrations(
             authorization_service=assembly.authorization,
             request_invocation_guard=assembly.manager.is_active_invocation,
             tag_service=assembly.tags,
+            measurement_service=assembly.measurement,
         )
 
     return register_event_types, register_handlers
@@ -240,6 +243,10 @@ def get_authorization_service() -> SessionAuthorizationService | None:
     return _ASSEMBLY.authorization if _ASSEMBLY is not None else None
 
 
+def get_measurement_service() -> SessionMeasurementService | None:
+    return _ASSEMBLY.measurement if _ASSEMBLY is not None else None
+
+
 async def shutdown_extensions() -> None:
     """Release active views and package handlers without deleting install copies."""
 
@@ -262,6 +269,7 @@ async def shutdown_extensions() -> None:
         except Exception:  # noqa: BLE001 - retry cleanup must not block teardown
             logger.warning("[ExtensionsV2] failed to cancel package retries", exc_info=True)
         try:
+            await assembly.measurement.close()
             await assembly.compact.close()
             await assembly.webui.stop_state_refresh()
             await assembly.manager.shutdown()
@@ -339,6 +347,7 @@ def _build_assembly(
     )
     authorization = _build_authorization_service(bus, manager)
     tags = SessionTagService(bus, invocation_guard=manager.is_active_invocation)
+    measurement = SessionMeasurementService(bus, invocation_guard=manager.is_active_invocation)
 
     def snapshot(session_id: str):
         # Peek at the existing host runtime; _execution_runtime() may create one.
@@ -354,7 +363,7 @@ def _build_assembly(
 
     return ExtensionAssembly(bus=bus, manager=manager, webui=webui, transport=transport,
                              compact=compact, authorization=authorization, tags=tags,
-                             state_reader=SessionStateReader(snapshot))
+                             measurement=measurement, state_reader=SessionStateReader(snapshot))
 
 
 def _build_authorization_service(bus: ExtensionEventBus, manager: ExtensionManager) -> SessionAuthorizationService:

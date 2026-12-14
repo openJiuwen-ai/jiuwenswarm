@@ -1,0 +1,84 @@
+---
+id: S_26_session-measure
+title: session.measure / ops.session.measure 会话用量变化通知契约
+type: S
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - extension-runtime
+files:
+  - jiuwenswarm/extensions_v2/event_types/session_measure.py
+  - jiuwenswarm/extensions_v2/event_handlers/session_measure.py
+  - jiuwenswarm/extensions_v2/handler_ops/session_ops.py
+  - jiuwenswarm/extensions_v2/session_measure/service.py
+  - jiuwenswarm/extensions_v2/event_types/context_usage.py
+  - jiuwenswarm/extensions_v2/assembly.py
+  - jiuwenswarm/extensions_v2/bootstrap.py
+---
+
+# session.measure / ops.session.measure
+
+## 1. 范围与事实来源
+
+会话用量快照提交后触发，通知上下文占用或轮次统计变化；查询用量不触发。`session.measure` 是只读通知，`await ops.session.measure()` 是当前 Handler 绑定会话的无参异步检查入口。方法不接受 session_id、用量数字、changed 或修改指令，不调用模型、不重新计算 token、不写历史、不压缩上下文。
+
+宿主装配持有一个 SessionMeasurementService。原生 Deep Adapter / Team leader 的已有 `notify_context_usage` 入口完成快照筛选、复制后，把可信 SessionContext 交给服务。服务复用 `query_views.read_session_query("session.usage", {}, context)` 的平台默认读取，以及 `read_session_query("session.turns", {}, context)` 的已提交历史统计；不信任 USER 对 usage/turns 查询结果的改写。快照里的主窗口优先，缺少时复用现有已提交历史读取。轮次统计沿用原生用户输入去重规则，不把模型调用、工具、子 Agent、跨会话通知或扩展留档计为用户轮次。
+
+本规约的“提交”指平台成功读取、校验并接受本次公开观测快照，在通知任何 USER 前保存比较基线；不是新增 JSONL/SQLite 写事务。轮次读取经过既有历史写入边界；上下文窗口和轮次读取不承诺跨内存/文件的单一原子时点。通知失败不能回滚已经观测的事实，也不改变原生会话结果。
+
+## 2. 输入输出与字段
+
+Event 输入为只读 Mapping；使用 `event.event_input["context"]` 访问。平台填写全部字段，插件只读。
+
+| 字段 | 类型 / 出现条件 | 含义与约束 |
+| --- | --- | --- |
+| context | Mapping，必有；无可靠读数为 {} | 当前主模型上下文窗口视图，不是 Core 的 SessionContext |
+| context.tokens | 非负有限 number，可缺省 | 已有权威观测的输入侧窗口占用；不是本轮累计消耗，也不是输出 token |
+| context.window | 正有限 number，可缺省 | 当前观测模型的上下文容量；未知不填 0 |
+| context.percent | int，0～100，可缺省 | tokens/window×100 四舍五入并限制至 100；仅两个原始数都可用时出现 |
+| rateLimits | 数组，必有 | 提供商速率窗口；当前生产来源未接入，固定 []，不表示无限额度 |
+| rateLimits[].kind | 非空 str | 速率窗口种类；同一快照内唯一 |
+| rateLimits[].percentUsed | 非负有限 number | 该窗口已用百分比，可大于 100；不是 context.percent |
+| rateLimits[].resetsAt | 可选非空 str | 上游提供的重置时刻；当前生产未提供此数组元素 |
+| cost | 可选 Mapping | 只有可信宿主读到金额时出现；当前生产省略，不根据 token 推算费用 |
+| cost.usd | 非负有限 number | 已观测美元累计金额；当前生产无读数 |
+| turns | 可选 int>=0 | 当前保留主历史里已提交、去重后的原生用户轮次数；未知会话省略，已知空会话可为 0 |
+| changed | 非空数组 | context / rateLimits / cost / turns 中实际变化的单元，按该顺序，无重复 |
+
+返回形如 `{"changed":["context","turns"]}`。只有这一个字段，没有 value/accepted/deny；CORE 回显平台本次变化列表。Ops 无变化或无任何可用读数时返回 `{"changed":[]}`，不会为这个空列表触发 Event。成功结果是普通独立字典/列表。
+
+字段示例、填写来源、完整链路、用户示例和获取规则见 [F_20261214_1720_session-measure](../../../features/F_20261214_1720_session-measure.md)。
+
+## 3. 变化、并发与生命周期
+
+首次有可靠读数时通知所有已知单元：非空 context、非空 rateLimits、存在的 cost 和 turns。后续 context 有有效读数且公开字段变化、turns 计数变化、rateLimits 出现/消失/整百分比或 resetsAt 变化、cost 首次可用或金额增长时通知。缺失读数不填零；没有有效 context 时不会只因其缺失发出 context 变化。比较相对于上次通知的快照；只改变时间戳、请求 ID 或速率的小数部分不触发。
+
+宿主按租户、会话目录及 `session_id` 识别同一个会话。自动入口有时没有渠道或用户字段，故 `channel_id` 和 `user_id` 不参与比较记录的键。插件仍从本次 Handler 的 `ops.session_context` 取当前身份。服务不缓存渠道、用户或整个 SessionContext。
+
+比较基线由当前 Worker 在内存中维护，最多保存 256 份公开读数。达到上限后淘汰最早更新的一项。淘汰或 Worker 重启后，再次收到读数会按首次处理。读取完成后连续比较和更新，再等待通知。不同通知可重叠执行，不承诺跨进程去重或按观测时间排序。
+
+## 4. Handler 与错误
+
+`register_session_ops` 在已有 `ops.build` BUILTIN 登记宿主的 `measure` 方法。宿主在数据变化时触发 `session.measure`，匹配的 USER、可选 BUILTIN、CORE 依次执行，结果逐层返回。
+
+USER 可记录变化、刷新自己的缓存或查询 usage 明细。建议原样调用 `await next_handler(event)`。CORE 只回显通知中的 changed。宿主独立返回本次计算的 changed，事件链的返回值不会改写比较基线、统计数据或 Ops 回执。没有插件订阅时仍可走默认 CORE。
+
+| 错误 | 触发条件 |
+| --- | --- |
+| TypeError | 给无参 Ops 传入任何位置或命名参数 |
+| SessionMeasureError，UNBOUND_INVOCATION | Runtime 未确认当前包调用有效 |
+| SessionMeasureError，MISSING_SESSION_CONTEXT | 当前 Handler 未绑定会话 |
+| 读取或派发异常 | 显式调用向上抛出异常，自动通知记录会话 ID 和异常堆栈 |
+| TimeoutError | 等待 EventBus 通知超过 5 秒 |
+
+通知失败不会回滚已提交的比较记录。显式检查由调用方等待，取消随调用传播。自动通知由宿主异步调度，停机时取消并收集未完成的自动任务，再关闭 Registry。旧事件独立派发。
+
+## 5. 兼容与验证
+
+`context.usage.updated` 保留原格式和触发条件。新插件推荐订阅 `session.measure`。两个事件不保证先后顺序，也不保证一一对应。调用 `ops.session.usage()` 或 `ops.session.turns()` 只读取数据。
+
+参考 Claude Mods 固定提交 `bf2323b3021c9d3db7a31e1e7d61068c3f704497` 的输入和结果字段。本地适配使用无参 Ops，由宿主读取数据，并加入 `turns`。没有可靠窗口时允许 `context={}`。当前生产环境未提供速率和费用读数。
+
+- [事件与 Ops 功能测试](../../../../../tests/unit_tests/extensions_v2/test_session_measure.py)
+- [宿主关闭测试](../../../../../tests/unit_tests/extensions_v2/management/test_local_cli.py)
+- [可安装示例](../../../../../examples/extensions_v2/session_measure/README.md)
