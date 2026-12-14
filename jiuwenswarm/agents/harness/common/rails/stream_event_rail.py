@@ -22,6 +22,7 @@ from openjiuwen.core.foundation.llm import (
     ToolMessage,
 )
 from openjiuwen.core.session.agent import Session
+from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.ability_manager import resolve_tool_result_text
@@ -325,6 +326,11 @@ def _parse_pause_wait_timeout(default: float = 300.0) -> float:
         )
         return default
     return value
+
+
+def _single_use_session(session: Any) -> bool:
+    """Respect the lifetime selected by the session owner independently of step cadence."""
+    return isinstance(session, Session) and isinstance(session.checkpointer(), NoopCheckpointer)
 
 
 class JiuSwarmStreamEventRail(DeepAgentRail):
@@ -865,7 +871,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._main_sessions[sid] = ctx.session
         react = getattr(self._deep_agent, "react_agent", None)
         engine = getattr(react, "context_engine", None)
-        if engine is not None:
+        if engine is not None and not _single_use_session(ctx.session):
             from jiuwenswarm.runtime.context_checkpointer import bind_context_checkpoint
 
             bind_context_checkpoint(engine, ctx.session)
@@ -887,7 +893,11 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
                 await self._project_complete_interruption(ctx)
-                if ctx.inputs.result is not None and not self._has_owned_round_checkpoint(ctx):
+                if (
+                    ctx.inputs.result is not None
+                    and not _single_use_session(ctx.session)
+                    and not self._has_owned_round_checkpoint(ctx)
+                ):
                     await self._save_effective_context(ctx, source="after_invoke")
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
@@ -1183,11 +1193,13 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         await self._emit_llm_call_signal(ctx, "llm_call_end")
         build_context = getattr(self._deep_agent, "_build_context", None)
         usage_role = self._role or getattr(build_context, "role", None)
-        await record_model_token_usage(
-            ctx,
-            fallback_role=usage_role,
-            product_session_id=getattr(build_context, "session_id", None),
-        )
+        # Single-use Normal turns still emit usage frames without a cumulative ledger.
+        if not _single_use_session(ctx.session):
+            await record_model_token_usage(
+                ctx,
+                fallback_role=usage_role,
+                product_session_id=getattr(build_context, "session_id", None),
+            )
         # New agent-core versions emit the complete pre/post context usage
         # snapshots themselves.  The report on the callback context is the
         # capability marker; emitting the legacy rail event as well would add

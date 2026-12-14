@@ -5,6 +5,7 @@ import asyncio
 from contextlib import aclosing, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -14,13 +15,15 @@ from typing import Any, AsyncIterator
 from agent_gateway.common.model_selection import ModelSelection
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.single_agent import AgentCard
+from openjiuwen.core.sys_operation.sys_operation import SysOperation
 from openjiuwen.core.single_agent.skills.skill_manager import Skill
 from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.agent import create_agent_session
+from openjiuwen.core.session.checkpointer.noop import NoopCheckpointer
 from openjiuwen.harness.rails.context_engineer.context_processor_rail import ContextProcessorRail
 from openjiuwen.harness.schema.build_context import BuildContext
-from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
+from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, SysOperationSpec
 from openjiuwen.harness.tools import BashTool, ReadFileTool, SkillTool
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
@@ -90,11 +93,22 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
     return tools
 
 
+class _TurnOperationSpec(SysOperationSpec):
+    """Bind both tools and the SDK to one operation without global tool registration."""
+
+    @cached_property
+    def operation(self) -> SysOperation:
+        return SysOperation(self.build_card())
+
+    def resolve(self) -> SysOperation:
+        return self.operation
+
+
 @dataclass
 class _MinimalSession:
     agent: Any
     paths: Any
-    operation_id: str
+    operation_id: str | None
     attachments: MinimalAttachments
     model_identity: str
     operation: Any
@@ -115,6 +129,8 @@ class MinimalAdapter:
         self._sessions: dict[str, _MinimalSession] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._config_cache: dict[str, Any] = {}
+        self._catalog: ModelCatalog | None = None
+        self._model_template: tuple[Any, ModelSpec] | None = None
         self._overrides: dict[str, Any] = {}
         self._skill_manager: Any = None
         self._permissions_changed_notifier: Any = None
@@ -137,8 +153,11 @@ class MinimalAdapter:
             raise ValueError("normal does not accept custom Agent definitions")
         self._overrides = deepcopy(config or {})
         self._config_cache = get_config()
+        self._catalog = None
+        self._model_template = None
         register_minimal_spec_providers()
-        await ensure_persistent_checkpointer()
+        if not is_eval_mode():
+            await ensure_persistent_checkpointer()
 
     async def prepare_session(
         self,
@@ -174,16 +193,26 @@ class MinimalAdapter:
         request = replace(request, session_id=_normalize_session_id(request.session_id))
         # An idle cleanup can win after _session() returns. Retry admission
         # rather than dispatching onto that retired Agent and system operation.
+        resolved = self._resolve_model_selection(request) if is_eval_mode() else None
         while True:
-            state = await self._session(request, inputs)
+            if resolved is None:
+                state = await self._session(request, inputs)
+            else:
+                try:
+                    state = await self._session(request, inputs, resolved=resolved)
+                except BaseException:
+                    await self.cleanup_session_adapter(request.session_id)
+                    raise
             await state.lock.acquire()
             if self._sessions.get(request.session_id) is state:
                 break
             state.lock.release()
         try:
-            yield state
+            yield state, resolved
         finally:
             state.lock.release()
+            if is_eval_mode():
+                await self.cleanup_session_adapter(request.session_id)
 
     async def _discard_pending(self, session_id: str, state: _MinimalSession) -> None:
         keys = state.permission_queue.snapshot_scope(root_session_id=session_id)
@@ -243,12 +272,15 @@ class MinimalAdapter:
         from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
 
         await self._discard_pending(sid, state)
-        await state.agent.stop()
-        unregister_preflight_rail(sid)
-        Runner.resource_mgr.remove_sys_operation(state.operation_id)
-        self._sessions.pop(sid)
-        if self._instance is state.agent:
-            self._instance = next((item.agent for item in self._sessions.values()), None)
+        try:
+            await state.agent.stop()
+        finally:
+            unregister_preflight_rail(sid)
+            if state.operation_id is not None:
+                Runner.resource_mgr.remove_sys_operation(state.operation_id)
+            self._sessions.pop(sid)
+            if self._instance is state.agent:
+                self._instance = next((item.agent for item in self._sessions.values()), None)
 
     def _resolve_model_selection(self, request: AgentRequest) -> tuple[Any, str]:
         from jiuwenswarm.server.runtime.session.model_selection_store import get_session_model_selection
@@ -258,7 +290,12 @@ class MinimalAdapter:
         selection = ModelSelection.model_validate(raw) if isinstance(raw, dict) else None
         sid = _normalize_session_id(request.session_id)
         stored = get_session_model_selection(sid) if sid else None
-        resolver = ModelSelectionResolver(ModelCatalog(self._config_cache))
+        if is_eval_mode():
+            if self._catalog is None:
+                self._catalog = ModelCatalog(self._config_cache)
+            resolver = ModelSelectionResolver(self._catalog)
+        else:
+            resolver = ModelSelectionResolver(ModelCatalog(self._config_cache))
         resolved = resolver.resolve(selection, ModelExecutionContext(
             session_selection=stored,
             legacy_model_name=str(params.get("model_name") or "").strip() or None,
@@ -267,6 +304,17 @@ class MinimalAdapter:
         identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         scope = resolve_scope(sid)
         return inject_session_into_selection(resolved, scope), identity
+
+    def _build_model(self, selection: Any) -> Any:
+        """Reuse compilation only for equal resolved settings, including session headers."""
+        if not is_eval_mode():
+            return build_model_from_selection(selection)
+        if self._model_template is not None and self._model_template[0] == selection:
+            return self._model_template[1].model_copy(deep=True).build()
+        model = build_model_from_selection(selection)
+        spec = ModelSpec(model_client_config=model.model_client_config, model_request_config=model.model_config)
+        self._model_template = (selection, spec.model_copy(deep=True))
+        return model
 
     def _affinity_config(self, model: Any) -> Any:
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _deep_agent_kv_cache_affinity_config
@@ -284,6 +332,8 @@ class MinimalAdapter:
                 model_name=model.model_config.model_name, config_base=self._config_cache,
             ),
         )
+        if is_eval_mode() and hasattr(config, "enable_iteration_checkpoint"):
+            config = config.model_copy(update={"enable_iteration_checkpoint": False})
         # Compression remains active; optional recall tools/instructions would
         # exceed this profile's three tools and one-sentence system prompt.
         return config.model_copy(update={
@@ -347,6 +397,7 @@ class MinimalAdapter:
 
     async def _session(
         self, request: AgentRequest, inputs: dict[str, Any] | None = None, *, restore_history: bool = True,
+        resolved: tuple[Any, str] | None = None,
     ) -> _MinimalSession:
         sid = _normalize_session_id(request.session_id)
         if not sid:
@@ -365,8 +416,8 @@ class MinimalAdapter:
                     return state
                 async with state.lock:
                     await self._stop_session(sid, state)
-            selection, identity = self._resolve_model_selection(request)
-            model = build_model_from_selection(selection)
+            selection, identity = resolved or self._resolve_model_selection(request)
+            model = self._build_model(selection)
             params = request.params or {}
             metadata = request.metadata or {}
             effective = inputs or {}
@@ -396,8 +447,10 @@ class MinimalAdapter:
             if card is None:
                 raise RuntimeError("Minimal system operation could not be initialized")
             card.id = "minimal.sysop." + hashlib.sha256(sid.encode()).hexdigest()[:24]
-            op_spec = SysOperationSpec(id=card.id, mode=card.mode,
-                                      work_config=card.work_config, gateway_config=card.gateway_config)
+            spec_type = _TurnOperationSpec if is_eval_mode() else SysOperationSpec
+            op_spec = spec_type(id=card.id, mode=card.mode, work_config=card.work_config,
+                                gateway_config=card.gateway_config)
+            operation_id = None if isinstance(op_spec, _TurnOperationSpec) else card.id
             operation = op_spec.resolve()
             cwd = str(paths.cwd)
             sandboxed = bool(runtime.get("enabled"))
@@ -413,7 +466,8 @@ class MinimalAdapter:
                     channel=request.channel_id or "web",
                 )
             except BaseException:
-                Runner.resource_mgr.remove_sys_operation(card.id)
+                if operation_id is not None:
+                    Runner.resource_mgr.remove_sys_operation(operation_id)
                 raise
             queue = RootPermissionQueue()
             if is_eval_mode():
@@ -445,7 +499,7 @@ class MinimalAdapter:
             try:
                 agent = spec.build(context)
                 await agent.ensure_initialized()
-                if restore_history:
+                if restore_history and not is_eval_mode():
                     from jiuwenswarm.agents.harness.common.session_ops_service import warmup_session_context
                     await warmup_session_context(deep_agent=agent, session_id=sid,
                                                  history_before_request_id=request.request_id)
@@ -456,23 +510,41 @@ class MinimalAdapter:
                 finally:
                     from jiuwenswarm.agents.harness.common.a4p.preflight import unregister_preflight_rail
                     unregister_preflight_rail(sid)
-                    Runner.resource_mgr.remove_sys_operation(card.id)
+                    if operation_id is not None:
+                        Runner.resource_mgr.remove_sys_operation(operation_id)
                 raise
-            state = _MinimalSession(agent, paths, card.id, attachments, identity, operation, sandboxed, queue, permission)
+            state = _MinimalSession(agent, paths, operation_id, attachments, identity, operation, sandboxed, queue, permission)
             if not restore_history:
                 state.prewarm_sandbox = deepcopy((endpoint, runtime))
             self._sessions[sid] = state
             self._instance = agent
             return state
 
+    @staticmethod
+    async def _stream_turn(state: _MinimalSession, sid: str, inputs: dict[str, Any]) -> AsyncIterator[Any]:
+        """Own the injected Session without changing the process-wide checkpointer."""
+        session = None
+        if is_eval_mode():
+            session = create_agent_session(session_id=sid, card=state.agent.card, checkpointer=NoopCheckpointer())
+        try:
+            if session is not None:
+                await session.pre_run(inputs=inputs)
+            stream = state.agent.stream(inputs, session=session) if session is not None else state.agent.stream(inputs)
+            async with aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
+        finally:
+            if session is not None:
+                await session.post_run()
+
     async def process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any],
     ) -> AsyncIterator[AgentResponseChunk]:
         request = replace(request, session_id=_normalize_session_id(request.session_id))
-        async with self._request_session(request, inputs) as state:
-            selection, identity = self._resolve_model_selection(request)
+        async with self._request_session(request, inputs) as (state, resolved):
+            selection, identity = resolved or self._resolve_model_selection(request)
             if identity != state.model_identity:
-                model = build_model_from_selection(selection)
+                model = self._build_model(selection)
                 permission = self._permission_rail(model=model, sid=request.session_id, paths=state.paths,
                                                    operation=state.operation, channel=request.channel_id or "web")
                 state.agent.strip_rails_by_type(PERMISSION_RAIL_TYPES)
@@ -555,7 +627,7 @@ class MinimalAdapter:
                 sdk_inputs = put_permission_owner_in_inputs(sdk_inputs, TOOL_PERMISSION_CONTEXT.get())
                 completed = False
                 interruptions = []
-                stream = state.agent.stream(sdk_inputs)
+                stream = self._stream_turn(state, request.session_id, sdk_inputs)
                 async with aclosing(stream):
                     async for chunk in stream:
                         chunk_type = chunk.get("type") if isinstance(chunk, dict) else getattr(chunk, "type", None)
@@ -666,6 +738,8 @@ class MinimalAdapter:
         target_session_id: str | None = None, reload_scopes: set[str] | None = None,
     ) -> None:
         self._config_cache = deepcopy(config_base) if config_base is not None else get_config()
+        self._catalog = None
+        self._model_template = None
         target_session_id = _normalize_session_id(target_session_id)
         # Keep live histories and permissions. The next request resolves its
         # model again; replacing the adapter cannot silently select Code tools.

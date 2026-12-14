@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -117,49 +116,31 @@ async def test_stream_chat_passes_history_boundary_to_mcp_reconcile(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("write_fails", [False, True])
-async def test_eval_normal_prepares_input_during_history_commit(monkeypatch, write_fails):
+@pytest.mark.parametrize("stream", [False, True])
+async def test_eval_normal_checks_input_without_history_or_completion(monkeypatch, stream):
     monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
     facade, reconcile = _chat_facade(monkeypatch)
-    request = _request(stream=True)
+    request = _request(stream=stream)
     request.req_method = ReqMethod.CHAT_SEND
     request.channel_id = "default"
     request.params["mode"] = "normal"
-    history_entered, inputs_ready = asyncio.Event(), asyncio.Event()
-    committed = False
-    original_inputs = facade._build_inputs_async
-    original_stream = facade._adapter.process_message_stream_impl
+    guard = AsyncMock()
+    monkeypatch.setattr(interface_module, "_check_user_input_guard", guard)
+    monkeypatch.setattr(interface_module, "_complete_history_request", lambda *a, **kw: pytest.fail("completion"))
+    from jiuwenswarm.server.runtime.session import history_events, session_history
 
-    async def write(_func, **kwargs):
-        nonlocal committed
-        if kwargs.get("role") == "user":
-            history_entered.set()
-            await asyncio.wait_for(inputs_ready.wait(), 2)
-            if write_fails:
-                raise OSError("history write failed")
-            committed = True
+    def unexpected(*args, **kwargs):
+        pytest.fail("evaluation wrote a transcript")
 
-    async def build(request):
-        assert history_entered.is_set()
-        inputs_ready.set()
-        return await original_inputs(request)
-
-    async def stream(request, inputs):
-        assert committed
-        async for chunk in original_stream(request, inputs):
-            yield chunk
-
-    monkeypatch.setattr(interface_module, "_run_history_io", write)
-    monkeypatch.setattr(facade, "_build_inputs_async", build)
-    monkeypatch.setattr(facade._adapter, "process_message_stream_impl", stream)
-    if write_fails:
-        with pytest.raises(OSError, match="history write failed"):
-            async for _ in facade.process_message_stream(request):
-                pass
-    else:
+    monkeypatch.setattr(history_events, "try_append_platform_history", unexpected)
+    monkeypatch.setattr(session_history, "append_history_record", unexpected)
+    monkeypatch.setattr(interface_module, "append_history_record", unexpected)
+    if stream:
         async for _ in facade.process_message_stream(request):
             pass
-        assert committed
+    else:
+        assert (await facade.process_message(request)).ok
+    guard.assert_awaited_once()
     reconcile.assert_not_awaited()
 
 

@@ -264,7 +264,9 @@ async def test_minimal_permission_question_can_resume_once(sdk, monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_minimal_cancel_stops_active_stream(sdk, monkeypatch, tmp_path):
+@pytest.mark.parametrize("evaluation", [True, False])
+async def test_minimal_cancel_stops_active_stream(sdk, monkeypatch, tmp_path, evaluation):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1" if evaluation else "0")
     with local_model() as (url, _calls):
         adapter = await adapter_for(monkeypatch, tmp_path, url)
         req = request()
@@ -283,6 +285,8 @@ async def test_minimal_cancel_stops_active_stream(sdk, monkeypatch, tmp_path):
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 5)
             assert not state.pending
+            if evaluation:
+                assert not adapter.has_session_runtime(req.session_id)
         finally:
             await adapter.cleanup()
 
@@ -358,13 +362,21 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
         sid = str(uuid.uuid4())
         try:
             await adapter.process_message_impl(request(sid), {"query": "before switch"})
+            if eval_mode:
+                assert not adapter.has_session_runtime(sid)
+                await adapter.process_message_impl(request(sid, model_name="minimal-second"), {"query": "after switch"})
+                assert not adapter.has_session_runtime(sid)
+                assert calls[-1]["model"] == "minimal-second"
+                assert "before switch" not in str(calls[-1]["messages"])
+                assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == {"bash", "read_file"}
+                assert target.read_text().strip() == "switched"
+                return
             state = adapter._sessions[sid]
             required = (minimal.MinimalAttachments, minimal.JiuSwarmStreamEventRail)
             permission_rails = (
                 minimal.RootPermissionQueueRail, minimal.RootContextRail, minimal.RootPermissionCompletionRail,
             )
-            if not eval_mode:
-                required += permission_rails
+            required += permission_rails
             persistent = state.agent.find_rails_by_type(required)
             assert len(persistent) == len(required)
             assert {type(rail) for rail in persistent} == set(required)
@@ -378,7 +390,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
             assert calls[-1]["model"] == "minimal-second"
             assert "before switch" in str(calls[-1]["messages"])
             assert [m["content"] for m in calls[-1]["messages"] if m["role"] == "system"] == [SYSTEM_PROMPT]
-            expected_tools = {"bash", "read_file"} if eval_mode else {"bash", "read_file", "skill_tool"}
+            expected_tools = {"bash", "read_file", "skill_tool"}
             assert {tool["function"]["name"] for tool in calls[-1]["tools"]} == expected_tools
             switched = [call for call in calls if call["model"] == "minimal-second"]
             assert len(switched) == 2
@@ -392,10 +404,7 @@ async def test_minimal_model_switch_keeps_prompt_tools_and_compression(
                 assert state.agent.is_registered_rail(rail) and not state.agent.is_pending_rail(rail)
             compressor, = state.agent.find_rails_by_type((minimal.ContextProcessorRail,))
             assert compressor is not old_compressor and state.agent.is_registered_rail(compressor)
-            if eval_mode:
-                assert state.permission is None
-                assert not state.agent.find_rails_by_type(permission_rails)
-            if eval_mode or permission_mode == "disabled":
+            if permission_mode == "disabled":
                 assert target.read_text().strip() == "switched"
             else:
                 assert state.permission is not old_permission
@@ -541,7 +550,12 @@ async def test_minimal_read_image_reaches_actual_model_request(sdk, monkeypatch,
             await adapter.process_message_impl(req, {"query": "Inspect the image."})
             assert len(calls) == 2
             assert "data:image/" in json.dumps(calls[1]["messages"])
-            assert adapter._sessions[req.session_id].agent.deep_config.enable_read_image_multimodal is True
+            if eval_mode:
+                minimal.ensure_persistent_checkpointer.assert_not_awaited()
+                assert req.session_id not in adapter._sessions
+                assert req.session_id not in adapter._locks
+            else:
+                assert adapter._sessions[req.session_id].agent.deep_config.enable_read_image_multimodal is True
         finally:
             await adapter.cleanup()
 
@@ -907,3 +921,23 @@ async def test_minimal_reload_handles_sessions_changing_while_waiting(monkeypatc
         if not reload_task.done():
             reload_task.cancel()
         await asyncio.gather(reload_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_eval_parallel_turns_keep_tools_and_context_private(sdk, monkeypatch, tmp_path):
+    monkeypatch.setenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY", "1")
+    with local_model() as (url, calls):
+        adapter = await adapter_for(monkeypatch, tmp_path, url)
+        requests = [request() for _ in range(3)]
+        try:
+            results = await asyncio.gather(*(
+                adapter.process_message_impl(req, {"query": req.session_id}) for req in requests
+            ))
+            assert all(response.ok for response in results)
+            assert len(calls) == len(requests)
+            for req in requests:
+                assert sum(req.session_id in str(call["messages"]) for call in calls) == 1
+            assert not adapter._sessions and not adapter._locks
+            assert not adapter.has_session_runtime()
+        finally:
+            await adapter.cleanup()

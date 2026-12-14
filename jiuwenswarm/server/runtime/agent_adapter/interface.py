@@ -94,7 +94,7 @@ from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_evaluation, is_normal_mode
 from jiuwenswarm.common.schema.agent import (
     AgentRequest,
     AgentResponse,
@@ -4387,18 +4387,20 @@ class JiuWenSwarm:
         if isinstance(request.params, dict):
             restore_chat_send_equipment_params(session_id, request.params)
         from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
-        prompt_suggestion.forks.request_started(
-            session_id,
-            person_turn=_person_drove_turn(
-                request,
-                is_team_mode=(
-                    request.params.get("team", False)
-                    or is_team_runtime_mode(request.params.get("mode", ""))
+        normal_eval = is_normal_evaluation((request.params or {}).get("mode"))
+        if not normal_eval:
+            prompt_suggestion.forks.request_started(
+                session_id,
+                person_turn=_person_drove_turn(
+                    request,
+                    is_team_mode=(
+                        request.params.get("team", False)
+                        or is_team_runtime_mode(request.params.get("mode", ""))
+                    ),
                 ),
-            ),
-        )
+            )
         query = request.params.get("query", "")
-        feedback_scheduled = _session_message_owns_completion(request)
+        feedback_scheduled = normal_eval or _session_message_owns_completion(request)
         completion_receipt: Future[None] | None = None
         waiting_for_user = False
 
@@ -4427,18 +4429,19 @@ class JiuWenSwarm:
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                await _run_history_io(
-                    append_history_record,
-                    session_id=session_id,
-                    request_id=request.request_id,
-                    channel_id=request.channel_id,
-                    role="user",
-                    content=_history_user_content(request.params, query),
-                    timestamp=time.time(),
-                    extra=_history_user_extra(request.params),
-                    channel_metadata=request.metadata,
-                    mode=request.params.get("mode", "unknown"),
-                )
+                if not normal_eval:
+                    await _run_history_io(
+                        append_history_record,
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        role="user",
+                        content=_history_user_content(request.params, query),
+                        timestamp=time.time(),
+                        extra=_history_user_extra(request.params),
+                        channel_metadata=request.metadata,
+                        mode=request.params.get("mode", "unknown"),
+                    )
             # 注：ask_user_answer 的落盘在 deliver_control_input 里——ask_user_interrupt
             # resume 走 control-input 路径，不经过本方法。
 
@@ -4498,11 +4501,12 @@ class JiuWenSwarm:
                 reconcile_kwargs.update(moa_access(request))
             reconcile_kwargs["execution_request"] = request
             try:
-                await self.reconcile_session_mcp(
-                    request.session_id,
-                    compute_chat_send_mcp_needed(params),
-                    **reconcile_kwargs,
-                )
+                if not normal_eval or callable(getattr(adapter, "reconcile_session_mcp", None)):
+                    await self.reconcile_session_mcp(
+                        request.session_id,
+                        compute_chat_send_mcp_needed(params),
+                        **reconcile_kwargs,
+                    )
             except asyncio.CancelledError:
                 _schedule_feedback_once("cancelled")
                 raise
@@ -4511,8 +4515,8 @@ class JiuWenSwarm:
                 raise
 
             # cloud memory: before chat hook
-            plugin_owns_memory = memory_plugin_owns_session(request.params or {})
-            if memory_mode == "cloud" and not plugin_owns_memory:
+            skip_memory_hooks = normal_eval or memory_plugin_owns_session(request.params or {})
+            if memory_mode == "cloud" and not skip_memory_hooks:
                 mem_ctx = MemoryHookContext(
                     session_id=request.session_id or "default",
                     request_id=request.request_id or "",
@@ -4609,7 +4613,7 @@ class JiuWenSwarm:
                 _schedule_feedback_once("success")
 
                 # cloud memory: after chat hook
-                if memory_mode == "cloud" and not plugin_owns_memory:
+                if memory_mode == "cloud" and not skip_memory_hooks:
                     after_ctx = MemoryHookContext(
                         session_id=request.session_id or "default",
                         request_id=request.request_id or "",
@@ -4624,8 +4628,8 @@ class JiuWenSwarm:
                 # auto memory: extract memories after conversation ends
                 # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
                 mode = request.params.get("mode", "code") if isinstance(request.params, dict) else "code"
-                config = get_config()
-                if not plugin_owns_memory and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
+                config = None if skip_memory_hooks else get_config()
+                if not skip_memory_hooks and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
                     _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=False)
 
             if not feedback_scheduled:
@@ -5183,9 +5187,11 @@ class JiuWenSwarm:
         team_flag = request.params.get("team", False) if isinstance(request.params, dict) else False
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
-        prompt_suggestion.forks.request_started(
-            session_id, person_turn=_person_drove_turn(request, is_team_mode=is_team_mode),
-        )
+        normal_eval = is_normal_evaluation((request.params or {}).get("mode"))
+        if not normal_eval:
+            prompt_suggestion.forks.request_started(
+                session_id, person_turn=_person_drove_turn(request, is_team_mode=is_team_mode),
+            )
         # proactive_recommendation 是系统触发的推荐指令（不是用户说的话），不写 user
         # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
         # command.goal set history is written only after a successful set inside
@@ -5204,7 +5210,7 @@ class JiuWenSwarm:
 
         rid = request.request_id
         cid = request.channel_id
-        feedback_scheduled = _session_message_owns_completion(request)
+        feedback_scheduled = normal_eval or _session_message_owns_completion(request)
         completion_receipt = None
         # The turn stopped on a question to the user (ask_user, confirmation, permission, evolution approval).
         waiting_for_user = False
@@ -5226,11 +5232,6 @@ class JiuWenSwarm:
 
         # 配额身份由 bind_request_tenant 信封覆盖整轮请求，此处只刷新策略缓存。
         history_started_at = time.perf_counter()
-        normal_eval = (
-            is_eval_mode() and is_normal_mode(params_for_history.get("mode"))
-            and request.req_method == ReqMethod.CHAT_SEND and request.channel_id != "web"
-        )
-        prepared_inputs = None
         await _reload_workspace_quota_policies_if_enabled()
         if (
             request.req_method != ReqMethod.COMMAND_GOAL
@@ -5244,34 +5245,19 @@ class JiuWenSwarm:
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                write = _run_history_io(
-                    append_history_record,
-                    session_id=session_id,
-                    request_id=request.request_id,
-                    channel_id=request.channel_id,
-                    role="user",
-                    content=_history_user_content(params_for_history, query),
-                    timestamp=time.time(),
-                    extra=_history_user_extra(params_for_history),
-                    channel_metadata=history_channel_metadata,
-                    mode=params_for_history.get("mode", "unknown"),
-                )
-                workspace_override = params_for_history.get("workspace_dir")
-                if normal_eval and not (
-                    params_for_history.get("answers")
-                    or (isinstance(workspace_override, str) and workspace_override.strip())
-                ):
-                    # Normal's input builder does not run prompt.context. With
-                    # no directory override it can read ahead while the user
-                    # record commits. A rejected write still wins over an
-                    # input preparation error and prevents model execution.
-                    written, prepared_inputs = await asyncio.gather(
-                        write, self._build_inputs_async(request), return_exceptions=True,
+                if not normal_eval:
+                    await _run_history_io(
+                        append_history_record,
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        role="user",
+                        content=_history_user_content(params_for_history, query),
+                        timestamp=time.time(),
+                        extra=_history_user_extra(params_for_history),
+                        channel_metadata=history_channel_metadata,
+                        mode=params_for_history.get("mode", "unknown"),
                     )
-                    if isinstance(written, BaseException):
-                        raise written
-                else:
-                    await write
             except Exception as exc:
                 from jiuwenswarm.enterprise.capabilities.workspace.quota import (
                     WorkspaceQuotaExceeded,
@@ -5293,11 +5279,7 @@ class JiuWenSwarm:
         )
 
         try:
-            if isinstance(prepared_inputs, BaseException):
-                raise prepared_inputs
-            if prepared_inputs is None:
-                prepared_inputs = await self._build_inputs_async(request)
-            inputs, memory_mode, user_turn = prepared_inputs
+            inputs, memory_mode, user_turn = await self._build_inputs_async(request)
             logger.debug(
                 "Chat input preparation request_id=%s setup_ms=%.2f guarded_history_ms=%.2f inputs_ms=%.2f",
                 rid, (history_started_at - admitted_at) * 1000,
@@ -5393,8 +5375,8 @@ class JiuWenSwarm:
             )
 
         # cloud memory: before chat hook
-        plugin_owns_memory = memory_plugin_owns_session(request.params or {})
-        if memory_mode == "cloud" and not plugin_owns_memory:
+        skip_memory_hooks = normal_eval or memory_plugin_owns_session(request.params or {})
+        if memory_mode == "cloud" and not skip_memory_hooks:
             mem_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
                 request_id=request.request_id or "",
@@ -6754,7 +6736,7 @@ class JiuWenSwarm:
         _schedule_feedback_once(completion_status)
 
         # cloud memory: after chat hook
-        if memory_mode == "cloud" and not plugin_owns_memory:
+        if memory_mode == "cloud" and not skip_memory_hooks:
             assistant_message = final_answer_content or "".join(final_answer_chunks)
             after_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
@@ -6770,8 +6752,8 @@ class JiuWenSwarm:
         # auto memory: extract memories after conversation ends
         # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
         mode = request.params.get("mode", "code") if isinstance(request.params, dict) else "code"
-        config = get_config()
-        if not plugin_owns_memory and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
+        config = None if skip_memory_hooks else get_config()
+        if not skip_memory_hooks and is_auto_memory_enabled(mode, config) and is_memory_enabled(mode, config):
             _trigger_auto_memory_extraction(adapter, request, session_id, is_stream=True)
 
         if completion_receipt is not None:

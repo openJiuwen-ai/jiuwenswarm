@@ -58,6 +58,12 @@ def _model_metadata_stamp(path: Path) -> tuple[int, ...] | None:
 
 def get_session_model_selection(session_id: str) -> ModelSelection | None:
     """Reuse a validated selection while its backing metadata is unchanged."""
+    from jiuwenswarm.common import eval_sessions
+
+    transient = eval_sessions.read(session_id)
+    if transient is not None:
+        raw = transient.get("model_selection")
+        return ModelSelection.model_validate(raw) if isinstance(raw, dict) else None
     path = _metadata_path(session_id)
     stamp = _model_metadata_stamp(path)
     if stamp is None:
