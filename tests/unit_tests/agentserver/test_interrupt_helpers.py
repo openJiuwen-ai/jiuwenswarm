@@ -623,8 +623,17 @@ async def test_hosted_permission_rail_hook_registry_emit_resolve_roundtrip(
     emitted: list[dict] = []
 
     class _ParentSession:
+        def __init__(self) -> None:
+            self.state: dict = {}
+
         def get_session_id(self) -> str:
             return "parent-sess"
+
+        def get_state(self, key: str):
+            return self.state.get(key)
+
+        def update_state(self, patch: dict) -> None:
+            self.state.update(patch)
 
         async def write_stream(self, event: object) -> None:
             payload = getattr(event, "payload", event)
@@ -1171,3 +1180,38 @@ def test_remember_hosted_permission_writes_enterprise_permanent(
     helpers._remember_hosted_permission_on_parent(session, req, answer, parsed)
 
     assert session.state[INTERRUPT_AUTO_CONFIRM_KEY] == {"read_file": True}
+
+
+@pytest.mark.asyncio
+async def test_hosted_permission_uses_parent_session_memory_before_card():
+    """Parent session memory must auto-approve without sending another card."""
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    from jiuwenswarm.agents.harness.common.rails.interrupt import interrupt_helpers as helpers
+
+    class _ParentSession(_SessionStateStub):
+        def get_session_id(self) -> str:
+            return "parent-sess"
+
+    parent = _ParentSession()
+    parent.state[INTERRUPT_AUTO_CONFIRM_KEY] = {"read_file": True}
+    child = SimpleNamespace(get_session_id=lambda: "child-sess")
+    req = SimpleNamespace(
+        ctx=SimpleNamespace(session=child),
+        tool_call=SimpleNamespace(
+            name="read_file",
+            id="call-1",
+            arguments='{"file_path": "x"}',
+        ),
+        result=SimpleNamespace(reason=""),
+        auto_confirm_key="read_file",
+    )
+
+    response = await helpers.request_subagent_hosted_permission_confirmation(
+        req, parent_session=parent
+    )
+
+    assert response == PermissionConfirmResponse(
+        approved=True, auto_confirm=True, persist_allow=False, feedback=""
+    )

@@ -1909,8 +1909,12 @@ class JiuWenSwarmDeepAdapter:
             self._prepared_reloading_sessions().discard(sid)
 
     def _get_cached_session_adapter(self, session_id: str | None) -> "JiuWenSwarmDeepAdapter | None":
+        adapters = getattr(self, "_session_adapters", None)
+        if not isinstance(adapters, dict):
+            # __new__-built adapters in unit tests do not run __init__.
+            return None
         sid = _session_adapter_key(session_id)
-        return self._session_adapters.get(sid)
+        return adapters.get(sid)
 
     def _iter_session_adapters_for_reload(
         self,
@@ -17107,11 +17111,19 @@ class JiuWenSwarmDeepAdapter:
                 resolved,
             )
             if resolved:
-                # Same as the streaming path: an accepted answer resumes the interrupted
-                # run, so mark paused -> resumed before the next card is emitted.
-                self._mark_interrupt_resumed_inmemory(
-                    source=resolve_subagent_approval_source(_approval_id, _params)
+                # Same as the streaming path: an accepted answer resumes the
+                # interrupted run, so mark paused -> resumed before the next card
+                # is emitted. On the root adapter the phase lives on the session
+                # adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
                 )
+                if phase_adapter is not None:
+                    phase_adapter._mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             return AgentResponse(
                 request_id=request.request_id,
                 channel_id=request.channel_id,
@@ -17992,10 +18004,17 @@ class JiuWenSwarmDeepAdapter:
                 # The hosted approval resume is ACK-only and never emits a
                 # RESUME_SIGNAL chunk, so mark the phase here: an accepted answer
                 # resumes the interrupted run (paused -> resumed). Idempotent:
-                # the helper only transitions from paused.
-                self._mark_interrupt_resumed_inmemory(
-                    source=resolve_subagent_approval_source(_approval_id, _params)
+                # the helper only transitions from paused. On the root adapter the
+                # phase lives on the session adapter, so mark there.
+                phase_adapter = (
+                    self
+                    if self._is_session_scoped_adapter
+                    else self._get_cached_session_adapter(request.session_id)
                 )
+                if phase_adapter is not None:
+                    phase_adapter._mark_interrupt_resumed_inmemory(
+                        source=resolve_subagent_approval_source(_approval_id, _params)
+                    )
             yield AgentResponseChunk(
                 request_id=request.request_id,
                 channel_id=request.channel_id,

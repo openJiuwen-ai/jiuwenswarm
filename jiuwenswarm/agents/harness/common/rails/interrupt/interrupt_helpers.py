@@ -534,6 +534,17 @@ async def request_subagent_hosted_permission_confirmation(
     else:
         tool_args = {}
 
+    # TaskTool-created subagent sessions do not inherit parent state
+    # (ability_manager's copy only covers AgentCard abilities), so apply the
+    # parent session's remembered permission here, before any card is sent.
+    if _parent_session_remembers_permission(parent_session, req):
+        return PermissionConfirmResponse(
+            approved=True,
+            auto_confirm=True,
+            persist_allow=False,
+            feedback="",
+        )
+
     reason = str(getattr(getattr(req, "result", None), "reason", None) or "").strip()
     question = _format_hosted_permission_question(
         tool_name=tool_name,
@@ -542,8 +553,8 @@ async def request_subagent_hosted_permission_confirmation(
         agent_scope_id=agent_scope_id,
     )
     # Session remember is written to the child rail session and, for hosted
-    # approvals, mirrored to the parent session so later subagent delegations
-    # inherit it (S_16 N2a).
+    # approvals, mirrored to the parent session; the hosted entry reads it back
+    # so later subagent delegations are auto-approved (S_16 N2a).
     options = []
     for opt in _default_interrupt_options():
         item = dict(opt)
@@ -623,6 +634,25 @@ async def request_subagent_hosted_permission_confirmation(
     )
 
 
+def _parent_session_remembers_permission(parent_session: Any, req: Any) -> bool:
+    """Hosted 发卡前读取父会话会话记忆；命中则跳过卡片与注册表。"""
+    key = str(getattr(req, "auto_confirm_key", "") or "").strip()
+    if not key or parent_session is None:
+        return False
+    try:
+        from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
+
+        config = parent_session.get_state(INTERRUPT_AUTO_CONFIRM_KEY) or {}
+        return isinstance(config, dict) and bool(config.get(key))
+    except Exception:  # noqa: BLE001 — 读取失败回落发卡
+        logger.warning(
+            "[InterruptHelpers] parent auto_confirm read failed key=%s",
+            key,
+            exc_info=True,
+        )
+        return False
+
+
 def _remember_hosted_permission_on_parent(
     parent_session: Any,
     req: Any,
@@ -633,8 +663,9 @@ def _remember_hosted_permission_on_parent(
 
     子 Agent 的 auto_confirm 只会写进本委托新建的子 session（子 session 按
     ``<session>:<tool_call_id>`` 创建，每次委托都是新的），下一张卡仍会重问。
-    父会话的 ``__interrupt_auto_confirm__`` 会在 ability_manager 创建子 session
-    时被复制下去，因此把同一个 auto_confirm_key 记到父会话，才能让会话记忆
+    TaskTool 创建的子会话不会继承父会话 state（ability_manager 的父→子复制
+    只覆盖 AgentCard 能力分支），因此 hosted 入口在发卡前读取父会话的
+    auto_confirm_key，命中时直接放行。把同一个 key 记到父会话，才能让会话记忆
     真正覆盖后续委托。
 
     只回写 ``persist_allow=False`` 的 session 记忆（含企业版降级为 session 的
