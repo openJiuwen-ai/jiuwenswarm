@@ -398,3 +398,11 @@ mcp_tool_list_refresh_patch.py ┘ 唯一装配点：interface_deep.DeepAdapter.
 - [[S_08]]：mcp 配置段加载、企业 fail-closed 语义（N9）、代理出站。
 - [[S_02]]：`mcp.server.*` 方法域与 ACP 工具投影。
 - [[S_10]]：`model_client_extensions` 同属"进程启动装配"，但互不依赖。
+
+## 工具调用期限补充
+
+2026-12-14 修订。AbilityManager 的两个工具调用分支经本模块绑定的
+invoke_with_context 限时入口实施一次外层期限，覆盖补丁前已创建并绑定 invoke
+的实例。进入该入口后暂清内部 AM 预算，使用同任务 asyncio.timeout，避免重复计时。原类级
+包装、MCP owner 清理、取消传播与每次调用配置语义保持。重复 apply 不叠加入口。
+相关故障见 ../bugfix/B_16_tool-deadline-entry-and-config-diagnostics.md。
