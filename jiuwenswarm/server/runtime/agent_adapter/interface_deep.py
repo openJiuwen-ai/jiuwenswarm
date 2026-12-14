@@ -17785,7 +17785,7 @@ class JiuWenSwarmDeepAdapter:
             )
 
             resolved = resolve_subagent_approval(
-                session_id=session_id, request_id=request_id, params=request.params,
+                session_id=session_id, request_id=request_id, params=request.params, channel_id=request.channel_id,
             )
         elif request_id.startswith("symphony_experience_"):
             response_payload = await self._handle_symphony_experience_answer(
