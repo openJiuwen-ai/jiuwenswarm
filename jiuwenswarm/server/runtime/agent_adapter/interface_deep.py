@@ -19946,9 +19946,11 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.runtime.client_tools import (
             APPLICATION_RUN_REF, _APPLICATION_RUNS, application_tool_cards, parse_client_tools,
         )
+        from jiuwenswarm.server.runtime.agent_adapter.application_stream import ApplicationTextStream
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
         reference = uuid.uuid4().hex
+        text_stream = ApplicationTextStream()
         data = None
         accepted = False
         try:
@@ -19979,6 +19981,9 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.server.runtime.session.session_metadata import patch_session_metadata
             async with aclosing(self._process_message_stream_impl(request, inputs)) as stream:
                 async for chunk in stream:
+                    chunk = text_stream.project(chunk)
+                    if chunk is None:
+                        continue
                     payload = chunk.payload or {}
                     if payload.get("event_type") == "runtime.accepted" and not accepted:
                         accepted = True

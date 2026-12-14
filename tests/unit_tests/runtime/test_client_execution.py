@@ -150,7 +150,8 @@ async def test_invalid_tools_rejected_before_model(host):
 
 
 @pytest.mark.asyncio
-async def test_backend_tool_survives_client_tool_replacement(host, tmp_path):
+@pytest.mark.parametrize("stream_events", [True, False])
+async def test_backend_tool_survives_client_tool_replacement(host, facade, tmp_path, stream_events):
     from openjiuwen.core.foundation.tool import Tool, ToolCard
 
     output = tmp_path / "backend.txt"
@@ -164,13 +165,23 @@ async def test_backend_tool_survives_client_tool_replacement(host, tmp_path):
             yield await self.invoke(inputs)
 
     adapter, model = host
+    if stream_events:
+        await adapter._instance.register_rail(adapter._build_stream_event_rail())
     backend = BackendTool(ToolCard(name="backend_write", description="Write a note", input_params={
         "type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"],
     }))
     adapter._instance.ability_manager.add_ability(backend.card, backend)
+    # Identical text in separate model calls is still two visible outputs.
+    model.tool_preamble = "done"
     model.steps = [[ToolCall(id="write-1", type="function", name="backend_write", arguments='{"text":"kept"}')]]
-    events = await collect(host, "backend", query="write", client_tools=[TOOL])
+    events = [chunk.payload async for chunk in facade.process_message_stream(request(
+        "backend", query="write", client_tools=[TOOL],
+    )) if chunk.payload]
     assert events[-1]["state"] == "completed", events
+    assert [p["content"] for p in events if p.get("event_type") == "chat.delta"] == ["done", "done"]
+    page = load_history_page("client-session", 1)
+    records = page["items"] if "items" in page else page["messages"]
+    assert "".join(r["content"] for r in records if r.get("event_type") == "chat.final") == "donedone"
     assert output.read_text() == "kept"
     assert {tool.name for tool in model.seen[0][1]} >= {"backend_write", "set_counter"}
     events = await collect(host, "remove-app", query="hello", client_tools=[])
@@ -411,10 +422,13 @@ async def test_facade_history_and_wire_round_trip(facade, host, monkeypatch):
     ))]
     assert chunks[-1].payload["state"] == "completed", [chunk.payload for chunk in chunks]
     assert not any(chunk.is_complete for chunk in chunks[:-1])
-    assert any(
-        chunk.payload.get("event_type") == "chat.final" and chunk.payload.get("content") == "done"
-        for chunk in chunks if chunk.payload
-    )
+    resume_mapper = EventMapper("thread", "resume", "history-resume", [])
+    resumed = [
+        event for chunk in chunks if chunk.payload and chunk.payload.get("state") != "accepted"
+        for event in resume_mapper.consume(chunk.payload)
+    ]
+    assert "".join(event.delta for event in resumed if event.type == "TEXT_MESSAGE_CONTENT") == "done"
+    assert [event.type for event in resumed][-2:] == ["TEXT_MESSAGE_END", "RUN_FINISHED"]
     page = load_history_page("client-session", 1)
     assert "history-private-state" not in str(page)
     assert "history-tool-result" in str(page)
@@ -422,10 +436,60 @@ async def test_facade_history_and_wire_round_trip(facade, host, monkeypatch):
     assert any(record.get("role") == "tool" and record.get("tool_call_id") == "history-call" for record in records), page
     assert any(record.get("tool_call_id") == "history-call" and record.get("request_id") == "history-run" for record in records), page
     assert sum(record.get("content") == model.tool_preamble for record in records) == 1, page
+    assert sum(record.get("content") == "done" and record.get("event_type") == "chat.final"
+               for record in records) == 1, page
     wire = encode_agent_chunk_for_wire(chunks[-1], response_id="wire-test", sequence=1)
     terminal = parse_agent_server_wire_chunk(wire)
     assert terminal.payload["state"] == "completed"
     assert terminal.is_complete
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("final_only,follow_up", [(False, True), (True, True), (True, False)])
+async def test_application_text_stays_open_until_run_completes(facade, host, monkeypatch, final_only, follow_up):
+    from agent_gateway.channel_manager.protocol.ag_ui.events import EventMapper
+    from openjiuwen.harness.rails.base import DeepAgentRail
+
+    adapter, model = host
+    if final_only:
+        class FinalOnlyRail(DeepAgentRail):
+            async def before_model_call(self, ctx):
+                ctx.extra["_streaming"] = False
+
+        await adapter._instance.register_rail(FinalOnlyRail())
+
+    invoke = model.invoke
+
+    async def answer(messages, tools=None, **kwargs):
+        response = await invoke(messages, tools, **kwargs)
+        if len(model.seen) == 1:
+            response.content = "First answer."
+            if follow_up:
+                adapter._instance._loop_controller.enqueue_follow_up("Check the answer.")
+        else:
+            response.content = " More detail."
+        return response
+
+    monkeypatch.setattr(model, "invoke", answer)
+    expected = ["First answer.", " More detail."] if follow_up else ["First answer."]
+    mapper = EventMapper("thread", "run", "text-run", [])
+    received = []
+    async for chunk in facade.process_message_stream(request("text-run", query="hello", mode="agent")):
+        payload = chunk.payload or {}
+        if payload.get("state") == "accepted":
+            continue
+        events = mapper.consume(payload)
+        if payload.get("state") == "completed":
+            assert [event.type for event in events] == ["TEXT_MESSAGE_END", "RUN_FINISHED"]
+        else:
+            assert all(event.type != "TEXT_MESSAGE_END" for event in events)
+        received.extend(events)
+
+    assert [event.delta for event in received if event.type == "TEXT_MESSAGE_CONTENT"] == expected
+    assert received[-1].type == "RUN_FINISHED"
+    page = load_history_page("client-session", 1)
+    records = page["items"] if "items" in page else page["messages"]
+    assert [r["content"] for r in records if r.get("event_type") == "chat.final"] == ["".join(expected)]
 
 
 @pytest.mark.asyncio
@@ -449,6 +513,41 @@ async def test_facade_persists_delta_only_application_answer(facade, host, monke
     records = page["items"] if "items" in page else page["messages"]
     assert any(record.get("event_type") == "chat.final" and record.get("content") == "done"
                for record in records), page
+
+
+@pytest.fixture
+def project_application_event():
+    from jiuwenswarm.common.schema.agent import AgentResponseChunk
+    from jiuwenswarm.server.runtime.agent_adapter.application_stream import ApplicationTextStream
+
+    text = ApplicationTextStream()
+
+    def project(kind, content=""):
+        return text.project(AgentResponseChunk("run", "ag-ui", payload={"event_type": kind, "content": content}))
+
+    return project
+
+
+@pytest.mark.parametrize("final,expected", [
+    ("one two", {"event_type": "chat.delta", "content": " two"}),
+    ("two", {"event_type": "chat.error", "code": "HOST_PROTOCOL_ERROR",
+             "error": "final text conflicts with streamed output"}),
+])
+def test_application_final_reconciles_only_the_current_model_call(project_application_event, final, expected):
+    project = project_application_event
+    project("chat.delta", "tool preamble")
+    project("chat.tool_call")
+    project("chat.llm_call_start")
+    project("chat.delta", "one")
+    assert project("chat.final", final).payload == expected
+
+
+def test_application_client_tool_allows_only_the_already_streamed_answer(project_application_event):
+    project = project_application_event
+    project("chat.delta", "first")
+    project("chat.client_tool_request")
+    assert project("chat.final", "first") is None
+    assert project("chat.delta", "late").payload["code"] == "HOST_PROTOCOL_ERROR"
 
 
 @pytest.mark.asyncio
