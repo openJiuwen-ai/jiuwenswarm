@@ -95,6 +95,7 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     get_default_model_name,
 )
 from jiuwenswarm.common.config import (
+    coerce_config_bool,
     get_config,
     get_evolution_auto_save_enabled,
     get_skill_evolution_enabled,
@@ -658,7 +659,11 @@ class TeamManager:
     def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
         for sid, state in self._smart_permission_sessions.items():
             if session_id is None or session_id == sid:
-                state.pending_permissions = copy.deepcopy(permissions)
+                from jiuwenswarm.common.permission_mode import (
+                    project_permission_profile,
+                )
+
+                state.pending_permissions = project_permission_profile(copy.deepcopy(permissions), "automatic")
 
     def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
         return not (
@@ -2708,6 +2713,8 @@ class TeamManager:
             spec.leader.goal = None
         if enable_hitt is not None:
             spec.enable_hitt = enable_hitt
+        if metadata.get("type") == "group_chat":
+            request_metadata = {**(request_metadata or {}), "type": "group_chat"}
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         permission_state = self.get_smart_permission_session(session_id)
         if permission_state is None:
@@ -2720,6 +2727,10 @@ class TeamManager:
             if not is_auto_permission_enabled(request_config.get("permissions", {})):
                 # The spec is only used after the old cutover has completed.
                 permission_state = None
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2735,7 +2746,9 @@ class TeamManager:
             smart_permission_session=permission_state,
         )
         if swarmflow_config is not None:
-            spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
+            spec.enable_swarmflow = coerce_config_bool(
+                swarmflow_config.get("enable_swarmflow", False), False,
+            )
             budget = swarmflow_config.get("swarmflow_budget")
             if isinstance(budget, int) and budget > 0:
                 spec.swarmflow_budget = budget
@@ -2813,10 +2826,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if leader_harness is not None:
-            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
-
-            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "

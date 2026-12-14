@@ -782,7 +782,21 @@ def normalize_execution_graph(raw: Any) -> DesignerExecutionGraph:
         "created_at": int(created_at) if isinstance(created_at, int) else now,
         "updated_at": int(updated_at) if isinstance(updated_at, int) else now,
     }
-    return stamp_concat_video_nodes(graph)
+    stamp_concat_video_nodes(graph)
+    incoming = data_predecessors(graph)
+    for node in graph["nodes"]:
+        if is_compose_sink_node(node):
+            # Keep the legacy cache readable, but never use it to restore a wire.
+            connected = incoming.get(node["id"], [])
+            declared = node.get("config", {}).get(CONFIG_KEY_INPUTS, [])
+            node["config"] = {
+                **node.get("config", {}),
+                CONFIG_KEY_INPUTS: [
+                    source for source in dict.fromkeys([*declared, *connected])
+                    if source in connected
+                ],
+            }
+    return graph
 
 
 COMPOSE_NODE_ID = "n_compose"
@@ -1278,18 +1292,20 @@ def expand_shot_nodes(
             }
         )
     compose_inputs = [clip_node_id(index) for index in range(1, count + 1)]
-    # Restore speech/music → compose so expand cannot orphan audio (or strip sound).
-    for audio_id in ("n_speech", "n_music"):
-        if audio_id in kept_ids:
-            compose_inputs.append(audio_id)
-            kept_edges.append(
-                {
-                    "id": f"e_{audio_id}_compose",
-                    "source": audio_id,
-                    "target": COMPOSE_NODE_ID,
-                    "kind": EDGE_KIND_DATA,
-                }
-            )
+    # Rebuilding shots preserves explicit audio wires, including manually added
+    # nodes. A disconnected music node must stay disconnected.
+    audio_ids = set(compose_audio_source_ids(graph, COMPOSE_NODE_ID))
+    for edge in graph.get("edges") or []:
+        source = str(edge.get("source") or "")
+        if source not in audio_ids or source not in kept_ids:
+            continue
+        if (
+            edge.get("target") == COMPOSE_NODE_ID
+            and str(edge.get("kind") or EDGE_KIND_DATA) == EDGE_KIND_DATA
+        ):
+            if source not in compose_inputs:
+                compose_inputs.append(source)
+            kept_edges.append(dict(edge))
     compose_config: dict[str, Any] = {
         "role": NODE_TYPE_VIDEO,
         "pipeline": PIPELINE_COMPOSE,
@@ -1824,33 +1840,50 @@ def is_compose_sink_node(node: DesignerGraphNode | dict[str, Any] | None) -> boo
     if nid in {"n_compose", "n_final"} or nid.startswith("n_compose"):
         return True
     role = _pipeline_role(node)
-    return role in {"compose", "film"}
+    return node_pipeline(node) == PIPELINE_COMPOSE or role in {"compose", "film"}
 
 
-def compose_required_predecessor_ids(graph: DesignerExecutionGraph) -> list[str]:
+def compose_audio_source_ids(graph: DesignerExecutionGraph, target_id: str) -> list[str]:
+    """Audio sources on this film's direct data edges, in stable wiring order."""
+    by_id = {node["id"]: node for node in graph.get("nodes") or []}
+    sources: list[str] = []
+    for edge in graph.get("edges") or []:
+        if (
+            edge.get("target") != target_id
+            or str(edge.get("kind") or EDGE_KIND_DATA) != EDGE_KIND_DATA
+        ):
+            continue
+        source = str(edge.get("source") or "")
+        node = by_id.get(source)
+        if node is None or source == target_id or source in sources:
+            continue
+        if node.get("type") == NODE_TYPE_AUDIO or node_pipeline(node) in {PIPELINE_MUSIC, PIPELINE_SPEECH}:
+            sources.append(source)
+    return sources
+
+
+def compose_required_predecessor_ids(
+    graph: DesignerExecutionGraph,
+    target_id: str | None = None,
+) -> list[str]:
     """Every clip + separate speech/music node that must finish before ffmpeg compose.
 
-    Edges/inputs alone can drift; this always collects live media nodes so compose
-    cannot start after only the last clip or a soft prompt handoff.
+    All shot clips remain required. Audio dependencies come only from the
+    target film's data edges; config.inputs is never a dependency authority.
     """
-    compose_ids = {
-        str(node.get("id") or "")
-        for node in graph.get("nodes") or []
-        if is_compose_sink_node(node) and str(node.get("id") or "")
-    }
-    connected_to_compose: set[str] = set()
+    compose_ids: set[str] = set()
     for node in graph.get("nodes") or []:
-        if str(node.get("id") or "") not in compose_ids:
+        if not is_compose_sink_node(node):
             continue
-        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-        connected_to_compose.update(
-            str(item).strip() for item in (cfg.get("inputs") or []) if str(item).strip()
-        )
-    for edge in graph.get("edges") or []:
-        if str(edge.get("target") or "") in compose_ids:
-            source = str(edge.get("source") or "").strip()
-            if source:
-                connected_to_compose.add(source)
+        if target_id is not None and node.get("id") != target_id:
+            continue
+        node_id = str(node.get("id") or "")
+        if node_id:
+            compose_ids.add(node_id)
+    connected_to_compose = {
+        source for compose_id in compose_ids
+        for source in compose_audio_source_ids(graph, compose_id)
+    }
 
     out: list[str] = []
     seen: set[str] = set()
@@ -1871,11 +1904,7 @@ def compose_required_predecessor_ids(graph: DesignerExecutionGraph) -> list[str]
             or pipeline == "clip"
             or (nid.startswith("n_clip") and role not in {"compose", "film"})
         )
-        is_audio = role in {"speech", "tts", "music", "audio", "audio_bed"} or pipeline in {
-            "speech",
-            "music",
-        }
-        if is_clip or (is_audio and nid in connected_to_compose):
+        if is_clip or nid in connected_to_compose:
             seen.add(nid)
             out.append(nid)
     # Stable: clips by clip_index, then audio ids.

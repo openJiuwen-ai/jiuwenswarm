@@ -44,6 +44,10 @@ from jiuwenswarm.common.utils import (
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
+from jiuwenswarm.common.python_process import (
+    HEADLESS_PROCESS_ENV_VAR,
+    resolve_python_command,
+)
 from jiuwenswarm.instance_manager import (
     InstanceConfig,
     InstanceLock,
@@ -51,6 +55,7 @@ from jiuwenswarm.instance_manager import (
     InstancesYamlError,
     calculate_instance_ports,
     create_bootstrap_env,
+    default_instance_ports,
     find_available_ports,
     format_status_line,
     get_default_instance_status,
@@ -132,10 +137,21 @@ class InstanceCommand:
         # Handle default instance specially
         if self.is_default:
             self.status = get_default_instance_status()
-            # Build synthetic config for default instance
+            # Launch-semantic ports: the base formula (index-0 defaults with
+            # any explicit JIUWENSWARM_<TYPE>_PORT pins applied). A fallback
+            # record in .env describes where the PREVIOUS launch ended up,
+            # not where THIS launch must bind — _run's no-conflict branch
+            # syncs exactly these formula ports back into .env to clear the
+            # stale record ("first-conflict-then-no-conflict" residue path),
+            # and _start_process injects them into the subprocesses. Stop and
+            # status additionally probe the persisted ports: see
+            # _default_env_port_extras and get_default_instance_status.
             workspace = get_user_workspace_dir()
-            ports = {pt: compute_auto_port(pt, 0) for pt in PORT_TYPES}
-            self.config = InstanceConfig(name="default", workspace=workspace, ports=ports)
+            self.config = InstanceConfig(
+                name="default",
+                workspace=workspace,
+                ports={pt: compute_auto_port(pt, 0) for pt in PORT_TYPES},
+            )
             return None
 
         # Validate instance name
@@ -482,6 +498,24 @@ def _sync_default_env_ports(ports: dict[str, int]) -> int | None:
     return None
 
 
+def _default_env_port_extras() -> set[int]:
+    """Ports persisted in the default instance's .env that the formula misses.
+
+    ``--stop`` must sweep these in addition to the launch-expected ports: a
+    launch that fell back leaves its resolved group only in the .env record,
+    and a formula-only stop would report success while those listeners keep
+    running (issue #8072). The difference is taken against the base formula
+    (not a caller-supplied config) so the answer only depends on the record
+    itself. The stop chain's ownership validation still gates every kill, so
+    ports without a provably-owned listener are never signalled. Resolved
+    through this module's ``get_env_file`` binding, which existing tests
+    patch for write-side isolation — the read side stays on the same seam.
+    """
+    persisted = default_instance_ports(get_env_file())
+    formula = {compute_auto_port(pt, 0) for pt in PORT_TYPES}
+    return {p for p in persisted.values() if isinstance(p, int) and p > 0} - formula
+
+
 def do_stop_instance(cmd: InstanceCommand) -> int:
     """Execute stop operation for an instance.
 
@@ -497,13 +531,15 @@ def do_stop_instance(cmd: InstanceCommand) -> int:
     pid = cmd.status.pid
     logging.info(f"[start_services] Stopping instance '{cmd.name}' (PID={pid})...")
 
-    if cmd.is_default and read_pid_file(cmd.config) is None:
-        try:
-            terminate_service_tree(pid, timeout=10.0)
-        except (OSError, RuntimeError) as exc:
-            logging.error("[start_services] Service tree cleanup incomplete: %s", exc)
-            return 1
-        success = stop_instance_process(cmd.config, timeout=10.0)
+    if cmd.is_default:
+        extra_ports = _default_env_port_extras()
+        if read_pid_file(cmd.config) is None:
+            try:
+                terminate_service_tree(pid, timeout=10.0)
+            except (OSError, RuntimeError) as exc:
+                logging.error("[start_services] Service tree cleanup incomplete: %s", exc)
+                return 1
+        success = stop_instance_process(cmd.config, timeout=10.0, extra_ports=extra_ports)
     else:
         success = stop_instance_process(cmd.config, timeout=10.0)
 
@@ -703,9 +739,10 @@ def _start_process(
     import json
     from jiuwenswarm.dotenv_early import CLI_PORTS_ENV_FLAG
 
-    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env = os.environ.copy()
     _inherit_system_proxy(env)
+    cmd = resolve_python_command(cmd, env)
+    logging.info(f"[start_services] starting {name}: {' '.join(cmd)} (cwd={cwd})")
     env["JIUWENSWARM_START_CMD"] = json.dumps(sys.argv[:])
     # This process already completed the workspace migration (module import
     # time). app/web must not re-run it concurrently: on Windows the legacy
@@ -740,6 +777,17 @@ def _start_process(
             env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
+    if _is_python_service(name, cmd) and env.get(HEADLESS_PROCESS_ENV_VAR) == "1":
+        # The detached debug launcher has no console to inherit, so hide its
+        # Python children while preserving their redirected log handles. A
+        # foreground ``jiuwenswarm-start all`` keeps the console so Ctrl+C can
+        # reach the service shutdown handlers for graceful cleanup.
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     return subprocess.Popen(cmd, cwd=str(cwd), env=env)
 
 
@@ -750,6 +798,14 @@ _WINDOWS_BATCH_SERVICES = frozenset({"web-dev"})
 
 def _is_batch_service(name: str) -> bool:
     return sys.platform == "win32" and name in _WINDOWS_BATCH_SERVICES
+
+
+def _is_python_service(name: str, cmd: list[str]) -> bool:
+    """Return whether *cmd* is a non-batch Python child on Windows."""
+    if sys.platform != "win32" or _is_batch_service(name) or not cmd:
+        return False
+    executable = Path(str(cmd[0])).stem.casefold()
+    return executable in {"python", "python3", "py"}
 
 
 # Ctrl+C already reaches every process sharing the console, so first give the

@@ -144,6 +144,8 @@ interface SkillDetailCommonProps {
 
 export interface InstalledSkillDetailViewProps extends SkillDetailCommonProps {
   mode: 'installed';
+  /** 当前模板是否允许发布 Skill；企业版默认 false */
+  allowSkillPublish?: boolean;
   selectedSkill: SkillDetail;
   detailContent: string;
   detailTab: 'content' | 'files' | 'experience' | 'members';
@@ -410,7 +412,11 @@ export function SkillDetailView(props: SkillDetailViewProps) {
   const enterpriseEdition = isEnterprise();
   const adminManaged = isAdminManagedSkill(selectedSkill, enterpriseEdition);
   const showEnableSwitch = shouldShowEnableSwitch(selectedSkill, enterpriseEdition);
-  const showPublish = shouldShowSkillPublish(selectedSkill, enterpriseEdition);
+  const showPublish = shouldShowSkillPublish(
+    selectedSkill,
+    enterpriseEdition,
+    props.allowSkillPublish,
+  );
   const enterpriseVersionLabel = formatSkillVersionLabel(selectedSkill, {
     allowVersionId: true,
   });

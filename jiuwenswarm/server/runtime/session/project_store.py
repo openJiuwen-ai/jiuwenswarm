@@ -119,10 +119,18 @@ def file_lock(data_path: Path, *, blocking: bool = True) -> Iterator[None]:
     data_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = data_path.with_suffix(data_path.suffix + _LOCK_SUFFIX)
     with open(lock_path, "a+b") as f:
-        # Windows 需要至少 1 字节才能锁定
-        if os.fstat(f.fileno()).st_size == 0:
-            f.write(b"\x00")
-            f.flush()
+        # Windows needs one byte before locking. Concurrent first openers may
+        # race while that byte is created, so retry its initialization.
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SEC
+        while os.fstat(f.fileno()).st_size == 0:
+            try:
+                f.seek(0)
+                f.write(b"\x00")
+                f.flush()
+            except PermissionError:
+                if not blocking or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
         f.seek(0)
         _acquire(f.fileno(), blocking=blocking)
         try:

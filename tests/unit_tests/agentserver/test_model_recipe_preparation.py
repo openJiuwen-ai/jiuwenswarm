@@ -154,6 +154,36 @@ def test_custom_subagent_dictionary_lookup_materializes_its_selected_recipe(adap
     assert value._model_cache.get("missing", fallback) is fallback
 
 
+def test_global_stream_timeouts_follow_model_config_reload(adapter):
+    value, _ = adapter
+    initial = config()
+    initial["models"].update({"stream_first_chunk_timeout": 300, "stream_idle_timeout": 180})
+    model = value._create_model(initial)
+    assert model.model_client_config["stream_idle_timeout"] == 180
+    assert value._resolve_model_by_name("third-alias").model_client_config["stream_idle_timeout"] == 180
+
+    changed = deepcopy(initial)
+    changed["models"]["stream_idle_timeout"] = 210
+    model = value._create_model(changed)
+    assert model.model_client_config["stream_idle_timeout"] == 210
+    assert value._resolve_model_by_name("third-alias").model_client_config["stream_idle_timeout"] == 210
+    assert "stream_idle_timeout" not in changed["models"]["defaults"][0]["model_client_config"]
+
+
+def test_single_agent_stable_selection_applies_global_stream_timeouts(adapter):
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+
+    value, _ = adapter
+    settings = config()
+    settings["models"].update({"stream_first_chunk_timeout": 300, "stream_idle_timeout": 180})
+    value._create_model(settings)
+
+    model = value._get_model_factory().resolve_selection(value, "model:third", catalog=ModelCatalog(settings))
+
+    assert model.model_client_config["stream_first_chunk_timeout"] == 300
+    assert model.model_client_config["stream_idle_timeout"] == 180
+
+
 def test_hot_reload_discards_stale_lazy_recipes(adapter):
     value, built = adapter
     initial = config()

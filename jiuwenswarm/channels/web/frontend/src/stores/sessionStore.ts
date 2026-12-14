@@ -6,8 +6,9 @@ import type { ApplicationFailure } from '../applicationPlugins/applicationFailur
  */
 
 import { create } from 'zustand';
+import type { AutoReviewerMetadata, ToolResult } from '../types';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
-import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
+import { mergeRestoredExecutionEvents, upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import { findModelBySelectionName } from '../features/free-models/loginModelName';
@@ -22,6 +23,7 @@ import {
 import { parseSessionTokenUsageSnapshot } from '../types/sessionTokenUsage';
 import {
   Session,
+  type PermissionSelection,
   AgentMode,
   ModelEntry,
   ModelGroup,
@@ -469,6 +471,22 @@ export function normalizeAgentMode(mode: unknown): AgentMode {
   return 'agent';
 }
 
+export function readSessionPermissionSelection(selection?: PermissionSelection): PermissionSelection | undefined {
+  if (!selection || !Number.isSafeInteger(selection.revision) || selection.revision < 0) return;
+  if (selection.profile === 'default' || selection.profile === 'automatic' || selection.profile === 'full_access') {
+    return selection;
+  }
+}
+
+function mergeSessionPermissionSelection(
+  saved: PermissionSelection | null | undefined,
+  incoming: PermissionSelection | null | undefined,
+): PermissionSelection | null | undefined {
+  const selection = readSessionPermissionSelection(incoming ?? undefined);
+  if (selection && (!saved || selection.revision > saved.revision)) return selection;
+  return saved === undefined && incoming === null ? null : saved;
+}
+
 function normalizeSession(session: Session): Session {
   return {
     ...session,
@@ -541,12 +559,7 @@ export function resolveConfiguredModelName(
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
-  let deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of [...events].reverse()) {
-    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
-  }
-  return deduped;
+  return mergeRestoredExecutionEvents(events, []);
 }
 
 interface MemoryUsage {
@@ -693,6 +706,10 @@ export interface TeamMemberExecutionEvent {
   content?: string;
   tool_name?: string;
   tool_call_id?: string;
+  tool_request_id?: string;
+  tool_reviewer?: AutoReviewerMetadata;
+  tool_result?: ToolResult;
+  tool_update_only?: boolean;
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
@@ -718,6 +735,7 @@ export interface AppMarketPreview {
  * 原 B 类全局字段全部迁移到这里，按 session 隔离。
  */
 export interface SessionRuntime {
+  permissionSelection?: PermissionSelection | null;
   appMarketPreview?: AppMarketPreview;
   mode: AgentMode;
   selectedModelName: string | null;
@@ -995,6 +1013,7 @@ interface SessionState {
   clearAgentGroupSelectionIntent: (sessionId: string, expectedIntent?: AgentGroupSelectionIntent) => void;
   setAgentGroupBinding: (sessionId: string, groupId: string | null) => void;
   setAgentGroupBindingPending: (sessionId: string, groupId: string | null) => void;
+  setSessionPermissionSelection: (sessionId: string, selection: PermissionSelection | null) => void;
   setTeamLeaderIdentity: (sessionId: string, identity: TeamLeaderIdentity | null) => void;
   setTeamGroupIdentity: (sessionId: string, identity: AgentGroupIdentity | null) => void;
   /** 本会话启用插件：追加（去重） */
@@ -1126,8 +1145,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
     // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
     // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    // 仅 team 模式镜像：swarmflow 是团队能力（开关入口 isTeamMode 门卫、
+    // 执行在后端 team 侧），agent 模式镜像为开只会让「动态工作流」标签
+    // 凭空出现在单 agent 会话上并压制计划模式。
     if (
       sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.mode === 'team'
       && runtime.swarmflowAllowed !== false
       && state.swarmflowDefaultEnabled
     ) {
@@ -1231,6 +1254,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const nextAgentGroupBinding = sessionGroupBinding || baseRuntime.agentGroupBinding;
       const nextRuntime: SessionRuntime = {
         ...baseRuntime,
+        permissionSelection: mergeSessionPermissionSelection(
+          baseRuntime.permissionSelection, normalizedSession.permission_selection,
+        ),
         mode: normalizedSession.mode || baseRuntime.mode,
         selectedModelSelection: Object.prototype.hasOwnProperty.call(normalizedSession, 'model_selection')
           ? parseModelSelection(normalizedSession.model_selection)
@@ -1266,6 +1292,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    const selection = readSessionPermissionSelection(updates.permission_selection);
+    if (selection) get().setSessionPermissionSelection(sessionId, selection);
     const normalizedUpdates =
       Object.prototype.hasOwnProperty.call(updates, 'mode')
         ? { ...updates, mode: normalizeAgentMode((updates as { mode?: unknown }).mode) }
@@ -1313,6 +1341,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // 切离 team 模式时自动关闭 swarmflow
       const closingSwarmflow =
         runtime.mode === 'team' && normalizedMode !== 'team' && runtime.enableSwarmflow;
+      // 进入 team 模式时按企业 default_enabled 镜像为开（未表态且门禁放行）：
+      // 镜像只在 team 模式生效（swarmflow 是团队能力，agent 模式不点亮），
+      // 与 ensureRuntime / fetchConfig 兜底同一契约——不置 touched，chat.send
+      // 省略字段走后端 default_enabled 档。仅限欢迎页草稿：非欢迎页 runtime
+      // 初值恒为 'agent'（createEmptyRuntime），恢复时序 setMode('team') 会
+      // 形成虚假的 agent→team 转换，凭空点亮已有会话的开关；其启用态由
+      // App.tsx 恢复链路的快照分支（带 team 守卫）权威恢复，显式关闭态
+      // 不会被这里的镜像翻转。企业版已有历史会话本就锁模式，此限定不损失
+      // 合法场景。
+      const mirroringSwarmflow =
+        sessionId === TRANSIENT_NEW_CONVERSATION_ID
+        && runtime.mode !== 'team' && normalizedMode === 'team'
+        && runtime.swarmflowTouched !== true
+        && runtime.swarmflowAllowed !== false
+        && state.swarmflowDefaultEnabled;
       return {
         runtimes: {
           ...state.runtimes,
@@ -1332,6 +1375,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...(closingSwarmflow
               ? { enableSwarmflow: false, swarmflowBudget: null }
               : {}),
+            ...(mirroringSwarmflow ? { enableSwarmflow: true } : {}),
           },
         },
       };
@@ -2094,6 +2138,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
     });
   },
+
+  setSessionPermissionSelection: (sessionId, selection) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const permissionSelection = mergeSessionPermissionSelection(runtime.permissionSelection, selection);
+      if (permissionSelection === runtime.permissionSelection) return state;
+      return {
+        runtimes: { ...state.runtimes, [sessionId]: { ...runtime, permissionSelection } },
+      };
+    });
+  },
+
 
   setTeamLeaderIdentity: (sessionId, identity) => {
     set((state) => {

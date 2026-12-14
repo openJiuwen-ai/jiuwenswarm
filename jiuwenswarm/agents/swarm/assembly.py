@@ -542,12 +542,14 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
 
 
 def supports_native_smart_team(spec: Any) -> bool:
-    """Check the final roster and capability ceiling before installing Smart."""
+    """Check the effective execution shape before installing Smart."""
     if getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous":
         return False
     if spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess"):
         return False
-    if spec.enable_hitt or spec.enable_bridge or spec.external_cli_agents:
+    context = getattr(spec, "build_context", None)
+    request_metadata = getattr(context, "request_metadata", None) or {}
+    if request_metadata.get("type") == "group_chat" or "group_members" in (spec.metadata or {}):
         return False
     for member in spec.predefined_members:
         # Bridge and external CLI specs inherit TeamMemberSpec.
@@ -801,7 +803,7 @@ def enrich_team_spec_for_swarm(
     # members) so the whole spec.agents dict is covered by one pass.
     _build_member_sandbox_specs(config, spec, session_id=session_id, project_dir=project_dir)
     if smart_permission_session is not None and supports_native_smart_team(spec):
-        # The roster and capability ceiling are final; no member has run yet.
+        # The effective execution shape is final; no member has run yet.
         for name, member_spec in list(spec.agents.items()):
             spec.agents[name] = with_team_smart_permission(config, member_spec)
         base.extras.pop("swarm.team_ordinary_approval_specs", None)

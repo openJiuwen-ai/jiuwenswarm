@@ -71,6 +71,7 @@ export type FetchRunProgress = {
   created_node_count?: number;
   updated_node_count?: number;
   no_new_content?: boolean;
+  collection_coverage?: { pending_items: number; incomplete_lanes: string[]; speech_configuration_required?: boolean };
   capacity_maintenance?: {
     status: 'succeeded' | 'over_limit' | 'failed';
     limit_bytes?: number;
@@ -166,7 +167,8 @@ export type FetchProvider =
   | 'feishu'
   | 'browser_bookmarks'
   | 'zhihu_reader'
-  | 'toutiao_reader';
+  | 'toutiao_reader'
+  | 'bilibili';
 
 // 后端 _normalize_time_range 接受三种 mode：all（全量）/ recent（近 N 天）/ fixed（时间区间）。
 export type TimeRangeMode = 'all' | 'recent' | 'fixed';
@@ -238,6 +240,19 @@ export type AuthorizationResult = {
   verification_url: string | null;
   expires_at: string | null;
   error: string | null;
+  account?: string | null;
+  error_reason?: string;
+  connection_exists?: boolean;
+  transcription?: {
+    state: 'not_installed' | 'downloading' | 'importing' | 'verifying' | 'ready' | 'failed' | 'cancelled' | 'unavailable';
+    model?: string;
+    local_selected?: boolean;
+    component?: 'model' | 'runtime';
+    downloaded_bytes?: number;
+    total_bytes?: number;
+    reason?: string;
+    import_id?: string;
+  };
 };
 
 // ── Context 图 ────────────────────────────────────────────────────────────
@@ -436,7 +451,7 @@ export const pcApi = {
 
   authorizeProvider: (
     provider: string,
-    credentials?: Record<string, string>,
+    credentials?: Record<string, string> | { cancel: true },
     reauthorize?: boolean,
   ) =>
     webRequest<AuthorizationResult>(
@@ -560,6 +575,7 @@ export const PROVIDER_LABEL_KEYS: Record<FetchProvider, string> = {
   browser_bookmarks: 'personalContext.provider.browserBookmarks',
   zhihu_reader: 'personalContext.provider.zhihuReader',
   toutiao_reader: 'personalContext.provider.toutiaoReader',
+  bilibili: 'personalContext.provider.bilibili',
 };
 
 /**
@@ -572,6 +588,7 @@ export const PROVIDER_ORDER: readonly FetchProvider[] = [
   'browser_bookmarks',
   'zhihu_reader',
   'toutiao_reader',
+  'bilibili',
   'feishu',
   'github',
   'gitcode',

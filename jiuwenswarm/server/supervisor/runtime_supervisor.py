@@ -155,6 +155,13 @@ class _InflightStream:
 # request for this long stays well inside the caller's patience.
 _RECOVERY_TIMEOUT = 90.0
 
+# R-185: execution-plane work requests may auto-recover a FAILED runtime, but
+# each FAILED episode gets a bounded number of automatic attempts so a broken
+# environment cannot turn user traffic into an endless restart loop. The
+# operator-initiated config reload bypasses this budget (documented manual
+# recovery path) and any successful AGENT_READY resets it.
+_MAX_RECOVERY_ATTEMPTS = 2
+
 # Every detach wait in ``stop`` shares this budget. Front runs inside the
 # launcher's shutdown grace; an unbounded wait here turns a normal stop into a
 # hard kill that also truncates the runtime trace and the Worker's graceful
@@ -190,6 +197,7 @@ class RuntimeSupervisor:
         recorder: object = None,
     ) -> None:
         self._readiness = readiness
+        self._eof_settle_started: float | None = None
         self._forwarder = forwarder
         self._ipc_mode = runtime_ipc_mode()
         if self._ipc_mode == FRONT_LOOPBACK and socket_path is None:
@@ -255,6 +263,7 @@ class RuntimeSupervisor:
         self._closing = False
         self._retryable_failure = False
         self._restart_count = 0
+        self._recovery_attempts = 0
         self._post_ready_crashes: deque[float] = deque()
         self._worker_reached_ready = False
         self._crash_retry_at = 0.0
@@ -548,7 +557,21 @@ class RuntimeSupervisor:
             self._gateway_lock = None
         await self._notify_gateway(attached=False, remote=remote)
 
-    async def recover_from_failed(self, timeout: float = _RECOVERY_TIMEOUT) -> bool:
+    @property
+    def recovery_budget_exhausted(self) -> bool:
+        """True when the per-episode automatic recovery budget is spent.
+
+        Lets admission distinguish "recovery refused because the automatic
+        budget ran out" from "recovery attempted but the restart itself
+        failed", so user-facing errors can point at the manual recovery path.
+        """
+        return self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS
+
+    async def recover_from_failed(
+        self,
+        timeout: float = _RECOVERY_TIMEOUT,
+        operator_initiated: bool = True,
+    ) -> bool:
         """Restart a FAILED Worker and wait for ``AGENT_READY``.
 
         Called by ``ExecutionAdmission`` when a config reload reaches a FAILED
@@ -558,6 +581,11 @@ class RuntimeSupervisor:
         even when this supervisor reattached to it — a Worker whose Runtime
         failed to load never retries on its own, so keeping it alive only
         blocks the IPC socket a fresh Worker must claim.
+
+        R-185: execution-plane work requests may also drive the same restart
+        (``operator_initiated=False``) so a heavy-load kill does not leave the
+        runtime stuck behind the sticky FAILED gate. Those automatic attempts
+        are bounded per FAILED episode; the operator reload path is not.
         """
         if self._stopping or self._closing:
             return False
@@ -566,14 +594,33 @@ class RuntimeSupervisor:
             return False
         if state is not ReadinessState.FAILED:
             return bool(self._readiness.snapshot()["agent_ready"])
+        if not operator_initiated and self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS:
+            logger.warning(
+                "[Supervisor] auto recovery budget exhausted (%d attempts this "
+                "FAILED episode); refusing work-request recovery: %s",
+                self._recovery_attempts,
+                self._fatal_reason or "unknown failure",
+            )
+            return False
         async with self._recover_lock:
             state = self._readiness.state
             if state is ReadinessState.DRAINING:
                 return False
             if state is not ReadinessState.FAILED:
                 return bool(self._readiness.snapshot()["agent_ready"])
+            if not operator_initiated:
+                if self._recovery_attempts >= _MAX_RECOVERY_ATTEMPTS:
+                    logger.warning(
+                        "[Supervisor] auto recovery budget exhausted (%d attempts "
+                        "this FAILED episode); refusing work-request recovery: %s",
+                        self._recovery_attempts,
+                        self._fatal_reason or "unknown failure",
+                    )
+                    return False
+                self._recovery_attempts += 1
             logger.warning(
-                "[Supervisor] reload requested while runtime FAILED; restarting worker: %s",
+                "[Supervisor] %s requested while runtime FAILED; restarting worker: %s",
+                "config reload" if operator_initiated else "work request",
                 self._fatal_reason or "unknown failure",
             )
             # Hold the session lock so a background restart inside a live
@@ -611,9 +658,14 @@ class RuntimeSupervisor:
                         self._supervise(), name="runtime-supervisor"
                     )
             try:
-                return await asyncio.wait_for(
+                recovered = await asyncio.wait_for(
                     self._readiness.wait_agent_ready(), timeout=timeout
                 )
+                if recovered:
+                    # A successful boot ends the FAILED episode: the automatic
+                    # recovery budget applies per episode, not per process.
+                    self._recovery_attempts = 0
+                return recovered
             except asyncio.TimeoutError:
                 logger.warning(
                     "[Supervisor] runtime recovery did not reach AGENT_READY in %.0fs",
@@ -770,6 +822,12 @@ class RuntimeSupervisor:
                                dispatch_id, request.session_id)
                 return
             result = await future
+            logger.warning(
+                "[Supervisor] dispatch_future_settled request_id=%s dispatch_id=%s "
+                "ok=%s delivered=%s code=%s error=%r",
+                request_id, dispatch_id, result.get("ok"), result.get("delivered"),
+                result.get("code"), str(result.get("error"))[:160],
+            )
         except IpcSendBusy:
             raise
         except asyncio.CancelledError:
@@ -995,6 +1053,18 @@ class RuntimeSupervisor:
                         exited = self._confirmed_worker_exit()
                         if exited:
                             break
+                self._eof_settle_started = time.monotonic()
+                logger.warning(
+                    "[Supervisor] worker_eof_settle pending=%s streams=%s routes=%s "
+                    "exited=%s unhealthy=%r fatal=%s worker_instance=%s generation=%s "
+                    "t=%.3f",
+                    len(self._pending), len(self._streams), len(self._routes),
+                    exited, unhealthy_reason, self._fatal,
+                    self._worker_instance, self._generation,
+                    self._eof_settle_started,
+                )
+                if exited:
+                    await self._reconcile_exited_worker(self._worker_instance)
                 if unhealthy_reason or self._ipc_mode == FRONT_LOOPBACK or exited:
                     self._record_post_ready_exit(reason)
                 if not self._fatal and self._restart_count >= self._max_restarts:
@@ -2252,6 +2322,7 @@ class RuntimeSupervisor:
                 return
             self._fatal = False
             self._restart_count = 0
+            self._recovery_attempts = 0
             self._worker_reached_ready = True
             self._registry.mark_ready("primary", ready=True)
             self._readiness.mark_agent_ready()
@@ -2427,14 +2498,23 @@ class RuntimeSupervisor:
     ) -> None:
         pending = list(self._pending.items())
         preserve = preserve or set()
+        logger.warning(
+            "[Supervisor] fail_pending reason=%r code=%s candidates=%s preserved=%s",
+            error, code, [d for d, _ in pending], sorted(preserve),
+        )
         for dispatch_id, future in pending:
             if dispatch_id in preserve:
                 continue
             self._pending.pop(dispatch_id, None)
             if not future.done():
-                if dispatch_id in self._streams:
+                had_stream = dispatch_id in self._streams
+                if had_stream:
                     self._retire_stream(dispatch_id)
                 future.set_result({"ok": False, "delivered": False, "error": error, "code": code})
+                logger.warning(
+                    "[Supervisor] dispatch_future_failed dispatch_id=%s code=%s had_stream=%s",
+                    dispatch_id, code, had_stream,
+                )
         for dispatch_id in list(self._routes):
             if dispatch_id not in preserve:
                 self._routes.pop(dispatch_id, None)
@@ -2527,14 +2607,21 @@ class RuntimeSupervisor:
                     history_revision=history_revision,
                 )
 
+        persist_started = time.monotonic()
         try:
             from jiuwenswarm.server.supervisor.failure_history_io import run_failure_history_io
 
             async with asyncio.timeout(5.0):
                 await run_failure_history_io(persist_failure, write=True)
+            logger.warning(
+                "[Supervisor] failure persistence done request_id=%s duration=%.3fs "
+                "history_revision=%s",
+                request.request_id, time.monotonic() - persist_started, history_revision,
+            )
         except Exception:  # noqa: BLE001 - live failure delivery must survive storage errors
-            logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s",
-                           request.request_id, exc_info=True)
+            logger.warning("[Supervisor] Worker failure persistence failed; request_id=%s "
+                           "duration=%.3fs", request.request_id,
+                           time.monotonic() - persist_started, exc_info=True)
         finally:
             pending = self._failure_history.get(key)
             if pending is not None:
@@ -2614,6 +2701,7 @@ class RuntimeSupervisor:
                 asyncio.create_task(self._heartbeat(generation), name="runtime-heartbeat"),
                 asyncio.create_task(self._watchdog(generation), name="runtime-watchdog"),
                 asyncio.create_task(self._watch_process(generation), name="runtime-process-watch"),
+                asyncio.create_task(self._reconcile_owner_survival(), name="runtime-owner-survival"),
             ]
         )
         if self._completion_acks:
@@ -2819,9 +2907,10 @@ class RuntimeSupervisor:
             if self._stopping or generation != self._generation:
                 return
             logger.warning(
-                "[Supervisor] runtime worker exited: code=%s stderr=%s",
+                "[Supervisor] runtime worker exited: code=%s stderr=%s worker_instance=%s",
                 code,
                 process.stderr_path,
+                self._worker_instance,
             )
             self._trace_worker_exit(
                 getattr(process, "pid", None),
@@ -2829,10 +2918,96 @@ class RuntimeSupervisor:
                 code,
                 instance=self._worker_instance,
             )
+            await self._reconcile_exited_worker(self._worker_instance)
             conn = self._conn
             if conn is not None:
                 await conn.close()
             return
+
+    async def _reconcile_exited_worker(self, instance: str | None) -> None:
+        """Publish committed interruption only after process exit is confirmed."""
+        if not instance:
+            return
+        from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+        try:
+            recovered = await asyncio.to_thread(
+                SessionExecutionStateStore().reconcile_exited_owner, instance,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[Supervisor] execution recovery failed worker_instance=%s", instance)
+            return
+        logger.warning(
+            "[Supervisor] exited_owner_reconcile worker_instance=%s recovered=%d sessions=%s",
+            instance, len(recovered),
+            [(item.projection.session_id, item.projection.revision) for item in recovered],
+        )
+        await self._publish_recovered(recovered, instance)
+
+    async def _reconcile_owner_survival(self) -> None:
+        """Recover facts a Front restart could not observe being abandoned.
+
+        Runs once per bring-up: dead previous owners are proven via their
+        recorded process identity and interrupted; unclaimed admissions of a
+        previous Front process settle; alive or unobservable owners stay
+        unresolved so metadata keeps reporting ``recovery_pending``.
+        """
+        from jiuwenswarm.server.execution_state import SessionExecutionStateStore
+
+        live = {self._worker_instance} - {None}
+        try:
+            recovered = await asyncio.to_thread(
+                SessionExecutionStateStore().reconcile_front_restart, live,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[Supervisor] owner survival scan failed")
+            return
+        await self._publish_recovered(recovered, "front-restart")
+
+    async def _publish_recovered(self, recovered: list, instance: str) -> None:
+        from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+        for item in recovered:
+            projection = item.projection
+            logger.warning(
+                "[Supervisor] execution_interrupted worker_instance=%s session_id=%s revision=%s "
+                "is_processing=%s channels=%s tenant_key=%s",
+                instance, projection.session_id, projection.revision,
+                projection.is_processing, item.channel_ids, item.tenant_key,
+            )
+            if item.tenant_key is not None:
+                # The current Gateway server-push fallback addresses a bare
+                # session_id. Keep enterprise recovery scoped to durable
+                # metadata queries until it accepts tenant-scoped routing.
+                continue
+            if self._forwarder is None or self._gateway_ws is None or self._gateway_lock is None:
+                continue
+            for channel_id in item.channel_ids:
+                state_payload = {
+                    "event_type": "runtime.snapshot" if projection.is_processing else "chat.processing_status",
+                    "is_processing": projection.is_processing,
+                    "revision": projection.revision,
+                    "runtime_state_revision": projection.revision,
+                    "execution_state": projection.state,
+                    "execution_reason": projection.reason,
+                    "history_required": True,
+                }
+                if not projection.is_processing:
+                    state_payload["is_complete"] = True
+                wire = build_server_push_wire({
+                    "request_id": projection.execution_id,
+                    "channel_id": channel_id,
+                    "session_id": projection.session_id,
+                    "payload": state_payload,
+                    "metadata": {"runtime_state_revision": projection.revision},
+                })
+                try:
+                    await self._forwarder.send(wire, ws=self._gateway_ws, send_lock=self._gateway_lock)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "[Supervisor] execution recovery push failed session_id=%s revision=%s",
+                        projection.session_id, projection.revision,
+                    )
 
     async def _shutdown_owned_worker(self, *, deadline: float) -> None:
         incomplete = []
