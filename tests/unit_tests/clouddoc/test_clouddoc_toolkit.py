@@ -15,6 +15,10 @@ from jiuwenswarm.clouddoc.providers.base import (
     ProviderError,
 )
 from jiuwenswarm.clouddoc.tools.toolkit import (
+    UNATTENDED_ALLOWLIST,
+    UNATTENDED_DENYLIST,
+)
+from jiuwenswarm.clouddoc.tools.toolkit import (
     CloudDocToolkit as _UnreadCloudDocToolkit,
 )
 
@@ -167,6 +171,17 @@ async def test_provider_error_becomes_structured_failure(fake):
     kit = CloudDocToolkit(fake, turn_doc_id=lambda: DOC, turn_comment_id=lambda: "c1")
     out = await kit.reply_comment(DOC, "c1", "hi")
     assert out["ok"] is False and "not_found" in out["detail"]
+
+
+def test_allowlist_and_denylist_are_disjoint_and_literal():
+    """The allowlist has to be a literal list.
+
+    Written as set subtraction (the clouddoc tools minus workmode_*), it would let
+    clouddoc_edit and clouddoc_resolve_comment back in.
+    """
+    assert not (UNATTENDED_ALLOWLIST & UNATTENDED_DENYLIST)
+    assert "clouddoc_edit" not in UNATTENDED_ALLOWLIST
+    assert "clouddoc_resolve_comment" not in UNATTENDED_ALLOWLIST
 
 
 @pytest.mark.asyncio
@@ -376,6 +391,83 @@ async def test_replying_to_a_resolved_comment_is_refused():
 
 
 @pytest.mark.asyncio
+async def test_a_write_is_refused_when_several_docs_and_the_user_named_none(fake):
+    """Two documents managed and the user said only "the shared doc": a model left to
+    choose picks the title that sounds closer, so the write path refuses instead.
+    """
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: "In the shared doc, draft how we ship the new onboarding flow.",
+    )
+
+    out = await tk.batch_edit(doc_id=OTHER, edits=[{"old_string": "hello", "new_string": "HELLO"}])
+    assert out["ok"] is False
+    assert out["reason"] == "ambiguous_document"
+    assert "Rollout Plan" in out["candidates"] and "Q3 Launch Note" in out["candidates"]
+    assert "没有撤销" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_naming_the_document_lets_the_write_through(fake):
+    """Naming it is the whole point -- a rail that also blocks correct input gets
+    switched off. Match is normalized, so case and punctuation do not matter.
+    """
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: "put the draft in 「q3 launch NOTE」 please",
+    )
+
+    out = await tk.batch_edit(doc_id=OTHER, edits=[{"old_string": "hello", "new_string": "HELLO"}])
+    assert out["ok"] is True, out
+
+
+@pytest.mark.asyncio
+async def test_a_pasted_link_counts_as_naming_it(fake):
+    """People paste links far more often than they retype titles."""
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: f"write it into https://docs.google.com/document/d/{DOC}/edit",
+    )
+
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "HELLO"}])
+    assert out["ok"] is True, out
+
+
+@pytest.mark.asyncio
+async def test_one_document_imposes_nothing(fake):
+    """With a single managed document there is nothing to confuse it with, and "the
+    shared doc" has always been allowed to stand for it.
+    """
+    tk = CloudDocToolkit(fake, watched_docs=lambda: [DOC], user_text=lambda: "update the shared doc")
+
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "HELLO"}])
+    assert out["ok"] is True, out
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_turn_is_exempt(fake):
+    """**The watcher path must not be caught by this.** Its document is bound by the
+    gateway, so the target was never the model's to choose, and there is no user text at
+    all -- applying the rail there would refuse every comment-triggered job.
+    """
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: "",
+        turn_doc_id=lambda: DOC,
+    )
+
+    out = await tk.read(doc_id=DOC)
+    assert out["ok"] is True, out
+    # And the write primitive of the chat path is not offered there at all.
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "HELLO"}])
+    assert out["ok"] is False and "无人值守" in out["detail"], out
+
+
+@pytest.mark.asyncio
 async def test_the_refusal_tells_the_model_how_to_recover(fake):
     """The model has to fix this inside the same turn. The refusal names the candidates
     and says to ask -- and the user's answer, being user text, satisfies the check on
@@ -468,6 +560,38 @@ async def test_the_refusal_names_the_document_the_user_already_confirmed(fake):
     assert out["ok"] is False
     assert out["user_named"] == "Rollout Plan"
     assert "用户点名的是「Rollout Plan」" in out["detail"]
+
+
+@pytest.mark.asyncio
+async def test_naming_both_falls_back_to_asking(fake):
+    """With both titles in the user's text the user has named the documents, so the
+    rail has nothing to refuse and the call proceeds.
+    """
+    tk = CloudDocToolkit(
+        fake,
+        watched_docs=lambda: [DOC, OTHER],
+        user_text=lambda: "compare Rollout Plan against Q3 Launch Note",
+    )
+
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "x"}])
+    # Both documents named by the user: no ambiguity left, so the call proceeds.
+    assert out["ok"] is True, out
+
+
+@pytest.mark.asyncio
+async def test_a_missing_title_still_refuses_an_ambiguous_write(fake):
+    """Same trap on the rail side: an empty title must not satisfy the check."""
+    async def no_title(doc_ref):
+        raise ProviderError("forbidden", "no title")
+
+    fake.title = no_title
+    tk = CloudDocToolkit(
+        fake, watched_docs=lambda: [DOC, OTHER], user_text=lambda: "改一下那个文档"
+    )
+
+    out = await tk.batch_edit(doc_id=DOC, edits=[{"old_string": "hello", "new_string": "x"}])
+    assert out["ok"] is False
+    assert out["reason"] == "ambiguous_document"
 
 
 @pytest.mark.asyncio
@@ -703,6 +827,108 @@ async def test_a_single_edit_still_lands_without_atomic_batches():
     assert prov.edits
 
 
+def test_no_tier_can_hand_an_unattended_turn_a_revert():
+    """Reverting is authorised from the principal's attended surfaces only. A comment
+    that talked an unattended turn into undoing the last batch would erase someone's
+    legitimate edit, so no tier may carry one.
+    """
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        UNATTENDED_FAMILIES,
+        unattended_allowlist_for,
+    )
+
+    for mode in list(UNATTENDED_FAMILIES) + ["", None, "bogus"]:
+        allowed = unattended_allowlist_for(mode)
+        assert not [t for t in allowed if t.startswith("clouddoc_revert")]
+        assert not [t for t in allowed if t.startswith("clouddoc_unhighlight")]
+
+
+def test_an_inverse_tool_added_to_a_family_by_mistake_is_still_stripped():
+    """The families are hand-written sets, so the rule is enforced where every caller
+    passes rather than trusted to whoever edits them next.
+    """
+    from jiuwenswarm.clouddoc.tools import toolkit as ct
+
+    original = ct.UNATTENDED_FAMILIES["apply_scoped"]
+    ct.UNATTENDED_FAMILIES["apply_scoped"] = original | {"clouddoc_revert_batch"}
+    try:
+        assert "clouddoc_revert_batch" not in ct.unattended_allowlist_for("apply_scoped")
+    finally:
+        ct.UNATTENDED_FAMILIES["apply_scoped"] = original
+
+
+def test_an_unknown_mode_gets_no_tools_at_all():
+    """A mode nobody recognises must not widen anything -- and with the tier ladder
+    retired, "least authority" is the empty set, not a narrower family.
+
+    Read, list and reply are not a safe fallback either: the agent holds them without
+    any mandate, so granting them would authorise an unattended turn on the document.
+    """
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        UNATTENDED_FAMILIES,
+        unattended_allowlist_for,
+    )
+
+    assert set(UNATTENDED_FAMILIES) == {"apply_scoped"}
+    for mode in ("", None, "bogus", "APPLY_SCOPED", "reply_only"):
+        assert unattended_allowlist_for(mode) == frozenset(), mode
+
+
+@pytest.mark.asyncio
+async def test_a_merged_scope_is_refused_when_the_rail_cannot_run(monkeypatch):
+    """Losing the rail costs precision on a single-comment scope, which a present
+    person can judge. A multi-comment scope is different: the code that decides whether
+    those comments overlap is the same import, and letting it through unchecked is the
+    widening IC-4 exists to stop -- two comments at opposite ends would become one
+    range covering the document.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_rail(name, *a, **kw):
+        if name.endswith("range_rail") or ".range_rail" in name:
+            raise ImportError("gateway package absent")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_rail)
+
+    prov = _TwoCommentProvider()
+    tk = CloudDocToolkit(prov)
+    out = await tk.batch_edit(doc_id="doc-AAAAAAAAAA", edits=[
+        {"old_string": "这一句需要被改写。", "new_string": "改过了。",
+         "for_comment_ids": ["c1", "c2"]},
+    ])
+    assert not out["ok"]
+    assert "分别提交" in out["detail"], out
+    assert not prov.edits
+
+
+@pytest.mark.asyncio
+async def test_a_single_scope_still_goes_through_when_the_rail_cannot_run(monkeypatch):
+    """An agentserver deployed without the gateway package must not lose its write tool
+    entirely; on the chat path a person is present and the write is behind an ask.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_rail(name, *a, **kw):
+        if name.endswith("range_rail") or ".range_rail" in name:
+            raise ImportError("gateway package absent")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_rail)
+
+    prov = _TwoCommentProvider()
+    tk = CloudDocToolkit(prov)
+    out = await tk.batch_edit(doc_id="doc-AAAAAAAAAA", edits=[
+        {"old_string": "这一句需要被改写。", "new_string": "改过了。",
+         "for_comment_id": "c1"},
+    ])
+    assert out["ok"], out
+
+
 @pytest.mark.asyncio
 async def test_a_chat_write_records_who_commissioned_it():
     """A receipt names the write path (``source``) and the turn that asked for it
@@ -722,6 +948,21 @@ async def test_a_chat_write_records_who_commissioned_it():
     ])
     assert out["ok"], out
     assert seen.get("executor") == "chat"
+
+
+def _kit_mode(provider, mode, **kw):
+    kit = CloudDocToolkit(
+        provider, turn_address=lambda: "co-scribe@x.iam.gserviceaccount.com",
+        harness_mode=mode, **kw,
+    )
+    kit._read_docs.add(DOCID)
+    return kit
+
+
+def test_unknown_mode_falls_back_to_mandate_never_bare():
+    prov = _BatchProvider()
+    kit = _kit_mode(prov, "yolo")
+    assert kit._harness_mode == "mandate"
 
 
 @pytest.mark.asyncio

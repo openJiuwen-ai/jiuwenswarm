@@ -197,3 +197,14 @@ def test_concurrent_edits_lose_nothing_and_leave_no_temporary_file(tmp_path):
     text = f.read_text(encoding="utf-8")
     assert all(f"<v{i}>" in text for i in range(8)), "每一次修改都要留下"
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_workmode_tools_are_deny_listed():
+    from jiuwenswarm.clouddoc.tools.toolkit import (
+        UNATTENDED_ALLOWLIST,
+        UNATTENDED_DENYLIST,
+    )
+
+    assert "clouddoc_workmode_get" in UNATTENDED_DENYLIST
+    assert "clouddoc_workmode_edit" in UNATTENDED_DENYLIST
+    assert not (UNATTENDED_ALLOWLIST & UNATTENDED_DENYLIST)

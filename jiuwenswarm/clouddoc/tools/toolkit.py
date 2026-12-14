@@ -16,6 +16,7 @@ The tool contract:
 
 from __future__ import annotations
 
+from jiuwenswarm.clouddoc.tools.applying import ApplyingTools
 from jiuwenswarm.clouddoc.tools.base import ToolkitBase
 from jiuwenswarm.clouddoc.tools.cards import Tool
 from jiuwenswarm.clouddoc.tools.common import (
@@ -60,7 +61,7 @@ _TOOL_ORDER = (
 )
 
 
-class CloudDocToolkit(ReadingTools, EditingTools):
+class CloudDocToolkit(ReadingTools, EditingTools, ApplyingTools):
     """One instance per session, caching the provider's revision so a read can be
     chained into an edit.
 
@@ -74,6 +75,7 @@ class CloudDocToolkit(ReadingTools, EditingTools):
         tools = [
             *self._reading_tools(),
             *self._editing_tools(),
+            *self._applying_tools(),
         ]
         rank = {name: i for i, name in enumerate(_TOOL_ORDER)}
         return sorted(tools, key=lambda tool: rank[tool.card.name])
