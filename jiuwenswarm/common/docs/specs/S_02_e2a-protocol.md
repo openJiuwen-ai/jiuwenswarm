@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / e2a-protocol |
 | 关联模块 | jiuwenswarm/common/e2a/（含 acp/ 子目录，11 文件） |
-| 最近一次修订日期 | 2026-10-13 |
+| 最近一次修订日期 | 2026-12-14 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -51,8 +51,12 @@ Message）与内部 `AgentRequest` / `AgentResponse` 之间的双向转换、wir
   agentserver 的实际行为验证。
 - **N9 messageId 会话内稳定**：`AcpSessionUpdateState` 保证同一逻辑消息（assistant /
   thought）跨帧 messageId 不变；增量去重 + 前缀延伸判定在 `build_acp_final_text_update`。
-- **N10 HITL 特判**：`e2a_response_from_agent_chunk` 的 5 条分派规则中，HITL（人机交互
-  中断）特判为 `is_final=False` + `in_progress`——**不视为终态**，等用户作答后续流。
+- **N10 非终态特判**：`e2a_response_from_agent_chunk` 的 6 条分派规则中，两类终止帧
+  特判为 `is_final=False` + `in_progress`——**不视为 invocation 终态**：HITL 暂停
+  （`awaiting_user_input`，等用户作答后续流）；ACK-only 受理（payload 带
+  `ack_only=true`，输入已受理、输出租约在另一条流手里）按 `e2a.chunk` +
+  `chat.invocation_ack` 下发，仅灰度开关 `JIUWENSWARM_ACK_TERMINAL_EVENT="1"`
+  时生效——开关默认关，落通用完成兜底（历史行为），全量后删除旧兜底。
 - **N11 e2a 零 openjiuwen 依赖**：e2a 子包不 import openjiuwen / openjiuwen_runtime
   （纯标准库 + pydantic），保证信封模型可被任意边缘（含独立部署的协议网关）复用。
   `adapters.build_acp_tool_response_message` 对 `Message` 的依赖用惰性 import 规避。
@@ -66,7 +70,7 @@ Message）与内部 `AgentRequest` / `AgentResponse` 之间的双向转换、wir
 | `constants.py` | `E2A_SOURCE_PROTOCOL_*`、`E2A_RESPONSE_STATUS_*`、14 个 `E2A_RESPONSE_KIND_*`、`ACP_CLIENT_TO_AGENT_METHODS`（13）、`ACP_AGENT_TO_CLIENT_METHODS`（10）、`ACP_SESSION_UPDATE_KINDS`（12）、`FILE_TRANSFER_*` | 全部词法表的唯一定义点，e2a 内其它模块不得复写字面量 |
 | `models.py` | `E2AEnvelope`（request_id / params / method / is_stream / agent_ref V2 透传）、`E2AResponse`（response_kind / status / sequence / is_final / projections）、`E2AProvenance`（source_protocol / converter / converted_at / details）、`IdentityOrigin`（SYSTEM/USER/AGENT/SERVICE；请求默认 USER、响应默认 AGENT）、`merge_params_to_acp_prompt` | dataclass；from_dict 见 N7 |
 | `adapters.py` | `envelope_from_acp_jsonrpc` / `envelope_from_a2a_send_message` / `envelope_to_acp_jsonrpc_call` / `e2a_response_to_acp_jsonrpc_response`（不适用返回 None；错误码兜底 -32603）/ `e2a_response_to_a2a_stream_payload` / `build_acp_tool_response_message` | 外协议边缘的双向适配层 |
-| `gateway_normalize.py` | `message_to_e2a_or_fallback`（N2 正门）、`e2a_from_agent_fields`（网关自发请求）、`e2a_response_from_agent_chunk`（5 条分派规则）、`e2a_response_to_agent_chunk`（逆向，含 cron / long_horizon / acp.output_request / plan.approval_required 映射） | `MAX_LEGACY_AGENT_REQUEST_JSON_BYTES = 512_000`：legacy blob 的尺寸上限 |
+| `gateway_normalize.py` | `message_to_e2a_or_fallback`（N2 正门）、`e2a_from_agent_fields`（网关自发请求）、`e2a_response_from_agent_chunk`（6 条分派规则，含 N10 的 paused / ack_only 非终态特判）、`e2a_response_to_agent_chunk`（逆向，含 cron / long_horizon / acp.output_request / plan.approval_required 映射）、`ack_nonterminal_event_enabled`（灰度开关 `JIUWENSWARM_ACK_TERMINAL_EVENT`） | `MAX_LEGACY_AGENT_REQUEST_JSON_BYTES = 512_000`：legacy blob 的尺寸上限 |
 | `wire_codec.py` | `is_e2a_response_wire_dict`、`parse_agent_server_wire_unary` / `parse_agent_server_wire_chunk`、`encode_agent_response_for_wire`、`_json_safe` | N3 / N4 |
 | `agent_compat.py` | `e2a_to_agent_request` | web 方向走 `web_routing_identity` + `apply_routing_metadata`（[[S_13]]）；非法 ReqMethod 抛 ValueError |
 | `acp/protocol.py` | `build_acp_initialize_result` / `build_acp_session_new_result` / `build_acp_session_list_result` / `build_acp_prompt_result` | N8 |
@@ -97,6 +101,9 @@ Message）与内部 `AgentRequest` / `AgentResponse` 之间的双向转换、wir
   分派规则逐个确认。
 - 改 ACP session update 生成 → `tests/unit_tests/e2a/test_acp_session_updates.py` +
   messageId 稳定性（N9）+ 前端增量渲染兼容。
+- 动 `e2a_response_from_agent_chunk` 分派 → 6 条规则逐个回归（终态完成 / chat.error /
+  paused / ack_only / 通用兜底 / 非完成 chunk），ack_only 分支须验证灰度开关两态
+  （`tests/unit_tests/e2a/test_gateway_normalize.py`）。
 - 新增外协议接入 → 先走 N2 正门评估，禁止绕过 `message_to_e2a_or_fallback` 自拼信封。
 - 动 wire 格式 → 三层兜底（N3）各层回归 + 双进程（gateway/server）版本错位场景测试。
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 from jiuwenswarm.common.e2a.constants import (
@@ -41,6 +42,14 @@ E2A_INTERNAL_CONTEXT_KEY = "_jiuwenswarm"
 E2A_FALLBACK_FAILED_KEY = "normalize_failed"
 E2A_LEGACY_AGENT_REQUEST_KEY = "legacy_agent_request"
 MAX_LEGACY_AGENT_REQUEST_JSON_BYTES = 512_000
+
+# 灰度开关：置 "1" 时 ACK-only 收尾帧按非终态 custom 事件下发；默认关，
+# 走通用完成兜底（历史行为）。灰度全量后删除旧兜底路径。
+ACK_NONTERMINAL_EVENT_ENV = "JIUWENSWARM_ACK_TERMINAL_EVENT"
+
+
+def ack_nonterminal_event_enabled() -> bool:
+    return os.getenv(ACK_NONTERMINAL_EVENT_ENV, "").strip() == "1"
 
 
 def message_to_legacy_agent_dict(msg: "Message") -> dict[str, Any]:
@@ -410,6 +419,38 @@ def e2a_response_from_agent_chunk(
                 "delta": pl,
                 "event_type": "chat.invocation_paused",
                 "awaiting_user_input": True,
+            },
+            channel=chunk.channel_id or None,
+            identity_origin=IdentityOrigin.AGENT,
+            is_stream=is_stream,
+            agent_ref=_chunk_agent_ref,
+            metadata=_chunk_metadata,
+        )
+
+    # ACK-only 派发：输入已受理、输出租约在另一条流手里——不得声明 invocation
+    # 终态。与 awaiting_user_input 暂停分支同构：is_final=False + e2a.chunk，
+    # 平台/前端按非终态处理（灰度开关关闭时仍走下方通用完成兜底）。
+    if (
+        chunk.is_complete
+        and ack_nonterminal_event_enabled()
+        and isinstance(pl, dict)
+        and pl.get("ack_only") is True
+    ):
+        return E2AResponse(
+            protocol_version=E2A_PROTOCOL_VERSION,
+            response_id=response_id,
+            request_id=chunk.request_id,
+            sequence=sequence,
+            is_final=False,
+            status=E2A_RESPONSE_STATUS_IN_PROGRESS,
+            response_kind=E2A_RESPONSE_KIND_E2A_CHUNK,
+            timestamp=ts,
+            provenance=prov,
+            body={
+                "delta_kind": "custom",
+                "event_type": "chat.invocation_ack",
+                "ack_only": True,
+                "accepted_request_id": pl.get("accepted_request_id"),
             },
             channel=chunk.channel_id or None,
             identity_origin=IdentityOrigin.AGENT,
