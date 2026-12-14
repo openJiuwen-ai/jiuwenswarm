@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jiuwenswarm.server.worker import capabilities, runtime_backend, runtime_bootstrap, telemetry
 from jiuwenswarm.server.worker.runtime_host import WorkerRuntime
 from jiuwenswarm.server.worker.signals import RuntimeSignalSink
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
 logger = logging.getLogger(__name__)
 _STARTUP_FAILURE_CLEANUP_TIMEOUT = 5.0
@@ -268,25 +271,31 @@ async def _start_worker_runtime(
     await capabilities.start_optional_preparation(runtime, signals, measurements)
     _start_profile_prewarm(runtime)
     measurements.stage("runtime_host_installed")
-    from jiuwenswarm.server.agent_http_server import start_http_if_enabled
-    from jiuwenswarm.server.startup_switches import http_mtls_required
+    from jiuwenswarm.enterprise.edition import is_enterprise
+    if is_enterprise():
+        runtime.spawn(_forward_team_pushes(server), name="team-http-push")
 
-    mtls_required = http_mtls_required()
-    try:
-        app_services = getattr(server, "app_services", None)
-        if app_services is not None:
-            await start_http_if_enabled(app_services)
-        elif mtls_required:
-            raise RuntimeError("AgentServer mTLS requires HTTP application services")
-    except Exception as exc:  # noqa: BLE001
-        if mtls_required:
-            raise
-        logger.warning("[AgentHTTPServer] start failed: %s", exc)
     from jiuwenswarm.agents.swarm.group_org_recovery import recovery_loop
 
     runtime.spawn(recovery_loop(runtime.stop_event), name="group-organization-recovery")
     log_startup_stage("ready")
     return runtime
+
+
+async def _forward_team_pushes(server: WorkerExecutionHost) -> None:
+    """Relay Worker-local team broadcasts to Front's HTTP subscribers over IPC."""
+    from jiuwenswarm.enterprise.team.push_fanout import attach, detach
+
+    queue = attach()
+    try:
+        while True:
+            frame = await queue.get()
+            try:
+                await server.send_push_wire(frame)
+            except Exception:
+                logger.exception("[Worker] team push delivery failed")
+    finally:
+        detach(queue)
 
 
 def _start_profile_prewarm(runtime: WorkerRuntime) -> None:

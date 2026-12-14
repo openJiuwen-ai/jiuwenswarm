@@ -17,6 +17,10 @@ import argparse
 import asyncio
 import os
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.front.server import AgentServerFront
 
 
 # Include entry-module import/configuration work in later startup phase logs.
@@ -218,6 +222,22 @@ def _start_team_store_before_traffic() -> None:
     if not use_shared_team_store():
         return
     get_team_store_actor()
+
+
+async def _start_front_http(front: AgentServerFront, *, websocket_ready: bool) -> None:
+    """Allow optional HTTP failure only when Front already serves WebSocket."""
+    from jiuwenswarm.server.agent_http_server import start_http_if_enabled
+
+    try:
+        started = await start_http_if_enabled(front.router)
+    except Exception:
+        # Enforced mTLS disables WebSocket, so HTTP is mandatory in that mode.
+        if not websocket_ready:
+            raise
+        logger.warning("[AgentHTTPServer] start failed, continuing with WebSocket", exc_info=True)
+        return
+    if started and not websocket_ready:
+        front.activate_control()
 
 
 async def _run(host: str, port: int) -> None:
@@ -458,7 +478,8 @@ async def _run(host: str, port: int) -> None:
                     front.readiness.snapshot().get("control_ready"),
                 )
             else:
-                logger.info("[AgentServer] WebSocket disabled; transport will not listen")
+                logger.info("[AgentServer] WebSocket disabled")
+            await _start_front_http(front, websocket_ready=websocket_enabled)
         except BaseException:
             # Front never served traffic; abandon the attached backend so the
             # process exits without an orphaned Worker. Cleanup failure must not
