@@ -29,6 +29,7 @@ dependencies = [
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@908fe95eef6d43fcc702bb6ecada1845abfef01f#subdirectory=e2a-python-sdk",
     # Gateway 传输层已拆分为独立仓 agent-gateway
     "agent-gateway @ git+https://gitcode.com/openJiuwen/agent-gateway.git@2fe2096d0fc1311450c34900b33f050e8ca211a3",
+    "pathspec==1.1.1",
     "pgvector>=0.4.2,<0.5",
     "portalocker>=3.2.0,<4",
     "prompt-toolkit>=3.0,<4.0",
@@ -92,6 +93,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+lh = []  # Keep existing workswarm[lh] and --extra lh installs compatible.
 # HarmonyOS-compatible reduced dependencies;
 # excludes packages with C extensions or system deps unavailable on HarmonyOS.
 # Usage: pip install workswarm --no-deps, then install each dep in this group manually,
@@ -169,6 +171,7 @@ test = [
 ]
 
 [project.scripts]
+pact = "jiuwenswarm.pact_core.cli:main"
 jiuwenswarm = "jiuwenswarm.channels.cli.main:main"
 jiuwenswarm-process = "jiuwenswarm.channels.process_cli.main:main"
 jiuwenswarm-app = "jiuwenswarm.app:main"
@@ -199,6 +202,10 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "*" = ["LICENSE"]
+"jiuwenswarm.lh" = ["SOURCE.json", "requirements.txt", "wheels/*.whl"]
+"jiuwenswarm.pact_core.adapters" = ["profiles/*.yaml"]
+"jiuwenswarm.pact_core.runtime" = ["dashboard_assets/*"]
+"jiuwenswarm.long_horizon" = ["requirements.lock"]
 jiuwenswarm = [
     "channels/process_cli/protocol/schema.json",
     "agents/harness/common/auto_harness/issue_fix/code_rule.txt",

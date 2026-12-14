@@ -1,0 +1,625 @@
+{
+  "schema": "jiuwenswarm/lh-suite-source/v1",
+  "repository": "https://github.com/SELab-Leibniz/long-horizon-controller",
+  "revision": "193a46487966b6a1c0ef52f86c7b24dca2d7bbe9",
+  "previous_revision": "bdf12e3db614becd77084a978f54368eb3e2c77c",
+  "pact_core": {
+    "version": "0.2.0.dev0+bytes1.deadline1.turns1.checklifecycle1",
+    "wheel": "vendor/pact_core-0.2.0.dev0+bytes1.deadline1.turns1.checklifecycle1-py3-none-any.whl",
+    "sha256": "190ea348e1897c76159a65dd6e604cfb1e63a9fca5dd0776c092420b5675611f",
+    "source_directory": "jiuwenswarm/pact_core",
+    "source_files": {
+      "__init__.py": "01f040d0babb1313ef5cc94eed54fc3f2c900ec470e09682ee8bbe6b32d69d29",
+      "__main__.py": "13a1a5b340cdcfc1902b62be90e508c7c71886000d5bf087e7854aadf09fb35e",
+      "_campaign_cli.py": "0e5a87a5041921cc714689931139fcc986b9e64ac3cda1efca585eac03c71fe1",
+      "_execution_artifacts.py": "ea029646b13fe6dfafdb0ecb74648e81e9df1e551df0d2e0e16f4eff6feda022",
+      "_execution_finalization.py": "ba0575d3d404e069206f5ad668de247e100f7ce0e96e3eb06c853debabe04f06",
+      "_execution_operations.py": "aab6a234d921366e13ff18405944765519b4a0e28407748e5294023b35b6aa4c",
+      "_execution_round.py": "25d45da7ea2c5479e1ad62ef5d2b61cfb5e45b548c8eb1a2a5bcb674959a46a1",
+      "_role_output.py": "4521d3c4c2d4c5751ae715703ec86de8cebf9765c78e76f9617a0ac5f5ccd687",
+      "_runtime_serialization.py": "72db91e5685d7d5f723e87b212aa868e87d5de67399470e855c3f311320b6f8d",
+      "_work_execution.py": "a1e4b0063fc7dea0d7107b4a2f81839821ec441f4b19bba66669e8c31452effd",
+      "_work_execution_support.py": "b77c33d00298b6294c28f9549b02e9bfb1d93b57e9cedd68b6fb83bf194349d7",
+      "adapters/__init__.py": "e7d884f2b1794bb85cf6251744195de840d592df720fcb085f08fed96fb97d9d",
+      "adapters/_opencode_environment.py": "1f6ef8364f970951dbe9e5ec9129b0d28712e17142a53e09e807be42833bc2c4",
+      "adapters/_opencode_events.py": "adf8aa2d992630f0c87a036836adb101ef921402497f58c473ecef13312f72fe",
+      "adapters/_opencode_process.py": "1d8544f6363160ce3019b3e3ddfae58d7da6c86607938b8a940886d33806efa7",
+      "adapters/_opencode_result.py": "79c21e6b9ceb0c509cec4a949068fb26ce1466fbd4bf6453a32773db5c2c394e",
+      "adapters/base.py": "6109ab846c7e9a4fdcd003b47350ab34c8dcc203c289a9b361d02668c47743b7",
+      "adapters/chrys.py": "b2c73595bc56ac9fdb6746192e27b589fc79e7066583c22a8b39ecd057560a34",
+      "adapters/fake.py": "7ca3d69774afb6f5d4b1ae35bafd4eb94786e802f4ee634b6bf673268ae885ee",
+      "adapters/opencode.py": "506b37ee2762dadbee4f467244be1be40a2f7c8459d6b6ccfa290eb71646efc6",
+      "adapters/profiles/PactCoreReviewer.yaml": "ad4bd1371a7618adc839161d6cac373b28027041a2c5247de0b5ac42e040395e",
+      "adapters/profiles/PactCoreWorker.yaml": "8ade7db0fe085acbb516ca149bbf0e8cae4db412c6ed4b86b8719859928fbefe",
+      "artifacts.py": "67077e23a8a1c1d5a3fe7404c6785a8c8ee6e20a764115e62115df75ce1503c0",
+      "benchmark/__init__.py": "b36824da9955f4c4ec5b847480b84e031286fb9c03d7e4e972400f1e7f3cd4af",
+      "benchmark/bridge.py": "7371bc4b4d9a7dd668e48d9fbf095652250786f1f1957f21c9037e40546447f4",
+      "benchmark/budget.py": "9e9feae0326028a65ab0fb2061cbd5cba481cad1a1299f6c2d4d66e15db1d212",
+      "benchmark/cli.py": "ad7e87ce8e0b28f90823a0b33c9ed8fe153a70b53ad170ac7c00f17c3df74b81",
+      "benchmark/driver.py": "6c1abe863182573bffc2ebed64c95ce19225593023b055cf632c04b79af99c51",
+      "benchmark/failures.py": "a2bbb4c64e60275dafa3839b28ff2e18c891aab6e2a406d958314c9454a8861e",
+      "benchmark/review_progress.py": "922be5e1b239e9f378d149a986b5c4969e04283ae1b18078f56904d73f95c460",
+      "benchmark/types.py": "e0553de276cd19f8af20a4c73dd8dd92ee15002bd747737e08a8be52f76368d9",
+      "checkpoint.py": "ebeddd7c6f3be4d375bb7a46de961022edc5f0ed2fd9fee269c18846e09d8283",
+      "cli.py": "174dbedba78c1dfc4cbcdd7f48387e4530097c89565b683b2c0fe1976f684bf5",
+      "config.py": "bf1acaf6d483680c65e9dd7df47c3a1ad9a733cd9e94a9bb8a5fbbe602eae257",
+      "controller.py": "3fae4741c1403e1507c218174cffb2467ea7b44746ec9531363dbfc32e8ef060",
+      "gate.py": "cd3707212c6ce92c16dfd8a6d9bf8cd9d8288db3f0087ffd041e87449b073b66",
+      "goal_tracker.py": "94b512617439f0e412544ebeb326556c1fcbb3db54f713419761c2fb67ef97d6",
+      "kernel.py": "c4809d80a64e4153203ca84093bfe92b84e8435aebc3b60470d39d6f69857ef9",
+      "prompts.py": "dd2af84c16a64123a543db576b72aa1d2c9349fab2577f222fe473331a7bf7ab",
+      "review_decision.py": "ed02017b383157ff80b37cc39d0d12ed211b9c0edbab2a375ee82d035e529dc5",
+      "runtime/__init__.py": "8ea4f9e8f8ce3e44d561af436b12b06950b47566715e3bceae0269ac2f308609",
+      "runtime/boundary.py": "2255d9a7273188da3e42770ab502f6fdb9623b8f1229701fd1d8a42fe3c55f5c",
+      "runtime/check_runner.py": "078b75539328fb9018b6334f3d6e522011eb66297436b383b59a27d7f6fb776a",
+      "runtime/checks.py": "e8c1b78a116f87a4cc89323ef185f68fd066311ae77059ce8234d6d42157d7c9",
+      "runtime/configuration.py": "b3a6c7d4f8f336225f368e23cfeaf8f152bb9bc2616cdef603f516a9150a4e55",
+      "runtime/control_plane.py": "0008c7cbfdd541d6c81688b767757039254ca54a7b339fc093c043fdeae95e68",
+      "runtime/dashboard.py": "4cbf59db71d92c9a27db9b07bba8900d53163ef20db96811f9107c50839d8606",
+      "runtime/dashboard_assets/app.js": "a3dc2d4de42d75b2489b406a07aa553e578a8a7feb7c5290b2fe5afc5afe0ee3",
+      "runtime/dashboard_assets/index.html": "7632d34ee4be937ed7c72aef3e7d051549833fbdc4317dd04f339909ed767bfb",
+      "runtime/dashboard_assets/style.css": "37fa7fb4dd5373b2880d0b6491a4e4492c7e26dd88d3a8719a8178b765bb4453",
+      "runtime/driver.py": "fd35ed78dad3bdd8da5c4dfaead340f3b9407973952daa1b68b05563d49d5673",
+      "runtime/export.py": "6d54300cc45ef629948ac003124561566742dce12b92e72cf60d7d7b64e06197",
+      "runtime/handoff.py": "a87e0725e243e73b026005462d4a15d868642e9d2a290074b4a296a79e8420c8",
+      "runtime/planning.py": "fff90eab403608b91fed2096a3a0398a6d93c86f3fd01662b03d5a655432a57d",
+      "runtime/projection.py": "ced3df6552ac6861b57763fcf66c417611a708814dab61e54692fca98069cb12",
+      "runtime/recovery.py": "4dada06698fa996187af7c2ec1b41e2c85b7139268e9c9fd67265921fd61671d",
+      "runtime/requests.py": "498ccccfaa51aa3bc94142f187a663dfb0a2dd5c035e1e5ceaefe6cf21e7b806",
+      "runtime/schemas.py": "dea8d9bae056540ca489f1b38ee90add575f35e3ecaed6f85f88b9843406e2fc",
+      "runtime/store.py": "3e86fa05804ec34708670e0934b9b27556806fd3e008102f20b676b4fa5438a5",
+      "runtime/text_plan.py": "7f70e639923c039e346986f111aec330a448475760a8b5525ee7d8eaf0b20594",
+      "runtime/types.py": "1808cd3ab92354ac5f2beb114a99b8d5dd23de114170a80ab587d25889bb6693",
+      "schemas.py": "a21794c29932ce663abb0b96ee7d03f0d8d35bc6e08dd179dc207713a4f978d3",
+      "verification.py": "4663ecf733b835a85fb571157bf39729a0d2e42cc552b4ddd6da7c1e941c9239"
+    }
+  },
+  "adaptations": [
+    "Relocate shared modules to jiuwenswarm.lh while preserving serialized long_horizon keys.",
+    "Keep the existing Jiuwen-only --lh and --run-json CLI; expose new suite budget/review options.",
+    "Omit Chrys/ACP, SDK external drivers, benchmark launchers and C7 code. Include candidate archive, check receipt and delivery helpers used by the controller.",
+    "Extract source_files, _safe_path and copy_files from terminal.py into workspace_files.py for delivery.",
+    "Keep MemGraph naming and disabled default, native transport retry rail and public-test write guard.",
+    "Tests use explicit asyncio markers, embedded package/fixture paths and fake-native startup for protocol controls.",
+    "Admit the native template's documented browser credential variable names and bind their resolved environment to session continuation.",
+    "Embed the modern WorkRuntime source under jiuwenswarm.pact_core for both suite and benchmark. Internal imports use the package namespace. Keep upstream schema identifiers and resource bytes. Retire the standalone Campaign command and its dedicated adapter.",
+    "On explicit native suite resume, derive the advisory regression handoff from the same Work's current verified candidate; deliver it through the native Worker admission. Persistent SDK session rotation and its cross-Work event ledger stay upstream.",
+    "Use consecutive, Work-bound stall counters for implementation, clarification and review. Keep lifetime usage and the original admission deadline across resumes.",
+    "Adapt the upstream accepted-file check to native run-JSON patch publication. Compare the caller's Git-visible files and modes with the sealed Core tree; use the caller workspace without a solver session or a new commit.",
+    "Add one typed public-evidence supplement per criterion phase inside the native model; it reuses the original investigation/synthesis sessions, stage receipt, deadline and admission, and never expands the frozen discovered candidate set. A failed optional turn remains failed-attempt audit data with its usage, while completed-turn provenance stays strict.",
+    "Project bounded public-review diagnostics (original 1-based criterion index, phase, stop class, completion counts and supplement metrics) into lh.finished; legacy outcome keys and direct --lh stdout stay unchanged. A global timeout clears inherited lane attribution before stamping unknown.",
+    "Deliberate local adaptation of the bundled pact_core/benchmark/budget.py from the original `pact-core==0.2.0.dev0+bytes1.deadline1.turns1.checklifecycle1` wheel (named in pact_core.wheel and pinned by pact_core.sha256): the optional public-evidence supplement projects a bounded sequence (its investigation/synthesis plus the criterion's already-known mandatory independent review calls) under the durable ledger lock, and keeps review/candidate capacity for later calls. The source_files digest is the shipped local content; the pact_core.sha256 wheel digest remains the original upstream artifact 190ea348e1897c76159a65dd6e604cfb1e63a9fca5dd0776c092420b5675611f and does not validate adapted installed bytes. The original upstream budget.py digest was b635b2c41b14cd2ec5760905aef43a55ed84e3cbdcf9b5dc972456795513fd76.",
+    "With a finite or opaque shared role-call limit, the native public-review group skips optional public-evidence supplements while another original criterion is unfinished. A fresh per-call validated completion set gates both generation and review before any consumption marker or call; scoped guards are restored per group, and the direct multi-criterion path applies the same pending check. Explicitly uncapped, single/last-criterion and no-admission calls keep the existing optional opportunity, and mandatory repairs and both independent reviews are unchanged."
+  ],
+  "companion_wheels": {
+    "pathspec": {
+      "bundled_wheel": "jiuwenswarm/lh/wheels/pathspec-1.1.1-py3-none-any.whl",
+      "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189",
+      "source": "https://pypi.org/project/pathspec/1.1.1/"
+    }
+  },
+  "files": {
+    "jiuwenswarm/lh/__init__.py": {
+      "sha256": "faa37a7a5bbf006640a2da0072ae79c08becfe8df941a5dac0d92152f3d4d28c",
+      "source": "src/long_horizon/__init__.py",
+      "source_sha256": "72ebb03ed308a768425b65b4841bf09e879cb3b799beccba7800c52c19e18395"
+    },
+    "jiuwenswarm/lh/__main__.py": {
+      "sha256": "d71acfa3b85b83b07192cd4164a96c849d6311e092726554d4a0aefaffa55bf7",
+      "source": "src/long_horizon/__main__.py",
+      "source_sha256": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d"
+    },
+    "jiuwenswarm/lh/acceptance_timing.py": {
+      "sha256": "627659a60fe1d271b5d84b2d7c8cae0482738ee4d1e101572d18ee3f70e1b1a3",
+      "source": "src/long_horizon/acceptance_timing.py",
+      "source_sha256": "632336d0e22f8f0a86952eb7815c4582293cbb80cc52c0fca7be78d004dc838c"
+    },
+    "jiuwenswarm/lh/bindings.py": {
+      "sha256": "5ec4cd992fc8cb6dafcbaa6d8d7525fafee2600a1086871bd3df40459a841cfd",
+      "source": "src/long_horizon/bindings.py",
+      "source_sha256": "6994d3c5d35f53aef1c429941238883725ad555be10d6ff385a41c2e10bdb83e"
+    },
+    "jiuwenswarm/lh/budget_boundary.py": {
+      "sha256": "2538c5e014f5258606f3348f34bd076d5377b436e6dd223d00360dd61da3bc3c",
+      "source": "src/long_horizon/budget_boundary.py",
+      "source_sha256": "02d657c68f3a99f59fac8a6944f20d357135d667c647338124466bd32ea4883b"
+    },
+    "jiuwenswarm/lh/budget_origin.py": {
+      "sha256": "4f5a117c18ab2915c4a7a5de25c1d68a840f27d1f92399097a1f10de21e57950",
+      "source": "src/long_horizon/budget_origin.py",
+      "source_sha256": "173202718dd0d0b9e33cb65a487382d9f818ed4ff50166ecb1971bdf1eba8838"
+    },
+    "jiuwenswarm/lh/candidate_gate.py": {
+      "sha256": "4e44801a49d7d2b31923da5414d9c5bc9d94463fcf323091daa6b38fb58ea40b",
+      "source": "src/long_horizon/candidate_gate.py",
+      "source_sha256": "43f15404da5f085d695522b8d6fa0e61088de726eb55f815d05cd540c0a58b8f"
+    },
+    "jiuwenswarm/lh/capacity.py": {
+      "sha256": "fc6cb1a0688641b82ab6e34381444794db8369fc935dd91bf88b0c43b83b60ba",
+      "source": "src/long_horizon/capacity.py",
+      "source_sha256": "fc6cb1a0688641b82ab6e34381444794db8369fc935dd91bf88b0c43b83b60ba"
+    },
+    "jiuwenswarm/lh/check_outputs.py": {
+      "sha256": "1dd32d90e8ceeb0a5d5a0589d5444d85bc893bc627f40d6aa116f83c6f3ceed8",
+      "source": "src/long_horizon/check_outputs.py",
+      "source_sha256": "1dd32d90e8ceeb0a5d5a0589d5444d85bc893bc627f40d6aa116f83c6f3ceed8"
+    },
+    "jiuwenswarm/lh/check_prerequisites.py": {
+      "sha256": "2c04e0561de36a9c2bdcf1d7297e067ff38b79e55811969f6f3f69d8096a1691",
+      "source": "src/long_horizon/check_prerequisites.py",
+      "source_sha256": "d58ac2f833315cf8a613584862f440c6c2b5a1c3a4d4bfc1a70cbaa31e9d641a"
+    },
+    "jiuwenswarm/lh/checkpoint_guard.py": {
+      "sha256": "f44a4c732e82c8d2961d613d5782ea6ca554e22d4528653b49d94e9e68639d5e",
+      "source": "src/long_horizon/checkpoint_guard.py",
+      "source_sha256": "44677172410af83a0abf12805fd5792d931d18273bbabe2421648481a74211a6"
+    },
+    "jiuwenswarm/lh/cli.py": {
+      "sha256": "62fbb00e0df1f4046ab4302c6de6924d3987e2b99010447ada67015b6128a3e8",
+      "source": "src/long_horizon/cli.py",
+      "source_sha256": "0b14fa97f39c9537f6a0194be3c6e553f0812fbb98c5b011a1e85e9239d9300d"
+    },
+    "jiuwenswarm/lh/confirmed_behavior.py": {
+      "sha256": "97a9867e6417fc9b163ed9f12d0729a681e875a2b4c4e2dfb43c2867ff9c3bb5",
+      "source": "src/long_horizon/confirmed_behavior.py",
+      "source_sha256": "97a9867e6417fc9b163ed9f12d0729a681e875a2b4c4e2dfb43c2867ff9c3bb5"
+    },
+    "jiuwenswarm/lh/control_policy.py": {
+      "sha256": "3adbb5ada0d487a861e9b073903d73e1ddda98f35c27b635b542aa7d4e586de3",
+      "source": "src/long_horizon/control_policy.py",
+      "source_sha256": "a2ada25efb4c34b53ce977cf30500ae8671e5bd2d6a07e20ea10a2bc94a74484"
+    },
+    "jiuwenswarm/lh/controller.py": {
+      "sha256": "f065aad05238837a1f5e1e75dfce4b30026950380792bcc59898954c9d4f6701",
+      "source": "src/long_horizon/controller.py",
+      "source_sha256": "a2a623bbcc31fb6a9b36bf245bc7bee34d4ea6a2033c15a96786ef62082a3471"
+    },
+    "jiuwenswarm/lh/coverage_counterexample.py": {
+      "sha256": "d0e0ae93feac2f73c998fd7aced799268547d0762b279e30971f1308a809aee9"
+    },
+    "jiuwenswarm/lh/dependency_environment.py": {
+      "sha256": "336b1c75578e919bccec2446ef684ec9aa1ce8f6695e9e55271445ddccf2d8ba"
+    },
+    "jiuwenswarm/lh/early_acceptance_audit.py": {
+      "sha256": "03d4a1d7c70d6883f23cc7bc49b7f5cd333a09efe7eca703051ffdc05ac9b95e",
+      "source": "src/long_horizon/early_acceptance_audit.py",
+      "source_sha256": "03d4a1d7c70d6883f23cc7bc49b7f5cd333a09efe7eca703051ffdc05ac9b95e"
+    },
+    "jiuwenswarm/lh/evidence.py": {
+      "sha256": "e97241055212f603198ae4e8084385f6400edd99dd3bb99c9e4290bcef175071",
+      "source": "src/long_horizon/evidence.py",
+      "source_sha256": "957cd0fe1db81fcafd3b86fe5de0d17a30dc1c4ef973fe768efe011a69ed8889"
+    },
+    "jiuwenswarm/lh/file_artifacts.py": {
+      "sha256": "de1bbf873797891805ddf70caa768409c84de78180676c6612b7531856005836",
+      "source": "src/long_horizon/file_artifacts.py",
+      "source_sha256": "af1863a662a8254bb5165dd7178a23b6151386563fca17b3f555b706c509d6d9"
+    },
+    "jiuwenswarm/lh/generalization_check.py": {
+      "sha256": "c0a6448a117e7592eb7e5331a0b377ab93cfe74494f81370f32857084d44b77f",
+      "source": "src/long_horizon/generalization_check.py",
+      "source_sha256": "c36812f16f00bbdc6114e21433d94fc9e694b7cd6209a407ca85364d925da1cd"
+    },
+    "jiuwenswarm/lh/harbor_unified/__init__.py": {
+      "sha256": "a1d1af6582764420fcf3a903b2f2497be8479a7db03eea48a1d52601b56a306d",
+      "source": "src/long_horizon/harbor_unified/__init__.py",
+      "source_sha256": "c9f9002d40793107e8832eda152eb70f9e7ace418a3c0cc5518a9972a47bf652"
+    },
+    "jiuwenswarm/lh/harbor_unified/candidate_artifacts.py": {
+      "sha256": "9b49d6a818136d7c82ca70c7ef5ff21bfcadb00dcd540d863f92efa1541c284e",
+      "source": "src/long_horizon/harbor_unified/candidate_artifacts.py",
+      "source_sha256": "c14a7c00ee8b6d53a5bee725ee27c948f69690d28cccc465221bfdeef3e7222b"
+    },
+    "jiuwenswarm/lh/harbor_unified/delivery.py": {
+      "sha256": "bf301b459c97e73da979282d484aef8f0e94b33b14a54739bd92b88d90511d84",
+      "source": "src/long_horizon/harbor_unified/delivery.py",
+      "source_sha256": "08fc3e709860e532fded668db0b0c22e88a00055ab05619e7a49a4dc99c7cb10"
+    },
+    "jiuwenswarm/lh/harbor_unified/global_sequence.py": {
+      "sha256": "893325cf900fe736ebf8d8518faebe5194488fba72e7996f710ceeac0b90f656",
+      "source": "src/long_horizon/harbor_unified/global_sequence.py",
+      "source_sha256": "b62e731935cefc52566154b97f2cf4294fdf27d22e33872b7a4aa29a5495c91b"
+    },
+    "jiuwenswarm/lh/harbor_unified/public_check_outcome.py": {
+      "sha256": "afa62e37c5bb4fabea41d51e1774544eaf7559c449de66e6980fa98c12e59521",
+      "source": "src/long_horizon/harbor_unified/public_check_outcome.py",
+      "source_sha256": "afa62e37c5bb4fabea41d51e1774544eaf7559c449de66e6980fa98c12e59521"
+    },
+    "jiuwenswarm/lh/harbor_unified/safe_failure.py": {
+      "sha256": "bbf2213561826ba0ebf86606f506c89525ece0e3bcec688a89b4017999cd6f7c",
+      "source": "src/long_horizon/harbor_unified/safe_failure.py",
+      "source_sha256": "bbf2213561826ba0ebf86606f506c89525ece0e3bcec688a89b4017999cd6f7c"
+    },
+    "jiuwenswarm/lh/localization.py": {
+      "sha256": "9075d5c1ee2d4aa1a3f54579f58abb9c46ca6743c6896cd860edd41963d68a8b",
+      "source": "src/long_horizon/localization.py",
+      "source_sha256": "6121d993a5ec4090873cc744b92e51a0a6ae8ad8335719ea357f7b82cf7a5dab"
+    },
+    "jiuwenswarm/lh/memory.py": {
+      "sha256": "7a2f014a8f9d3f319d6fbd31891775edc388b37b5fdd4edd066114a3db622ca9",
+      "source": "src/long_horizon/memory.py",
+      "source_sha256": "7a2f014a8f9d3f319d6fbd31891775edc388b37b5fdd4edd066114a3db622ca9"
+    },
+    "jiuwenswarm/lh/memory_guard.py": {
+      "sha256": "11ef3308b6f1f3be60d0ed4726a155b01dea5c1ebef7d1c832af5752f702e6db",
+      "source": "src/long_horizon/memory_guard.py",
+      "source_sha256": "d941f61d678dca18494d96de72c326b60105def3a13488939cf4822e79dd3709"
+    },
+    "jiuwenswarm/lh/meridian_publication.py": {
+      "sha256": "29b583d87970a0a8bd2c95b00f1aa2a8bd967735ceba45d8ff6a5e60c9b483d3",
+      "source": "src/long_horizon/meridian_publication.py",
+      "source_sha256": "29b583d87970a0a8bd2c95b00f1aa2a8bd967735ceba45d8ff6a5e60c9b483d3"
+    },
+    "jiuwenswarm/lh/method_routing.py": {
+      "sha256": "713f58f174dc1792bb7df207b200aab91527927832123dc45a3e8bfa45f9b6b2",
+      "source": "src/long_horizon/method_routing.py",
+      "source_sha256": "6768f8e0f2db7738dad2cbbb840fc4e44c5c7aa9521e04682d6929688ed50e59"
+    },
+    "jiuwenswarm/lh/partial_review_feedback.py": {
+      "sha256": "f0fb354c6765b9b4d33fc0cc99771e6ca01f541e14f7f0f1fad0a01c0f3ddf67"
+    },
+    "jiuwenswarm/lh/planning_calls.py": {
+      "sha256": "3e0081e93095b62c907f5727fe5d7ce81fe6900cd0ff6607604a468f0cdaba2b",
+      "source": "src/long_horizon/planning_calls.py",
+      "source_sha256": "3e0081e93095b62c907f5727fe5d7ce81fe6900cd0ff6607604a468f0cdaba2b"
+    },
+    "jiuwenswarm/lh/planning_checkpoint.py": {
+      "sha256": "c50f8d067e312f7b72c50d809c4eb89fae554368a6706d968982b1b239eb5e37",
+      "source": "src/long_horizon/planning_checkpoint.py",
+      "source_sha256": "7f5560b33c9a08403ce11c6e743b45507e6d8d26e19529309b23d9cd569858dc"
+    },
+    "jiuwenswarm/lh/plugins/__init__.py": {
+      "sha256": "25772ebabb6c2203423a253f4290836bb6cd5ea81e58c96b1de4be91dd177d0c",
+      "source": "src/long_horizon/plugins/__init__.py",
+      "source_sha256": "25772ebabb6c2203423a253f4290836bb6cd5ea81e58c96b1de4be91dd177d0c"
+    },
+    "jiuwenswarm/lh/plugins/generic.py": {
+      "sha256": "0777fb230d2c751d09fd6621837dfc6f2b880c64219be68a2e21085f3ed3fb33",
+      "source": "src/long_horizon/plugins/generic.py",
+      "source_sha256": "daf99f95e4757619cd54609f68e664270ead043b2e8f86b1021c22b790285539"
+    },
+    "jiuwenswarm/lh/plugins/jiuwen.py": {
+      "sha256": "6c0cd99681c2416fb35e92b0952ba1854364b81b792c51f089ec513bfcc34add",
+      "source": "src/long_horizon/plugins/jiuwen.py",
+      "source_sha256": "9b0a78c6b9f13fbc321776286f0875303ff5cfe928000603740215c26311253d"
+    },
+    "jiuwenswarm/lh/plugins/native.py": {
+      "sha256": "23863633330f18dbb6d7965a6dc8a89b1e4fb1c39851a36606d49b4d0cd30d51",
+      "source": "src/long_horizon/plugins/native.py",
+      "source_sha256": "6f535a746d461ff3a1a2bd62cbed6e4d91a0400e750b76501bb860229c77a459"
+    },
+    "jiuwenswarm/lh/plugins/native_checkpoint.py": {
+      "sha256": "820a75c2168ff0b7849199cfac14967091634384a07b4c0c3071df0c39e56099",
+      "source": "src/long_horizon/plugins/native_checkpoint.py",
+      "source_sha256": "1c30c1f79616950e27a4e10ded46bb7a84887e869ffae65955931311322771b1"
+    },
+    "jiuwenswarm/lh/plugins/transport_recovery.py": {
+      "sha256": "14b627a42f05e8ffb998aecf06a4dcd4465cb35f9f8c552d929b7110e4b27f0f",
+      "source": "src/long_horizon/plugins/transport_recovery.py",
+      "source_sha256": "0cddd337ef00ff702a44c324d98527e896f1290efe8aefa00f4fd9af2076a2e1"
+    },
+    "jiuwenswarm/lh/ports.py": {
+      "sha256": "b5efc93149d159acfce85530505d314643ea9cfbe2f67022f3b2070a852a4e92",
+      "source": "src/long_horizon/ports.py",
+      "source_sha256": "ba88cfc0887085e7cf46652aa18f10ec599a7337343982ab556bddc4b280f5aa"
+    },
+    "jiuwenswarm/lh/process_kill_guard.py": {
+      "sha256": "37987f8dddeff3544a09d8a905fdf33f63bd4f3c2dfa2be534ac66192420694a",
+      "source": "src/long_horizon/process_kill_guard.py",
+      "source_sha256": "37987f8dddeff3544a09d8a905fdf33f63bd4f3c2dfa2be534ac66192420694a"
+    },
+    "jiuwenswarm/lh/process_termination.py": {
+      "sha256": "00e038aeadfa7d46d594adab6ebd36661b6d0fe9056e797244a4c994fcfb2eb7",
+      "source": "src/long_horizon/process_termination.py",
+      "source_sha256": "f1edc7cc871e98fd734334608e8aa808d07e52064737898c926edf9649ef297e"
+    },
+    "jiuwenswarm/lh/progress.py": {
+      "sha256": "4964f32bb991199658d7d5057a701b429fc8e1ea4098ff953f49f2a2bd244eeb",
+      "source": "src/long_horizon/progress.py",
+      "source_sha256": "5bc9f374ba4897e324e1f51c63ae379dc4237991e797a095ffb6de6bba4a7c97"
+    },
+    "jiuwenswarm/lh/public_reference.py": {
+      "sha256": "f0916d9aac791eb71ce18e53079f5da785731b55424c1c85b15a9a59ffbeb8eb",
+      "source": "src/long_horizon/public_reference.py",
+      "source_sha256": "f0916d9aac791eb71ce18e53079f5da785731b55424c1c85b15a9a59ffbeb8eb"
+    },
+    "jiuwenswarm/lh/public_reference_evidence.py": {
+      "sha256": "187499a4b9ef5e1fffeecc96d5b29f02d9ce51a5b0c0a38bfc4513f7760713a0",
+      "source": "src/long_horizon/public_reference_evidence.py",
+      "source_sha256": "187499a4b9ef5e1fffeecc96d5b29f02d9ce51a5b0c0a38bfc4513f7760713a0"
+    },
+    "jiuwenswarm/lh/public_review.py": {
+      "sha256": "336923894bb131c41ebe599f7a62546f2b1dbc3e32a092bb2f5e8670f6ce3404",
+      "source": "src/long_horizon/public_review.py",
+      "source_sha256": "175c9b7e3943fe08c8d447b3911efa67d77bee95575d13bcab6ffbc4bcd77fab"
+    },
+    "jiuwenswarm/lh/publication.py": {
+      "sha256": "7493ec3803c050e548174145a1391d205c10734ffd23e715d67617d72d9537b5",
+      "source": "src/long_horizon/external_suite.py",
+      "source_sha256": "de3f678288e4d3672fdef87b3518696fb6298a66453a94f578772d5750f7a9d3"
+    },
+    "jiuwenswarm/lh/reference_client_spec.py": {
+      "sha256": "e64831aab90e4e7fd9a1c16cecc08e8cc1c96518022c637c2f785b51cb26af97",
+      "source": "src/long_horizon/reference_client_spec.py",
+      "source_sha256": "e64831aab90e4e7fd9a1c16cecc08e8cc1c96518022c637c2f785b51cb26af97"
+    },
+    "jiuwenswarm/lh/regression_handoff.py": {
+      "sha256": "481746772a07a4234af9893f50a0cdab907215f20f6bf36610f2f463744e262b",
+      "source": "src/long_horizon/regression_handoff.py",
+      "source_sha256": "66b1bea5c7fdde643d139745083d7e3742dc929ff1a28d35f7c5a2f478a141b1"
+    },
+    "jiuwenswarm/lh/review_admissions.py": {
+      "sha256": "3272b7f6f3527cc95aade0afe45c1a759ae95b23e0e3b970f96fa82d7a99e884",
+      "source": "src/long_horizon/review_admissions.py",
+      "source_sha256": "e24666873d376832db7c48f0dff0988bbe7bd87ea582ca004663470b2fc909b1"
+    },
+    "jiuwenswarm/lh/review_governance.py": {
+      "sha256": "98b3086d02383901d2d315a827616e3ffcf35971c4ab67d7feb28694a81e03f5",
+      "source": "src/long_horizon/review_governance.py",
+      "source_sha256": "7c6f53c168ed110d6fd959274379e978ef1a3ffdf2faae268ed18fe94927c81e"
+    },
+    "jiuwenswarm/lh/review_limits.py": {
+      "sha256": "6206ccc98ee07b9edf30c6efb30f582b9fa55f6d9e9f1112a2f5d12d0e96ff26",
+      "source": "src/long_horizon/review_limits.py",
+      "source_sha256": "51f356a966acbcef606766bd06dd0dc20ba1a87f424b6158b045f642ed97c704"
+    },
+    "jiuwenswarm/lh/review_transport.py": {
+      "sha256": "dfdce05ed996f3d1369b9c712178d7389616cbfbf3527ba7a25078e50aeaa594",
+      "source": "src/long_horizon/review_transport.py",
+      "source_sha256": "7becfc10a737e0e0181d15ebcabe0cccc1cdb2a58d81eb2f4d0b00c470e1b279"
+    },
+    "jiuwenswarm/lh/reviewer_execution.py": {
+      "sha256": "d64bae86a9cee9654dbddd91e95cb5d77d80b9446a75a6b3112d377e4f3ad533",
+      "source": "src/long_horizon/reviewer_execution.py",
+      "source_sha256": "bd4ea897d0361eaafd7f39670bfc30371bd8936ca0656edc9f5428d78b40af9b"
+    },
+    "jiuwenswarm/lh/reviewer_privilege.py": {
+      "sha256": "04cad14f69cc74760a930606b8144188f8a8665403cf31f4d06769c754fce3a3",
+      "source": "src/long_horizon/reviewer_privilege.py",
+      "source_sha256": "04cad14f69cc74760a930606b8144188f8a8665403cf31f4d06769c754fce3a3"
+    },
+    "jiuwenswarm/lh/round_progress.py": {
+      "sha256": "67351d15dfb32d029b453692770ca1e764d6c4bd1faf241cbbf36135280968a5"
+    },
+    "jiuwenswarm/lh/run_json.py": {
+      "sha256": "b749946d62154e813ad64fcde802c74cc145c57984ddffde71a91a916663b941"
+    },
+    "jiuwenswarm/lh/runtime_error_diagnostics.py": {
+      "sha256": "e89811e4d3cc46356d775f6fc550e794779d8f833a1890a597c6b31c58943d79"
+    },
+    "jiuwenswarm/lh/semantic_graph.py": {
+      "sha256": "307f63c1ebc9a1e46bf8f909f8ac4a94f9bbf9906228103b2af3d289292262a0",
+      "source": "src/long_horizon/semantic_graph.py",
+      "source_sha256": "307f63c1ebc9a1e46bf8f909f8ac4a94f9bbf9906228103b2af3d289292262a0"
+    },
+    "jiuwenswarm/lh/side_calls.py": {
+      "sha256": "3e7daa0b91d1eef9c723667a5b4c8b140904fc9399390a8f2f7680d307b382f7",
+      "source": "src/long_horizon/side_calls.py",
+      "source_sha256": "f6dee9b25929ba1cf349d19e62201a23a32548d4b51908fc339a2e65aa1f5edf"
+    },
+    "jiuwenswarm/lh/snapshot_resources.py": {
+      "sha256": "b1258b7af3ab44e4dfcff3e3345dabf6b558b8c7629857ea7eb463d0dac45921",
+      "source": "src/long_horizon/snapshot_resources.py",
+      "source_sha256": "75159a820e82dd918c3c694ebe6639c425accc8854cbe2d5e17a6b8afcf4c0af"
+    },
+    "jiuwenswarm/lh/suite.py": {
+      "sha256": "4eb7a2b76316f2ca0aee4c5c9e584478dfa94f60f061689a5dd4feb5857394ec",
+      "source": "src/long_horizon/suite.py",
+      "source_sha256": "bbcc073b2a38499294d076c0153a1c05c0614b5d15e481ae10ab8de9e60d9f7b"
+    },
+    "jiuwenswarm/lh/transport_failure.py": {
+      "sha256": "f32aae3e08d97dd4068f1fd5e92377b250fcc0cdb8c3655cf15054faaab40738",
+      "source": "src/long_horizon/transport_failure.py",
+      "source_sha256": "bf78ed2ba8d38691b82371714be108b8a282fa3e2dabd246d77f1b5132825896"
+    },
+    "jiuwenswarm/lh/turn_environment.py": {
+      "sha256": "705a48c6ee7eb58323202556ca18eec961b499ff58994ef4034ed9db3113d357",
+      "source": "src/long_horizon/turn_environment.py",
+      "source_sha256": "705a48c6ee7eb58323202556ca18eec961b499ff58994ef4034ed9db3113d357"
+    },
+    "jiuwenswarm/lh/worker_evidence.py": {
+      "sha256": "630f303209d717d3dbe0b60d05c52837e96a78d1568d55b8dc4226d4636efdeb",
+      "source": "src/long_horizon/worker_evidence.py",
+      "source_sha256": "630f303209d717d3dbe0b60d05c52837e96a78d1568d55b8dc4226d4636efdeb"
+    },
+    "jiuwenswarm/lh/workspace_files.py": {
+      "sha256": "8b52b736d7ab082e8c08d18b0d6d85470385c2040c0533534546c9c09b7bfcfc"
+    },
+    "jiuwenswarm/long_horizon/__init__.py": {
+      "sha256": "a084a2164fe65d2fd474c5423e5cc94321931df9f86fd90421901234926cefb9",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/__init__.py",
+      "source_sha256": "889e83276e34f029fe44d60a19e626d9509faa70fb08ef217ac4828c1c6b3bd8"
+    },
+    "jiuwenswarm/long_horizon/__main__.py": {
+      "sha256": "caed5779dedbeff78941bbab4d6313a77e2c7ac6ed3ff29017d06c918152e835",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/__main__.py",
+      "source_sha256": "cfc5f55872dce2796673640653b4eec6a9008bac8e7bf15c63244dbfcf0aa4df"
+    },
+    "jiuwenswarm/long_horizon/benchmark_write_guard.py": {
+      "sha256": "be519488f777f948700085f17de99c5bcac51dc96e429612bda4de93e4051082"
+    },
+    "jiuwenswarm/long_horizon/checkpoints.py": {
+      "sha256": "4e3d8d7889b7f969fab26cae74c6972f94d295f1db4d05ed1cbac398d7b22c3a",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/checkpoints.py",
+      "source_sha256": "4e3d8d7889b7f969fab26cae74c6972f94d295f1db4d05ed1cbac398d7b22c3a"
+    },
+    "jiuwenswarm/long_horizon/clarification/__init__.py": {
+      "sha256": "a2027353824ca380c8f3882ae01b92ec5d81aa59cfd7a16b0bcb0de178610466",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/__init__.py",
+      "source_sha256": "a2027353824ca380c8f3882ae01b92ec5d81aa59cfd7a16b0bcb0de178610466"
+    },
+    "jiuwenswarm/long_horizon/clarification/artifacts.py": {
+      "sha256": "29b44078de381bae50660e379da7f6a11e555e4ceb141f05e5bdc41096e08835",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/artifacts.py",
+      "source_sha256": "29b44078de381bae50660e379da7f6a11e555e4ceb141f05e5bdc41096e08835"
+    },
+    "jiuwenswarm/long_horizon/clarification/budget.py": {
+      "sha256": "f709b75cab50d5dc035bf01dd350c10565c10a7f2f3122b0a9278f9e4e917306",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/budget.py",
+      "source_sha256": "f709b75cab50d5dc035bf01dd350c10565c10a7f2f3122b0a9278f9e4e917306"
+    },
+    "jiuwenswarm/long_horizon/clarification/checkpoints.py": {
+      "sha256": "9a6103a572469dd91e89b91f86a7becb525edf0e5ccae1e98a1e9f53d00c3508",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/checkpoints.py",
+      "source_sha256": "9a6103a572469dd91e89b91f86a7becb525edf0e5ccae1e98a1e9f53d00c3508"
+    },
+    "jiuwenswarm/long_horizon/clarification/compat.py": {
+      "sha256": "2f33477bccb79deac95e592069fc765dfc6d1e5c24035e4e666f95f3d8c1a765",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/compat.py",
+      "source_sha256": "2f33477bccb79deac95e592069fc765dfc6d1e5c24035e4e666f95f3d8c1a765"
+    },
+    "jiuwenswarm/long_horizon/clarification/event_evidence.py": {
+      "sha256": "efaec7a0f6d1b0987549e5b3912972021321ef6707edf36fa764343ecd83774c",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/event_evidence.py",
+      "source_sha256": "f691274336b4acd9cd987f2c799b631f01c5a16cff6c7ce83643f811077c187c"
+    },
+    "jiuwenswarm/long_horizon/clarification/evidence.py": {
+      "sha256": "5ed82bc991289844cfeb32a966582a5098dac289fc369bdc6ee749c919145af9",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/evidence.py",
+      "source_sha256": "5ed82bc991289844cfeb32a966582a5098dac289fc369bdc6ee749c919145af9"
+    },
+    "jiuwenswarm/long_horizon/clarification/model.py": {
+      "sha256": "991d617c3d857d569f7659ef891f5a4f04dff92d736e92f0bffff625c4e77f5d",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/model.py",
+      "source_sha256": "142d86aad72cd7e3438e2d36174c3fda5c412592691afb4f15f4c134cb61c897"
+    },
+    "jiuwenswarm/long_horizon/clarification/model_protocol.py": {
+      "sha256": "b557a3289dc4ddbf6080f7c5aca2ac7103ceab25cdb330a7a3d15f05408bfc59",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/model_protocol.py",
+      "source_sha256": "b557a3289dc4ddbf6080f7c5aca2ac7103ceab25cdb330a7a3d15f05408bfc59"
+    },
+    "jiuwenswarm/long_horizon/clarification/prompts.py": {
+      "sha256": "d5f65d1566c164b36922ef2b048436f10ef20d75b3809699e3aedaa462cd9a87",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/prompts.py",
+      "source_sha256": "d5f65d1566c164b36922ef2b048436f10ef20d75b3809699e3aedaa462cd9a87"
+    },
+    "jiuwenswarm/long_horizon/clarification/public_checkpoint.py": {
+      "sha256": "d69472b66c39938000049854c482aaab4576b78960abe11098ef0c72a3761ef1",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/public_checkpoint.py",
+      "source_sha256": "d69472b66c39938000049854c482aaab4576b78960abe11098ef0c72a3761ef1"
+    },
+    "jiuwenswarm/long_horizon/clarification/runtime_capabilities.py": {
+      "sha256": "1248c9d9b75bd2c6ab9c55b022cdbceb189b18fb2d35ae154db0f1d1569218cd",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/runtime_capabilities.py",
+      "source_sha256": "1248c9d9b75bd2c6ab9c55b022cdbceb189b18fb2d35ae154db0f1d1569218cd"
+    },
+    "jiuwenswarm/long_horizon/clarification/service.py": {
+      "sha256": "698cb365c92667a45b74230f4e0cdc2cde7907db775c7cf1311c23e2b13a2b7b",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/service.py",
+      "source_sha256": "698cb365c92667a45b74230f4e0cdc2cde7907db775c7cf1311c23e2b13a2b7b"
+    },
+    "jiuwenswarm/long_horizon/clarification/snapshot.py": {
+      "sha256": "3806bcb5c975a7e84a30ee18b90f76161b5501810da10d2086acfe4ffc827f10",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/snapshot.py",
+      "source_sha256": "3806bcb5c975a7e84a30ee18b90f76161b5501810da10d2086acfe4ffc827f10"
+    },
+    "jiuwenswarm/long_horizon/clarification/types.py": {
+      "sha256": "2487d32520971315ee3ed6bbc27abbc7d888eeed833367980da0bf45366efb10",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/types.py",
+      "source_sha256": "2487d32520971315ee3ed6bbc27abbc7d888eeed833367980da0bf45366efb10"
+    },
+    "jiuwenswarm/long_horizon/clarification/validation.py": {
+      "sha256": "ad417502cd6f5cbbf5807d6f5ad9b59f85aea074cfa4c0eb1993ed99bddcc282",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/validation.py",
+      "source_sha256": "ad417502cd6f5cbbf5807d6f5ad9b59f85aea074cfa4c0eb1993ed99bddcc282"
+    },
+    "jiuwenswarm/long_horizon/clarification/verification.py": {
+      "sha256": "1c9af4eb01b69ab368527a27bea8c7c7bdbeba6fd35e042559587de90b54fdc8",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/clarification/verification.py",
+      "source_sha256": "2bd8632944cdecef9f40e81557008951a101f019348473bebdeabdeca0fed7c7"
+    },
+    "jiuwenswarm/long_horizon/controller.py": {
+      "sha256": "23199e4d20ae5de09655b1a6ca9515aac15e7ceb4803b903232f5af241688445",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/controller.py",
+      "source_sha256": "1b484ba47405b802d8cef5e973824c7102b7831dae3c4547227a38ef47e70fc1"
+    },
+    "jiuwenswarm/long_horizon/localization.py": {
+      "sha256": "6f6e44de1ebda994bef7d69e04f2191e08d548ce3fed8118ff65fc082483994e",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/localization.py",
+      "source_sha256": "a345d40d9a80bcc3830651169286452d1bec2b173d1b203cc87df231dbf17e3f"
+    },
+    "jiuwenswarm/long_horizon/memgraph.py": {
+      "sha256": "0d87d9f4b0994cb62e9cb8572a8522409e11c25423d098c46a33babb1ba6903f",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/contextgraph.py",
+      "source_sha256": "2dd66fd9c64cdf39de32d6fa70d98ad5e1335cbad19f8feb7e4e20f18aedb66e"
+    },
+    "jiuwenswarm/long_horizon/memgraph_mcp.py": {
+      "sha256": "5741a69783ea430440e665fe70150fd748b2306a2849f42915c8349e45d79120",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/contextgraph_mcp.py",
+      "source_sha256": "1ce2d08d7eda1b536753354a56deb240d8faa6ecb5831440bc5ed4250038c5a8"
+    },
+    "jiuwenswarm/long_horizon/native_entry.py": {
+      "sha256": "cf38be648d74471b6baf2194b2e1e533434d5ca676c8753b72d9e6a33a707b78",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/native_entry.py",
+      "source_sha256": "cf38be648d74471b6baf2194b2e1e533434d5ca676c8753b72d9e6a33a707b78"
+    },
+    "jiuwenswarm/long_horizon/native_tool_free.py": {
+      "sha256": "bcf2e4e105e11cec36e655dca61c2865e99d654e859bc876a6da8855b872ed18",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/native_tool_free.py",
+      "source_sha256": "a648edfd49a7d86f55d715faa7d08086c61efe7ee87d4fee69ee8e13b8984e4d"
+    },
+    "jiuwenswarm/long_horizon/native_transport_retry.py": {
+      "sha256": "c40ff93ebde2e7a1e2140411a8ad93ce31871b1d633b631dd07b620ca892e598"
+    },
+    "jiuwenswarm/long_horizon/pact/__init__.py": {
+      "sha256": "9b9c8ba28b352de3b64e8e35232a9cf83f0e68f517e03ce0bcd1216944bc7b47",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/__init__.py",
+      "source_sha256": "6ff3f4a07edbd9115a05a6a4733ede8de7cac30c48f59c1621a50d2b4ca3f0dc"
+    },
+    "jiuwenswarm/long_horizon/pact/benchmark.py": {
+      "sha256": "4f748ac675429037cbdb001b7fb26dfc80b60fce05b92d0f31f434853ff67c0e",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/benchmark.py",
+      "source_sha256": "fe1de61758f998261080633e4a9332194615910cd095d82888d271b89de39dcc"
+    },
+    "jiuwenswarm/long_horizon/pact/benchmark_native.py": {
+      "sha256": "30e4a9b6287fcb73f94080020cf472e71a6f735428ac598ccbc7d2f907c99a56",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/benchmark_native.py",
+      "source_sha256": "cf72439bc123130c942ac2a9957ba99d47d8e3f490b0f2453eb629f5e87cd8c1"
+    },
+    "jiuwenswarm/long_horizon/pact/configuration.py": {
+      "sha256": "90b6f9d679740ee7c066419973c48aacc6753377f802b3a86fad22b8fc6193f8",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/configuration.py",
+      "source_sha256": "1509069947286015ea6a5e0e3c2668ee46c8e2d5ca5a25fe16f37124d3ed2e2b"
+    },
+    "jiuwenswarm/long_horizon/pact/long_horizon_benchmark.py": {
+      "sha256": "1673ad94747b7e65bb7b14e68d6df6a65fe873339f1ea7152dfa7d873d3ab9b8",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/long_horizon_benchmark.py",
+      "source_sha256": "f68c8600e457e5c237c036a263fc4c17561a3b6a87cd820e093633562aeb1c85"
+    },
+    "jiuwenswarm/long_horizon/pact/long_horizon_evidence.py": {
+      "sha256": "8582c567157fc0e91b5fbbfd986664941138f039e53f1ab33fc90bb5cc66f575",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/long_horizon_evidence.py",
+      "source_sha256": "0db97439974cc6e2a948263f1a1929d65a61bc027a09ee0c71057fd203c18c96"
+    },
+    "jiuwenswarm/long_horizon/pact/long_horizon_progress.py": {
+      "sha256": "0ea538407ab4ad0307e750725bfe42dd6ba9280fbbeb7858fd4ecf692605f992",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/pact/long_horizon_progress.py",
+      "source_sha256": "0ea538407ab4ad0307e750725bfe42dd6ba9280fbbeb7858fd4ecf692605f992"
+    },
+    "jiuwenswarm/long_horizon/process_kill_guard.py": {
+      "sha256": "8ab8efaba72ab0d41809dd0228f8b2d16e9e7f987c133390a7f3972350202093",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/process_kill_guard.py",
+      "source_sha256": "8ab8efaba72ab0d41809dd0228f8b2d16e9e7f987c133390a7f3972350202093"
+    },
+    "jiuwenswarm/long_horizon/recovery.py": {
+      "sha256": "a7763d02ddf51c0cad089b185019e007f833276e1719a2c1030c1c5da71f6771",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/recovery.py",
+      "source_sha256": "a7763d02ddf51c0cad089b185019e007f833276e1719a2c1030c1c5da71f6771"
+    },
+    "jiuwenswarm/long_horizon/structured.py": {
+      "sha256": "75f4730b608e584d37e708f81349ea2777216b4440441494a333f518d2ec2a9e",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/structured.py",
+      "source_sha256": "75f4730b608e584d37e708f81349ea2777216b4440441494a333f518d2ec2a9e"
+    },
+    "jiuwenswarm/long_horizon/worker.py": {
+      "sha256": "5a6700c32154db3e14df5b06c43ae5d3582c3bb054684ffd8d6bc54809048fac",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/worker.py",
+      "source_sha256": "514a8a6d9404304974d281b4adb311be0d8b229b68862a1829b8f7a44ad06cf8"
+    },
+    "jiuwenswarm/long_horizon/workflow_checkpoint.py": {
+      "sha256": "aa2f792e86034cb583c0cc4897697151c9530d3f7f62e19a85693bd4c33aa1f2",
+      "source": "vendor/jiuwen-lh-native/jiuwenswarm/long_horizon/workflow_checkpoint.py",
+      "source_sha256": "aa2f792e86034cb583c0cc4897697151c9530d3f7f62e19a85693bd4c33aa1f2"
+    }
+  }
+}

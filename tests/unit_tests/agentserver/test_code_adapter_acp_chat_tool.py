@@ -90,8 +90,8 @@ def test_code_adapter_builds_coding_memory_rail_without_embedding_config(monkeyp
     assert created["embedding_config"].api_key is None
 
 
-def test_coding_memory_tools_use_system_storage_without_workspace_node(monkeypatch, tmp_path):
-    """The dedicated tool context resolves global storage without a Workspace node."""
+def test_coding_memory_tools_use_dedicated_workspace_for_system_storage(monkeypatch, tmp_path):
+    """Tools keep the app-owned workspace even after a project workspace binds."""
     from openjiuwen.core.memory.lite.coding_memory_tool_ops import (
         validate_coding_memory_path,
     )
@@ -103,7 +103,7 @@ def test_coding_memory_tools_use_system_storage_without_workspace_node(monkeypat
         language="en",
     )
     project_workspace = SimpleNamespace(get_node_path=lambda _name: None)
-    rail.workspace = project_workspace
+    rail.set_workspace(project_workspace)
     captured: dict[str, object] = {}
 
     def create_tools(ctx, **_kwargs):
@@ -118,7 +118,15 @@ def test_coding_memory_tools_use_system_storage_without_workspace_node(monkeypat
     rail._register_coding_memory_tools(SimpleNamespace(ability_manager=SimpleNamespace()))
 
     tool_context = captured["context"]
-    assert rail.workspace is project_workspace
+    assert rail.workspace is not project_workspace
+    assert rail.workspace is tool_context.workspace
+    assert str(rail.workspace.root_path) == coding_memory_dir
+    assert str(rail.workspace.get_node_path("coding_memory")) == coding_memory_dir
+    assert str(rail.workspace.get_node_path("memory")) == coding_memory_dir
+    assert rail.workspace.get_directory("daily_memory") == "daily_memory"
+    assert str(rail.workspace.get_node_path("USER.md")) == str(
+        tmp_path / "agent_workspace" / "coding_memory" / "project" / "USER.md"
+    )
     assert tool_context.coding_memory_dir == coding_memory_dir
     is_valid, resolved = validate_coding_memory_path("preference.md", tool_context.workspace)
     assert is_valid

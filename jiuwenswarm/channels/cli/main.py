@@ -13,6 +13,11 @@ logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
 
 
 def main() -> None:
+    if "--lh" in sys.argv[1:]:
+        # ``--lh`` 走 long-horizon 控制器流程；不带该参数时保持原有行为。
+        from jiuwenswarm.lh.cli import main as lh_main, split_lh_flag
+
+        sys.exit(lh_main(split_lh_flag(sys.argv[1:])[1], prog="jiuwenswarm --lh"))
     if len(sys.argv) >= 2 and sys.argv[1] == "presentation":
         from jiuwenswarm.channels.cli.presentation import main as presentation_main
 
