@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
@@ -17,6 +18,7 @@ from jiuwenswarm.extensions_v2.event_types.session_history import register_sessi
 from jiuwenswarm.extensions_v2.event_types.session_start import register_session_start_event
 from jiuwenswarm.extensions_v2.event_types.session_queries import register_session_query_events
 from jiuwenswarm.extensions_v2.event_types.session_state import register_session_state_event
+from jiuwenswarm.extensions_v2.event_types.session_metadata import register_session_metadata_event
 from jiuwenswarm.extensions_v2.event_types.session_receive import register_session_receive_event
 from jiuwenswarm.extensions_v2.event_types.session_compact import register_session_compact_event
 from jiuwenswarm.extensions_v2.event_types.session_authorize import register_session_authorize_event
@@ -25,9 +27,10 @@ from jiuwenswarm.extensions_v2.event_types.session_send import register_session_
 from jiuwenswarm.extensions_v2.event_handlers.session_queries import register_session_query_handlers
 from jiuwenswarm.extensions_v2.event_handlers.session_authorize import register_authorization_lifecycle_handlers
 from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService, register_session_ops
+from jiuwenswarm.extensions_v2.handler_ops.session_metadata import register_metadata_ops
 
 if TYPE_CHECKING:
-    from openjiuwen.core.events import ExtensionEventBus
+    from openjiuwen.core.events import EventHandlerOps, ExtensionEventBus
     from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 
     from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
@@ -51,6 +54,7 @@ def register_event_types(
     register_session_detach_event(bus)
     register_session_query_events(bus)
     register_session_state_event(bus, reader=state_reader)
+    register_session_metadata_event(bus)
     register_session_send_event(bus)
     register_session_receive_event(bus)
     register_session_compact_event(bus)
@@ -66,6 +70,7 @@ def register_handlers(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
+    metadata_guard: Callable[[EventHandlerOps], bool] | None = None,
 ) -> None:
     """Register BUILTIN handlers for existing event types."""
 
@@ -74,6 +79,7 @@ def register_handlers(
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
                          authorization_service=authorization_service)
     register_authorization_lifecycle_handlers(bus, authorization_service)
+    register_metadata_ops(bus, metadata_guard)
     _register_team_ops(bus)
 
 

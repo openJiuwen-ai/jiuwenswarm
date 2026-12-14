@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.session-metadata", "domain": "agentserver", "version": "1.0.0"},
+  "display": {
+    "name": {"zh": "会话元数据查询示例", "en": "Session metadata query example"},
+    "description": {
+      "zh": "通过 /session_metadata 读取当前绑定会话的公开资料与标签。",
+      "en": "Read public metadata and tags for the bound session with /session_metadata."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

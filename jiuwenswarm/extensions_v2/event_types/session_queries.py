@@ -208,6 +208,10 @@ def valid_query_output(event_type: str, value: object) -> bool:
         from jiuwenswarm.extensions_v2.event_types.session_state import valid_session_state_view
 
         return valid_session_state_view(answer)
+    if event_type == "session.metadata":
+        from jiuwenswarm.extensions_v2.event_types.session_metadata import valid_session_metadata_view
+
+        return valid_session_metadata_view(answer)
     return event_type == "session.usage" and _usage(answer)
 
 

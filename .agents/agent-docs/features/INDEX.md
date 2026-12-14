@@ -23,6 +23,7 @@ generated: true
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [docker/jiuwenswarm-ee](#module-docker-jiuwenswarm-ee) |
 | [docs](#module-docs) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -90,6 +91,7 @@ generated: true
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
+| [session-management](#module-session-management) |
 | [tests](#module-tests) |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
@@ -164,6 +166,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_1744_session-metadata](F_20261214_1744_session-metadata.md) | F | session.metadata / ops.session.metadata 会话公开元数据查询 | 刘瑜 | 无独立 D：用户明确要求开发当前绑定会话的公开元数据Ops和Event，并确认基础字段白名单；沿用已有会话查询框架，无独立D编号。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -876,6 +886,14 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_1744_session-metadata](F_20261214_1744_session-metadata.md) | F | session.metadata / ops.session.metadata 会话公开元数据查询 | 刘瑜 | 无独立 D：用户明确要求开发当前绑定会话的公开元数据Ops和Event，并确认基础字段白名单；沿用已有会话查询框架，无独立D编号。 |
 
 <a id="module-tests"></a>
 

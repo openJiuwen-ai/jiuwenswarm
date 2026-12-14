@@ -33,6 +33,7 @@ generated: true
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [docker/jiuwenswarm-ee](#module-docker-jiuwenswarm-ee) |
 | [docs](#module-docs) |
+| [extension-runtime](#module-extension-runtime) |
 | [gateway](#module-gateway) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenbox](#module-jiuwenbox) |
@@ -160,6 +161,7 @@ generated: true
 | [server/runtime/agent_adapter](#module-server-runtime-agent_adapter) |
 | [server/runtime/mcp](#module-server-runtime-mcp) |
 | [server/runtime/session](#module-server-runtime-session) |
+| [session-management](#module-session-management) |
 | [tests](#module-tests) |
 | [tests/fixtures/ttse_plugin](#module-tests-fixtures-ttse_plugin) |
 | [tests/unit_tests/agentserver](#module-tests-unit_tests-agentserver) |
@@ -328,6 +330,15 @@ generated: true
 | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) | D | NPC 主从会话与按需搜索工具 | kdgmpw | — |
 | [F_20261104_1225_npc-team-member-sessions](features/F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261120_1707_multica_acp](features/F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+
+<a id="module-extension-runtime"></a>
+
+## extension-runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_1744_session-metadata](features/F_20261214_1744_session-metadata.md) | F | session.metadata / ops.session.metadata 会话公开元数据查询 | 刘瑜 | 无独立 D：用户明确要求开发当前绑定会话的公开元数据Ops和Event，并确认基础字段白名单；沿用已有会话查询框架，无独立D编号。 |
+| [S_26_session-metadata](specs/jiuwenswarm/extensions_v2/S_26_session-metadata.md) | S | session.metadata / ops.session.metadata 会话公开元数据查询契约 | 刘瑜 | — |
 
 <a id="module-gateway"></a>
 
@@ -2066,6 +2077,15 @@ generated: true
 |---|---|---|---|---|
 | [SDD-0030](designs/proposals/SDD-0030-session-default-equipment/design.md) | D | 全局默认装备（Default Equipment）：新会话自动挂载默认扩展/连接器 | StoneChan_ | — |
 
+<a id="module-session-management"></a>
+
+## session-management
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261214_1744_session-metadata](features/F_20261214_1744_session-metadata.md) | F | session.metadata / ops.session.metadata 会话公开元数据查询 | 刘瑜 | 无独立 D：用户明确要求开发当前绑定会话的公开元数据Ops和Event，并确认基础字段白名单；沿用已有会话查询框架，无独立D编号。 |
+| [S_26_session-metadata](specs/jiuwenswarm/extensions_v2/S_26_session-metadata.md) | S | session.metadata / ops.session.metadata 会话公开元数据查询契约 | 刘瑜 | — |
+
 <a id="module-tests"></a>
 
 ## tests
@@ -2528,5 +2548,7 @@ generated: true
 | `agent-server/skill-management`（历史登记映射）<br>`agent-server/skill-management`（文档级关联）<br>`channel-access/web-channel/web-ui`（历史登记映射）<br>`agent-server/enterprise/enterprise-skills`（文档级补充关联） | `jiuwenswarm/server/runtime/skill/skill_manager.py`（files）<br>`jiuwenswarm/extensions/runtime_management_extension/pod_rest_map.py`（files）<br>`jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts`（files）<br>`jiuwenswarm/server/runtime/skill`（历史模块声明）<br>`jiuwenswarm/extensions/runtime_management_extension`（历史模块声明）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明） | [S_03_skill-list-page](specs/jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 | `agent-server/skill-management`（文档级关联）<br>`agent-server/skill-management`（历史登记映射）<br>不适用（辅助/治理范围） | `jiuwenswarm/common/builtin_skills.py`（files）<br>`jiuwenswarm/common/utils.py`（files）<br>`jiuwenswarm/server/runtime/skill/skill_manager.py`（files）<br>`jiuwenswarm/common`（历史模块声明）<br>`jiuwenswarm/server/runtime/skill`（历史模块声明）<br>`jiuwenswarm/resources/agent/workspace/skills`（历史模块声明） | [S_01_builtin-catalog](specs/jiuwenswarm/server/runtime/skill/builtin-catalog.md) | S | 内置能力目录规约 | kdgmpw | — |
 | `channel-access/web-channel/web-ui`（历史登记映射）<br>`agent-runtime`（历史登记映射） | `jiuwenswarm/channels/web/frontend/src/features/mcpApps/mcpAppContext.ts`（files）<br>`jiuwenswarm/channels/web/frontend/src/components/ChatPanel/McpAppView.tsx`（files）<br>`jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts`（files）<br>`jiuwenswarm/server/runtime/agent_adapter/user_turn.py`（files）<br>`jiuwenswarm/channels/web/frontend`（历史模块声明）<br>`jiuwenswarm/server/runtime/agent_adapter`（历史模块声明） | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
+| `extension-runtime`<br>`agent-runtime/session-management` | `jiuwenswarm/extensions_v2/event_types/session_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/event_handlers/session_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/handler_ops/session_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/bootstrap.py`（files）<br>`jiuwenswarm/extensions_v2/assembly.py`（files）<br>`jiuwenswarm/extensions_v2/event_types/session_queries.py`（files）<br>`jiuwenswarm/extensions_v2/event_handlers/session_queries.py`（files）<br>`jiuwenswarm/extensions_v2/query_dispatch.py`（files）<br>`jiuwenswarm/server/runtime/session/query_metadata.py`（files）<br>`examples/extensions_v2/session_metadata/`（files）<br>`tests/unit_tests/extensions_v2/test_session_metadata.py`（files） | [F_20261214_1744_session-metadata](features/F_20261214_1744_session-metadata.md) | F | session.metadata / ops.session.metadata 会话公开元数据查询 | 刘瑜 | 无独立 D：用户明确要求开发当前绑定会话的公开元数据Ops和Event，并确认基础字段白名单；沿用已有会话查询框架，无独立D编号。 |
+| `extension-runtime`<br>`agent-runtime/session-management` | `jiuwenswarm/extensions_v2/event_types/session_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/event_handlers/session_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/handler_ops/session_metadata.py`（files）<br>`jiuwenswarm/server/runtime/session/query_metadata.py`（files）<br>`jiuwenswarm/extensions_v2/query_dispatch.py`（files） | [S_26_session-metadata](specs/jiuwenswarm/extensions_v2/S_26_session-metadata.md) | S | session.metadata / ops.session.metadata 会话公开元数据查询契约 | 刘瑜 | — |
 
 [模块概览与架构](architecture/INDEX.md)
