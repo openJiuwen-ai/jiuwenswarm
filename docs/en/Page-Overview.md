@@ -118,6 +118,8 @@ While a task is **running**, you can often **manually** control the current run 
 | **Running** | The model is replying to your input | Wait; you can click **Stop** to terminate the current execution |
 | **Stopped** | Stopped; the same user instruction will not continue | You can send a new input |
 
+In single Agent mode, if you see “The task is still stopping” after clicking **Stop**, wait for the current task to finish before sending another message.
+
 > 💡 **Tip**: In Cluster mode, clicking Stop pauses the current execution and you can resume it.
 
 ### 4. Input area controls

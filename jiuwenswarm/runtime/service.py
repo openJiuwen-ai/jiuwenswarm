@@ -1872,6 +1872,28 @@ class AgentRuntime:
                     response.payload.get("success")
                     if isinstance(response.payload, dict) else None,
                 )
+                if (
+                    not is_team_request
+                    and intent in {"cancel", "stop"}
+                    and not cancellation_drained
+                    and response.ok
+                ):
+                    # The adapter acknowledged the interrupt, but the execution
+                    # still owns this Session. Only its terminal fact can settle it.
+                    from jiuwenswarm.common.i18n import t
+                    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
+
+                    payload = dict(response.payload or {})
+                    payload.update(
+                        event_type="chat.interrupt_result",
+                        intent=intent,
+                        success=False,
+                        work_stopped=False,
+                        has_active_task=True,
+                        outcome="cancel_timeout",
+                        message=t("interrupt.cancel_timeout", language=resolve_preferred_language()),
+                    )
+                    response = replace(response, payload=payload)
                 if team_paused and not cancellation_drained:
                     logger.warning(
                         "[Runtime] Team pause completion skipped after cancellation timeout: session_id=%s "

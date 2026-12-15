@@ -618,6 +618,31 @@ for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
   });
 }
 
+test('single Agent cancel timeout waits for the committed idle frame', async (context) => {
+  const sid = 'agent-cancel-timeout';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    connection.receive('chat.processing_status', {
+      session_id: sid, request_id: 'old', is_processing: true, runtime_state_revision: 1,
+    });
+    assert.equal(connection.runtime().isProcessing, true);
+    const timeout = {
+      session_id: sid, intent: 'cancel', success: false, work_stopped: false, outcome: 'cancel_timeout',
+    };
+    connection.receive('chat.interrupt_result', timeout);
+    assert.equal(connection.runtime().isProcessing, true);
+    assert.equal(connection.runtime().interruptResult?.outcome, 'cancel_timeout');
+    assert.equal(connection.runtime().interruptSettledEpoch, null);
+    connection.receive('chat.processing_status', {
+      session_id: sid, request_id: 'old', is_processing: false, is_complete: true, runtime_state_revision: 2,
+    });
+    assert.equal(connection.runtime().isProcessing, false);
+    connection.receive('chat.interrupt_result', { ...timeout, request_id: 'delayed' });
+    assert.equal(connection.runtime().isProcessing, false);
+    assert.notEqual(connection.runtime().interruptResult?.request_id, 'delayed');
+  } finally { await connection.dispose(); }
+});
+
 for (const intent of ['pause', 'cancel', 'resume']) {
   test(`cold Team ${intent} acknowledgement settles the old execution`, async (context) => {
     const sid = `cold-team-${intent}`;

@@ -6211,6 +6211,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (useChatStore.getState().getRuntime(sessionId)?.switchingMode) return;
         flushPendingStreamDelta(sessionId);
         const resultPayload = payload as unknown as InterruptResultPayload;
+        // A timeout can arrive on either side of the committed idle frame.
+        // It must neither settle a running turn nor reopen a finished one.
+        if (resultPayload.intent === 'cancel' && !resultPayload.success && resultPayload.outcome === 'cancel_timeout') {
+          if (useChatStore.getState().getRuntime(sessionId)?.isProcessing) {
+            useChatStore.getState().setInterruptResult(sessionId, resultPayload);
+          }
+          return;
+        }
         useChatStore.getState().setInterruptResult(sessionId, resultPayload);
         // has_active_task 为 false 表示没有活跃任务（任务已完成）
         const hasActiveTask = resultPayload.has_active_task !== false;

@@ -864,6 +864,118 @@ def test_registry_retains_only_bounded_terminal_history() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("on_cancel", ["raise", "late_output", "return"])
+async def test_cancel_chat_releases_lane_without_consumer_drain(on_cancel: str) -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=1, cancel_timeout=0.2)
+    await _register(coordinator)
+    full = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def chat():
+        try:
+            yield "first"
+            yield "buffered"
+            full.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if on_cancel == "raise":
+                    raise
+                if on_cancel == "late_output":
+                    yield "late"
+        finally:
+            closed.set()
+
+    async def next_chat():
+        yield "next"
+
+    async def read_next():
+        return [item async for item in coordinator.run_stream(
+            "session-a", "next", SessionWorkKind.CHAT_STREAM, next_chat
+        )]
+
+    stream = coordinator.run_stream("session-a", "old", SessionWorkKind.CHAT_STREAM, chat)
+    try:
+        assert await anext(stream) == "first"
+        await asyncio.wait_for(full.wait(), 1)
+        result = await coordinator.cancel_execution("session-a", request_id="old")
+        assert result.timed_out == ()
+        assert result.cancelled == 1
+        assert closed.is_set()
+        assert await asyncio.wait_for(read_next(), 1) == ["next"]
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(anext(stream), 1)
+    finally:
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_chat_blocked_on_write_stays_busy_until_cleanup_exits() -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=1, cancel_timeout=0.05)
+    await _register(coordinator)
+    writing = asyncio.Event()
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def chat():
+        try:
+            yield "first"
+            yield "buffered"
+            writing.set()
+            yield "blocked"
+        finally:
+            closing.set()
+            await release.wait()
+
+    stream = coordinator.run_stream("session-a", "old", SessionWorkKind.CHAT_STREAM, chat)
+    try:
+        assert await anext(stream) == "first"
+        await asyncio.wait_for(writing.wait(), 1)
+        result = await coordinator.cancel_execution("session-a", request_id="old")
+        assert closing.is_set()
+        assert len(result.timed_out) == 1
+        execution_id = result.timed_out[0]
+        assert coordinator.get_execution(execution_id).state is SessionExecutionState.RUNNING
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(anext(stream), 1)
+        assert coordinator.get_execution(execution_id).state is SessionExecutionState.CANCELLED
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_full_chat_buffer_preserves_output_and_terminal_without_holding_lane(failed: bool) -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=1)
+    await _register(coordinator)
+
+    async def chat():
+        yield "first"
+        yield "buffered"
+        if failed:
+            raise ValueError("stream failed")
+
+    async def follow_up():
+        return "next"
+
+    stream = coordinator.run_stream("session-a", "old", SessionWorkKind.CHAT_STREAM, chat)
+    try:
+        assert await anext(stream) == "first"
+        next_turn = coordinator.run_unary("session-a", "next", SessionWorkKind.CHAT_UNARY, follow_up)
+        assert await asyncio.wait_for(next_turn, 1) == "next"
+        assert await anext(stream) == "buffered"
+        with pytest.raises(ValueError if failed else StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), 1)
+    finally:
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_external_stream_cancel_unblocks_consumer() -> None:
     coordinator = RuntimeSessionCoordinator(cancel_timeout=0.1)
     await _register(coordinator)

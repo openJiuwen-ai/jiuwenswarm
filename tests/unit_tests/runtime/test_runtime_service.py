@@ -1647,12 +1647,14 @@ async def test_single_agent_pause_keeps_stream_execution_alive(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timed_out", [(), ("still-running",)])
 async def test_single_agent_cancel_still_cancels_coordinator_execution(
     monkeypatch: pytest.MonkeyPatch,
+    timed_out: tuple[str, ...],
 ) -> None:
     """cancel 仍要取消协调器执行，pause 的豁免不能扩散。"""
     cancel_execution = AsyncMock(
-        return_value=CancelExecutionResult(matched=1, cancelled=1, timed_out=())
+        return_value=CancelExecutionResult(matched=1, cancelled=1, timed_out=timed_out)
     )
     coordinator = SimpleNamespace(
         snapshot_session=lambda session_id: SimpleNamespace(
@@ -1672,7 +1674,7 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
         return_value=AgentResponse(
             request_id="cancel-request",
             channel_id="web",
-            payload={"success": True},
+            payload={"success": True, "message": "任务已取消", "cancelled_tools": ["read"]},
         )
     )
     request = AgentRequest(
@@ -1689,6 +1691,15 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
     response = await runtime.cancel_request(request)
 
     assert response.ok is True
+    assert response.payload["success"] is (not timed_out)
+    assert response.payload["cancelled_tools"] == ["read"]
+    if timed_out:
+        assert response.payload["has_active_task"] is True
+        assert response.payload["work_stopped"] is False
+        assert response.payload["outcome"] == "cancel_timeout"
+        assert response.payload["message"] != "任务已取消"
+    else:
+        assert response.payload["message"] == "任务已取消"
     adapter_interrupt.assert_awaited_once()
     cancel_execution.assert_awaited_once()
 

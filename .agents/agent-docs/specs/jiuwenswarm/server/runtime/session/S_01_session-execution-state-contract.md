@@ -17,7 +17,7 @@ files:
   - jiuwenswarm/server/worker/gateway_bridge.py
   - jiuwenswarm/server/front/router.py
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-15
 design-id: D-20261207-1057-session-execution-state-boundaries
 related: [F_20261207_1601_session_state_demolition]
 ---
@@ -105,6 +105,14 @@ Worker 实例，遵守 owner 围栏）对 active RUNNING 执行补投 waiting_fo
 约束与 Team 条款相同）。幂等：投影已非 processing（已收敛/已终态）时
 不重复提交；`mark_waiting_for_input` 对非 RUNNING handle 无操作。
 团队 pause 不走此条款（由 lifecycle 发布 pause 终态）。
+
+**单 Agent 停止**。普通会话取消时，如果协调器仍有执行超时未退出，
+`chat.interrupt_result` 返回 `success=false`、`work_stopped=false`、
+`has_active_task=true` 和 `outcome=cancel_timeout`。Web 保留现有忙闲状态，
+由后续已提交的状态帧收尾。若空闲帧先到，延迟的超时回执不得重新开启本轮。
+已取消的聊天流不得继续投递缓存或迟到的输出。清理完成后，即使读端停读且
+缓冲区已满，投递结束通知也不能占住会话执行通道。正常结束和失败仍按顺序
+交付先前已缓冲的内容和终止结果。
 
 ## 5. 迁移规则（M0 冻结）
 
