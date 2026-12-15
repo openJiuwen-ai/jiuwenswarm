@@ -673,6 +673,8 @@ def main() -> None:
     recovery.publish_endpoint(f"http://127.0.0.1:{port}{_PATH}?token={token}", session_id)
     try:
         server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
     finally:
         server.server_close()
 

@@ -22,8 +22,8 @@ files: []
 | [历史 SDD 编号台账](../history/document-governance/sdd-id-registry.md) | 保存历史编号、作者和日期，不分配新编号 |
 | [DOCUMENT_HISTORY_INDEX.md](../DOCUMENT_HISTORY_INDEX.md) | 本仓文档历史导航与迁移记录入口 |
 
-新设计使用 `D-YYYYMMDD-HHMM-<slug>/design.md`，时间采用 Asia/Singapore、精确到分钟。
-模块填写仓库相对路径，如 `[jiuwenswarm/agents, jiuwenswarm/server/runtime]`；跨仓模块使用完整的 `openjiuwen/agent_teams` 等路径。
+新设计的稳定 ID 使用 `D-YYYYMMDD-HHMM-<slug>`，目录使用 `D_YYYYMMDD_HHMM_<topic>/design.md`；时间采用 Asia/Singapore、精确到分钟。
+新 D 的 `modules` 填本仓 MODULES.yaml 中已登记的逻辑模块 ID，本仓例如 `agent-harness`、`agent-server`；跨仓使用 `<repository>/<module-id>`。D 可不关联模块，缺省、null 或 [] 只告警；已填写的错误关联必须报错。实际代码路径写入 `files`。固定 Git 来源中原样保留的历史模块声明单独告警，由 DOCUMENT_MODULE_MAP.yaml 解释，不作为新关联示例。
 迁入历史文档保留编号、审批、日期、状态与正文；索引中的历史模块名称不代表本仓拥有 core 实现。
 标准设计见 [INDEX.md](INDEX.md)，非标准资料见 [文档总索引](../INDEX.md)。
 

@@ -2,12 +2,15 @@
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from jiuwenswarm.common import system_plugin_recovery
+from jiuwenswarm.common import system_plugin_recovery_sidecar as sidecar
 from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 from jiuwenswarm.common.system_plugin_recovery_sidecar import (
     _RecoveryHandler,
@@ -32,6 +35,19 @@ def _write_package(root: Path, package_id: str, version: str, enabled: bool) -> 
 def _enabled(package: Path) -> bool:
     document = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
     return document["enable"]
+
+
+def test_recovery_sidecar_closes_socket_on_console_interrupt(monkeypatch):
+    server = Mock(server_address=("127.0.0.1", 1234))
+    server.serve_forever.side_effect = KeyboardInterrupt
+    monkeypatch.setattr(sys, "argv", ["recovery"])
+    monkeypatch.setattr(sidecar, "begin_system_plugin_recovery_session", lambda: "session")
+    monkeypatch.setattr(sidecar, "SystemPluginRecovery", Mock())
+    monkeypatch.setattr(sidecar, "_RecoveryServer", Mock(return_value=server))
+
+    sidecar.main()
+
+    server.server_close.assert_called_once_with()
 
 
 def test_recovery_page_keeps_its_confirmation_dialog() -> None:

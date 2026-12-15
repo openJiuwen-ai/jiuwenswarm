@@ -18,22 +18,20 @@ from jiuwenswarm.common.permission_policy import (
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 
-_RULES = "openjiuwen.harness.security.permission_engine.toolguard.builtin_rules"
-_PATHS = "openjiuwen.harness.security.permission_engine.fileguard.sensitive_paths"
-_URLS = "openjiuwen.harness.security.permission_engine.netguard.net_urls"
+_BUILTIN = "openjiuwen.harness.security.builtin_rules"
 
 
 def _patch_builtin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        f"{_RULES}.load_package_command_rules",
+        f"{_BUILTIN}.load_package_command_rules",
         lambda: [{"id": "builtin-curl", "tools": ["bash"], "pattern": "curl *", "action": "ask"}],
     )
     monkeypatch.setattr(
-        f"{_PATHS}.load_package_sensitive_paths",
+        f"{_BUILTIN}.load_package_sensitive_paths",
         lambda: [{"path": "**/.ssh/**", "match": "glob", "read": "deny"}],
     )
     monkeypatch.setattr(
-        f"{_URLS}.load_package_net_urls",
+        f"{_BUILTIN}.load_package_net_urls",
         lambda: {"metadata.google.internal": "deny"},
     )
 

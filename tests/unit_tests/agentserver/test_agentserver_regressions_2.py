@@ -424,7 +424,9 @@ async def test_replacement_worker_reclaims_and_executes_persisted_session(monkey
     second = RuntimeSupervisor(Readiness(), forwarder=EventForwarder(), socket_path=second_endpoint, max_restarts=0)
     process = None
     try:
-        await asyncio.wait_for(first.run_until_ipc_ready(), 20)
+        # Loaded CI runners regularly exceed 20s before a real Worker's IPC
+        # pipe answers; keep headroom without masking a hung startup forever.
+        await asyncio.wait_for(first.run_until_ipc_ready(), 40)
         process = first._process
         assert await first._readiness.wait_agent_ready(30)
         before = await execute(first, "before replacement")

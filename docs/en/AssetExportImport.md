@@ -30,7 +30,7 @@ expert.demo.zip
 | Asset type | Export | Import | Behavior after import |
 |-----------|--------|--------|----------------------|
 | Expert (agent_template) | Yes | Yes | The page chains into the install flow automatically (see 3.3) |
-| Expert team (agent_group) | Yes | Yes | Import equals install; the team appears in "Mine" directly |
+| Expert team (agent_group) | Yes | Yes | The team appears in "Mine" and installs when connectors are ready |
 
 > 💡 **Note**: For skills, plugins, and other asset types, keep using the existing upload/install entries on their own pages.
 
@@ -38,7 +38,7 @@ expert.demo.zip
 
 - Migrate a tuned expert or expert team from a development environment to production;
 - Back up locally created assets before a system upgrade or reinstall;
-- Distribute an expert team to colleagues — they import it and start using it.
+- Distribute an expert team to colleagues — they can use it after import and installation.
 
 ---
 
@@ -90,10 +90,13 @@ The dialog accepts a `.zip` asset package by **click-to-choose**; the desktop ap
 
 The two asset types behave differently:
 
-- **Expert team**: import equals install — the team lands in the expert-team "Mine" list; if the install step fails, the import is kept and the failure reason is shown, and the install can be retried from the detail page;
+- The app tries to install the **expert team** after import. If the team or any member needs a connector that is
+  unavailable, the upload dialog stays open and lists the pending connectors. The team stays in "Mine" as uninstalled.
+  If the import succeeds but installation fails, the installation filter resets to **All**.
+  Close the upload dialog and open the team's details to retry.
 - **Expert**: the install flow starts automatically after the import; a failed install **rolls the import back** so no half-imported expert is left behind, and the dialog stays open with the failure reason for an immediate retry. If the expert depends on connectors that need authorization, the authorization guide pops up.
 
-If connectors declared by the asset are not ready in the current environment, the install flow provides the authorization guide. Complete the connector authorization on the **Extensions** page before using the related capabilities.
+Add missing connectors and connect them on the **Extensions** page.
 
 ### 3.4 Import Never Overwrites
 
@@ -144,7 +147,8 @@ The messages below are the unified error texts of the export chain; when an impo
 
 **Symptom**: The import succeeded but the install flow reports connectors pending authorization.
 
-**Solution**: Complete the connector authorization on the **Extensions** page. A failed expert install rolls the import back — re-import once authorization is done; an expert team is already installed by the import — its members can call the connectors once authorization is done.
+Complete authorization on the **Extensions** page. If an expert installation failed and the import was rolled back,
+import the expert again. For an expert team, open its details and click **Install**. The saved package can be reused.
 
 ---
 

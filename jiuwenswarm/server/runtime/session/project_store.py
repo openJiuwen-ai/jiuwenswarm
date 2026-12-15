@@ -38,7 +38,6 @@ from agent_gateway.common.work_mode import (
     normalize_work_mode,
     resolve_default_project_id,
 )
-from jiuwenswarm.common.path_boundaries import resolve_project_dir
 from jiuwenswarm.common.utils import get_agent_root_dir
 from jiuwenswarm.server.runtime.session.work_mode import (
     infer_legacy_project_work_mode,
@@ -934,7 +933,6 @@ def create_project(
             默认 ``"work"`` 保持与旧调用方兼容。
     """
     mode = _normalize_work_mode_value(work_mode)
-    project_dir = str(resolve_project_dir(project_dir))
 
     def _do(projects: list[dict[str, Any]]) -> Project:
         now = _now()
@@ -1017,8 +1015,6 @@ def create_project_checked(
     # 统一校验 name 可作为目录名(所有创建入口的兜底,含非法字符/保留名时抛 ValueError)
     validate_project_dir_name(name)
     mode = _normalize_work_mode_value(work_mode)
-    if project_dir:
-        project_dir = str(resolve_project_dir(project_dir))
 
     def _do(projects: list[dict[str, Any]]) -> tuple[Project, bool]:
         # 空 project_dir: 不做路径匹配/恢复,直接走新建分支(允许多个空路径项目)
@@ -1082,8 +1078,6 @@ def save_project(project: Project) -> Project:
     刷新 ``updated_at``。调用方通常先 ``get_project_by_id`` 确认存在后再调用。
     """
     def _do(projects: list[dict[str, Any]]) -> Project:
-        if project.project_dir:
-            project.project_dir = str(resolve_project_dir(project.project_dir))
         d = project.to_dict()
         d["updated_at"] = _now()
         for i, p in enumerate(projects):
@@ -1127,7 +1121,7 @@ def _distinct_additional_dirs(primary: str, directories: list[str]) -> list[str]
     seen = {_normalize_path_for_match(primary)} if primary else set()
     result = []
     for directory in directories:
-        directory = str(resolve_project_dir(directory))
+        directory = str(directory)
         key = _normalize_path_for_match(directory)
         if key not in seen:
             seen.add(key)
@@ -1200,7 +1194,7 @@ def rename_project(
             raise ProjectRevisionConflict(project_id)
         if expected_revision is not None and Project.from_dict(target).edit_revision != expected_revision:
             raise ProjectRevisionConflict(project_id)
-        new_dir = str(resolve_project_dir(project_dir)) if project_dir is not None else target.get("project_dir") or ""
+        new_dir = str(project_dir) if project_dir is not None else target.get("project_dir") or ""
         directory_changed = new_dir != (target.get("project_dir") or "")
         if not target.get("hidden"):
             duplicate = _find_visible_same_name_same_dir(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,7 +29,7 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.paths import get_profile_data_dir
-from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
+from jiuwenswarm.common.projectless_workspace import ProjectlessTaskWorkspace, get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
     get_agent_sessions_dir,
@@ -252,8 +253,9 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
          project pinning when ``cwd`` is not what we want).
       2. ``JIUSWARM_SANDBOX_PROJECT_DIR`` env (allows operations to pin a
          project dir without code changes).
-      3. ``Path.cwd()``: the process working directory at the time
-         ``build_filesystem_policy`` is called.
+      3. On POSIX, ``Path.cwd()`` when ``build_filesystem_policy`` is called.
+         Windows shares the managed workspace without granting ACLs on the
+         server's working directory.
 
     Returns ``None`` when the resolved path doesn't exist, isn't a directory,
     is the filesystem root (we refuse to ``rw``-bind ``/``; that would
@@ -267,7 +269,8 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
     env_override = os.getenv("JIUSWARM_SANDBOX_PROJECT_DIR")
     if env_override:
         candidates.append(Path(env_override))
-    candidates.append(Path.cwd())
+    if sys.platform != "win32":
+        candidates.append(Path.cwd())
 
     for cand in candidates:
         try:
@@ -782,6 +785,7 @@ def build_filesystem_policy(
     startup_mode: str | None = None,
     team_context: dict[str, str] | None = None,
     consultation_skill_dir: str | None = None,
+    session_workspace: ProjectlessTaskWorkspace | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """build jiuwenbox filesystem policy."""
     del is_code_agent  # retained for caller compatibility
@@ -905,6 +909,9 @@ def build_filesystem_policy(
     resolved_project = _resolve_project_dir(project_dir)
     if resolved_project is not None:
         _mount_rw_dir(resolved_project)
+    if session_workspace is not None:
+        _mount_rw_dir(session_workspace.work_dir)
+        _mount_rw_dir(session_workspace.outputs_dir)
 
     # Team member mounts (design D-20261105-1041 KD3): encode the type-neutral
     # intent into the jiuwenbox dialect. Each intent path is created on demand
@@ -1091,6 +1098,7 @@ def create_sandbox_sysop_card(
     isolation_custom_id: str | None = None,
     team_context: dict[str, str] | None = None,
     consultation_skill_dir: str | None = None,
+    session_workspace: ProjectlessTaskWorkspace | None = None,
 ) -> SysOperationCard | None:
     """Create a sandbox SysOperationCard for the configured provider."""
     # 触发 sandbox provider 注册（@SandboxRegistry.provider 装饰器副作用）
@@ -1180,6 +1188,7 @@ def create_sandbox_sysop_card(
             startup_mode=startup_mode,
             team_context=team_context,
             consultation_skill_dir=consultation_skill_dir,
+            session_workspace=session_workspace,
         )
         # !3819 + !6640: enterprise only — align sandbox uid with AgentServer
         # so root-owned session uploads (700/600) remain readable. Personal /
@@ -1204,6 +1213,12 @@ def create_sandbox_sysop_card(
             "preserve_file_sharing_mode": _PRESERVE_FILE_SHARING_MODE,
             "preserve_files_upload": upload_list,
         }
+        if (
+            sys.platform == "win32"
+            and normalized_type == "jiuwenbox"
+            and (startup_mode or get_sandbox_startup_mode()) == "internal"
+        ):
+            extra_params["api_sandbox_runtime"] = "windows"
 
         if normalized_type == "jiuwenbox-conch":
             endpoint = get_sandbox_endpoint()
@@ -1246,7 +1261,10 @@ def create_sandbox_sysop_card(
             leaf = str(_consultation_resource_leaf(consultation_skill_dir))
             read_only = policy.get("filesystem_policy", {}).get("read_only", [])
             consultation_mount = (leaf, leaf, "ro" if leaf in read_only else "rw")
-        isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir, consultation_mount=consultation_mount)
+        isolation_root = session_workspace.root_dir if session_workspace is not None else project_dir
+        isolation_custom_id = _entry_custom_id(
+            isolation_custom_id, isolation_root, consultation_mount=consultation_mount,
+        )
         # Do not reattach to a pre-upgrade sandbox using the old mount policy.
         isolation_custom_id = f"{isolation_custom_id}_{_SANDBOX_MOUNT_POLICY_SUFFIX}"
         gateway_config = SandboxGatewayConfig(
