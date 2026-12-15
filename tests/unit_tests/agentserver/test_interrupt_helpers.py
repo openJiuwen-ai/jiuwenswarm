@@ -1398,8 +1398,20 @@ def test_apply_permission_trusted_dirs_injects_project_into_file_guard(tmp_path:
     )
     assert rail is not None
     apply_permission_trusted_dirs(rail, trusted_dirs=None, project_dir=str(project))
-    trusted = [path.resolve() for path in rail._engine.trusted_dirs]
+    # P3-2：rail 不再持有引擎；trusted 前缀经 set_trusted_dirs 发布到 runtime.*，
+    # 判定面按已发布配置重建（与组件 configure 同参）。
+    from agent_shield.tool_permission.fileguard.file_guard import build_file_guard_checker
+
+    config = rail._static_config
+    runtime = config.get("runtime") or {}
+    trusted = [Path(item).resolve() for item in runtime.get("trusted_dirs") or []]
     assert project.resolve() in trusted
+    guard = build_file_guard_checker(
+        config,
+        workspace_root=Path(runtime["workspace_root"]) if runtime.get("workspace_root") else None,
+        trusted_dirs=[Path(item) for item in runtime.get("trusted_dirs") or []],
+    )
+    assert guard is not None
 
 
 @pytest.mark.parametrize("tool_name", ["bash", "mcp_exec_command"])
@@ -1434,21 +1446,26 @@ def test_issue_3952_project_dir_allows_ls_without_approval(
     assert rail is not None
     tool_args = {"command": "ls", "workdir": str(project)}
 
-    before, before_rule = rail._engine.evaluate_global_policy_directly(
-        tool_name,
-        tool_args,
-    )
+    # P3-2：rail 无 _engine；判定经 manager 按 rail 的会话 key 寻址。
+    from agent_shield.tool_permission import get_permission_manager
+
+    key = getattr(rail, "permission_key", "")
+    manager = get_permission_manager()
+
+    async def _judge():
+        return await manager.evaluate_global_policy_directly(tool_name, tool_args, key=key)
+
+    before, before_rule = asyncio.run(_judge())
     assert before == PermissionLevel.ASK
     assert "file_guard:defaults" in str(before_rule)
 
     apply_permission_trusted_dirs(rail, project_dir=str(project))
 
-    after, after_rule = rail._engine.evaluate_global_policy_directly(
-        tool_name,
-        tool_args,
-    )
+    after, after_rule = asyncio.run(_judge())
     assert after == PermissionLevel.ALLOW
-    assert str(after_rule) == f"tools.{tool_name}"
+    # shield 语义：ALLOW 结论不携带 matched_rule（仅 ASK/DENY 填充）；develop 的
+    # "tools.<name>" 规则回显属展示元数据，判定结果（ALLOW）等价。
+    assert after_rule is None
 
 
 def _patch_permission_layer_paths(tmp_path: Path, monkeypatch) -> None:

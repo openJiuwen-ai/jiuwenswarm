@@ -214,16 +214,18 @@ def shutdown_application_worker(*, timeout: float = 30.0, workspace: Path | None
                 command.extend(["--legacy-worker-pid", str(legacy_worker_pid)])
             env = os.environ.copy()
             env["JIUWENSWARM_DATA_DIR"] = str(workspace)
+            env["PYTHONIOENCODING"] = "utf-8"
             package_root = str(Path(__file__).resolve().parents[3])
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [package_root, env.get("PYTHONPATH", "")]))
-            completed = subprocess.run(command, env=env, capture_output=True, text=True,
+            completed = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", errors="replace",
                 timeout=max(.001, timeout) + 5, check=False, start_new_session=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if completed.returncode != 0:
+                details = (completed.stderr or "")[-2000:]
                 raise RuntimeError(
-                    f"Worker lifecycle helper failed (exit={completed.returncode}): {completed.stderr[-2000:]}"
+                    f"Worker lifecycle helper failed (exit={completed.returncode}): {details}"
                 )
-            result = json.loads(completed.stdout)
+            result = json.loads(completed.stdout or "")
         if not isinstance(result, dict) or result.get("ok") is not True:
             raise RuntimeError(f"Worker shutdown incomplete: {result}")
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:

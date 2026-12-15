@@ -4002,7 +4002,9 @@ async def test_concurrent_team_steers_reach_interact_without_round_wait(monkeypa
                 _submit("req-steer-a", "Hangzhou weather"),
                 _submit("req-steer-b", "Shanghai weather"),
             ),
-            timeout=1.0,
+            # Pure fake collaborators finish in milliseconds; the window is
+            # only an anti-deadlock net, so leave CI scheduling headroom.
+            timeout=10.0,
         )
     finally:
         team_helpers.reset_team_heartbeat_service(token)

@@ -1391,7 +1391,9 @@ def test_mysql_reserve_counts_extra_teams_before_the_actor_transaction(monkeypat
             if threading.current_thread() is thread:
                 raise AssertionError("reentrant actor.call during reserve")
             fut = asyncio.run_coroutine_threadsafe(coro_fn(), loop)
-            return fut.result(timeout=2)
+            # Fake work on a dedicated loop is instant; the timeout is only an
+            # anti-deadlock net, so leave CI scheduling headroom.
+            return fut.result(timeout=10)
 
     actor = _Actor()
     calls = {"n": 0}
@@ -1416,7 +1418,7 @@ def test_mysql_reserve_counts_extra_teams_before_the_actor_transaction(monkeypat
         lease = svc.reserve_team_create(_ident(), "sess-mysql")
     finally:
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=2)
+        thread.join(timeout=10)
 
     assert lease.status == STATUS_RESERVED
     assert lease.lease_id

@@ -122,9 +122,13 @@ async def check_avatar_permission(
     *,
     permission_config: dict,
     use_installed_permissions: bool = False,
-    installed_engine: Any = None,
+    permission_key: str = "",
 ) -> str:
     """单工具 owner_scopes 权限检查。返回 "allow" 或 "deny"（ASK 自动降级为 DENY）。
+
+    d3 裁决：全局策略判定走 ``manager.evaluate_global_policy_directly``（恒评全部
+    组件，等价 develop ``include_external_directory=True``）；已安装形态按 rail 的
+    manager key 寻址，非安装形态走一次性 ``config=``（S3 通道，不登记）。
 
     Args:
         tool_name: 工具名称
@@ -135,8 +139,10 @@ async def check_avatar_permission(
     Returns:
         "allow" 或 "deny"
     """
-    from openjiuwen.harness.security import PermissionEngine as OJPermissionEngine
-    from openjiuwen.harness.security import PermissionLevel as OJPermissionLevel
+    from agent_shield.tool_permission import (
+        PermissionLevel as OJPermissionLevel,
+        get_permission_manager,
+    )
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
     )
@@ -154,10 +160,11 @@ async def check_avatar_permission(
 
     if use_installed_permissions:
         # Keep owner scopes and path evaluation on the same installed epoch.
+        # The rail publishes ``runtime.workspace_root``; the manager key owns it.
         global_perms = permission_config
-        engine = installed_engine
-        if not callable(getattr(engine, "evaluate_global_policy_directly", None)):
+        if not permission_key:
             return "deny"
+        perm_cfg = None
     else:
         global_perms = load_global_permissions()
         perm_cfg = compose_host_effective_permissions(
@@ -166,7 +173,13 @@ async def check_avatar_permission(
             session_permissions=load_session_permissions(session_id),
             session_id=session_id,
         )
-        engine = OJPermissionEngine(config=perm_cfg, workspace_root=get_workspace_dir())
+        runtime = perm_cfg.get("runtime")
+        if not isinstance(runtime, dict):
+            runtime = {}
+            perm_cfg["runtime"] = runtime
+        workspace = get_workspace_dir()
+        if workspace is not None:
+            runtime["workspace_root"] = str(workspace)
     owner_scopes = global_perms.get("owner_scopes")
     logger.info(
         "[check_avatar_permission] tool=%s channel=%s user=%s owner_scopes_type=%s owner_scopes_keys=%s",
@@ -187,11 +200,15 @@ async def check_avatar_permission(
     logger.info("[check_avatar_permission] resolved level=%s", level)
 
     try:
-        global_level, _rule = engine.evaluate_global_policy_directly(
-            tool_name,
-            tool_args,
-            include_external_directory=True,
-        )
+        manager = get_permission_manager()
+        if use_installed_permissions:
+            global_level, _rule = await manager.evaluate_global_policy_directly(
+                tool_name, tool_args, key=permission_key,
+            )
+        else:
+            global_level, _rule = await manager.evaluate_global_policy_directly(
+                tool_name, tool_args, config=perm_cfg,
+            )
         global_level_value = global_level.value if global_level is not None else None
     except Exception as exc:
         logger.warning("[check_avatar_permission] evaluate_global_policy_directly failed: %s", exc)
@@ -251,28 +268,55 @@ def _resolve_owner_scope_level(
     return None
 
 
-def _match_args(pattern: str, tool_args: dict[str, Any]) -> bool:
-    """简化的参数模式匹配（复用 openjiuwen permission_engine matchers）。"""
+def _match_url_pattern(pattern: str, value: str) -> bool:
+    """URL 匹配：全 URL、hostname、netloc 与 scheme://netloc 候选任一命中。
+
+    develop ``URLMatcher`` 的宿主自持轻量等价（Q1：引擎匹配器不外供）；通配
+    语义复用 shield ``match_wildcard``，不重复实现判定管线。
+    """
+    from urllib.parse import urlparse
+
+    from agent_shield.tool_permission.fileguard.path_matchers import match_wildcard
+
+    if not value:
+        return False
+    if match_wildcard(value, pattern):
+        return True
     try:
-        from openjiuwen.harness.security.permission_engine.toolguard.pattern_matchers import (
-            CommandMatcher,
-            PathMatcher,
-            PatternMatcher,
-            URLMatcher,
+        parsed = urlparse(value)
+        if match_wildcard(parsed.hostname or "", pattern):
+            return True
+        if match_wildcard(parsed.netloc, pattern):
+            return True
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        if match_wildcard(base_url, pattern):
+            return True
+        return match_wildcard(base_url + "/*", pattern)
+    except Exception:
+        return False
+
+
+def _match_args(pattern: str, tool_args: dict[str, Any]) -> bool:
+    """简化的参数模式匹配（owner_scopes 配置匹配，宿主职责）。
+
+    通配与路径匹配复用 shield 的 ``match_wildcard`` / ``match_path``；URL 候选
+    展开见 :func:`_match_url_pattern`。
+    """
+    try:
+        from agent_shield.tool_permission.fileguard.path_matchers import (
+            match_path,
+            match_wildcard,
         )
-        command_matcher = CommandMatcher()
-        path_matcher = PathMatcher()
-        url_matcher = URLMatcher()
         for key, value in tool_args.items():
             if not isinstance(value, str):
                 continue
-            if key in ("command", "cmd") and command_matcher.match_command(pattern, value):
+            if key in ("command", "cmd") and match_wildcard(value, pattern):
                 return True
-            if key == "url" and url_matcher.match_url(pattern, value):
+            if key == "url" and _match_url_pattern(pattern, value):
                 return True
-            if key in {"path", "file_path"} and path_matcher.match_path(pattern, value):
+            if key in {"path", "file_path"} and match_path(pattern, value):
                 return True
-            if PatternMatcher.match(pattern, value):
+            if match_wildcard(value, pattern):
                 return True
         return False
     except Exception:

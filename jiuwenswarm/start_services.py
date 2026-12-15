@@ -814,6 +814,8 @@ def _is_python_service(name: str, cmd: list[str]) -> bool:
 # This must outlast ``process_supervision._TERMINATE_GRACE`` (12s), which the
 # ``jiuwenswarm.app`` supervisor spends waiting for its own children.
 _GRACEFUL_STOP_SECONDS = 15.0
+# Allow Windows Workers to finish already-admitted local memory requests.
+_WINDOWS_WORKER_SHUTDOWN_TIMEOUT = 135.0
 _TERMINATE_WAIT_SECONDS = 8.0
 
 
@@ -891,6 +893,8 @@ def _shutdown_services(processes: dict[str, subprocess.Popen[bytes]],
         logging.error("[start_services] Cannot retire Worker while Front cleanup is incomplete: %s", exc)
         return False
     if any(name == "app" for name, _, _ in commands):
+        if os.name == "nt":
+            return shutdown_application_worker(workspace=workspace, timeout=_WINDOWS_WORKER_SHUTDOWN_TIMEOUT)
         return shutdown_application_worker(workspace=workspace)
     return True
 
