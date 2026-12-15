@@ -535,6 +535,92 @@ class TestHandleMcpUninstall:
         assert payload["item"]["removed"] is True
 
     @pytest.mark.anyio
+    async def test_uninstall_clears_leftover_package_dir_after_teardown(self) -> None:
+        server = SimpleNamespace()
+        discarded: list[str] = []
+
+        class _AM:
+            async def apply_mcp_change(self, _name, _action):
+                return True
+
+            def clear_mcp_credentials(self, _name):
+                pass
+
+            async def refresh_skill_rails(self):
+                pass
+
+        async def _discard(name):
+            discarded.append(name)
+
+        server._agent_manager = _AM()
+        ws = _FakeWS()
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
+            return_value={
+                "id": "asset-uuid", "name": "hub-mcp", "removed": True,
+                "dir_pending": True,
+            },
+        ), patch(
+            "jiuwenswarm.common.mcp_config.discard_probed_mcp", _discard,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.cleanup_hub_mcp_package_dir",
+            return_value=True,
+        ):
+            await _call(server, "handle_mcp_uninstall", ws,
+                _make_request(
+                    req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
+                ),
+                asyncio.Lock(),
+            )
+
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["applied"] is True
+        assert "dir_pending" not in payload["item"]
+        assert discarded == ["hub-mcp"]
+
+    @pytest.mark.anyio
+    async def test_uninstall_reports_package_dir_still_in_use(self) -> None:
+        server = SimpleNamespace()
+
+        class _AM:
+            async def apply_mcp_change(self, _name, _action):
+                return True
+
+            def clear_mcp_credentials(self, _name):
+                pass
+
+            async def refresh_skill_rails(self):
+                pass
+
+        async def _discard(_name):
+            pass
+
+        server._agent_manager = _AM()
+        ws = _FakeWS()
+        with patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.uninstall_hub_mcp",
+            return_value={
+                "id": "asset-uuid", "name": "hub-mcp", "removed": True,
+                "dir_pending": True,
+            },
+        ), patch(
+            "jiuwenswarm.common.mcp_config.discard_probed_mcp", _discard,
+        ), patch(
+            "jiuwenswarm.server.runtime.mcp.marketplace.cleanup_hub_mcp_package_dir",
+            return_value=False,
+        ):
+            await _call(server, "handle_mcp_uninstall", ws,
+                _make_request(
+                    req_method=ReqMethod.MCP_UNINSTALL, params={"id": "asset-uuid"}
+                ),
+                asyncio.Lock(),
+            )
+
+        payload = _extract_payload(json.loads(ws.sent[0]))
+        assert payload["applied"] is False
+        assert "still in use" in payload["error"]
+
+    @pytest.mark.anyio
     async def test_uninstall_applies_runtime_removal_clears_credentials_and_refreshes_skills(
         self,
     ) -> None:

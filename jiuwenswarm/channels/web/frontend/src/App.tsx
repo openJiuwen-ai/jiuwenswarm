@@ -2366,6 +2366,9 @@ function AppContent({
     const ownerStateRevision = organizationOwnerStateRevision(targetSessionId);
     const initialRuntime = useChatStore.getState().getRuntime(targetSessionId);
     const snapshotTurnRevision = initialRuntime?.turnRevision ?? 0;
+    // A metadata read can be served before the turn's equipment persist; keep
+    // the turn state at request time so a late response stays recognizable.
+    const snapshotTurnInFlight = initialRuntime?.isProcessing === true;
     const queueSnapshot = useChatStore.getState().beginQueuedSessionMessageSnapshot(targetSessionId);
     let requestEpoch = browserClientCapabilities.getEpoch();
     try {
@@ -2460,7 +2463,12 @@ function AppContent({
           useSessionStore.getState().getRuntime(targetSessionId)?.extensionsHydrated === true;
         const turnInFlight = session.is_processing === true
           || useChatStore.getState().getRuntime(targetSessionId)?.isProcessing === true;
-        if (shouldApplyEquipmentSnapshot({ turnInFlight, extensionsHydrated: localExtensionsHydrated })) {
+        if (shouldApplyEquipmentSnapshot({
+          turnInFlight,
+          turnInFlightAtRequest: snapshotTurnInFlight,
+          turnStartedSinceRequest: !snapshotMatchesCurrentTurn,
+          extensionsHydrated: localExtensionsHydrated,
+        })) {
           restoreSessionEquipment(targetSessionId, session.session_equipment);
         }
       }
