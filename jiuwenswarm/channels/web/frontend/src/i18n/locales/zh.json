@@ -7264,6 +7264,7 @@
       "fieldSchedule": "调度计划",
       "fieldScheduleHint": "选择心跳回到这个会话的触发方式：按间隔轮询 / 按 Cron 表达式定时 / 只触发一次",
       "scheduleExpired": "所选时间已过期，请重新选择",
+      "scheduleNonexistent": "所选时区不存在这个时间，请重新选择",
       "fieldConcurrencyPolicy": "重叠运行策略",
       "fieldConcurrencyPolicyHint": "上一轮还没跑完时新触发怎么处理：跳过（skip，默认）/ 排队补跑一次（queue）/ 取消上一轮改跑新的（replace）",
       "fieldSessionDeletedPolicy": "会话删除后策略",

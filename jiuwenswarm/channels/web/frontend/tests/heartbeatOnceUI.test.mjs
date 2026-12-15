@@ -121,6 +121,35 @@ test('UTC can be explicitly selected for the local-wall-clock heartbeat case (#5
   });
 });
 
+test('a skipped time blocks submission until it exists in the selected timezone (#8003)', async () => {
+  await withClock('UTC', async (root) => {
+    const submitted = await openDrawer(root);
+    const row = document.querySelector('[data-testid="heartbeat-panel-once-row"]');
+    const submit = document.querySelector('[data-testid="heartbeat-panel-drawer-submit-btn"]');
+    const warning = () => document.querySelector('[data-testid="heartbeat-panel-drawer-schedule-nonexistent"]');
+    const chooseZone = async (zone) => {
+      await click(row.querySelector('[data-testid="cron-simple-select-trigger"]'));
+      await click(row.querySelector(`[data-testid="cron-simple-select-option"][data-variant="${zone}"]`));
+    };
+    await chooseZone('America/New_York');
+    const input = row.querySelector('input');
+    await enterText(input, '2027-03-14');
+    await act(async () => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await click(row.querySelector('[data-testid="cron-time-picker-trigger"]'));
+    await click(row.querySelector('[data-testid="cron-time-picker-hour"][data-variant="02"]'));
+    await click(row.querySelector('[data-testid="cron-time-picker-minute"][data-variant="30"]'));
+    assert.equal(submit.disabled, true);
+    assert.match(warning().textContent, /不存在/);
+    await act(async () => submit.click());
+    assert.equal(submitted.length, 0);
+
+    await chooseZone('UTC');
+    assert.equal(warning(), null);
+    await click(submit);
+    assert.equal(scheduleFormToDto(submitted[0].schedule).run_at, RealDate.parse('2027-03-14T02:30:00Z') / 1000);
+  });
+});
+
 test('date-only selections keep their day in a negative-offset host timezone', async () => {
   await withClock('America/Los_Angeles', async (root) => {
     await render(root, React.createElement(DatePicker, { value: '2026-11-01', onChange: () => {}, minDate: '2026-11-01' }));
