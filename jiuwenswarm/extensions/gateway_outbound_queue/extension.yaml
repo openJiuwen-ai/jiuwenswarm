@@ -1,0 +1,9 @@
+requires_sdk: false
+id: gateway-outbound-queue
+name: Gateway Outbound Queue Guard
+version: 1.0.0
+description: Keep Gateway outbound terminal and state frames from being dropped under bursty streaming
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.11"
+package_type: application
+dependencies: {}
