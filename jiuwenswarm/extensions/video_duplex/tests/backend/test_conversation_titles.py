@@ -66,6 +66,7 @@ async def append(channel, role, content, event_id="first"):
             "content": content, "timestamp": 1_800_000_000,
         }, "transport-session",
     )
+    session_metadata._METADATA_QUEUE.join()
 
 
 @pytest.mark.parametrize("timestamp", [True, False, None, "1800000000", float("nan"), float("inf"), 0, -1])
@@ -76,7 +77,6 @@ def test_invalid_timestamp_never_reaches_history(channel, timestamp):
             "event_id": "invalid-time", "role": "user", "content": "hello", "timestamp": timestamp,
         }))
     assert channel.records == []
-    session_metadata._METADATA_QUEUE.join()
 
 
 @pytest.mark.asyncio
