@@ -102,7 +102,14 @@ export function DesignerAudioPreview({ src }: DesignerAudioPreviewProps) {
     };
     const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
     const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
+    const onPause = () => {
+      setPlaying(false);
+      // A pause on the element that is still mounted on screen came from outside
+      // the component (the canvas pauses other media when another node starts
+      // playing), so the play intent is over. A pause during a src-swap remount
+      // must keep it, or the click would be lost (#8144).
+      if (audioRef.current === audio && audio.isConnected) wantPlayRef.current = false;
+    };
     const onEnded = () => {
       wantPlayRef.current = false;
       setPlaying(false);

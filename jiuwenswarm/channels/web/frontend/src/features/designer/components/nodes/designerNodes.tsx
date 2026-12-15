@@ -19,6 +19,7 @@ import {
 import {
   DESIGNER_NODE_STATUS_COMPLETED,
   DESIGNER_NODE_STATUS_FAILED,
+  DESIGNER_NODE_STATUS_PENDING,
   DESIGNER_NODE_STATUS_RUNNING,
   DESIGNER_NODE_TYPE_AUDIO,
   DESIGNER_NODE_TYPE_IMAGE,
@@ -306,11 +307,19 @@ function useNodeProducedAt(nodeId: string): number {
   return useDesignerRunStore((state) => state.nodeStates[nodeId]?.completed_at ?? 0);
 }
 
+function useNodeActive(nodeId: string): boolean {
+  return useDesignerRunStore((state) => {
+    const status = state.nodeStates[nodeId]?.status;
+    return status === DESIGNER_NODE_STATUS_PENDING || status === DESIGNER_NODE_STATUS_RUNNING;
+  });
+}
+
 /** Cache key for a media node's local file: stable until a rerun completes, then bumped once. */
 function useNodeMediaVersion(nodeId: string, uri: string | null): number {
   const producedAt = useNodeProducedAt(nodeId);
+  const active = useNodeActive(nodeId);
   const [version, setVersion] = useState<DesignerMediaVersionState>(DESIGNER_MEDIA_VERSION_START);
-  const next = nextDesignerMediaVersion(version, uri, producedAt);
+  const next = nextDesignerMediaVersion(version, uri, producedAt, active);
   if (next !== version) setVersion(next);
   return next.shown;
 }
