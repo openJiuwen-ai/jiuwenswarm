@@ -101,13 +101,13 @@ def _extension_for_mime(mime: str) -> str:
     return "jpg"
 
 
-def _reference_to_uri(value: str) -> str | None:
+def _reference_to_uri(value: str) -> tuple[str | None, str | None]:
     """Normalize a local image path, file:// URI, data: URI, or http(s) URL."""
     raw = str(value or "").strip()
     if not raw:
-        return None
+        return None, None
     if raw.startswith(("http://", "https://", "data:")):
-        return raw
+        return raw, None
     if raw.startswith("file:"):
         local_str = unquote(urlparse(raw).path)
         if len(local_str) >= 3 and local_str[0] == "/" and local_str[2] == ":":
@@ -116,25 +116,26 @@ def _reference_to_uri(value: str) -> str | None:
     else:
         candidate = Path(raw).expanduser()
     if not candidate.is_file():
-        return None
+        return None, f"[ERROR]: reference_images {raw!r} is not a URL/data URI and no such file exists."
     try:
         data = candidate.read_bytes()
-    except OSError:
-        return None
+    except OSError as exc:
+        return None, f"[ERROR]: failed to read reference_images {raw!r}: {exc}"
     mime, _ = mimetypes.guess_type(str(candidate))
     if not mime or not mime.startswith("image/"):
         mime = "image/png"
-    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}", None
 
 
 def _resolve_reference_uris(reference_images: list[str] | None) -> tuple[tuple[str, ...], str | None]:
-    raw_items = [str(item).strip() for item in (reference_images or []) if str(item).strip()]
-    if not raw_items:
-        return (), None
-    uris = tuple(dict.fromkeys(uri for uri in (_reference_to_uri(item) for item in raw_items) if uri))
-    if not uris:
-        return (), "[ERROR]: reference images were provided but none could be read as local files or URLs."
-    return uris, None
+    uris: list[str] = []
+    for item in reference_images or []:
+        uri, err = _reference_to_uri(item)
+        if err:
+            return (), err
+        if uri:
+            uris.append(uri)
+    return tuple(dict.fromkeys(uris)), None
 
 
 @tool(

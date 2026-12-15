@@ -256,10 +256,9 @@ class VideoRequest:
 class ImageOptions:
     """Optional image inputs beyond prompt and aspect ratio.
 
-    ``size`` ("W*H" / "WxH" / "1K"/"2K") overrides the aspect-ratio default; every native
-    backend sends an explicit WxH as the output dimensions. ``reference_image_uris``
-    (http(s) URLs or data: URIs) are honoured by ModelArk, DashScope and vLLM-Omni and
-    ignored by MiniMax.
+    ``size`` ("W*H" / "WxH" / "1K"/"2K" / "auto") overrides the aspect-ratio default.
+    ``reference_image_uris`` (http(s) URLs or data: URIs) are honoured by MiniMax,
+    ModelArk, DashScope, vLLM-Omni, OpenAI and OpenRouter.
     ``extra`` holds vLLM-Omni request fields.
     """
 
@@ -1860,6 +1859,11 @@ async def _openai_generate_image(
                     loaded = await _openai_upload_from_uri(client, uri, idx)
                     if loaded is not None:
                         uploads.append(loaded)
+                    else:
+                        logger.warning(
+                            "[generate_visual] OpenAI edit skipped unreadable reference (%d/%d): %s",
+                            idx + 1, len(refs), str(uri)[:120],
+                        )
                 if not uploads:
                     return "[ERROR]: OpenAI image edit failed: reference images were provided but none could be read."
                 field_name = "image" if len(uploads) == 1 else "image[]"
@@ -1902,10 +1906,12 @@ async def _openai_generate_image(
             for index, item in enumerate(items):
                 if not isinstance(item, dict):
                     continue
-                if item.get("b64_json"):
-                    raw = base64.b64decode(item["b64_json"])
-                elif item.get("url"):
-                    download = await client.get(str(item["url"]), follow_redirects=True, timeout=120)
+                b64_val = item.get("b64_json")
+                url_val = item.get("url")
+                if isinstance(b64_val, str) and b64_val.strip():
+                    raw = base64.b64decode(b64_val)
+                elif isinstance(url_val, str) and url_val.strip():
+                    download = await client.get(url_val.strip(), follow_redirects=True, timeout=120)
                     if download.status_code != 200:
                         return (
                             "[ERROR]: OpenAI image was generated but downloading it failed: "

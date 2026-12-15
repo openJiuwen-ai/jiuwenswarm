@@ -436,3 +436,10 @@ async def test_generate_visual_openai_protocol_supports_create_and_edit(
     assert seen[1].url.path == "/v1/images/edits"
     assert b'name="image"' in seen[1].content
 
+    missing = tmp_path / "missing.png"
+    res_missing = await generate_visual(
+        prompt="merge", aspect_ratio="1:1", save_dir=str(tmp_path), reference_images=[str(ref), str(missing)]
+    )
+    assert res_missing.startswith("[ERROR]: reference_images") and "missing.png" in res_missing
+    assert len(seen) == 2
+
