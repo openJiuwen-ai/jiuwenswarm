@@ -258,7 +258,8 @@ datas += collect_data_files(
 )
 datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
-# Portal HTML is read through importlib.resources and is not a Python import.
+# PromptRegistry and Portal read these resources through importlib.resources.
+datas += collect_data_files("jiuwen_memory.construction", includes=["prompts.yaml"])
 datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
 # Local initialization reads this template from disk beside the frozen module.
 local_memory_datas = collect_data_files("jiuwen_memory_entry.local", includes=["service_template.yaml"])
@@ -437,6 +438,7 @@ if sys.platform == "win32":
         "win32con",
         "win32api",
         "win32file",
+        "win32timezone",  # GetFileInformationByHandle loads this when converting timestamps.
     ]
 
 # 排除不需要的模块以减小体积（pandas 为 pymilvus/openjiuwen 所需，不可排除）
