@@ -8,14 +8,11 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from agent_gateway.common.request_identity import read_agent_identity
-
 from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.utils import logger
 
 from . import db_queries
-from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,
@@ -403,7 +400,7 @@ async def _fetch_instance_agent_resource(resource_id: str) -> dict[str, Any] | N
     return await _resource_row_cache.get_or_fetch(f"iar:{rid}", _load)
 
 
-async def _fetch_agent_template_row(template_id: str, *, refresh: bool = False) -> dict[str, Any] | None:
+async def _fetch_agent_template_row(template_id: str) -> dict[str, Any] | None:
     tid = str(template_id or "").strip()
     if not tid:
         return None
@@ -415,9 +412,7 @@ async def _fetch_agent_template_row(template_id: str, *, refresh: bool = False) 
         )
         return rows[0] if rows else None
 
-    # Agent ID credentials may change while an off/routing process stays alive.
-    # A new request must not retain a removed secret for the template cache TTL.
-    if refresh or not is_enterprise():
+    if not is_enterprise():
         return await _load()
     return await _agent_template_cache.get_or_fetch(f"at:{tid}", _load)
 
@@ -510,10 +505,7 @@ async def load_effective_enterprise_config(
         )
         return None
 
-    identity = read_agent_identity(getattr(request, "metadata", None))
-    agent_template_row = await _fetch_agent_template_row(
-        ref_template_id, refresh=bool(identity.get("agent_id")),
-    )
+    agent_template_row = await _fetch_agent_template_row(ref_template_id)
     if agent_template_row is None:
         logger.warning(
             "[enterprise_config] agent_template not found or disabled: "
@@ -523,11 +515,11 @@ async def load_effective_enterprise_config(
         )
         return None
 
-    agent_client_credentials = select_agent_credentials(agent_template_row, identity)
+    # Mixed-version gateways may still carry private registration data. Never expose it.
     data = agent_template_row.get("data")
-    if isinstance(data, dict) and MANAGED_CLIENTS in data:
+    if isinstance(data, dict) and "managed_agent_clients" in data:
         public_data = data.copy()
-        del public_data[MANAGED_CLIENTS]
+        del public_data["managed_agent_clients"]
         agent_template_row = {**agent_template_row, "data": public_data}
     merged_refs = normalize_template_ref(agent_template_row.get("template_ref"))
     filtered_refs = {
@@ -560,7 +552,6 @@ async def load_effective_enterprise_config(
         instance_agent_resource=resource_row,
         ref_template_id=ref_template_id,
         agent_template=agent_template_row,
-        agent_client_credentials=agent_client_credentials,
         template_ref=slot_template_id_map,
         debug={
             "load_slots": sorted(load_slots),

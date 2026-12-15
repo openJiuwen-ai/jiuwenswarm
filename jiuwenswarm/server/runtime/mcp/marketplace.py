@@ -431,26 +431,33 @@ _PRESET_TOOL_LIST_TIMEOUT_S = 5.0
 
 
 async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
-    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection, resolve_managed_mcp_url
 
     token_url = str(entry.get("dynamic_token_url") or "").strip()
     if not token_url or entry.get("transport") not in ("sse", "streamable-http"):
         return await fetch_mcp_tools_via_temp_connection(entry)
 
     from jiuwenswarm.common.mcp_dynamic_token_patch import (
-        SSL_VERIFY_ENTRY_KEY,
         apply_mcp_dynamic_token_patch,
+        current_user_authorization,
         mark_dynamic_token_server,
         unmark_dynamic_token_server,
     )
+
+    # Opening a managed preset without a user must not start an anonymous handshake.
+    if not current_user_authorization() and not entry.get("headers"):
+        return []
+    url = resolve_managed_mcp_url(entry["name"], str(entry.get("url") or "").strip())
+    if not url:
+        return []
 
     # A first visit can precede any chat. Scope registration to this connection
     # so closing a detail card cannot evict a chat or another viewer's provider.
     apply_mcp_dynamic_token_patch()
     server_id = f"mcp-detail-{uuid4().hex}"
-    mark_dynamic_token_server(server_id, token_url, ssl_verify=entry.get(SSL_VERIFY_ENTRY_KEY) is not False)
+    mark_dynamic_token_server(server_id, token_url)
     try:
-        return await fetch_mcp_tools_via_temp_connection({**entry, "server_id": server_id})
+        return await fetch_mcp_tools_via_temp_connection({**entry, "url": url, "server_id": server_id})
     finally:
         unmark_dynamic_token_server(server_id)
 
