@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
 
 from jiuwenswarm.common import eval_sessions
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_evaluation
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation
 from jiuwenswarm.runtime.app_role import (
     APP_ROLE_PROFILE,
     app_role_team_mode,
@@ -816,10 +816,7 @@ class RuntimeSessionProvisioner:
                 else binding.has_explicit_work_mode
             )
             if not is_default_project_id(project_id):
-                project = project_store.get_project_by_id(
-                    project_id,
-                    cache_bust=True,
-                )
+                project = project_store.get_binding_project(project_id)
                 if project is None:
                     raise SessionProvisionError(
                         f"project not found: {project_id}",
@@ -1008,7 +1005,7 @@ class RuntimeSessionProvisioner:
                 memory_params = {**params, "mode": canonical_mode}
                 initial_equipment = (
                     {"session_equipment": {"plugin_names": [MEMORY_PLUGIN_ID]}}
-                    if not is_normal_evaluation(canonical_mode)
+                    if not is_single_use_evaluation(canonical_mode)
                     and execution_profile == "default" and (not is_swarm or resolved.is_team)
                     and memory_plugin_selected_by_default(memory_params) else {}
                 )
@@ -1017,6 +1014,7 @@ class RuntimeSessionProvisioner:
                     from jiuwenswarm.common.config import get_config
                     from jiuwenswarm.common.permission_mode import permission_profile
 
+                    # Revalidate the configuration after any waits during provisioning.
                     profile = chosen if chosen is not None else permission_profile(get_config().get("permissions"))
                     permission_selection = {"profile": profile, "revision": 0}
                 channel_metadata = None

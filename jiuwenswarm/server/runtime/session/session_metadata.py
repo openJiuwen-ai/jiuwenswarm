@@ -30,7 +30,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.common import eval_sessions
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_evaluation, is_normal_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.utils import get_agent_sessions_dir
 from jiuwenswarm.server.runtime.debug_trace.directives import strip_debug_directive
 from jiuwenswarm.server.runtime.session.work_mode import (
@@ -559,14 +559,14 @@ def _build_project_lookup() -> tuple[
 def _repair_session_project_dir(metadata: dict[str, Any]) -> None:
     """Keep an explicitly bound session's directory consistent with its project ID."""
     from agent_gateway.common.work_mode import is_default_project_id
-    from jiuwenswarm.server.runtime.session.project_store import get_project_by_id
+    from jiuwenswarm.server.runtime.session.project_store import get_binding_project
 
     project_id = str(metadata.get("project_id") or "").strip()
     if not project_id or "project_dir" not in metadata:
         return
     project_dir = ""
     if not is_default_project_id(project_id):
-        project = get_project_by_id(project_id, cache_bust=True)
+        project = get_binding_project(project_id)
         if project is None:
             return
         project_dir = project.project_dir
@@ -1709,7 +1709,7 @@ def init_session_metadata(
             )
     if permission_selection is not None:
         metadata["permission_selection"] = permission_selection
-    if is_normal_evaluation(mode):
+    if is_single_use_evaluation(mode):
         _register_evaluation_session(session_id, metadata)
         return
     if model_mode is None:
@@ -2108,6 +2108,9 @@ def sync_session_request_metadata(
             if not (isinstance(work_mode, str) and work_mode.strip())
             else normalize_work_mode(work_mode)
         )
+        # Runtime resolves the default route even when chat.send omits mode.
+        # Keep the historical "unknown" sentinel for persistent sessions.
+        single_use = is_single_use_evaluation(mode) and (explicit_mode_provided or is_chat_turn)
         metadata = {
             "session_id": session_id,
             "channel_id": channel_id or "",
@@ -2116,7 +2119,7 @@ def sync_session_request_metadata(
             "last_message_at": now,
             "title": "",
             "message_count": 0,
-            "mode": mode if (mode is not None and explicit_mode_provided) else "unknown",
+            "mode": mode if mode is not None and (explicit_mode_provided or single_use) else "unknown",
             "team_name": "",
             "team_template_id": "",
             "round_id": 0,
@@ -2132,7 +2135,7 @@ def sync_session_request_metadata(
             "work_mode": resolved_work_mode,
         }
         effective_project_dir = project_dir or None
-        if is_normal_evaluation(metadata["mode"]):
+        if single_use:
             _register_evaluation_session(session_id, metadata)
     else:
         # persist_session：Session 创建期锁定。历史 metadata 没有该字段时允许

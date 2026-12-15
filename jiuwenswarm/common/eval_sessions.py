@@ -1,4 +1,4 @@
-"""Worker-local metadata for single-use Normal evaluations."""
+"""Worker-local metadata for single-use evaluations."""
 
 from __future__ import annotations
 
@@ -11,7 +11,34 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir
 
 # Include the data root: tenant contexts may use identical session IDs.
 _sessions: dict[tuple[str, str], dict[str, Any]] = {}
+_runtime: dict[tuple[str, str], dict[str, Any]] = {}
 _lock = Lock()
+
+
+def contains(session_id: str) -> bool:
+    """Check ownership without copying the metadata tree."""
+    if not _sessions:
+        return False
+    key = _key(session_id)
+    with _lock:
+        return key in _sessions
+
+
+def publish_runtime(session_id: str, state: dict[str, Any]) -> None:
+    """Never resurrect a turn if a background publisher finishes late."""
+    key = _key(session_id)
+    with _lock:
+        if key in _sessions:
+            _runtime[key] = deepcopy(state)
+
+
+def runtime(session_id: str) -> dict[str, Any] | None:
+    """Return None only when this session uses the persistent state file."""
+    if not _sessions:
+        return None
+    key = _key(session_id)
+    with _lock:
+        return deepcopy(_runtime.get(key, {})) if key in _sessions else None
 
 
 def _key(session_id: str) -> tuple[str, str]:
@@ -68,3 +95,4 @@ def release(session_id: str) -> None:
         key = _key(session_id)
         with _lock:
             _sessions.pop(key, None)
+            _runtime.pop(key, None)

@@ -431,3 +431,40 @@ def test_stream_inherits_validated_admission_read_but_has_independent_lifetime(t
         stream.close()
         assert config.get_config()["nested"] == [1]
         assert reads == [path]
+
+
+def test_binding_snapshot_observes_replacement_and_preserves_private_values(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.session import project_store as store
+
+    path = tmp_path / "projects.json"
+    path.write_text("first", encoding="utf-8")
+    monkeypatch.setattr(store, "_projects_file", lambda: path)
+    calls = []
+
+    def load(project_id, *, cache_bust):
+        assert cache_bust
+        calls.append(project_id)
+        return {"value": path.read_text(encoding="utf-8")}
+
+    monkeypatch.setattr(store, "get_project_by_id", load)
+    with store.project_binding_scope():
+        store.get_binding_project("p")["value"] = "mutated"
+        assert store.get_binding_project("p")["value"] == "first"
+        replacement = tmp_path / "next"
+        replacement.write_text("second", encoding="utf-8")
+        replacement.replace(path)
+        assert store.get_binding_project("p")["value"] == "second"
+    assert store.get_binding_project("p")["value"] == "second"
+    assert calls == ["p"] * 3
+
+
+def test_symphony_validation_reuses_only_equal_sections(monkeypatch):
+    from jiuwenswarm.common import config, symphony_config
+
+    calls = []
+    monkeypatch.setattr(config, "_validated_symphony", None)
+    monkeypatch.setattr(symphony_config, "load_symphony_config", lambda data: calls.append(data))
+    config._validate_symphony({"symphony": {}})
+    config._validate_symphony({"symphony": {}})
+    config._validate_symphony({"symphony": {"retrieval": {"enabled": True}}})
+    assert len(calls) == 2

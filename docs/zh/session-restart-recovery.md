@@ -20,7 +20,7 @@ Front 从自身卡顿恢复后，按 IPC 解码时间判断收包新鲜度。旧
 
 工具完成后，如果下一次模型调用的上下文、原生状态、恢复边界和已提交文件都可确认未变化，可直接复用刚完成的 checkpoint。有变化或无法确认时，仍同步保存。发布新快照时只为缺失的恢复提示文件执行额外刷盘。
 
-个人版 Worker 就绪后默认在空闲时准备完整会话实例，优先预热默认 Web Work 和 Code，最多保留四个待领取实例。独立 Normal 可为已登记且带目录的项目预热，默认通道为 `default`。评测客户端使用其他通道时，可将 `JIUWENSWARM_NORMAL_PREWARM_CHANNEL` 设为该非 Web 通道 ID。Normal 创建会话时传入项目 ID。开启 `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 时，Normal 评测会话仅供单次请求使用，重启后无法恢复。
+个人版 Worker 就绪后默认在空闲时准备完整会话实例，优先预热默认 Web Work 和 Code，最多保留四个待领取实例。独立 Normal 可为已登记且带目录的项目预热，默认通道为 `default`。评测客户端使用其他通道时，可将 `JIUWENSWARM_NORMAL_PREWARM_CHANNEL` 设为该非 Web 通道 ID。Normal 创建会话时传入项目 ID。开启 `JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1` 时，单智能体 Normal、Work 和 Code 评测会话仅供单次请求使用，重启后无法恢复。
 
 默认模型、通道、模式和项目匹配时，会话创建直接领取实例，沿用预分配的会话 ID 写入正式元数据。Worker 在空闲时补充槽位，回收未领取会话及其临时目录。未命中时按需装配，首轮输入仍由实际消息提供。设 `JIUWENSWARM_AGENT_PREWARM=0` 可关闭预热。
 

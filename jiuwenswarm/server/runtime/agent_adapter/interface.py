@@ -94,7 +94,7 @@ from jiuwenswarm.common.context_keys import (
     JIUWENSWARM_SKIP_A2UI_CONTEXT_KEY,
 )
 from jiuwenswarm.common.input_guard import InputTooLongError
-from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_evaluation, is_normal_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_single_use_evaluation, is_normal_mode
 from jiuwenswarm.common.schema.agent import (
     AgentRequest,
     AgentResponse,
@@ -2400,9 +2400,9 @@ class JiuWenSwarm:
 
         params: ChatSendParams = request.params if isinstance(request.params, dict) else {}
         normal_mode = is_normal_mode(params.get("mode"))
-        normal_eval = normal_mode and is_eval_mode()
-        config_base = None if normal_eval else get_config()
-        memory_mode = "off" if normal_eval else get_memory_mode(config_base)
+        single_use = is_single_use_evaluation(params.get("mode")) and not params.get("team")
+        config_base = None if single_use else get_config()
+        memory_mode = "off" if single_use else get_memory_mode(config_base)
         query = params.get("query")
         if query is None or query == "":
             query = params.get("content", "")
@@ -2454,7 +2454,7 @@ class JiuWenSwarm:
         # Per-request UI language overrides memo / yaml preferred_language.
         ui_language = try_normalize_preferred_language(params.get("ui_language"))
         language = ui_language if ui_language is not None else resolve_preferred_language(
-            config=config_base, use_request_memo=normal_eval,
+            config=config_base, use_request_memo=single_use,
         )
 
         # Get trusted directories from request params (passed by TUI)
@@ -2594,7 +2594,7 @@ class JiuWenSwarm:
 
         # 传递 enable_memory 参数
         enable_memory = request.metadata.get("enable_memory", True) if request.metadata else True
-        inputs["enable_memory"] = enable_memory
+        inputs["enable_memory"] = False if single_use else enable_memory
 
         # 传递 trusted_dirs 参数（用于 RuntimePromptRail 添加路径限制策略）
         if trusted_dirs:
@@ -4387,20 +4387,18 @@ class JiuWenSwarm:
         if isinstance(request.params, dict):
             restore_chat_send_equipment_params(session_id, request.params)
         from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
-        normal_eval = is_normal_evaluation((request.params or {}).get("mode"))
-        if not normal_eval:
+        is_team_mode = is_team_params(request.params)
+        single_use = not is_team_mode and is_single_use_evaluation((request.params or {}).get("mode"))
+        if not single_use:
             prompt_suggestion.forks.request_started(
                 session_id,
                 person_turn=_person_drove_turn(
                     request,
-                    is_team_mode=(
-                        request.params.get("team", False)
-                        or is_team_runtime_mode(request.params.get("mode", ""))
-                    ),
+                    is_team_mode=is_team_mode,
                 ),
             )
         query = request.params.get("query", "")
-        feedback_scheduled = normal_eval or _session_message_owns_completion(request)
+        feedback_scheduled = single_use or _session_message_owns_completion(request)
         completion_receipt: Future[None] | None = None
         waiting_for_user = False
 
@@ -4429,7 +4427,7 @@ class JiuWenSwarm:
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                if not normal_eval:
+                if not single_use:
                     await _run_history_io(
                         append_history_record,
                         session_id=session_id,
@@ -4501,7 +4499,7 @@ class JiuWenSwarm:
                 reconcile_kwargs.update(moa_access(request))
             reconcile_kwargs["execution_request"] = request
             try:
-                if not normal_eval or callable(getattr(adapter, "reconcile_session_mcp", None)):
+                if not single_use or callable(getattr(adapter, "reconcile_session_mcp", None)):
                     await self.reconcile_session_mcp(
                         request.session_id,
                         compute_chat_send_mcp_needed(params),
@@ -4515,7 +4513,7 @@ class JiuWenSwarm:
                 raise
 
             # cloud memory: before chat hook
-            skip_memory_hooks = normal_eval or memory_plugin_owns_session(request.params or {})
+            skip_memory_hooks = single_use or memory_plugin_owns_session(request.params or {})
             if memory_mode == "cloud" and not skip_memory_hooks:
                 mem_ctx = MemoryHookContext(
                     session_id=request.session_id or "default",
@@ -5187,8 +5185,8 @@ class JiuWenSwarm:
         team_flag = request.params.get("team", False) if isinstance(request.params, dict) else False
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion
-        normal_eval = is_normal_evaluation((request.params or {}).get("mode"))
-        if not normal_eval:
+        single_use = not is_team_mode and is_single_use_evaluation((request.params or {}).get("mode"))
+        if not single_use:
             prompt_suggestion.forks.request_started(
                 session_id, person_turn=_person_drove_turn(request, is_team_mode=is_team_mode),
             )
@@ -5210,7 +5208,7 @@ class JiuWenSwarm:
 
         rid = request.request_id
         cid = request.channel_id
-        feedback_scheduled = normal_eval or _session_message_owns_completion(request)
+        feedback_scheduled = single_use or _session_message_owns_completion(request)
         completion_receipt = None
         # The turn stopped on a question to the user (ask_user, confirmation, permission, evolution approval).
         waiting_for_user = False
@@ -5245,7 +5243,7 @@ class JiuWenSwarm:
                 except InputTooLongError:
                     _schedule_feedback_once("error")
                     raise
-                if not normal_eval:
+                if not single_use:
                     await _run_history_io(
                         append_history_record,
                         session_id=session_id,
@@ -5341,7 +5339,7 @@ class JiuWenSwarm:
             reconcile_kwargs.update(moa_access(request))
         reconcile_kwargs["execution_request"] = request
         try:
-            if not normal_eval or callable(getattr(adapter, "reconcile_session_mcp", None)):
+            if not single_use or callable(getattr(adapter, "reconcile_session_mcp", None)):
                 await self.reconcile_session_mcp(
                     request.session_id,
                     compute_chat_send_mcp_needed(params),
@@ -5375,7 +5373,7 @@ class JiuWenSwarm:
             )
 
         # cloud memory: before chat hook
-        skip_memory_hooks = normal_eval or memory_plugin_owns_session(request.params or {})
+        skip_memory_hooks = single_use or memory_plugin_owns_session(request.params or {})
         if memory_mode == "cloud" and not skip_memory_hooks:
             mem_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
@@ -5695,7 +5693,7 @@ class JiuWenSwarm:
                     if _put_count <= 3:
                         _pl = getattr(chunk, "payload", None) or {}
                         _et = _pl.get("event_type", "") if isinstance(_pl, dict) else ""
-                        logger.info(
+                        logger.debug(
                             "[JiuWenSwarm] run_stream_task chunk #%s: request_id=%s event_type=%s",
                             _put_count, rid, _et,
                         )
@@ -5958,7 +5956,7 @@ class JiuWenSwarm:
                 if _yielded_from_queue <= 3:
                     _pl = getattr(data, "payload", None) if event_type == "chunk" else None
                     _et = _pl.get("event_type", "") if isinstance(_pl, dict) else ""
-                    logger.info(
+                    logger.debug(
                         "[JiuWenSwarm] consumer loop yield #%s: request_id=%s event_type=%s item_type=%s",
                         _yielded_from_queue, rid, _et, event_type,
                     )

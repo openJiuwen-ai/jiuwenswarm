@@ -169,14 +169,20 @@ class _CoreAssemblyDiagnostics(logging.Filter):
     def __init__(self, logger: logging.Logger) -> None:
         super().__init__()
         self._logger = logger
+        from jiuwenswarm.common.eval_mode import is_eval_mode
+
+        self._evaluation = is_eval_mode()
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.levelno != logging.INFO or not isinstance(record.msg, str):
             return True
         message = record.msg
+        source = record.pathname.replace("\\", "/")
+        if self._evaluation and "/openjiuwen/core/runner/" in source:
+            if "[PermissionEngine]" not in message and "audit" not in record.name.lower():
+                return False
         if not message.startswith(("Registered callback: ", "Added GLOBAL tag to resource. ")):
             return True
-        source = record.pathname.replace("\\", "/")
         is_detail = (
             message.startswith("Registered callback: ")
             and source.endswith("/openjiuwen/core/runner/callback/framework.py")

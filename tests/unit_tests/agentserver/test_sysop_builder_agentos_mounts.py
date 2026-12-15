@@ -10,7 +10,7 @@ import pytest
 
 from jiuwenswarm.server.runtime.agent_adapter import sysop_builder
 
-_USER_DIR = "/home/agentos/users/alice"
+_USER_DIR = str(Path("/home/agentos/users/alice").absolute())
 
 
 @pytest.fixture()
@@ -22,6 +22,7 @@ def agentos_mount_env(monkeypatch, tmp_path):
     tasks = home / "Documents" / "JiuwenSwarm"
     agent_teams = home / ".jiuwenswarm" / "profile" / ".agent_teams"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setenv("JIUWENSWARM_USER_DIRECTORY", _USER_DIR)
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))

@@ -11,12 +11,16 @@ from pathlib import Path
 from types import FunctionType, MethodType
 from typing import Any, Literal
 
+from pydantic import PrivateAttr
+from openjiuwen.agent_teams.paths import get_agent_teams_home as get_agent_teams_dir
+from openjiuwen.harness.schema.deep_agent_spec import SysOperationSpec
 from openjiuwen.core.foundation.tool.utils.callable_schema_extractor import CallableSchemaExtractor
 from openjiuwen.core.sys_operation import base as sysop_base
 from openjiuwen.core.sys_operation import (
     LocalWorkConfig,
     OperationMode,
     SandboxGatewayConfig,
+    SysOperation,
     SysOperationCard,
 )
 from openjiuwen.core.sys_operation.config import (
@@ -35,13 +39,29 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
-    get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class TurnOperationSpec(SysOperationSpec):
+    """Share the turn-owned operation with SDK tools without global registration."""
+
+    _operation: SysOperation | None = PrivateAttr(default=None)
+
+    @classmethod
+    def bind(cls, card: SysOperationCard, operation: SysOperation) -> "TurnOperationSpec":
+        spec = cls(id=card.id, mode=card.mode, work_config=card.work_config, gateway_config=card.gateway_config)
+        spec._operation = operation
+        return spec
+
+    def resolve(self) -> SysOperation:
+        if self._operation is None:
+            self._operation = SysOperation(self.build_card())
+        return self._operation
 
 
 _BUILTIN_OPERATION_MODULES = frozenset(

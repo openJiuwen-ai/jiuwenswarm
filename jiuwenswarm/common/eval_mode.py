@@ -3,7 +3,7 @@
 ``JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY=1`` used to only skip three process
 history events. It is now the single evaluation-mode switch: assembly trims
 memory, review/approval, evolution, research, multi-agent and skill-library
-capabilities, and Normal sessions are single-use.
+capabilities, and standalone Normal, Work and Code evaluation sessions are single-use.
 """
 from __future__ import annotations
 
@@ -28,5 +28,12 @@ def is_eval_mode() -> bool:
 
 
 def is_normal_evaluation(mode: object) -> bool:
-    """Only Normal evaluations have a one-turn lifetime."""
+    """Return whether the standalone Normal adapter is evaluating."""
     return is_normal_mode(mode) and is_eval_mode()
+
+
+def is_single_use_evaluation(mode: object) -> bool:
+    """Limit ephemeral turns to the three standalone chat routes, including legacy names."""
+    return isinstance(mode, str) and mode.strip().lower() in {
+        NORMAL_MODE, "minimal", "agent.work.normal", "agent.code.normal", "agent", "code", "code.normal",
+    } and is_eval_mode()

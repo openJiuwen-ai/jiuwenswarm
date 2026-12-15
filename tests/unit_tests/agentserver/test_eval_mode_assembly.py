@@ -334,7 +334,7 @@ def test_eval_plain_text_skips_interactive_prompt_only(monkeypatch, mode, enable
     assert not inputs.get("skip_a2ui")
 
 
-@pytest.mark.parametrize("mode", ["normal", "minimal"])
+@pytest.mark.parametrize("mode", ["normal", "minimal", "agent.work.normal", "agent.code.normal"])
 def test_eval_metadata_is_local_to_one_root_and_turn(tmp_path, monkeypatch, mode):
     from jiuwenswarm.common import eval_sessions
     from jiuwenswarm.common.model_selection_store import get_session_model_selection
@@ -348,6 +348,9 @@ def test_eval_metadata_is_local_to_one_root_and_turn(tmp_path, monkeypatch, mode
     selection = {"type": "model", "id": "test-model"}
     store.init_session_metadata(session_id=sid, mode=mode, model_selection=selection, project_dir=str(tmp_path))
     try:
+        assert eval_sessions.contains(sid)
+        eval_sessions.publish_runtime(sid, {"model": "test-model"})
+        assert eval_sessions.runtime(sid) == {"model": "test-model"}
         snapshot = store.get_session_metadata(sid, cache_bust=True)
         snapshot["model_selection"]["id"] = "other"
         assert get_session_model_selection(sid).id == "test-model"
@@ -360,3 +363,42 @@ def test_eval_metadata_is_local_to_one_root_and_turn(tmp_path, monkeypatch, mode
     finally:
         eval_sessions.release(sid)
     assert eval_sessions.read(sid) is None
+    assert eval_sessions.runtime(sid) is None
+
+
+@pytest.mark.parametrize("work_mode", ["work", "code"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_implicit_default_route_uses_resolved_mode_only_for_evaluation(tmp_path, monkeypatch, work_mode, enabled):
+    from jiuwenswarm.common import eval_sessions
+    from jiuwenswarm.runtime.request import resolve_runtime_mode
+    from jiuwenswarm.server.runtime.session import session_metadata as store
+
+    monkeypatch.setenv(EVAL_ENV, "1" if enabled else "0")
+    root = tmp_path / "sessions"
+    monkeypatch.setattr(eval_sessions, "get_agent_sessions_dir", lambda: root)
+    monkeypatch.setattr(store, "get_agent_sessions_dir", lambda: root)
+    sid = "implicit-default"
+    mode = resolve_runtime_mode({}, work_mode=work_mode).canonical_mode
+    if not enabled:
+        from unittest.mock import Mock
+
+        enqueue = Mock()
+        monkeypatch.setattr(store, "_enqueue_write", enqueue)
+    try:
+        store.sync_session_request_metadata(
+            session_id=sid, mode=mode, work_mode=work_mode, explicit_mode_provided=False,
+        )
+        if enabled:
+            assert eval_sessions.read(sid)["mode"] == mode
+            assert not (root / sid).exists()
+        else:
+            assert not eval_sessions.contains(sid)
+            assert enqueue.call_args.args[1]["mode"] == "unknown"
+    finally:
+        eval_sessions.release(sid)
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "team.code.normal", "agent.code.plan", "agent.work.plan"])
+def test_non_chat_routes_keep_persistence(monkeypatch, mode):
+    monkeypatch.setenv(EVAL_ENV, "1")
+    assert not eval_mode_module.is_single_use_evaluation(mode)
