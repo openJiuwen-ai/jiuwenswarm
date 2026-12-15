@@ -76,6 +76,59 @@ function stripRememberedDeletedNodes(graph: DesignerExecutionGraph): DesignerExe
   };
 }
 
+function pruneDeletedUserReferences(
+  graph: DesignerExecutionGraph,
+  nodes: DesignerGraphNode[],
+  removed: Set<string>,
+): {
+  nodes: DesignerGraphNode[];
+  metadata: DesignerExecutionGraph['metadata'];
+  referenceNodeIds: Set<string>;
+} {
+  const removedRefIds = new Set<string>();
+  const referenceNodeIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (!removed.has(node.id)) continue;
+    const config = node.config as Record<string, unknown> | undefined;
+    const refId = String(config?.user_reference_id ?? '').trim();
+    if (refId) {
+      removedRefIds.add(refId);
+      referenceNodeIds.add(node.id);
+    }
+  }
+  if (removedRefIds.size === 0) {
+    return { nodes, metadata: graph.metadata, referenceNodeIds };
+  }
+  const metadata: Record<string, unknown> = { ...(graph.metadata ?? {}) };
+  if (Array.isArray(metadata.user_references)) {
+    metadata.user_references = metadata.user_references.filter((item) => {
+      if (!item || typeof item !== 'object') return true;
+      return !removedRefIds.has(String((item as Record<string, unknown>).id ?? '').trim());
+    });
+  }
+  if (Array.isArray(metadata.user_reference_nodes)) {
+    metadata.user_reference_nodes = metadata.user_reference_nodes.filter(
+      (id) => !removed.has(String(id)),
+    );
+  }
+  return {
+    nodes: nodes.map((node) => {
+      const config = node.config as Record<string, unknown> | undefined;
+      if (!config || !Array.isArray(config.user_reference_ids)) return node;
+      const nextIds = config.user_reference_ids.filter(
+        (id) => !removedRefIds.has(String(id).trim()),
+      );
+      if (nextIds.length === config.user_reference_ids.length) return node;
+      return {
+        ...node,
+        config: { ...config, user_reference_ids: nextIds } as unknown as DesignerGraphNode['config'],
+      };
+    }),
+    metadata,
+    referenceNodeIds,
+  };
+}
+
 type DesignerStore = {
   graphId: string | null;
   domainGraph: DesignerExecutionGraph | null;
@@ -514,10 +567,11 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
       return;
     }
     const removed = new Set(nodeIds.map((id) => String(id || '').trim()).filter(Boolean));
-    rememberDeletedNodeIds(removed);
     const selectedNodeId = get().selectedNodeId;
     const removedClip = [...removed].some(isClipPipelineNodeId);
-    let metadata = graph.metadata;
+    const pruned = pruneDeletedUserReferences(graph, next.nodes, removed);
+    rememberDeletedNodeIds([...removed].filter((id) => !pruned.referenceNodeIds.has(id)));
+    let metadata = pruned.metadata;
     for (const node of graph.nodes) {
       if (!removed.has(node.id)) continue;
       metadata = appendUserCanvasEdit(metadata, {
@@ -531,7 +585,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
     set({
       domainGraph: {
         ...graph,
-        nodes: next.nodes,
+        nodes: pruned.nodes,
         edges: next.edges,
         updated_at: Date.now(),
         metadata: {

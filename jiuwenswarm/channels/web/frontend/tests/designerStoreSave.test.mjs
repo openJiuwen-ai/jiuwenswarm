@@ -177,3 +177,59 @@ test('removing one duplicate edge keeps the remaining audio dependency', async (
   store.reset();
 });
 
+test('removing a user reference node prunes its metadata and brief reference id', async () => {
+  const saved = [];
+  designerGraphClient.save = async (graph) => {
+    saved.push(graph);
+    return { graph };
+  };
+  const store = useDesignerStore.getState();
+  store.applyGraph({
+    graph_id: 'g_user_ref_delete',
+    nodes: [
+      {
+        id: 'n_brief',
+        type: 'text',
+        config: { role: 'brief', user_reference_ids: ['ref_01', 'ref_02'], inputs: ['n_ref_01', 'n_ref_02'] },
+      },
+      { id: 'n_ref_01', type: 'audio', label: 'Reference 1: bgm.mp3', config: { user_reference_id: 'ref_01' } },
+      { id: 'n_ref_02', type: 'image', label: 'Reference 2: girl.png', config: { user_reference_id: 'ref_02' } },
+    ],
+    edges: [
+      { id: 'e_n_ref_01_n_brief', source: 'n_ref_01', target: 'n_brief' },
+      { id: 'e_n_ref_02_n_brief', source: 'n_ref_02', target: 'n_brief' },
+    ],
+    metadata: {
+      user_references: [
+        { id: 'ref_01', kind: 'audio', filename: 'bgm.mp3', uri: 'file:///tmp/bgm.mp3' },
+        { id: 'ref_02', kind: 'image', filename: 'girl.png', uri: 'file:///tmp/girl.png' },
+      ],
+      user_reference_nodes: ['n_ref_01', 'n_ref_02'],
+    },
+  });
+
+  store.removeNodes(['n_ref_01']);
+  const afterAudio = useDesignerStore.getState().domainGraph;
+  assert.deepEqual(afterAudio.metadata.user_references.map((item) => item.id), ['ref_02']);
+  assert.deepEqual(afterAudio.metadata.user_reference_nodes, ['n_ref_02']);
+  assert.deepEqual(
+    afterAudio.nodes.find((node) => node.id === 'n_brief').config.user_reference_ids,
+    ['ref_02'],
+  );
+  assert.deepEqual(
+    afterAudio.nodes.find((node) => node.id === 'n_brief').config.inputs,
+    ['n_ref_02'],
+  );
+  await store.flushSave();
+  assert.deepEqual(saved.at(-1).metadata.user_references.map((item) => item.id), ['ref_02']);
+  assert.deepEqual(saved.at(-1).metadata.user_reference_nodes, ['n_ref_02']);
+
+  store.removeNodes(['n_ref_02']);
+  const afterImage = useDesignerStore.getState().domainGraph;
+  assert.deepEqual(afterImage.metadata.user_references, []);
+  assert.deepEqual(afterImage.metadata.user_reference_nodes, []);
+  assert.deepEqual(afterImage.nodes.find((node) => node.id === 'n_brief').config.user_reference_ids, []);
+  assert.deepEqual(afterImage.nodes.find((node) => node.id === 'n_brief').config.inputs, []);
+  store.reset();
+});
+
