@@ -57,6 +57,7 @@ class AgentServerFront:
             forwarder=self.forwarder,
         )
         self._server: Any = None
+        self._websocket_shutdown_deadline: float | None = None
 
     @property
     def host(self) -> str:
@@ -78,6 +79,7 @@ class AgentServerFront:
         if self._server is not None:
             logger.warning("[Front] 服务端已在运行")
             return
+        self._websocket_shutdown_deadline = None
         try:
             from websockets.legacy.server import serve as legacy_serve
 
@@ -133,6 +135,9 @@ class AgentServerFront:
         self.begin_drain()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(timeout, 0.0)
+        if self._websocket_shutdown_deadline is not None:
+            deadline = min(deadline, self._websocket_shutdown_deadline)
+        self._websocket_shutdown_deadline = deadline
         try:
             while self.registry.snapshot() and loop.time() < deadline:
                 await asyncio.sleep(min(0.01, max(deadline - loop.time(), 0.0)))
@@ -151,13 +156,15 @@ class AgentServerFront:
     async def stop(self) -> None:
         from jiuwenswarm.server.agent_http_server import stop_http_server
 
+        deadline = asyncio.get_running_loop().time() + 2.5
+        if self._websocket_shutdown_deadline is not None:
+            deadline = min(deadline, self._websocket_shutdown_deadline)
         await stop_http_server()
         await self.router.close_control_warmup()
         if self._server is None:
             return
         from jiuwenswarm.server.worker.websocket_drain import drain_server, wait_closed
 
-        deadline = asyncio.get_running_loop().time() + 2.5
         await drain_server(self._server, timeout=0.0, deadline=deadline)
         self._server.close()
         await wait_closed(self._server, deadline=deadline)
