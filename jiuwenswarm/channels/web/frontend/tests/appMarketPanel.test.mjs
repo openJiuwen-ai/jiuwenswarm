@@ -1580,12 +1580,13 @@ for (const desktop of [false, true]) {
       useSessionStore.getState().setAppMarketPreview('perm-edit', target);
       await ctx.unmount();
       root = createRoot(document.getElementById('root'));
+      let canceled = 0;
       const renderTree = (showDialog) => act(async () => root.render(
         React.createElement(
           React.Fragment,
           null,
           React.createElement(AppMarketSessionPreview, { sessionId: 'perm-edit', preview: target }),
-          showDialog ? React.createElement(PermissionWarningDialog, { onConfirm: () => {}, onCancel: () => {} }) : null,
+          showDialog ? React.createElement(PermissionWarningDialog, { onConfirm: () => {}, onCancel: () => { canceled += 1; } }) : null,
         ),
       ));
       await renderTree(false);
@@ -1607,6 +1608,20 @@ for (const desktop of [false, true]) {
       const title = find('chat-panel-perm-warning-title');
       assert.ok(title?.id);
       assert.equal(modal.getAttribute('aria-labelledby'), title.id);
+      assert.equal(document.activeElement, find('chat-panel-perm-warning-cancel'), 'initial focus should land on Cancel');
+      find('chat-panel-perm-warning-confirm').focus();
+      await act(async () => {
+        document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      });
+      assert.equal(document.activeElement, find('chat-panel-perm-warning-close'), 'Tab from last control wraps inside dialog');
+      await act(async () => {
+        document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+      });
+      assert.equal(document.activeElement, find('chat-panel-perm-warning-confirm'), 'Shift+Tab from first control wraps inside dialog');
+      await act(async () => {
+        document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      assert.equal(canceled, 1, 'Escape key cancels the dialog');
       assert.equal(calls.at(-1)[1], null, 'preview viewport should hide while permission dialog is open');
       if (!desktop) assert.equal(find('app-market-web-view').style.visibility, 'hidden');
 

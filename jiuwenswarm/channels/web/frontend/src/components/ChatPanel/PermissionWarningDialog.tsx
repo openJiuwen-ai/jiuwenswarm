@@ -1,6 +1,7 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { useDialogFocusTrap } from '../ui/useDialogFocusTrap';
 
 interface PermissionWarningDialogProps {
   onConfirm: () => void;
@@ -10,14 +11,24 @@ interface PermissionWarningDialogProps {
 export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarningDialogProps) {
   const { t } = useTranslation();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+
+  useDialogFocusTrap({
+    dialogRef,
+    initialFocusRef: cancelButtonRef,
+    onEscape: onCancel,
+  });
 
   return createPortal(
     <div className="perm-warning-backdrop" data-testid="chat-panel-perm-warning-backdrop" onClick={onCancel}>
       <div
+        ref={dialogRef}
         className="perm-warning-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
         data-testid="chat-panel-perm-warning-modal"
         onClick={(e) => e.stopPropagation()}
       >
@@ -56,6 +67,7 @@ export function PermissionWarningDialog({ onConfirm, onCancel }: PermissionWarni
         </div>
         <div className="perm-warning-footer" data-testid="chat-panel-perm-warning-footer">
           <button
+            ref={cancelButtonRef}
             type="button"
             className="perm-warning-btn perm-warning-btn--cancel"
             data-testid="chat-panel-perm-warning-cancel"
