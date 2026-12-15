@@ -329,6 +329,8 @@ Toggles project pin state and compacts pin order.
 
 Both project session operations return `{project_id,succeeded_count,failed_count,results}`. Each result contains `session_id`, `ok`, and `code/error` on failure. An empty selection succeeds with zero counts. Default projects support these batch operations but cannot themselves be deleted.
 
+In **Settings → Archived Tasks**, if **Load more** fails, the tasks already displayed remain available. Select **Retry** beneath the list to load the next page again.
+
 Background cleanup is bound to its `operation_id` and runtime generation: an old retry cannot take over a later archive or stop a new runtime generation started after restoration. Waiting for mailbox consumers to stop is limited to 10 seconds per attempt; a timeout releases the cleanup slot and schedules a retry. Consumers remain tracked until they exit, so retries cannot delete their data while they still run. If an archive stop timed out, the next turn after unarchive finishes draining the old runtime before registering a new generation.
 
 An already archived session returns `accepted=true`, `finalizing=false` and `stop_pending=false` without starting another cleanup. The Gateway retains its busy guard until background cleanup completes; acceptance alone does not enable Git undo/redo. After the session directory is deleted, failed mailbox cleanup retries independently without repeating Runtime deletion. Exhausting those retries keeps the deleted target blocked. If deletion is aborted before physical deletion, queued messages resume after the old consumer finishes unwinding.

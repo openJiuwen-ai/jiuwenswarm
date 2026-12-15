@@ -15,6 +15,8 @@ import type { WorkMode } from '../../../../features/workspace/projectTypes';
 const PAGE_SIZE = 20;
 const EVENT_REFRESH_DEBOUNCE_MS = 300;
 
+type LoadMode = 'replace' | 'more';
+
 /**
  * 归档相关的 WebSocket 事件：仅用于同步刷新，不替代请求结果。
  * `project.removed` / `project.restored` 必须订阅：项目可见性变化会改写
@@ -36,7 +38,7 @@ export interface ResourceListState<T> {
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
-  error: string | null;
+  error: LoadMode | null;
 }
 
 function createInitialListState<T>(): ResourceListState<T> {
@@ -52,7 +54,7 @@ function createInitialListState<T>(): ResourceListState<T> {
   };
 }
 
-function startLoading<T>(prev: ResourceListState<T>, mode: 'replace' | 'more'): ResourceListState<T> {
+function startLoading<T>(prev: ResourceListState<T>, mode: LoadMode): ResourceListState<T> {
   return mode === 'replace'
     ? { ...prev, loading: true, loadingMore: false, error: null }
     : { ...prev, loadingMore: true, error: null };
@@ -61,7 +63,7 @@ function startLoading<T>(prev: ResourceListState<T>, mode: 'replace' | 'more'): 
 function applyLoadedPage<T>(
   prev: ResourceListState<T>,
   page: ArchivedListResponse<T>,
-  mode: 'replace' | 'more',
+  mode: LoadMode,
   getId: (item: T) => string,
 ): ResourceListState<T> {
   return {
@@ -74,10 +76,6 @@ function applyLoadedPage<T>(
     loadingMore: false,
     error: null,
   };
-}
-
-function pageLoadFailed<T>(prev: ResourceListState<T>): ResourceListState<T> {
-  return { ...prev, loading: false, loadingMore: false, error: 'loadFailed' };
 }
 
 /**
@@ -118,7 +116,7 @@ export function useArchivedTaskLists({ isConnected, keyword, workMode }: {
   }), []);
 
   /** 分页加载：拉取→代际校验→写回。 */
-  const fetchResource = useCallback((mode: 'replace' | 'more') => {
+  const fetchResource = useCallback((mode: LoadMode) => {
     const generation = ++generationRef.current;
     const currentItems = sessionsStateRef.current.items;
     const request = archivedTaskClient.listArchivedSessions(listParams(mode === 'more' ? currentItems.length : 0));
@@ -129,7 +127,7 @@ export function useArchivedTaskLists({ isConnected, keyword, workMode }: {
       setSessionsState((prev) => applyLoadedPage(prev, page, mode, (item) => item.session_id));
     }).catch(() => {
       if (!mountedRef.current || generation !== generationRef.current) return;
-      setSessionsState(pageLoadFailed);
+      setSessionsState((prev) => ({ ...prev, loading: false, loadingMore: false, error: mode }));
     });
   }, [listParams]);
 

@@ -188,12 +188,13 @@ function ArchivedTasksSettingsPanel({ isConnected }: { isConnected: boolean }) {
   );
 
   const groupsEmpty = groups.length === 0;
-  const hasError = sessionsState.error !== null;
+  const listLoadFailed = sessionsState.error === 'replace';
+  const loadMoreFailed = sessionsState.error === 'more';
   const isLoading = sessionsState.loading;
   const hasMore = sessionsState.hasMore;
   const loadingMore = sessionsState.loadingMore;
-  const showSkeleton = isConnected && !hasError && isLoading && groupsEmpty;
-  const showEmptyState = isConnected && !hasError && !isLoading && groupsEmpty;
+  const showSkeleton = isConnected && !listLoadFailed && isLoading && groupsEmpty;
+  const showEmptyState = isConnected && !listLoadFailed && !isLoading && groupsEmpty;
   const showSearchEmptyState = showEmptyState && keyword !== '';
 
   const renderErrorState = (message: string, onRetry: () => void, testId: string) => (
@@ -310,9 +311,7 @@ function ArchivedTasksSettingsPanel({ isConnected }: { isConnected: boolean }) {
         />
       </div>
 
-      {!isConnected ? (
-        renderErrorState(t('settingsPanel.archivedTasks.loadFailed'), refreshLists, 'archived-tasks-error')
-      ) : hasError ? (
+      {!isConnected || listLoadFailed ? (
         renderErrorState(t('settingsPanel.archivedTasks.loadFailed'), refreshLists, 'archived-tasks-error')
       ) : showSkeleton ? (
         <div className="archived-tasks__loading" aria-busy="true" role="status" data-testid="archived-tasks-loading">
@@ -386,7 +385,13 @@ function ArchivedTasksSettingsPanel({ isConnected }: { isConnected: boolean }) {
               </section>
             );
           })}
-          {hasMore ? (
+          {loadMoreFailed ? (
+            renderErrorState(
+              t('settingsPanel.archivedTasks.loadFailed'),
+              () => fetchResource('more'),
+              'settings-archived-tasks-load-more-error',
+            )
+          ) : hasMore ? (
             <div className="archived-tasks__more">
               <Button
                 size="sm"
