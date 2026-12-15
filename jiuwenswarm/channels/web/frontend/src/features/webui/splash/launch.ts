@@ -24,9 +24,12 @@ export type SplashHint = 'candidates' | 'none' | 'unknown';
 export interface StartupHint {
   splash: SplashHint;
   appearance: boolean | null;
+  /** Missing or unreadable WebUI declarations are unknown, not a negative answer. */
+  webuiCandidates?: boolean;
 }
 
 export const UNKNOWN_HINT: StartupHint = { splash: 'unknown', appearance: null };
+export const NO_REMOTE_HINT: StartupHint = { splash: 'none', appearance: false };
 
 export interface SplashLaunch {
   id: string;
@@ -95,6 +98,7 @@ export async function fetchStartupHint(fetcher: typeof fetch = globalThis.fetch)
     return {
       splash: body.candidates ? 'candidates' : 'none',
       appearance: typeof body.appearance === 'boolean' ? body.appearance : null,
+      ...(typeof body.webuiCandidates === 'boolean' ? { webuiCandidates: body.webuiCandidates } : {}),
     };
   } catch {
     return UNKNOWN_HINT;

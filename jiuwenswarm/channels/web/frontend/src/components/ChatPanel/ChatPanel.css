@@ -4167,6 +4167,10 @@
   pointer-events: none;
 }
 
+.chat-input-webui-below:not(:has(.chat-input-webui-content:not(:empty))) {
+  display: none;
+}
+
 .chat-input-webui-above {
   width: 100%;
   min-width: 0;
