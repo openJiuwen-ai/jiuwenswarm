@@ -60,7 +60,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
         channel: Any,
         services: ApplicationPluginServices,
     ) -> None:
-        self._manager = AppMarketManager(str(self._market_data_dir()))
+        self._manager = AppMarketManager(str(self._market_data_dir()), getattr(channel, "is_session_busy", None))
         self._manager.configure_gateway(
             gateway_port=os.environ.get("GATEWAY_PORT", "19001"),
             web_port=channel.config.port,
@@ -86,7 +86,7 @@ class AppMarketPlugin(ApplicationPluginExtension):
                     agent_client=services.agent_client,
                     req_method=gateway_method,
                     params=payload,
-                    session_id=None,
+                    session_id=payload.get("session_id") if method == ReqMethod.CHAT_CANCEL else None,
                     user_id=user_id or None,
                     channel_id=channel.channel_id,
                     label=label,
