@@ -46,6 +46,9 @@ async def test_front_drain_timeout_and_cancellation_detach_backend() -> None:
     await front.registry.register(AgentRequest(request_id="inflight", channel_id="web", params={}))
     await asyncio.wait_for(front.drain(timeout=0.02), timeout=0.2)
     assert front.admission._backend is None
+    # Cancellation is an independent shutdown; an expired drain is idempotent.
+    front = AgentServerFront()
+    await front.registry.register(AgentRequest(request_id="cancelled", channel_id="web", params={}))
     front.admission.attach_backend(AsyncMock())
     task = asyncio.create_task(front.drain(timeout=10))
     await asyncio.sleep(0)
@@ -53,3 +56,26 @@ async def test_front_drain_timeout_and_cancellation_detach_backend() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert front.admission._backend is None
+
+
+@pytest.mark.asyncio
+async def test_real_front_drain_and_close_share_one_deadline() -> None:
+    """A paused legacy peer cannot receive a fresh close budget after drain."""
+    front = AgentServerFront(port=0)
+    await front.start()
+    client = await connect(f"ws://127.0.0.1:{front._server.sockets[0].getsockname()[1]}")
+    await client.recv()
+    client.transport.pause_reading()
+    tracked = await front.registry.register(AgentRequest(request_id="stalled", channel_id="web", params={}))
+    started = asyncio.get_running_loop().time()
+    try:
+        await front.drain(timeout=0.03)
+        await front.stop()
+        assert asyncio.get_running_loop().time() - started < 0.2
+        assert front._server is None
+    finally:
+        client.transport.resume_reading()
+        client.transport.abort()
+        await client.wait_closed()
+        await front.registry.complete(tracked.request_id, tracked=tracked)
+        await front.stop()
