@@ -8,10 +8,10 @@ import asyncio
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import partial, wraps
 from os import stat_result
 from os.path import samestat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -23,6 +23,7 @@ from openjiuwen.agent_teams.harness import HarnessState, NativeHarness
 from openjiuwen.agent_teams.interaction.router import parse_mention
 from openjiuwen.agent_teams.schema.status import TaskStatus
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
+from openjiuwen.agent_teams.team_workspace.manager import TeamWorkspaceManager
 from openjiuwen.agent_teams.team_workspace.models import WorkspaceMode
 from openjiuwen.agent_teams.team_workspace.session_file_store import CONTENT_IN_FILE
 from openjiuwen.agent_teams.team_workspace.tools import WorkspaceMetaTool
@@ -138,8 +139,12 @@ def _coordination_display(name: str, args: dict, eligible: bool, member_level: s
         return None
     manual_reason = None
     if name == "workspace_meta":
-        zh, en = (("查看工作区锁", "View workspace locks") if args.get("action") == "locks"
-                  else ("查看本地文件历史", "View local file history"))
+        zh, en = {
+            "lock": ("获取团队文件协作锁", "Acquire team file lock"),
+            "unlock": ("释放自己的团队文件协作锁", "Release own team file lock"),
+            "locks": ("查看工作区锁", "View workspace locks"),
+            "history": ("查看本地文件历史", "View local file history"),
+        }[args["action"]]
         risk = "low"
     elif name == "update_task":
         task = _display_id(args.get("task_id"))
@@ -622,6 +627,80 @@ class _MemberScope:
         binding["action"] = signature
 
 
+def _canonical_lock_parts(path: str) -> bool:
+    return (
+        bool(path) and path.isprintable()
+        and "\\" not in path and not PureWindowsPath(path).drive
+        and all(part.strip() == part and part not in ("", ".", "..") for part in path.split("/"))
+    )
+
+
+def _local_lock_key(args: dict, root: str) -> bool:
+    """Match exact metadata keys. Never resolve, rewrite or authorize filesystem paths."""
+    path = args.get("path")
+    if args.keys() != {"action", "path"} or not isinstance(path, str):
+        return False
+    if args["action"] not in ("lock", "unlock"):
+        return False
+    if not path.startswith("/"):
+        return _canonical_lock_parts(path)
+    return (
+        isinstance(root, str) and root.startswith("/") and _canonical_lock_parts(root[1:])
+        and path.startswith(root + "/") and _canonical_lock_parts(path[len(root) + 1:])
+    )
+
+
+def _check_lock_binding(scope: _MemberScope, binding: dict) -> None:
+    tool = binding["target"][1]
+    manager, member, invoke, root = binding["workspace_lock"]
+    if (tool.invoke is not invoke or tool._ws is not manager or manager is not scope.backend._workspace_manager
+            or manager.mode != WorkspaceMode.LOCAL or manager.team_name != scope.session.team_name
+            or manager.workspace_path != root
+            or member != scope.member_name or not member.strip() or member == "unknown"):
+        _stop("workspace_lock_binding_changed")
+
+
+def _bind_lock_owner(scope: _MemberScope, binding: dict) -> None:
+    """Bind one native, member-owned tool. The SDK still arbitrates ownership under its mutex."""
+    card, tool = binding["target"]
+    if type(tool) is not WorkspaceMetaTool:
+        return
+    manager = tool._ws
+    if type(manager) is not TeamWorkspaceManager or manager.mode != WorkspaceMode.LOCAL:
+        return
+    if card.stateless or manager is not scope.backend._workspace_manager:
+        return
+    owner = getattr(tool, "_smart_lock_owner", None)
+    if owner is None:
+        original = tool.invoke
+        member = scope.member_name
+
+        @wraps(original)
+        async def invoke(inputs: dict, **kwargs: Any) -> Any:
+            if inputs.get("action") not in ("lock", "unlock"):
+                return await original(inputs, **kwargs)
+            current = _CURRENT_CALL.get()
+            if current is None or current[0] is not scope:
+                _stop("workspace_lock_owner_missing")
+            active = getattr(current[1], _BINDING)
+            scope.check_binding(active, "workspace_meta")
+            _check_lock_binding(scope, active)
+            if active["target"][1] is not tool or not active.pop("lock_ready", False):
+                _stop("workspace_lock_not_authorized")
+            scope.freeze(current[1], "workspace_meta", inputs)
+            kwargs.update(member_name=member, display_name=member)
+            return await original(inputs, **kwargs)
+
+        # No await between lookup and installation. Never replace the shared SDK class.
+        tool.invoke = invoke
+        owner = (scope, manager, member, invoke)
+        tool._smart_lock_owner = owner
+    if owner[0] is not scope:
+        _stop("workspace_lock_owner_changed")
+    binding.setdefault("workspace_lock", (*owner[1:], manager.workspace_path))
+    _check_lock_binding(scope, binding)
+
+
 class _NativeExpertResolver:
     """Filter the template consumed by this Smart member's expert executor."""
 
@@ -667,6 +746,15 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
         if not exact_tool or not self._has_team_binding(tool, expected):
             return replace(result, level=level)
         eligible = self._fast_coordination_action(expected, execution_args)
+        if expected is WorkspaceMetaTool and execution_args.get("action") in ("lock", "unlock"):
+            binding = getattr(invocation.ctx, _BINDING)
+            if "workspace_lock" in binding:
+                _check_lock_binding(self.scope, binding)
+                eligible = (
+                    _local_lock_key(execution_args, tool._ws.workspace_path)
+                    and result.source == "permission_engine" and result.matched_rule == "tiered_policy:defaults.*"
+                    and not result.manual_approval_required and not result.external_paths
+                )
         display = _coordination_display(invocation.tool_name, execution_args, eligible, member_level)
         return replace(result, level=level, action_display=display, bound_internal_action=(
             eligible and level == "ask" and member_level == "allow"
@@ -1023,6 +1111,10 @@ class _TeamPermissionBindingRail(DeepAgentRail):
                 _stop("host_answer_required")
             if answer.payload["approved"]:
                 setattr(ctx, _BINDING, dict(scope.check_card(answer.card)))
+        if ctx.inputs.tool_name == "workspace_meta":
+            args = JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call)
+            if args.get("action") in ("lock", "unlock"):
+                _bind_lock_owner(scope, getattr(ctx, _BINDING))
         if name == "ask_user":
             getattr(ctx, _BINDING)["action"] = (
                 ctx.inputs.tool_name, approval_arguments_digest(extract_call_goal(
@@ -1087,6 +1179,9 @@ class _TeamPermissionFinalRail(DeepAgentRail):
                           JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call))
         if self.sys_operation is not self.scope.operation:
             _stop("execution_provider_changed")
+        if "workspace_lock" in binding:
+            _check_lock_binding(self.scope, binding)
+            binding["lock_ready"] = True
         self._guard_member_spawn(binding["target"][1], extract_call_goal(args)[1])
 
     def _guard_member_spawn(self, tool: Any, args: dict[str, Any]) -> None:
