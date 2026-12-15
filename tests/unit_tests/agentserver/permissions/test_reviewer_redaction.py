@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from jiuwenswarm.agents.harness.common.rails.permissions import reviewer_redaction
+
 from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import (
     PERMISSION_UI_REDACTED,
     PERMISSION_UI_TRUNCATED,
     PERMISSION_UI_UNAVAILABLE,
     redact_json_value,
+    redact_reviewer_value,
     redact_reviewable_payload_text,
     redact_text,
     redact_url,
@@ -382,3 +387,77 @@ def test_permission_ui_payload_never_stringifies_non_string_mapping_keys() -> No
         "safe": True,
     }
     assert "RAW-CUSTOM-KEY-SECRET" not in json.dumps(redacted)
+
+
+@pytest.mark.parametrize("expression", [
+    "secrets.token_urlsafe(32)",
+    "data.get('password')",
+    "issue_token(user)",
+    '"$PASSWORD"',
+    "$(cat .env)",
+    "`cat .env`",
+])
+def test_reviewer_redaction_preserves_expression_assignments(expression: str) -> None:
+    source = f"token={expression}\nprintf done\n"
+
+    assert redact_reviewer_value({"command": source}) == {"command": source}
+
+
+def test_reviewer_redaction_preserves_source_and_masks_known_values() -> None:
+    source = (
+        "password='TEST_ONLY_LITERAL'\n"
+        "token=issue_token(user)\n"
+        "fetch('https://user:TEST_ONLY_USERINFO@example.invalid/?token=TEST_ONLY_QUERY&safe=yes')\n"
+        "printf done\n"
+    )
+
+    redacted = redact_reviewer_value({"script": source, "clientSecret": "TEST_ONLY_STRUCTURED"})
+
+    assert redacted["clientSecret"] == "[redacted]"
+    assert "password=[redacted]\n" in redacted["script"]
+    assert "token=issue_token(user)\n" in redacted["script"]
+    assert "?token=[redacted]&safe=yes" in redacted["script"]
+    assert redacted["script"].endswith("printf done\n")
+    assert all(value not in str(redacted) for value in (
+        "TEST_ONLY_LITERAL", "TEST_ONLY_USERINFO", "TEST_ONLY_QUERY", "TEST_ONLY_STRUCTURED",
+    ))
+
+
+def test_reviewer_redaction_keeps_progress_when_one_rule_fails(monkeypatch) -> None:
+    class FailingPattern:
+        def sub(self, replacement, value):
+            raise RuntimeError("synthetic rule failure")
+
+    patterns = reviewer_redaction._COMMON_SECRET_VALUE_PATTERNS
+    monkeypatch.setattr(
+        reviewer_redaction, "_COMMON_SECRET_VALUE_PATTERNS",
+        (patterns[0], FailingPattern(), *patterns[1:]),
+    )
+    bearer = "B" * 32
+    provider = "sk-" + "T" * 32
+    github = "ghp_" + "G" * 24
+    source = (
+        f"Authorization: Bearer {bearer}\n{provider}\n{github}\n"
+        "password='TEST_ONLY_LITERAL'\ntoken=issue_token(user)\nprintf done\n"
+    )
+
+    redacted = redact_reviewer_value({"script": source})["script"]
+
+    assert all(value not in redacted for value in (bearer, provider, github, "TEST_ONLY_LITERAL"))
+    assert "token=issue_token(user)\n" in redacted
+    assert redacted.endswith("printf done\n")
+
+
+def test_reviewer_best_effort_does_not_relax_permission_ui_redaction() -> None:
+    source = "password=$PASSWORD"
+
+    assert redact_reviewer_value({"command": source}) == {"command": source}
+    assert sanitize_permission_ui_payload({"command": source}) == {
+        "command": "password=[REDACTED]",
+    }
+
+
+@pytest.mark.parametrize("prefix", ["", "9.-+", "x" * 32000 + " "])
+def test_reviewer_url_preserves_prefix_and_masks_query(prefix):
+    text = prefix + "https://example.org/path?access_token=fixture"
+    assert redact_reviewer_value(text) == prefix + "https://example.org/path?access_token=[redacted]"
