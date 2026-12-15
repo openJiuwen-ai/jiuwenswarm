@@ -507,7 +507,7 @@ def test_runtime_running_check_counts_only_running(state, monkeypatch):
 
     state = SessionExecutionState(state)
     snapshot = SimpleNamespace(
-        executions=[SimpleNamespace(state=state)]
+        executions=[SimpleNamespace(state=state, team=None)]
     )
     runtime = SimpleNamespace(
         _session_coordinator=SimpleNamespace(snapshot_session=lambda sid: snapshot)

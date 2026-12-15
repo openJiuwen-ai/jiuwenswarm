@@ -57,6 +57,33 @@ def test_registry_commits_lifecycle_before_mutating_memory() -> None:
     assert registry.get("other") is None
 
 
+def test_team_resume_preserves_parked_state_on_commit_failure() -> None:
+    registry = SessionExecutionRegistry()
+    owner = SessionExecutionHandle(
+        execution_id="owner", session_id="session", request_id="first",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    registry.register(owner)
+    registry.mark_running(owner)
+    registry.mark_waiting_for_input(owner)
+
+    def reject(_snapshot) -> None:
+        raise OSError("state store unavailable")
+
+    registry.set_before_change(reject)
+    with pytest.raises(OSError, match="unavailable"):
+        registry.resume_waiting_for_input(owner)
+    assert owner.state is SessionExecutionState.WAITING_FOR_INPUT
+
+    commits = []
+    registry.set_before_change(commits.append)
+    registry.resume_waiting_for_input(owner)
+    registry.resume_waiting_for_input(owner)
+    assert [item.state for item in commits] == [SessionExecutionState.RUNNING]
+    assert owner.state is SessionExecutionState.RUNNING
+
+
 async def _register(
     coordinator: RuntimeSessionCoordinator, session_id: str = "session-a"
 ) -> None:

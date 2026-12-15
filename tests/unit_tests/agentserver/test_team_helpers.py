@@ -2880,13 +2880,8 @@ async def test_attach_only_waiter_does_not_flip_first_request():
 
 
 @pytest.mark.anyio
-async def test_attach_only_stream_aligns_execution_to_idle_round(monkeypatch):
-    """Attaching while the Team stream is idle must park the execution.
-
-    Without the alignment the attach execution stays RUNNING forever (no
-    round transition will park it), keeping the Session busy — delete and
-    archive would then report SESSION_BUSY until the connection drops.
-    """
+async def test_attach_only_stream_does_not_settle_a_starting_round(monkeypatch):
+    """An observer arriving before stream creation cannot declare the session idle."""
     from jiuwenswarm.agents.harness.team import TeamManager
     from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
 
@@ -2918,19 +2913,48 @@ async def test_attach_only_stream_aligns_execution_to_idle_round(monkeypatch):
 
     consumer = asyncio.create_task(_consume())
     try:
-        async def _wait_reported() -> None:
-            while not reported:
+        async def _wait_attached() -> None:
+            while not manager.is_attach_waiter("sess-attach-idle", "attach-idle-1"):
                 await asyncio.sleep(0.01)
 
-        await asyncio.wait_for(_wait_reported(), timeout=2.0)
+        await asyncio.wait_for(_wait_attached(), timeout=2.0)
     finally:
         consumer.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await consumer
 
-    # No stream task exists, so the attach path must align the round state
-    # to idle right after registering its waiter.
-    assert reported == [("sess-attach-idle", None, False)]
+    assert reported == []
+
+
+@pytest.mark.anyio
+async def test_team_round_restart_commits_running_before_mutation():
+    from jiuwenswarm.agents.harness.team import TeamManager
+    from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
+    from jiuwenswarm.runtime.session.model import (
+        SessionExecutionHandle, SessionExecutionState, SessionWorkKind, TeamExecutionDetails, TeamWaiterKind,
+    )
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+
+    coordinator = RuntimeSessionCoordinator()
+    manager = TeamManager()
+    TeamSessionLifecycleAdapter(coordinator, manager)
+    handle = SessionExecutionHandle(
+        execution_id="owner", session_id="team-resume", request_id="first",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+    )
+    registry = coordinator._registry
+    registry.register(handle)
+    registry.mark_running(handle)
+    manager.begin_round("team-resume", "first", generation=1)
+    await manager.release_current_round("team-resume")
+    assert handle.state is SessionExecutionState.WAITING_FOR_INPUT
+    commits = []
+    registry.set_before_change(lambda snapshot: commits.append((handle.state, snapshot.state)))
+    manager.begin_round("team-resume", "second", generation=1)
+    assert commits == [(SessionExecutionState.WAITING_FOR_INPUT, SessionExecutionState.RUNNING)]
+    assert handle.state is SessionExecutionState.RUNNING
+    await manager.release_current_round("team-resume")
 
 
 @pytest.mark.anyio
