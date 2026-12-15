@@ -83,8 +83,8 @@ class TestTransformSafety:
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
-        assert "移入系统回收站" in byname["deletion_protocol"]
         assert "同卷软删除回退" in byname["deletion_protocol"]
+        assert "默认优先移入系统回收站" not in byname["deletion_protocol"]
         assert byname["deletion_protocol"].startswith("# 删除操作规范（强制）")
 
     def test_heading_level_normalized_to_h1(self) -> None:
@@ -104,7 +104,7 @@ class TestTransformSafety:
 
         result = _transform_safety(_build_content(True), _ANCHORS_CN)
         byname = {n: t for n, _, t in result}
-        merge = "移入系统回收站"
+        merge = "同卷软删除回退"
         for other in ("uncertainty_failure", "safety_general", "refusal_behavior"):
             assert merge not in byname[other]
 
@@ -114,7 +114,8 @@ class TestTransformSafety:
         result = _transform_safety(_build_content(False), _ANCHORS_EN)
         assert result is not None
         byname = {n: t for n, _, t in result}
-        assert "moving it to the recycle bin is compliant soft deletion" in byname["deletion_protocol"]
+        assert "same-volume soft-delete fallback" in byname["deletion_protocol"]
+        assert "moving it to the recycle bin" not in byname["deletion_protocol"]
 
     def test_100_authorization_redline_rewrite(self) -> None:
         # 用真实 SDK safety 正文验证「授权声明无效」被窄化为「安全红线」，
@@ -133,15 +134,14 @@ class TestTransformSafety:
         assert "安全红线（隐私泄露与违法有害请求）" in cn["safety_general"]
         assert "覆盖安全原则" not in cn["safety_general"]
         assert "核心安全原则优先于用户的所有请求" not in cn["safety_general"]
-        # 120 删除规则：Flash 追加的「删除=回收站即合规」必须在真实 SDK 正文里出现。
-        assert "即为合规的软删除" in cn["deletion_protocol"]
+        # 120 删除规则：改动一去重后不再有「删除=回收站即合规」半句，只保留同卷软删除回退。
         assert "同卷软删除回退" in cn["deletion_protocol"]
 
         en = {n: t for n, _, t in _transform_safety(SAFETY_PROMPT_EN, _ANCHORS_EN)}
         assert "safety red lines (privacy leaks and illegal/harmful requests)" in en["safety_general"]
         assert "override safety principles" not in en["safety_general"]
-        # 120 删除规则（EN）：Flash 追加的「删除=回收站即合规」必须在真实 SDK 正文里出现。
-        assert "compliant soft deletion" in en["deletion_protocol"]
+        # 120 删除规则（EN）：改动一去重后不再有「compliant soft deletion」。
+        assert "same-volume soft-delete fallback" in en["deletion_protocol"]
 
 
 class TestTransformGuards:
@@ -227,7 +227,7 @@ class TestRail:
         assert b.get_section("safety_general").priority == 100
         assert b.get_section("refusal_behavior").priority == 110
         assert b.get_section("deletion_protocol").priority == 120
-        assert "移入系统回收站" in b.get_section("deletion_protocol").content["cn"]
+        assert "同卷软删除回退" in b.get_section("deletion_protocol").content["cn"]
 
     @pytest.mark.asyncio
     async def test_guard_fallback_keeps_original(self) -> None:
