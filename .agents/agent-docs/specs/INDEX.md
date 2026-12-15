@@ -218,6 +218,7 @@ generated: true
 | [S_03_app-hub-distribution](jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
+| [S_05_agent-group-connector-install](jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
 
@@ -472,6 +473,7 @@ generated: true
 | [S_02_colleague-swarmchat](jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_04_team-automatic-recovery](jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
+| [S_05_agent-group-connector-install](jiuwenswarm/server/runtime/S_05_agent-group-connector-install.md) | S | 专家团导入与连接器安装校验规约 | weichenhao | — |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 

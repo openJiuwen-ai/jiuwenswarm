@@ -892,6 +892,21 @@ class TestPackageCatalogReqMethodRouting:
         assert response.ok is True
         assert calls == [(AGENT_TEMPLATES, "sales-expert")]
 
+
+@pytest.mark.asyncio
+async def test_group_install_reports_pending_connectors(monkeypatch):
+    iface = _iface()
+    pending = catalog.AgentGroupConnectorsPending(["crm", "mail"])
+    monkeypatch.setattr(catalog, "install_agent_group_with_hub", AsyncMock(side_effect=pending))
+    request = _req({"id": "group-a"}, method=ReqMethod.AGENT_GROUPS_INSTALL)
+    response = await iface.JiuWenSwarm().execute_message(request)
+    assert response.ok is False
+    assert response.payload["code"] == "AGENT_GROUP_CONNECTORS_PENDING"
+    assert response.payload["pending_connectors"] == ["crm", "mail"]
+    assert response.payload["detail_key"] == "agentManagement.group.states.connectorsPending"
+    assert response.payload["detail_params"] == {"connectors": "crm, mail"}
+
+
 @pytest.mark.asyncio
 async def test_missing_hub_expert_invalidates_catalog_and_returns_code(monkeypatch):
     from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
