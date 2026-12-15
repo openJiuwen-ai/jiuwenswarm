@@ -20,13 +20,14 @@ def agentos_mount_env(monkeypatch, tmp_path):
     workspace = home / ".jiuwenswarm" / "agent" / "workspace"
     workspace.mkdir(parents=True)
     tasks = home / "Documents" / "JiuwenSwarm"
-    agent_teams = home / ".jiuwenswarm" / "profile" / ".agent_teams"
+    data_root = home / ".jiuwenswarm"
+    agent_teams = (data_root / ".agent_teams").resolve()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     monkeypatch.setenv("JIUWENSWARM_USER_DIRECTORY", _USER_DIR)
     monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tasks))
     monkeypatch.setattr(sysop_builder, "_resolve_workspace_dir", lambda: workspace)
-    monkeypatch.setattr(sysop_builder, "get_agent_teams_dir", lambda: agent_teams)
+    monkeypatch.setattr(sysop_builder, "get_user_workspace_dir", lambda: data_root)
     monkeypatch.setattr(sysop_builder, "get_sandbox_endpoint", lambda: {"type": "adx-environment"})
     return tasks, agent_teams
 
@@ -49,7 +50,7 @@ def test_task_root_mount_uses_the_host_user_directory(agentos_mount_env) -> None
 
     teams_mount = next((m for m in extra["mounts"] if m["target"] == str(agent_teams)), None)
     assert teams_mount is not None
-    assert teams_mount["host_path"] == str(Path(_USER_DIR) / ".jiuwenswarm" / "profile" / ".agent_teams")
+    assert teams_mount["host_path"] == str(Path(_USER_DIR) / ".jiuwenswarm" / ".agent_teams")
     assert teams_mount["options"] == ["rw"]
     assert agent_teams.is_dir()
 

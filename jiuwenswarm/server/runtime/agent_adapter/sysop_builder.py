@@ -35,7 +35,6 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
-    get_agent_teams_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
@@ -416,7 +415,7 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     # server already resolves; the host source keeps that path with the
     # process home rewritten to JIUWENSWARM_USER_DIRECTORY.
     home = Path.home()
-    agent_teams = Path(get_agent_teams_dir()).expanduser().resolve()
+    agent_teams = (get_user_workspace_dir() / ".agent_teams").expanduser().resolve()
     if agent_teams == Path(agent_teams.anchor):
         logger.warning(
             "[sysop_builder] refusing to mount filesystem root %s as agent_teams",
