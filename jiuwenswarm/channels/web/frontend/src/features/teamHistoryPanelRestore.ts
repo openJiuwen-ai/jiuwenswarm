@@ -857,9 +857,20 @@ export function parseTeamHistoryPanelRecords(records: unknown[], sessionId: stri
 
 function historyRecordTeamId(record: Record<string, unknown>): string {
   const payload = isRecord(record.event_payload) ? record.event_payload : {};
+  const teamId = String(payload.team_id || record.team_id || payload.team_name || record.team_name || '').trim();
+  if (teamId) return teamId;
+
   const event = extractTeamEvent(record);
-  return String(payload.team_id || record.team_id || payload.team_name || record.team_name ||
-    event?.team_id || event?.team_name || '').trim();
+  if (!event) return '';
+  // team_helpers mirrors phases and workers as <run_id>:<local_id> with the
+  // workflow name as team_id. Replay must not depend on when team.list arrives.
+  const runId = pickString(event, ['workflow_run_id']);
+  if (runId) {
+    const type = pickString(event, ['type']);
+    if (type.startsWith('team.task.') && pickString(event, ['task_id']).startsWith(`${runId}:`)) return '';
+    if (type.startsWith('team.member.') && pickString(event, ['member_id']).startsWith(`${runId}:`)) return '';
+  }
+  return pickString(event, ['team_id', 'team_name']);
 }
 
 /** Restore each Team's complete panel state into its own conversation projection. */
