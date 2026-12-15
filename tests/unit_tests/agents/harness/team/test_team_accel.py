@@ -84,7 +84,9 @@ async def test_accel_prompt_adds_member_cost_only():
     assert "send_message 只传" in rendered
     assert "写文件轮" in rendered
     assert "最小交付" in rendered
-    assert "交付集合" in rendered
+    assert "不得超出用户原话（原始请求）" in rendered
+    assert "自检报告" in rendered
+    assert "不要加活" in rendered
     assert "团队成本意识（leader）" not in rendered
 
 
@@ -104,6 +106,8 @@ async def test_accel_prompt_leader_gets_leader_cost_copy():
     assert "何时压成本 / 何时保质量" in rendered
     assert "最小交付" in rendered
     assert "禁止把「更完整 API」" in rendered
+    assert "自检报告" in rendered
+    assert "用户原话（原始请求）" in rendered
     assert "团队成本意识（成员）" not in rendered
 
 

@@ -45,9 +45,9 @@ _COST_LEADER_CN = """\
    计划里可用一行：「成本策略：最小拆分/最小上下文/短回传/避免重复」。
 
 【最小交付】
-- 拆任务与写 DoD 时：只要求用户原始需求 / 任务卡点名的产物与字段；禁止把「更完整 API」、
-  题外 validation_report、平行设计说明写进通过条件。
-- 验收以可见契约为准；契约须回指用户原始需求，且契约 ⊆ 真源。"""
+- 拆任务与写验收标准时：只要求用户原话（原始请求）/ 任务卡点名的产物与字段；禁止把「更完整 API」、
+  题外自检报告、平行设计说明写进通过条件。
+- 验收以可见契约为准；契约须回指用户原话（原始请求），且不得超出用户原话（原始请求）范围。"""
 
 _COST_LEADER_EN = """\
 # Team cost discipline (leader)
@@ -98,11 +98,11 @@ accept — do not finish the work yourself.
    minimal context / short returns / no duplication".
 
 【Minimal delivery】
-- When splitting work and writing DoD: require only paths/fields named by the
-  user request / task card; do not put "richer APIs", extra validation_report,
-  or parallel design docs into pass criteria.
+- When splitting work and writing acceptance criteria: require only paths/fields
+  named by the user's original request / task card; do not put "richer APIs",
+  extra self-check reports, or parallel design docs into pass criteria.
 - Acceptance follows the visible contract; the contract must point back to the
-  user request and stay a subset of that request."""
+  user's original request and must not go beyond that request."""
 
 _COST_MEMBER_CN = """\
 # 团队成本意识（成员）
@@ -125,8 +125,8 @@ _COST_MEMBER_CN = """\
    或其他人。
 
 【最小交付】
-- 只实现本任务 content 约定的路径与字段；交付集合 ⊆ 题面/契约。
-- 禁止另起平行 API、题外报告或自造评分文件当作交付；无新要求不扩 scope。
+- 只实现本任务 content 约定的路径与字段；交付不得超出用户原话（原始请求）/ 契约范围。
+- 禁止另起平行 API、题外自检报告或自造评分文件当作交付；无新要求不要加活。
 - 需要「额外文件」须 Leader 改任务契约后再做。"""
 
 _COST_MEMBER_EN = """\
@@ -156,10 +156,10 @@ the coordinator, but you own this loop's cost.
    bound; do not forward full failure dumps to the leader or others.
 
 【Minimal delivery】
-- Implement only paths and fields in this task's content; deliverable set ⊆
-  the user request / contract.
-- Do not invent parallel APIs, extra reports, or grader files as deliverables;
-  do not expand scope without a new requirement.
+- Implement only paths and fields in this task's content; deliverables must not
+  go beyond the user's original request / contract.
+- Do not invent parallel APIs, extra self-check reports, or grader files as
+  deliverables; without a new requirement, do not add extra work.
 - Extra files require the Leader to revise the task contract first."""
 
 

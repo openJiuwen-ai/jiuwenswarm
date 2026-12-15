@@ -10,7 +10,7 @@
 
 ## 目标
 
-在既有 `TEAM_COST_DISCIPLINE`（`AccelPromptRail`）中写入**最小交付 / 不扩 scope**，与 agent-core 真源/软契约组成 C0 任务执行质量。
+在既有 `TEAM_COST_DISCIPLINE`（`AccelPromptRail`）中写入**最小交付 / 不要加活**，与 agent-core 真源/软契约组成 C0 任务执行质量。
 
 ## 实际做法
 
