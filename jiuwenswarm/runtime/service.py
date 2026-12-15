@@ -3845,10 +3845,24 @@ class AgentRuntime:
             metadata, channel_id=request.channel_id, user_id=request.user_id or "",
         ):
             raise SessionModeSwitchError("session not found", code="NOT_FOUND")
-        team = bool(metadata.get("team_name")) or is_team_mode(metadata.get("mode"))
-        if team and commit:
+
+        def team_permission_locked(record: dict[str, Any]) -> bool:
+            # Switching an empty app editor to Team precedes its first team build.
+            if record.get("team_name"):
+                return True
+            if not is_team_mode(record.get("mode")):
+                return False
+            selection = read_permission_selection(record)
+            return (
+                record.get("message_count") != 0
+                or bool(selection and selection.get("bound_team_name"))
+                or session_mode_switch_blocker(record) is not None
+            )
+
+        locked = team_permission_locked(metadata)
+        if locked and commit:
             raise SessionModeSwitchError("Team permission selection is read-only", code="BAD_REQUEST")
-        if team:
+        if locked:
             from jiuwenswarm.common.team_runtime_registry import (
                 get_existing_team_manager,
             )
@@ -3878,7 +3892,7 @@ class AgentRuntime:
                 current, channel_id=request.channel_id, user_id=request.user_id or "",
             ):
                 raise SessionModeSwitchError("session not found", code="NOT_FOUND")
-            if current.get("team_name") or is_team_mode(current.get("mode")):
+            if team_permission_locked(current) or current.get("mode") != metadata.get("mode"):
                 raise SessionModeSwitchError("session route changed", code="PERMISSION_CONFLICT")
             selected = read_permission_selection(current)
             if commit:

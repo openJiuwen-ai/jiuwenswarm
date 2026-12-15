@@ -3075,7 +3075,8 @@ function AppContent({
         const state = await request<{ permission_selection: import('./types').PermissionSelection; read_only: boolean }>(
           'session.permission.get', { session_id: targetId },
         );
-        if (state.read_only || useSessionStore.getState().getRuntime(targetId)?.mode !== 'agent') {
+        const currentMode = useSessionStore.getState().getRuntime(targetId)?.mode;
+        if (state.read_only || (currentMode !== 'agent' && currentMode !== 'team')) {
           throw new Error(t('chat.sessionModeSwitch.busy'));
         }
         const confirmed = readSessionPermissionSelection(state.permission_selection);
