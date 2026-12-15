@@ -99,6 +99,7 @@ class SkillTurboEnvironment:
         self._soul: str = config.get("soul", "")
         self._tools: dict[str, Any] = {}
         self._tools_loaded: bool = False
+        self._mcp_request = ("", "")
         # 本环境注册进进程级 resource_mgr 的工具 id（send_file_to_user 等
         # 每请求刷新的 uuid 实例）。环境随 invocation 结束销毁，但实例挂在
         # 全局注册表上不会自动回收，需在 finally 中 release_registered_tools()
@@ -362,7 +363,7 @@ class SkillTurboEnvironment:
         1. ``tool.invoke(inputs: dict, **kwargs)``  ← openjiuwen ``Tool`` 标准协议
         2. ``tool.run(**kwargs)``                   ← 老式 callable 工具
         """
-        tool_card = self._tools.get(tool_name)
+        tool_card = self._resolve_tool_card(tool_name)
         tool_id = getattr(tool_card, "id", None)
         if not tool_id:
             return None
@@ -460,8 +461,27 @@ class SkillTurboEnvironment:
             logger.info("[SkillTurboEnvironment] register_tool overwrite tool=%s", name)
         self._tools[name] = tool_card
 
+    def _resolve_tool_card(self, name: str) -> Any | None:
+        card = self._tools.get(name)
+        if card is not None:
+            return card
+
+        lookup = self._config.get("lookup_tool_card")
+        session_id, request_id = self._mcp_request
+        if not lookup or not session_id or not request_id:
+            return None
+
+        from jiuwenswarm.common.mcp_config import get_request_scoped_mcp_registration
+
+        # 后续批次沿用启动时的工具快照，仅补充父会话当前可见且属于本请求的工具。
+        current = get_request_scoped_mcp_registration(session_id)
+        if current is None or current.request_id != request_id:
+            return None
+        card = lookup(name)
+        return card if card is not None and card.id in current.tool_ids else None
+
     def has_tool(self, name: str) -> bool:
-        return name in self._tools
+        return self.get_tool_function(name) is not None
 
     async def register_tools(self, context: "ToolLoaderContext | None" = None) -> None:
         """装载 jiuwenswarm + openjiuwen 工具到 environment。
@@ -477,6 +497,7 @@ class SkillTurboEnvironment:
         )
 
         ctx = context or self.build_tool_loader_context()
+        self._mcp_request = (ctx.session_id, ctx.request_id)
 
         if not self._tools_loaded:
             tools = await load_all(ctx)

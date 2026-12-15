@@ -13294,11 +13294,8 @@ class JiuWenSwarmDeepAdapter:
         """构建 SkillTurbo 配置."""
         react_config = getattr(self, '_config_cache', {})
         execution_config = react_config.get('skill_turbo', {}) if isinstance(react_config, dict) else {}
-        tool_cards = []
-        if self._instance is not None:
-            ability_manager = getattr(self._instance, "ability_manager", None)
-            if ability_manager is not None:
-                tool_cards = ability_manager.list()
+        ability_manager = getattr(self._instance, "ability_manager", None)
+        tool_cards = ability_manager.list() if ability_manager is not None else []
 
         fallback_handler = self._create_skill_turbo_fallback_handler()
 
@@ -13309,6 +13306,7 @@ class JiuWenSwarmDeepAdapter:
             # SkillTurboEnvironment._scan_external_turbo_skills）；
             # 此前误传模块路径字符串（非文件系统路径），已移除。
             "tool_cards": tool_cards,
+            "lookup_tool_card": getattr(ability_manager, "get", None),
             "model_client": self._model,
             "fallback_handler": fallback_handler,
             "card": self._instance.card if self._instance is not None else None,
